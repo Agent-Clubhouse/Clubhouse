@@ -1,3 +1,4 @@
+import { assertHandoffControlAuthority, handoffControlPrecondition } from '../handoff-control-authority';
 import { accessWithResolvedExecutionPolicy, validateExecutionPolicy, hasExecutionPolicy } from '../../../shared/execution-policy';
 /**
  * Agent-level managed operations (#2893): create a managed agent, preview
@@ -97,6 +98,7 @@ async function availableOrchestrator(projectPath: string, orchestrator: ManagedT
 }
 
 function createAgentRecord(projectPath: string, input: CreateManagedAgentInput, settings: ManagedTemplateSettings): Promise<DurableAgentConfig> {
+  assertHandoffControlAuthority();
   const args: Parameters<typeof agentConfig.createDurable> = [
     projectPath, input.name, input.color, settings.model, true, settings.orchestrator, settings.access ?? settings.freeAgentMode,
   ];
@@ -120,6 +122,12 @@ export async function applyManagedSettings(
   precondition?: import('../settings-store').SettingsCommitPrecondition,
   agentPrecondition?: agentConfig.ManagedSetupCommitPrecondition,
 ): Promise<void> {
+  assertHandoffControlAuthority();
+  const human = handoffControlPrecondition();
+  if (human) {
+    const original = precondition;
+    precondition = { prepare: async () => { await original?.prepare(); await human.prepare(); }, check: () => { original?.check(); human.check(); } };
+  }
   const updates: Parameters<typeof agentConfig.updateDurableConfig>[2] = {};
   if (settings.orchestrator !== undefined) updates.orchestrator = settings.orchestrator;
   if (settings.model !== undefined) updates.model = settings.model;

@@ -74,7 +74,14 @@ export async function askFirst(agentId: string, toolName: string, args: Record<s
   return outcome;
 }
 
-async function askFirstOnce(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string, finalCheck?: () => AskFirstRefusal | undefined): Promise<CheckedAskFirstOutcome> {
+/** Main-only saved actor placement. Does not register a caller or answer an Ask. */
+export async function askFirstForSavedActor(actor: { agentId: string; projectPath: string }, name: string, args: Record<string, unknown>, asks: AskedAction[], context: string, description: string, finalCheck: () => AskFirstRefusal | undefined): Promise<CheckedAskFirstOutcome> {
+  const outcome = await askFirstOnce(actor.agentId, name, args, asks, context, undefined, description, finalCheck, actor.projectPath);
+  noteAskOutcome(outcome.kind);
+  return outcome;
+}
+
+async function askFirstOnce(agentId: string, toolName: string, args: Record<string, unknown>, asks: AskedAction[], context?: string, review?: Pick<GrantRequest, 'importReview' | 'agentReview'>, description?: string, finalCheck?: () => AskFirstRefusal | undefined, savedProjectPath?: string): Promise<CheckedAskFirstOutcome> {
   const key = callKey(agentId, toolName, args);
   const scope: CallApprovalScope = { context: context ?? callKey(agentId, toolName, { args, asks }), asks: asks.map(({ action, where }) => ({ action, where })) };
   const approval = consumeCallApprovalScope(key);
@@ -83,7 +90,7 @@ async function askFirstOnce(agentId: string, toolName: string, args: Record<stri
     appLog('core:mcp', 'info', 'Ask-first call approved by the user', { meta: { agentId, toolName } });
     return { kind: 'approved', approval };
   }
-  const projectPath = agentRegistry.get(agentId)?.projectPath;
+  const projectPath = savedProjectPath ?? agentRegistry.get(agentId)?.projectPath;
   if (!projectPath) {
     return { kind: 'asked', text: 'This call needs the user\'s approval, and Clubhouse couldn\'t place your request. Ask the user directly.' };
   }

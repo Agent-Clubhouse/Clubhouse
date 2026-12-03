@@ -6,7 +6,7 @@ import type { ContextWindowApplies, ContextWindowChoice, ContextWindowKind } fro
 import type { OrchestrationPolicy, OrchestrationPolicyPatch } from './orchestration-policy';
 import type { AccessLevel } from './agent-access';
 export const MOBILE_PROTOCOL_VERSION = 1;
-export const MOBILE_COMMAND_TYPES = ['chat.send', 'chat.interrupt', 'chat.permission', 'chat.question', 'chat.queue.remove', 'agent.start', 'agent.stop', 'agent.restart', 'dispatcher.restart', 'agent.deleteWithPatch', 'agent.spawn', 'agent.create', 'agent.update', 'project.setPinned', 'project.setInactive', 'helper.approve', 'helper.decline', 'chat.setModel', 'chat.setLevel', 'quick.dismiss', 'quick.clear', 'dispatcher.setEnabled', 'helperRouting.update', 'agent.providerPreview', 'agent.providerChange', 'grant.answer', 'dispatcher.update', 'dispatcher.setModels', 'dispatcher.clearChat', 'dispatcher.forgetEverything', 'app.update.check', 'app.update.request', 'app.update.cancel'] as const;
+export const MOBILE_COMMAND_TYPES = ['chat.send', 'chat.interrupt', 'chat.permission', 'chat.question', 'chat.queue.remove', 'agent.start', 'agent.stop', 'agent.restart', 'dispatcher.restart', 'agent.deleteWithPatch', 'agent.spawn', 'agent.create', 'agent.update', 'project.setPinned', 'project.setInactive', 'helper.approve', 'helper.decline', 'chat.setModel', 'chat.setLevel', 'quick.dismiss', 'quick.clear', 'dispatcher.setEnabled', 'helperRouting.update', 'agent.providerPreview', 'agent.providerChange', 'grant.answer', 'dispatcher.update', 'dispatcher.setModels', 'dispatcher.clearChat', 'dispatcher.forgetEverything', 'app.update.check', 'app.update.request', 'app.update.cancel', 'handoff.offer', 'handoff.respond', 'handoff.cancel'] as const;
 interface CommandBase { version: 1; commandId: string; epoch: string }
 interface ChatTarget { agentId: string; sessionId: string }
 /** Provider control v2; the mobile command envelope remains version 1. Omitted
@@ -40,7 +40,13 @@ export interface ProviderStartReceipt {
   start: { creation: 'observed' | 'not_observed'; providerSelection: string | null; evidence: 'pty_created' | 'unknown'; observedAt: string | null };
   running: { state: 'running' | 'not_running' | 'unknown'; providerSelection: string | null; evidence: 'same_created_runtime' | 'unknown'; observedAt: string | null; appSessionId: string | null; nativeProviderSessionId: string | null; model: null; effort: null };
 }
+/** Handoff commands retain the original host-local agent; the phone is never an agent identity. */
+export type MobileHandoffCommand =
+  | { type: 'handoff.offer'; agentId: string; to: string; task: string; brief: string; mode: 'branch' | 'worktree'; manifest?: import('./handoffs').HandoffManifestSummary }
+  | { type: 'handoff.respond'; agentId: string; id: string; accept: boolean; target_agent?: string; target_project?: string; reason?: string }
+  | { type: 'handoff.cancel'; agentId: string; id: string; reason?: string };
 export type MobileCommand = CommandBase & (
+  | MobileHandoffCommand
   // `text` may be empty when `attachmentIds` (from POST /mobile/agents/:id/attachments) carries images.
   | (ChatTarget & { type: 'chat.send'; text: string; delivery?: 'auto' | 'prompt' | 'steer' | 'queued'; attachmentIds?: string[] })
   | (ChatTarget & { type: 'chat.interrupt' })

@@ -20,6 +20,7 @@ vi.mock('../dispatcher/dispatcher-settings', async (original) => ({
 }));
 vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => 'dispatcher', isDispatcherEnabled: () => true,
+  getDispatcherState: () => ({ enabled: true }), isDispatcherAgentId: (id: string) => id === 'dispatcher',
   isDispatcherPath: () => false, dispatcherDisplayName: () => 'Dispatcher',
 }));
 vi.mock('../agent-config', () => ({
@@ -314,4 +315,26 @@ describe('Dispatcher create-and-connect bootstrap (#3281)', () => {
     expect(bindingManager.getAllBindings()).toHaveLength(0);
     expect(await isTombstoned({ agentId: 'dispatcher', targetId: 'new-agent' })).toBe(true);
   });
+});
+
+
+it('accepts only scoped saved-Dispatcher handoff evidence without a running MCP caller', async () => {
+  agentRegistry.untrack('dispatcher');
+  _resetMcpCallGateForTesting();
+  setDispatcherAgent('dispatcher', false);
+  let live = true;
+  const current = () => { if (!live) throw new Error('retired controller'); };
+  const scope = {
+    assertCurrent: async () => { current(); }, assertConsent: current, assertFilesystem: current,
+    preserveOnFailure: true as const, withCommitScope: <T>(_config: DurableAgentConfig, work: () => Promise<T>) => work(),
+    handoffByHand: { approved: async () => true },
+  };
+  const savedArgs = { ...args, connectToDispatcher: false };
+  const allowed = await createDispatcherManagedAgent('dispatcher', savedArgs, { path: state.project, name: 'Project' }, [], create, {}, scope);
+  expect(allowed.isError).not.toBe(true); expect(create).toHaveBeenCalledOnce();
+  live = false;
+  const refused = await createDispatcherManagedAgent('dispatcher', { ...savedArgs, name: 'Other' }, { path: state.project, name: 'Project' }, [], create, {}, scope);
+  expect(refused.isError).toBe(true); expect(create).toHaveBeenCalledOnce();
+  await expect(createDispatcherManagedAgent('dispatcher', savedArgs, { path: state.project, name: 'Project' }, [], create)).rejects.toThrow('Only the Dispatcher');
+  expect(create).toHaveBeenCalledOnce();
 });

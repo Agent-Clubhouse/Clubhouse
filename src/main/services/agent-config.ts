@@ -1,3 +1,4 @@
+import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { validateExecutionPolicy, validateStoredExecutionPolicy } from '../../shared/execution-policy';
 import { noteProviderSelection, withAgentActivity } from './agent-transition';
 import { execFile } from 'child_process';
@@ -89,6 +90,7 @@ export function durableCreationPrecondition(): { prepare(): Promise<void>; check
 }
 
 function ensureCreationDirectory(dir: string): Promise<void> {
+  assertHandoffControlAuthority();
   const scope = currentCreationGit();
   if (!scope) return ensureDir(dir);
   scope.assertConsent();
@@ -115,6 +117,7 @@ async function creationInsideGitRepo(projectPath: string): Promise<boolean> {
  * can come from another agent (#2221).
  */
 function execGitFileAsync(args: string[], cwd: string, maxBuffer?: number, signal?: AbortSignal): Promise<string> {
+  assertHandoffControlAuthority();
   const git = currentCreationGit();
   if (git) return git.run(args, cwd, signal);
   return new Promise((resolve, reject) => {
@@ -126,6 +129,7 @@ function execGitFileAsync(args: string[], cwd: string, maxBuffer?: number, signa
 }
 
 async function ensureDir(dir: string): Promise<void> {
+  assertHandoffControlAuthority();
   await fsp.mkdir(dir, { recursive: true });
 }
 
@@ -813,6 +817,7 @@ const AGENTS_RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 async function renameAgentsFile(from: string, to: string, beforeRename: () => void | Promise<void>): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     await beforeRename();
+    assertHandoffControlAuthority();
     try {
       await fsp.rename(from, to);
       return;
@@ -1278,6 +1283,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
 }
 
 async function writeAgents(projectPath: string, agents: DurableAgentConfig[], deferFlush = false): Promise<void> {
+  assertHandoffControlAuthority();
   let entry = configCache.get(projectPath);
   if (!entry) {
     entry = {
@@ -1840,6 +1846,8 @@ export interface DurableRegistrationLease {
 /** A registration lease with fresh, synchronous primary reads at effect boundaries; never loads the mutable cache. */
 export async function readDurableRegistrationLease(
   projectPath: string, agentId: string, createdAt: string,
+  /** Optional main-owned policy identity, checked in both primary bytes and pending local records. */
+  matches?: (agent: Readonly<DurableAgentConfig>) => boolean,
 ): Promise<DurableRegistrationLease | null> {
   const file = agentsConfigPath(projectPath);
   let handle: fsp.FileHandle | undefined;
@@ -1878,7 +1886,7 @@ export async function readDurableRegistrationLease(
       refused('invalid_primary_records'); return false;
     }
     const agent = parsed.find((record) => record.id === agentId);
-    return !!agent && !isDisposedAgent(agent) && agent.createdAt === createdAt;
+    return !!agent && !isDisposedAgent(agent) && agent.createdAt === createdAt && matches?.(agent) !== false;
   };
   try {
     anchors = await Promise.all(anchorPaths.map((member) => fsp.stat(member, { bigint: true })));
@@ -1909,7 +1917,7 @@ export async function readDurableRegistrationLease(
   const cacheMatches = () => {
     const entry = configCache.get(projectPath);
     const current = entry?.agentsById.get(agentId);
-    return !entry || !!current && !isDisposedAgent(current) && current.createdAt === createdAt;
+    return !entry || !!current && !isDisposedAgent(current) && current.createdAt === createdAt && matches?.(current) !== false;
   };
   const isCurrent = () => {
     if (!active || !valid) return false;
@@ -2807,11 +2815,13 @@ async function mutateAgentRecord(
   const scope = currentCreationGit();
   // Import preparation can invalidate a clean cache; load the mutation snapshot afterward.
   if (scope) await scope.assertCurrent();
+  assertHandoffControlAuthority();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
   if (!agent) return null;
   scope?.assertConsent();
   scope?.assertFilesystem();
+  assertHandoffControlAuthority();
   const before = scope ? cloneAgent(agent) : undefined;
   fn(agent);
   await writeCreationMutation(projectPath, agents, agent, before, activeCreations.get(agentId)?.deferWritesUntilReady);
@@ -2929,6 +2939,7 @@ async function cleanupPartialWorktree(
       }
     }
     try {
+      assertHandoffControlAuthority();
       await fsp.rm(part.wtPath, { recursive: true, force: true });
     } catch {
       // telemetry-exempt: best-effort cleanup; the creation's own failure is what gets reported.
@@ -3049,12 +3060,14 @@ export async function beginDurableCreation(
   const parentAgents = parentProject ? await readAgents(parentProject) : undefined;
 
   await currentCreationGit()?.assertCurrent();
+  assertHandoffControlAuthority();
   await ensureCreationDirectory(clubhouseDir(projectPath));
+  assertHandoffControlAuthority();
   // The Dispatcher's folder is no repo, so it needs no exclude (#2535). An imported checkout
   // got the managed .gitignore block when it was registered, and its Git runs under the importer's
   // pin, so it is left alone. Anywhere else the repository's own exclude file protects Clubhouse's
   // local files; agent creation never edits a tracked .gitignore (#3623).
-  if (!isDispatcherPath(projectPath) && !currentCreationGit()) await ensureLocalExcludes(projectPath);
+  if (!isDispatcherPath(projectPath) && !currentCreationGit()) await ensureLocalExcludes(projectPath, assertHandoffControlAuthority);
 
   // Access (#2761): the caller's level, else the app's Default access.
   const access = accessForNewAgent(params, projectPath);
@@ -3064,6 +3077,7 @@ export async function beginDurableCreation(
 
   // From here until the record is in the cache there is no await, so two
   // creations in this process cannot both claim the same folder or branch.
+  assertHandoffControlAuthority();
   const parentAgentId = params.parentAgentId;
   const problem = creationProblem(projectPath, plan, agents, folderOnDisk, parentAgentId, parentAgents ?? agents);
   if (problem) throw problem;
@@ -3161,8 +3175,10 @@ async function claimAgentFolder(wtPath: string, folder: string): Promise<true> {
   const scope = currentCreationGit();
   const parent = path.dirname(wtPath);
   await ensureCreationDirectory(parent);
+  assertHandoffControlAuthority();
   const identity = scope ? fs.lstatSync(parent) : undefined;
   if (scope) await scope.assertCurrent();
+  assertHandoffControlAuthority();
   try {
     if (scope) {
       scope.assertConsent();
@@ -3196,6 +3212,7 @@ async function runDurableCreation(
     if (options.emitEvents) emitCreationEvent(projectPath, id, stage, startMs, config, reason);
   };
   const checkCancelled = () => {
+    assertHandoffControlAuthority();
     if (signal.aborted) throw new DurableCreationCancelledError();
   };
   /** Update the record; a missing record means it was removed mid-create. */
@@ -3333,6 +3350,7 @@ async function runDurableCreation(
       }
     }
     if (options.inject) {
+      checkCancelled();
       try {
         await options.inject(cloneAgent(initial));
       } catch (err) {

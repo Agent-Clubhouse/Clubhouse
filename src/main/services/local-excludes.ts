@@ -70,7 +70,7 @@ type ExcludeOutcome = 'written' | 'present' | 'skipped';
  * on failure: a folder that is no Git repository, or an exclude file that cannot be
  * written, is logged and left as it is ('skipped'). 'present' means it was already complete.
  */
-async function installLocalExcludes(projectPath: string): Promise<ExcludeOutcome> {
+async function installLocalExcludes(projectPath: string, beforeChange?: () => void): Promise<ExcludeOutcome> {
   try {
     const target = await excludeTarget(projectPath);
     if (!target) return 'skipped';
@@ -91,10 +91,13 @@ async function installLocalExcludes(projectPath: string): Promise<ExcludeOutcome
     if (missing.length === 0) return 'present';
     const lead = content.length > 0 && !content.endsWith('\n') ? '\n' : '';
     const header = present.has(EXCLUDE_HEADER) ? [] : [EXCLUDE_HEADER];
+    beforeChange?.();
     await fsp.mkdir(path.dirname(file), { recursive: true });
+    beforeChange?.();
     await fsp.appendFile(file, `${lead}${[...header, ...missing].join('\n')}\n`);
     return 'written';
   } catch (err) {
+    beforeChange?.(); // A retired guarded creation is a refusal, not a soft exclude failure.
     // telemetry-exempt: a non-Git folder or unwritable exclude file leaves the checkout untouched; logged, never thrown.
     appLog('core:agent-config', 'info', 'Could not update the repository exclude file; left unchanged', {
       meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
@@ -104,8 +107,8 @@ async function installLocalExcludes(projectPath: string): Promise<ExcludeOutcome
 }
 
 /** True when the exclude file was written. */
-export async function ensureLocalExcludes(projectPath: string): Promise<boolean> {
-  return (await installLocalExcludes(projectPath)) === 'written';
+export async function ensureLocalExcludes(projectPath: string, beforeChange?: () => void): Promise<boolean> {
+  return (await installLocalExcludes(projectPath, beforeChange)) === 'written';
 }
 
 const ensured = new Map<string, Promise<ExcludeOutcome>>();

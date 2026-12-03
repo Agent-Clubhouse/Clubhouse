@@ -19,6 +19,7 @@
     "headers": {
       "Access-Control-Allow-Headers": "Authorization, Content-Type",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Cache-Control": "no-store",
       "Connection": "close",
       "Content-Length": "131",
       "Content-Type": "application/json",

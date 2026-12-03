@@ -49,7 +49,7 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
     if (updateMode !== undefined) return { ok: false, error: 'This request is not an update approval.' };
     return answerBrowserEvaluateApproval(requestId, allow, reviewedDigest, assertAuthorized);
   }
-  if (pending?.deleteReview || pending?.remoteCreateReview || pending?.remoteProjectManagement) {
+  if (pending?.deleteReview || pending?.remoteCreateReview || pending?.remoteProjectManagement || pending?.toolName?.startsWith('handoff.by_hand.')) {
     const { surface, actorId } = currentSettingsOrigin();
     if (surface !== 'ui' && !(assertAuthorized && actorId && (surface === 'annex_desktop' || surface === 'mobile'))) {
       return { ok: false, error: 'Only a human approval UI can answer this request.' };
@@ -88,7 +88,7 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
     meta: { agentId: request.agentId, requestId, kind: request.kind, surface: currentSettingsOrigin().surface },
   });
   // These app-owned operations consume the answer on retry; no agent made the call.
-  if (request.remoteCreateReview || request.remoteProjectManagement) return { ok: true };
+  if (request.remoteCreateReview || request.remoteProjectManagement || request.toolName?.startsWith('handoff.by_hand.')) return { ok: true };
   if (!allow) tell(request.agentId, `The user declined ${what(request)}. Don't ask again for the same thing; carry on without it or ask them in your reply.`);
   else if (request.kind === 'call') tell(request.agentId, `The user allowed ${what(request)}. Make the same call again, with the same arguments, to run it once.`);
   else tell(request.agentId, `The user allowed ${what(request)}. You have it now.`);

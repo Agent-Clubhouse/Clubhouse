@@ -19,6 +19,7 @@ import type { ToolGrant } from './tool-grants';
 import type { McpToolResult } from './types';
 import { bindingManager } from './binding-manager';
 import { ImportAgentReceiptError } from '../project-import/types';
+import { getDispatcherState, isDispatcherAgentId } from '../dispatcher/dispatcher-service';
 
 const TOOL = 'create_managed_agent';
 const json = (value: object, isError = false): McpToolResult => ({
@@ -58,6 +59,8 @@ export async function createDispatcherManagedAgent(
     assertFilesystem(): void;
     withCommitScope<T>(config: DurableAgentConfig, operation: () => Promise<T>): Promise<T>;
     preserveOnFailure: true;
+    /** Only the handoff human service supplies saved-actor, exact-call evidence. */
+    handoffByHand?: { approved(): Promise<boolean> };
   },
 ): Promise<McpToolResult> {
   const connect = args.connectToDispatcher === true;
@@ -92,8 +95,10 @@ export async function createDispatcherManagedAgent(
     let config: DurableAgentConfig | undefined;
     let written: ConnectionDirection[] = [];
     try {
-      if (!isDispatcherAgent(actorId)) throw new BootstrapRefused('Only the Dispatcher can create and connect an agent.');
-      const check = checkToolGrant(actorId, grant, args, undefined, await resolveArgTargets(actorId, grant, args));
+      if (scoped?.handoffByHand) {
+        if (!getDispatcherState().enabled || !isDispatcherAgentId(actorId) || !await scoped.handoffByHand.approved()) throw new BootstrapRefused('Handoff helper creation is no longer authorized.');
+      } else if (!isDispatcherAgent(actorId)) throw new BootstrapRefused('Only the Dispatcher can create and connect an agent.');
+      const check = scoped?.handoffByHand ? { ok: true as const } : checkToolGrant(actorId, grant, args, undefined, await resolveArgTargets(actorId, grant, args));
       if (check.ok === false) {
         if (check.reason !== 'ask_first') throw new BootstrapRefused(check.message);
         if (!scoped) {

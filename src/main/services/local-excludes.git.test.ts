@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -10,6 +11,10 @@ import * as path from 'path';
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('fs/promises', async original => {
+  const native = await original<typeof import('fs/promises')>();
+  return { ...native, mkdir: vi.fn(native.mkdir) };
+});
 
 import { CLUBHOUSE_LOCAL_PATTERNS, ensureLocalExcludes, ensureLocalExcludesOnce, resetLocalExcludesForTests } from './local-excludes';
 
@@ -226,4 +231,18 @@ describe('ensureLocalExcludes (#3623)', () => {
     await ensureLocalExcludesOnce(project);
     expect(linesOf(path.join(info, 'exclude'))).toEqual(expect.arrayContaining(CLUBHOUSE_LOCAL_PATTERNS));
   });
+});
+
+it('refuses a guarded creation exclude append when authority retires after mkdir', async () => {
+  const project = repo('guarded');
+  const file = path.join(project, '.git', 'info', 'exclude'), before = fs.readFileSync(file, 'utf8');
+  let live = true;
+  const mkdir = fsp.mkdir;
+  const spy = vi.spyOn(fsp, 'mkdir').mockImplementationOnce(async (...args: Parameters<typeof fsp.mkdir>) => {
+    const result = await mkdir(...args); live = false; return result;
+  });
+  try {
+    await expect(ensureLocalExcludes(project, () => { if (!live) throw new Error('controller retired'); })).rejects.toThrow('controller retired');
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  } finally { spy.mockRestore(); }
 });

@@ -8,6 +8,8 @@ const libraryReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-managed-library-host', () => ({ createAnnexManagedLibraryRead: () => libraryReadFixture.read }));
 const appDefaultsReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-agent-app-defaults-host', () => ({ createAnnexAgentAppDefaultsRead: () => appDefaultsReadFixture.read }));
+import { runMobileHandoff } from './mobile-handoffs';
+vi.mock('./mobile-handoffs', () => ({ runMobileHandoff: vi.fn() }));
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { runtimeSwitchErrorDetails } from './agent-runtime-switch-errors';
 import { operationIntentHash } from './operation-receipts';
@@ -7605,6 +7607,40 @@ describe('annex-server', () => {
         expect(replacements).toBe(1);
         expect(effects).toBe(0);
       } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
+
+    describe('PHONE14 original human handoff authority', () => {
+      it.each(['session', 'saved'] as const)('retires equal-scalar %s renewal across receiving-helper preparation', async mode => {
+        annexServer.stop(); await startServer();
+        const phone = device(), saved = mode === 'saved';
+        expect((await pair(phone, { pairingMode: saved ? 'persistent' : 'session' })).status).toBe(200);
+        const effective = () => annexServer.sessionOnlyPeers().find(peer => peer.fingerprint === phone.fingerprint) ?? peers.get(phone.fingerprint)!;
+        const original = effective();
+        const capabilities = await call('GET', '/api/v1/mobile/capabilities', phone);
+        let entered!: () => void, release!: () => void, effects = 0;
+        const admitted = new Promise<void>(resolve => { entered = resolve; });
+        const held = new Promise<void>(resolve => { release = resolve; });
+        vi.mocked(runMobileHandoff).mockImplementationOnce(async (_command, current) => {
+          entered(); await held; current(); effects++;
+          return { content: [{ type: 'text', text: '{}' }] };
+        });
+        const command = { version: 1, epoch: capabilities.body.epoch, commandId: `phone14-${mode}`, type: 'handoff.respond',
+          agentId: 'sleeping-dispatcher', id: '17551191-93a4-4c8b-82d2-22629701d891', accept: true, target_agent: 'new_helper' };
+        const pending = call('POST', '/api/v1/mobile/commands', phone, command);
+        try {
+          await admitted;
+          annexServer.regeneratePin();
+          expect((await pair(phone, { pairingMode: saved ? 'persistent' : 'session' })).status).toBe(200);
+          effective().pairedAt = original.pairedAt; // Identical scalar trust is still a new human lifetime.
+          release();
+          const response = await pending;
+          expect(response.status).toBe(403); expect(effects).toBe(0);
+          expect(response.body.status).not.toBe('completed');
+          const replay = await call('POST', '/api/v1/mobile/commands', phone, command);
+          expect(replay.body.status).not.toBe('completed');
+          expect(effects).toBe(0);
+        } finally { release(); await pending; }
+      });
     });
 
     describe('PHONE11 original human pairing lifetime', () => {
@@ -17142,5 +17178,26 @@ describe('annex-server chat status push', () => {
     } finally {
       annexServer._testing.trackedQuickAgents.delete('chat_a');
     }
+  });
+});
+
+
+describe('PHONE-14 host handoff command dispatch', () => {
+  it.each(['handoff.offer', 'handoff.respond', 'handoff.cancel'] as const)('dispatches %s with the authenticated controller guard', async type => {
+    const input = { version: 1 as const, commandId: 'handoff', epoch: 'host', type, agentId: 'sender',
+      to: 'receiver', task: 'Task', brief: 'Brief', mode: 'worktree' as const,
+      id: '17551191-93a4-4c8b-82d2-22629701d891', accept: true };
+    const current = vi.fn();
+    const result = { content: [{ type: 'text' as const, text: 'host outcome' }] };
+    vi.mocked(runMobileHandoff).mockResolvedValueOnce(result);
+    expect(await annexServer._testing.runMobileCommand(input, current, 'paired-phone')).toEqual(result);
+    expect(runMobileHandoff).toHaveBeenLastCalledWith(input, current, expect.any(String));
+  });
+  it('refuses a revoked controller before handoff dispatch', async () => {
+    const calls = vi.mocked(runMobileHandoff).mock.calls.length;
+    await expect(annexServer._testing.runMobileCommand({ version: 1, epoch: 'host', commandId: 'cancel',
+      type: 'handoff.cancel', agentId: 'sender', id: '17551191-93a4-4c8b-82d2-22629701d891' },
+    () => { throw new Error('revoked'); }, 'paired-phone')).rejects.toThrow('revoked');
+    expect(vi.mocked(runMobileHandoff).mock.calls.length).toBe(calls);
   });
 });
