@@ -1,6 +1,6 @@
 ---
 name: prepare-beta
-description: Prepare a beta prerelease by analyzing commits since the last tag, classifying changes, proposing version + release notes, and opening a version bump PR for the preview channel
+description: Prepare a beta prerelease by analyzing commits since the last stable tag, classifying changes, proposing version + release notes, and opening a version bump PR for the preview channel
 ---
 
 # Prepare Beta Skill
@@ -8,6 +8,18 @@ description: Prepare a beta prerelease by analyzing commits since the last tag, 
 Automates the beta prerelease preparation workflow. A beta publishes to the preview update channel so testers can validate before a stable release. The pipeline is tag-driven: a `-beta.N` tag (e.g., `v0.34.0-beta.1`) triggers a preview build.
 
 Beta versions use proper semver prerelease format (`0.34.0-beta.1`) and support multiple iterations (`beta.1` → `beta.2` → … → stable) without consuming version numbers.
+
+## Scope, evidence and user-only GO
+
+Freeze the candidate SHA and included PRs before drafting. Record each run’s steps, commands, observed SHAs, checks, failures, rerun justification and outstanding acceptance in the preparation report, outside the public bump PR body. Use public product language only: no private names or external links in notes. Carry a `# Known limits` section for concrete limitations and pending acceptance.
+
+Never bump, tag or publish without the user’s explicit GO. A preparation request or approval of wording is not GO. After the bump merges, verify main CI is green on the exact bump merge commit, not a later head, before presenting tag commands. At most one rerun is allowed, only for a demonstrated known-flaky test (for example the Windows Settings test); otherwise stop and fix the failure.
+
+Present this block to the user before release execution:
+
+> USER-ONLY GO: Confirm the exact version, scope, notes and bump commit. Pushing the signed tag publishes immediately: the release environment has no approval gate. Only you run the tag/push commands after exact-commit main CI is green. The agent never tags or publishes.
+
+Return to standby following the managed Identity block (“return to your standby branch”).
 
 ## Prerequisites
 
@@ -24,22 +36,11 @@ Beta versions use proper semver prerelease format (`0.34.0-beta.1`) and support 
 
 2. **Read current version** from `package.json` (the `"version"` field).
 
-3. **Find the last tagged release** (stable, beta, or legacy RC):
-   ```bash
-   git tag --list 'v*' --sort=-v:refname | head -5
-   ```
-   Identify the most recent tag. This is the baseline. All commits between this tag and `HEAD` are candidates.
+3. **Freeze scope:** record the candidate main SHA, included PRs, previous stable tag and previous beta tag for this base. Do not absorb later merges silently; reopen scope review if the candidate changes.
 
-4. **Check for existing beta tags on the same base version.** If the last tag is a beta (e.g., `v0.34.0-beta.1`), subsequent betas should increment the beta number (e.g., `v0.34.0-beta.2`) rather than bump the base version — unless new features or fixes have landed since the last beta.
+4. **Read the previous stable release and every beta for this base**, using read-only `gh release list` and `gh release view`. The stable tag is the baseline for the full running log. The previous beta is only the baseline for “New in this beta”. Keep the same base across beta iterations.
 
-5. **Collect commits since the last tag:**
-   ```bash
-   git log <last-tag>..HEAD --oneline --no-merges
-   ```
-   Also collect the full messages for classification:
-   ```bash
-   git log <last-tag>..HEAD --format='%H %s' --no-merges
-   ```
+5. **Collect both ranges**, with `git log <previous-stable>..<candidate> --format='%H %s' --no-merges` and `git log <previous-beta>..<candidate> --format='%H %s' --no-merges`. Read diffs where needed. Reconcile the full range against prior notes so earlier content is retained and expanded.
 
 ## Phase 2: Classify Commits
 
@@ -85,7 +86,7 @@ Determine the base version first, then apply the beta suffix:
 **Beta increment rules:**
 - If no existing beta tags for this base version → `<base>-beta.1`
 - If there are existing beta tags (e.g., `v0.34.0-beta.1` already exists) and the last tag is a beta for the same base → increment: `<base>-beta.2`
-- If the last tag was a beta but new commits warrant a different base version (e.g., new features requiring a minor bump beyond the beta's base) → start fresh at `<new-base>-beta.1`
+- Keep the base version throughout its beta cycle; a different base requires a user-owned scope decision.
 
 The beta tag will be `v<version>` (e.g., `v0.34.0-beta.1`).
 
@@ -96,40 +97,31 @@ A brief phrase (not a full sentence, no period) capturing the marquee theme. Gui
 - If multiple features, generalize: `"Plugin System & Agent Improvements"`
 - If only fixes/internals: `"Bug Fixes & Performance Improvements"`
 
-### Release Notes Table
+### Running release log
 
-Present a markdown table:
+Each beta carries ONE expanding “since last stable” log for its base version. Preserve earlier beta content, merge related fixes into their feature descriptions and expand scope as it grows. Titles and entries may move from minor to moderate prominence as scope grows; never replace the log with only the latest delta. Keep the existing New Features, Bug Fixes and Improvements groups.
 
-```
-| Type | Description |
-|------|-------------|
-| Feature | ... |
-| Bug Fix | ... |
-| Internal | ... |
-```
+Start the extracted notes with `## New in this beta`, above `# New Features`, with 3–6 short bullets covering this beta’s new features and notable fixes. It is a standalone summary, never nested inside New Features. Follow with a short “Cumulative changes since last stable (v<stable>).” intro, then `# New Features`, `# Bug Fixes`, `# Improvements`, and `# Known limits`, each cumulative since stable. Carry unresolved limits forward and remove only with evidence. The shared release-notes validator used by release.yml and republish-notes.yml accepts this first heading; preserve the `Release: <title>` first line in the bump PR body.
 
-- **Non-User** items are excluded from this table.
-- **Internal** items, including runtime-critical dependency bumps, are included in the table but excluded from the release title.
-- If a category is empty, omit its rows entirely.
-- Descriptions should be user-friendly, concise, and written in past tense.
+No private project names or external links in public notes. Keep raw commits and run evidence in the private preparation report.
 
 ### Raw Commit List
 
-Below the table, show the full raw commit list (one-liners) with their classifications for transparency.
+In the private preparation report, show the full raw commit list (one-liners) with their classifications for transparency.
 
 ### Ask for Feedback
 
 Use `AskUserQuestion` or direct prompting to ask the user:
 - Is the version correct?
 - Is the release title good?
-- Any edits to the release notes table?
+- Any edits to the running release log?
 - Ready to proceed?
 
-Iterate until the user confirms. Do not proceed to Phase 5 until explicit confirmation.
+Iterate until the user confirms. Do not proceed to Phase 5 until explicit user GO.
 
 ## Phase 5: Create Version Bump PR
 
-Once the user confirms:
+Only after the user explicitly says GO for the exact version, scope, title and notes:
 
 1. **Create branch:**
    ```bash
@@ -159,15 +151,24 @@ Once the user confirms:
    ```markdown
    Release: <Release Title>
 
+   ## New in this beta
+   - New feature since the previous beta
+   - Notable fix since the previous beta
+   - Another noteworthy change since the previous beta
+
+   Cumulative changes since last stable (v<stable>).
+
    # New Features
-   - Description A from the confirmed table
-   - Description B from the confirmed table
+   - Retained and expanded feature entries from all betas of this base
 
    # Bug Fixes
-   - Description C from the confirmed table
+   - Cumulative fixes since stable
 
    # Improvements
-   - Description D from the confirmed table
+   - Cumulative improvements since stable
+
+   # Known limits
+   - Concrete limits and outstanding acceptance
    ```
 
    Section mapping:
@@ -209,7 +210,7 @@ If `git log` listed any commits, warn the user: `main` has moved past the bump c
 
 The tag must be signed (`-s`); the pipeline rejects unsigned tags. Pushing it triggers the preview release pipeline: builds are published to the preview channel (`preview.json`) and the GitHub release is marked as a prerelease.
 
-If notes need fixing after a release has shipped, use the **Republish Release Notes** workflow (`.github/workflows/republish-notes.yml`) instead of cutting a new version.
+If shipped notes need correction, report the proposed correction to the user. Do not dispatch a publishing workflow yourself.
 
 ### Stable Promotion (run after beta validation)
 
@@ -234,7 +235,7 @@ git checkout <agent-name>/standby
 2. **Never propose a major version bump.**
 3. **Non-User changes never appear in the release title, release notes table, or PR body.**
 4. **Internal changes appear in the table and PR body (as "Improvements") but not in the release title.**
-5. **The PR body format is load-bearing** — the release pipeline parses `Release: <title>` from the first line and the section content as release notes. Do not add extra markdown, emoji, test plans, or co-authored-by lines to the PR body. The pipeline fails unless the notes start with `# New Features`, `# Bug Fixes` or `# Improvements`, and fails on PR-description content such as `Fixes #N`, `## Validation`, `npm run` or checklists.
+5. **The PR body format is load-bearing** — the release pipeline parses `Release: <title>` from the first line and the section content as release notes. Do not add extra markdown, emoji, test plans, or co-authored-by lines to the PR body. The pipeline fails unless the notes start with `## New in this beta`, `# New Features`, `# Bug Fixes` or `# Improvements`, and fails on PR-description content such as `Fixes #N`, `## Validation`, `npm run` or checklists.
 6. **Version bump commits from previous releases must be skipped** during classification.
 7. **Iterate with the user** — do not open the PR until the user explicitly confirms the version, title, and notes.
 8. **The full version including `-beta.N` is stored in `package.json`** — the release pipeline verifies the tag version matches `package.json` for beta tags (unlike legacy RC tags which skipped this check).

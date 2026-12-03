@@ -17,6 +17,22 @@ import {
 const NOTES = '# New Features\n- Added a thing\n\n# Bug Fixes\n- Fixed a thing';
 const BUMP_BODY = `Release: Big Release\n\n${NOTES}\n`;
 
+it('preserves the repository beta running-log example through extraction and manifests', () => {
+  // The repository skill is the input artifact whose published example must survive extraction.
+  // eslint-disable-next-line no-restricted-syntax
+  const skill = fs.readFileSync(path.resolve('.clubhouse/parts/skills/prepare-beta/SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
+  const body = skill.split('   ```markdown\n')[1].split('   ```')[0].replace(/^ {3}/gm, '');
+  const parsed = parsePrBody(body);
+  expect(validateNotes(parsed.notes)).toEqual([]);
+  expect(parsed.notes).toContain('## New in this beta');
+  expect(parsed.notes).toContain('Cumulative changes since last stable');
+  expect(parsed.notes.indexOf('## New in this beta')).toBeLessThan(parsed.notes.indexOf('# New Features'));
+  const manifest = rewriteManifest(JSON.stringify({ version: '0.43.0-beta.9', releaseNotes: '', releaseMessage: '' }), {
+    version: '0.43.0-beta.9', notes: parsed.notes, message: parsed.message,
+  });
+  expect(JSON.parse(manifest.text).releaseNotes).toBe(parsed.notes);
+});
+
 /** A scratch repo whose commits are squash merges onto main, like the real one. */
 class Repo {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-notes-'));
@@ -224,7 +240,7 @@ describe('release-notes', () => {
     });
 
     it('rejects notes that do not open with a known heading', () => {
-      expect(validateNotes('## Summary\nStuff')[0]).toMatch(/must start with "# New Features"/);
+      expect(validateNotes('## Summary\nStuff')[0]).toMatch(/must start with "## New in this beta", "# New Features"/);
       expect(validateNotes('Release: oops\n# Bug Fixes')[0]).toMatch(/must start with/);
     });
 

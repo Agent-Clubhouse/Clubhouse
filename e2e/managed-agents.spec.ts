@@ -44,6 +44,7 @@ function makeProject(): string {
   const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'managed-e2e-')), 'managed-project');
   fs.mkdirSync(path.join(dir, '.clubhouse'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.clubhouse', 'agents.json'), '[]');
+  fs.cpSync(path.resolve('.clubhouse/parts/skills'), path.join(dir, '.clubhouse/parts/skills'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'README.md'), '# managed agents e2e\n');
   const env = { ...process.env, GIT_AUTHOR_NAME: 'E2E', GIT_AUTHOR_EMAIL: 'e2e@test.local', GIT_COMMITTER_NAME: 'E2E', GIT_COMMITTER_EMAIL: 'e2e@test.local' };
   execSync('git init -q && git add -A && git commit -qm init', { cwd: dir, env, stdio: 'pipe' });
@@ -123,6 +124,13 @@ test('parts library, New agent from a template, its builder pages and Preview, t
   await openAgentSettingsPage(w, 'instructions');
   const blocks = w.locator('[data-testid="agent-settings-page-instructions"] [data-testid="managed-block"]');
   await expect.poll(() => blocks.evaluateAll((els) => els.map((el) => el.getAttribute('data-block-id')))).toEqual(TEMPLATE_BLOCKS);
+
+  // Builder discovers the actual release parts checked into this repository.
+  await openAgentSettingsPage(w, 'skills');
+  const repoParts = w.locator('[data-testid="managed-project-parts-skill"]');
+  for (const name of ['prepare-beta', 'prepare-release']) {
+    await expect(repoParts.locator(`[data-key="skill:${name}"]`)).toContainText(name);
+  }
 
   // Preview shows the composed text with the wildcards filled.
   await openAgentSettingsPage(w, 'preview');

@@ -24,7 +24,7 @@ export const CHAT_SHARDS = {
     'chat-rich/media-images.spec.ts',
     'chat-rich/providers.spec.ts',
     'dispatcher-setup.spec.ts',
-    'managed-agents.spec.ts',
+    'managed-agents.spec.ts', // Includes the checked-in prepare-* repository parts in Builder.
   ],
   3: [
     'chat-rich/composer-blocks.spec.ts',

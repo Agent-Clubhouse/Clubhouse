@@ -4,11 +4,6 @@ import { listOrphanedPluginIds } from './plugin-discovery';
 
 const PLUGIN_INSTRUCTION_REGEX = /<!-- plugin:([^:]+):start -->([\s\S]*?)<!-- plugin:\1:end -->/g;
 const PLUGIN_PERM_REGEX = /\/\* plugin:([^ ]+) \*\//;
-/** Default skill names shipped by Clubhouse */
-const BUILT_IN_SKILL_NAMES = new Set([
-  'mission', 'create-pr', 'go-standby', 'build', 'test', 'lint', 'validate-changes',
-]);
-
 /**
  * Parse plugin ID from a `plugin-{id}-{name}` prefixed string.
  * Returns the plugin ID or null if not plugin-prefixed.
@@ -79,8 +74,6 @@ export async function getProjectConfigBreakdown(
     let provenance: ConfigProvenance;
     if (pluginId) {
       provenance = { source: 'plugin', pluginId };
-    } else if (BUILT_IN_SKILL_NAMES.has(skill.name)) {
-      provenance = { source: 'built-in' };
     } else {
       provenance = { source: 'user' };
     }
