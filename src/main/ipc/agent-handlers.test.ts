@@ -383,6 +383,29 @@ describe('agent-handlers', () => {
     expect(result).toEqual({ id: 'agent-1', model: 'default', access: 'ask' });
   });
 
+  it('saves an existing sleeping agent Context to disk without lifecycle effects, and prepares that tier for its next wake (#4297)', async () => {
+    const fs = await import('fs/promises');
+    const native = await vi.importActual<typeof import('../services/agent-config')>('../services/agent-config');
+    const { contextWindowForLaunch } = await import('../services/context-window');
+    const root = await fs.mkdtemp(nodePath.join(os.tmpdir(), 'context-ipc-'));
+    const primary = nodePath.join(root, '.clubhouse', 'agents.json');
+    const offered = { configurable: true, kind: 'tier', label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] };
+    const previousProvider = vi.mocked(agentSystem.resolveOrchestrator).getMockImplementation()!;
+    vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({ id: 'copilot-cli', getContextWindowOptions: async () => offered } as never);
+    await fs.mkdir(nodePath.dirname(primary), { recursive: true });
+    await fs.writeFile(primary, JSON.stringify([{ id: 'sleeper', name: 'Sleeper', color: 'indigo', createdAt: '2026-12-03', orchestrator: 'copilot-cli', model: 'exact' }]));
+    vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(native.updateDurableConfig);
+    try {
+      await handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!({}, root, 'sleeper', { contextWindow: 'long_context' });
+      const saved = JSON.parse(await fs.readFile(primary, 'utf8'))[0];
+      expect(saved.contextWindow).toBe('long_context');
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+      expect(agentSystem.killAgent).not.toHaveBeenCalled();
+      expect(await contextWindowForLaunch(root, saved.orchestrator, saved.id, saved.model, saved.contextWindow)).toEqual({ value: 'long_context' });
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    } finally { vi.mocked(agentSystem.resolveOrchestrator).mockImplementation(previousProvider); native.clearAgentConfigCache(); await fs.rm(root, { recursive: true, force: true }); }
+  });
+
   it('UPDATE_DURABLE_CONFIG delegates to agentConfig.updateDurableConfig', async () => {
     const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
     await handler({}, '/project', 'agent-1', { model: 'opus' });

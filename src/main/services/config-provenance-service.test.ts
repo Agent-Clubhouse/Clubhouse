@@ -195,7 +195,7 @@ describe('config-provenance-service', () => {
       expect(bd.skills).toHaveLength(3);
 
       const missionSkill = bd.skills.find((s) => s.label === 'mission');
-      expect(missionSkill?.provenance).toEqual({ source: 'built-in' });
+      expect(missionSkill?.provenance).toEqual({ source: 'user' });
 
       const pluginSkill = bd.skills.find((s) => s.label === 'plugin-hub-tools');
       expect(pluginSkill?.provenance).toEqual({ source: 'plugin', pluginId: 'hub' });

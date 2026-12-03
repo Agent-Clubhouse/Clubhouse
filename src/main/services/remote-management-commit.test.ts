@@ -5,7 +5,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ dir: '', controller: 'sender', paused: false }));
+const state = vi.hoisted(() => ({ dir: '', controller: 'sender', paused: false, grantsOff: false }));
 vi.mock('fs/promises', async original => {
   const actual = await original<typeof import('fs/promises')>();
   return { ...actual, writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename) };
@@ -14,7 +14,7 @@ vi.mock('electron', async original => ({ ...await original<typeof import('electr
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => state.dir }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./dispatcher/dispatcher-service', () => ({
-  getDispatcherAgentId: () => 'controller', isDispatcherEnabled: () => true, onDispatcherChanged: () => () => {},
+  getDispatcherAgentId: () => 'controller', getDispatcherChatAgentId: () => 'controller-chat', isDispatcherEnabled: () => true, onDispatcherChanged: () => () => {},
   getDispatcherPath: () => state.dir, getDispatcherChatPath: () => state.dir,
   isDispatcherChatAgentId: () => false, isDispatcherPath: (value: string) => value === state.dir, isDispatcherAgentId: (id: string) => id === 'controller',
 }));
@@ -25,7 +25,7 @@ vi.mock('./clubhouse-mcp/mcp-call-gate', async original => ({
   ...await original<typeof import('./clubhouse-mcp/mcp-call-gate')>(), mcpCallAccess: () => 'open',
 }));
 vi.mock('./clubhouse-mcp/grant-check', async original => ({
-  ...await original<typeof import('./clubhouse-mcp/grant-check')>(), checkToolGrant: () => ({ ok: true }),
+  ...await original<typeof import('./clubhouse-mcp/grant-check')>(), checkToolGrant: () => state.grantsOff ? ({ ok: false, reason: 'no_grant', message: 'Fixture authority retired' }) : ({ ok: true }),
 }));
 vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => true, captureControllerPublication: () => ({ current: () => true }) }));
 vi.mock('./dispatcher-federation', () => ({ onFederationControllersChanged: () => () => {}, remoteFederationController: () => ({ agentId: state.controller }) }));
@@ -37,11 +37,19 @@ vi.mock('./dispatcher-federation-runtime', () => ({
   countFederatedDuplicate: vi.fn(), federatedRequests: () => router,
   receiveFederatedNewsCause: vi.fn(), receiveFederatedRequest: vi.fn(),
 }));
+
+const contextRuntime = vi.hoisted(() => ({ spawn: vi.fn(), kill: vi.fn() }));
+vi.mock('./agent-system', () => ({
+  isAgentRunning: () => false, spawnAgent: contextRuntime.spawn, killAgent: contextRuntime.kill,
+  resolveOrchestrator: async () => ({ id: 'copilot-cli', getContextWindowOptions: async () => ({ configurable: true, kind: 'tier', label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] }) }),
+}));
+
 import { federationReceiver } from './dispatcher-federation-receiver';
 import { clearAgentConfigCache } from './agent-config';
 import * as projectStore from './project-store';
 import { agentRegistry } from './agent-registry';
 import { _resetForTesting, callTool } from './clubhouse-mcp/tool-registry';
+import { registerAgentContextTools } from './clubhouse-mcp/tools/agent-context-tools';
 import { registerAppearanceTools } from './clubhouse-mcp/tools/appearance-tools';
 import { registerProjectAddTools } from './clubhouse-mcp/tools/project-add-tools';
 import { registerProjectCloseTools } from './clubhouse-mcp/tools/project-close-tools';
@@ -49,11 +57,11 @@ const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'
 let store: string;
 beforeEach(async () => {
   state.dir = await actual.mkdtemp(path.join(os.tmpdir(), 'remote-commit-'));
-  state.controller = 'sender'; state.paused = false;
+  state.controller = 'sender'; state.paused = false; state.grantsOff = false;
   store = path.join(state.dir, 'projects.json');
   await actual.writeFile(store, JSON.stringify({ version: 1, projects: [{ id: 'p', name: 'Original', path: path.join(state.dir, 'project') }] }));
   vi.mocked(fsp.writeFile).mockImplementation(actual.writeFile); vi.mocked(fsp.rename).mockImplementation(actual.rename);
-  vi.clearAllMocks(); _resetForTesting(); registerAppearanceTools(); registerProjectAddTools(); registerProjectCloseTools();
+  vi.clearAllMocks(); _resetForTesting(); registerAgentContextTools(); registerAppearanceTools(); registerProjectAddTools(); registerProjectCloseTools();
   agentRegistry.register('controller', { projectPath: state.dir, runtime: 'chat', orchestrator: 'claude-code', nonce: 'original' });
 });
 afterEach(async () => { clearAgentConfigCache(); agentRegistry.untrack('controller'); await actual.rm(state.dir, { recursive: true, force: true }); });
@@ -203,4 +211,47 @@ it('a refused close keeps the original icon and a refused reopen keeps the exact
   expect(await actual.readFile(store, 'utf8')).toBe(closed);
   expect(await actual.readFile(path.join(state.dir, sidecar), 'utf8')).toBe(settings);
   expect(await actual.readFile(path.join(icons, saved))).toEqual(png);
+});
+
+it.each([false, true])('MCP Context save uses the same persisted no-wake writer on local/host calls (remote=%s) (#4297)', async remote => {
+  const project = path.join(state.dir, 'project'), primary = path.join(project, '.clubhouse', 'agents.json');
+  await actual.mkdir(path.dirname(primary), { recursive: true });
+  await actual.writeFile(primary, JSON.stringify([{ id: 'sleeper', name: 'Sleeper', color: 'indigo', createdAt: '2026-12-03', orchestrator: 'copilot-cli', model: 'exact' }]));
+  const args = { agent: 'sleeper', context_window: 'long_context' };
+  const result = remote ? await federationReceiver.receive({ origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender', agentName: 'Sender' }, targetId: 'controller', deliveryId: 'context-call', cause: { rootId: 'root', depth: 0 }, tool: 'set_agent_context_window', args }) : await callTool('controller', 'set_agent_context_window', args);
+  expect(result.isError, JSON.stringify(result)).not.toBe(true);
+  const saved = JSON.parse(await actual.readFile(primary, 'utf8'))[0];
+  expect(saved.contextWindow).toBe('long_context');
+  expect(contextRuntime.spawn).not.toHaveBeenCalled(); expect(contextRuntime.kill).not.toHaveBeenCalled();
+  const { contextWindowForLaunch } = await import('./context-window');
+  expect(await contextWindowForLaunch(project, saved.orchestrator, saved.id, saved.model, saved.contextWindow)).toEqual({ value: 'long_context' });
+});
+
+it.each(['controller', 'grant'] as const)('MCP Context save refuses a %s retirement after staging the real primary (#4297)', async change => {
+  const project = path.join(state.dir, 'project'), primary = path.join(project, '.clubhouse', 'agents.json');
+  await actual.mkdir(path.dirname(primary), { recursive: true });
+  await actual.writeFile(primary, JSON.stringify([{ id: 'sleeper', name: 'Sleeper', color: 'indigo', createdAt: '2026-12-03', orchestrator: 'copilot-cli', model: 'exact' }]));
+  const before = await actual.readFile(primary, 'utf8'); let staged = false;
+  vi.mocked(fsp.writeFile).mockImplementation(async (...args) => {
+    await actual.writeFile(...args);
+    if (String(args[0]).includes('agents.json.tmp.')) {
+      staged = true;
+      if (change === 'controller') state.controller = 'replacement'; else state.grantsOff = true;
+    }
+  });
+  const result = await federationReceiver.receive({ origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender', agentName: 'Sender' }, targetId: 'controller', deliveryId: 'retired-context', cause: { rootId: 'root', depth: 0 }, tool: 'set_agent_context_window', args: { agent: 'sleeper', context_window: 'long_context' } });
+  expect(staged).toBe(true); expect(result.isError).toBe(true);
+  expect(await actual.readFile(primary, 'utf8')).toBe(before);
+  expect(contextRuntime.spawn).not.toHaveBeenCalled(); expect(contextRuntime.kill).not.toHaveBeenCalled();
+});
+
+it('MCP Context save refuses an unoffered tier before changing the sleeping target primary (#4297)', async () => {
+  const project = path.join(state.dir, 'project'), primary = path.join(project, '.clubhouse', 'agents.json');
+  await actual.mkdir(path.dirname(primary), { recursive: true });
+  await actual.writeFile(primary, JSON.stringify([{ id: 'sleeper', name: 'Sleeper', color: 'indigo', createdAt: '2026-12-03', orchestrator: 'copilot-cli', model: 'exact' }]));
+  const before = await actual.readFile(primary, 'utf8');
+  const result = await callTool('controller', 'set_agent_context_window', { agent: 'sleeper', context_window: 'guessed-tier' });
+  expect(result.isError).toBe(true);
+  expect(await actual.readFile(primary, 'utf8')).toBe(before);
+  expect(contextRuntime.spawn).not.toHaveBeenCalled();
 });

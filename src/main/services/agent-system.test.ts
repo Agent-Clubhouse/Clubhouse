@@ -843,6 +843,14 @@ describe('agent-system', () => {
       };
       afterEach(() => { mockContextWindowForLaunch.mockReset(); mockGetDurableConfig.mockReset(); });
 
+      it('forwards a saved named Context tier on the next explicit wake without converting it to a token limit (#4297)', async () => {
+        mockGetDurableConfig.mockResolvedValue({ id: 'agent-1', orchestrator: 'copilot-cli', model: 'exact', contextWindow: 'long_context' });
+        mockContextWindowForLaunch.mockResolvedValue({ value: 'long_context' });
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' });
+        expect(mockContextWindowForLaunch).toHaveBeenCalledWith('/my/project', expect.any(String), 'agent-1', expect.anything(), 'long_context');
+        expect(mockProvider.buildSpawnCommand).toHaveBeenLastCalledWith(expect.objectContaining({ contextWindow: 'long_context' }));
+      });
+
       it('passes both when the choice applies', async () => {
         mockContextWindowForLaunch.mockResolvedValue({ value: '500000' });
         await spawnWith();

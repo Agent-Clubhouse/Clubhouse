@@ -1,3 +1,4 @@
+import { registerAgentContextTools } from './agent-context-tools';
 import { registerAnnexPeerReportTools } from './annex-peer-report-tools';
 /**
  * Registers every Clubhouse MCP tool, as the app does at startup. One list,
@@ -44,6 +45,7 @@ import { registerAnnexNetworkTools } from './annex-network-tools';
 import { registerAnnexStatusTools } from './annex-status-tools';
 
 export function registerClubhouseMcpTools(): void {
+  registerAgentContextTools();
   registerHandoffCapacityTools();
   registerHandoffTools();
   registerHandoffArtifactTools();
