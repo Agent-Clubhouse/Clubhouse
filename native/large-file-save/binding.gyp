@@ -38,14 +38,15 @@
             ],
             "msvs_settings": {
               "VCCLCompilerTool": {
-                "ExceptionHandling": 1,
-                "AdditionalOptions": [
-                  "/std:c++17"
-                ]
+                "ExceptionHandling": 1
               }
             },
             "defines": [
-              "_WIN32_WINNT=0x0A00"
+              "_WIN32_WINNT=0x0A00",
+              "_HAS_EXCEPTIONS=1"
+            ],
+            "defines!": [
+              "_HAS_EXCEPTIONS=0"
             ]
           }
         ]

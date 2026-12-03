@@ -142,11 +142,11 @@ napi_value stat_value(napi_env env, OwnedHandle h) {
   property(env, result, "nodeDev", text(env, std::to_string(s.node.dwVolumeSerialNumber))); property(env, result, "nodeIno", text(env, std::to_string(nodeIno)));
   const auto ms = [](LARGE_INTEGER value) { const auto unixTime = value.QuadPart - 116444736000000000LL; return static_cast<double>(unixTime / 10000000) * 1000 + static_cast<double>(unixTime % 10000000) / 10000; };
   property(env, result, "mtimeMs", number(env, ms(s.basic.LastWriteTime))); property(env, result, "ctimeMs", number(env, ms(s.basic.ChangeTime))); property(env, result, "atimeMs", number(env, ms(s.basic.LastAccessTime))); property(env, result, "birthtimeMs", number(env, ms(s.basic.CreationTime)));
-  property(env, result, "identity", text(env, s.identity)); property(env, result, "witness", text(env, s.witness)); property(env, result, "owned", boolean(env, EqualSid(permissions.owner, reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid) || EqualSid(permissions.owner, reinterpret_cast<const TOKEN_OWNER*>(owner.data())->Owner)));
-  property(env, result, "privateAccess", boolean(env, restricted_acl(permissions, true))); property(env, result, "safeParent", boolean(env, restricted_acl(permissions, false))); return result;
+  property(env, result, "identity", text(env, s.identity)); property(env, result, "witness", text(env, s.witness)); property(env, result, "owned", save_native::boolean(env, EqualSid(permissions.owner, reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid) || EqualSid(permissions.owner, reinterpret_cast<const TOKEN_OWNER*>(owner.data())->Owner)));
+  property(env, result, "privateAccess", save_native::boolean(env, restricted_acl(permissions, true))); property(env, result, "safeParent", save_native::boolean(env, restricted_acl(permissions, false))); return result;
 }
-#define CALLBACK(name, count, ...) static napi_value name(napi_env env, napi_callback_info info) { return call(env, [&]() -> napi_value { Arguments a(env, info, count); __VA_ARGS__ }); }
-CALLBACK(openRoot, 2,
+#define SAVE_NATIVE_CALLBACK(name, count, ...) static napi_value name(napi_env env, napi_callback_info info) { return call(env, [&]() -> napi_value { Arguments a(env, info, count); __VA_ARGS__ }); }
+SAVE_NATIVE_CALLBACK(openRoot, 2,
   const auto root = wide(env, a[0], 3); if (root.size() != 3 || root[1] != L':' || root[2] != L'\\' || !(root[0] >= L'A' && root[0] <= L'Z' || root[0] >= L'a' && root[0] <= L'z')) throw Failure{"ENOTSUP", "local_drive_required"};
   wchar_t device[32768]; const std::wstring drive = root.substr(0, 2); win_check(QueryDosDeviceW(drive.c_str(), device, 32768), "drive_identity"); const std::wstring mapped(device), prefix = L"\\Device\\HarddiskVolume";
   if (mapped.compare(0, prefix.size(), prefix) || mapped.size() == prefix.size() || mapped.find_first_not_of(L"0123456789", prefix.size()) != std::wstring::npos || GetDriveTypeW(root.c_str()) != DRIVE_FIXED) throw Failure{"ENOTSUP", "local_drive_required"};
@@ -155,32 +155,32 @@ CALLBACK(openRoot, 2,
   try { wchar_t name[64]; win_check(GetVolumeInformationByHandleW(h.value, nullptr, 0, nullptr, nullptr, nullptr, name, 64), "filesystem"); if (wcscmp(name, L"NTFS")) throw Failure{"ENOTSUP", "ntfs_required"}; } catch (...) { CloseHandle(h.value); throw; }
   return number(env, adopt(env, h.value, h.sacl, h.access));
 )
-CALLBACK(openRelative, 3, const auto name = leaf(env, a[1]); const auto parent = held(env, a.fd(0)).value; no_reparse(parent); const auto h = open_options(env, parent, name, a[2]); return number(env, adopt(env, h.value, h.sacl, h.access));)
-CALLBACK(closeHandle, 1, auto& handles = state(env).handles; const auto h = held(env, a.fd(0)); win_check(CloseHandle(h.value), "close"); handles.erase(a.fd(0)); return nothing(env);)
-CALLBACK(statHandle, 1, return stat_value(env, held(env, a.fd(0)));)
-CALLBACK(statRelative, 2, const auto name = leaf(env, a[1]); const auto h = open_relative(held(env, a.fd(0)).value, name, READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_EA, false, false, false); try { auto result = stat_value(env, h); CloseHandle(h.value); return result; } catch (...) { CloseHandle(h.value); throw; })
-CALLBACK(readSecurity, 2,
+SAVE_NATIVE_CALLBACK(openRelative, 3, const auto name = leaf(env, a[1]); const auto parent = held(env, a.fd(0)).value; no_reparse(parent); const auto h = open_options(env, parent, name, a[2]); return number(env, adopt(env, h.value, h.sacl, h.access));)
+SAVE_NATIVE_CALLBACK(closeHandle, 1, auto& handles = state(env).handles; const auto h = held(env, a.fd(0)); win_check(CloseHandle(h.value), "close"); handles.erase(a.fd(0)); return nothing(env);)
+SAVE_NATIVE_CALLBACK(statHandle, 1, return stat_value(env, held(env, a.fd(0)));)
+SAVE_NATIVE_CALLBACK(statRelative, 2, const auto name = leaf(env, a[1]); const auto h = open_relative(held(env, a.fd(0)).value, name, READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_EA, false, false, false); try { auto result = stat_value(env, h); CloseHandle(h.value); return result; } catch (...) { CloseHandle(h.value); throw; })
+SAVE_NATIVE_CALLBACK(readSecurity, 2,
   const auto maximum = integer(env, a[1], 256 * 1024); const auto s = security_of(held(env, a.fd(0))); const size_t total = GetLengthSid(s.owner) + GetLengthSid(s.group) + (s.dacl ? s.dacl->AclSize : 0) + (s.sacl ? s.sacl->AclSize : 0); if (total > maximum) throw Failure{"E2BIG", "security_size"};
-  auto result = object(env); property(env, result, "owner", bytes(env, s.owner, GetLengthSid(s.owner))); property(env, result, "group", bytes(env, s.group, GetLengthSid(s.group))); property(env, result, "dacl", s.dacl ? bytes(env, s.dacl, s.dacl->AclSize) : ([&]() { napi_value value; check(napi_get_null(env, &value)); return value; })()); property(env, result, "sacl", s.saclVisible && s.sacl ? bytes(env, s.sacl, s.sacl->AclSize) : ([&]() { napi_value value; check(napi_get_null(env, &value)); return value; })()); property(env, result, "control", number(env, s.control)); property(env, result, "saclVisible", boolean(env, s.saclVisible)); return result;
+  auto result = object(env); property(env, result, "owner", bytes(env, s.owner, GetLengthSid(s.owner))); property(env, result, "group", bytes(env, s.group, GetLengthSid(s.group))); property(env, result, "dacl", s.dacl ? bytes(env, s.dacl, s.dacl->AclSize) : ([&]() { napi_value value; check(napi_get_null(env, &value)); return value; })()); property(env, result, "sacl", s.saclVisible && s.sacl ? bytes(env, s.sacl, s.sacl->AclSize) : ([&]() { napi_value value; check(napi_get_null(env, &value)); return value; })()); property(env, result, "control", number(env, s.control)); property(env, result, "saclVisible", save_native::boolean(env, s.saclVisible)); return result;
 )
-CALLBACK(streams, 2,
+SAVE_NATIVE_CALLBACK(streams, 2,
   const auto maximum = integer(env, a[1], 256); std::vector<char> buffer(1024 * 1024); win_check(GetFileInformationByHandleEx(held(env, a.fd(0)).value, FileStreamInfo, buffer.data(), static_cast<DWORD>(buffer.size())), "streams");
   auto result = object(env); napi_value names; check(napi_create_array(env, &names)); size_t offset = 0, count = 0;
   for (;;) { if (offset + offsetof(FILE_STREAM_INFO, StreamName) > buffer.size() || count >= maximum) throw Failure{"E2BIG", "streams"}; const auto entry = reinterpret_cast<FILE_STREAM_INFO*>(buffer.data() + offset); const auto length = entry->StreamNameLength; if (length % 2 || offset + offsetof(FILE_STREAM_INFO, StreamName) + length > buffer.size()) throw Failure{"EINVAL", "streams"}; check(napi_set_element(env, names, static_cast<uint32_t>(count++), wide_value(env, entry->StreamName, length / 2))); if (!entry->NextEntryOffset) break; if (entry->NextEntryOffset < offsetof(FILE_STREAM_INFO, StreamName) + length || entry->NextEntryOffset % 8) throw Failure{"EINVAL", "streams"}; offset += entry->NextEntryOffset; }
-  property(env, result, "complete", boolean(env, true)); property(env, result, "names", names); return result;
+  property(env, result, "complete", save_native::boolean(env, true)); property(env, result, "names", names); return result;
 )
-CALLBACK(extras, 1,
+SAVE_NATIVE_CALLBACK(extras, 1,
   const auto h = held(env, a.fd(0)).value; IO_STATUS_BLOCK status{}; ULONG eaSize = 0; nt_check(nt<NtQuery>("NtQueryInformationFile")(h, &status, &eaSize, sizeof(eaSize), static_cast<FILE_INFORMATION_CLASS>(7)), "extended_attributes"); if (status.Information != sizeof(eaSize)) throw Failure{"EIO", "extended_attributes"};
   std::vector<char> name(65536); status = {}; const auto shortResult = nt<NtQuery>("NtQueryInformationFile")(h, &status, name.data(), static_cast<ULONG>(name.size()), static_cast<FILE_INFORMATION_CLASS>(21)); if (shortResult != static_cast<NTSTATUS>(0xc0000034L)) { nt_check(shortResult, "short_name"); if (status.Information < 4 || status.Information > name.size()) throw Failure{"EIO", "short_name"}; } const auto length = *reinterpret_cast<const ULONG*>(name.data()); if (length > name.size() - 4 || length % 2) throw Failure{"EINVAL", "short_name"};
   FILE_OBJECTID_BUFFER objectId{}; DWORD returned; bool hasObject = DeviceIoControl(h, FSCTL_GET_OBJECT_ID, nullptr, 0, &objectId, sizeof(objectId), &returned, nullptr);
   if (!hasObject && GetLastError() != ERROR_OBJECT_NOT_FOUND && GetLastError() != ERROR_FILE_NOT_FOUND) win_check(false, "object_id");
-  auto result = object(env); property(env, result, "eaBytes", number(env, eaSize)); property(env, result, "shortName", wide_value(env, reinterpret_cast<const wchar_t*>(name.data() + 4), length / 2)); property(env, result, "objectId", boolean(env, hasObject)); return result;
+  auto result = object(env); property(env, result, "eaBytes", number(env, eaSize)); property(env, result, "shortName", wide_value(env, reinterpret_cast<const wchar_t*>(name.data() + 4), length / 2)); property(env, result, "objectId", save_native::boolean(env, hasObject)); return result;
 )
 std::vector<char> binary_property(napi_env env, napi_value value, const char* name, bool nullable = false) {
   napi_value item; check(napi_get_named_property(env, value, name, &item)); napi_valuetype type; check(napi_typeof(env, item, &type)); if (nullable && type == napi_null) return {};
   void* data; size_t length; check(napi_get_buffer_info(env, item, &data, &length)); if (length > 256 * 1024) throw Failure{"E2BIG", "security_size"}; const auto first = static_cast<char*>(data); return std::vector<char>(first, first + length);
 }
-CALLBACK(setSecurity, 2,
+SAVE_NATIVE_CALLBACK(setSecurity, 2,
   const auto h = held(env, a.fd(0)); const auto owner = binary_property(env, a[1], "owner"), group = binary_property(env, a[1], "group"), dacl = binary_property(env, a[1], "dacl", true); const bool visible = option(env, a[1], "saclVisible");
   if (visible && !h.sacl) throw Failure{"EACCES", "sacl_not_granted"}; const auto sacl = visible ? binary_property(env, a[1], "sacl", true) : std::vector<char>{};
   napi_value controlValue; check(napi_get_named_property(env, a[1], "control", &controlValue)); const auto control = static_cast<SECURITY_DESCRIPTOR_CONTROL>(integer(env, controlValue, UINT16_MAX));
@@ -199,25 +199,25 @@ LARGE_INTEGER time_property(napi_env env, napi_value value, const char* name) {
   if (encoded.empty() || encoded.find_first_not_of("0123456789") != std::string::npos) throw Failure{"EINVAL", "native_time"};
   try { size_t parsed; const auto result = std::stoll(encoded, &parsed); if (parsed != encoded.size()) throw Failure{"EINVAL", "native_time"}; LARGE_INTEGER time{}; time.QuadPart = static_cast<LONGLONG>(result); return time; } catch (...) { throw Failure{"EINVAL", "native_time"}; }
 }
-CALLBACK(setBasicInfo, 3,
+SAVE_NATIVE_CALLBACK(setBasicInfo, 3,
   FILE_BASIC_INFO basic{}; basic.FileAttributes = static_cast<DWORD>(integer(env, a[1], UINT32_MAX));
   const DWORD allowed = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
   if (!basic.FileAttributes || basic.FileAttributes & ~allowed) throw Failure{"ENOTSUP", "file_attributes"};
   basic.CreationTime = time_property(env, a[2], "creation"); basic.LastAccessTime = time_property(env, a[2], "access"); basic.LastWriteTime = time_property(env, a[2], "write");
   win_check(SetFileInformationByHandle(held(env, a.fd(0)).value, FileBasicInfo, &basic, sizeof(basic)), "basic_write"); return nothing(env);
 )
-CALLBACK(readHandle, 3,
+SAVE_NATIVE_CALLBACK(readHandle, 3,
   const auto handle = held(env, a.fd(0)); const auto h = handle.value; if (handle.access & FILE_WRITE_ATTRIBUTES) { const FILETIME frozen{0xffffffff, 0xffffffff}; win_check(SetFileTime(h, nullptr, &frozen, nullptr), "suppress_access_updates"); } LARGE_INTEGER offset{}; offset.QuadPart = integer(env, a[1], 8 * 1024 * 1024); const auto maximum = static_cast<DWORD>(integer(env, a[2], 262144)); std::vector<char> data(maximum ? maximum : 1); DWORD count;
   win_check(SetFilePointerEx(h, offset, nullptr, FILE_BEGIN), "read_offset"); win_check(ReadFile(h, data.data(), maximum, &count, nullptr), "read"); return bytes(env, data.data(), count);
 )
-CALLBACK(writeHandle, 3,
+SAVE_NATIVE_CALLBACK(writeHandle, 3,
   const auto h = held(env, a.fd(0)).value; LARGE_INTEGER offset{}; offset.QuadPart = integer(env, a[1], 8 * 1024 * 1024); void* data; size_t length; check(napi_get_buffer_info(env, a[2], &data, &length));
   if (length > 262144 || offset.QuadPart + length > 8 * 1024 * 1024) throw Failure{"E2BIG", "write_size"}; DWORD count; win_check(SetFilePointerEx(h, offset, nullptr, FILE_BEGIN), "write_offset"); win_check(WriteFile(h, data, static_cast<DWORD>(length), &count, nullptr), "write"); return number(env, count);
 )
-CALLBACK(flushHandle, 1,
+SAVE_NATIVE_CALLBACK(flushHandle, 1,
   const auto h = held(env, a.fd(0)).value; IO_STATUS_BLOCK status{}; nt_check(nt<NtFlush>("NtFlushBuffersFileEx")(h, 0, nullptr, 0, &status), "flush"); return nothing(env);
 )
-CALLBACK(readDirectory, 2,
+SAVE_NATIVE_CALLBACK(readDirectory, 2,
   const auto maximum = integer(env, a[1], 4096); std::vector<char> data(65536); napi_value result; check(napi_create_array(env, &result)); size_t count = 0; bool restart = true;
   for (;;) {
     const bool success = GetFileInformationByHandleEx(held(env, a.fd(0)).value, restart ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo, data.data(), static_cast<DWORD>(data.size())); restart = false;
@@ -232,22 +232,22 @@ CALLBACK(readDirectory, 2,
   }
   return result;
 )
-CALLBACK(renameHandle, 5,
-  const auto h = held(env, a.fd(0)).value, directory = held(env, a.fd(1)).value; const auto name = leaf(env, a[2]), expected = string(env, a[3]); const auto source = observe(h);
+SAVE_NATIVE_CALLBACK(renameHandle, 5,
+  const auto h = held(env, a.fd(0)).value, directory = held(env, a.fd(1)).value; const auto name = leaf(env, a[2]); const auto expected = string(env, a[3]); const auto source = observe(h);
   if (source.witness != expected || source.standard.Directory || source.standard.NumberOfLinks != 1 || reparse(source)) throw Failure{"EACCES", "rename_source_changed"}; no_reparse(directory);
   napi_valuetype type; check(napi_typeof(env, a[4], &type)); const bool absent = type == napi_null;
   if (!absent) { const auto target = open_relative(directory, name, FILE_READ_ATTRIBUTES, false, false, false); try { const auto seen = observe(target.value); if (seen.witness != string(env, a[4]) || seen.standard.Directory || seen.standard.NumberOfLinks != 1 || reparse(seen)) throw Failure{"EACCES", "rename_target_changed"}; CloseHandle(target.value); } catch (...) { CloseHandle(target.value); throw; } }
   std::vector<char> data((std::max)(sizeof(FILE_RENAME_INFO), offsetof(FILE_RENAME_INFO, FileName) + name.size() * sizeof(wchar_t))); auto info = reinterpret_cast<FILE_RENAME_INFO*>(data.data()); info->ReplaceIfExists = !absent; info->RootDirectory = directory; info->FileNameLength = static_cast<DWORD>(name.size() * sizeof(wchar_t)); memcpy(info->FileName, name.data(), info->FileNameLength);
   win_check(SetFileInformationByHandle(h, FileRenameInfo, info, static_cast<DWORD>(data.size())), "rename"); return nothing(env);
 )
-CALLBACK(unlinkHandle, 3,
+SAVE_NATIVE_CALLBACK(unlinkHandle, 3,
   const auto h = held(env, a.fd(0)).value; const auto expected = string(env, a[1]); bool directory; check(napi_get_value_bool(env, a[2], &directory)); const auto seen = observe(h);
   if (seen.identity != expected || reparse(seen) || directory != static_cast<bool>(seen.standard.Directory) || !directory && seen.standard.NumberOfLinks != 1) throw Failure{"EACCES", "unlink_identity_changed"};
   // Clear readonly only on the verified owned stage/journal handle, never on an original.
   if (seen.basic.FileAttributes & FILE_ATTRIBUTE_READONLY) { FILE_BASIC_INFO basic{}; basic.FileAttributes = seen.basic.FileAttributes & ~FILE_ATTRIBUTE_READONLY; if (!basic.FileAttributes) basic.FileAttributes = FILE_ATTRIBUTE_NORMAL; win_check(SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof(basic)), "cleanup_readonly"); }
   FILE_DISPOSITION_INFO disposition{TRUE}; win_check(SetFileInformationByHandle(h, FileDispositionInfo, &disposition, sizeof(disposition)), "unlink"); return nothing(env);
 )
-#undef CALLBACK
+#undef SAVE_NATIVE_CALLBACK
 }
 napi_value InitWindows(napi_env env) {
   return call(env, [&]() {
