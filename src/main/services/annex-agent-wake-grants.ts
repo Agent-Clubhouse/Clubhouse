@@ -12,7 +12,7 @@ import type { DurableAgentLocation } from './clubhouse-mcp/tools/agent-lifecycle
 import { peekProjects, projectRegistryMutationState, onProjectsChanged } from './project-store';
 import { authorizeRemoteGrant, remoteGrantCallerContext } from './remote-grant-approval';
 import { retireGrantRequest, callApprovalVersion, onGrantRequestsChanged } from './grant-requests';
-import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata } from './read-only-agent-target-witness';
+import { readReadOnlyLaunchAgentPrimary } from './read-only-agent-target-witness';
 
 export type WakeGrantResult = { kind: 'approved' }
   | { kind: 'pending'; requestIds: string[]; expiresAt: string }
@@ -60,9 +60,9 @@ export const nativeWakeGrantReceiver: WakeGrantReceiver = {
       // earlier snapshot. This read never repairs or prepares a launch.
       if (recipientPath && identity !== undefined) {
         try {
-          const read = readReadOnlyPrimaryMetadata(recipientPath, '.clubhouse/agents.json', { budget: createReadOnlyMetadataBudget() });
+          const read = readReadOnlyLaunchAgentPrimary(recipientPath);
           const rows = read.raw;
-          if (read.missing || !read.rootNamespace || !Array.isArray(rows)
+          if (!read.rootNamespace || !Array.isArray(rows)
             || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row) || typeof row.id !== 'string' || typeof row.name !== 'string')
             || new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('wake_target_unavailable');
           const selected = rows.filter(row => row.id === body.to);

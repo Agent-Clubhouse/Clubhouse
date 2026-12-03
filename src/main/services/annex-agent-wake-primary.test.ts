@@ -25,7 +25,7 @@ vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBinding
 vi.mock('./clubhouse-mcp/tools/helper-delivery', () => ({ deliverNow: vi.fn(), deliverHelperUpdate: vi.fn(async () => 'delivered') }));
 vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 import { nativeWakeGrantReceiver } from './annex-agent-wake-grants';
-import { updateDurableConfig, flushAgentConfig, clearAgentConfigCache, peekCachedDurableConfig } from './agent-config';
+import { updateDurableConfig, flushAgentConfig, clearAgentConfigCache, peekCachedDurableConfig, getDurableConfig } from './agent-config';
 import { wakeWiredAgent } from './clubhouse-mcp/tools/agent-lifecycle';
 import { answerGrantRequest } from './grant-request-answers';
 import { withSettingsSurface } from './settings-audit';
@@ -134,6 +134,19 @@ it('permits a normal atomic primary rewrite that preserves the admitted target',
     const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); rows[0].mission = 'An ordinary nonidentity edit';
     await fsp.writeFile(`${primary}.next`, JSON.stringify(rows));
     await fsp.rename(`${primary}.next`, primary);
+    expect(() => admission.current(location!)).not.toThrow();
+  } finally { admission.dispose(); }
+});
+
+it.each([4, 9])('an identical selected identity has no remote-only size cap (%s MiB mission)', async mib => {
+  const admission = nativeWakeGrantReceiver.capture(machine, { v: 1, callId: 'local-size-parity', from: { agentId: 'caller', name: 'Caller' }, to: id,
+    tool: 'wake_agent', args: {}, wake: { version: 1, issuedAt: new Date().toISOString() }, epoch: { sender: 'sender', receiver: 'receiver' } }, () => {});
+  try {
+    expect(await admission.prepare()).toEqual({ kind: 'approved' });
+    const location = await admission.locate!(id); expect(location).not.toBeNull();
+    const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); rows[0].mission = 'x'.repeat(mib * 1024 * 1024);
+    await fsp.writeFile(primary, JSON.stringify(rows));
+    expect((await getDurableConfig(fx.root, id, { forLaunch: true }))?.createdAt).toBe('original');
     expect(() => admission.current(location!)).not.toThrow();
   } finally { admission.dispose(); }
 });
