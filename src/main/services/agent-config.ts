@@ -273,7 +273,7 @@ interface CacheEntry {
   flushBarriers: number;
   /** Commit fences travel with accepted dirty revisions, including unscoped debounce/shutdown drains. */
   persistence?: PendingAgentPersistence[];
-  /** Allocated only while guarded mutations need per-field writer provenance. */
+  /** Allocated only while commit/rollback receipts need per-field writer provenance. */
   fieldOwnership?: AgentFieldOwnership;
   /** Filesystem identity of the project directory (see projectIdentity). */
   identity?: string;
@@ -2332,7 +2332,7 @@ async function updateDurableConfigInner(
   // Access/Context acknowledgements are durable save results (#4259), not cache acceptance.
   // Reuse the canonical flush and field-wise rollback path used for creation mutations.
   const persistedChoice = updates.access !== undefined || updates.contextWindow !== undefined;
-  const importedBefore = currentCreationGit() || persistedChoice ? cloneAgent(agent) : undefined;
+  const importedBefore = currentCreationGit() || persistedChoice || (beforeCommit && updates.orchestrator !== undefined) ? cloneAgent(agent) : undefined;
   const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
   const rollbackProvider = beforeCommit && updates.orchestrator !== undefined ? structuredClone(agent) : undefined;
   const auditBefore = pickAudited(agent, AGENT_AUDIT_CATALOG);
@@ -2361,8 +2361,11 @@ async function updateDurableConfigInner(
       delete agent.providerTransition;
       if (updates.model === undefined) delete agent.model;
       // A value only means something to the CLI it was chosen for.
-      if (agent.contextWindow && updates.contextWindow === undefined) {
+      if (updates.contextWindow === undefined) {
+        // A CLI change owns the cleared choice even if an older pending writer already cleared it.
         writtenFields.add('contextWindow'); writtenFields.add('contextWindowNotice');
+      }
+      if (agent.contextWindow && updates.contextWindow === undefined) {
         agent.contextWindowNotice = 'Cleared the saved context choice, because it was for another CLI.';
         delete agent.contextWindow;
       }
@@ -2526,16 +2529,8 @@ async function updateDurableConfigInner(
     // Guided Save acknowledges durable persistence, not just the debounced cache.
     if (rollbackProvider) await flushAgentConfig(projectPath);
   } catch (err) {
-    if (rollbackProvider) {
-      const current = configCache.get(projectPath);
-      if (current) {
-        current.agents = current.agents.map((item) => item.id === agentId ? rollbackProvider : item);
-        current.agentsById = buildAgentsById(current.agents);
-        current.revision++;
-        current.dirty = true;
-        scheduleFlush(projectPath, current);
-      }
-    }
+    // writeCreationMutation already retires only this operation's field receipts.
+    // A whole-record provider restore here would erase later accepted writers.
     if (persistedChoice) {
       notifyAgentConfigChanged(projectPath);
       if (agent.managed) noteManagedSettingsChanged();
@@ -2904,17 +2899,41 @@ async function writeCreationMutation(
   before: DurableAgentConfig | undefined, deferFlush = false, accepted?: (snapshot: Readonly<DurableAgentConfig>) => void, persistence?: SettingsCommitPrecondition, persistenceBefore?: DurableAgentConfig, writtenFields?: readonly string[],
 ): Promise<void> {
   const attempted = before && cloneAgent(agent);
+  // Ordinary eager saves need ownership receipts too. This identity adds no authority;
+  // a caller's real precondition is retained unchanged, including explicit retirement.
+  const boundary = persistence ?? (before ? { prepare: async () => {}, check: () => {} } : undefined);
+  const boundaryBefore = persistenceBefore ?? before;
+  const initialEntry = configCache.get(projectPath), initialRevision = initialEntry?.revision;
+  let ownedEntry: CacheEntry | undefined, owned: PendingAgentPersistence | undefined;
+  const acceptedWrite = () => {
+    const entry = configCache.get(projectPath);
+    if (before && entry && boundary) {
+      ownedEntry = entry;
+      owned = [...entry.persistence ?? []].reverse().find(row => row.precondition === boundary
+        && row.agentId === agent.id && row.revision === entry.revision);
+    }
+    accepted?.(cloneAgent(agent));
+  };
   try {
     currentCreationGit()?.assertConsent();
     currentCreationGit()?.assertFilesystem();
-    await writeAgents(projectPath, agents, deferFlush, accepted ? () => accepted(cloneAgent(agent)) : undefined, persistence && persistenceBefore ? { precondition: persistence, before: persistenceBefore, after: cloneAgent(agent) } : undefined, writtenFields ? { agentId: agent.id, fields: writtenFields } : undefined);
+    await writeAgents(projectPath, agents, deferFlush, before || accepted ? acceptedWrite : undefined,
+      boundary && boundaryBefore ? { precondition: boundary, before: boundaryBefore, after: cloneAgent(agent) } : undefined,
+      writtenFields ? { agentId: agent.id, fields: writtenFields } : undefined);
     if (before) await flushAgentConfig(projectPath);
   } catch (error) {
     if (before && attempted && !(error instanceof AgentConfigBackupGuardError)) {
-      for (const key of new Set([...Object.keys(before), ...Object.keys(attempted)])) {
-        const field = key as keyof DurableAgentConfig;
-        if (JSON.stringify(before[field]) !== JSON.stringify(attempted[field])
-          && JSON.stringify(agent[field]) === JSON.stringify(attempted[field])) {
+      if (owned && ownedEntry && configCache.get(projectPath) === ownedEntry) {
+        // Retire only this write. The existing receipt chain preserves newer same-value
+        // writes and skips refused ancestors when overlapping failed writes retire.
+        owned.refused = error instanceof Error ? error : new Error('Agent config persistence failed');
+        for (const writer of owned.fields.values()) if (!writer.committed) writer.retired = true;
+        if (!ownedEntry.pendingFlush) retireRefusedAgentChanges(projectPath, ownedEntry);
+      } else if (initialEntry && configCache.get(projectPath) === initialEntry && initialEntry.revision === initialRevision) {
+        // Rejected before cache acceptance: the unchanged cache generation proves
+        // no later accepted writer can be overwritten. Values are not ownership.
+        for (const key of new Set([...Object.keys(before), ...Object.keys(attempted)])) {
+          const field = key as keyof DurableAgentConfig;
           if (before[field] === undefined) Reflect.deleteProperty(agent, key);
           else Reflect.set(agent, key, before[field]);
         }

@@ -2756,6 +2756,72 @@ describe('write-back cache', () => {
     } finally { release(); await save; clearAgentConfigCache(); }
   });
 
+  it.each([false, true])('preserves a later same-value legacy Access writer after an older flush fails (guided=%s) (#4259 B2)', async (guided) => {
+    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', access: 'ask' }]);
+    let entered!: () => void, release!: () => void;
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const write = vi.mocked(fsp.writeFile).getMockImplementation()!;
+    let first = true;
+    vi.mocked(fsp.writeFile).mockImplementation(async (...args: any[]) => {
+      if (String(args[0]).includes('agents.json.tmp.') && first) { first = false; entered(); await blocked; throw new Error('synthetic disk full'); }
+      return (write as any)(...args);
+    });
+    const save = guided
+      ? updateDurableConfig(PROJECT_PATH, 'durable_1', { access: 'auto', orchestrator: 'claude-code' }, () => {})
+      : updateDurableConfig(PROJECT_PATH, 'durable_1', { access: 'auto' });
+    const failed = expect(save).rejects.toThrow('synthetic disk full');
+    try {
+      await writing;
+      await updateDurableConfig(PROJECT_PATH, 'durable_1', { freeAgentMode: true });
+      release(); await failed;
+      await flushAgentConfig(PROJECT_PATH);
+      expect(JSON.parse(disk[agentsJsonPath])[0]).toMatchObject({ access: 'auto', freeAgentMode: true });
+    } finally { release(); await failed; clearAgentConfigCache(); }
+  });
+
+  it('preserves a later CLI generation that clears the same Context value when an older clear fails (#4259 B2)', async () => {
+    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', orchestrator: 'claude-code', contextWindow: '500000' }]);
+    let entered!: () => void, release!: () => void;
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const write = vi.mocked(fsp.writeFile).getMockImplementation()!;
+    let first = true;
+    vi.mocked(fsp.writeFile).mockImplementation(async (...args: any[]) => {
+      if (String(args[0]).includes('agents.json.tmp.') && first) { first = false; entered(); await blocked; throw new Error('synthetic disk full'); }
+      return (write as any)(...args);
+    });
+    const failed = expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { contextWindow: null })).rejects.toThrow('synthetic disk full');
+    try {
+      await writing;
+      await updateDurableConfig(PROJECT_PATH, 'durable_1', { orchestrator: 'copilot-cli' });
+      release(); await failed;
+      await flushAgentConfig(PROJECT_PATH);
+      const saved = JSON.parse(disk[agentsJsonPath])[0];
+      expect(saved.orchestrator).toBe('copilot-cli');
+      expect(saved.contextWindow).toBeUndefined();
+    } finally { release(); await failed; clearAgentConfigCache(); }
+  });
+
+  it('does not resurrect a refused Context ancestor when overlapping clear generations both fail (#4259 B2)', async () => {
+    const disk = setupCacheTest([{ id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01', contextWindow: '500000' }]);
+    let entered!: () => void, release!: () => void;
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(fsp.writeFile).mockImplementation(async () => { entered(); await blocked; throw new Error('synthetic disk full'); });
+    const changes = vi.fn(); const off = onAgentConfigChanged(changes);
+    const first = expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { contextWindow: null })).rejects.toThrow('synthetic disk full');
+    let second: Promise<void> | undefined;
+    try {
+      await writing;
+      second = expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { contextWindow: null })).rejects.toThrow('synthetic disk full');
+      await vi.waitFor(() => expect(changes).toHaveBeenCalledTimes(2));
+      release(); await Promise.all([first, second]);
+      expect((await getDurableConfig(PROJECT_PATH, 'durable_1'))?.contextWindow).toBe('500000');
+      expect(JSON.parse(disk[agentsJsonPath])[0].contextWindow).toBe('500000');
+    } finally { release(); await Promise.all([first, second]); off(); clearAgentConfigCache(); }
+  });
+
   it('does not populate mutable cache from passive lists', async () => {
     setupCacheTest([
       { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2024-01-01' },
