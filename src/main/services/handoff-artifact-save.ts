@@ -2,7 +2,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
-import { HANDOFF_CHUNK_BYTES } from '../../shared/handoff-transfer';
+import { HANDOFF_ARTIFACT_CHUNK_BYTES } from '../../shared/handoff-artifacts';
 import type { HandoffArtifactOffer } from '../../shared/handoff-artifacts';
 import { FrozenHandoffArtifact, HandoffArtifactError, artifactFailure } from './handoff-artifact-files';
 
@@ -116,7 +116,7 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
     const output = await fs.promises.open(outputName, fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
     let expected: string;
     try {
-      for (let offset = 0; offset < options.artifact.manifest.file.size; offset += HANDOFF_CHUNK_BYTES) {
+      for (let offset = 0; offset < options.artifact.manifest.file.size; offset += HANDOFF_ARTIFACT_CHUNK_BYTES) {
         await options.authorize(); current();
         const bytes = await options.artifact.read(offset, current);
         let written = 0;
@@ -127,7 +127,7 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
         }
       }
       await output.sync(); current();
-      const hash = createHash('sha256'), buffer = Buffer.alloc(HANDOFF_CHUNK_BYTES);
+      const hash = createHash('sha256'), buffer = Buffer.alloc(HANDOFF_ARTIFACT_CHUNK_BYTES);
       for (let offset = 0; offset < options.artifact.manifest.file.size;) {
         const next = await output.read(buffer, 0, Math.min(buffer.length, options.artifact.manifest.file.size - offset), offset);
         current(); if (!next.bytesRead) return fail('hash_mismatch'); hash.update(buffer.subarray(0, next.bytesRead)); offset += next.bytesRead;

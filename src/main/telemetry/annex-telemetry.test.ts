@@ -12,6 +12,7 @@ import {
   connectFailed,
   connectStarted,
   connectSucceeded,
+  resetConnectLoop,
   disconnectReasonFor,
   pairResultFor,
   recordBroadcast,
@@ -132,6 +133,42 @@ describe('controller connect', () => {
     connectSucceeded('fp3', 60);
     expect(spans().map((s) => [s.outcome, s.errorType])).toEqual([['error', 'cert_mismatch']]);
     expect(JSON.stringify(spans())).not.toContain('10.0.0');
+  });
+
+  it('bounds a stuck reconnect loop to the first failure and counted minute summaries', () => {
+    vi.useFakeTimers(); vi.setSystemTime(0);
+    try {
+      for (let attempt = 0; attempt < 180; attempt++) {
+        connectStarted('private-peer', '192.168.77.9');
+        vi.advanceTimersByTime(1000); connectFailed('private-peer', 'handshake_timeout');
+      }
+      expect(spans().map(span => span.name)).toEqual([
+        'clubhouse.annex.connect', 'clubhouse.annex.reconnect.summary', 'clubhouse.annex.reconnect.summary',
+      ]);
+      expect(spans().map(span => span.attrs.find((attr: { key: string }) => attr.key === 'clubhouse.annex.reconnect.failures')?.value)).toEqual([1, 60, 60]);
+      expect(JSON.stringify(spans())).not.toContain('private-peer'); expect(JSON.stringify(spans())).not.toContain('192.168');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('carries the last suppressed failures into success and starts a fresh loop afterwards', () => {
+    connectStarted('fp', 'desk.local', 0); connectFailed('fp', 'handshake_timeout', 10);
+    connectStarted('fp', 'desk.local', 20); connectFailed('fp', 'handshake_timeout', 30);
+    connectStarted('fp', 'desk.local', 40); connectSucceeded('fp', 50);
+    connectStarted('fp', 'desk.local', 60); connectFailed('fp', 'handshake_timeout', 70);
+    expect(spans().map(span => [span.name, span.outcome])).toEqual([
+      ['clubhouse.annex.connect', 'error'], ['clubhouse.annex.connect', 'ok'], ['clubhouse.annex.connect', 'error'],
+    ]);
+    expect(spans()[1].attrs).toContainEqual(ATTR.annexReconnectFailures(1));
+  });
+
+  it.each(['disconnect', 'retry'] as const)('resets the telemetry loop on explicit %s', action => {
+    connectStarted('fp', 'desk.local', 0); connectFailed('fp', 'handshake_timeout', 10);
+    connectStarted('fp', 'desk.local', 20); connectFailed('fp', 'handshake_timeout', 30);
+    if (action === 'disconnect') connectFailed('fp', undefined, 40);
+    else resetConnectLoop('fp');
+    connectStarted('fp', 'desk.local', 50); connectFailed('fp', 'handshake_timeout', 60);
+    expect(spans()).toHaveLength(2);
+    expect(spans().map(span => span.attrs.find((attr: { key: string }) => attr.key === 'clubhouse.annex.reconnect.failures')?.value)).toEqual([1, 1]);
   });
 
   it('records discovery by address family without the host', () => {

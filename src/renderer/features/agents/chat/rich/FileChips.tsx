@@ -274,8 +274,8 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
   // Focus moves into the preview and back to the chip when it closes.
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    el.current?.focus();
-    return () => { if (previous?.isConnected) previous.focus(); };
+    el.current?.focus({ preventScroll: true });
+    return () => { if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
   const [preview, setPreview] = useState<ChatFilePreview | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);

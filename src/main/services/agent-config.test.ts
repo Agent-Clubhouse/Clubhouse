@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as path from 'path';
 import { withHandoffControlAuthority } from './handoff-control-authority';
 
+const creationContextCheck = vi.hoisted(() => vi.fn(async () => ({ state: 'ok' as string })));
+vi.mock('./context-window', () => ({ contextWindowCheck: creationContextCheck }));
+
 // Mock child_process (include execFile used by async git operations)
 vi.mock('child_process', () => ({
   execSync: vi.fn(),
@@ -671,6 +674,23 @@ describe('createDurable', () => {
   it('includes model field when not "default"', async () => {
     const config = await createDurable(PROJECT_PATH, 'custom-model', 'indigo', 'claude-sonnet-4-5-20250929');
     expect(config.model).toBe('claude-sonnet-4-5-20250929');
+  });
+
+  it('validates Context before any creation write and includes it in the first primary record (#4273)', async () => {
+    const written: string[] = [];
+    vi.mocked(fsp.writeFile).mockImplementation(async (_file, content) => { written.push(String(content)); });
+    const config = await createDurable(PROJECT_PATH, 'context-choice', 'indigo', 'exact-model', false, 'copilot-cli', undefined, undefined, undefined, undefined, { contextWindow: 'long_context' });
+    await flushAgentConfig(PROJECT_PATH);
+    expect(creationContextCheck).toHaveBeenLastCalledWith(PROJECT_PATH, 'copilot-cli', 'exact-model', 'long_context', { refresh: true });
+    expect(config.contextWindow).toBe('long_context');
+    expect(written.some(body => { try { return JSON.parse(body).some((row: any) => row.id === config.id && row.contextWindow === 'long_context'); } catch { return false; } })).toBe(true);
+  });
+
+  it.each(['refused', 'unknown'])('refuses %s Context evidence before mkdir/write/git (#4273)', async state => {
+    creationContextCheck.mockResolvedValueOnce({ state, message: 'catalog did not confirm choice' } as never);
+    vi.mocked(fsp.mkdir).mockClear(); vi.mocked(fsp.writeFile).mockClear();
+    await expect(createDurable(PROJECT_PATH, 'unconfirmed-context', 'indigo', 'exact-model', false, 'copilot-cli', undefined, undefined, undefined, undefined, { contextWindow: 'long_context' })).rejects.toThrow('not confirmed');
+    expect(fsp.mkdir).not.toHaveBeenCalled(); expect(fsp.writeFile).not.toHaveBeenCalled(); expect(gitCallsBesidesExcludeLookup()).toEqual([]);
   });
 
   it('skips worktree when useWorktree is false', async () => {

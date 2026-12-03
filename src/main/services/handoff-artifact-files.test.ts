@@ -9,9 +9,10 @@ const leaves = vi.hoisted(() => ({ deny: vi.fn(() => { throw new Error('No exter
 vi.mock('child_process', () => ({ exec: leaves.deny, execFile: leaves.deny, execSync: leaves.deny, execFileSync: leaves.deny, spawn: leaves.deny }));
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir(), isPackaged: false, on: vi.fn() } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-import { freezeHandoffArtifact, artifactInspection, verifyArtifactManifest } from './handoff-artifact-files';
-import { HANDOFF_TRANSFER_DEFAULTS } from '../../shared/handoff-manifest';
-import { HANDOFF_CHUNK_BYTES } from '../../shared/handoff-transfer';
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>() }));
+import { freezeHandoffArtifact, artifactInspection, verifyArtifactManifest, HandoffArtifactError } from './handoff-artifact-files';
+import { HANDOFF_ARTIFACT_BOUNDS } from '../../shared/handoff-artifacts';
+import { HANDOFF_ARTIFACT_CHUNK_BYTES } from '../../shared/handoff-artifacts';
 import { handoffArtifactZip } from '../../../test/fixtures/handoff-artifact-zip';
 
 let root: string, source: string, staging: string, live: boolean;
@@ -30,7 +31,7 @@ it('freezes a 2 MiB ZIP outside any Git project and reads identical bounded chun
     expect(snapshot.manifest).toMatchObject({ kind: 'artifact', file: { name: 'sample.zip', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }, inspection: { detected: 'zip', archive: true, coverage: 'path-only' } });
     verifyArtifactManifest(snapshot.manifest);
     const received: Buffer[] = [];
-    for (let offset = 0; offset < bytes.length; offset += HANDOFF_CHUNK_BYTES) received.push(await snapshot.read(offset, current));
+    for (let offset = 0; offset < bytes.length; offset += HANDOFF_ARTIFACT_CHUNK_BYTES) received.push(await snapshot.read(offset, current));
     expect(Buffer.concat(received)).toEqual(bytes); expect(await fsp.readdir(snapshot.root)).toEqual(['payload']);
     expect(fs.existsSync(path.join(root, '.git'))).toBe(false);
   } finally { await snapshot.cleanup(); }
@@ -54,8 +55,16 @@ it('checks native auth-directory context without disclosing a source parent path
   expect(error).toMatchObject({ code: 'secret_blocked', findingClasses: expect.arrayContaining(['path.aws']) });
   expect(JSON.stringify(error)).not.toContain(root); expect(String(error)).not.toContain('.aws'); expect(await fsp.readdir(staging)).toEqual([]);
 });
+/** Model only the size boundary; keep the physical fixture tiny on every filesystem. */
+function sourceSize(size: number) {
+  const original = fs.lstatSync;
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: { bigint?: boolean }) => {
+    const stat = original(file, options as { bigint: true });
+    return file === source && options?.bigint ? new Proxy(stat, { get(target, key) { return key === 'size' ? BigInt(size) : Reflect.get(target, key); } }) : stat;
+  }) as typeof fs.lstatSync);
+}
 it('refuses oversized selection before staging or transfer calls', async () => {
-  const handle = await fsp.open(source, 'wx'); await handle.truncate(HANDOFF_TRANSFER_DEFAULTS.perFileBytes + 1); await handle.close();
+  await fsp.writeFile(source, Buffer.alloc(17)); sourceSize(HANDOFF_ARTIFACT_BOUNDS.perFileBytes + 1);
   const transfer = vi.fn();
   await expect(freeze().then(transfer)).rejects.toMatchObject({ code: 'bounds_exceeded' });
   expect(transfer).not.toHaveBeenCalled(); expect(await fsp.readdir(staging)).toEqual([]);
@@ -96,4 +105,11 @@ it('does not open a source or stage it when resolved-source authorization refuse
   await expect(freezeHandoffArtifact({ source, stagingRoot: staging, id: randomUUID(), current,
     authorize: async () => { throw new Error('Outside Files sandbox'); } })).rejects.toThrow('Outside Files sandbox');
   expect(open).not.toHaveBeenCalled(); expect(await fsp.readdir(staging)).toEqual([]);
+});
+
+it('admits an 8 GiB size boundary before content copying with a tiny physical fixture', async () => {
+  await fsp.writeFile(source, Buffer.alloc(17)); sourceSize(HANDOFF_ARTIFACT_BOUNDS.perFileBytes);
+  const admitted = vi.fn((size: number) => { expect(size).toBe(8 * 1024 ** 3); throw new HandoffArtifactError('cancelled'); });
+  await expect(freezeHandoffArtifact({ source, stagingRoot: staging, id: randomUUID(), current, authorize: async () => {}, admit: admitted })).rejects.toMatchObject({ code: 'cancelled' });
+  expect(admitted).toHaveBeenCalledOnce(); expect(await fsp.readdir(staging)).toEqual([]);
 });

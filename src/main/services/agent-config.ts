@@ -2854,6 +2854,8 @@ function planDurableWorktree(projectPath: string, name: string, options: Durable
 
 export interface DurableCreationRunOptions {
   creationRequestId?: string;
+  /** Main-only creation setting, validated before any creation write and saved in the first record. */
+  contextWindow?: string;
   /** Send the stages to onDurableCreationEvent listeners (the asynchronous API does). */
   emitEvents?: boolean;
   /**
@@ -2879,7 +2881,7 @@ export interface DurableCreationRunOptions {
 }
 
 /** The creation options a createDurable caller can set. */
-export type DurableCreationCopyOptions = Pick<DurableCreationRunOptions, 'copyLegacyDefaults' | 'creationRequestId' | 'connectToDispatcher'>;
+export type DurableCreationCopyOptions = Pick<DurableCreationRunOptions, 'copyLegacyDefaults' | 'creationRequestId' | 'connectToDispatcher' | 'contextWindow'>;
 
 export interface DurableCreationHandle {
   /** The new agent's record, in the 'creating' state. */
@@ -3195,6 +3197,13 @@ export async function beginDurableCreation(
   options: DurableCreationRunOptions = {},
 ): Promise<DurableCreationHandle> {
   const { name, color, model, effort, routing, orchestrator, mcpIds, mcpConfigs } = params;
+  const contextWindow = options.contextWindow;
+  if (contextWindow !== undefined) {
+    assertHandoffControlAuthority();
+    if (typeof contextWindow !== 'string' || !contextWindow) throw tagError(new Error('Context must be a choice offered by the selected CLI and model.'), 'validation');
+    const checked = await contextWindowCheck(projectPath, orchestrator, model && model !== 'default' ? model : undefined, contextWindow, { refresh: true });
+    if (checked.state !== 'ok') throw tagError(new Error(`Context choice was not confirmed. ${checked.message}`), 'validation');
+  }
   const useWorktree = params.useWorktree !== false;
   // The folder and branch come from the request; refuse bad ones before anything touches disk.
   const plan = useWorktree ? planDurableWorktree(projectPath, name, params) : undefined;
@@ -3249,6 +3258,7 @@ export async function beginDurableCreation(
     ...(options.connectToDispatcher === false && { orchestration: { connectToDispatcher: false } }),
     ...(model && model !== 'default' ? { model } : {}),
     ...(effort ? { effort } : {}),
+    ...(contextWindow !== undefined && { contextWindow }),
     ...(routing ? { routing } : {}),
     ...(orchestrator ? { orchestrator } : {}),
     access,

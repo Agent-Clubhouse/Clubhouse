@@ -1084,6 +1084,15 @@ describe('annex-client', () => {
           await expect(original.post(offers, { op: 'offer' })).rejects.toMatchObject({ code: 'interrupted', indeterminate: true });
           expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
         });
+        it('cancels one pipeline read without retiring the captured human transport', async () => {
+          const human = new AbortController(), read = new AbortController();
+          const original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {}, human.signal);
+          read.abort();
+          await expect(original.post(transfer, { op: 'read', offset: 0 }, read.signal)).rejects.toMatchObject({ code: 'interrupted' });
+          expect(annexControl.request).not.toHaveBeenCalled(); expect(human.signal.aborted).toBe(false);
+          vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"ok":true}') });
+          expect(await original.post(transfer, { op: 'manifest' })).toEqual({ status: 200, body: { ok: true } });
+        });
         it('refuses a cancelled or oversized offer before dispatch', async () => {
           const controller = new AbortController(), original = annexClient.captureHandoffArtifactTransport(fingerprint, () => {}, controller.signal);
           await expect(original.post(offers, { data: 'x'.repeat(3 * 1024 ** 2) })).rejects.toMatchObject({ code: 'bounds_exceeded' });
@@ -5150,6 +5159,71 @@ describe('annex-client', () => {
       annexClient.startClient();
       sockets[0].handlers.open();
       expect(annexPeers.noteReached).toHaveBeenCalledWith(FP, '10.0.0.4', 9443);
+    });
+
+    it.each([
+      [0, [500, 1000, 2000, 4000, 8000, 15000, 15000]],
+      [0.5, [1000, 2000, 4000, 8000, 16000, 30000, 30000]],
+      [0.999999, [1500, 3000, 6000, 12000, 24000, 30000, 30000]],
+    ] as const)('backs off handshake timeouts with jitter %s and a hard 30s ceiling', async (jitter, delays) => {
+      vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(jitter);
+      peer = { ...base, knownHosts: ['10.0.0.4'], mainPort: 9443 };
+      annexClient.startClient();
+      for (const delay of delays) {
+        const count = sockets.length;
+        sockets.at(-1)!.handlers.error(new Error('Opening handshake has timed out'));
+        await vi.advanceTimersByTimeAsync(delay - 1); expect(sockets).toHaveLength(count);
+        await vi.advanceTimersByTimeAsync(1); expect(sockets).toHaveLength(count + 1);
+      }
+    });
+
+    it('keeps pending backoff when discovery repeats the same endpoint', async () => {
+      vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      peer = { ...base, knownHosts: ['10.0.0.4'], mainPort: 9000 };
+      mockHttpGetIdentity({ fingerprint: FP, alias: 'Studio', publicKey: 'sat-pk' });
+      annexClient.startClient(); sockets[0].handlers.error(new Error('Opening handshake has timed out'));
+      await bonjourFindCallback!(makeService({ addresses: ['10.0.0.4'] }));
+      expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(999); expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1); expect(sockets).toHaveLength(2);
+    });
+
+    it.each(['retry', 'wake', 'connect'] as const)('resets backoff and retires the old timer on explicit %s', async action => {
+      vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      peer = { ...base, knownHosts: ['10.0.0.4'], mainPort: 9443 };
+      annexClient.startClient();
+      for (const delay of [1000, 2000, 4000]) {
+        sockets.at(-1)!.handlers.error(refused()); await vi.advanceTimersByTimeAsync(delay);
+      }
+      sockets.at(-1)!.handlers.error(refused()); // An 8s timer is pending.
+      const count = sockets.length;
+      if (action === 'wake') annexClient.resumeAllConnections();
+      else if (action === 'retry') annexClient.retry(FP);
+      else annexClient.connect(FP);
+      expect(sockets).toHaveLength(count + 1);
+      sockets.at(-1)!.handlers.error(refused());
+      await vi.advanceTimersByTimeAsync(999); expect(sockets).toHaveLength(count + 1);
+      await vi.advanceTimersByTimeAsync(1); expect(sockets).toHaveLength(count + 2);
+    });
+
+    it('resets backoff on an accepted snapshot, rather than an unfinished open socket', async () => {
+      vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      peer = { ...base, knownHosts: ['10.0.0.4'], mainPort: 9443 };
+      annexClient.startClient();
+      for (const delay of [1000, 2000, 4000]) {
+        sockets.at(-1)!.handlers.error(refused()); await vi.advanceTimersByTimeAsync(delay);
+      }
+      sockets.at(-1)!.handlers.open(); sockets.at(-1)!.handlers.error(refused());
+      const count = sockets.length;
+      await vi.advanceTimersByTimeAsync(7999); expect(sockets).toHaveLength(count);
+      await vi.advanceTimersByTimeAsync(1); expect(sockets).toHaveLength(count + 1);
+      const current = sockets.at(-1)!; current.handlers.open();
+      current.handlers.message(JSON.stringify({ type: 'snapshot', payload: {
+        protocolVersion: 2, snapshotVersions: { min: 2, max: 2 }, projects: [], lastSeq: 1,
+      } }));
+      expect(annexClient.getSatellite(FP)?.snapshot?.lastSeq).toBe(1);
+      current.handlers.error(refused());
+      await vi.advanceTimersByTimeAsync(1000); expect(sockets).toHaveLength(count + 2);
     });
 
     it('tries each address in turn, then backs off and keeps retrying', async () => {

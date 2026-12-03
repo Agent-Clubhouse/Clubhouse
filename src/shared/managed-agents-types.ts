@@ -185,6 +185,8 @@ export interface ManagedTemplateSettings {
   model?: string;
   /** The reasoning effort level, for the model these settings run (the agent's `effort`). */
   effort?: string | null;
+  /** One of the effective CLI/model's advertised context choice ids; null resets to its default. */
+  contextWindow?: string | null;
   /** Access (#2761): the level agents made from it start at. */
   access?: import('./agent-access').AccessLevel;
   /** Legacy Free Agent Mode, derived from `access` and still written for a rollback. Read only when `access` is missing. */

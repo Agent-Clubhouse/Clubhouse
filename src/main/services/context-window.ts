@@ -5,6 +5,7 @@
  * it always did. Never writes the CLI's own config and never restarts anything.
  */
 import { contextWindowRefusal, type ContextWindowOptions } from '../../shared/context-window';
+import type { ListModelsOptions } from '../orchestrators/types';
 import { appLog } from './log-service';
 import { resolveOrchestrator } from './agent-system';
 
@@ -20,17 +21,10 @@ const CATALOG_WAIT_MS = 10_000;
 
 const UNREADABLE: ContextWindowOptions = { configurable: false, state: 'unavailable', label: 'Context', reason: 'Couldn\'t read this CLI\'s context settings.' };
 
-export async function contextWindowOptionsFor(projectPath: string, orchestrator: string | undefined, model: string | undefined): Promise<ContextWindowOptions> {
+export async function contextWindowOptionsFor(projectPath: string, orchestrator: string | undefined, model: string | undefined, opts?: ListModelsOptions): Promise<ContextWindowOptions> {
   try {
     const provider = await resolveOrchestrator(projectPath, orchestrator);
-    if (!provider.getContextWindowOptions) {
-      return { configurable: false, state: 'unsupported', label: 'Context', reason: `${provider.displayName} has no context setting.` };
-    }
-    // The read carries on and fills the cache; a settings screen or a start doesn't wait on it.
-    return await Promise.race([
-      provider.getContextWindowOptions(model),
-      new Promise<ContextWindowOptions>((resolve) => { setTimeout(() => resolve(UNREADABLE), CATALOG_WAIT_MS).unref?.(); }),
-    ]);
+    return await contextWindowOptionsFrom(provider, model, opts);
   } catch (err) {
     // telemetry-exempt: shown as unavailable; a saved choice isn't applied.
     appLog('core:agent', 'info', 'Could not read context options', { meta: { error: err instanceof Error ? err.message : String(err) } });
@@ -38,8 +32,21 @@ export async function contextWindowOptionsFor(projectPath: string, orchestrator:
   }
 }
 
-export async function contextWindowCheck(projectPath: string, orchestrator: string | undefined, model: string | undefined, value: string): Promise<ContextWindowCheck> {
-  const options = await contextWindowOptionsFor(projectPath, orchestrator, model);
+/** The same bounded catalog read for controller and paired-desktop discovery. */
+export async function contextWindowOptionsFrom(provider: Pick<import('../orchestrators/types').OrchestratorProvider, 'getContextWindowOptions' | 'displayName'>, model: string | undefined, opts?: ListModelsOptions): Promise<ContextWindowOptions> {
+  if (!provider.getContextWindowOptions) return { configurable: false, state: 'unsupported', label: 'Context', reason: `${provider.displayName} has no context setting.` };
+  try {
+    return await Promise.race([
+      opts ? provider.getContextWindowOptions(model, opts) : provider.getContextWindowOptions(model),
+      new Promise<ContextWindowOptions>(resolve => { setTimeout(() => resolve(UNREADABLE), CATALOG_WAIT_MS).unref?.(); }),
+    ]);
+  } catch { // telemetry-exempt: unavailable is the caller-visible result.
+    return UNREADABLE;
+  }
+}
+
+export async function contextWindowCheck(projectPath: string, orchestrator: string | undefined, model: string | undefined, value: string, opts?: ListModelsOptions): Promise<ContextWindowCheck> {
+  const options = await contextWindowOptionsFor(projectPath, orchestrator, model, opts);
   const refusal = contextWindowRefusal(value, options);
   if (refusal) return { state: 'refused', message: refusal };
   if (options.configurable === false) return { state: 'unknown', message: options.reason };

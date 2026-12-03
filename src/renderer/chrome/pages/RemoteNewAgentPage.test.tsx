@@ -151,3 +151,14 @@ describe('PHONE11 selected-host quick choices', () => {
     expect(window.clubhouse.annexClient.chatCommand).not.toHaveBeenCalled();
   });
 });
+
+
+it('selects an offered Context id on the remote managed creation contract (#4273)', async () => {
+  window.clubhouse.annexClient.mobileRead = vi.fn().mockResolvedValue({ ...options, defaults: { orchestrator: 'codex-cli' }, orchestrators: [{ ...options.orchestrators[0], models: [{ id: 'default', label: 'Default', contextWindow: { configurable: true, kind: 'tier', label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] } }] }] });
+  setup(); await ready();
+  fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'managed' } });
+  fireEvent.change(screen.getByLabelText('Context'), { target: { value: 'long_context' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }));
+  await waitFor(() => expect(window.clubhouse.annexClient.chatCommand).toHaveBeenCalled());
+  expect(vi.mocked(window.clubhouse.annexClient.chatCommand).mock.calls[0][1]).toMatchObject({ type: 'agent.create', managed: true, contextWindow: 'long_context' });
+});

@@ -17,6 +17,8 @@
  * agent that can start a helper, in its own project or another, can call it.
  */
 
+import { contextWindowCapability } from '../../../../shared/context-window';
+import { contextWindowOptionsFrom } from '../../context-window';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { modelListFor } from '../../model-check';
@@ -60,9 +62,11 @@ function enabledProviders(): OrchestratorProvider[] {
 async function describeProvider(provider: OrchestratorProvider, refresh: boolean): Promise<Record<string, unknown>> {
   try {
     const list = await modelListFor(provider, refresh);
+    const describe = async (model: ModelInfo) => ({ ...describeModel(model), contextWindow: contextWindowCapability(provider.id, model.resolvedId ?? (model.id === 'default' ? undefined : model.id),
+      await contextWindowOptionsFrom(provider, model.resolvedId ?? (model.id === 'default' ? undefined : model.id), { refresh })) });
     if (!list) {
       const models = await provider.getModelOptions();
-      return { provider: provider.id, cli: provider.id, name: provider.displayName, source: 'fallback', via: 'static', models: models.map((m) => describeModel(m)) };
+      return { provider: provider.id, cli: provider.id, name: provider.displayName, source: 'fallback', via: 'static', models: await Promise.all(models.map(describe)) };
     }
     return {
       provider: provider.id,
@@ -71,7 +75,7 @@ async function describeProvider(provider: OrchestratorProvider, refresh: boolean
       source: list.source,
       via: list.via,
       ...(list.liveError && { liveError: list.liveError }),
-      models: list.models.map(describeModel),
+      models: await Promise.all(list.models.map(describe)),
     };
   } catch (err) {
     // telemetry-exempt: the error reaches the calling agent in the tool result
@@ -119,7 +123,7 @@ export function registerModelTools(): void {
         'the models itself, or "fallback" when Clubhouse fell back to an older or built-in list that may be stale. ' +
         'start_helper refuses a model missing from a live list and warns for one missing from a fallback list. ' +
         'Lists reflect each CLI\'s login and user-level settings; a project-level model restriction is not applied. ' +
-        'Lists are cached for about ten minutes; refresh asks the CLIs again.',
+        'Each model contextWindow contains exact-provider/model choices or an explicit unsupported/pick_model/unavailable reason. It is catalog_only evidence, potentially stale, never proof of activation. Use an offered choice id as create_managed_agent.settings.contextWindow, not a guessed numeric size. Saved desired, launch-requested, runtime numeric and provider activation are separate agent/session evidence, not supplied by list_models; unknown activation stays unconfirmed. Lists are cached for about ten minutes; refresh asks the CLIs again.',
       inputSchema: {
         type: 'object',
         properties: {

@@ -13,6 +13,7 @@ interface FakeProvider {
   listModels?: ReturnType<typeof vi.fn>;
   getModelOptions: ReturnType<typeof vi.fn>;
   getCapabilities: () => Record<string, never>;
+  getContextWindowOptions?: ReturnType<typeof vi.fn>;
 }
 const providers: FakeProvider[] = [];
 vi.mock('../../../orchestrators', () => ({
@@ -87,7 +88,7 @@ describe('list_models', () => {
     const body = parse(await callTool('orch', 'list_models', {}));
     expect(body.note).toBe(LIST_SCOPE_NOTE);
     expect(body.providers.map((p: any) => p.cli)).toEqual(['claude-code', 'codex-cli']);
-    expect(body.providers[0]).toEqual({
+    expect({ ...body.providers[0], models: body.providers[0].models.map(({ contextWindow: _context, ...model }: any) => model) }).toEqual({
       provider: 'claude-code',
       cli: 'claude-code',
       name: 'Claude Code',
@@ -102,7 +103,7 @@ describe('list_models', () => {
 
   it('marks a fallback list, with why the live list was unavailable', async () => {
     const body = parse(await callTool('orch', 'list_models', { cli: 'codex-cli' }));
-    expect(body.providers).toEqual([{
+    expect(body.providers.map((p: any) => ({ ...p, models: p.models.map(({ contextWindow: _context, ...model }: any) => model) }))).toEqual([{
       provider: 'codex-cli',
       cli: 'codex-cli',
       name: 'Codex CLI',
@@ -175,4 +176,17 @@ describe('list_models', () => {
     expect(body.providers[0].source).toBe('live');
     expect(body.providers[1]).toEqual({ provider: 'codex-cli', cli: 'codex-cli', name: 'Codex CLI', error: 'boom', models: [] });
   });
+});
+
+
+it('discovers exact model Context choices separately from saved/requested/runtime evidence (#4273)', async () => {
+  const p = providers[0];
+  p.getContextWindowOptions = vi.fn(async (model: string) => model === 'claude-haiku-5-5'
+    ? { configurable: false, state: 'unavailable', label: 'Context', reason: 'login catalog unreadable' }
+    : { configurable: true, kind: 'tier', label: 'Context', description: 'Named tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], maxTokens: null, defaultTokens: null, costNote: 'Pricing unreported', applies: ['launch', 'resume'] });
+  const body = parse(await callTool('orch', 'list_models', { provider: p.id, refresh: true }));
+  expect(body.providers[0].models[0].contextWindow).toMatchObject({ evidence: 'catalog_only', potentiallyStale: true, activation: 'not_confirmable_from_catalog', options: { configurable: true, maxTokens: null, choices: [{ id: 'long_context', label: 'Long context' }] } });
+  expect(body.providers[0].models[1].contextWindow.options).toMatchObject({ configurable: false, state: 'unavailable' });
+  expect(p.getContextWindowOptions).toHaveBeenCalledWith('claude-haiku-5-5', { refresh: true });
+  delete p.getContextWindowOptions;
 });

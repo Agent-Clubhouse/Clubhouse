@@ -4,7 +4,7 @@ import { editedPlanInput } from '../../../../shared/chat/permission-input';
  * one of the provider's options; requests wait for the user without a timeout.
  */
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type Dispatch, type SetStateAction } from 'react';
 import type { ChatCapabilities, ChatQuestion, ChatQuestionAnswers, PermissionOption, PermissionResponseExtras, ToolCallContent } from '../../../../shared/chat';
 import type { PendingPermission, PendingQuestion, PlanDocumentItem } from '../../../stores/chatStore';
 import { PlanIcon, QuestionIcon, ShieldIcon } from './icons';
@@ -233,7 +233,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
       }}
       placeholder={plan ? `${reject!.label}, and tell ${agentName} what to change…` : `${reject!.label}, and tell ${agentName} what to do instead…`}
       aria-label={`${reject!.label} with a message`}
-      className="ml-5 h-[30px] rounded-md border border-dashed border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay0 focus:outline-none focus:border-solid focus:border-ctp-accent/60 disabled:opacity-50"
+      className="ml-5 min-w-0 h-[30px] rounded-md border border-dashed border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay0 focus:outline-none focus:border-solid focus:border-ctp-accent/60 disabled:opacity-50"
       data-testid="chat-permission-feedback"
     />
   );
@@ -297,7 +297,17 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
   );
 }
 
+export interface QuestionDraft {
+  answers: ChatQuestionAnswers;
+  free: Record<string, string>;
+  current: number;
+  expanded: ReadonlySet<string>;
+}
+export const createQuestionDraft = (): QuestionDraft => ({ answers: {}, free: {}, current: 0, expanded: new Set() });
+
 interface QuestionCardProps {
+  draft?: QuestionDraft;
+  onDraftChange?: Dispatch<SetStateAction<QuestionDraft>>;
   request: PendingQuestion;
   /** Resolves false when the answer didn't go through; the card unlocks so the user can retry. */
   onAnswer: (requestId: string, answers: ChatQuestionAnswers) => Promise<boolean>;
@@ -321,13 +331,16 @@ function answerSummary(q: ChatQuestion, answer: string | string[] | undefined, f
   return freeText?.trim() || null;
 }
 
-export function QuestionCard({ request, onAnswer, busy, autoFocus = true }: QuestionCardProps) {
-  const [answers, setAnswers] = useState<ChatQuestionAnswers>({});
-  const [free, setFree] = useState<Record<string, string>>({});
+export function QuestionCard({ request, onAnswer, busy, autoFocus = true, draft, onDraftChange }: QuestionCardProps) {
+  const [localDraft, setLocalDraft] = useState(createQuestionDraft);
+  const { answers, free, current, expanded } = draft ?? localDraft;
+  const setDraft = onDraftChange ?? setLocalDraft;
+  const setAnswers = (value: SetStateAction<ChatQuestionAnswers>) => setDraft(prev => ({ ...prev, answers: typeof value === 'function' ? value(prev.answers) : value }));
+  const setFree = (value: SetStateAction<Record<string, string>>) => setDraft(prev => ({ ...prev, free: typeof value === 'function' ? value(prev.free) : value }));
+  const setCurrent = (value: SetStateAction<number>) => setDraft(prev => ({ ...prev, current: typeof value === 'function' ? value(prev.current) : value }));
+  const setExpanded = (value: SetStateAction<ReadonlySet<string>>) => setDraft(prev => ({ ...prev, expanded: typeof value === 'function' ? value(prev.expanded) : value }));
   const [sentHere, setSent] = useState(false);
   // With several questions only one is open at a time, so a long request can't outgrow the pane.
-  const [current, setCurrent] = useState(0);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const sent = sentHere || !!busy;
   const ref = useRef<HTMLDivElement>(null);
   const openRef = useRef<HTMLDivElement>(null);
@@ -434,7 +447,7 @@ export function QuestionCard({ request, onAnswer, busy, autoFocus = true }: Ques
                   >
                     <span className="w-[18px] h-[18px] rounded bg-ctp-crust grid place-items-center text-[11px] text-ctp-overlay1 flex-shrink-0">{i + 1}</span>
                     <span className="flex flex-col min-w-0">
-                      <span>{o.label}</span>
+                      <span className="break-words">{o.label}</span>
                       {o.description && (
                         <span className={`text-[11.5px] text-ctp-overlay1 break-words ${long && !open ? 'line-clamp-2' : ''}`} data-testid="chat-question-description">
                           {o.description}
@@ -466,7 +479,7 @@ export function QuestionCard({ request, onAnswer, busy, autoFocus = true }: Ques
             onKeyDown={(e) => { if (e.key === 'Enter' && complete) { e.preventDefault(); submit(); } }}
             placeholder={q.options?.length ? 'Or type an answer…' : 'Type an answer…'}
             aria-label={`Answer: ${shortName(q.prompt)}`}
-            className="ml-5 h-[30px] rounded-md border border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay0 focus:outline-none focus:border-ctp-accent/60"
+            className="ml-5 min-w-0 h-[30px] rounded-md border border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay0 focus:outline-none focus:border-ctp-accent/60"
           />
         )}
       </div>
@@ -478,7 +491,7 @@ export function QuestionCard({ request, onAnswer, busy, autoFocus = true }: Ques
       ref={ref}
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      className="min-h-0 flex flex-col rounded-xl border border-surface-1 bg-ctp-mantle focus:outline-none"
+      className="min-w-0 min-h-0 flex flex-col rounded-xl border border-surface-1 bg-ctp-mantle focus:outline-none"
       data-testid="chat-question"
       role="group"
       aria-label="Question"

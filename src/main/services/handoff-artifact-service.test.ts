@@ -12,11 +12,13 @@ vi.mock('../telemetry/facade', () => ({ tel: {} }));
 vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: (_area: string, work: () => Promise<void>) => work() } }));
 vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, renameSync: vi.fn(actual.renameSync) }; });
 import { HumanArtifactService, type ArtifactNetworkAuthority, type HumanArtifactOptions } from './handoff-artifact-service';
+import { HandoffArtifactSelections } from './handoff-artifact-selections';
 import { HandoffArtifactStore } from './handoff-artifact-store';
 import { HandoffArtifactError } from './handoff-artifact-errors';
 import { artifactInspection, sealArtifactManifest } from './handoff-artifact-files';
 import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES, type HandoffArtifactOffer } from '../../shared/handoff-artifacts';
-import { HANDOFF_CHUNK_BYTES, parseHandoffTransferRequest } from '../../shared/handoff-transfer';
+import { parseHandoffTransferRequest } from '../../shared/handoff-transfer';
+import { HANDOFF_ARTIFACT_CHUNK_BYTES, HANDOFF_ARTIFACT_TRANSFER } from '../../shared/handoff-artifacts';
 import { handoffArtifactZip } from '../../../test/fixtures/handoff-artifact-zip';
 import { withSettingsSurface } from './settings-audit';
 
@@ -26,7 +28,7 @@ let owners: Map<string, string>, store: HandoffArtifactStore, service: HumanArti
 let remote: (route: string, body: Record<string, unknown>) => Promise<{ status: number; body: unknown }>;
 let calls: Array<{ machine: string; route: string; body: Record<string, unknown> }>;
 const document = { current() { if (!humanLive) throw new HandoffArtifactError('cancelled'); } };
-const cap = { v: 1, accepts: true, perFileBytes: HANDOFF_ARTIFACT_LIMITS.perFileBytes };
+const cap = { v: 2, accepts: true, perFileBytes: HANDOFF_ARTIFACT_LIMITS.perFileBytes, transfer: HANDOFF_ARTIFACT_TRANSFER };
 beforeEach(async () => {
   fixture.root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'artifact-human-service-')));
   roots = { sent: path.join(fixture.root, 'sent'), received: path.join(fixture.root, 'received') }; target = path.join(fixture.root, 'chosen-folder'); source = path.join(fixture.root, 'sample.zip');
@@ -61,8 +63,8 @@ function receiver(data = handoffArtifactZip(), name = 'sample.zip') {
   remote = async (route, raw) => {
     expect(route).toBe(HANDOFF_ARTIFACT_ROUTES.transfer);
     const request = parseHandoffTransferRequest(raw); expect(request.id).toBe(offer.id);
-    if (request.op === 'manifest') return { status: 200, body: { manifest: offer.manifest } };
-    const bytes = data.subarray(request.offset, request.offset + HANDOFF_CHUNK_BYTES);
+    if (request.op === 'manifest') return { status: 200, body: { manifest: offer.manifest, transfer: HANDOFF_ARTIFACT_TRANSFER } };
+    const bytes = data.subarray(request.offset, request.offset + HANDOFF_ARTIFACT_CHUNK_BYTES);
     return { status: 200, body: { offset: request.offset, totalBytes: data.length, data: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex'), eof: request.offset + bytes.length === data.length } };
   };
   return { offer, authority };
@@ -114,7 +116,7 @@ it('serves only original frozen bytes to the bound recipient and retires their f
   await fs.promises.writeFile(source, 'Changed user file after selection');
   const authority = { machine: B, owner: owners.get(B)!, current() {} };
   const reply = await service.transfer(authority, { op: 'read', id: offered.id, file: 0, offset: 0 });
-  expect((reply.body as { data: string }).data).toBe(handoffArtifactZip().subarray(0, HANDOFF_CHUNK_BYTES).toString('base64'));
+  expect((reply.body as { data: string }).data).toBe(handoffArtifactZip().subarray(0, HANDOFF_ARTIFACT_CHUNK_BYTES).toString('base64'));
   owners.set(B, 'saved-repaired-recipient-owner'); expect(reply.current).toThrow('artifact_refused');
   await expect(service.transfer({ ...authority, owner: owners.get(B)! }, { op: 'manifest', id: offered.id })).rejects.toMatchObject({ code: 'refused' });
 });
@@ -171,12 +173,17 @@ it('keeps a post-dispatch save ambiguous and refuses both replay and a false can
 it('refuses source findings and oversized selection with zero transport requests', async () => {
   await fs.promises.writeFile(source, '-----BEGIN PRIVATE KEY-----\nSYNTHETIC_VALUE');
   await expect(pick()).rejects.toMatchObject({ code: 'secret_blocked' }); expect(calls).toEqual([]);
-  const file = await fs.promises.open(source, 'w'); await file.truncate(HANDOFF_ARTIFACT_LIMITS.perFileBytes + 1); await file.close();
+  // NTFS does not promise a sparse extension; model the size on the small real file.
+  const original = fs.lstatSync;
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, statOptions?: { bigint?: boolean }) => {
+    const stat = original(file, statOptions as { bigint: true });
+    return file === source && statOptions?.bigint ? new Proxy(stat, { get(target, key) { return key === 'size' ? BigInt(HANDOFF_ARTIFACT_LIMITS.perFileBytes) + 1n : Reflect.get(target, key); } }) : stat;
+  }) as typeof fs.lstatSync);
   await expect(pick()).rejects.toMatchObject({ code: 'bounds_exceeded' }); expect(calls).toEqual([]); expect(await fs.promises.readdir(roots.sent)).toEqual([]);
 });
 it.each(['disabled', 'old-host'] as const)('retires the consumed human draft and releases private quota after a %s capability refusal with no offer', async kind => {
   const selected = await pick(); remote = async () => kind === 'disabled' ? { status: 200, body: { ...cap, accepts: false } } : { status: 404, body: { error: 'not_found' } };
-  await expect(service.offer(document, selected.reference, B)).rejects.toMatchObject({ code: 'refused', indeterminate: false, cleanupFailed: false });
+  await expect(service.offer(document, selected.reference, B)).rejects.toMatchObject({ code: kind === 'old-host' ? 'incompatible_peer' : 'refused', indeterminate: false, cleanupFailed: false });
   expect(calls.map(value => value.body.op)).toEqual(['capabilities']); expect(await fs.promises.readdir(roots.sent)).toEqual([]);
   await expect(service.offer(document, selected.reference, B)).rejects.toMatchObject({ code: 'refused' }); expect(calls).toHaveLength(1);
   expect((await pick()).reference).not.toBe(selected.reference);
@@ -186,21 +193,22 @@ it('restores a committed source for the same saved recipient without reoffering 
   service = new HumanArtifactService({ ...options, store: new HandoffArtifactStore() });
   const authority = { machine: B, owner: owners.get(B)!, current() {} };
   const reply = await service.transfer(authority, { op: 'read', id: offered.id, file: 0, offset: 0 });
-  expect((reply.body as { data: string }).data).toBe(handoffArtifactZip().subarray(0, HANDOFF_CHUNK_BYTES).toString('base64')); expect(calls).toHaveLength(count);
+  expect((reply.body as { data: string }).data).toBe(handoffArtifactZip().subarray(0, HANDOFF_ARTIFACT_CHUNK_BYTES).toString('base64')); expect(calls).toHaveLength(count);
   owners.set(B, 'replacement'); expect(reply.current).toThrow('artifact_refused');
   await expect(service.transfer({ ...authority, owner: 'replacement' }, { op: 'manifest', id: offered.id })).rejects.toMatchObject({ code: 'refused' });
 });
 it('resumes verified private partials only on a fresh explicit save under the same saved source and asks for a native destination after full verification', async () => {
-  const { offer, authority } = receiver(); await service.network(authority, { op: 'offer', offer });
+  const data = handoffArtifactZip(HANDOFF_ARTIFACT_CHUNK_BYTES + 128);
+  const { offer, authority } = receiver(data); await service.network(authority, { op: 'offer', offer });
   const original = remote, native = prompts(); let interrupted = false;
   remote = async (route, body) => {
-    if (body.op === 'read' && body.offset === HANDOFF_CHUNK_BYTES && !interrupted) { interrupted = true; return { status: 503, body: {} }; }
+    if (body.op === 'read' && body.offset === HANDOFF_ARTIFACT_CHUNK_BYTES && !interrupted) { interrupted = true; return { status: 503, body: {} }; }
     return original(route, body);
   };
   await expect(service.save(document, offer.id, native)).rejects.toMatchObject({ code: 'interrupted' }); expect(native.chooseFolder).not.toHaveBeenCalled(); expect(await fs.promises.readdir(target)).toEqual([]);
   const before = calls.length; expect((await service.save(document, offer.id, native)).offer.state).toBe('saved');
-  const resumed = calls.slice(before).filter(value => value.body.op === 'read'); expect(resumed[0].body.offset).toBe(HANDOFF_CHUNK_BYTES);
-  expect(native.chooseFolder).toHaveBeenCalledOnce(); expect(await fs.promises.readFile(path.join(target, 'sample.zip'))).toEqual(handoffArtifactZip());
+  const resumed = calls.slice(before).filter(value => value.body.op === 'read'); expect(resumed[0].body.offset).toBe(HANDOFF_ARTIFACT_CHUNK_BYTES);
+  expect(native.chooseFolder).toHaveBeenCalledOnce(); expect(await fs.promises.readFile(path.join(target, 'sample.zip'))).toEqual(data);
 });
 it('reconciles a lost source answer only by explicit status and never silently republishes its offer', async () => {
   const selected = await pick(); let published!: unknown;
@@ -291,7 +299,7 @@ it('offers an agent-owned frozen file through the same route/journal and refuses
   expect(authority.authorizeSource).toHaveBeenCalledWith(source);
   const remote = { machine: B, owner: owners.get(B)!, current() {} };
   const read = await service.transfer(remote, { op: 'read', id: offer.id, file: 0, offset: 0 });
-  expect(Buffer.from((read.body as { data: string }).data, 'base64')).toEqual(handoffArtifactZip().subarray(0, HANDOFF_CHUNK_BYTES));
+  expect(Buffer.from((read.body as { data: string }).data, 'base64')).toEqual(handoffArtifactZip().subarray(0, HANDOFF_ARTIFACT_CHUNK_BYTES));
   service = new HumanArtifactService({ ...options, store: new HandoffArtifactStore() });
   await expect(service.transfer(remote, { op: 'manifest', id: offer.id })).rejects.toMatchObject({ code: 'refused' });
   expect((await service.list(document))[0].offer.from.actor).toBe('agent');
@@ -314,4 +322,54 @@ it('independently refuses agent-origin raw-byte secrets at the receiver before f
   await service.network(authority, { op: 'offer', offer }); const choices = prompts();
   await expect(service.save(document, offer.id, choices)).rejects.toMatchObject({ code: 'secret_blocked' });
   expect(choices.chooseFolder).not.toHaveBeenCalled(); expect(await fs.promises.readdir(target)).toEqual([]);
+});
+
+it.each([
+  { v: 1, accepts: true, perFileBytes: 256 * 1024 ** 2 },
+  { ...cap, transfer: undefined },
+  { ...cap, transfer: { ...HANDOFF_ARTIFACT_TRANSFER, chunkBytes: 262144 } },
+])('refuses an incompatible capability before publishing an offer %j', async capability => {
+  const selected = await pick(); remote = async () => ({ status: 200, body: capability });
+  await expect(service.offer(document, selected.reference, B)).rejects.toMatchObject({ code: 'incompatible_peer', indeterminate: false });
+  expect(calls.map(c => c.body.op)).toEqual(['capabilities']); expect(await fs.promises.readdir(roots.sent)).toEqual([]);
+});
+it('advertises the same explicit protocol in capabilities and the source manifest', async () => {
+  const authority = { machine: B, owner: owners.get(B)!, current() {} };
+  expect(await service.network(authority, { op: 'capabilities' })).toEqual(cap);
+  const selected = await pick(), offered = await service.offer(document, selected.reference, B);
+  const reply = await service.transfer(authority, { op: 'manifest', id: offered.id });
+  expect(reply.body).toEqual({ manifest: offered.manifest, transfer: HANDOFF_ARTIFACT_TRANSFER });
+});
+it('counts sent reservations against the incoming 16 GiB staging budget before pulling bytes', async () => {
+  const { offer, authority } = receiver(); await service.network(authority, { op: 'offer', offer });
+  vi.spyOn(HandoffArtifactSelections.prototype, 'reservedBytes').mockReturnValue(HANDOFF_ARTIFACT_LIMITS.totalBytes);
+  await expect(service.save(document, offer.id, prompts())).rejects.toMatchObject({ code: 'busy' });
+  expect(calls).toEqual([]); expect(await fs.promises.readdir(roots.received)).toEqual([]);
+});
+
+it.each(['desktop', 'annex'] as const)('%s cancellation during the first payload stat cleans staging and releases the reservation', async kind => {
+  const { Staging } = await import('./handoff-transfer-receiver');
+  const { offer, authority } = receiver(Buffer.from([0x80]), 'fixture.bin');
+  offer.manifest = sealArtifactManifest({ v: 1, kind: 'artifact', file: { ...offer.manifest.file, size: 8 * 1024 ** 3 },
+    inspection: { detected: 'binary', archive: false, coverage: 'path-only' } });
+  await service.network(authority, { op: 'offer', offer });
+  const entered = barrier(), held = barrier(), open = Staging.prototype.open;
+  vi.spyOn(Staging.prototype, 'open').mockImplementation(async function(name) {
+    const file = await open.call(this, name);
+    if (name === path.join(roots.received, offer.id, 'payload')) {
+      const stat = file.stat.bind(file);
+      vi.spyOn(file, 'stat').mockImplementationOnce(async (...args) => { entered.release(); await held.promise; return stat(...args); });
+    }
+    return file;
+  });
+  const outcome = service.save(document, offer.id, prompts()).catch(error => error);
+  try {
+    await entered.promise;
+    if (kind === 'desktop') service.cancelSave(document, offer.id); else await service.network(authority, { op: 'cancel', offer });
+  } finally { held.release(); }
+  const failure = await outcome;
+  const { received } = service as unknown as { received: Map<string, { offer: HandoffArtifactOffer }> };
+  expect({ code: failure.code, staging: await fs.promises.readdir(roots.received), reserved: received.has(offer.id),
+    reservedBytes: [...received.values()].reduce((sum, value) => sum + value.offer.manifest.file.size, 0),
+  }).toEqual({ code: 'cancelled', staging: [], reserved: false, reservedBytes: 0 });
 });

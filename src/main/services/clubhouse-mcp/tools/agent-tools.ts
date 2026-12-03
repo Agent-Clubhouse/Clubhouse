@@ -26,7 +26,7 @@ import { writeLineThenEnter } from '../../agent-runtime/pty-input';
 import { DEFAULT_PASTE_TIMING } from '../../agent-runtime/pty-runtime';
 import { isAgentStoppingError } from '../../agent-runtime/agent-stopping';
 import { getProvider } from '../../../orchestrators';
-import { sleepAgent, wakeWiredAgent } from './agent-lifecycle';
+import { agentInputReadiness, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
 import { deliverToDispatcher, isDispatcherTarget, sleepingDispatcherHint, wakeDispatcher } from './dispatcher-delivery';
 import { dispatcherDisplayName, isDispatcherAgentId, isDispatcherEnabled } from '../../dispatcher/dispatcher-service';
 import { noteAgentReached } from '../../dispatcher/dispatcher-requests';
@@ -98,10 +98,22 @@ function buildTaggedMessage(agentId: string, targetId: string, message: string, 
 }
 
 /** The error for a tool that needs the target awake. The Dispatcher wakes targets itself. */
-function sleepingError(agentId: string, targetId: string, action: string): McpToolResult {
+function sleepingError(agentId: string, targetId: string, action: string, input = false): McpToolResult {
+  if (currentRemoteCaller() && input) {
+    if (agentInputReadiness(targetId) !== 'sleeping') return remoteNotReady();
+    return remoteSleepingRefusal(targetId);
+  }
   // Only a caller that has wake_agent on this wire is pointed at it (#3215).
   const hint = canCallWake(agentId, targetId) ? `Call its wake_agent tool before ${action}.` : `Start it from Clubhouse before ${action}.`;
   return remoteDelivery({ content: [{ type: 'text', text: `Agent ${targetId} is sleeping. ${hint}` }], isError: true }, 'retry_later', 'sleeping');
+}
+
+function remoteSleepingRefusal(targetId: string): AgentToolRunResult {
+  return remoteDelivery({ content: [{ type: 'text', text: `Agent ${targetId} is sleeping. Wake it first using an available wake_agent tool or Clubhouse, then send new work with a new idempotency_key. Input was not accepted and this delivery will not retry.` }], isError: true }, 'refused', 'target_sleeping');
+}
+
+function remoteNotReady(): AgentToolRunResult {
+  return remoteDelivery({ content: [{ type: 'text', text: 'The target is busy, starting, stopping or temporarily unavailable for input. Input was not accepted; this delivery will retry later.' }], isError: true }, 'retry_later', 'target_not_ready');
 }
 
 function remoteDelivery(result: McpToolResult, state: NonNullable<AgentToolRunResult['annexDelivery']>['state'], reason?: string): AgentToolRunResult {
@@ -113,11 +125,16 @@ function remoteInputPreflight(targetId: string, receiverWake = false, queueNews 
   if (!currentRemoteCaller()) return undefined;
   const runtime = getAgentRuntime(targetId);
   if (receiverWake && !runtime && !agentRegistry.get(targetId)) return undefined;
+  if (!receiverWake) {
+    const readiness = agentInputReadiness(targetId);
+    if (readiness === 'sleeping') return remoteSleepingRefusal(targetId);
+    if (readiness !== 'running') return remoteNotReady();
+  }
   const chatNotReady = runtime?.kind === 'chat' && (queueNews
     ? !['idle', 'running', 'waiting_permission', 'waiting_input'].includes(runtime.getState())
     : runtime.getState() !== 'idle' || runtime.hasPendingWork?.());
   if (!runtime || chatNotReady) {
-    return remoteDelivery({ content: [{ type: 'text', text: 'The target is busy, starting or asleep. Input was not accepted; this delivery will retry later.' }], isError: true }, 'retry_later', 'target_not_ready');
+    return remoteNotReady();
   }
   return undefined;
 }
@@ -287,7 +304,7 @@ export function registerAgentTools(): void {
         appLog('core:mcp', 'warn', 'send_message: target agent not found in registry', {
           meta: { sourceAgent: agentId, targetAgent: targetId },
         });
-        return sleepingError(agentId, targetId, 'sending messages');
+        return sleepingError(agentId, targetId, 'sending messages', true);
       }
 
       const { text: taggedMessage, routed, senderLabel, targetName, isBidirectional } = buildTaggedMessage(agentId, targetId, message, taskId);
@@ -546,7 +563,7 @@ export function registerAgentTools(): void {
         { agentId: remote.agentId, machineId: remote.machineId }, { agentId: targetId });
       const receiverWake = isDispatcherTarget(targetId) && !!remote && receiverAdmission();
       if (!reg && !isDispatcherTarget(targetId)) {
-        return sleepingError(agentId, targetId, 'sending files');
+        return sleepingError(agentId, targetId, 'sending files', true);
       }
       const notReady = remoteInputPreflight(targetId, receiverWake);
       if (notReady) return notReady;
@@ -565,7 +582,7 @@ export function registerAgentTools(): void {
             receiverWake && !receiverAdmission() ? 'refused' : 'retry_later', receiverWake && !receiverAdmission() ? 'authorization_revoked' : 'target_not_ready');
           return remoteInputReceipt({ content: [{ type: 'text', text: `File delivered to ${targetName}. task_id=${taskId}, path=${filePath}` }] }, delivery.delivery ? { delivery: delivery.delivery } : undefined);
         }
-        if (!reg) return sleepingError(agentId, targetId, 'sending files');
+        if (!reg) return sleepingError(agentId, targetId, 'sending files', true);
 
         appLog('core:mcp', 'info', 'send_file: file written', {
           meta: { sourceAgent: agentId, targetAgent: targetId, taskId, filePath, contentLength: content.length },

@@ -1,3 +1,5 @@
+import type { ContextWindowOptions } from '../../../shared/context-window';
+import { ContextWindowSelect, contextWindowHelp } from '../../features/agents/ContextWindowField';
 import { reportChromeActionFailed } from '../telemetry';
 import { useEffect, useRef, useState } from 'react';
 import { AGENT_COLORS, generateDurableName } from '../../../shared/name-generator';
@@ -18,8 +20,8 @@ interface CreateOptions {
   defaults?: { orchestrator?: string; access?: AccessLevel };
   projectId: string;
   isGitRepo: boolean;
-  managed?: { templates?: Array<{ id: string; name: string }> };
-  orchestrators?: Array<{ id: string; displayName: string; available: boolean; accessLevels?: AccessLevel[]; models?: Array<{ id: string; label: string }> }>;
+  managed?: { templates?: Array<{ id: string; name: string; orchestrator?: string; model?: string; contextWindow?: string | null }> };
+  orchestrators?: Array<{ id: string; displayName: string; available: boolean; accessLevels?: AccessLevel[]; models?: Array<{ id: string; label: string; contextWindow?: ContextWindowOptions }> }>;
 }
 
 interface CreatedAgent {
@@ -44,6 +46,7 @@ export function RemoteNewAgentPage({ request, satelliteId }: { request: NewAgent
   const [task, setTask] = useState('');
   const [orchestrator, setOrchestrator] = useState('');
   const [model, setModel] = useState('');
+  const [contextWindow, setContextWindow] = useState<string | null | undefined>(undefined);
   const [parentAgentId, setParentAgentId] = useState('');
   const [access, setAccess] = useState<AccessLevel | ''>('');
   const reviewed = useRef<{ key: string; epoch?: string; parent?: string } | null>(null);
@@ -64,7 +67,12 @@ export function RemoteNewAgentPage({ request, satelliteId }: { request: NewAgent
     || reviewed.current.epoch !== selectedOptions?.epoch || reviewed.current.parent !== parentSignature);
   const parents = Object.values(remoteAgents).filter(agent => agent.kind === 'durable' && agent.projectId === projectId
     && parseNamespacedId(agent.id)?.satelliteId === satelliteId);
-  const effectiveProvider = parent?.orchestrator || orchestrator || selectedOptions?.defaults?.orchestrator;
+  const template = kind === 'managed' ? selectedOptions?.managed?.templates?.find(t => t.id === templateId) : undefined;
+  const effectiveProvider = parent?.orchestrator || orchestrator || template?.orchestrator || selectedOptions?.defaults?.orchestrator;
+  const effectiveModel = model || template?.model || 'default';
+  const contextOptions = selectedOptions?.orchestrators?.find(p => p.id === effectiveProvider)?.models?.find(m => m.id === effectiveModel)?.contextWindow
+    ?? { configurable: false as const, state: 'unavailable' as const, label: 'Context', reason: 'Context choices are unavailable for this exact host CLI/model. Reload options or use the CLI default.' };
+  const desiredContext = contextWindow === undefined ? template?.contextWindow : contextWindow;
   const accessChoices: readonly AccessLevel[] = selectedOptions?.orchestrators?.find(provider => provider.id === effectiveProvider)?.accessLevels?.filter(isAccessLevel) ?? ['ask'];
   const quickUnavailable = kind === 'quick' && (retiredChoice || !!selectedOptions?.quickSpawn && !quickSupported || !!access && !accessChoices.includes(access));
   const reviewQuick = (nextParent: string, nextAccess: AccessLevel | '') => {
@@ -80,6 +88,7 @@ export function RemoteNewAgentPage({ request, satelliteId }: { request: NewAgent
     setOptionsKey('');
     setOptionsError(null);
     setTemplateId('');
+    setContextWindow(undefined);
     if (!parsed || parsed.satelliteId !== satelliteId || activeHostId !== satelliteId || satellite?.state !== 'connected' || satellite.needsPairing) { setLoadingOptions(false); return; }
     let active = true;
     setLoadingOptions(true);
@@ -130,7 +139,7 @@ export function RemoteNewAgentPage({ request, satelliteId }: { request: NewAgent
         ? { type: 'agent.spawn', projectId: parsed.agentId, prompt: task.trim(),
           ...(quickSupported && { contractVersion: 2, epoch: selectedOptions.epoch, ...(access && { access }), ...(parentAddress && { parentAgentId: parentAddress.agentId }) }) }
         : { type: 'agent.create', projectId: parsed.agentId, name: name.trim(), color,
-          ...(kind === 'managed' ? { managed: true, ...(templateId ? { templateId } : { blank: true }) } : { useWorktree }) };
+          ...(kind === 'managed' ? { managed: true, ...(contextWindow !== undefined && { contextWindow }), ...(templateId ? { templateId } : { blank: true }) } : { useWorktree }) };
       const created = await remoteCommand<CreatedAgent>(satelliteId, {
         ...command,
         ...(orchestrator.trim() && !(kind === 'quick' && parentAgentId) && { orchestrator: orchestrator.trim() }),
@@ -190,7 +199,7 @@ export function RemoteNewAgentPage({ request, satelliteId }: { request: NewAgent
         <Row label="Name" htmlFor="remote-new-name"><input id="remote-new-name" className={inputClass} value={name} onChange={(e) => setName(e.target.value)} required /></Row>
         <Row label="Color" htmlFor="remote-new-color"><select id="remote-new-color" className={selectClass} value={color} onChange={(e) => setColor(e.target.value)}>{AGENT_COLORS.map((c) => <option key={c.id} value={c.id}>{c.id}</option>)}</select></Row>
         {kind === 'durable' ? <Row label="Worktree"><label><input type="checkbox" checked={useWorktree} onChange={(e) => setUseWorktree(e.target.checked)} /> Create a worktree</label></Row>
-          : <Row label="Setup" htmlFor="remote-new-template"><select id="remote-new-template" className={selectClass} value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
+          : <Row label="Setup" htmlFor="remote-new-template"><select id="remote-new-template" className={selectClass} value={templateId} onChange={(e) => { setTemplateId(e.target.value); setContextWindow(undefined); }}>
             <option value="">Blank managed setup</option>{options?.managed?.templates?.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
           </select></Row>}
       </> : <Row label="Task" htmlFor="remote-new-task" top><textarea id="remote-new-task" className={`${inputClass} h-24 w-full`} value={task} onChange={(e) => setTask(e.target.value)} required /></Row>}
@@ -203,8 +212,13 @@ export function RemoteNewAgentPage({ request, satelliteId }: { request: NewAgent
         </select></Row>
         <Button type="button" kind="quiet" onClick={() => setReadAttempt(attempt => attempt + 1)}>Reload host options</Button>
       </>}
-      <Row label="Provider" htmlFor="remote-new-provider" help="Host default uses this computer's default provider or the selected template's provider."><select id="remote-new-provider" className={selectClass} disabled={kind === 'quick' && !!parentAgentId} value={kind === 'quick' && parentAgentId ? parent?.orchestrator || '' : orchestrator} onChange={(e) => { setOrchestrator(e.target.value); setModel(''); }}><option value="">Host default</option>{options?.orchestrators?.map((provider) => <option key={provider.id} value={provider.id} disabled={!provider.available}>{provider.displayName}{provider.available ? '' : ' (unavailable)'}</option>)}</select></Row>
-      <Row label="Model" htmlFor="remote-new-model"><input id="remote-new-model" className={inputClass} value={model} onChange={(e) => setModel(e.target.value)} placeholder="Host default" /></Row>
+      <Row label="Provider" htmlFor="remote-new-provider" help="Host default uses this computer's default provider or the selected template's provider."><select id="remote-new-provider" className={selectClass} disabled={kind === 'quick' && !!parentAgentId} value={kind === 'quick' && parentAgentId ? parent?.orchestrator || '' : orchestrator} onChange={(e) => { setOrchestrator(e.target.value); setModel(kind === 'managed' ? 'default' : ''); setContextWindow(null); }}><option value="">Host default</option>{options?.orchestrators?.map((provider) => <option key={provider.id} value={provider.id} disabled={!provider.available}>{provider.displayName}{provider.available ? '' : ' (unavailable)'}</option>)}</select></Row>
+      <Row label="Model" htmlFor="remote-new-model"><input id="remote-new-model" className={inputClass} value={model} onChange={(e) => { setModel(e.target.value); setContextWindow(null); }} placeholder="Host default" /></Row>
+      {kind === 'managed' && <Row label="Context" htmlFor="remote-new-context" help={contextWindowHelp(contextOptions)}>
+        <ContextWindowSelect id="remote-new-context" options={contextOptions} value={desiredContext ?? undefined} className={selectClass} onChange={setContextWindow} />
+        {desiredContext && contextOptions.configurable === false && <Button type="button" kind="quiet" onClick={() => setContextWindow(null)}>Use CLI default</Button>}
+        <p className="text-xs text-ctp-overlay1">Saved for the first start; provider activation is not confirmed here.</p>
+      </Row>}
     </fieldset>
     {error && <p role="alert" className="text-sm text-ctp-error my-3">{error}</p>}
     <div className="flex justify-end gap-2 mt-4">

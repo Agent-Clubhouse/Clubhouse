@@ -192,6 +192,13 @@ export interface WakeAgentRequest {
 /** Wakes in progress here: a parallel wake must not spawn the agent too. */
 const waking = new Set<string>();
 
+/** Readiness only: an admitted wake or native launch must keep its retry lane. */
+export function agentInputReadiness(agentId: string): 'sleeping' | 'starting' | 'stopping' | 'running' {
+  if (agentSystem.isAgentStopping(agentId)) return 'stopping';
+  if (waking.has(agentId) || agentSystem.isAgentStarting(agentId)) return 'starting';
+  return isAlive(agentId) ? 'running' : 'sleeping';
+}
+
 /**
  * Wake an agent, resuming its last session when it has one. An agent that is
  * still stopping is waited on and then woken for real, so the mission goes to

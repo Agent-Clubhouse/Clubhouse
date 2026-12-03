@@ -245,3 +245,25 @@ export function copilotContextWindowOptions(model: string | undefined, entries: 
     applies: CONTEXT_WINDOW_APPLIES,
   };
 }
+
+/** Label a saved choice without claiming it is active in a running provider. */
+export function formatContextChoice(value: string): string {
+  if (value === COPILOT_LONG_CONTEXT) return 'Long context';
+  if (value === COPILOT_DEFAULT_TIER) return 'Standard';
+  const tokens = Number(value);
+  return tokens > 0 ? formatContextTokens(tokens) : value;
+}
+
+/** Catalog evidence only: saved, requested and activated state must come from agent/session reads. */
+export interface ContextWindowCapability {
+  provider: string;
+  model: string | null;
+  options: ContextWindowOptions;
+  potentiallyStale: true;
+  evidence: 'catalog_only';
+  activation: 'not_confirmable_from_catalog';
+}
+
+export function contextWindowCapability(provider: string, model: string | undefined, options: ContextWindowOptions): ContextWindowCapability {
+  return { provider, model: model ?? null, options, potentiallyStale: true, evidence: 'catalog_only', activation: 'not_confirmable_from_catalog' };
+}

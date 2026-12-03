@@ -28,6 +28,7 @@ const h = vi.hoisted(() => ({
   personaPolicy: {} as Record<string, Record<string, unknown>>,
   /** Calls into orchestration-policy, in order. */
   policyCalls: [] as string[],
+  context: { configurable: true, kind: 'tier', label: 'Context', description: '', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] } as import('../../../shared/context-window').ContextWindowOptions,
   availability: { available: true } as { available: boolean; error?: string },
 }));
 
@@ -36,6 +37,8 @@ vi.mock('../agent-config', () => ({
   updateDurableConfig: vi.fn(),
   createDurable: vi.fn(),
   deleteUnregister: vi.fn(),
+  flushAgentConfig: vi.fn(async () => {}),
+  peekDurableConfigsChecked: vi.fn(async () => ({ readable: true, agents: [...h.agents.values()] })),
   deleteDurable: vi.fn(async () => {}),
 }));
 /** A stand-in for the retired persona layer's carry; orchestration-policy.test and legacy-migration.test cover the real one. */
@@ -64,6 +67,7 @@ vi.mock('../agent-system', () => ({
     displayName: cli === 'copilot-cli' ? 'Copilot CLI' : 'Claude Code',
     checkAvailability: async () => h.availability,
     conventions: h.conventions,
+    getContextWindowOptions: vi.fn(async () => h.context),
     readInstructions: async (worktree: string) => (h.instructionsFromDisk ? fs.readFileSync(path.join(worktree, 'CLAUDE.md'), 'utf-8') : h.instructions),
   }),
 }));
@@ -636,6 +640,7 @@ describe('the first managed start after a switch (#2901)', () => {
   const provider = () => ({
     id: 'claude-code',
     conventions: h.conventions,
+    getContextWindowOptions: vi.fn(async () => h.context),
     readInstructions: async (worktree: string) => fs.readFileSync(path.join(worktree, 'CLAUDE.md'), 'utf-8'),
   }) as never;
   const dir = () => path.join(h.stateDir, 'before-managed', 'ada');
@@ -895,5 +900,44 @@ describe('convertToManaged on Antigravity (#3792)', () => {
     expect(setup.blocks.filter((id) => !id.startsWith('builtin-'))).toEqual([]);
     expect(setup.mcps).toEqual([CLUBHOUSE_MCP_PART_ID]);
     expect(fs.readFileSync(path.join(wt, '.agents', 'mcp_config.json'), 'utf-8')).toBe(mcp);
+  });
+});
+
+
+describe('managed creation Context (#4273)', () => {
+  const settings = { orchestrator: 'copilot-cli' as const, model: 'exact-model', contextWindow: 'long_context' };
+  it('saves the selected id in the initial creation options and confirms the primary durable record', async () => {
+    vi.mocked(agentConfig.createDurable).mockImplementationOnce(async (_p, name, color, model, _wt, orchestrator, _access, _branch, _mcps, _worktree, options) => {
+      const made: DurableAgentConfig = { id: 'context-new', name, color, model, orchestrator, createdAt: 'now', worktreePath: wt, contextWindow: options?.contextWindow };
+      h.agents.set(made.id, made); return made;
+    });
+    const made = await user(() => createManagedAgent('/p', { name: 'context-new', color: 'indigo', settings }));
+    expect(made.contextWindow).toBe('long_context');
+    expect(agentConfig.createDurable).toHaveBeenCalledWith('/p', 'context-new', 'indigo', 'exact-model', true, 'copilot-cli', undefined, undefined, undefined, undefined, { contextWindow: 'long_context' });
+    expect(agentConfig.flushAgentConfig).toHaveBeenCalledWith('/p');
+    expect(agentConfig.peekDurableConfigsChecked).toHaveBeenCalledWith('/p', { strict: true });
+  });
+  it('refuses guessed numeric choices before creation or setup writes', async () => {
+    const save = vi.spyOn(service, 'saveSetup');
+    await expect(user(() => createManagedAgent('/p', { name: 'invalid-context', color: 'indigo', settings: { ...settings, contextWindow: '1000000' } }))).rejects.toThrow("isn't one");
+    expect(agentConfig.createDurable).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
+  });
+  it.each(['unavailable', 'unsupported'] as const)('refuses %s catalogs without creation', async state => {
+    const original = h.context;
+    try {
+      h.context = { configurable: false, state, label: 'Context', reason: 'not confirmed' };
+      await expect(user(() => createManagedAgent('/p', { name: 'unconfirmed-context', color: 'indigo', settings }))).rejects.toThrow('not confirmed');
+      expect(agentConfig.createDurable).not.toHaveBeenCalled();
+    } finally { h.context = original; }
+  });
+  it('does not report success when the durable record omitted the requested choice', async () => {
+    vi.mocked(agentConfig.createDurable).mockImplementationOnce(async (_p, name) => {
+      const made: DurableAgentConfig = { id: 'lost-context', name, color: 'indigo', createdAt: 'now', worktreePath: wt }; h.agents.set(made.id, made); return made;
+    });
+    await expect(user(() => createManagedAgent('/p', { name: 'lost-context', color: 'indigo', settings }))).rejects.toThrow('durable record');
+  });
+  it('scopes copied conversion Context to the resulting CLI/model', () => {
+    expect(settingsForConvert('codex-cli', settings, 'exact-model')).toEqual({});
+    expect(settingsForConvert('copilot-cli', settings, 'other')).toEqual({ model: 'exact-model', contextWindow: 'long_context' });
   });
 });
