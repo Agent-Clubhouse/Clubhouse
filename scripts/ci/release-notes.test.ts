@@ -240,7 +240,7 @@ describe('release-notes', () => {
     });
 
     it('rejects notes that do not open with a known heading', () => {
-      expect(validateNotes('## Summary\nStuff')[0]).toMatch(/must start with "# New Features"/);
+      expect(validateNotes('## Summary\nStuff')[0]).toMatch(/must start with "## New in this beta", "# New Features"/);
       expect(validateNotes('Release: oops\n# Bug Fixes')[0]).toMatch(/must start with/);
     });
 
