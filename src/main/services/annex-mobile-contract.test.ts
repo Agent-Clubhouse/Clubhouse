@@ -421,6 +421,7 @@ vi.mock('./agent-config', async () => {
   const find = (projectPath: string, id: string) => (W.durables[projectPath] ?? []).find((d) => d.id === id) ?? null;
   const access = await import('../../shared/agent-access');
   return {
+    peekCachedDurableConfigs: () => ({ state: 'unloaded', current: () => true }),
     agentConfigGeneration: () => 0,
     flushAgentConfig: async () => { W.providerV2Flushes++; },
     listDurable: async (projectPath: string) => W.durables[projectPath] ?? [],
