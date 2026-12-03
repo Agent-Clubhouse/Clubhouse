@@ -637,5 +637,5 @@ export interface ManagedRestartStatus {
   };
   waiting: { access: boolean | null; context: boolean | null; model: boolean | null; other: boolean | null };
   receiptAvailable: boolean;
-  receipt: null | { outcome: 'requested' | 'completed' | 'failed'; requestedAt: string; finishedAt?: string };
+  receipt: null | { outcome: 'requested' | 'completed' | 'failed'; requestedAt: string; finishedAt?: string; fresh: boolean };
 }

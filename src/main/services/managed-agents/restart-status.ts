@@ -23,7 +23,7 @@ export function projectRestartStatus(agentId: string, activation: unknown, statu
   const matched = running.matchesDesired === true;
   const requestedAt = time(r.requestedAt), finishedAt = time(r.finishedAt);
   const outcome = r.outcome;
-  const validReceipt = receiptAvailable && r.agentId === agentId && requestedAt && (outcome === 'requested' || outcome === 'completed' || outcome === 'failed');
+  const validReceipt = receiptAvailable && r.agentId === agentId && typeof r.fresh === 'boolean' && requestedAt && (outcome === 'requested' || outcome === 'completed' || outcome === 'failed');
   return {
     version: 1, observation: bound && s.managed === true ? 'current' : 'unavailable',
     managed: boolean(s.managed), running: boolean(running.status === 'running' ? true : running.status === 'stopped' ? false : undefined),
@@ -39,7 +39,7 @@ export function projectRestartStatus(agentId: string, activation: unknown, statu
       other: s.waiting === true ? true : matched ? false : null,
     },
     receiptAvailable: receiptAvailable && (receipt === null || !!validReceipt),
-    receipt: validReceipt ? { outcome, requestedAt, ...(finishedAt && { finishedAt }) } : null,
+    receipt: validReceipt ? { outcome, requestedAt, fresh: r.fresh as boolean, ...(finishedAt && { finishedAt }) } : null,
   };
 }
 

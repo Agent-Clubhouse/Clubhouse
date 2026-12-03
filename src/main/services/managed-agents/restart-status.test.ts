@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { projectRestartStatus, readRestartStatus, type RestartStatusReader } from './restart-status';
-const receipt = { agentId: 'a', outcome: 'failed', requestedAt: '2026-12-02T20:00:00Z', finishedAt: '2026-12-02T20:01:00Z' };
+const receipt = { agentId: 'a', fresh: false, outcome: 'failed', requestedAt: '2026-12-02T20:00:00Z', finishedAt: '2026-12-02T20:01:00Z' };
 function fixture(running = true): RestartStatusReader {
   const runtime = {};
   return {
@@ -44,7 +44,7 @@ describe('content-free restart inspection', () => {
     const value = projectRestartStatus('a', { agentId: 'a', desired: { fingerprint: secret, parts: [secret] }, configured: { managed: true, content: secret }, running: { status: 'running', matchesDesired: true, sessionId: secret }, materialized: { status: 'recorded', matchesDesired: true, provider: secret }, providerConfirmedLoaded: { skills: 'confirmed', mcpTools: 'confirmed', instructions: secret, parts: [secret], nativeSessionId: secret }, diagnostics: [secret], error: secret }, { managed: true, waiting: true, changes: [secret], deliveryFailed: secret }, { ...receipt, actorId: secret, requestedParts: [secret], error: secret, path: secret }, true);
     expect(JSON.stringify(value)).not.toContain(secret);
     expect(value.provider).toEqual({ skills: 'confirmed', mcpTools: 'confirmed', instructions: 'not_confirmed' });
-    expect(Object.keys(value.receipt!)).toEqual(['outcome', 'requestedAt', 'finishedAt']);
+    expect(Object.keys(value.receipt!)).toEqual(['outcome', 'requestedAt', 'fresh', 'finishedAt']);
   });
   it('refuses malformed or cross-target receipt and activation evidence', () => {
     const value = projectRestartStatus('a', { agentId: 'other', desired: {}, running: { status: 'running', matchesDesired: true } }, {}, { ...receipt, agentId: 'other' }, true);

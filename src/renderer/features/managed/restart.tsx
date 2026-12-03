@@ -313,7 +313,7 @@ export function ManagedRestartHost() {
   const confirm = useManagedRestartRequests((s) => s.confirm);
   const busy = useManagedRestartRequests((s) => s.busy);
   if (inspection) return <RestartStatusDialog key={`${inspection.projectPath}\n${inspection.agentId}`} target={inspection}
-    onClose={() => useRestartInspection.setState({ target: null })} onRetry={() => { void requestManagedRestart(inspection); }} />;
+    onClose={() => useRestartInspection.setState({ target: null })} onRetry={(fresh) => { void requestManagedRestart(inspection, { fresh }); }} />;
   if (!confirm) return null;
   return (
     <RestartConfirmDialog

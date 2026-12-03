@@ -8,7 +8,7 @@ import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useAgentStore } from '../../stores/agentStore';
 vi.mock('../agents/wake-durable-agent', () => ({ wakeDurableAgent: vi.fn() }));
 const target = { projectPath: '/fixture', agentId: 'a', agentName: 'Test agent' };
-const fixture = (patch: Partial<ManagedRestartStatus> = {}): ManagedRestartStatus => ({ version: 1, observation: 'current', managed: true, running: true, saved: true, materialized: 'different', runningMatchesDesired: false, provider: { skills: 'not_confirmed', mcpTools: 'not_confirmed', instructions: 'not_confirmed' }, waiting: { access: true, context: null, model: true, other: true }, receiptAvailable: true, receipt: { outcome: 'failed', requestedAt: '2026-12-02T20:00:00.000Z' }, ...patch });
+const fixture = (patch: Partial<ManagedRestartStatus> = {}): ManagedRestartStatus => ({ version: 1, observation: 'current', managed: true, running: true, saved: true, materialized: 'different', runningMatchesDesired: false, provider: { skills: 'not_confirmed', mcpTools: 'not_confirmed', instructions: 'not_confirmed' }, waiting: { access: true, context: null, model: true, other: true }, receiptAvailable: true, receipt: { fresh: false, outcome: 'failed', requestedAt: '2026-12-02T20:00:00.000Z' }, ...patch });
 function show(selected = target) { const onRetry = vi.fn(), onClose = vi.fn(); return { ...render(<RestartStatusDialog target={selected} onRetry={onRetry} onClose={onClose} />), onRetry, onClose }; }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -35,10 +35,28 @@ describe('inspectable managed restart status', () => {
   });
   it('refuses retry if the fresh read has a new unresolved requested receipt', async () => {
     const ui = show(); const retry = await screen.findByRole('button', { name: 'Retry restart after a fresh check' });
-    vi.mocked(window.clubhouse.managed.restartStatus).mockResolvedValueOnce({ ok: true, value: fixture({ receipt: { outcome: 'requested', requestedAt: '2026-12-02T21:00:00Z' } }) });
+    vi.mocked(window.clubhouse.managed.restartStatus).mockResolvedValueOnce({ ok: true, value: fixture({ receipt: { fresh: false, outcome: 'requested', requestedAt: '2026-12-02T21:00:00Z' } }) });
     fireEvent.click(retry); await screen.findByText(/outcome is unresolved/);
     expect(ui.onRetry).not.toHaveBeenCalled(); expect(wakeDurableAgent).not.toHaveBeenCalled();
   });
+  it('keeps the explicitly displayed new-session choice on retry', async () => {
+    window.clubhouse.managed.restartStatus = vi.fn().mockResolvedValue({ ok: true, value: fixture({ receipt: { outcome: 'failed', fresh: true, requestedAt: '2026-12-02T20:00:00Z' } }) });
+    const ui = show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry with a new session after a fresh check' }));
+    await waitFor(() => expect(ui.onRetry).toHaveBeenCalledWith(true));
+  });
+  it('refuses recovery if the fresh receipt changes the displayed session choice', async () => {
+    const ui = show(); const retry = await screen.findByRole('button', { name: 'Retry restart after a fresh check' });
+    vi.mocked(window.clubhouse.managed.restartStatus).mockResolvedValueOnce({ ok: true, value: fixture({ receipt: { outcome: 'failed', fresh: true, requestedAt: '2026-12-02T20:00:00Z' } }) });
+    fireEvent.click(retry);
+    await screen.findByRole('alert'); expect(ui.onRetry).not.toHaveBeenCalled();
+  });
+  it('offers no repeated restart merely because loading is unconfirmed for a matching running launch', async () => {
+    window.clubhouse.managed.restartStatus = vi.fn().mockResolvedValue({ ok: true, value: fixture({ runningMatchesDesired: true, materialized: 'matches' }) });
+    show(); await screen.findByText(/missing confirmation alone/);
+    expect(screen.queryByRole('button', { name: 'Retry restart after a fresh check' })).not.toBeInTheDocument();
+  });
+
   it('starts a confirmed stopped target through the existing wake helper with an explicitly new session', async () => {
     window.clubhouse.managed.restartStatus = vi.fn().mockResolvedValue({ ok: true, value: fixture({ running: false }) });
     show(); fireEvent.click(await screen.findByRole('button', { name: 'Start a new session after a fresh check' }));
@@ -70,7 +88,7 @@ describe('inspectable managed restart status', () => {
   });
 
   it('offers no lifecycle action after a receipt read failure, replacement-runtime race or unresolved reopen', async () => {
-    for (const patch of [{ receiptAvailable: false, receipt: null }, { observation: 'changed' as const, running: null }, { receipt: { outcome: 'requested' as const, requestedAt: '2026-12-02T21:00:00Z' } }]) {
+    for (const patch of [{ receiptAvailable: false, receipt: null }, { observation: 'changed' as const, running: null }, { receipt: { fresh: false, outcome: 'requested' as const, requestedAt: '2026-12-02T21:00:00Z' } }]) {
       window.clubhouse.managed.restartStatus = vi.fn().mockResolvedValue({ ok: true, value: fixture(patch) });
       const ui = show(); await screen.findByText('Saved setup recorded');
       expect(screen.queryByRole('button', { name: 'Retry restart after a fresh check' })).not.toBeInTheDocument();
@@ -92,7 +110,7 @@ describe('inspectable managed restart status', () => {
     expect(ui.onRetry).not.toHaveBeenCalled(); expect(wakeDurableAgent).not.toHaveBeenCalled();
   });
   it('never calls provider loading confirmed just because the restart completed', async () => {
-    window.clubhouse.managed.restartStatus = vi.fn().mockResolvedValue({ ok: true, value: fixture({ receipt: { outcome: 'completed', requestedAt: '2026-12-02T20:00:00Z' }, materialized: 'matches', runningMatchesDesired: true }) });
+    window.clubhouse.managed.restartStatus = vi.fn().mockResolvedValue({ ok: true, value: fixture({ receipt: { fresh: false, outcome: 'completed', requestedAt: '2026-12-02T20:00:00Z' }, materialized: 'matches', runningMatchesDesired: true }) });
     show(); await screen.findByText('completed');
     expect(screen.queryByText('Confirmed by provider')).not.toBeInTheDocument();
     expect(screen.getAllByText('Not confirmed').length).toBeGreaterThan(2);

@@ -14,11 +14,11 @@ import type { RestartTarget } from './restart';
 const known = (v: boolean | null) => v === true ? 'Yes' : v === false ? 'No' : 'Not confirmed';
 const pending = (v: boolean | null) => v === true ? 'Waiting for a start' : v === false ? 'No recorded difference' : 'Not confirmed';
 const provider = { confirmed: 'Confirmed by provider', not_in_report: 'Missing from provider report', none_assigned: 'None assigned', not_confirmed: 'Not confirmed' };
-export const retryableRestart = (s: ManagedRestartStatus) => s.observation === 'current' && s.managed === true && s.running === true && s.receiptAvailable && s.receipt?.outcome === 'failed';
+export const retryableRestart = (s: ManagedRestartStatus) => s.observation === 'current' && s.managed === true && s.running === true && s.runningMatchesDesired === false && s.receiptAvailable && s.receipt?.outcome === 'failed';
 export const startableRestart = (s: ManagedRestartStatus) => s.observation === 'current' && s.managed === true && s.running === false && s.receiptAvailable && s.receipt?.outcome !== 'requested';
 
 /** Inspection never retries. Each recovery click obtains new host evidence before using an existing action. */
-export function RestartStatusDialog({ target, onClose, onRetry }: { target: RestartTarget; onClose: () => void; onRetry: () => void }) {
+export function RestartStatusDialog({ target, onClose, onRetry }: { target: RestartTarget; onClose: () => void; onRetry: (fresh: boolean) => void }) {
   const address = parseNamespacedId(target.agentId);
   const lifetime = useRemoteHumanLifetime(address?.satelliteId ?? '');
   const [value, setValue] = useState<ManagedRestartStatus | null>(null);
@@ -56,7 +56,7 @@ export function RestartStatusDialog({ target, onClose, onRetry }: { target: Rest
     try {
       const fresh = await read();
       if (!fresh || !current()) return;
-      if (kind === 'retry' && retryableRestart(fresh)) { onClose(); onRetry(); return; }
+      if (kind === 'retry' && retryableRestart(fresh) && fresh.receipt?.fresh === value?.receipt?.fresh) { onClose(); onRetry(fresh.receipt!.fresh); return; }
       if (kind === 'start' && startableRestart(fresh)) {
         if (address) await useAnnexClientStore.getState().sendAgentWake(address.satelliteId, address.agentId);
         else {
@@ -86,6 +86,7 @@ export function RestartStatusDialog({ target, onClose, onRetry }: { target: Rest
         <table className="w-full text-left"><tbody>
           <tr><th className="font-normal py-1">Latest receipt</th><td>{!value.receiptAvailable ? 'Unavailable' : value.receipt?.outcome ?? 'None recorded'}</td></tr>
           {value.receipt && <><tr><th className="font-normal py-1">Requested (UTC)</th><td>{value.receipt.requestedAt}</td></tr><tr><th className="font-normal py-1">Finished (UTC)</th><td>{value.receipt.finishedAt ?? 'Not recorded'}</td></tr></>}
+          {value.receipt && <tr><th className="font-normal py-1">Requested session</th><td>{value.receipt.fresh ? 'New conversation' : 'Resume where the current CLI permits'}</td></tr>}
           <tr><th className="font-normal py-1">Saved setup recorded</th><td>{known(value.saved)}</td></tr>
           <tr><th className="font-normal py-1">Materialized setup</th><td>{value.materialized === 'matches' ? 'Matches desired setup' : value.materialized === 'different' ? 'Differs from desired setup' : value.materialized === 'failed' ? 'Delivery failed' : 'Not confirmed'}</td></tr>
           <tr><th className="font-normal py-1">Current runtime</th><td>{value.running === true ? 'Running' : value.running === false ? 'Stopped' : 'Not confirmed'}</td></tr>
@@ -100,7 +101,8 @@ export function RestartStatusDialog({ target, onClose, onRetry }: { target: Rest
         </tbody></table>
         <p>A completed restart records lifecycle completion. File delivery and a running process do not confirm what the provider loaded. Saved changes remain saved after a failure.</p>
         {value.running === true && <p>You can close this view and keep using the current runtime. Its setup and provider evidence are shown separately.</p>}
-        {retryableRestart(value) && <Button disabled={busy} onClick={() => { void recover('retry'); }}>Retry restart after a fresh check</Button>}
+        {value.running === true && value.runningMatchesDesired === true && <p>The recorded running launch matches the saved setup. Read provider evidence again; missing confirmation alone does not call for another restart.</p>}
+        {retryableRestart(value) && <Button disabled={busy} onClick={() => { void recover('retry'); }}>{value.receipt?.fresh ? 'Retry with a new session after a fresh check' : 'Retry restart after a fresh check'}</Button>}
         {startableRestart(value) && <Button disabled={busy} onClick={() => { void recover('start'); }}>Start a new session after a fresh check</Button>}
       </>}
       <Button disabled={busy} onClick={() => { onClose(); openAgentSettingsOn(target.agentId, 'preview'); }}>Inspect saved setup</Button>

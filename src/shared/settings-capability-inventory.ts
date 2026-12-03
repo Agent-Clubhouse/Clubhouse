@@ -119,7 +119,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     "src/renderer/features/managed"
   ],
   "surfaceSources": [
-    {"file":"src/renderer/features/managed/RestartStatus.tsx","sha256":"e4257df39bd7d114ffa4a0a5d314ec0142a20b2dbc6af81e5e59a87901ada957"},
+    {"file":"src/renderer/features/managed/RestartStatus.tsx","sha256":"ca2f520d56f2678b4b174b82fcf2f38e05e5891bdf0447b8cd5c7c861cb3e56b"},
     {"file":"src/renderer/features/agents/CodexMcpSection.tsx","sha256":"03f899b2c14a782f0fa8a57fd7ca9c25f783ad0dfc73ea7700a3d242806fdff2"},
     {"file":"src/renderer/features/settings/HelperAutoRules.tsx","sha256":"fc86a21f0adc50bf929e58af86d69f890ed2cbdbb37aa502430b93dcf7f44bff"},
     {"file":"src/renderer/features/agents/RemoteAgentLaunchCatalog.tsx","sha256":"97ad06d79a748819092673fa7492ce7ca38c91b81918f18f1f9912e60fe8040c"},
@@ -156,7 +156,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/legacy.ts","sha256":"445cc8de4ca216963944691bf80b92919a9e91c15c48014fd12e44c6a93e3489"},
     {"file":"src/renderer/features/managed/managedApi.ts","sha256":"842661a8ac3c102d9bbc6748e261825db1856300a4c2cea55be3c770afdfa665"},
     {"file":"src/renderer/features/managed/parts-ui.tsx","sha256":"51151b18fc82af975350bb91625ebd4c9c1812578775bd2a906439cce7bd4773"},
-    {"file":"src/renderer/features/managed/restart.tsx","sha256":"76d37c05bf80781df7c5929876990cb7f7fb917aa8d23ab9b07a392355472430"},
+    {"file":"src/renderer/features/managed/restart.tsx","sha256":"16eb58872c0139e4bf099cd0131ed191198948548d9cd8592da67eaeccdcc8f9"},
     {"file":"src/renderer/features/managed/settings-fields.tsx","sha256":"ca0f8926deaca845a2e01bb1c4209de3d3b9e091098d24149a7bffbd0c1c254a"},
     {"file":"src/renderer/features/managed/stale-edit.ts","sha256":"0df7b765673c15b1d10ecbe31fe67934ac19720651483894c9f175e8a5268286"},
     {"file":"src/renderer/features/settings/AboutSettingsView.tsx","sha256":"4b2e53b43dbb2fa5acd8e98d33e9f1e06cb6f541642628d950d6e894ed531d47"},
@@ -262,7 +262,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/plugin-types.ts","sha256":"bdc2e39ee9ce9a5c569f138c3c30df59316d1d576126d81cf7af2b86ee0362f4"},
     {"file":"src/shared/telemetry/settings-types.ts","sha256":"6b0cbc5dd298be4dfacfd761c176e00c240bb54bd720bb8f5ec07e1b9ae22571"},
     {"file":"src/shared/types.ts","sha256":"87f98018a395fe24c6562194b5062e002e359ec1d2f8cb350b6d62ae14434abc"},
-    {"file":"src/shared/managed-agents-types.ts","sha256":"901a0fe3c9c9f869fadf622015e612549f16db492c2f84c03bfd23ab844b08c4"},
+    {"file":"src/shared/managed-agents-types.ts","sha256":"42980ea6e915d221aa6e01170e29cc899ce1968e88a32f1239a00bda17582615"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"7e407815c9b56d74d6dd4f8f65671ae106efe3d68b81e6101f4a8508c4d4b427"},
     {"file":"src/main/services/managed-template-source.ts","sha256":"bda9cdb76700f1744259caf6c20f5699a39afbb66f80c4f19e211da50fbb0634"},
     {"file":"src/main/services/managed-settings.ts","sha256":"8018d4a89efd8e5d4eaad5b3311ce2aa85995c2d0c25e6da4cc8b602be37d286"},
