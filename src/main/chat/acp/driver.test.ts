@@ -84,6 +84,17 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const closed = (session: ChatDriverSession) => (session as { isClosed?(): boolean }).isClosed?.();
 
 describe('ACP driver: negotiation', () => {
+  it('checks scoped authority at prompt publication without fencing local sends', async () => {
+    const { agent, session } = await open();
+    const fence = vi.fn(() => { throw new Error('authority retired'); });
+    await expect(session.send([{ type: 'text', text: 'scoped' }], 'prompt', fence)).rejects.toThrow('authority retired');
+    expect(agent.sentRequests('session/prompt')).toHaveLength(0);
+    await session.send([{ type: 'text', text: 'local' }], 'prompt');
+    expect(agent.sentRequests('session/prompt')).toHaveLength(1);
+    expect(fence).toHaveBeenCalledTimes(1);
+    await session.close();
+  });
+
   it('sends its own client identity and only the capabilities it serves', async () => {
     const { agent, session } = await open();
     const [init] = agent.sentRequests('initialize') as Array<Record<string, unknown>>;

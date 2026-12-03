@@ -74,8 +74,9 @@ export const chat = {
       ipcRenderer.invoke(IPC.CHAT.RESPOND_PERMISSION, agentId, requestId, optionId, extras),
     answerQuestion: (agentId: string, requestId: string, answers: ChatQuestionAnswers): Promise<void> =>
       ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers),
-    setLevel: (agentId: string, level: PermissionLevel): Promise<void> =>
-      ipcRenderer.invoke(IPC.CHAT.SET_LEVEL, agentId, level),
+    setLevel: (agentId: string, level: PermissionLevel, expectedSessionId?: string): Promise<void> =>
+      expectedSessionId === undefined ? ipcRenderer.invoke(IPC.CHAT.SET_LEVEL, agentId, level)
+        : ipcRenderer.invoke(IPC.CHAT.SET_LEVEL, agentId, level, expectedSessionId),
     setModel: (agentId: string, modelId: string, effort?: string | null): Promise<void> =>
       ipcRenderer.invoke(IPC.CHAT.SET_MODEL, agentId, modelId, effort),
     /** Effort alone, for an agent that offers no model choice. */

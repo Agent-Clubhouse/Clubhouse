@@ -30,7 +30,7 @@ import { McpJsonSection } from './McpJsonSection';
 import { AgentAvatar } from './AgentAvatar';
 import type { AgentRuntimeMode } from '../../../shared/chat';
 import { AccessSelect, accessHelp, useDefaultAccess } from './AccessSelect';
-import { isLegacyFreeAgent, type AccessLevel, type AccessRuntime } from '../../../shared/agent-access';
+import { accessLabel, isAccessLevel, isLegacyFreeAgent, type AccessLevel, type AccessRuntime } from '../../../shared/agent-access';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { useToastStore } from '../../stores/toastStore';
@@ -184,6 +184,35 @@ function LocalAgentSettingsView({ agent }: Props) {
   // Resolve orchestrators the same way AddAgentDialog does, so the selector
   // behaves consistently with agent creation.
   const projectPath = projects.find((p) => p.id === agent.projectId)?.path;
+  const choiceOwner = `${projectPath ?? ''}\n${agent.id}`;
+  const choiceOwnerRef = useRef(choiceOwner);
+  choiceOwnerRef.current = choiceOwner;
+  const choiceWrites = useRef(new Set<string>());
+  const choiceReadVersion = useRef(0);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [choiceStatus, setChoiceStatus] = useState<Record<string, { owner: string; pending: boolean; text: string }>>({});
+  const saveChoice = async (field: 'access' | 'contextWindow', value: AccessLevel | string | null, confirmed: () => void) => {
+    const key = `${choiceOwner}\n${field}`;
+    if (!projectPath || choiceWrites.current.has(key)) return;
+    choiceWrites.current.add(key);
+    choiceReadVersion.current++;
+    setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: true, text: 'Saving…' } }));
+    try {
+      await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { [field]: value });
+      const config = await window.clubhouse.agent.getDurableConfig(projectPath, agent.id);
+      if (!config || config.id !== agent.id || (config[field] ?? null) !== value) throw new Error('Save readback not confirmed');
+      if (choiceOwnerRef.current !== choiceOwner) return;
+      confirmed();
+      setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: false, text: 'Saved for the next start.' } }));
+    } catch {
+      // telemetry-exempt: keep the confirmed choice and show a fixed, retryable error.
+      if (choiceOwnerRef.current === choiceOwner) setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: false, text: 'Save not confirmed. The last confirmed choice is shown. Choose again to retry or refresh to read the saved value.' } }));
+    } finally {
+      choiceWrites.current.delete(key);
+    }
+  };
+  const statusFor = (field: string) => choiceStatus[field]?.owner === choiceOwner ? choiceStatus[field] : undefined;
+
   const { effectiveOrchestrators } = useEffectiveOrchestrators();
   const agentOrchestrator = effectiveOrchestratorOf(agent, projects.find((p) => p.id === agent.projectId), allOrchestrators);
   const chatView = useChatStore((s) => s.agents[agent.id]);
@@ -349,22 +378,13 @@ function LocalAgentSettingsView({ agent }: Props) {
     await updateAgent(agent.id, { emoji: null }, activeProject.path);
   };
 
-  const handleAccessChange = async (level: AccessLevel) => {
-    if (!projectPath) return;
+  const handleAccessChange = async (level: AccessLevel) => saveChoice('access', level, () => {
     setAccess(level);
-    await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { access: level });
-    // Update in-memory store so UI reflects immediately
     useAgentStore.setState((s) => {
       const existing = s.agents[agent.id];
-      if (!existing) return s;
-      return {
-        agents: {
-          ...s.agents,
-          [agent.id]: { ...existing, access: level, freeAgentMode: isLegacyFreeAgent(level) || undefined },
-        },
-      };
+      return existing ? { agents: { ...s.agents, [agent.id]: { ...existing, access: level, freeAgentMode: isLegacyFreeAgent(level) || undefined } } } : s;
     });
-  };
+  });
 
   const handleOrchestratorChange = async (value: string) => {
     if (!projectPath) return;
@@ -440,21 +460,38 @@ function LocalAgentSettingsView({ agent }: Props) {
   useEffect(() => {
     if (!projectPath) return;
     let alive = true;
+    const version = choiceReadVersion.current;
     window.clubhouse.agent.getDurableConfig(projectPath, agent.id).then((c) => {
-      if (!alive) return;
+      if (!alive || version !== choiceReadVersion.current) return;
       setContextWindow(c?.contextWindow);
       setContextWindowNotice(c?.contextWindowNotice);
     }).catch(() => {
       // telemetry-exempt: the row shows no saved choice; saving still validates in main.
     });
     return () => { alive = false; };
-  }, [projectPath, agent.id, savedModel, agentOrchestrator]);
-  const handleContextWindowChange = async (value: string | null) => {
+  }, [projectPath, agent.id, savedModel, agentOrchestrator, refreshKey]);
+  useEffect(() => {
     if (!projectPath) return;
-    await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { contextWindow: value });
+    let alive = true;
+    let seq = 0;
+    const read = () => {
+      const request = ++seq;
+      const version = choiceReadVersion.current;
+      void window.clubhouse.agent.getDurableConfig(projectPath, agent.id).then(config => {
+        if (!alive || request !== seq || version !== choiceReadVersion.current || !config) return;
+        if (!choiceWrites.current.has(`${choiceOwner}\naccess`) && isAccessLevel(config.access)) setAccess(config.access);
+        if (!choiceWrites.current.has(`${choiceOwner}\ncontextWindow`)) {
+          setContextWindow(config.contextWindow); setContextWindowNotice(config.contextWindowNotice);
+        }
+      }).catch(() => { /* telemetry-exempt: retain the last confirmed values on refresh failure. */ });
+    };
+    const off = window.clubhouse.managed?.onChanged?.(read);
+    return () => { alive = false; off?.(); };
+  }, [projectPath, agent.id, choiceOwner]);
+  const handleContextWindowChange = async (value: string | null) => saveChoice('contextWindow', value, () => {
     setContextWindow(value ?? undefined);
     setContextWindowNotice(undefined);
-  };
+  });
 
   const handleModelChange = async (value: string) => {
     setAgentModel(value);
@@ -626,8 +663,7 @@ function LocalAgentSettingsView({ agent }: Props) {
     }
   };
 
-  // Refresh counter — increment to force re-read from disk
-  const [refreshKey, setRefreshKey] = useState(0);
+  // Refresh all explicitly re-reads the saved choices too.
 
   const handleRefreshAll = () => {
     setRefreshKey((k) => k + 1);
@@ -639,9 +675,12 @@ function LocalAgentSettingsView({ agent }: Props) {
   // Load quick agent defaults and agent model from config
   useEffect(() => {
     if (!projectPath) return;
+    let alive = true;
+    const version = choiceReadVersion.current;
     (async () => {
       try {
         const config = await window.clubhouse.agent.getDurableConfig(projectPath, agent.id);
+        if (!alive) return;
         const defaults = config?.quickAgentDefaults;
         if (defaults) {
           const base = {
@@ -662,13 +701,14 @@ function LocalAgentSettingsView({ agent }: Props) {
         // into known-vs-custom is left to the effect that waits on MODEL_OPTIONS.
         setSavedModel(config?.model || 'default');
         setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
-        setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
+        if (version === choiceReadVersion.current && !choiceWrites.current.has(`${choiceOwner}\naccess`)) setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
         setQadLoaded(true);
       } catch {
-        setQadLoaded(true);
+        if (alive) setQadLoaded(true);
       }
     })();
-  }, [projectPath, agent.id, refreshKey]);
+    return () => { alive = false; };
+  }, [projectPath, agent.id, refreshKey, choiceOwner]);
 
   // Load MCP catalog and agent's current MCP state
   useEffect(() => {
@@ -1089,10 +1129,12 @@ function LocalAgentSettingsView({ agent }: Props) {
             id="agent-settings-context"
             options={contextOptions}
             value={contextWindow}
+            disabled={statusFor('contextWindow')?.pending}
             className={selectClass}
             onChange={(v) => void handleContextWindowChange(v)}
           />
         )}
+        {statusFor('contextWindow') && <p role="status" className="mt-1">{statusFor('contextWindow')!.text}</p>}
         {contextWindowNotice && <p className="text-ctp-subtext0 mt-1" data-testid="agent-settings-context-notice">{contextWindowNotice}</p>}
       </Field>
       {chatFlagEnabled && (
@@ -1122,7 +1164,7 @@ function LocalAgentSettingsView({ agent }: Props) {
         htmlFor="agent-settings-access"
         help={agentOrchestrator === 'codex-cli' && hasExecutionPolicy(executionPolicy)
           ? 'The independent policy choices below override this level’s defaults. Plan prevents changes through its read-only default; a broader sandbox can allow changes.'
-          : permissionsSupported ? `${accessHelp(access)} Where it starts. The chat composer can change it for one session.` : `Set by ${orchestratorName}.`}
+          : permissionsSupported ? `${accessHelp(access)} Where it starts. The chat composer offers a saved change or Just this session.` : `Set by ${orchestratorName}.`}
         testId="agent-settings-access"
       >
         <AccessSelect
@@ -1131,9 +1173,11 @@ function LocalAgentSettingsView({ agent }: Props) {
           onChange={(level) => void handleAccessChange(level)}
           providerId={agentOrchestrator}
           runtime={accessRuntime}
-          disabled={lockedWhileRunning || !permissionsSupported}
+          disabled={lockedWhileRunning || !permissionsSupported || statusFor('access')?.pending}
           className={selectClass}
         />
+        {isRunning && chatView && <p className="mt-1">Current session: {chatView.level ? accessLabel(chatView.level) : 'Unknown'}. Saved default: {accessLabel(access)}.</p>}
+        {statusFor('access') && <p role="status" className="mt-1">{statusFor('access')!.text}</p>}
       </Field>
       <ExecutionPolicyFields value={executionPolicy} provider={agentOrchestrator} runtime={chatFlagEnabled ? accessRuntime : 'terminal'} version={chatView?.provider === agentOrchestrator ? chatView.cliVersion ?? undefined : undefined}
         disabled={lockedWhileRunning || policySaving || isRemoteProjectId(agent.projectId)} className={selectClass}

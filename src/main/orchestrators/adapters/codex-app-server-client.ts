@@ -154,8 +154,8 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
    * thread's active turn here rather than waiting for turn/started; until then
    * a steer would start a second turn and an interrupt would find nothing.
    */
-  async turnStart(params: TurnStartParams) {
-    const result = await this.request('turn/start', params);
+  async turnStart(params: TurnStartParams, beforeInput?: () => void) {
+    const result = await (beforeInput ? this.request('turn/start', params, { beforeWrite: beforeInput }) : this.request('turn/start', params));
     const turn = result?.turn;
     if (turn?.status === 'inProgress' && this.completedTurns.get(params.threadId) !== turn.id) {
       this.activeTurns.set(params.threadId, turn.id);
@@ -167,11 +167,11 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
    * Add input to the thread's in-progress turn. Codex rejects the steer when
    * `expectedTurnId` isn't the active turn; it defaults to the tracked one.
    */
-  turnSteer(threadId: string, input: UserInput[], expectedTurnId = this.activeTurns.get(threadId)) {
+  turnSteer(threadId: string, input: UserInput[], expectedTurnId = this.activeTurns.get(threadId), beforeInput?: () => void) {
     if (!expectedTurnId) {
       return Promise.reject(new Error(`No active Codex turn to steer on thread ${threadId}`));
     }
-    return this.request('turn/steer', { threadId, input, expectedTurnId });
+    return beforeInput ? this.request('turn/steer', { threadId, input, expectedTurnId }, { beforeWrite: beforeInput }) : this.request('turn/steer', { threadId, input, expectedTurnId });
   }
 
   /** Interrupt a turn; defaults to the thread's tracked active turn. */
@@ -216,6 +216,7 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
 
     // Method and id only: params carry prompt text and MCP config secrets (#1919).
     this.log('debug', `RPC request → ${method}`, { id, method });
+    options?.beforeWrite?.();
 
     return new Promise((resolve, reject) => {
       const timer = timeoutMs === null ? null : setTimeout(() => {

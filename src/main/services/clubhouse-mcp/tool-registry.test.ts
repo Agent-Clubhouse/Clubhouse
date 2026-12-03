@@ -4,15 +4,17 @@ const gate = vi.hoisted(() => ({ access: 'open' as 'open' | 'closed' }));
 vi.mock('./mcp-call-gate', async (original) => ({ ...await original<typeof import('./mcp-call-gate')>(), mcpCallAccess: () => gate.access }));
 
 // Grants in memory (#3360); a change still tells the tool list to refresh, as the real store does.
-const grantFx = vi.hoisted(() => ({ changes: new Map<string, unknown>() }));
+const grantFx = vi.hoisted(() => ({ changes: new Map<string, unknown>(), revisions: new Map<string, number>() }));
 vi.mock('../agent-grants-store', async () => {
   const { notifyToolGateChange } = await import('./orchestration-gate');
   return {
     getAgentGrantChanges: (id: string) => grantFx.changes.get(id),
+    getAgentGrantRevision: (id: string) => String(grantFx.revisions.get(id) ?? 0),
     listAgentsWithGrantChanges: () => [...grantFx.changes.keys()],
     updateAgentGrantChanges: async (id: string, fn: (c: unknown) => unknown) => {
       const next = fn(grantFx.changes.get(id));
       if (next) grantFx.changes.set(id, next); else grantFx.changes.delete(id);
+      grantFx.revisions.set(id, (grantFx.revisions.get(id) ?? 0) + 1);
       notifyToolGateChange(id);
       return next;
     },
@@ -36,6 +38,8 @@ vi.mock('../dispatcher-presence', () => ({ getDispatcherPresence: () => ({ remot
 const forwarded = vi.hoisted(() => ({ calls: [] as unknown[][], reads: [] as unknown[][] }));
 vi.mock('../annex-agent-calls', () => ({
   remoteMachineOf: (id: string) => (id.includes('@') ? id.slice(id.indexOf('@') + 1) : null),
+  forwardWakeAgentCall: async (caller: string, target: string, name: string, args: unknown, options: { authorize?: () => boolean; dispose?: () => void }) => { forwarded.calls.push([caller, target, name, 'wake_agent', args, undefined, undefined, options.authorize]); options.dispose?.(); return { content: [{ type: 'text', text: 'sent there' }] }; },
+  wakeCallFollowUpRefusal: () => 'No retained wake in this fixture.',
   forwardAgentCall: async (...args: unknown[]) => { forwarded.calls.push(args); return { content: [{ type: 'text', text: 'sent there' }] }; },
   forwardDispatcherRead: async (...args: unknown[]) => { forwarded.reads.push(args); return { content: [{ type: 'text', text: 'read there' }] }; },
 }));
@@ -64,7 +68,7 @@ import { agentRegistry } from '../agent-registry';
 import * as connectionGrants from '../connection-grants-store';
 import * as askFirstModule from './ask-first';
 import { runForRemoteOrigin } from './ask-origin';
-import { listGrantRequests, _resetGrantRequestsForTesting } from '../grant-requests';
+import { listGrantRequests, _resetGrantRequestsForTesting, takeGrantRequest, finishGrantAnswer, dropCallApprovalsFor } from '../grant-requests';
 import { groupProjectRegistry } from '../group-project-registry';
 import type { McpBinding } from './types';
 
@@ -138,9 +142,12 @@ describe('ToolRegistry', () => {
       await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'off' }] }));
       expect(authorize()).toBe(false);
       await updateAgentGrantChanges('agent-1', () => undefined);
-      expect(authorize()).toBe(true);
+      expect(authorize()).toBe(false); // Restoring a grant does not revive the old continuation.
+      await callTool('agent-1', buildToolName(binding, 'wake_agent'), { message: 'Task' });
+      const fresh = forwarded.calls.at(-1)![7] as () => boolean;
+      expect(fresh()).toBe(true);
       disabled = ['wake_agent'];
-      expect(authorize()).toBe(false);
+      expect(fresh()).toBe(false);
     });
     it('retires sender admission when the original runtime nonce changes in place', async () => {
       const original = { projectPath: '/synthetic', orchestrator: 'claude-code' as const, runtime: 'chat' as const, nonce: 'original' };
@@ -158,6 +165,32 @@ describe('ToolRegistry', () => {
       expect(refusalReasonOf(await callTool('agent-1', buildToolName(binding, 'wake_agent'), {}))).toBe('ask_first');
       expect(asked).toHaveBeenCalledOnce();
       expect(forwarded.calls).toEqual([]);
+      asked.mockRestore();
+    });
+    it('offers continuation fields only on ordinary remote wakes', () => {
+      const remote = getScopedToolList('agent-1').find(tool => tool.name === buildToolName(binding, 'wake_agent'))!;
+      expect(remote.inputSchema.properties).toHaveProperty('wake_call_id');
+      expect(remote.inputSchema.properties).toHaveProperty('approval_request_ids');
+      vi.spyOn(connectionGrants, 'localConnectionWakeOn').mockReturnValue(true);
+      bindingManager.bind('agent-1', { targetId: 'local-sleeping', targetKind: 'agent', label: 'Local' });
+      const local = bindingManager.getBindingsForAgent('agent-1').find(wire => wire.targetId === 'local-sleeping')!;
+      const definition = getScopedToolList('agent-1').find(tool => tool.name === buildToolName(local, 'wake_agent'))!;
+      expect(definition.inputSchema.properties).not.toHaveProperty('wake_call_id');
+      expect(definition.inputSchema.properties).not.toHaveProperty('approval_request_ids');
+    });
+    it('retains the source one-shot Ask for this call, and refuses it after explicit approval revocation', async () => {
+      _resetGrantRequestsForTesting();
+      agentRegistry.register('agent-1', { projectPath: '/synthetic', orchestrator: 'claude-code', runtime: 'chat', nonce: 'original' });
+      await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.wake', target: { kind: 'connected', wakeOn: true }, mode: 'ask' }] }));
+      const name = buildToolName(binding, 'wake_agent');
+      expect(refusalReasonOf(await callTool('agent-1', name, {}))).toBe('ask_first');
+      const [request] = listGrantRequests();
+      // Test fixture for the person's answer; production has no answer call here.
+      expect(takeGrantRequest(request.requestId, true)).not.toBeNull(); finishGrantAnswer(request.requestId);
+      expect((await callTool('agent-1', name, {})).isError).not.toBe(true);
+      const authorize = forwarded.calls.at(-1)![7] as () => boolean;
+      expect(authorize()).toBe(true);
+      dropCallApprovalsFor('agent-1'); expect(authorize()).toBe(false);
     });
   });
 

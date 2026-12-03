@@ -1,19 +1,89 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const fx = vi.hoisted(() => ({ outcome: 'ask' as 'allow' | 'ask' | 'refuse' }));
-vi.mock('./clubhouse-mcp/grant-check', () => ({ decideGrant: () => fx.outcome === 'refuse' ? { outcome: 'refuse', reason: 'no_grant' } : { outcome: fx.outcome } }));
+const fx = vi.hoisted(() => ({ outcome: 'ask' as 'allow' | 'ask' | 'refuse', messageOutcome: undefined as undefined | 'allow' | 'ask' | 'refuse' }));
+vi.mock('./clubhouse-mcp/grant-check', () => ({ decideGrant: (_caller: string, action: string) => { const outcome = action === 'agent.message' ? fx.messageOutcome ?? fx.outcome : fx.outcome; return outcome === 'refuse' ? { outcome, reason: 'no_grant' } : { outcome }; } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./grant-telemetry', () => ({ recordGrantRequest: vi.fn() }));
 vi.mock('./agent-grants-service', () => ({ setAgentGrant: vi.fn() }));
 vi.mock('./clubhouse-mcp/tools/helper-delivery', () => ({ deliverHelperUpdate: vi.fn(async () => 'delivered') }));
 import { authorizeRemoteGrant, remoteGrantCallerContext, type RemoteGrantInput } from './remote-grant-approval';
-import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest, finishGrantAnswer, peekCallApprovalForRequest } from './grant-requests';
+import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest, finishGrantAnswer, peekCallApprovalForRequest, callKey, grantRequestKey } from './grant-requests';
 import { answerGrantRequest } from './grant-request-answers';
 import { withSettingsSurface } from './settings-audit';
 import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
 
 const machine = Array(16).fill('ab').join(':');
 const input: RemoteGrantInput = { callerAddress: `agent@${machine}`, machine, recipient: { agentId: '__app__', projectPath: '__app__' }, action: 'group_project.admin', target: { kind: 'group_project', id: 'gp' }, toolName: 'group_project.update', args: { name: 'New name' }, details: 'Rename this group project.', assertAuthorized: () => {} };
-beforeEach(() => { _resetGrantRequestsForTesting(); fx.outcome = 'ask'; });
+beforeEach(() => { _resetGrantRequestsForTesting(); fx.outcome = 'ask'; fx.messageOutcome = undefined; });
+
+describe('exact multi-action remote Ask', () => {
+  const wake: RemoteGrantInput = { ...input, recipient: { agentId: 'recipient', projectPath: '/project' }, action: 'agent.wake',
+    additionalActions: ['agent.message'], operationId: 'exact-wake-call', target: { kind: 'agent', agentId: 'recipient', relations: ['connected'], wakeOn: true },
+    toolName: 'wake_agent', args: { message: 'exact first message' }, details: 'Wake recipient and deliver this first message.' };
+  it('names both actions, the target and exact message in one card and consumes one human click once', async () => {
+    const pending = await authorizeRemoteGrant(wake);
+    if (pending.status !== 'needs_approval') throw new Error('not pending');
+    const [request] = listGrantRequests();
+    expect(request.actions).toEqual(['agent.wake', 'agent.message']);
+    expect(request.details).toContain('Grant: agent.wake, agent.message');
+    expect(request.details).toContain('recipient'); expect(request.details).toContain('exact first message');
+    await withSettingsSurface('ui', undefined, () => answerGrantRequest(pending.requestId, true));
+    expect(peekCallApprovalForRequest(pending.requestId)?.scope.asks.map(ask => ask.action)).toEqual(['agent.wake', 'agent.message']);
+    expect(await authorizeRemoteGrant({ ...wake, requestId: pending.requestId })).toEqual({ status: 'allow' });
+    expect(await authorizeRemoteGrant({ ...wake, requestId: pending.requestId })).toMatchObject({ status: 'refused', code: 'approval_expired' });
+  });
+  it.each(['wake', 'message'] as const)('lets %s Off win before any card, and requires no card for all-Allow', async action => {
+    if (action === 'wake') fx.outcome = 'refuse'; else fx.messageOutcome = 'refuse';
+    expect(await authorizeRemoteGrant(wake)).toMatchObject({ status: 'refused', code: 'grant_denied' });
+    expect(listGrantRequests()).toEqual([]);
+    fx.outcome = 'allow'; fx.messageOutcome = 'allow';
+    expect(await authorizeRemoteGrant(wake)).toEqual({ status: 'allow' }); expect(listGrantRequests()).toEqual([]);
+  });
+  it.each(['wake', 'message'] as const)('names the whole exact call in one card when only %s is Ask', async action => {
+    fx.outcome = action === 'wake' ? 'ask' : 'allow'; fx.messageOutcome = action === 'message' ? 'ask' : 'allow';
+    const pending = await authorizeRemoteGrant(wake);
+    if (pending.status !== 'needs_approval') throw new Error('not pending');
+    expect(listGrantRequests()).toHaveLength(1);
+    expect(listGrantRequests()[0].actions).toEqual(['agent.wake', 'agent.message']);
+    await withSettingsSurface('ui', undefined, () => answerGrantRequest(pending.requestId, true));
+    expect(await authorizeRemoteGrant({ ...wake, requestId: pending.requestId })).toEqual({ status: 'allow' });
+  });
+  it.each(['action', 'additional-action', 'remove-action', 'target', 'message', 'call'] as const)('does not reuse the human answer after changing %s', async change => {
+    const pending = await authorizeRemoteGrant(wake);
+    if (pending.status !== 'needs_approval') throw new Error('not pending');
+    await withSettingsSurface('ui', undefined, () => answerGrantRequest(pending.requestId, true));
+    const changed: RemoteGrantInput = { ...wake, requestId: pending.requestId };
+    if (change === 'action') changed.action = 'agent.sleep';
+    if (change === 'additional-action') (changed as unknown as { additionalActions: string[] }).additionalActions = ['agent.read'];
+    if (change === 'remove-action') { delete changed.additionalActions; delete changed.operationId; }
+    if (change === 'target') { changed.target = { kind: 'agent', agentId: 'replacement', relations: ['connected'], wakeOn: true }; changed.recipient = { ...wake.recipient, agentId: 'replacement' }; }
+    if (change === 'message') changed.args = { message: 'different first message' };
+    if (change === 'call') changed.operationId = 'different-call';
+    expect(await authorizeRemoteGrant(changed)).toMatchObject({ status: 'refused', code: change === 'action' || change === 'additional-action' ? 'review_unavailable' : 'approval_changed' });
+    expect(await authorizeRemoteGrant({ ...wake, requestId: pending.requestId })).toEqual({ status: 'allow' });
+  });
+  it('preserves the established single-action key and cannot use it to approve a batch', async () => {
+    const single = { ...wake }; delete single.additionalActions; delete single.operationId;
+    const pending = await authorizeRemoteGrant(single);
+    if (pending.status !== 'needs_approval') throw new Error('not pending');
+    expect(grantRequestKey(pending.requestId)).toBe(callKey(single.callerAddress, single.toolName, {
+      machine, recipient: single.recipient, action: single.action, target: single.target, args: single.args,
+    }));
+    await withSettingsSurface('ui', undefined, () => answerGrantRequest(pending.requestId, true));
+    expect(await authorizeRemoteGrant({ ...wake, requestId: pending.requestId })).toMatchObject({ status: 'refused', code: 'approval_changed' });
+    expect(await authorizeRemoteGrant({ ...single, requestId: pending.requestId })).toEqual({ status: 'allow' });
+  });
+  it('does not widen the target or accept the two actions as another tool', async () => {
+    for (const changed of [{ target: { kind: 'app' as const } }, { recipient: { agentId: 'other-recipient', projectPath: '/project' } },
+      { toolName: 'another_tool' }, { operationId: undefined }]) {
+      expect(await authorizeRemoteGrant({ ...wake, ...changed })).toMatchObject({ status: 'refused', code: 'review_unavailable' });
+    }
+    expect(listGrantRequests()).toEqual([]);
+  });
+  it.each([{ additionalActions: ['agent.wake'] }, { additionalActions: ['agent.message', 'agent.read'] }, { additionalActions: ['not.a.grant'] }, { additionalActions: [] }, { additionalActions: null }])('refuses malformed or extra additional actions $additionalActions without a card', async ({ additionalActions }) => {
+    expect(await authorizeRemoteGrant({ ...wake, additionalActions } as unknown as RemoteGrantInput)).toMatchObject({ status: 'refused', code: 'review_unavailable' });
+    expect(listGrantRequests()).toEqual([]);
+  });
+});
 
 describe('recipient-side ordinary Ask first', () => {
   it.each(['address', 'toolName', 'argsDigest'] as const)('refuses mismatched host %s metadata with no queue effect', async (field) => {

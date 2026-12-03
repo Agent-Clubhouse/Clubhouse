@@ -1126,6 +1126,13 @@ describe('PHONE16 mobile service guarded acceptance', () => {
 });
 
 
+it('propagates the canonical Access flush failure before any completed host readback (#4259 B1)', async () => {
+  vi.mocked(agentConfig.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic disk full from flushAgentConfig'));
+  const reads = vi.mocked(agentConfig.getDurableConfig).mock.calls.length;
+  await expect(updateMobileAgent(project, agent(), { agentId: 'durable_1', access: 'plan' }, { live: undefined, assertAuthorized: allow })).rejects.toThrow('synthetic disk full');
+  expect(agentConfig.getDurableConfig).toHaveBeenCalledTimes(reads);
+});
+
 it('managed mobile creation persists exact catalog Context before first wake and reports only saved evidence (#4273)', async () => {
   const offered = { configurable: true as const, kind: 'tier' as const, label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] as const };
   creationContextOptions.mockResolvedValueOnce({ ...offered, applies: [...offered.applies] }).mockResolvedValueOnce({ ...offered, applies: [...offered.applies] });

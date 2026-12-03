@@ -118,7 +118,7 @@ export class AcpConnection {
    * still have acted on it. Throws synchronously when the transport can't
    * take the message, so the request was never sent.
    */
-  request<T = unknown>(method: string, params: unknown, opts: { timeoutMs?: number | null; signal?: AbortSignal } = {}): Promise<T> {
+  request<T = unknown>(method: string, params: unknown, opts: { timeoutMs?: number | null; signal?: AbortSignal; beforeWrite?: () => void } = {}): Promise<T> {
     if (this.endInfo) return Promise.reject(new AcpDisconnectedError(this.endInfo));
     const id = this.nextId++;
     const timeoutMs = opts.timeoutMs === undefined ? this.opts.requestTimeoutMs ?? DEFAULT_ACP_REQUEST_TIMEOUT_MS : opts.timeoutMs;
@@ -148,6 +148,7 @@ export class AcpConnection {
       this.pending.set(id, entry);
     });
     try {
+      opts.beforeWrite?.();
       this.transport.send({ jsonrpc: '2.0', id, method, params });
     } catch (err) {
       // Never written: the caller's call fails, and nothing waits for an answer.

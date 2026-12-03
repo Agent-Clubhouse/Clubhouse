@@ -358,10 +358,11 @@ export function registerChatHandlers(): void {
   ));
 
   ipcMain.handle(IPC.CHAT.SET_LEVEL, withValidatedArgs(
-    [stringArg(), stringArg()],
-    async (_event, agentId, level) => {
+    [stringArg(), stringArg(), stringArg({ optional: true, minLength: 1, maxLength: 128 })],
+    async (_event, agentId, level, expectedSessionId) => {
       if (!(PERMISSION_LEVELS as readonly string[]).includes(level)) throw new Error(`Unknown permission level: ${level}`);
       const runtime = requireChatRuntime(agentId);
+      if (expectedSessionId !== undefined && runtime.getSessionId?.() !== expectedSessionId) throw new Error('The original chat session changed.');
       if (!runtime.setLevel) throw new Error('This agent cannot change permission level');
       await runtime.setLevel(level as PermissionLevel);
     },

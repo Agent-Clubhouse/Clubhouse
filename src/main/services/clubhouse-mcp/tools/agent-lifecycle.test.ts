@@ -265,6 +265,23 @@ describe('agent-lifecycle', () => {
       expect(agentInputReadiness('target')).toBe('sleeping');
     });
 
+    it('MCP05 refuses a replacement project resolved after the approved target lookup', async () => {
+      const agentConfig = (await mocks.listDurable('/proj'))[0];
+      const result = await wakeWiredAgent({ ...request, locate: async () => ({ projectPath: '/replacement', agentConfig }),
+        admission: location => !location || location.projectPath === '/proj' });
+      expect(result.isError).toBe(true); expect(system.spawnAgent).not.toHaveBeenCalled();
+    });
+
+    it('MCP05 rechecks the concrete approved location at the native creation boundary', async () => {
+      let expectedPath = '/proj', release!: () => void, effects = 0;
+      const preparation = new Promise<void>(resolve => { release = resolve; });
+      system.spawnAgent.mockImplementationOnce(async (params: { beforeCreate?: () => void }) => { await preparation; params.beforeCreate?.(); effects++; });
+      const pending = wakeWiredAgent({ ...request, admission: location => !location || location.projectPath === expectedPath });
+      await vi.waitFor(() => expect(system.spawnAgent).toHaveBeenCalledOnce());
+      expectedPath = '/replacement'; release();
+      expect((await pending).isError).toBe(true); expect(effects).toBe(0);
+    });
+
     it.each([false, true])('MCP05 final runtime preparation fences retired admission (revoked=%s)', async (revoke) => {
       let allowed = true, release!: () => void, creates = 0;
       const preparation = new Promise<void>(resolve => { release = resolve; });
@@ -285,8 +302,17 @@ describe('agent-lifecycle', () => {
       expect(system.spawnAgent.mock.calls[0][0].beforeCreate).toEqual(expect.any(Function));
     });
     it('MCP05 never adds a creation fence to an unchanged local caller', async () => {
-      await wakeWiredAgent(request);
+      await wakeWiredAgent({ ...request, mission: 'local message' });
       expect(system.spawnAgent.mock.calls[0][0]).not.toHaveProperty('beforeCreate');
+      expect(system.spawnAgent.mock.calls[0][0]).not.toHaveProperty('beforeInput');
+    });
+    it('MCP05 retains message authority when delivering to an already-running recipient', async () => {
+      running = true;
+      let live = true;
+      mocks.deliverNow.mockImplementationOnce(async (_id, _text, _routed, _task, beforeInput) => {
+        await Promise.resolve(); live = false; beforeInput(); return 'delivered';
+      });
+      await expect(wakeWiredAgent({ ...request, mission: 'scoped message', admission: () => live })).rejects.toThrow('revoked before input');
     });
     it('starts a sleeping agent with its own saved access and no permission mode', async () => {
       const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });

@@ -1205,6 +1205,12 @@ describe('useChatStore', () => {
     expect(chat.removeQueued).toHaveBeenLastCalledWith(AGENT);
   });
 
+  it('forwards an optional original-session Access witness without changing legacy calls', async () => {
+    window.clubhouse.chat.setLevel = vi.fn().mockResolvedValue(undefined);
+    await useChatStore.getState().setLevel(AGENT, 'auto', 'original-session');
+    expect(window.clubhouse.chat.setLevel).toHaveBeenCalledWith(AGENT, 'auto', 'original-session');
+  });
+
   it('initChatEventListener applies bridged events and returns the unsubscribe', () => {
     let listener: ((e: ChatEvent) => void) | undefined;
     const unsubscribe = vi.fn();
@@ -1529,4 +1535,14 @@ describe('subagent updates (#3250)', () => {
     // A real name later still replaces the generic one.
     expect(state.subagents.t2).toMatchObject({ name: 'code-reviewer', status: 'completed' });
   });
+});
+
+it('retires prior-run Context request and numeric limit on a new SDK open', () => {
+  const ev = makeEmitter();
+  let state = createChatViewState(AGENT);
+  state = reduceChatEvent(state, ev('session_info', { contextRequest: { provider: 'copilot-cli', operation: 'resume', configuredModel: 'm', model: 'm', tier: 'long_context' }, contextLimits: { effectiveTokens: 200000, compactAtTokens: null, reservedTokens: null } }));
+  state = reduceChatEvent(state, ev('session_started', { provider: 'copilot-cli', driver: 'copilot_sdk', resumed: false, cwd: '/fixture', capabilities: MINIMAL_CHAT_CAPABILITIES }));
+  expect(state.contextRequest).toBeNull();
+  expect(state.contextLimits).toBeNull();
+  expect(state.usage.context).toBeNull();
 });

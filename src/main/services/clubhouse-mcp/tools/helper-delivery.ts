@@ -56,12 +56,13 @@ function mergesItsQueue(runtime: Runtime): boolean {
  * does. A terminal agent that is shutting down refuses the text (its runtime
  * throws AgentStoppingError), which comes back as 'stopping'.
  */
-export async function deliverNow(targetId: string, text: string, routed?: RoutedMessagePart[], taskId = `helper_${Date.now().toString(36)}`): Promise<Delivery> {
+export async function deliverNow(targetId: string, text: string, routed?: RoutedMessagePart[], taskId = `helper_${Date.now().toString(36)}`, beforeInput?: () => void): Promise<Delivery> {
+  beforeInput?.();
   const runtime = getAgentRuntime(targetId);
   // A chat runtime that is ending is still registered for a moment.
   if (!runtime?.isRunning()) return 'not_running';
   try {
-    await runtime.sendMessage(text, { source: 'mcp', taskId, ...(routed && { routed }) });
+    await runtime.sendMessage(text, { source: 'mcp', taskId, ...(routed && { routed }), ...(beforeInput && { beforeInput }) });
   } catch (err) {
     if (isAgentStoppingError(err)) return 'stopping';
     throw err;

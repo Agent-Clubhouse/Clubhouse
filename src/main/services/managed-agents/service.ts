@@ -178,7 +178,7 @@ function replaceIn(setup: ManagedAgentSetup, from: string, to: string | null): M
  * env entries that were stored with literal values: those values are no
  * longer used, so the person must set them in their environment (D46).
  */
-function payloadToContent(kind: ManagedPartKind, payload: AssetPayload): { content: ManagedPartContent; droppedEnvValues: string[] } {
+export function payloadToContent(kind: ManagedPartKind, payload: AssetPayload): { content: ManagedPartContent; droppedEnvValues: string[] } {
   if (kind === 'block') return { content: { kind, content: (payload as BlockAssetPayload).content }, droppedEnvValues: [] };
   if (kind === 'skill') {
     const p = payload as SkillAssetPayload;

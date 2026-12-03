@@ -470,6 +470,15 @@ describe('agent-system', () => {
   });
 
   describe('spawnAgent', () => {
+    it('forwards only a supplied main-owned first-input fence to chat startup', async () => {
+      const beforeInput = vi.fn();
+      mockTryStartChatAgent.mockResolvedValueOnce('terminal');
+      await spawnAgent({ agentId: 'scoped-wake-input', projectPath: '/project', cwd: '/project', kind: 'durable', mission: 'scoped message', beforeInput });
+      expect(mockTryStartChatAgent.mock.calls.at(-1)![0].beforeInput).toBe(beforeInput);
+      mockTryStartChatAgent.mockResolvedValueOnce('terminal');
+      await spawnAgent({ agentId: 'local-wake-input', projectPath: '/project', cwd: '/project', kind: 'durable', mission: 'local message' });
+      expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).not.toHaveProperty('beforeInput');
+    });
     it('#3998 a deferred start reports login-required until its actual terminal creation completes', async () => {
       const id = 'queued-recovery-fixture';
       let release!: () => void;

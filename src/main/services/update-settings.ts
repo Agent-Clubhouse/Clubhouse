@@ -1,4 +1,4 @@
-import { createSettingsStore } from './settings-store';
+import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
 import type { UpdateSettings } from '../../shared/types';
 
 /**
@@ -14,7 +14,24 @@ export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
   dismissedVersion: null,
   lastSeenVersion: null,
 };
-const settingsStore = createSettingsStore<UpdateSettings>('update-settings.json', DEFAULT_UPDATE_SETTINGS, undefined, { audit: { key: 'update', ignore: ['lastCheck', 'lastCheckError', 'dismissedVersion', 'lastSeenVersion'] } });
+const FILENAME = 'update-settings.json';
+const settingsStore = createSettingsStore<UpdateSettings>(FILENAME, DEFAULT_UPDATE_SETTINGS, undefined, { displaySnapshot: true, audit: { key: 'update', ignore: ['lastCheck', 'lastCheckError', 'dismissedVersion', 'lastSeenVersion'] } });
 
 export const getSettings = settingsStore.get;
 export const saveSettings = settingsStore.save;
+
+/** Eligibility reads never initialize the updater cache, recover, sweep or write. */
+export function readPreviewChannelForEligibility(): boolean | undefined {
+  // Keep the ordinary reader's readable-source compatibility; this peek never recovers.
+  const primary = peekStoredSettingsSync(FILENAME);
+  if (primary === 'unreadable' || typeof primary === 'object' && 'previewChannel' in primary && typeof primary.previewChannel !== 'boolean') return undefined;
+  const cached = settingsStore.peekLoaded?.();
+  if (cached) {
+    // Retain the established runtime value, while unreadable evidence never authorizes opt-in.
+    if (cached.primary === 'unreadable') return undefined;
+    return typeof cached.value.previewChannel === 'boolean' ? cached.value.previewChannel : undefined;
+  }
+  // A missing cold primary (including backup-only) is no verified opt-in evidence.
+  if (primary === 'missing') return undefined;
+  return typeof primary.previewChannel === 'boolean' ? primary.previewChannel : DEFAULT_UPDATE_SETTINGS.previewChannel;
+}

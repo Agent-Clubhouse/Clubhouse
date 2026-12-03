@@ -41,13 +41,14 @@ function selected(agentId: string, running: boolean) {
     const launch = source.launch;
     if (launch !== undefined && (!launch || typeof launch !== 'object' || Array.isArray(launch))) invalid();
     if (launch && (![launch.model, launch.effort, launch.access].every((value) => text(value, true))
+      || launch.contextWindow !== undefined && !text(launch.contextWindow, true)
       || launch.freeAgentMode !== null && typeof launch.freeAgentMode !== 'boolean'
       || launch.sandbox !== undefined && !text(launch.sandbox) || launch.approvalPolicy !== undefined && !text(launch.approvalPolicy))) invalid();
     // Explicit allowlist: never copy source.snapshot, provider config, env, or unknown fields.
     record = { fingerprint: source.fingerprint, deliveredAt: source.deliveredAt, parts, order: [...source.order],
       ...(source.orchestrator !== undefined && { orchestrator: source.orchestrator }),
       ...(source.deliveredSkillIds !== undefined && { deliveredSkillIds: [...source.deliveredSkillIds] }),
-      ...(launch && { launch: { model: launch.model, effort: launch.effort, access: launch.access, freeAgentMode: launch.freeAgentMode,
+      ...(launch && { launch: { ...(launch.contextWindow !== undefined && { contextWindow: launch.contextWindow }), model: launch.model, effort: launch.effort, access: launch.access, freeAgentMode: launch.freeAgentMode,
         ...(launch.sandbox !== undefined && { sandbox: launch.sandbox }), ...(launch.approvalPolicy !== undefined && { approvalPolicy: launch.approvalPolicy }) } }) };
   }
   if (failed !== undefined && typeof failed !== 'string') invalid();

@@ -11,6 +11,16 @@ function recorder(runId = 'run-a') {
   return { emit, read: () => recorder.read(999_999) };
 }
 describe('passive current-runtime display recorder', () => {
+  it('retains bounded SDK request evidence separately from numeric provider usage', () => {
+    const { emit, read } = recorder();
+    const contextRequest = { provider: 'copilot-cli' as const, operation: 'resume' as const, model: 'm', configuredModel: 'm', tier: 'long_context' };
+    emit({ type: 'session_info', data: { contextRequest } });
+    emit({ type: 'usage', data: { scope: 'session', context: { used: 10, size: 200000 } } });
+    expect(read()!.values.contextRequest).toEqual(contextRequest);
+    expect(read()!.values.context).toEqual({ used: 10, size: 200000 });
+    expect(isChatDetailsEvidence(read())).toBe(true);
+  });
+
   it('keeps initial facts beyond 2000 unrelated events without retaining private content', () => {
     const { emit, read } = recorder();
     emit({ type: 'session_info', data: { nativeSessionId: 'native-s', cliVersion: '1.2.3', model: 'initial-model', mcpServers: [{ name: 'tickets', status: 'connected' }], providerSkills: { provider: 'claude-code', driver: 'claude_agent_sdk', source: 'system/init', nativeSessionId: 'native-s', names: ['review'] }, contextLimits: { effectiveTokens: 200_000, compactAtTokens: 160_000, reservedTokens: null } } });

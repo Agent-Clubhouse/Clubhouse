@@ -802,6 +802,8 @@ export interface DeliveryRecord {
 
 /** Settings only a start delivers: launch flags, or the chat session's options. */
 interface LaunchSettings {
+  /** Omitted on older receipts; null means this launch captured CLI default. */
+  contextWindow?: string | null;
   sandbox?: string;
   approvalPolicy?: string;
   model: string | null;
@@ -827,7 +829,9 @@ export function setupFingerprint(agent: DurableAgentConfig, resolved: ResolvedSe
     access: agent.access !== undefined && agent.access !== 'ask' ? agent.access : null,
     freeAgentMode: agent.freeAgentMode ?? null,
   };
-  const fingerprint = canonicalHash({ parts, order, orchestrator: agent.orchestrator ?? null, ...launch });
+  // Preserve fingerprints for default-context launches captured before this field existed.
+  const fingerprint = canonicalHash({ parts, order, orchestrator: agent.orchestrator ?? null, ...launch, ...(agent.contextWindow && { contextWindow: agent.contextWindow }) });
+  launch.contextWindow = agent.contextWindow ?? null;
   return { fingerprint, deliveredAt: new Date().toISOString(), ...(agent.orchestrator && { orchestrator: agent.orchestrator }), parts, order, launch };
 }
 

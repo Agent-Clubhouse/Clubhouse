@@ -89,3 +89,11 @@ it('keeps a pre-admission validation refusal editable without discarding the pri
   expect(screen.getByLabelText('Block instructions')).toHaveValue(next.content); expect(screen.getByLabelText('Block name')).toBeEnabled();
   expect(c.api.submit).not.toHaveBeenCalled(); expect(screen.queryByRole('button', { name: 'Check original block outcome' })).not.toBeInTheDocument();
 });
+
+it('allows a human to save a description over 2000 characters without truncation', () => {
+  const action = vi.fn(), description = 'd'.repeat(2001);
+  render(<RemoteBlockDraft source={view()} scopeId="long-description" active busy={false} onDirty={vi.fn()} onAction={action} />);
+  fireEvent.change(screen.getByLabelText('Block description'), { target: { value: description } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save block' }));
+  expect(action).toHaveBeenCalledWith('update', { ...old, description });
+});

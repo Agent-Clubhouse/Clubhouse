@@ -74,6 +74,58 @@ function makeRuntime(driver: FakeChatDriver, extra: Partial<ConstructorParameter
 
 const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
 
+describe('scoped remote wake input authority', () => {
+  it('refuses input after a deferred before-prompt preparation loses authority', async () => {
+    const driver = new FakeChatDriver();
+    let live = true, release!: () => void, entered!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; }), atPrompt = new Promise<void>(resolve => { entered = resolve; });
+    const { runtime } = makeRuntime(driver, { beforePrompt: () => { entered(); return hold; } });
+    await runtime.start();
+    const pending = runtime.sendMessage('scoped first message', { source: 'mcp', beforeInput: () => { if (!live) throw new Error('input authority retired'); } });
+    const refused = expect(pending).rejects.toThrow('input authority retired');
+    try {
+      await atPrompt; live = false; release(); await refused;
+      expect(driver.last.sent).toEqual([]); expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { release(); await runtime.stop(); }
+  });
+  it('does not accept or merge revoked input into the native client queue', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS), { runtime } = makeRuntime(driver);
+    await runtime.start(); driver.last.emit({ type: 'turn_started', data: {} }); await flush();
+    try {
+      await runtime.sendMessage('already accepted', { source: 'mcp' });
+      const queued = runtime.getQueueState().queuedMessageIds;
+      await expect(runtime.sendMessage('forbidden merge', { source: 'mcp', beforeInput: () => { throw new Error('input authority retired'); } })).rejects.toThrow('input authority retired');
+      expect(runtime.getQueueState().queuedMessageIds).toEqual(queued);
+      expect(JSON.stringify(transcript)).not.toContain('forbidden merge'); expect(driver.last.sent).toEqual([]);
+    } finally { await runtime.stop(); }
+  });
+  it('does not retain the admission callback after a message was accepted into the client queue', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS), { runtime } = makeRuntime(driver);
+    await runtime.start(); driver.last.emit({ type: 'turn_started', data: {} }); await flush();
+    let live = true;
+    const beforeInput = vi.fn(() => { if (!live) throw new Error('retired after acceptance'); });
+    try {
+      expect(await runtime.sendMessage('accepted work', { source: 'mcp', beforeInput })).toMatchObject({ delivery: 'queued' });
+      const checked = beforeInput.mock.calls.length; live = false;
+      driver.last.emit({ type: 'turn_ended', data: {} }); await flush();
+      expect(driver.last.sent).toHaveLength(1); expect(driver.last.sent[0].content).toEqual([{ type: 'text', text: 'accepted work' }]);
+      expect(beforeInput).toHaveBeenCalledTimes(checked);
+    } finally { await runtime.stop(); }
+  });
+  it('checks the initial mission after session creation, without imposing its fence on later local input', async () => {
+    const driver = new FakeChatDriver(), beforeInput = vi.fn(() => { throw new Error('initial input authority retired'); });
+    const { runtime } = makeRuntime(driver, { beforeInput });
+    await expect(runtime.start('initial mission')).rejects.toThrow('initial input authority retired');
+    expect(driver.last.sent).toEqual([]);
+    const checked = beforeInput.mock.calls.length;
+    try {
+      await runtime.sendMessage('local human message', { source: 'user' });
+      expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'local human message' }], delivery: 'prompt' }]);
+      expect(beforeInput).toHaveBeenCalledTimes(checked);
+    } finally { await runtime.stop(); }
+  });
+});
+
 it('does not retain future-turn debt when Codex accepts two prompts into one native turn', async () => {
   const driver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
   const { runtime } = makeRuntime(driver);

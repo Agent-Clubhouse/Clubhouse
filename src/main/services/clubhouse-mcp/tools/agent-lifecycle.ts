@@ -184,7 +184,7 @@ export interface WakeAgentRequest {
    */
   locate?: (targetId: string) => Promise<DurableAgentLocation | null>;
   /** Trusted call admission, rechecked after configuration I/O and before starting input. */
-  admission?: () => boolean;
+  admission?: (location?: DurableAgentLocation) => boolean;
   /** Main-owned current-policy check, including after asynchronous wake preparation. */
   authorize?: () => Promise<void>;
 }
@@ -226,7 +226,9 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
   if (agentSystem.isAgentRunning(targetId)) {
     // A sleep that began during the wait above.
     if (agentSystem.isAgentStopping(targetId)) return stillStopping();
-    const delivery = mission ? await deliverNow(targetId, mission, missionRouted, taskId) : undefined;
+    const delivery = mission ? admission
+      ? await deliverNow(targetId, mission, missionRouted, taskId, () => { if (!admission()) throw new Error('The connection was revoked before input.'); })
+      : await deliverNow(targetId, mission, missionRouted, taskId) : undefined;
     if (delivery === 'stopping') return stillStopping();
     return jsonResult({ ...target, status: 'already_running', ...(mission && { messageDelivered: delivery === 'delivered' }) });
   }
@@ -242,7 +244,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       return { content: [{ type: 'text', text: `Could not find durable config for agent ${targetId}.` }], isError: true };
     }
     await authorize?.();
-    if (admission && !admission()) return revoked();
+    if (admission && !admission(durable)) return revoked();
     const { agentConfig, projectPath } = durable;
     const resume = requestedResume ?? !!agentConfig.lastSessionId;
     announced = true;
@@ -262,8 +264,10 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       resume,
       sessionId: resume ? agentConfig.lastSessionId : undefined,
       ...(admission && { beforeCreate: () => {
-        if (!admission()) throw new Error('The connection was revoked before the agent could be woken.');
-      } }),
+        if (!admission(durable)) throw new Error('The connection was revoked before the agent could be woken.');
+      }, ...(mission && { beforeInput: () => {
+        if (!admission(durable)) throw new Error('The connection was revoked before input.');
+      } }) }),
     });
     appLog('core:mcp', 'info', 'wake_agent: target woken', { meta: { callerId, targetId, projectPath, resume } });
     return jsonResult({ ...target, status: 'running', resumed: resume, ...(mission && { messageDelivered: true }) });

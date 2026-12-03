@@ -12,7 +12,7 @@ import { DEFAULT_UPDATE_SETTINGS } from './update-settings';
 import { summarizeAnnexNetworkSettings } from './annex-settings-status';
 import { peekStoredSettingsSync, type SettingsCommitPrecondition } from './settings-store';
 import { isSafeModeActive } from './safe-mode';
-import { isPreviewEligible } from './preview-eligible';
+import { readPreviewEligibility } from './preview-eligible';
 import { settingsChanged } from '../telemetry/feature-events';
 import { getTelemetrySettings } from '../telemetry/settings';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
@@ -55,11 +55,11 @@ function readContext() {
     let value: T;
     return (): T => { if (!loaded) { value = read(); loaded = true; } return value; };
   };
-  return { primary, secret: once(secretRevision), preview: once(isPreviewEligible), annex: once(annex.getSettings),
+  return { primary, secret: once(secretRevision), preview: once(readPreviewEligibility), annex: once(annex.getSettings),
     flags: once(experimental.getSettings), telemetry: once(getTelemetrySettings) };
 }
 function sources(key: RemoteAppSettingKey, context = readContext()): unknown {
-  if (key.startsWith('experimental.')) return [context.primary(), context.preview()];
+  if (key.startsWith('experimental.')) return [context.primary(), context.preview() ?? 'unavailable'];
   if (key.startsWith('annex.')) return context.primary('annex-settings.json');
   if (key.startsWith('update.')) return context.primary('update-settings.json');
   if (key.startsWith('telemetry.')) return [context.primary('telemetry-settings.json'), context.primary(), context.secret()];
@@ -98,15 +98,17 @@ function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAp
   const hasStored = typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, field);
   const stored = hasStored ? raw[field] : null;
   const unreadable = raw === 'unreadable' || hasStored && !validRemoteSettingValue(key, stored);
-  const previewOff = key.startsWith('experimental.') && PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) && !context.preview();
+  const previewOnly = key.startsWith('experimental.') && PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field);
+  const previewUnavailable = previewOnly && context.preview() === undefined;
+  const previewOff = previewOnly && context.preview() !== true;
   const resolved = key.startsWith('annex.')
     ? (context.annex() as unknown as Record<string, boolean | string>)[field] ?? (field === 'networkEnabled' || field === 'acceptHandoffs' ? true : field === 'loopbackOnly' ? false : '')
-    : PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) ? context.flags()[field] === true : !experimental.savedSettingsUnreadable(context.primary()) && isGraduatedFlagOn(context.flags(), field);
+    : PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) ? !previewOff && context.flags()[field] === true : !experimental.savedSettingsUnreadable(context.primary()) && isGraduatedFlagOn(context.flags(), field);
   const definition = REMOTE_APP_SETTING_DEFINITIONS.find((d) => d.key === key)!;
   const effective = definition.kind === 'boolean' ? resolved === true : typeof resolved === 'string' ? resolved : '';
   return { key, revision, stored: unreadable ? null : stored as boolean | string | null, effective,
-    source: unreadable ? 'unreadable' : stored === null ? 'default' : 'saved', writable: !unreadable && !previewOff,
-    ...(previewOff && { reason: 'This host build is not eligible for experimental features.' }) };
+    source: unreadable || previewUnavailable ? 'unreadable' : stored === null ? 'default' : 'saved', writable: !unreadable && !previewOff,
+    ...(previewOff && { reason: previewUnavailable ? 'Preview eligibility evidence is unavailable on this host.' : 'This host build is not eligible for experimental features.' }) };
 }
 
 /** A bounded allowlist; credentials, hash salts, arbitrary flags and pairing codes never leave the host. */

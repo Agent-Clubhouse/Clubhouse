@@ -265,6 +265,21 @@ describe('Settings card (#2280)', () => {
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { access: 'full_access' }));
   });
 
+  it('restores a refused Access save from Details and keeps it retryable (#4259)', async () => {
+    saved = { access: 'ask' };
+    window.clubhouse.agent.updateDurableConfig = vi.fn().mockRejectedValueOnce(new Error('synthetic refusal'))
+      .mockImplementation(async (_path, _id, patch) => { Object.assign(saved, patch); });
+    render(<AgentDetails agent={{ ...agent, status: 'sleeping' }} />);
+    const card = openSettings();
+    const picker = await card.findByTestId('details-access-select');
+    fireEvent.change(picker, { target: { value: 'auto' } });
+    await card.findByTestId('details-setting-access-error');
+    expect(picker).toHaveValue('ask');
+    fireEvent.change(picker, { target: { value: 'auto' } });
+    await waitFor(() => expect(card.queryByTestId('details-setting-access-error')).not.toBeInTheDocument());
+    expect(picker).toHaveValue('auto');
+  });
+
   it('has no hint and no locked rows when the agent isn\'t running', async () => {
     render(<AgentDetails agent={{ ...agent, status: 'sleeping' }} />);
     const card = openSettings();

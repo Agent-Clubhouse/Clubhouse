@@ -30,7 +30,7 @@ function parse(bytes: Buffer, container: 'content' | 'payload'): Record<string, 
         return;
       }
       if (p.length === 1 && (p[0] === 'name' || p[0] === 'description')) {
-        if (typeof value !== 'string' || value.length > (p[0] === 'name' ? 200 : 2000)) return fail(); return;
+        if (typeof value !== 'string' || p[0] === 'name' && value.length > 200) return fail(); return;
       }
       if (p.length === 2 && p[0] === container && p[1] === 'skillName') { if (typeof value !== 'string' || value.length > 64) return fail(); return; }
       if (p.length !== 4 || !fileObject(p.slice(0, 3))) return fail();

@@ -88,6 +88,8 @@ export interface ChatSpawnParams extends ExecutionPolicy {
   interactive?: boolean;
   /** Main-only; a refusal fails this launch, never another driver or CLI fallback. */
   beforeCreate?: (runtime?: AgentRuntime) => void;
+  /** Main-only authority for the initial mission, distinct from process creation. */
+  beforeInput?: () => void;
   /** New runtime only, after start; no reuse, new launch guard or driver authority. */
   observeStarted?: (runtime: AgentRuntime) => void;
 }
@@ -744,6 +746,12 @@ async function runChatStart(
       sessionId: continued?.sessionId,
       lastSeq: continued?.lastSeq,
       startNotices,
+      ...(params.beforeInput && { beforeInput: () => {
+        try {
+          params.beforeInput!();
+          if (getAgentRuntime(params.agentId) !== runtime) throw new Error('The chat runtime changed before initial input.');
+        } catch (error) { guardFailed = true; throw error; }
+      } }),
       idleTimeoutMs: () => chatIdleTimeoutMs(params.agentId),
       startSession: async (resumeId, startSignal, assertAuthorized) => {
         if (guardPending && params.beforeCreate) {

@@ -41,7 +41,7 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
   await check();
   if (request.op === 'capabilities') return ANNEX_FILE_LIMITS;
   const canonicalRoot = await resolveRealPath(root);
-  const nativeSaveSpelling = process.platform === 'linux' && request.op.startsWith('save');
+  const nativeSaveSpelling = ['linux', 'win32'].includes(process.platform) && request.op.startsWith('save');
   const locate = async (input: unknown, linkItself = false) => {
     if (typeof input !== 'string' || !input || input.includes('\0')) throw new RemoteFileError('invalid_path');
     // Do not normalize before following links: link/.. must follow OS semantics.

@@ -23,7 +23,7 @@ export const templateFits = (v: unknown): boolean => new TextEncoder().encode(JS
 export const isTemplateTarget = (v: unknown): v is TemplateTarget => templateObject(v) && keys(v, ['templateId']) && (v.templateId === undefined || id(v.templateId));
 export const sameTemplateTarget = (a: TemplateTarget, b: TemplateTarget) => a.templateId === b.templateId;
 export const isTemplateDraft = (v: unknown): v is TemplateDraft => templateObject(v) && keys(v, ['name', 'description', 'setup', 'settings'])
-  && typeof v.name === 'string' && v.name.length <= 200 && typeof v.description === 'string' && v.description.length <= 2000
+  && typeof v.name === 'string' && v.name.length <= 200 && typeof v.description === 'string'
   && isManagedSetupSelection(v.setup) && !('templateId' in v.setup) && templateObject(v.settings) && templateFits(v);
 const hostTemplate = (v: unknown): v is HostTemplate => templateObject(v) && keys(v, ['id', 'builtin', 'name', 'description', 'setup', 'settings'])
   && id(v.id) && typeof v.builtin === 'boolean' && isTemplateDraft({ name: v.name, description: v.description, setup: v.setup, settings: v.settings });

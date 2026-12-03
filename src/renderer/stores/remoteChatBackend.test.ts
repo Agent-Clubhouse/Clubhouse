@@ -201,6 +201,13 @@ describe('chat for an agent on another desktop (#2390)', () => {
     for (const fn of Object.values(local)) expect(fn).not.toHaveBeenCalled();
   });
 
+  it('keeps the explicit Access session witness when the current remote session has changed', async () => {
+    await useChatStore.getState().loadTranscript(NS);
+    await useChatStore.getState().setLevel(NS, 'auto', 'original-session');
+    expect(chatCommand).toHaveBeenCalledWith(SAT, expect.objectContaining({ type: 'chat.setLevel', agentId: 'durable_chat', sessionId: 'original-session', level: 'auto' }));
+    expect(local.setLevel).not.toHaveBeenCalled();
+  });
+
   it('applies a connected desktop\'s chat:event under the namespaced id', async () => {
     let fire: ((e: { satelliteId: string; type: string; payload: unknown }) => void) | null = null;
     Object.assign(window.clubhouse.annexClient, {
