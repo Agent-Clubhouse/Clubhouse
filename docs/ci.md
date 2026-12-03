@@ -106,7 +106,7 @@ The one narrowing: a change that touches none of the triggers can't break the ma
 
 ## Building once
 
-The E2E specs launch `.webpack/<arch>/main` with Electron from `node_modules` (`e2e/launch.ts`). Forge rebuilds no native modules (`rebuildConfig.onlyModules` is empty, and node-pty ships N-API prebuilds). So the `build` job runs `electron-forge package` once per OS and uploads `.webpack/` as an artifact.
+The E2E specs launch `.webpack/<arch>/main` with Electron from `node_modules` (`e2e/launch.ts`). The `build` job packages once per OS. Node-pty keeps its existing N-API prebuilds. The owned Linux/Windows large-save module is rebuilt for Electron, then staged into `.webpack/` with a source/version/platform/hash manifest. Each shard restores that exact binary after downloading the existing artifact, without invoking a compiler. macOS skips the owned module.
 
 The E2E, Annex E2E, Chat E2E, Stable-mode E2E and Classic layout E2E jobs for that OS each run `npm ci`, download the artifact and run. The sharded E2E job skips `e2e/chat-rich` and the specs with their own jobs (`PLAYWRIGHT_IGNORE_CHAT_RICH`), so the chat specs add a parallel job instead of lengthening a shard. Before, every E2E and Annex E2E job packaged the app itself.
 

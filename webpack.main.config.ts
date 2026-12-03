@@ -45,7 +45,7 @@ export const mainConfig: Configuration = {
     },
   },
   externals: [
-    { 'node-pty': 'commonjs node-pty' },
+    { 'node-pty': 'commonjs node-pty', 'clubhouse-file-save-native': 'commonjs clubhouse-file-save-native' },
     // Runtime artifacts are resolved only by SDK-owned hosts, never by our TCP
     // attachment. Keep both package generations out of the app's bundle.
     ({ request }, callback) => {

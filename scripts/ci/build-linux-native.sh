@@ -2,9 +2,9 @@
 # Rebuild node-pty for Linux inside an older Debian (#3080), so the glibc the
 # packaged app needs is set by this image, not by whatever the runner has.
 #
-# node-pty is the only native module. It's compiled once by `npm ci` and
-# copied into the package as it is (forge.config.ts rebuildConfig.onlyModules
-# is empty), so this runs after `npm ci` and before `electron-forge make`. It
+# node-pty is copied into the package without a Forge rebuild, so this runs
+# after `npm ci` and before `electron-forge make`. The separate owned file-save
+# module is rebuilt against Electron headers by Forge; the floor check covers both. It
 # uses Node-API, so a binary built with the image's Node loads in Electron.
 # Only the compile runs in the container: about 15 seconds plus the image pull.
 #
