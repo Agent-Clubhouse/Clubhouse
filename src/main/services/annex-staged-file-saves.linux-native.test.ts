@@ -1,4 +1,4 @@
-/** Real kernel proof: skipped without the Linux add-on; the existing build job explicitly requires it. */
+/** Real kernel proof: optional locally; the existing build job refuses missing or incomplete syscalls. */
 import * as fs from 'fs/promises';
 import * as sync from 'fs';
 import * as os from 'os';
@@ -9,8 +9,10 @@ import { StagedFileSaves } from './annex-staged-file-saves';
 import { nativeLinuxSyscalls, LinuxStagedFileIO, type NativeLinuxSyscalls } from './linux-staged-file-io';
 import { fileVersion } from './annex-file-identity';
 import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/annex-files';
+import { requireLinuxSaveSyscalls } from '../../../scripts/ci/require-linux-save-native';
 
 const native = nativeLinuxSyscalls();
+if (process.env.CLUBHOUSE_REQUIRE_LINUX_NATIVE_SAVE === '1') requireLinuxSaveSyscalls(native);
 const owner = 'native-linux-original-person-pair', current = async () => {};
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 let root: string, target: string, saves: StagedFileSaves, io: LinuxStagedFileIO, api: NativeLinuxSyscalls;

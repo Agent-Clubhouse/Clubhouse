@@ -351,9 +351,11 @@ jobs:
       - name: Verify real Linux native large saves
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          CLUBHOUSE_REQUIRE_LINUX_NATIVE_SAVE: '1'
         run: |
           node scripts/native-file-save-artifact.js
-          node -e "const b = require('clubhouse-file-save-native'); if (!b.available || !b.backendReady || !b.linux) throw Error('Native Linux backend was not built')"
+          node scripts/ci/require-linux-save-native.js
           npx vitest run src/main/services/annex-staged-file-saves.linux-native.test.ts --maxWorkers=2
       - name: Verify actual packaged Windows runtime
         if: runner.os == 'Windows'
