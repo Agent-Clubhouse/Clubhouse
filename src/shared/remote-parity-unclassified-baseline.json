@@ -330,6 +330,8 @@
     "process:exec",
     "project:check-git",
     "project:git-init",
+    "project:import-retire",
+    "project:import-retire-review",
     "project:links-apply",
     "project:links-hydrate",
     "project:list-clubhouse-files",

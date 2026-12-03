@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ImportStatus } from '../../../shared/project-import';
+import type { ImportStatus, ImportRetirementReview } from '../../../shared/project-import';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { useProjectStore } from '../../stores/projectStore';
@@ -24,11 +24,12 @@ export function RepositoryImports() {
   const [open, setOpen] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [retirementReview, setRetirementReview] = useState<ImportRetirementReview | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const dispatcher = useDispatcherStore((s) => !!s.project);
   useEffect(() => {
     let disposed = false;
-    setReceipts([]); setPendingCancels({}); setActionNotice(null); setActionError(null); setBusy(null);
+    setRetirementReview(null); setReceipts([]); setPendingCancels({}); setActionNotice(null); setActionError(null); setBusy(null);
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
       try {
@@ -72,9 +73,32 @@ export function RepositoryImports() {
       if (currentMachine.current === machine) setActionError('Cancellation could not be sent. Check status; no files were deleted.');
     } finally { if (currentMachine.current === machine) setBusy(null); }
   };
+  const retirement = async (receipt?: ImportStatus) => {
+    setBusy(receipt?.id ?? retirementReview?.importId ?? 'retirement');
+    setActionError(null); setActionNotice(null);
+    try {
+      if (receipt) {
+        const result = await window.clubhouse.project.reviewImportRetirement(receipt.plan.agentId, receipt.id, receipt.plan.destination);
+        if (currentMachine.current !== machine) return;
+        if (result.ok === true) setRetirementReview(result.value);
+        else setActionError(result.message);
+      } else if (retirementReview) {
+        const result = await window.clubhouse.project.retireImport(retirementReview.id);
+        if (currentMachine.current !== machine) return;
+        setRetirementReview(null);
+        if (result.ok === true) {
+          setReceipts(current => current.map(r => r.id === result.value.id ? result.value : r));
+          setActionNotice('Import claim retired. Original history is retained. Reuse or register the independent checkout separately.');
+        } else setActionError(result.message);
+      }
+    } catch {
+      // telemetry-exempt: visible recovery advice keeps raw IPC diagnostics private.
+      if (currentMachine.current === machine) setActionError('Retirement could not complete. Review its recorded outcome before reconciling again.');
+    } finally { if (currentMachine.current === machine) setBusy(null); }
+  };
   const error = actionError ?? readError;
   if (!machine && !receipts.length && !error) return null;
-  const running = receipts.filter((r) => ACTIVE.has(r.phase)).length;
+  const running = receipts.filter((r) => !r.retirement && ACTIVE.has(r.phase)).length;
   return <>
     <div className="fixed bottom-3 right-3 z-30">
       <Button onClick={() => setOpen(true)} data-testid="repository-imports-open">
@@ -86,18 +110,31 @@ export function RepositoryImports() {
         {error && <p role="alert">{error}</p>}
         {actionNotice && <p role="status">{actionNotice}</p>}
         {machine && !receipts.length && !readError && <p>No imports recorded on {computer}.</p>}
+        {retirementReview && !machine && <div className="flex flex-col gap-2 border p-3" data-testid="import-retirement-review">
+          <strong>Retire this failed pre-clone import claim?</strong>
+          <p>Caller: {retirementReview.agentId}; import: {retirementReview.importId}</p>
+          <p>{retirementReview.destination}</p>
+          <p>Original outcome: {retirementReview.outcome.phase}; stage: {retirementReview.outcome.failedAt}; reason: {retirementReview.outcome.reason}</p>
+          <p>{retirementReview.project ? `Independent registered project: ${retirementReview.project.id}` : 'No registered project. Registration remains a separate action.'}</p>
+          <p>Confirm that any checkout here was acquired independently. Release only this stale import claim and retain its history. Files, Git, settings, permissions, agents and connections are preserved. This grants no registration, creation, connection or wake approval.</p>
+          <div className="flex gap-2">
+            <Button disabled={busy !== null} onClick={() => void retirement()}>Confirm retirement</Button>
+            <Button disabled={busy !== null} onClick={() => setRetirementReview(null)}>Keep claim</Button>
+          </div>
+        </div>}
         {receipts.map((r) => <div key={r.id} className="flex flex-col gap-2 break-words" data-testid={`repository-import-${r.id}`}>
           <strong>{r.plan.url}</strong>
           <p>{r.plan.destination}</p>
           <p>Import receipt: {r.id}{r.projectId ? `; project: ${r.projectId}` : ''}</p>
-          <p role="status">Import: {r.phase}{r.progress !== undefined && ACTIVE.has(r.phase) ? ` (${r.progress}%)` : ''}</p>
+          <p role="status">Import: {r.retirement ? `retirement ${r.retirement.phase}; original ${r.phase}` : r.phase}{r.progress !== undefined && ACTIVE.has(r.phase) ? ` (${r.progress}%)` : ''}</p>
           {r.failedAt && <p>Failed operation: {r.failedAt}</p>}
           {r.message && <p>{r.message}</p>}
           <p>{r.recovery}</p>
           <p>Agent creation: {r.agentCreation?.phase ?? 'not requested'}{r.agentCreation?.agentId ? ` (${r.agentCreation.agentId})` : ''}. Import never starts an agent.</p>
           {r.agentRecovery && <p>{r.agentRecovery}</p>}
           <div className="flex gap-2">
-            {ACTIVE.has(r.phase) && <Button disabled={busy !== null} onClick={() => void cancel(r)}>{pendingCancels[r.id] ? 'Retry cancellation after approval' : 'Cancel this import'}</Button>}
+            {!r.retirement && ACTIVE.has(r.phase) && <Button disabled={busy !== null} onClick={() => void cancel(r)}>{pendingCancels[r.id] ? 'Retry cancellation after approval' : 'Cancel this import'}</Button>}
+            {!machine && !r.cloneCompleted && !r.projectId && !r.agentCreation && (!ACTIVE.has(r.phase) || r.retirement) && <Button disabled={busy !== null} onClick={() => void retirement(r)}>{r.retirement ? 'Review retirement outcome' : 'Review retirement'}</Button>}
             {r.projectId && <Button onClick={() => { useProjectStore.getState().setActiveProject(machine && r.projectId ? namespacedProjectId(machine, r.projectId) : r.projectId ?? null); setOpen(false); }}>Open existing project</Button>}
             {r.projectId && !r.agentCreation && dispatcher && !machine && <Button onClick={() => { setOpen(false); openDispatcher(); }}>Choose agent with Dispatcher</Button>}
           </div>
