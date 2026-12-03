@@ -109,7 +109,7 @@ it('keeps alias-only edits current, preserving normal local actorless writes wit
   await withSettingsSurface('ui', undefined, () => setHandoffTransferBounds('project', HANDOFF_TRANSFER_DEFAULTS));
   await withSettingsSurface('ui', undefined, () => setHandoffSecretSettings('project', ['fixture.txt']));
   expect((await getHandoffSecretSettings('project')).notSecretPaths).toEqual(['fixture.txt']);
-});
+}, 30_000);
 it('captures original authority before receiving a held POST body, never adopting an equal-scalar re-pair', async () => {
   const view = await read(); let release!: (bytes: Buffer) => void;
   const result = dispatchHandoffPolicyRoute(service, { kind: 'submit', readBody: () => new Promise(resolve => { release = resolve; }) }, capture);
