@@ -126,6 +126,97 @@ it('applies the native template grant layer under unchanged personal permissions
   expect(getAgentGrantChanges('one')).toMatchObject({ changes: [personal], template: [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }] });
   expect(JSON.parse(await fsp.readFile(path.join(f.home, 'agent-grants.json'), 'utf8')).agents.one.changes).toEqual([personal]);
 });
+it('retains an earlier own primary commit while accepting the next consumer settings during template grants', async () => {
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  let entered!: () => void, release!: () => void, renamed!: () => void, held = false, armed = false;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const committed = new Promise<void>(resolve => { renamed = resolve; });
+  f.rename.mockImplementation(async (from, to) => {
+    if (String(to) === primary && armed && !held) {
+      held = true; entered(); await blocked; await actual.rename(from, to); renamed(); return;
+    }
+    await actual.rename(from, to);
+  });
+  let background: Promise<void> | undefined;
+  f.grants.mockImplementation(async (agentId, grants, guard) => {
+    if (agentId === 'one') {
+      armed = true;
+      background = flushAgentConfig(root); void background.catch(() => {});
+      await Promise.race([started, background]);
+      if (!held) armed = false;
+    } else if (held) { release(); await Promise.race([committed, background!]); }
+    return updateAgentGrantChanges(agentId, saved => withTemplateGrants(saved, grants), guard);
+  });
+  opened = await capture({ flush: async project => { if (held) release(); await flushAgentConfig(project); } })({ templateId: id }, current);
+  const source = opened, change = request('push', { ...edited(), settings: { ...edited().settings, grants: [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }] } });
+  try {
+    await source.plan(change, authority);
+    expect(await source.apply(change, current, authority)).toMatchObject({ applied: true, result: { complete: true } });
+    await background;
+    expect(JSON.parse(await fsp.readFile(primary, 'utf8')).map((agent: { model: string }) => agent.model)).toEqual(['new-model', 'new-model']);
+    expect(f.grants).toHaveBeenCalledTimes(2);
+  } finally { release(); await background?.catch(() => {}); }
+});
+it('does not retry a failed prior consumer drain or wedge a later independent local save', async () => {
+  const source = await open(), before = await fsp.readFile(primary, 'utf8');
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let attempts = 0;
+  f.rename.mockImplementation(async (from, to) => {
+    if (String(to) === primary) { attempts++; throw Object.assign(new Error('fixture prior write failure'), { code: 'EIO' }); }
+    await actual.rename(from, to);
+  });
+  expect(await source.apply(request('push'), current, authority)).toMatchObject({ applied: true, result: { complete: false } });
+  expect(attempts).toBe(1); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+  f.rename.mockImplementation(actual.rename);
+  await updateDurableConfig(root, 'one', { mission: 'Local after failed drain' });
+  await flushAgentConfig(root);
+  const saved = JSON.parse(await fsp.readFile(primary, 'utf8'));
+  expect(saved[0].mission).toBe('Local after failed drain');
+  expect(saved.map((row: { model: string }) => row.model)).toEqual(['old-model', 'old-model']);
+});
+it('drains other accepted consumer projects before shared grant persistence advances its receipt', async () => {
+  const secondRoot = path.join(f.home, 'second-project'), secondPrimary = path.join(secondRoot, '.clubhouse', 'agents.json');
+  await fsp.mkdir(path.dirname(secondPrimary), { recursive: true });
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8'));
+  await fsp.writeFile(primary, JSON.stringify([rows[0]])); await fsp.writeFile(secondPrimary, JSON.stringify([rows[1]]));
+  await fsp.writeFile(path.join(base, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01T00:00:00.000Z' }, { id: 'second-project', name: 'Second project', path: secondRoot, addedAt: '2026-01-01T00:00:00.000Z' }] }));
+  const source = await open(), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  let interleaved = false;
+  f.rename.mockImplementation(async (from, to) => {
+    await actual.rename(from, to);
+    if (String(to) === path.join(f.home, 'agent-grants.json') && !interleaved) {
+      interleaved = true;
+      await flushAgentConfig(secondRoot);
+    }
+  });
+  const change = { ...request('push', { ...edited(), settings: { ...edited().settings, grants: [{ action: 'agent.read' as const, target: { kind: 'connected' as const }, mode: 'allow' as const }] } }), consumers: [{ projectId: 'project', agentId: 'one' }, { projectId: 'second-project', agentId: 'two' }] };
+  expect(await source.apply(change, current, authority)).toMatchObject({ applied: true, result: { complete: true } });
+  expect(interleaved).toBe(true);
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0].model).toBe('new-model');
+  expect(JSON.parse(await fsp.readFile(secondPrimary, 'utf8'))[0].model).toBe('new-model');
+});
+it('confines a failed cross-project drain to that operation and permits later local and template writes', async () => {
+  const secondRoot = path.join(f.home, 'second-project'), secondPrimary = path.join(secondRoot, '.clubhouse', 'agents.json');
+  await fsp.mkdir(path.dirname(secondPrimary), { recursive: true });
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8'));
+  await fsp.writeFile(primary, JSON.stringify([rows[0]])); await fsp.writeFile(secondPrimary, JSON.stringify([rows[1]]));
+  await fsp.writeFile(path.join(base, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01T00:00:00.000Z' }, { id: 'second-project', name: 'Second project', path: secondRoot, addedAt: '2026-01-01T00:00:00.000Z' }] }));
+  const source = await open(), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let attempts = 0;
+  f.rename.mockImplementation(async (from, to) => {
+    if (String(to) === secondPrimary) { attempts++; throw Object.assign(new Error('fixture cross-project write failure'), { code: 'EIO' }); }
+    await actual.rename(from, to);
+  });
+  const change = { ...request('push', { ...edited(), settings: { ...edited().settings, grants: [{ action: 'agent.read' as const, target: { kind: 'connected' as const }, mode: 'allow' as const }] } }), consumers: [{ projectId: 'project', agentId: 'one' }, { projectId: 'second-project', agentId: 'two' }] };
+  expect(await source.apply(change, current, authority)).toMatchObject({ applied: true, result: { complete: false } });
+  expect(attempts).toBe(1); await source.close();
+  f.rename.mockImplementation(actual.rename);
+  await updateDurableConfig(secondRoot, 'two', { mission: 'Local after cross-project drain' }); await flushAgentConfig(secondRoot);
+  expect(JSON.parse(await fsp.readFile(secondPrimary, 'utf8'))[0]).toMatchObject({ model: 'old-model', mission: 'Local after cross-project drain' });
+  const next = await open(); await next.plan(change, authority);
+  expect(await next.apply(change, current, authority)).toMatchObject({ applied: true, result: { complete: true } });
+  expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0].model).toBe('new-model');
+  expect(JSON.parse(await fsp.readFile(secondPrimary, 'utf8'))[0]).toMatchObject({ model: 'new-model', mission: 'Local after cross-project drain' });
+});
 it('keeps acknowledged setup/template stages when authority retires before settings instead of rolling back or retrying', async () => {
   opened = await capture({ settings: async (...args) => { active = false; await applyManagedSettings(...args); } })({ templateId: id }, current);
   const result = await opened.apply(request('push'), current, authority);
@@ -150,7 +241,7 @@ it('refuses the native primary rename after the original authority retires durin
   const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let retired = false;
   vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
     await actual.writeFile(...args);
-    if (String(args[0]).startsWith(primary + '.tmp.') && String(args[1]).includes('new-model')) { retired = true; active = false; }
+    if (String(args[0]).startsWith(primary + '.tmp.')) { retired = true; active = false; }
   });
   const result = await source.apply(request('push'), current, authority);
   expect(retired).toBe(true); expect(result).toMatchObject({ applied: true, result: { complete: false } });
@@ -217,7 +308,10 @@ it('preserves a later local field accepted during the refused remote temp write 
 });
 it('keeps a successful primary commit when authority retires before backup refresh, and later local writes stay independent', async () => {
   const source = await open(), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
-  f.rename.mockImplementation(async (from, to) => { await actual.rename(from, to); if (String(to) === primary) active = false; });
+  f.rename.mockImplementation(async (from, to) => {
+    await actual.rename(from, to);
+    if (String(to) === primary && JSON.parse(await actual.readFile(primary, 'utf8')).every((row: { model: string }) => row.model === 'new-model')) active = false;
+  });
   const result = await source.apply(request('push'), current, authority); expect(result).toMatchObject({ applied: true, result: { complete: false } });
   expect(JSON.parse(await fsp.readFile(primary, 'utf8')).map((row: { model: string }) => row.model)).toEqual(['new-model', 'new-model']);
   expect(peekCachedDurableConfig(root, 'one')?.model).toBe('new-model'); expect(peekCachedDurableConfig(root, 'two')?.model).toBe('new-model');
