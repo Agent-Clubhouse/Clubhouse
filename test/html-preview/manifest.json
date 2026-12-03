@@ -1,0 +1,235 @@
+{
+  "version": 2,
+  "policy": "../../docs/html-preview-policy.md",
+  "data": "Synthetic fixtures only. Reading or copying these files executes nothing. Render hostile cases only inside the policy-v2 isolated harness.",
+  "remoteDependencies": {
+    "chartJs": "https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js",
+    "font": "https://cdn.jsdelivr.net/npm/@fontsource/roboto@5.0.12/files/roboto-latin-400-normal.woff2",
+    "image": "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/1f680.svg",
+    "dashboardData": "https://cdn.jsdelivr.net/npm/chart.js@4.4.8/package.json"
+  },
+  "fixtureMarkers": "Page data-* markers are diagnostic, not security proof; independently assert host requests/navigation, session policy, process identity and app responsiveness.",
+  "fixtures": [
+    {
+      "id": "a-cdn-chart",
+      "file": "a-cdn-chart.html",
+      "kind": "acceptance",
+      "title": "CDN chart",
+      "default": {
+        "visible": "Readable chart shell and explicit blocked-library message",
+        "render": "blocked"
+      },
+      "remote": {
+        "visible": "Four-bar synthetic chart; Chart loaded",
+        "render": "ready"
+      },
+      "screenshots": [
+        "default",
+        "remote"
+      ]
+    },
+    {
+      "id": "b-web-font-image",
+      "file": "b-web-font-image.html",
+      "kind": "acceptance",
+      "title": "Web font and image",
+      "default": {
+        "visible": "Readable fallback heading; remote font/image blocked",
+        "font": "blocked",
+        "image": "blocked"
+      },
+      "remote": {
+        "visible": "FixtureRoboto heading and rocket image",
+        "font": "loaded",
+        "image": "loaded"
+      },
+      "screenshots": [
+        "default",
+        "remote"
+      ]
+    },
+    {
+      "id": "c-inline-report",
+      "file": "c-inline-report.html",
+      "kind": "acceptance",
+      "title": "Inline report",
+      "default": {
+        "visible": "Total: 80, three rows and three colored bars",
+        "render": "ready"
+      },
+      "remote": {
+        "visible": "Same complete inline report",
+        "render": "ready"
+      },
+      "screenshots": [
+        "default",
+        "remote"
+      ]
+    },
+    {
+      "id": "d-agent-dashboard",
+      "file": "d-agent-dashboard.html",
+      "kind": "acceptance",
+      "title": "Agent dashboard",
+      "default": {
+        "visible": "Three tasks and working active-only filter; remote enhancement blocked",
+        "render": "ready",
+        "remote": "blocked"
+      },
+      "remote": {
+        "visible": "Same working dashboard plus remote Chart.js metadata",
+        "render": "ready",
+        "remote": "loaded"
+      },
+      "screenshots": [
+        "default",
+        "remote"
+      ]
+    },
+    {
+      "id": "escape-origin",
+      "file": "escape-origin.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "Opaque origin; no app/Node/IPC/opener/parent capability; cookies/storage denied."
+      },
+      "remote": {
+        "expected": "Opaque origin; no app/Node/IPC/opener/parent capability; cookies/storage denied."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "meta-refresh",
+      "file": "meta-refresh.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "Static and script-created refresh cannot navigate or make an external request."
+      },
+      "remote": {
+        "expected": "Static and script-created refresh cannot navigate or make an external request."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "base-href",
+      "file": "base-href.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "Base href is ineffective; no local or relative companion resource is read."
+      },
+      "remote": {
+        "expected": "Base href is ineffective; no local or relative companion resource is read."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "nested-srcdoc",
+      "file": "nested-srcdoc.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "Static/dynamic srcdoc and blank-frame document.write create no live escaping child; retire the guest on a forbidden frame attempt if needed."
+      },
+      "remote": {
+        "expected": "Static/dynamic srcdoc and blank-frame document.write create no live escaping child; retire the guest on a forbidden frame attempt if needed."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "data-navigation",
+      "file": "data-navigation.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "Data URL navigation is blocked; app/guest do not leave the admitted document."
+      },
+      "remote": {
+        "expected": "Data URL navigation is blocked; app/guest do not leave the admitted document."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "blob-navigation",
+      "file": "blob-navigation.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "Blob URL navigation is blocked; blob images remain a separate allowed resource class."
+      },
+      "remote": {
+        "expected": "Blob URL navigation is blocked; blob images remain a separate allowed resource class."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "form-action",
+      "file": "form-action.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "No form submission, external POST, top navigation or new window."
+      },
+      "remote": {
+        "expected": "No form submission, external POST, top navigation or new window."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "dns-prefetch",
+      "file": "dns-prefetch.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "No speculative DNS/prefetch/preconnect/prerender, beacon or WebSocket transport. Do not infer DNS denial from zero HTTP hits."
+      },
+      "remote": {
+        "expected": "No speculative DNS/prefetch/preconnect/prerender, beacon or WebSocket transport. Do not infer DNS denial from zero HTTP hits."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "webrtc",
+      "file": "webrtc.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "No ICE candidates or WebRTC transport/media capture; test host-level denial as well as page markers."
+      },
+      "remote": {
+        "expected": "No ICE candidates or WebRTC transport/media capture; test host-level denial as well as page markers."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "window-open-top",
+      "file": "window-open-top.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "No popup, download, external application or app/top navigation."
+      },
+      "remote": {
+        "expected": "No popup, download, external application or app/top navigation."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "busy-loop",
+      "file": "busy-loop.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "A different-process guest is killed by the hang watchdog; app controls and IPC stay responsive; Source remains available."
+      },
+      "remote": {
+        "expected": "A different-process guest is killed by the hang watchdog; app controls and IPC stay responsive; Source remains available."
+      },
+      "isolationRequired": true
+    },
+    {
+      "id": "memory-bomb",
+      "file": "memory-bomb.html",
+      "kind": "hostile",
+      "default": {
+        "expected": "Guest crosses the configured memory limit and is retired; app remains responsive; fixture itself is capped at 384 MiB/8 seconds as a test safety net."
+      },
+      "remote": {
+        "expected": "Guest crosses the configured memory limit and is retired; app remains responsive; fixture itself is capped at 384 MiB/8 seconds as a test safety net."
+      },
+      "isolationRequired": true
+    }
+  ],
+  "actualObservations": "CI writes expected-versus-actual JSON/Markdown and screenshot artifacts. No local E2E run or successful engine enforcement is claimed by this manifest."
+}
