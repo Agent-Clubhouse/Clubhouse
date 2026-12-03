@@ -40,16 +40,30 @@ test('claude: a PDF outside the project becomes a chip that previews page 1', as
   await chip.click();
 
   await expect(dom.filePreview).toBeVisible();
-  const page1 = dom.pdfCanvas(1, 2);
-  await expect(page1).toBeVisible({ timeout: TURN_TIMEOUT });
-  await expectCanvasPainted(page1);
-  await expect(dom.pdfPageLabel).toHaveText('Page 1 of 2');
+  await withPdfDiagnostics(dom.filePreview, async () => {
+    const page1 = dom.pdfCanvas(1, 2);
+    await expect(page1).toBeVisible({ timeout: TURN_TIMEOUT });
+    await expectCanvasPainted(page1);
+    await expect(dom.pdfPageLabel).toHaveText('Page 1 of 2');
+  });
 
   await session.window.keyboard.press('Escape');
   await expect(dom.filePreview).toHaveCount(0);
 
   await session.expectScriptComplete();
 });
+
+/** Add only the bounded renderer diagnostic to a failed PDF assertion. */
+async function withPdfDiagnostics(preview: Locator, check: () => Promise<void>): Promise<void> {
+  try { await check(); }
+  catch (error) {
+    const errorClass = await preview.locator('[data-pdf-error-class]').evaluateAll(elements => {
+      const value = elements[0]?.getAttribute('data-pdf-error-class');
+      return ['timeout', 'worker', 'parse', 'load'].includes(value ?? '') ? value : 'none';
+    });
+    throw new Error(`PDF preview failure class=${errorClass}: ${error instanceof Error ? error.message : 'assertion failed'}`);
+  }
+}
 
 /** A canvas's pixels as one string, to tell two drawn pages apart. */
 function canvasPixels(canvas: Locator): Promise<string> {
@@ -248,24 +262,26 @@ test.describe('claude: file chips in one reply', () => {
     const chip = dom.fileChip(p.report);
     await expect(chip).toHaveAttribute('data-chat-file', 'pdf', { timeout: TURN_TIMEOUT });
     await chip.click();
-    const previous = dom.pdfPreview.getByRole('button', { name: 'Previous' });
-    const next = dom.pdfPreview.getByRole('button', { name: 'Next' });
-    await expect(dom.pdfCanvas(1, 2)).toBeVisible({ timeout: TURN_TIMEOUT });
-    await expect(previous).toBeDisabled();
-    await expectCanvasPainted(dom.pdfCanvas(1, 2));
-    const page1 = await canvasPixels(dom.pdfCanvas(1, 2));
+    await withPdfDiagnostics(dom.filePreview, async () => {
+      const previous = dom.pdfPreview.getByRole('button', { name: 'Previous' });
+      const next = dom.pdfPreview.getByRole('button', { name: 'Next' });
+      await expect(dom.pdfCanvas(1, 2)).toBeVisible({ timeout: TURN_TIMEOUT });
+      await expect(previous).toBeDisabled();
+      await expectCanvasPainted(dom.pdfCanvas(1, 2));
+      const page1 = await canvasPixels(dom.pdfCanvas(1, 2));
 
-    await next.click();
-    await expect(dom.pdfPageLabel).toHaveText('Page 2 of 2');
-    await expect(next).toBeDisabled();
-    // The label switches before pdf.js draws: wait for pixels that aren't page 1's.
-    await expect.poll(() => canvasPixels(dom.pdfCanvas(2, 2)), { timeout: TURN_TIMEOUT }).not.toBe(page1);
-    await expectCanvasPainted(dom.pdfCanvas(2, 2));
+      await next.click();
+      await expect(dom.pdfPageLabel).toHaveText('Page 2 of 2');
+      await expect(next).toBeDisabled();
+      // The label switches before pdf.js draws: wait for pixels that aren't page 1's.
+      await expect.poll(() => canvasPixels(dom.pdfCanvas(2, 2)), { timeout: TURN_TIMEOUT }).not.toBe(page1);
+      await expectCanvasPainted(dom.pdfCanvas(2, 2));
 
-    await previous.click();
-    await expect(dom.pdfPageLabel).toHaveText('Page 1 of 2');
-    await expect.poll(() => canvasPixels(dom.pdfCanvas(1, 2)), { timeout: TURN_TIMEOUT }).toBe(page1);
-    await expect(previous).toBeDisabled();
+      await previous.click();
+      await expect(dom.pdfPageLabel).toHaveText('Page 1 of 2');
+      await expect.poll(() => canvasPixels(dom.pdfCanvas(1, 2)), { timeout: TURN_TIMEOUT }).toBe(page1);
+      await expect(previous).toBeDisabled();
+    });
     await chat.window.keyboard.press('Escape');
     await expect(dom.filePreview).toHaveCount(0);
   });
