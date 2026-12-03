@@ -6,9 +6,10 @@ vi.mock('electron', () => ({
   app: { getVersion: vi.fn(() => '0.38.0'), isPackaged: true },
 }));
 
-vi.mock('./update-settings', () => ({
-  getSettings: vi.fn(() => ({ previewChannel: false })),
-}));
+vi.mock('./update-settings', () => {
+  const getSettings = vi.fn(() => ({ previewChannel: false }));
+  return { getSettings, readPreviewChannelForEligibility: () => getSettings().previewChannel };
+});
 
 import { app } from 'electron';
 import * as updateSettings from './update-settings';
