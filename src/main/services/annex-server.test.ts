@@ -600,6 +600,7 @@ const hostPickFixture = vi.hoisted(() => ({
   managedTemplates: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   managedParts: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   managedSkills: { read: vi.fn(), begin: vi.fn(), chunk: vi.fn(), append: vi.fn(), seal: vi.fn(), status: vi.fn(), discard: vi.fn(), assertStageCurrent: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
+  managedMcps: { read: vi.fn(), begin: vi.fn(), chunk: vi.fn(), append: vi.fn(), seal: vi.fn(), status: vi.fn(), discard: vi.fn(), assertStageCurrent: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   managedSetup: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   providerSkills: { inventory: vi.fn(), read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
   board: { read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } },
@@ -613,6 +614,7 @@ vi.mock('./annex-checkpoint-host', () => ({ createAnnexCheckpoints: () => hostPi
 vi.mock('./annex-agent-instructions-host', () => ({ createAnnexAgentInstructions: () => hostPickFixture.instructions }));
 vi.mock('./annex-managed-templates-host', () => ({ createAnnexManagedTemplates: () => hostPickFixture.managedTemplates }));
 vi.mock('./annex-managed-skills-host', () => ({ createAnnexManagedSkills: () => hostPickFixture.managedSkills }));
+vi.mock('./annex-managed-mcps-host', () => ({ createAnnexManagedMcps: () => hostPickFixture.managedMcps }));
 vi.mock('./annex-managed-parts-host', () => ({ createAnnexManagedParts: () => hostPickFixture.managedParts }));
 vi.mock('./annex-managed-setup-host', () => ({ createAnnexManagedSetup: () => hostPickFixture.managedSetup }));
 vi.mock('./annex-agent-provider-skills-host', () => ({ createAnnexAgentProviderSkills: () => hostPickFixture.providerSkills }));
@@ -623,7 +625,7 @@ vi.mock('./annex-group-scope-host', () => ({ createAnnexGroupScope: () => hostPi
 vi.mock('./annex-group-delete-host', () => ({ createAnnexGroupDelete: () => hostPickFixture.groupDelete }));
 vi.mock('./annex-group-scope-apply-host', () => ({ createAnnexGroupScopeApply: () => hostPickFixture.scopeApply }));
 function setupHostPickFixture() {
-  for (const f of [hostPickFixture.managedSkills, hostPickFixture.managedTemplates, hostPickFixture.managedParts, hostPickFixture.managedSetup, hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.permissions, hostPickFixture.board, hostPickFixture.scopeApply, hostPickFixture.groupDelete]) {
+  for (const f of [hostPickFixture.managedSkills, hostPickFixture.managedMcps, hostPickFixture.managedTemplates, hostPickFixture.managedParts, hostPickFixture.managedSetup, hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.permissions, hostPickFixture.board, hostPickFixture.scopeApply, hostPickFixture.groupDelete]) {
     f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
     f.read.mockResolvedValue({ version: 1 });
     f.operations.admit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture', admission: 'inert', summary: {} }; });
@@ -648,6 +650,18 @@ function setupHostPickFixture() {
   hostPickFixture.managedSkills.append.mockReset().mockImplementation((_target, _owner, _session, _offset, _data, current) => { current(); return stage; });
   for (const action of ['seal', 'status', 'discard'] as const) hostPickFixture.managedSkills[action].mockReset().mockImplementation((_target, _owner, _session, current) => { current(); return stage; });
   hostPickFixture.managedSkills.assertStageCurrent.mockReset().mockImplementation((_target, _owner, _session, current) => current());
+  hostPickFixture.managedMcps.read.mockImplementation(async (target, _owner, current) => {
+    current(); return { data: { version: 1, target, revision: 'a'.repeat(64), part: target.partId ? { id: target.partId, name: 'INERT_PRIVATE_MANAGED_MCP' } : null }, assertRecoveryCurrent: current };
+  });
+  hostPickFixture.managedMcps.operations.admit.mockImplementation(async (_owner, raw, current) => {
+    current(); return { data: { operation: 'fixture', admission: 'inert', summary: { action: raw.action, stageDigest: raw.stage?.digest } }, assertRecoveryCurrent: current };
+  });
+  const mcpStage = { session: '12345678-1234-4000-8000-123456789abc', mode: 'write', state: 'receiving', bytes: 3, offset: 0, digest: 'd'.repeat(64), expiresInMs: 30_000 };
+  hostPickFixture.managedMcps.begin.mockReset().mockImplementation(async (_target, _owner, _raw, current) => { current(); return { data: mcpStage, assertRecoveryCurrent: current }; });
+  hostPickFixture.managedMcps.chunk.mockReset().mockImplementation((_target, _owner, _session, _offset, current) => { current(); return { data: { offset: 0, next: 3, total: 3, data: 'YWJj', digest: mcpStage.digest }, assertRecoveryCurrent: current }; });
+  hostPickFixture.managedMcps.append.mockReset().mockImplementation((_target, _owner, _session, _offset, _data, current) => { current(); return mcpStage; });
+  for (const action of ['seal', 'status', 'discard'] as const) hostPickFixture.managedMcps[action].mockReset().mockImplementation((_target, _owner, _session, current) => { current(); return mcpStage; });
+  hostPickFixture.managedMcps.assertStageCurrent.mockReset().mockImplementation((_target, _owner, _session, current) => current());
   hostPickFixture.managedParts.read.mockImplementation(async (target, _owner, current) => {
     current(); return { data: { version: 1, target, revision: 'a'.repeat(64), part: target.partId ? { id: target.partId, revision: 1, builtin: false, name: 'Block', description: '', content: 'INERT_PRIVATE_BLOCK' } : null, selected: !!target.partId, consumers: [], templates: [] }, assertRecoveryCurrent: current };
   });
@@ -4511,6 +4525,47 @@ describe('annex-server', () => {
       hostPickFixture.managedSkills.chunk.mockImplementationOnce(() => ({ data: { toJSON() { live = false; return { data: 'PRIVATE_RETIRED_SKILL_CHUNK' }; } }, assertRecoveryCurrent: () => { if (!live) throw new Error('PRIVATE_SOURCE'); } }));
       const response = await request(port, 'GET', `${route}/stages/${session}/chunks?offset=0`);
       expect(response.status).toBe(403); expect(response.body).not.toContain('PRIVATE_RETIRED_SKILL_CHUNK');
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_SOURCE');
+    });
+  });
+
+  describe('private staged managed MCP routes', () => {
+    const route = '/api/v1/projects/project/agents/agent/managed-mcps/parts/mcp', session = '12345678-1234-4000-8000-123456789abc';
+    beforeEach(setupHostPickFixture);
+    it('keeps every chunk-bearing path private, derives owner/target from the host and separates native submit/status', async () => {
+      const { port } = await startAndPair();
+      expect((await request(port, 'GET', route)).status).toBe(200);
+      const stage = { revision: 'a'.repeat(64), bytes: 3, digest: 'd'.repeat(64) };
+      expect((await request(port, 'POST', route + '/stages', stage)).status).toBe(200);
+      const owner = hostPickFixture.managedMcps.read.mock.calls[0][1];
+      expect(hostPickFixture.managedMcps.begin).toHaveBeenCalledWith({ projectId: 'project', agentId: 'agent', partId: 'mcp' }, owner, stage, expect.any(Function));
+      expect((await request(port, 'GET', `${route}/stages/${session}/chunks?offset=0`)).status).toBe(200);
+      expect((await request(port, 'POST', `${route}/stages/${session}/chunks`, { offset: 0, data: 'YWJj' })).status).toBe(200);
+      expect((await request(port, 'POST', `${route}/stages/${session}/seal`, {})).status).toBe(200);
+      expect((await request(port, 'GET', `${route}/stages/${session}`)).status).toBe(200);
+      expect((await request(port, 'POST', `${route}/stages/${session}/discard`, {})).status).toBe(200);
+      const proposal = { revision: stage.revision, action: 'update', stage: { session, digest: stage.digest } };
+      expect((await request(port, 'POST', route + '/reviews', proposal)).status).toBe(200);
+      expect(hostPickFixture.managedMcps.operations.admit).toHaveBeenCalledWith(owner, { ...proposal, target: { projectId: 'project', agentId: 'agent', partId: 'mcp' } }, expect.any(Function));
+      for (const [method, path] of [['GET', route], ['POST', route + '/reviews'], ['POST', route + '/stages'], ['GET', `${route}/stages/${session}/chunks?offset=0`], ['POST', `${route}/stages/${session}/chunks`], ['POST', `${route}/stages/${session}/seal`], ['GET', `${route}/stages/${session}`], ['POST', `${route}/stages/${session}/discard`]]) expect(annexServer.resolveAnnexHttpRoute(method, path)?.handler.privateRead).toBe(true);
+      expect((await request(port, 'POST', '/api/v1/managed-mcps/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);
+      expect((await request(port, 'GET', '/api/v1/managed-mcps/operations/fixture')).status).toBe(200);
+      expect(annexServer.resolveAnnexHttpRoute('POST', '/api/v1/managed-mcps/operations')?.handler.privateRead).toBeUndefined();
+    });
+    it('rejects caller paths/identities/nonces, malformed chunks and a body over the staging byte cap before host effects', async () => {
+      const { port } = await startAndPair();
+      for (const extra of [{ path: '/private/host' }, { target: { agentId: 'other' } }, { owner: 'other' }, { nonce: 'page' }, { readProof: 'page' }]) expect((await request(port, 'POST', route + '/stages', { revision: 'a'.repeat(64), bytes: 3, digest: 'd'.repeat(64), ...extra })).status).toBe(409);
+      expect(hostPickFixture.managedMcps.begin).not.toHaveBeenCalled();
+      expect((await request(port, 'POST', `${route}/stages/${session}/chunks`, { offset: 0, data: 'x'.repeat(512 * 1024) })).status).toBe(429);
+      expect(hostPickFixture.managedMcps.append).not.toHaveBeenCalled();
+      expect((await request(port, 'GET', `${route}/stages/${session}/chunks?offset=9007199254740992`)).status).toBe(409);
+      expect(hostPickFixture.managedMcps.chunk).not.toHaveBeenCalled(); expect(hostPickFixture.managedMcps.operations.submit).not.toHaveBeenCalled();
+    });
+    it('withholds a late private chunk after original source retirement at direct publication', async () => {
+      const { port } = await startAndPair(); let live = true;
+      hostPickFixture.managedMcps.chunk.mockImplementationOnce(() => ({ data: { toJSON() { live = false; return { data: 'PRIVATE_RETIRED_MCP_CHUNK' }; } }, assertRecoveryCurrent: () => { if (!live) throw new Error('PRIVATE_SOURCE'); } }));
+      const response = await request(port, 'GET', `${route}/stages/${session}/chunks?offset=0`);
+      expect(response.status).toBe(403); expect(response.body).not.toContain('PRIVATE_RETIRED_MCP_CHUNK');
       expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_SOURCE');
     });
   });
@@ -15110,6 +15165,31 @@ describe('annex-server', () => {
         Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' }; else live = false; } return 0; } });
         expect(await link.ask('GET', `${route}/stages/${session}/chunks?offset=0`)).toEqual({ error: 'authorization_revoked' });
         expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_SKILL_BEFORE_FINAL_SEND'); expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_SKILL_SOURCE');
+      });
+    });
+    describe('managed MCP chunks through the actual reverse dispatcher', () => {
+      const route = '/api/v1/projects/project/agents/agent/managed-mcps/parts/mcp', session = '12345678-1234-4000-8000-123456789abc';
+      beforeEach(setupHostPickFixture);
+      it('keeps chunk/read/review private with no completed response replay, bulk or duplicate admission', async () => {
+        await startAndPair(); const link = targetLink(MEMBER.tlsCertificateFingerprint, MEMBER.fingerprint, ['request', 'bulk']);
+        const path = `${route}/stages/${session}/chunks?offset=0`, id = 'mcp-chunk-' + ++nextId;
+        expect((await link.ask('GET', path, undefined, id)).body.data).toBe('YWJj');
+        hostPickFixture.managedMcps.chunk.mockImplementationOnce((_target, _owner, _session, _offset, current) => ({ data: { data: 'FRESH_PRIVATE_CHUNK' }, assertRecoveryCurrent: current }));
+        expect((await link.ask('GET', path, undefined, id)).body.data).toBe('FRESH_PRIVATE_CHUNK');
+        expect((await link.ask('GET', path)).body.data).toBe('YWJj'); expect(hostPickFixture.managedMcps.chunk).toHaveBeenCalledTimes(3);
+        const proposal = { revision: 'a'.repeat(64), action: 'update', stage: { session, digest: 'd'.repeat(64) } }, reviewId = 'mcp-review-' + ++nextId;
+        expect((await link.ask('POST', route + '/reviews', proposal, reviewId)).status).toBe(200);
+        expect(await link.ask('POST', route + '/reviews', proposal, reviewId)).toEqual({ error: 'replay_unavailable' });
+        expect(hostPickFixture.managedMcps.operations.admit).toHaveBeenCalledTimes(1);
+        expect(link.ws.sent.filter(frame => frame.type === 'bulk')).toEqual([]);
+        expect(await annexControl._seenShapeForTesting({ fingerprint: MEMBER.fingerprint, pin: MEMBER.tlsCertificateFingerprint }, { method: 'POST', path: route + '/reviews', body: JSON.stringify(proposal), headers: { 'content-type': 'application/json' } }, reviewId)).toEqual(['kind']);
+      });
+      it.each(['pairing', 'source'] as const)('withholds the last private chunk if original %s authority retires at rawSend', async kind => {
+        await startAndPair(); const link = targetLink(); let live = true, retire = true;
+        hostPickFixture.managedMcps.chunk.mockImplementationOnce((_target, _owner, _session, _offset, current) => ({ data: { data: 'PRIVATE_MCP_BEFORE_FINAL_SEND' }, assertRecoveryCurrent: () => { current(); if (!live) throw new Error('PRIVATE_MCP_SOURCE'); } }));
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' }; else live = false; } return 0; } });
+        expect(await link.ask('GET', `${route}/stages/${session}/chunks?offset=0`)).toEqual({ error: 'authorization_revoked' });
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_MCP_BEFORE_FINAL_SEND'); expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_MCP_SOURCE');
       });
     });
     describe('managed block private publication through the actual reverse dispatcher', () => {

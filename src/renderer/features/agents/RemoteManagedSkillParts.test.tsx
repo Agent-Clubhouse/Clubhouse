@@ -84,3 +84,11 @@ it('explains staging resource admission as busy, preserves the draft and perform
   expect(await screen.findByRole('alert')).toHaveTextContent('Wait a few minutes'); expect(screen.getByLabelText('Skill description')).toHaveValue(next.description);
   expect(screen.getByRole('button', { name: 'Save skill' })).toBeEnabled(); expect(c.api.review).toHaveBeenCalledOnce(); expect(c.api.submit).not.toHaveBeenCalled();
 });
+
+it('allows a human to save a description over 2000 characters without truncation', () => {
+  const action = vi.fn(), description = 'd'.repeat(2001);
+  render(<RemoteSkillDraft source={view()} scopeId="long-description" active busy={false} onDirty={vi.fn()} onAction={action} />);
+  fireEvent.change(screen.getByLabelText('Skill description'), { target: { value: description } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save skill' }));
+  expect(action).toHaveBeenCalledWith('update', { ...old, description });
+});

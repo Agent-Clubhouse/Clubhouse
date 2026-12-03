@@ -21,7 +21,7 @@ export function RemoteBlockDraft({ source, scopeId, active, busy, onDirty, onAct
   const [draft, setDraft] = useState<{ token: symbol; value: ManagedBlockDraft }>(), [impact, setImpact] = useState(false);
   const original = fields(source), value = draft?.token === token ? draft.value : original;
   const dirty = JSON.stringify(value) !== JSON.stringify(original), disabled = !active || busy;
-  const readonly = disabled || !!source.part?.builtin, valid = !!value.name.trim() && value.name.length <= 200 && value.description.length <= 2000 && isManagedBlockText(value.content);
+  const readonly = disabled || !!source.part?.builtin, valid = !!value.name.trim() && value.name.length <= 200 && isManagedBlockText(value.content);
   useLayoutEffect(() => { setDraft(undefined); setImpact(false); onDirty(false); return () => onDirty(false); }, [token]);
   const edit = (next: ManagedBlockDraft) => { if (!readonly && owner.current.token === token) { setDraft({ token, value: next }); onDirty(JSON.stringify(next) !== JSON.stringify(original)); } };
   const save = () => { if (readonly || !valid || !dirty || owner.current.token !== token) return;

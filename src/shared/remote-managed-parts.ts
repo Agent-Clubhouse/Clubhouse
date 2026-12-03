@@ -24,7 +24,7 @@ const text = (v: unknown, max: number): v is string => typeof v === 'string' && 
 const fits = (v: unknown) => new TextEncoder().encode(JSON.stringify({ body: JSON.stringify(v) })).length <= MANAGED_PARTS_LIMITS.encodedBytes;
 export const isManagedBlockText = (v: unknown): v is string => typeof v === 'string' && new TextEncoder().encode(v).length <= MANAGED_PARTS_LIMITS.blockBytes;
 export const isManagedBlockDraft = (v: unknown): v is ManagedBlockDraft => object(v) && keys(v, ['name', 'description', 'content'])
-  && text(v.name, 200) && text(v.description, 2000) && isManagedBlockText(v.content);
+  && text(v.name, 200) && typeof v.description === 'string' && isManagedBlockText(v.content);
 export const isManagedPartTarget = (v: unknown): v is ManagedPartTarget => object(v) && keys(v, ['projectId', 'agentId', 'partId'])
   && isManagedSetupTarget({ projectId: v.projectId, agentId: v.agentId }) && (v.partId === undefined || id(v.partId));
 export const sameManagedPartTarget = (a: ManagedPartTarget, b: ManagedPartTarget) => sameManagedSetupTarget(a, b) && a.partId === b.partId;

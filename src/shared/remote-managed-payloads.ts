@@ -7,7 +7,7 @@ export const MANAGED_SKILL_CONTROL_BYTES = 512 * 1024;
 export const MANAGED_SKILL_LIMITS = { files: 500, fileBytes: 5 * 1024 * 1024, bundleBytes: 25 * 1024 * 1024 } as const;
 export interface ManagedPayloadLimits { payloadBytes: number; reservedBytes: number; chunkBytes: number; sessions: number; perOwner: number; records: number; ttlMs: number }
 // Six JSON bytes per decoded byte is the worst case for native UTF-8 text. The
-// extra 2 MiB covers all 500 paths/records and the bounded name/description.
+// extra 2 MiB allows structural overhead; metadata shares total transfer admission.
 const payloadBytes = 6 * MANAGED_SKILL_LIMITS.bundleBytes + 2 * 1024 * 1024;
 export const MANAGED_PAYLOAD_LIMITS: Readonly<ManagedPayloadLimits> = Object.freeze({
   payloadBytes, reservedBytes: 4 * payloadBytes, chunkBytes: 256 * 1024,
@@ -37,7 +37,7 @@ const text = (v: unknown, max: number): v is string => typeof v === 'string' && 
 const integer = (v: unknown, max: number) => Number.isSafeInteger(v) && Number(v) >= 0 && Number(v) <= max;
 /** Cheap structural bounds before main encodes a draft. Native validation still decides admission. */
 export function isManagedSkillDraft(v: unknown): v is ManagedSkillDraft {
-  if (!object(v) || !keys(v, ['name', 'description', 'content']) || !text(v.name, 200) || !text(v.description, 2000) || !object(v.content)
+  if (!object(v) || !keys(v, ['name', 'description', 'content']) || !text(v.name, 200) || typeof v.description !== 'string' || !object(v.content)
     || !keys(v.content, ['skillName', 'files']) || !text(v.content.skillName, 64) || !Array.isArray(v.content.files) || v.content.files.length > MANAGED_SKILL_LIMITS.files) return false;
   let total = 0;
   for (const f of v.content.files) {
@@ -76,7 +76,7 @@ function viewMetadata(v: Record<string, unknown>, target: ManagedPartTarget) {
     && Array.isArray(v.templates) && v.templates.every(t => text(t, 200));
 }
 function partMetadata(p: Record<string, unknown>, target: ManagedPartTarget) {
-  return !!target.partId && p.id === target.partId && text(p.name, 200) && text(p.description, 2000)
+  return !!target.partId && p.id === target.partId && text(p.name, 200) && typeof p.description === 'string'
     && integer(p.revision, Number.MAX_SAFE_INTEGER) && Number(p.revision) > 0 && typeof p.builtin === 'boolean'
     && (p.forkedFrom === undefined || isManagedPartTarget({ ...target, partId: p.forkedFrom }));
 }
@@ -98,7 +98,7 @@ export const cleanedManagedSkillDraft = (v: ManagedSkillDraft): ManagedSkillDraf
 } });
 function skillSummary(s: unknown, action: ManagedPartAction): s is ManagedSkillSummary {
   return object(s) && keys(s, ['action', 'name', 'description', 'skillName', 'files', 'bytes', 'payloadHash', 'shared', 'stageDigest'])
-    && s.action === action && s.shared === (action === 'update') && text(s.name, 200) && text(s.description, 2000) && text(s.skillName, 64)
+    && s.action === action && s.shared === (action === 'update') && text(s.name, 200) && typeof s.description === 'string' && text(s.skillName, 64)
     && integer(s.files, MANAGED_SKILL_LIMITS.files) && integer(s.bytes, MANAGED_SKILL_LIMITS.bundleBytes) && isRevision(s.payloadHash)
     && (action === 'create' || action === 'update' ? isRevision(s.stageDigest) : s.stageDigest === undefined);
 }

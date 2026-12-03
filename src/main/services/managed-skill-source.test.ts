@@ -176,3 +176,11 @@ it('independent review: revocation during a Windows rename retry preserves the o
     expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ mission: 'After retry refusal', managed: { skills: [skillId] } });
   } finally { Object.defineProperty(process, 'platform', platform); }
 });
+
+it('keeps a native-valid skill description over 2000 characters readable remotely', async () => {
+  const value = { ...draft, description: 'd'.repeat(2001) };
+  const created = await local.createPart({ ...value, content: { kind: 'skill', ...value.content } });
+  expect((await local.getPart(created.id)).description).toBe(value.description);
+  const source = await prepare(target(created.id));
+  expect(source.part?.description).toBe(value.description);
+});

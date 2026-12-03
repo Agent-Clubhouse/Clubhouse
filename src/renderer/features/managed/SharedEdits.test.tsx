@@ -356,3 +356,15 @@ describe('template attribution (#2900)', () => {
     expect(changed.map((el) => el.textContent)).toEqual(['Changed by Dispatcher, 5m ago.']);
   });
 });
+
+
+it('preserves an untouched literal newline inside a saved MCP argument when editing only its description', async () => {
+  const content = { kind: 'mcp' as const, serverKey: 'literal', transport: 'stdio' as const, command: 'node', args: ['Human literal\r\n🙂'], envVars: ['MODE'] };
+  vi.spyOn(m(), 'getPart').mockResolvedValue({ ok: true, value: { ...part('literal', { kind: 'mcp' }), content } });
+  const update = vi.spyOn(m(), 'updatePart').mockResolvedValue({ ok: true, value: part('literal', { kind: 'mcp' }) });
+  render(<PartDialog open kind="mcp" editId="literal" onClose={vi.fn()} />);
+  await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('literal'));
+  fireEvent.change(screen.getByTestId('managed-part-description'), { target: { value: 'Only metadata changed' } });
+  fireEvent.click(screen.getByTestId('managed-part-save'));
+  await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ content })));
+});

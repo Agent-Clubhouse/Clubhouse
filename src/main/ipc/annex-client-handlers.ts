@@ -1,3 +1,4 @@
+import { isLocalManagedMcpChange } from '../../shared/remote-managed-mcps';
 import { isLocalManagedSkillChange } from '../../shared/remote-managed-payloads';
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
 import { isTemplateTarget, isTemplateChange } from '../../shared/remote-managed-templates';
@@ -966,6 +967,24 @@ export function registerAnnexClientHandlers(): void {
       if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedSkills(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
       else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedSkillsOutcome(host, input.target, input.operation, document);
       else throw new Error('managed_skills_invalid');
+    }
+    document.current(); return result;
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_MCPS, async (event, host: string, action: string, raw: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    let result: unknown;
+    if (action === 'read' && isManagedPartTarget(raw)) result = await annexClient.requestManagedMcps(host, raw, document);
+    else if (action === 'review') {
+      const change = record(raw, ['target', 'revision', 'action', 'draft', 'readProof']);
+      if (!isLocalManagedMcpChange(change)) throw new Error('managed_mcps_invalid');
+      result = await annexClient.reviewManagedMcps(host, change, document);
+    } else {
+      const input = record(raw, ['target', 'operation', 'admission']);
+      if (!isManagedPartTarget(input.target)) throw new Error('managed_mcps_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedMcps(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
+      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedMcpsOutcome(host, input.target, input.operation, document);
+      else throw new Error('managed_mcps_invalid');
     }
     document.current(); return result;
   });

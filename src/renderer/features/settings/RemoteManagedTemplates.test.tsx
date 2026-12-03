@@ -66,3 +66,12 @@ it('keeps invalid settings text and validation-refused drafts editable', async (
   fireEvent.change(screen.getByLabelText('Advanced host template settings'), { target: { value: '{}' } }); fireEvent.change(screen.getByLabelText('Host template name'), { target: { value: 'Human template' } }); vi.mocked(api.review).mockRejectedValueOnce(new Error('managed_templates_invalid'));
   fireEvent.click(await ready('Create host template')); await screen.findByRole('alert'); expect(screen.getByLabelText('Host template name')).toHaveValue('Human template'); await ready('Create host template'); expect(api.submit).not.toHaveBeenCalled();
 });
+
+it('saves a native-valid template description over 2000 characters without truncation', async () => {
+  const description = 'd'.repeat(2001);
+  render(<ManagedTemplatesField host="host" name="Studio" api={api} />); await existing();
+  fireEvent.change(screen.getByLabelText('Host template description'), { target: { value: description } });
+  fireEvent.click(await ready('Save host template'));
+  await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+  expect(api.review).toHaveBeenCalledWith('host', expect.objectContaining({ draft: expect.objectContaining({ description }) }));
+});

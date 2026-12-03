@@ -1,8 +1,10 @@
+import { ManagedMcpEditor, parseArgs, parseEnvVars } from './ManagedMcpEditor';
+export { parseArgs, parseEnvVars } from './ManagedMcpEditor';
 import { InstructionEditor } from './InstructionEditor';
 import { useEffect, useRef, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
-import { inputClass, selectClass, textareaClass } from '../agents/agentSettingsUi';
+import { inputClass, textareaClass } from '../agents/agentSettingsUi';
 import type { ManagedPart, ManagedPartConsumer, ManagedPartContent, ManagedPartKind, ManagedPartSummary, ManagedSkillContent } from '../../../shared/managed-agents-types';
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
 import { errorText, isStale, managed, partKindLabel, unwrap } from './managedApi';
@@ -66,16 +68,6 @@ async function filesFromEntry(entry: FileSystemEntry, prefix = ''): Promise<Arra
   const out: Array<{ file: File; path: string }> = [];
   for (const child of children) out.push(...await filesFromEntry(child, `${prefix}${entry.name}/`));
   return out;
-}
-
-/** Arguments, one per line. Blank lines are dropped. */
-export function parseArgs(text: string): string[] {
-  return text.split('\n').map((x) => x.replace(/\r$/, '')).filter((x) => x.length > 0);
-}
-
-/** Variable names, separated by commas, spaces or new lines. */
-export function parseEnvVars(text: string): string[] {
-  return text.split(/[\s,]+/).filter(Boolean);
 }
 
 function blankContent(kind: ManagedPartKind): ManagedPartContent {
@@ -208,7 +200,7 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
 
   /** The content as it will be saved: MCP arguments and names parsed from what was typed. */
   const toSave = (): ManagedPartContent => (content.kind === 'mcp'
-    ? { ...content, ...(content.transport === 'stdio' && { args: parseArgs(argsText) }), envVars: parseEnvVars(envText) }
+    ? { ...content, ...(content.transport === 'stdio' && argsText !== (content.args ?? []).join('\n') && { args: parseArgs(argsText) }), envVars: parseEnvVars(envText) }
     : content);
 
   /** Save. `expected` is their version when the person chose Keep mine, so a third change is still caught. */
@@ -389,49 +381,8 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
             </>
           )}
 
-          {content.kind === 'mcp' && (
-            <>
-              <label className="flex items-center gap-4">
-                <span className="w-28 text-ctp-subtext1">Server key</span>
-                <input className={`${inputClass} flex-1 font-mono`} value={content.serverKey} onChange={(e) => setContent({ ...content, serverKey: e.target.value })} placeholder="workiq" data-testid="managed-part-server-key" />
-              </label>
-              <label className="flex items-center gap-4">
-                <span className="w-28 text-ctp-subtext1">Transport</span>
-                <select className={selectClass} data-testid="managed-part-transport" value={content.transport} onChange={(e) => setContent({ ...content, transport: e.target.value as 'stdio' | 'http' | 'sse' })}>
-                  <option value="stdio">Command (stdio)</option>
-                  <option value="http">URL (HTTP)</option>
-                  <option value="sse">URL (SSE)</option>
-                </select>
-              </label>
-              {content.transport === 'stdio' ? (
-                <>
-                  <label className="flex items-center gap-4">
-                    <span className="w-28 text-ctp-subtext1">Command</span>
-                    <input className={`${inputClass} flex-1 font-mono`} value={content.command ?? ''} onChange={(e) => setContent({ ...content, command: e.target.value })} placeholder="npx" data-testid="managed-part-command" />
-                  </label>
-                  <label className="flex items-start gap-4">
-                    <span className="w-28 pt-1.5 text-ctp-subtext1">Arguments</span>
-                    <span className="flex-1 flex flex-col gap-1">
-                      <textarea aria-label="Arguments" data-testid="managed-part-args" className={`${textareaClass} min-h-16`} value={argsText} onChange={(e) => setArgsText(e.target.value)} />
-                      <span className="text-xs text-ctp-overlay1">One per line.</span>
-                    </span>
-                  </label>
-                </>
-              ) : (
-                <label className="flex items-center gap-4">
-                  <span className="w-28 text-ctp-subtext1">URL</span>
-                  <input className={`${inputClass} flex-1 font-mono`} value={content.url ?? ''} onChange={(e) => setContent({ ...content, url: e.target.value })} />
-                </label>
-              )}
-              <label className="flex items-start gap-4">
-                <span className="w-28 pt-1.5 text-ctp-subtext1">Environment</span>
-                <span className="flex-1 flex flex-col gap-1">
-                  <input aria-label="Environment" data-testid="managed-part-env" className={`${inputClass} w-full font-mono`} value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="WORKIQ_TENANT" />
-                  <span className="text-xs text-ctp-overlay1">Variable names only. Values come from your signed-in environment when the agent starts. Clubhouse stores no secrets.</span>
-                </span>
-              </label>
-            </>
-          )}
+          {content.kind === 'mcp' && <ManagedMcpEditor value={content} argsText={argsText} envText={envText} onChange={setContent} onArgsText={setArgsText} onEnvText={setEnvText} />}
+
           {error && <p role="alert" className="text-xs text-ctp-error">{error}</p>}
         </div>
       </Modal>

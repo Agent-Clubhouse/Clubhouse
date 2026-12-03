@@ -112,3 +112,11 @@ it('opens the selected host skill with its original target and locks setup/other
     expect(screen.queryByDisplayValue('Private skill draft')).not.toBeInTheDocument();
   } finally { window.clubhouse.annexClient.managedSkillsRead = previous; }
 });
+
+it('opens only the selected host MCP editor and keeps other part callbacks separate', () => {
+  const mcp = vi.fn(), skill = vi.fn(), save = vi.fn();
+  render(<ManagedSetupDraft source={view} scopeId="owner" active busy={false} onDirty={vi.fn()} onSave={save} onEditMcp={mcp} onEditSkill={skill} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit MCP server' })); expect(mcp).toHaveBeenCalledExactlyOnceWith(CLUBHOUSE_MCP_PART_ID);
+  fireEvent.click(screen.getByRole('button', { name: 'Write a new MCP server' })); expect(mcp).toHaveBeenLastCalledWith();
+  expect(skill).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
+});
