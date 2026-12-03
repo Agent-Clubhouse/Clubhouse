@@ -1,0 +1,148 @@
+/** Real local catalogue/service/config writers and disposable registered sources; inert audit/watch only. */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import * as fs from 'fs';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { randomUUID } from 'node:crypto';
+const fixture = vi.hoisted(() => ({ home: '', auditSurface: 'ui', rename: vi.fn(), deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
+vi.mock('electron', () => ({ app: { getPath: () => fixture.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
+vi.mock('child_process', () => ({ exec: fixture.deny, execSync: fixture.deny, execFile: fixture.deny, execFileSync: fixture.deny, spawn: fixture.deny }));
+vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, promises: { ...actual.promises, rename: fixture.rename }, watch: vi.fn() }; });
+vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: fixture.rename }; });
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./agent-system', () => ({ resolveOrchestrator: fixture.deny }));
+vi.mock('./free-agent-settings', () => ({ accessForNewAgent: fixture.deny, agentAccess: fixture.deny, getPermissionMode: () => false, getDefaultAccess: () => 'ask' }));
+vi.mock('./orchestration-policy', () => ({ carryPersonaOrchestration: fixture.deny, setOrchestrationPolicy: fixture.deny }));
+vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn(), currentSettingsOrigin: () => ({ surface: fixture.auditSurface }), withSettingsSurface: async (surface: string, _target: unknown, fn: () => unknown) => { const previous = fixture.auditSurface; fixture.auditSurface = surface; try { return await fn(); } finally { fixture.auditSurface = previous; } } }));
+vi.mock('./managed-agents/legacy-migration', () => ({ legacyClubhouseModeEnabled: () => false, materializedDefaults: fixture.deny, materializedInstructions: fixture.deny }));
+vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: vi.fn() }));
+vi.mock('./managed-agents', () => ({ managedAgents: fixture.deny }));
+vi.mock('./agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));
+import { createManagedSetupTarget } from './managed-setup-target';
+import { createManagedMcpSource, type ManagedMcpSourceDeps } from './managed-mcp-source';
+import { createManagedAgentsService, type ManagedAgentsService } from './managed-agents/service';
+import { createAssetCatalogStore, type AssetCatalogStore } from './asset-catalog/store';
+import { readSetupLibraryForDisplay } from './asset-catalog/display-metadata';
+import { createManagedStateStore } from './managed-agents/state-store';
+import { clearAgentConfigCache, getDurableConfig, setManagedSetup, peekDurableConfigsChecked, peekCachedDurableConfig, updateDurableConfig, flushAgentConfig as configFlush } from './agent-config';
+import { CLUBHOUSE_MCP_PART_ID } from '../../shared/managed-agents-types';
+import { HostOperationError } from './annex-host-operations';
+import type { ManagedPartTarget } from '../../shared/remote-managed-parts';
+let root: string, primary: string, catalogDir: string, stateDir: string, id: string, mcpId: string, active: boolean, catalog: AssetCatalogStore, local: ManagedAgentsService;
+let captured: Awaited<ReturnType<ReturnType<typeof createManagedMcpSource>>> | undefined;
+const current = () => { if (!active) throw new HostOperationError('managed_mcps_authorization_revoked'); };
+const draft = { name: 'Human MCP', description: 'Custom description', content: { serverKey: 'human-mcp', transport: 'stdio' as const, command: 'node', args: ['--literal', 'Human literal text\r\n🙂'], envVars: ['HUMAN_MODE'] } };
+beforeEach(async () => {
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); vi.mocked(fsp.rename).mockImplementation(actual.rename);
+  fixture.home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'managed-block-native-'))); root = path.join(fixture.home, 'project');
+  catalogDir = path.join(fixture.home, 'catalog'); stateDir = path.join(fixture.home, 'managed');
+  await fsp.mkdir(path.join(root, '.clubhouse'), { recursive: true }); await fsp.mkdir(path.join(fixture.home, '.clubhouse-dev'));
+  let next = 0; catalog = createAssetCatalogStore({ dir: catalogDir, newId: () => `asset-${++next}` });
+  mcpId = (await catalog.createAsset({ kind: 'mcp', name: 'Original MCP', payload: { serverKey: 'original-mcp', transport: 'stdio', command: 'node', args: ['Original text'], env: { MODE: 'development' }, auth: 'external', upstream: { package: 'vendor-pkg', version: '1.2.3' } } })).id;
+  id = 'durable_' + randomUUID(); primary = path.join(root, '.clubhouse', 'agents.json'); active = true;
+  await fsp.writeFile(primary, JSON.stringify([{ id, name: 'Native fixture', color: 'indigo', createdAt: '2026-01-01T00:00:00.000Z', worktreePath: path.join(root, 'worktree'),
+    managed: { version: 1, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID, mcpId] }, model: 'Kept model', access: 'ask', freeAgentMode: false, sandbox: 'workspace-write', approvalPolicy: 'on-request' }]));
+  await fsp.writeFile(path.join(fixture.home, '.clubhouse-dev', 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01T00:00:00.000Z' }] }));
+  vi.mocked(fs.watch).mockImplementation((() => Object.assign(new EventEmitter(), { close: vi.fn() })) as typeof fs.watch);
+  local = createManagedAgentsService({ catalog, state: createManagedStateStore(stateDir), listProjects: async () => [{ path: root, name: 'Project' }],
+    listAgents: async p => (await peekDurableConfigsChecked(p)).agents, getAgent: getDurableConfig, setManagedSetup, isRunning: () => false });
+});
+afterEach(async () => { await captured?.close(); captured = undefined; clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); });
+const target = (partId: string | undefined = mcpId): ManagedPartTarget => ({ projectId: 'project', agentId: id, ...(partId && { partId }) });
+const capture = (overrides: Partial<ManagedMcpSourceDeps> = {}) => createManagedMcpSource({ catalogDir: () => catalogDir, stateDir: () => stateDir, service: () => local,
+  consumers: part => local.consumers(part), target: createManagedSetupTarget({ library: () => readSetupLibraryForDisplay(catalogDir) }), ...overrides });
+const prepare = async (selection = target(), overrides: Partial<ManagedMcpSourceDeps> = {}) => captured = await capture(overrides)(selection, current);
+it('reads a whole native MCP without metadata creation, cache warming or external effects', async () => {
+  const before = await fsp.readFile(primary, 'utf8'), source = await prepare();
+  expect(source.part).toMatchObject({ id: mcpId, builtin: false, content: { serverKey: 'original-mcp', command: 'node', envVars: ['MODE'] } });
+  expect(JSON.stringify(source.part)).not.toContain('development'); expect(JSON.stringify(source.part)).not.toContain('auth'); expect(JSON.stringify(source.part)).not.toContain('upstream');
+  expect(source.selected).toBe(true); expect(fs.existsSync(stateDir)).toBe(false); expect(peekCachedDurableConfig(root, id)).toBeNull();
+  expect(await fsp.readFile(primary, 'utf8')).toBe(before); expect(fixture.deny).not.toHaveBeenCalled();
+  await source.close(); expect(() => source.publicationCurrent()).not.toThrow();
+});
+it('creates and selects literal MCP parts with the native service, keeping policies', async () => {
+  const source = await prepare({ projectId: 'project', agentId: id }); source.validate('create', draft);
+  const outcome = await source.apply('create', draft, current);
+  expect(outcome).toMatchObject({ applied: true, result: { complete: true, catalog: 'committed', metadata: 'saved', selection: 'observed' } });
+  const created = outcome.result!.partId!;
+  expect(await local.getPart(created)).toMatchObject({ name: draft.name, description: draft.description, content: { kind: 'mcp', ...draft.content } });
+  const saved = JSON.parse(await fsp.readFile(primary, 'utf8'))[0]; expect(saved.managed.mcps).toEqual([CLUBHOUSE_MCP_PART_ID, mcpId, created]);
+  expect(saved).toMatchObject({ access: 'ask', freeAgentMode: false, sandbox: 'workspace-write', approvalPolicy: 'on-request', model: 'Kept model' });
+  expect(fixture.deny).not.toHaveBeenCalled();
+});
+it('updates literal content and metadata without changing agent selection or execution settings', async () => {
+  const before = await fsp.readFile(primary, 'utf8'), source = await prepare(); source.validate('update', draft);
+  expect(await source.apply('update', draft, current)).toMatchObject({ applied: true, result: { complete: true, selection: 'not_requested' } });
+  expect(await local.getPart(mcpId)).toMatchObject({ name: draft.name, description: draft.description, revision: 2, content: { kind: 'mcp', ...draft.content } });
+  const saved = await catalog.readRevision(mcpId, 2); expect(saved).toMatchObject({ auth: 'external', upstream: { package: 'vendor-pkg', version: '1.2.3' } });
+  expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+});
+it('forks and returns to shared through the original guarded native selection', async () => {
+  const first = await prepare(), forked = await first.apply('fork', undefined, current);
+  expect(forked).toMatchObject({ applied: true, result: { complete: true, selection: 'observed' } });
+  const copy = forked.result!.partId!; expect(copy).not.toBe(mcpId); expect(peekCachedDurableConfig(root, id)?.managed?.mcps).toEqual([CLUBHOUSE_MCP_PART_ID, copy]);
+  await first.close(); const second = await prepare(target(copy)); expect(second.part?.forkedFrom).toBe(mcpId);
+  expect(await second.apply('back_to_shared', undefined, current)).toMatchObject({ applied: true, result: { complete: true, catalog: 'not_changed', metadata: 'not_changed', selection: 'observed' } });
+  expect(peekCachedDurableConfig(root, id)?.managed?.mcps).toEqual([CLUBHOUSE_MCP_PART_ID, mcpId]); expect((await catalog.read()).assets[copy]).toBeDefined();
+});
+it('keeps a created id after an uncertain metadata write and never selects a second copy', async () => {
+  const source = await prepare({ projectId: 'project', agentId: id }), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  vi.mocked(fsp.rename).mockImplementation(async (from, to) => { if (String(to) === path.join(stateDir, 'state.json')) throw Object.assign(new Error('Fixture storage failure'), { code: 'ENOSPC' }); return actual.rename(from, to); });
+  const result = await source.apply('create', draft, current); expect(result).toMatchObject({ applied: true, result: { complete: false, catalog: 'committed', metadata: 'unknown', selection: 'unknown' } });
+  expect(result.result?.partId).toBeTruthy(); expect(peekCachedDurableConfig(root, id)?.managed?.mcps ?? [CLUBHOUSE_MCP_PART_ID, mcpId]).toEqual([CLUBHOUSE_MCP_PART_ID, mcpId]);
+  expect(Object.values((await catalog.read()).assets).filter(p => p.name === draft.name)).toHaveLength(1);
+});
+it('refuses a revoked agents.json pre-rename, retires only its unsaved selection, and permits later local edits', async () => {
+  const source = await prepare(), before = await fsp.readFile(primary, 'utf8'), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  let revoked = false;
+  const sync = vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
+    await actual.writeFile(...args);
+    if (String(args[0]).startsWith(primary + '.tmp.') && !revoked) { revoked = true; active = false; }
+  });
+  try {
+    const outcome = await source.apply('fork', undefined, current); expect(revoked).toBe(true);
+    expect(outcome).toMatchObject({ applied: true, result: { complete: false, catalog: 'committed', selection: 'unknown' } });
+    expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+    await updateDurableConfig(root, id, { mission: 'Later local mission' }); await configFlush(root);
+    const saved = JSON.parse(await fsp.readFile(primary, 'utf8'))[0]; expect(saved.managed.mcps).toEqual([CLUBHOUSE_MCP_PART_ID, mcpId]); expect(saved.mission).toBe('Later local mission');
+  } finally { sync.mockRestore(); }
+});
+it('withholds a delayed private publication after same-path revision bytes or the target change', async () => {
+  const source = await prepare(); await source.close();
+  const file = path.join(catalogDir, 'revisions', mcpId, '1.json'), bytes = await fsp.readFile(file);
+  await fsp.writeFile(file, bytes); expect(() => source.publicationCurrent()).toThrow();
+});
+it('keeps target retirement in the MCP error domain after the original read lease closes', async () => {
+  const source = await prepare(); await source.close();
+  await updateDurableConfig(root, id, { mission: 'Later local mission' }); await configFlush(root);
+  expect(() => source.publicationCurrent()).toThrow('managed_mcps_stale');
+});
+
+it('refuses an oversized immutable read as staging capacity, before allocating or parsing MCP content', async () => {
+  const { MANAGED_PAYLOAD_LIMITS } = await import('../../shared/remote-managed-payloads');
+  await fsp.truncate(path.join(catalogDir, 'revisions', mcpId, '1.json'), MANAGED_PAYLOAD_LIMITS.payloadBytes + 1);
+  await expect(prepare()).rejects.toThrow('managed_mcps_staging_busy');
+  expect(peekCachedDurableConfig(root, id)).toBeNull(); expect(fixture.deny).not.toHaveBeenCalled();
+});
+
+it('reads the built-in Clubhouse MCP under native reserved-field rules without executing it', async () => {
+  await local.ensureBuiltins();
+  const source = await prepare(target(CLUBHOUSE_MCP_PART_ID));
+  expect(source.part).toMatchObject({ id: CLUBHOUSE_MCP_PART_ID, builtin: true, content: { serverKey: 'clubhouse' } });
+  expect(() => source.validate('fork')).toThrow('managed_mcps_invalid');
+  expect(fixture.deny).not.toHaveBeenCalled();
+});
+
+it.each(['sandbox', 'approvalPolicy'] as const)('refuses selection writes when a warm cache hides corrupt saved %s', async axis => {
+  await updateDurableConfig(root, id, { mission: 'Warm cache fixture' }); await configFlush(root);
+  expect(peekCachedDurableConfig(root, id)?.sandbox).toBe('workspace-write');
+  expect(peekCachedDurableConfig(root, id)?.approvalPolicy).toBe('on-request');
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); rows[0][axis] = null;
+  await fsp.writeFile(primary, JSON.stringify(rows));
+  const originalPrimary = await fsp.readFile(primary, 'utf8'), originalCatalog = await fsp.readFile(path.join(catalogDir, 'catalog.json'), 'utf8');
+  const source = await prepare();
+  await expect(source.apply('fork', undefined, current)).rejects.toThrow('managed_mcps_unavailable');
+  expect(await fsp.readFile(primary, 'utf8')).toBe(originalPrimary); expect(await fsp.readFile(path.join(catalogDir, 'catalog.json'), 'utf8')).toBe(originalCatalog);
+});

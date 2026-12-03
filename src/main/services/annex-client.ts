@@ -1,3 +1,5 @@
+import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt, type LocalManagedMcpView, type LocalManagedMcpChange, type ManagedMcpChange } from '../../shared/remote-managed-mcps';
+import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
 import { finishHumanGroupRoleChange, isHumanGroupRolesView, isHumanGroupRoleChange, HUMAN_GROUP_ROLES_LIMITS, type HumanGroupRolesView, type HumanGroupRoleChange } from '../../shared/human-group-roles';
 import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES, isTemplateTarget, isTemplateView, isTemplateChange, isTemplateAdmission, isTemplateReceipt, sameTemplateTarget, type TemplateTarget, type LocalTemplateView, type LocalTemplateChange } from '../../shared/remote-managed-templates';
 import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
@@ -4907,7 +4909,7 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   if (instruction) {
     const proof = instruction.readProof;
-    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX, MANAGED_PARTS_PREFIX, MANAGED_TEMPLATES_PREFIX, MANAGED_SKILLS_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
+    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX, MANAGED_PARTS_PREFIX, MANAGED_TEMPLATES_PREFIX, MANAGED_SKILLS_PREFIX, MANAGED_MCPS_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
       || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
@@ -5165,6 +5167,75 @@ export async function requestManagedSkillsOutcome(host: string, target: ManagedP
     || !sameManagedPartTarget(lease.subject as ManagedPartTarget, target)) throw new Error('managed_skills_transport_retired');
   const result = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, `managed-skills/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
   if (!lease.current() || !isManagedSkillReceipt(result, target, operation)) throw new Error('managed_skills_invalid_response'); return result;
+}
+
+/** Main-only skills proof domain; page code never supplies a transport/document nonce. */
+const managedMcpsProofTarget = (target: ManagedPartTarget) => ({ ...target, name: JSON.stringify(['mcp', target.partId ?? null]) });
+const managedMcpsRoute = (target: ManagedPartTarget) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-mcps/${target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new'}`;
+export async function requestManagedMcps(host: string, target: ManagedPartTarget, document: InstructionDocumentScope): Promise<LocalManagedMcpView> {
+  if (!isManagedPartTarget(target)) throw new Error('managed_mcps_invalid');
+  const lease = instructionTransport(host), route = managedMcpsRoute(target);
+  const current = () => { document.current(); if (!satelliteRequestCurrent(lease)) throw new Error('managed_mcps_transport_retired'); };
+  current(); const header = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, route, 2 * 1024 * 1024, undefined, document); current();
+  if (!isManagedMcpHeader(header, target)) throw new Error('managed_mcps_invalid_response');
+  const { payload, ...view } = header;
+  if (!payload || !header.part) return { ...view, part: null, readProof: instructionReadProof(lease, document, managedMcpsProofTarget(target), header.revision) };
+  const chunks: Buffer[] = []; let offset = 0;
+  do {
+    const chunk = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, `${route}/stages/${encodeURIComponent(payload.session)}/chunks?offset=${offset}`, MANAGED_MCP_CONTROL_BYTES, undefined, document); current();
+    if (!isManagedPayloadChunk(chunk) || chunk.offset !== offset || chunk.total !== payload.bytes || chunk.digest !== payload.digest) throw new Error('managed_mcps_invalid_response');
+    const bytes = Buffer.from(chunk.data, 'base64');
+    if (bytes.toString('base64') !== chunk.data || bytes.length !== chunk.next - offset || chunk.next < payload.bytes && chunk.next <= offset) throw new Error('managed_mcps_invalid_response');
+    chunks.push(bytes); offset = chunk.next;
+  } while (offset < payload.bytes);
+  const bytes = Buffer.concat(chunks, payload.bytes);
+  if (createHash('sha256').update(bytes).digest('hex') !== payload.digest) throw new Error('managed_mcps_invalid_response');
+  const draft = parseManagedMcpDraft(bytes, { builtin: header.part.builtin, preserve: true }); current();
+  if (draft.name !== header.part.name || draft.description !== header.part.description) throw new Error('managed_mcps_invalid_response');
+  return { ...view, part: { ...header.part, content: draft.content }, readProof: instructionReadProof(lease, document, managedMcpsProofTarget(target), header.revision) };
+}
+export async function reviewManagedMcps(host: string, change: LocalManagedMcpChange, document: InstructionDocumentScope) {
+  if (!isLocalManagedMcpChange(change)) throw new Error('managed_mcps_invalid');
+  const lease = instructionTransport(host), { target, revision, readProof, action } = change, route = managedMcpsRoute(target);
+  const current = () => { document.current(); if (!satelliteRequestCurrent(lease)) throw new Error('managed_mcps_transport_retired'); };
+  const proof = () => {
+    current(); if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(instructionReadProof(lease, document, managedMcpsProofTarget(target), revision), 'hex'))) throw new Error('managed_mcps_read_retired');
+  };
+  proof(); const raw: ManagedMcpChange = { target, revision, action };
+  let expected: ReturnType<typeof parseManagedMcpDraft> | undefined;
+  if (change.draft) {
+    const bytes = encodeManagedMcpDraft(change.draft); expected = parseManagedMcpDraft(bytes); proof();
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    let stage = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, route + '/stages', MANAGED_MCP_CONTROL_BYTES, { revision, bytes: bytes.length, digest }, document); proof();
+    if (!isManagedPayloadDescriptor(stage) || stage.mode !== 'write' || stage.state !== 'receiving' || stage.offset !== 0 || stage.bytes !== bytes.length || stage.digest !== digest) throw new Error('managed_mcps_invalid_response');
+    const session = stage.session;
+    for (let offset = 0; offset < bytes.length; offset += MANAGED_PAYLOAD_LIMITS.chunkBytes) {
+      const next = Math.min(bytes.length, offset + MANAGED_PAYLOAD_LIMITS.chunkBytes);
+      stage = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, `${route}/stages/${encodeURIComponent(session)}/chunks`, MANAGED_MCP_CONTROL_BYTES, { offset, data: bytes.subarray(offset, next).toString('base64') }, document); proof();
+      if (!isManagedPayloadDescriptor(stage) || stage.session !== session || stage.state !== 'receiving' || stage.mode !== 'write' || stage.bytes !== bytes.length || stage.offset !== next || stage.digest !== digest) throw new Error('managed_mcps_invalid_response');
+    }
+    stage = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, `${route}/stages/${encodeURIComponent(session)}/seal`, MANAGED_MCP_CONTROL_BYTES, {}, document); proof();
+    if (!isManagedPayloadDescriptor(stage) || stage.session !== session || stage.mode !== 'write' || stage.state !== 'sealed' || stage.bytes !== bytes.length || stage.offset !== bytes.length || stage.digest !== digest) throw new Error('managed_mcps_invalid_response');
+    raw.stage = { session, digest };
+  }
+  const { target: _target, ...body } = raw;
+  const result = await reviewHostOperation(host, MANAGED_MCPS_PREFIX, route + '/reviews', target, body, MANAGED_MCP_CONTROL_BYTES,
+    (v): v is { operation: string; admission: string } => isManagedMcpAdmission(v, raw) && (!expected || v.summary.name === expected.name
+      && v.summary.description === expected.description && v.summary.serverKey === expected.content.serverKey && v.summary.transport === expected.content.transport && v.summary.payloadHash === canonicalHash(expected.content)), { document, readProof, target: managedMcpsProofTarget(target), revision });
+  if (!isManagedMcpAdmission(result, raw)) throw new Error('managed_mcps_invalid_response');
+  return result;
+}
+export async function submitManagedMcps(host: string, target: ManagedPartTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
+  const result = await submitHostOperation(host, MANAGED_MCPS_PREFIX, 'managed-mcps/operations', target, sameManagedPartTarget, commit, document);
+  if (!isManagedMcpReceipt(result, target, commit.operation)) throw new Error('managed_mcps_invalid_response'); return result;
+}
+export async function requestManagedMcpsOutcome(host: string, target: ManagedPartTarget, operation: string, document: InstructionDocumentScope) {
+  const lease = hostOperationLeases.get(operation);
+  if (!lease || lease.prefix !== MANAGED_MCPS_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
+    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
+    || !sameManagedPartTarget(lease.subject as ManagedPartTarget, target)) throw new Error('managed_mcps_transport_retired');
+  const result = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, `managed-mcps/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
+  if (!lease.current() || !isManagedMcpReceipt(result, target, operation)) throw new Error('managed_mcps_invalid_response'); return result;
 }
 
 export async function requestAgentProviderSkillsInventory(host: string, target: AgentProviderSkillsAgent, document: InstructionDocumentScope) {

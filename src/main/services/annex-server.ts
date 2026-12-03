@@ -1,3 +1,7 @@
+import { ManagedPayloadStaging } from './managed-payload-staging';
+import { createAnnexManagedMcps } from './annex-managed-mcps-host';
+import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
+import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES } from '../../shared/remote-managed-mcps';
 import { createAnnexManagedTemplates } from './annex-managed-templates-host';
 import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES } from '../../shared/remote-managed-templates';
 import { runMobileGroupCreate } from './mobile-group-create';
@@ -3791,7 +3795,9 @@ const agentProviderSkills = createAnnexAgentProviderSkills();
 const managedSetup = createAnnexManagedSetup();
 const managedParts = createAnnexManagedParts();
 const managedTemplates = createAnnexManagedTemplates();
-const managedSkills = createAnnexManagedSkills();
+const managedPayloads = new ManagedPayloadStaging();
+const managedSkills = createAnnexManagedSkills(undefined, managedPayloads);
+const managedMcps = createAnnexManagedMcps(undefined, managedPayloads);
 const agentProviderMcp = createAnnexAgentProviderMcp();
 const agentPermissions = createAnnexAgentPermissions();
 const agentLaunchCatalog = createAnnexAgentLaunchCatalog();
@@ -3806,7 +3812,7 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'managed-skills' | 'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3841,6 +3847,12 @@ const HOST_OPERATION_FEATURES: Record<'managed-skills' | 'agent-launch-catalog' 
     prefix: MANAGED_SKILLS_PREFIX, reviewBytes: MANAGED_SKILL_CONTROL_BYTES, responseBytes: 2 * 1024 * 1024,
     operations: managedSkills.operations,
     read: (match, current, owner) => managedSkills.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'stage']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
+  },
+  'managed-mcps': {
+    prefix: MANAGED_MCPS_PREFIX, reviewBytes: MANAGED_MCP_CONTROL_BYTES, responseBytes: 2 * 1024 * 1024,
+    operations: managedMcps.operations,
+    read: (match, current, owner) => managedMcps.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'stage']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
   },
   'managed-templates': {
@@ -4020,6 +4032,31 @@ const managedSkillStageRoute = (action: ManagedSkillStageAction) => Object.assig
   } catch (error) {
     // telemetry-exempt: only bounded refusals; never publish native paths, payloads or requester metadata.
     const code = error instanceof HostOperationError && error.code.startsWith('managed_skills_') ? error.code : isBodyTooLarge(error) ? 'managed_skills_too_large' : 'managed_skills_unavailable';
+    if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), { error: code });
+    else sendJson(ctx.res, hostOperationStatus(code), { error: code });
+  }
+}, { privateRead: true as const });
+const managedMcpStageRoute = (action: ManagedMcpStageAction) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
+      || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new HostOperationError('managed_mcps_authorization_revoked');
+  };
+  try {
+    const answer = await dispatchManagedMcpStagingRoute(managedMcps, {
+      action, target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) },
+      ...(match[4] && { session: decodeURIComponent(match[4]) }), ...(match[5] && { offset: match[5] }), readBody: limit => readCappedBody(ctx.req, limit),
+    }, owner, current);
+    current(); ctx.assertRecoveryCurrent = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, current, answer.assertRecoveryCurrent);
+    if (Buffer.byteLength(JSON.stringify(answer.data)) > MANAGED_MCP_CONTROL_BYTES) throw new HostOperationError('managed_mcps_unavailable');
+    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
+  } catch (error) {
+    // telemetry-exempt: only bounded refusals; never publish native paths, payloads or requester metadata.
+    const code = error instanceof HostOperationError && error.code.startsWith('managed_mcps_') ? error.code : isBodyTooLarge(error) ? 'managed_mcps_staging_busy' : 'managed_mcps_unavailable';
     if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), { error: code });
     else sendJson(ctx.res, hostOperationStatus(code), { error: code });
   }
@@ -7451,6 +7488,16 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/discard$/, handler: managedSkillStageRoute('discard') },
   { method: 'POST', pattern: /^\/api\/v1\/managed-skills\/operations$/, handler: hostOperationRoute('managed-skills', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/managed-skills\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-skills', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))$/, handler: hostOperationRoute('managed-mcps', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/reviews$/, handler: hostOperationRoute('managed-mcps', 'review', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/stages$/, handler: managedMcpStageRoute('begin') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/chunks\?offset=([0-9]+)$/, handler: managedMcpStageRoute('chunk') },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/chunks$/, handler: managedMcpStageRoute('append') },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/seal$/, handler: managedMcpStageRoute('seal') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)$/, handler: managedMcpStageRoute('status') },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/discard$/, handler: managedMcpStageRoute('discard') },
+  { method: 'POST', pattern: /^\/api\/v1\/managed-mcps\/operations$/, handler: hostOperationRoute('managed-mcps', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/managed-mcps\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-mcps', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/new$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/new\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
