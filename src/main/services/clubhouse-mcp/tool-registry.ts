@@ -101,6 +101,8 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  * - `dispatcher` (#2536): the Dispatcher's tools, on only for the running
  *   Dispatcher while it is turned on. The two groups above are never on for
  *   the Dispatcher, whatever its policy says.
+ * - `agentConfiguration`: configuration writes for ordinary callers and the
+ *   enabled controller, never Dispatcher chat, even with a retained grant.
  * - `dispatcherChat` (#3036): the tools of the Dispatcher's chat, on only for
  *   the running chat while the Dispatcher is turned on. Reading, and handing
  *   work to the Dispatcher; the chat never acts on agents itself.
@@ -118,7 +120,7 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  *
  * A tool may name several groups; it is available when any of them is on.
  */
-export type ToolGroup = 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch';
+export type ToolGroup = 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch';
 
 /**
  * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
@@ -152,6 +154,10 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     refusal: CROSS_PROJECT_OFF_MESSAGE,
   },
   dispatcher: { isEnabled: isDispatcherAgent, refusal: DISPATCHER_ONLY_MESSAGE },
+  agentConfiguration: {
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
+    refusal: 'Dispatcher chat cannot configure agents. Hand this change to the controller with start_work.',
+  },
   annexPeerFetch: {
     isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
     refusal: 'Dispatcher chat reads cached peer reports only. Hand fresh report requests to start_work.',
@@ -305,6 +311,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     search_memory: INTERNAL_READ,
     update_project: INTERNAL_WRITE,
     update_agent: INTERNAL_WRITE,
+    set_agent_context_window: INTERNAL_WRITE,
     list_settings: INTERNAL_READ,
     read_settings: INTERNAL_READ,
     set_orchestrator_helpers: INTERNAL_WRITE,
@@ -694,7 +701,7 @@ export function grantToolMap(): GrantToolMap {
 }
 
 /** The groups whose tools the Dispatcher can call, through its controller or its chat, as toolGroupGates opens them. */
-const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['dispatcher', 'dispatcherChat', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch']);
+const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch']);
 
 /**
  * The grant actions a registered tool lets the running Dispatcher use (#3238):

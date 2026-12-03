@@ -5,13 +5,13 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-const f = vi.hoisted(() => ({ home: '', surface: 'system', rename: vi.fn(), deny: vi.fn(() => { throw new Error('External action outside template fixture'); }), grants: vi.fn() }));
+const f = vi.hoisted(() => ({ home: '', surface: 'system', contextCatalog: false, rename: vi.fn(), deny: vi.fn(() => { throw new Error('External action outside template fixture'); }), grants: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => f.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('child_process', () => ({ exec: f.deny, execSync: f.deny, execFile: f.deny, execFileSync: f.deny, spawn: f.deny }));
 vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, promises: { ...actual.promises, rename: f.rename }, watch: vi.fn() }; });
 vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: f.rename }; });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./agent-system', () => ({ resolveOrchestrator: f.deny }));
+vi.mock('./agent-system', () => ({ resolveOrchestrator: () => f.contextCatalog ? Promise.resolve({ id: 'copilot-cli', getContextWindowOptions: async () => ({ configurable: true, kind: 'tier', label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] }) }) : f.deny() }));
 vi.mock('./free-agent-settings', () => ({ accessForNewAgent: f.deny, agentAccess: (a: { access?: string }) => a.access ?? 'ask', getPermissionMode: () => 'skip-all', getDefaultAccess: () => 'ask', readAgentAccessForDisplay: (a: { access?: string }) => ({ state: 'ok', value: a.access ?? 'ask', inputs: [] }) }));
 vi.mock('./orchestration-policy', () => ({ carryPersonaOrchestration: f.deny, setOrchestrationPolicy: f.deny }));
 vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn(), appendSettingsAudit: vi.fn(), currentSettingsOrigin: () => ({ surface: f.surface }) }));
@@ -43,7 +43,7 @@ const edited = (): TemplateDraft => ({ name: 'Edited template', description: 'Hu
 const request = (action: TemplateChange['action'], draft = edited()): TemplateChange => ({ target: action === 'create' ? {} : { templateId: id }, revision: 'a'.repeat(64), action, draft, ...(action === 'push' && { consumers: [{ projectId: 'project', agentId: 'one' }, { projectId: 'project', agentId: 'two' }] }) });
 beforeEach(async () => {
   resetAllSettingsStoresForTests(); clearAgentConfigCache(); authority.mockClear(); f.deny.mockClear(); f.grants.mockClear(); active = true;
-  f.surface = 'system'; f.home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'template-native-'))); base = path.join(f.home, '.clubhouse-dev'); root = path.join(f.home, 'project'); stateDir = path.join(f.home, 'managed'); catalogDir = path.join(f.home, 'catalog');
+  f.contextCatalog = false; f.surface = 'system'; f.home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'template-native-'))); base = path.join(f.home, '.clubhouse-dev'); root = path.join(f.home, 'project'); stateDir = path.join(f.home, 'managed'); catalogDir = path.join(f.home, 'catalog');
   await fsp.mkdir(path.join(root, '.clubhouse'), { recursive: true }); await fsp.mkdir(base);
   vi.mocked(fs.watch).mockImplementation((() => Object.assign(new EventEmitter(), { close: vi.fn() })) as typeof fs.watch);
   const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); vi.mocked(fsp.rename).mockImplementation(actual.rename);
@@ -407,4 +407,22 @@ it('keeps a native-valid template description over 2000 characters readable remo
   expect(created.description).toBe(value.description);
   const source = await open();
   expect(source.template?.description).toBe(value.description);
+});
+
+it('pushes Context to an existing sleeping template consumer on disk without lifecycle effects and prepares its next-wake tier (#4297)', async () => {
+  f.contextCatalog = true;
+  const source = await open();
+  const draft = { ...edited(), settings: { model: 'old-model', contextWindow: 'long_context' } };
+  const change = { ...request('push', draft), consumers: [{ projectId: 'project', agentId: 'one' }] };
+  await source.plan(change, authority);
+  const result = await source.apply(change, current, authority);
+  expect(result).toMatchObject({ applied: true, result: { complete: true } });
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8'));
+  const saved = rows.find((row: { id: string }) => row.id === 'one');
+  expect(saved.contextWindow).toBe('long_context');
+  expect(rows.find((row: { id: string }) => row.id === 'two').contextWindow).toBeUndefined();
+  expect(f.deny).not.toHaveBeenCalled(); // Every spawn/exec and external lifecycle operation is denied by this fixture.
+  const { contextWindowForLaunch } = await import('./context-window');
+  expect(await contextWindowForLaunch(root, 'copilot-cli', saved.id, saved.model, saved.contextWindow)).toEqual({ value: 'long_context' });
+  expect(f.deny).not.toHaveBeenCalled();
 });

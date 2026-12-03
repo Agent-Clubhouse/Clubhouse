@@ -260,7 +260,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/settings-discovery.ts","sha256":"3d9aeebcf2a069f533df28c1dc3aa9aa038336b10b214aad6d9633b973818520"},
     {"file":"src/main/services/settings-read-service.ts","sha256":"93a3d2fdfc54abd6125f0e0348f3eab4eead48cba47cf1ca287ba49cfae8f3d6"},
     {"file":"src/main/services/clubhouse-mcp/tools/settings-read-tools.ts","sha256":"e245e9e14b61c72ae154682d83a48c7a1b0d30f6b98b311f72d34cbce50e6836"},
-    {"file":"src/main/services/clubhouse-mcp/tools/register-all.ts","sha256":"297e09b6ef38fab8914a4bf8d9412d7cd838514cf992b7b83607dbff4c357194"},
+    {"file":"src/main/services/clubhouse-mcp/tools/register-all.ts","sha256":"ecfe4b378274cca5efc118b744cdaec983beb71f37ad3d1974155ae01dc32718"},
     {"file":"src/shared/settings-definitions.ts","sha256":"8bc6b19b670b2f042e0c7e5477f7f1881abe7af5597c2be77e4c7eaebd2480e9"},
     {"file":"src/shared/project-settings-ownership.ts","sha256":"10129f79698f3173f734f59c4351a59bcca1b68485f24d385d019638902e749a"},
     {"file":"src/shared/plugin-types.ts","sha256":"bdc2e39ee9ce9a5c569f138c3c30df59316d1d576126d81cf7af2b86ee0362f4"},

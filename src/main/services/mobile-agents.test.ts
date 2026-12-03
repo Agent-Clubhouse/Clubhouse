@@ -37,6 +37,7 @@ vi.mock('./agent-creation', async (importOriginal) => ({
 const creationContextOptions = vi.hoisted(() => vi.fn(async () => ({ configurable: false, state: 'unsupported', label: 'Context', reason: 'This CLI has no context setting.' } as import('../../shared/context-window').ContextWindowOptions)));
 const getModelOptions = vi.hoisted(() => vi.fn(async (id?: string, _opts?: unknown) => (id === 'codex-cli' ? [] : [{ id: 'default', label: 'Default' }, { id: 'opus', label: 'Opus' }])));
 vi.mock('./agent-system', () => ({
+  spawnAgent: vi.fn(), killAgent: vi.fn(),
   getAvailableOrchestrators: vi.fn(),
   checkAvailability: vi.fn(async () => ({ available: true })),
   resolveOrchestrator: vi.fn(async (_path: string, id?: string) => ({
@@ -1146,4 +1147,28 @@ it('mobile creation refuses an unconfirmed Context rather than creating at a fal
   creationContextOptions.mockResolvedValueOnce({ configurable: false, state: 'unavailable', label: 'Context', reason: 'login catalog unavailable' });
   expect(await refusal(createMobileAgent(project, { projectId: project.id, name: 'context-unavailable', color: 'indigo', managed: true, blank: true, orchestrator: 'claude-code', model: 'exact', contextWindow: 'long_context' }, allow))).toMatchObject({ code: 'create_refused', detail: expect.stringContaining('login catalog unavailable') });
   expect(agentConfig.createDurable).not.toHaveBeenCalled();
+});
+
+it('persists an existing sleeping phone target Context without starting it and retains the next-wake tier (#4297)', async () => {
+  const fs = await import('fs/promises'), os = await import('os'), path = await import('path');
+  const native = await vi.importActual<typeof import('./agent-config')>('./agent-config');
+  const system = await import('./agent-system');
+  const { contextWindowForLaunch } = await import('./context-window');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'context-phone-'));
+  const primary = path.join(root, '.clubhouse', 'agents.json');
+  const current = agent({ orchestrator: 'copilot-cli', model: 'opus', worktreePath: root });
+  const offered = { configurable: true, kind: 'tier', label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] };
+  creationContextOptions.mockResolvedValue(offered as never);
+  await fs.mkdir(path.dirname(primary), { recursive: true });
+  await fs.writeFile(primary, JSON.stringify([current]));
+  vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(native.updateDurableConfig);
+  vi.mocked(agentConfig.getDurableConfig).mockImplementationOnce(native.getDurableConfig);
+  try {
+    await updateMobileAgent({ id: 'p', path: root }, current, { agentId: current.id, contextWindow: 'long_context' }, { live: undefined, assertAuthorized: allow });
+    const saved = JSON.parse(await fs.readFile(primary, 'utf8'))[0];
+    expect(saved.contextWindow).toBe('long_context');
+    expect(startDurableCreation).not.toHaveBeenCalled();
+    expect(system.spawnAgent).not.toHaveBeenCalled(); expect(system.killAgent).not.toHaveBeenCalled();
+    expect(await contextWindowForLaunch(root, saved.orchestrator, saved.id, saved.model, saved.contextWindow)).toEqual({ value: 'long_context' });
+  } finally { native.clearAgentConfigCache(); await fs.rm(root, { recursive: true, force: true }); }
 });
