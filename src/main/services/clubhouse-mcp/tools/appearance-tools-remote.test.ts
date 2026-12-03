@@ -20,7 +20,10 @@ vi.mock('../dispatcher-gate', async (importOriginal) => ({
   ...await importOriginal<typeof import('../dispatcher-gate')>(),
   isDispatcherAgent: (id: string) => id === 'receiving-dispatcher',
 }));
-vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(), isNetworkComputer: () => true }));
+// The authenticated network publication is a fixture too; the production guard remains enforced.
+vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(),
+  isNetworkComputer: () => true, captureControllerPublication: () => ({ current: () => true }),
+}));
 vi.mock('../../dispatcher-federation', async (original) => ({ ...await original<typeof import('../../dispatcher-federation')>(), remoteFederationController: () => ({ agentId: 'sender-controller' }) }));
 vi.mock('../../dispatcher-federation-policy', async (original) => ({ ...await original<typeof import('../../dispatcher-federation-policy')>(), federationDirection: () => ({}), federationMessageDirection: () => undefined }));
 vi.mock('../../dispatcher/dispatcher-service', async (original) => ({ ...await original<typeof import('../../dispatcher/dispatcher-service')>(), getDispatcherAgentId: () => 'receiving-dispatcher', isDispatcherEnabled: () => true }));
