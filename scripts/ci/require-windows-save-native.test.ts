@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { WINDOWS_SAVE_NATIVE_FUNCTIONS, requireWindowsSaveBinding, requireWindowsSaveSyscalls } from './require-windows-save-native';
+import { requireWindowsSavePrimitiveBinding, WINDOWS_SAVE_PRIMITIVE_FUNCTIONS, WINDOWS_SAVE_NATIVE_FUNCTIONS, requireWindowsSaveBinding, requireWindowsSaveSyscalls } from './require-windows-save-native';
 import { nativeWindowsSyscalls } from '../../src/main/services/windows-staged-file-io';
 import { loadNativeFileSaveBinding } from '../../src/main/services/native-file-save-binding';
 vi.mock('../../src/main/services/native-file-save-binding', () => ({ loadNativeFileSaveBinding: vi.fn() }));
@@ -18,4 +18,16 @@ it.each(WINDOWS_SAVE_NATIVE_FUNCTIONS)('requires %s in both preflight and the ac
 it('allows a complete binding and adapter', () => {
   const namespace = Object.fromEntries(WINDOWS_SAVE_NATIVE_FUNCTIONS.map(key => [key, vi.fn()]));
   expect(() => requireWindowsSaveBinding(binding(namespace), 'win32')).not.toThrow(); expect(() => requireWindowsSaveSyscalls(adapter(namespace))).not.toThrow();
+});
+
+it('keeps an unready binding unavailable to production while requiring the complete primitive set', () => {
+  const namespace = Object.fromEntries(WINDOWS_SAVE_NATIVE_FUNCTIONS.map(key => [key, vi.fn()]));
+  const unready = { ...binding(namespace), backendReady: false };
+  vi.spyOn(process, 'platform', 'get').mockReturnValue('win32'); vi.mocked(loadNativeFileSaveBinding).mockReturnValue(unready);
+  expect(nativeWindowsSyscalls()).toBeUndefined(); expect(() => requireWindowsSaveBinding(unready, 'win32')).toThrow('not built');
+  expect(() => requireWindowsSavePrimitiveBinding(unready, 'win32')).not.toThrow();
+  for (const name of WINDOWS_SAVE_PRIMITIVE_FUNCTIONS) {
+    const incomplete = { ...namespace }; delete incomplete[name];
+    expect(() => requireWindowsSavePrimitiveBinding({ ...unready, windows: incomplete }, 'win32')).toThrow('unavailable or incomplete');
+  }
 });

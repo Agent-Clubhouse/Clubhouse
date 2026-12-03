@@ -14,7 +14,7 @@
 
 using namespace save_native;
 namespace {
-struct OwnedHandle { HANDLE value; bool sacl; ACCESS_MASK access; std::wstring openedName; std::string parentIdentity, publicationDirectoryIdentity; };
+struct OwnedHandle { HANDLE value; bool sacl; ACCESS_MASK access; std::wstring openedName; };
 struct State { std::unordered_map<int, OwnedHandle> handles; int next = 1; };
 State& state(napi_env env) { void* value; check(napi_get_instance_data(env, &value)); if (!value) throw Failure{"EIO", "native_state"}; return *static_cast<State*>(value); }
 const char* error_code(DWORD code) {
@@ -35,10 +35,9 @@ void win_check(bool success, const char* operation) { if (!success) throw Failur
 template<class T> T nt(const char* name) { auto address = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), name); if (!address) throw Failure{"ENOTSUP", "native_api"}; return reinterpret_cast<T>(address); }
 using NtCreate = NTSTATUS (NTAPI*)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
 using NtQuery = NTSTATUS (NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
-using NtSet = NTSTATUS (NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
 using NtFlush = NTSTATUS (NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PIO_STATUS_BLOCK);
 void nt_check(NTSTATUS status, const char* operation) { if (status < 0) { const auto code = nt<ULONG (NTAPI*)(NTSTATUS)>("RtlNtStatusToDosError")(status); throw Failure{error_code(code), operation}; } }
-OwnedHandle& held(napi_env env, int id) { auto& handles = state(env).handles; const auto found = handles.find(id); if (found == handles.end()) throw Failure{"EINVAL", "retired_handle"}; return found->second; }
+const OwnedHandle& held(napi_env env, int id) { auto& handles = state(env).handles; const auto found = handles.find(id); if (found == handles.end()) throw Failure{"EINVAL", "retired_handle"}; return found->second; }
 int adopt(napi_env env, const OwnedHandle& handle) {
   try { auto& s = state(env); if (s.handles.size() >= 2048 || s.next == INT32_MAX) throw Failure{"E2BIG", "native_handles"}; const int id = s.next++; s.handles.emplace(id, handle); return id; }
   catch (...) { CloseHandle(handle.value); throw; }
@@ -128,7 +127,6 @@ Observation observe(HANDLE h) {
 bool reparse(const Observation& s) { return (s.basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || s.tag.ReparseTag; }
 void no_reparse(HANDLE h) { if (reparse(observe(h))) throw Failure{"ELOOP", "reparse_point"}; }
 OwnedHandle open_relative(HANDLE parent, const std::wstring& name, ACCESS_MASK access, bool create, bool directory, bool exclusive, PSECURITY_DESCRIPTOR descriptor = nullptr) {
-  const auto parentIdentity = parent ? observe(parent).identity : std::string{};
   UNICODE_STRING unicode{static_cast<USHORT>(name.size() * sizeof(wchar_t)), static_cast<USHORT>(name.size() * sizeof(wchar_t)), const_cast<PWSTR>(name.data())};
   OBJECT_ATTRIBUTES attributes{}; attributes.Length = sizeof(attributes); attributes.RootDirectory = parent; attributes.ObjectName = &unicode; attributes.Attributes = 0x40; attributes.SecurityDescriptor = descriptor;
   IO_STATUS_BLOCK status{}; HANDLE result = INVALID_HANDLE_VALUE;
@@ -139,7 +137,7 @@ OwnedHandle open_relative(HANDLE parent, const std::wstring& name, ACCESS_MASK a
   auto code = call(access | ACCESS_SYSTEM_SECURITY); bool sacl = true;
   if (code == static_cast<NTSTATUS>(0xc0000061L) || code == static_cast<NTSTATUS>(0xc0000022L)) { sacl = false; code = call(access); }
   nt_check(code, "open_relative");
-  try { no_reparse(result); if (directory && !observe(result).standard.Directory) throw Failure{"ENOTDIR", "open_directory"}; return {result, sacl, access, name, parentIdentity, {}}; } catch (...) { CloseHandle(result); throw; }
+  try { no_reparse(result); if (directory && !observe(result).standard.Directory) throw Failure{"ENOTDIR", "open_directory"}; return {result, sacl, access, name}; } catch (...) { CloseHandle(result); throw; }
 }
 OwnedHandle open_options(napi_env env, HANDLE parent, const std::wstring& name, napi_value options) {
   const bool create = option(env, options, "createExclusive"), directory = option(env, options, "directory"), exclusive = option(env, options, "exclusive");
@@ -182,25 +180,7 @@ SAVE_NATIVE_CALLBACK(openRoot, 2,
   try { wchar_t name[64]; win_check(GetVolumeInformationByHandleW(h.value, nullptr, 0, nullptr, nullptr, nullptr, name, 64), "filesystem"); if (wcscmp(name, L"NTFS")) throw Failure{"ENOTSUP", "ntfs_required"}; } catch (...) { CloseHandle(h.value); throw; }
   return number(env, adopt(env, h));
 )
-bool stage_directory_name(const std::wstring& name) {
-  const std::wstring prefix = L".clubhouse-save-";
-  if (name.size() != prefix.size() + 36 || name.compare(0, prefix.size(), prefix)) return false;
-  for (size_t i = 0; i < 36; ++i) { const auto c = name[prefix.size() + i]; if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != L'-') return false; } else if (!(c >= L'0' && c <= L'9' || c >= L'a' && c <= L'f')) return false; }
-  return true;
-}
-SAVE_NATIVE_CALLBACK(openRelative, 3,
-  const auto name = leaf(env, a[1]); const auto& parent = held(env, a.fd(0)); no_reparse(parent.value);
-  auto h = open_options(env, parent.value, name, a[2]);
-  try {
-    // Only an exclusively created content handle in an owned private stage may cross into its pinned parent.
-    if (option(env, a[2], "createExclusive") && option(env, a[2], "exclusive") && name == L"content" && stage_directory_name(parent.openedName) && !parent.parentIdentity.empty()) {
-      const auto permissions = security_of(parent); const auto user = token_user();
-      if (!(permissions.control & SE_DACL_PROTECTED) || !EqualSid(permissions.owner, reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid) || !restricted_acl(permissions, true)) throw Failure{"EACCES", "stage_parent_permissions"};
-      h.publicationDirectoryIdentity = parent.parentIdentity;
-    }
-  } catch (...) { CloseHandle(h.value); throw; }
-  return number(env, adopt(env, h));
-)
+SAVE_NATIVE_CALLBACK(openRelative, 3, const auto name = leaf(env, a[1]); const auto parent = held(env, a.fd(0)).value; no_reparse(parent); const auto h = open_options(env, parent, name, a[2]); return number(env, adopt(env, h));)
 SAVE_NATIVE_CALLBACK(closeHandle, 1, auto& handles = state(env).handles; const auto& h = held(env, a.fd(0)); win_check(CloseHandle(h.value), "close"); handles.erase(a.fd(0)); return nothing(env);)
 SAVE_NATIVE_CALLBACK(statHandle, 1, return stat_value(env, held(env, a.fd(0)));)
 SAVE_NATIVE_CALLBACK(statRelative, 2, const auto name = leaf(env, a[1]); const auto h = open_relative(held(env, a.fd(0)).value, name, READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_EA, false, false, false); try { auto result = stat_value(env, h); CloseHandle(h.value); return result; } catch (...) { CloseHandle(h.value); throw; })
@@ -280,28 +260,7 @@ SAVE_NATIVE_CALLBACK(readDirectory, 2,
   }
   return result;
 )
-struct RelativeRenameInformation { BOOLEAN replace; HANDLE directory; ULONG nameBytes; WCHAR name[1]; };
-static_assert(offsetof(RelativeRenameInformation, directory) == offsetof(FILE_RENAME_INFO, RootDirectory));
-static_assert(offsetof(RelativeRenameInformation, name) == offsetof(FILE_RENAME_INFO, FileName));
-static_assert(alignof(RelativeRenameInformation) <= alignof(uint64_t));
-SAVE_NATIVE_CALLBACK(renameHandle, 5,
-  auto& handle = held(env, a.fd(0)); const auto h = handle.value, directory = held(env, a.fd(1)).value; auto name = leaf(env, a[2]); const auto expected = string(env, a[3]); const auto source = observe(h);
-  if (source.witness != expected || source.standard.Directory || source.standard.NumberOfLinks != 1 || reparse(source)) throw Failure{"EACCES", "rename_source_changed"};
-  const auto destination = observe(directory); if (!destination.standard.Directory || reparse(destination)) throw Failure{"ELOOP", "rename_directory"};
-  if (handle.parentIdentity != destination.identity && (handle.publicationDirectoryIdentity.empty() || handle.publicationDirectoryIdentity != destination.identity)) throw Failure{"EACCES", "rename_directory_boundary"};
-  auto newParentIdentity = destination.identity;
-  napi_valuetype type; check(napi_typeof(env, a[4], &type)); const bool absent = type == napi_null; std::wstring expectedAlias;
-  if (!absent) { const auto target = open_relative(directory, name, FILE_READ_ATTRIBUTES, false, false, false); try { const auto seen = observe(target.value); if (seen.witness != string(env, a[4]) || seen.standard.Directory || seen.standard.NumberOfLinks != 1 || reparse(seen)) throw Failure{"EACCES", "rename_target_changed"}; name = primary_name(target.value); expectedAlias = short_name(target.value); CloseHandle(target.value); } catch (...) { CloseHandle(target.value); throw; } }
-  // The NT structure is naturally aligned; length is in bytes, with no terminator assumption.
-  const auto bytes = sizeof(RelativeRenameInformation) + name.size() * sizeof(wchar_t);
-  std::vector<uint64_t> data((bytes + sizeof(uint64_t) - 1) / sizeof(uint64_t)); auto info = reinterpret_cast<RelativeRenameInformation*>(data.data());
-  info->replace = !absent; info->directory = directory; info->nameBytes = static_cast<ULONG>(name.size() * sizeof(wchar_t)); memcpy(info->name, name.data(), info->nameBytes);
-  IO_STATUS_BLOCK status{};
-  nt_check(nt<NtSet>("NtSetInformationFile")(h, &status, info, static_cast<ULONG>(bytes), static_cast<FILE_INFORMATION_CLASS>(10)), "rename");
-  handle.parentIdentity = std::move(newParentIdentity); handle.publicationDirectoryIdentity.clear(); handle.openedName = std::move(name);
-  if (!absent && (primary_name(h) != handle.openedName || short_name(h) != expectedAlias)) throw Failure{"EIO", "rename_name_preservation_unconfirmed"};
-  return nothing(env);
-)
+SAVE_NATIVE_CALLBACK(renameHandle, 5, throw Failure{"ENOTSUP", "windows_rename_not_admitted"};)
 SAVE_NATIVE_CALLBACK(unlinkHandle, 3,
   const auto h = held(env, a.fd(0)).value; const auto expected = string(env, a[1]); bool directory; check(napi_get_value_bool(env, a[2], &directory)); const auto seen = observe(h);
   if (seen.identity != expected || reparse(seen) || directory != static_cast<bool>(seen.standard.Directory) || !directory && seen.standard.NumberOfLinks != 1) throw Failure{"EACCES", "unlink_identity_changed"};
