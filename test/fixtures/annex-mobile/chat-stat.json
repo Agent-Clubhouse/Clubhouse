@@ -1,0 +1,116 @@
+{
+  "agentNotFound": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/missing/stat?path=a.md"
+    },
+    "response": {
+      "body": {
+        "error": "agent_not_found"
+      },
+      "status": 404
+    }
+  },
+  "cap": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_chat/stat?path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md&path=a.md"
+    },
+    "response": {
+      "body": {
+        "error": "invalid_query"
+      },
+      "status": 400
+    }
+  },
+  "contentMissing": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_chat/content?path=docs%2Fold.md"
+    },
+    "response": {
+      "body": {
+        "code": "not_found",
+        "error": "content_unavailable"
+      },
+      "status": 404
+    }
+  },
+  "contentRefused": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_chat/content?path=%2F%2Fserver%2Fsecret"
+    },
+    "response": {
+      "body": {
+        "error": "content_unavailable"
+      },
+      "status": 404
+    }
+  },
+  "disabled": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_chat/stat?path=docs%2Fguide.md"
+    },
+    "response": {
+      "body": {
+        "error": "content_unavailable"
+      },
+      "status": 404
+    }
+  },
+  "found": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_chat/stat?path=docs%2Fguide.md&path=docs%2Fold.md"
+    },
+    "response": {
+      "body": {
+        "paths": [
+          {
+            "exists": true,
+            "kind": "text",
+            "path": "docs/guide.md"
+          },
+          {
+            "exists": false,
+            "path": "docs/old.md"
+          }
+        ],
+        "version": 1
+      },
+      "status": 200
+    }
+  },
+  "invalid": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_chat/stat"
+    },
+    "response": {
+      "body": {
+        "error": "invalid_query"
+      },
+      "status": 400
+    }
+  },
+  "refused": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_chat/stat?path=%2F%2Fserver%2Fsecret"
+    },
+    "response": {
+      "body": {
+        "paths": [
+          {
+            "exists": false,
+            "path": "//server/secret"
+          }
+        ],
+        "version": 1
+      },
+      "status": 200
+    }
+  }
+}

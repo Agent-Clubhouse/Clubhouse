@@ -117,6 +117,7 @@
     },
     "response": {
       "body": {
+        "error": "not_found",
         "type": "missing",
         "version": 1
       },

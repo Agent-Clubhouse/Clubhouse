@@ -589,7 +589,7 @@ Events over 16 MiB that carry a fact that can't be left out (a `user_message`, `
 
 ## Chat links
 
-Capabilities `chatLinks: {version:1, path, maxEntries:500, cursorParam:"cursor"}` (#3208, #3718). A link in an agent's message can name a file, a folder, or nothing. `/content` only reads files, so a folder and a missing file both come back `content_unavailable` there. This route says which it is, and lists a folder:
+Capabilities `chatLinks: {version:1, path, maxEntries:500, cursorParam:"cursor"}` (#3208, #3718). A link in an agent's message can name a file, a folder, or nothing. `/content` only reads files, so a folder comes back `content_unavailable` there; a missing file returns 404 `{error:"content_unavailable",code:"not_found"}`. This route says which it is, and lists a folder:
 
 `GET /api/v1/mobile/agents/{agentId}/link?href={href}`, with pinned mTLS like `/content`.
 
@@ -600,7 +600,7 @@ It answers 200 with one of:
 - `{"version":1,"type":"file","path","name","kind","size"}`: `kind` is a [preview kind](mobile-phone-content.md) (`text`, `image`, `video`, `audio`, `pdf` or `other`). Read it through `/content?path=` with `path`.
 - `{"version":1,"type":"directory","path","name","entries":[{"name","kind","size?"}],"truncated"}`: `kind` is `file`, `directory`, `symlink` or `other`, and `size` is on files only. Symlinks are listed as themselves, not followed: send `path` plus the name back here to find where one goes. Entries are sorted by name, at most `maxEntries` of them; `truncated: true` says the folder has more (which ones were left out is arbitrary).
 - A folder over `maxEntries` is read a page at a time. A page holds the first names in sort order after `cursor`, and when `truncated` is `true` it carries `cursor`: send it back as `&cursor={cursor}` for the next page. The cursor is the last name listed, so a page is never skipped or repeated when the folder changes between requests, though what was added or removed meanwhile shows or not by where it sorts. A folder of more than 200,000 entries answers `entries: []`, `truncated: true`, `tooManyEntries: true` and no `cursor`; browse it with `projectFiles` if it is inside the project. A bad `cursor` (not one the desktop sent) is 400 `invalid_query`. Older desktops have no `cursorParam` and ignore `cursor`.
-- `{"version":1,"type":"missing"}`: nothing is there.
+- `{"version":1,"type":"missing","error":"not_found"}`: nothing is there (the error field is additive, #4318).
 - `{"version":1,"type":"not_allowed"}`: the desktop won't look or can't read it: a network or device path (`\\host\share`, `//host/share`, `\\?\`, `/net/…`), a `file:` URL for another host, an `href` over 1024 characters, a path the desktop user can't read, a folder whose listing can't be read, or something that is neither a file nor a folder.
 
 `path` is the desktop's real path, in the host's form (backslashes on Windows).
@@ -611,6 +611,33 @@ Errors:
 - 403 `client_certificate_required` or `authorization_revoked`.
 
 The same rules as `/content` apply: the pinned client certificate of a paired phone controller, a known agent that isn't disposed, the rich content setting, and authorization and the setting rechecked after the read. `Cache-Control` is `no-store`. Paths are never logged or sent to telemetry. Older desktops have no `chatLinks` capability and answer this route 404 `not_found`; fall back to `/content` there.
+
+## Chat file candidates
+
+Capability `chatStat: {version:1, path:"/api/v1/mobile/agents/{agentId}/stat", maxPaths:200}` advertises
+`GET /api/v1/mobile/agents/{agentId}/stat?path={candidate}&path={candidate}`.
+Encode each candidate as a query value. One to 200 nonempty paths, each at most 1024 characters,
+are required; extra parameters or an oversized batch return 400 `invalid_query`.
+The cap is the desktop `MAX_STAT_PATHS`. Resolution uses `statChatPaths`, relative to the
+agent's cwd, with the existing local-file read policy and symlink handling.
+The response is `{version:1, paths:[{path, exists, kind?}]}`, in request order.
+Only readable regular files have `exists:true`; `kind` is the desktop preview kind.
+No contents, sizes, resolved names or refusal details are returned.
+Authentication, rich content setting, agent lookup, post-read authorization checks,
+and `no-store` match `/link` and `/content`.
+
+Use `chat-file-detection.json` from the shared contract fixtures for candidate detection,
+then show chips only for existing files. Its expectations are candidates before stat.
+Extensions start with a letter. Bare names require a letter/underscore-led stem of at least
+two characters and an extension of 2–10 alphanumeric characters; numeric version suffixes
+are not extensions. The desktop runs its detector against this fixture.
+
+A subsequently missing `/content` target returns 404 `{error:"content_unavailable",code:"not_found"}`;
+refused paths retain `content_unavailable` without a code. The legacy error stays unchanged for existing phones; newer phones branch on the additive code. Missing `/link` targets retain
+200 `type:"missing"` and add `error:"not_found"` for compatibility.
+The reserved 404 `{error:"content_unavailable",code:"expired"}` identifies retained deliveries removed by cleanup;
+retention integration is deferred to #4317. Generic refusals never claim a file is missing.
+`chat-stat.json` captures stat and missing/refused content responses.
 
 ## Project files
 

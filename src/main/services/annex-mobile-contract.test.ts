@@ -37,6 +37,7 @@ import https from 'https';
 import tls from 'tls';
 import { EventEmitter } from 'events';
 
+const richContent = vi.hoisted(() => ({ enabled: true }));
 const W = vi.hoisted(() => ({
   projects: [] as Array<Record<string, unknown>>,
   durables: {} as Record<string, Array<Record<string, any>>>,
@@ -203,9 +204,18 @@ vi.mock('./dispatcher/dispatcher-settings', () => ({
 }));
 vi.mock('../window-chrome', () => ({ newChromeEnabled: () => W.dispatcher.newLayout }));
 
-vi.mock('./annex-chat-content', () => ({ readMobileChatContent: async () => ({ kind: 'text', name: 'README.md', text: '# App' }) }));
-vi.mock('./agent-runtime/chat-files', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./agent-runtime/chat-files')>(),
+vi.mock('./agent-runtime/chat-files', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./agent-runtime/chat-files')>();
+  return {
+  ...actual,
+  statChatPaths: async (_agentId: string, paths: string[]) => paths.map((candidate) => candidate === 'docs/guide.md'
+    ? { path: candidate, exists: true, kind: 'text', size: 1234, name: 'guide.md' }
+    : { path: candidate, exists: false, reason: 'missing' }),
+  readChatFilePreview: async (_agentId: string, candidate: string) => {
+    if (candidate === 'docs/old.md') throw new actual.ChatFileAccessError('not_found');
+    if (candidate.startsWith('//')) throw new actual.ChatFileAccessError('not_allowed');
+    return { kind: 'text', name: 'README.md', text: '# App' };
+  },
   agentFolders: async () => ['/work/app/.clubhouse/agents/planner', '/work/app'],
   // Chat links (#3208): what desktop resolution answers for each href the phone sends.
   inspectChatLink: async (_agentId: string, href: string) => (({
@@ -217,7 +227,7 @@ vi.mock('./agent-runtime/chat-files', async (importOriginal) => ({
     'Release%20Notes/': { type: 'directory', path: '/work/app/Release Notes' },
     '//fileserver/share/notes.md': { type: 'not_allowed' },
   } as Record<string, unknown>)[href] ?? { type: 'missing' }),
-}));
+}; });
 // The folders those links name: listed from here, not the disk.
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
@@ -242,7 +252,7 @@ vi.mock('fs/promises', async (importOriginal) => {
     },
   };
 });
-vi.mock('./experimental-settings', () => ({ getSettings: () => ({ richChatContent: true }), isGraduatedFeatureOn: () => true, saveSettings: () => {} }));
+vi.mock('./experimental-settings', () => ({ getSettings: () => ({ richChatContent: richContent.enabled }), isGraduatedFeatureOn: () => richContent.enabled, saveSettings: () => {} }));
 vi.mock('./agent-runtime/checkpoint-tracker', async (importOriginal) => ({
   ...await importOriginal<typeof import('./agent-runtime/checkpoint-tracker')>(),
   isRevertRunning: async (id: string) => W.revert.has(id),
@@ -2887,6 +2897,34 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
 
     W.providers = {};
     vi.mocked(Date.now).mockRestore();
+  }, TEST_TIMEOUT_MS);
+
+  it('chat stat metadata and shared detection rules (#4318)', async () => {
+    fixtures.set('chat-file-detection.json', JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, 'chat-file-detection.json'), 'utf8')));
+    const route = '/api/v1/mobile/agents/durable_chat/stat';
+    const found = await exchange('GET', route + '?path=docs%2Fguide.md&path=docs%2Fold.md');
+    expect(found.response).toMatchObject({ status: 200, body: { version: 1, paths: [
+      { path: 'docs/guide.md', exists: true, kind: 'text' }, { path: 'docs/old.md', exists: false },
+    ] } });
+    expect(Object.keys(found.response.body.paths[0]).sort()).toEqual(['exists', 'kind', 'path']);
+    const contentMissing = await exchange('GET', '/api/v1/mobile/agents/durable_chat/content?path=docs%2Fold.md');
+    const contentRefused = await exchange('GET', '/api/v1/mobile/agents/durable_chat/content?path=%2F%2Fserver%2Fsecret');
+    expect(contentMissing.response).toEqual({ status: 404, body: { error: 'content_unavailable', code: 'not_found' } });
+    expect(contentRefused.response).toEqual({ status: 404, body: { error: 'content_unavailable' } });
+    richContent.enabled = false;
+    let disabled;
+    try {
+      disabled = await exchange('GET', route + '?path=docs%2Fguide.md');
+      expect(disabled.response).toEqual({ status: 404, body: { error: 'content_unavailable' } });
+    } finally { richContent.enabled = true; }
+    fixtures.set('chat-stat.json', {
+      found,
+      refused: await exchange('GET', route + '?path=%2F%2Fserver%2Fsecret'),
+      invalid: await exchange('GET', route),
+      cap: await exchange('GET', route + '?' + Array.from({ length: 201 }, () => 'path=a.md').join('&')),
+      agentNotFound: await exchange('GET', '/api/v1/mobile/agents/missing/stat?path=a.md'),
+      contentMissing, contentRefused, disabled,
+    });
   }, TEST_TIMEOUT_MS);
 
   it('chat links: a file, a folder and its listing, missing and refused (#3208)', async () => {

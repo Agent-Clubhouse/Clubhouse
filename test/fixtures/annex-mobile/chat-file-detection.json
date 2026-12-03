@@ -1,0 +1,83 @@
+{
+  "cases": [
+    {
+      "chips": [],
+      "input": "v0.43.0-beta.10"
+    },
+    {
+      "chips": [],
+      "input": "Bump to v0.43.0-beta.10 now"
+    },
+    {
+      "chips": [],
+      "input": "v1.2.3"
+    },
+    {
+      "chips": [],
+      "input": "0.43.0"
+    },
+    {
+      "chips": [],
+      "input": "PR #4316"
+    },
+    {
+      "chips": [],
+      "input": "commit c9fd996fad9c"
+    },
+    {
+      "chips": [],
+      "input": "see notes.10"
+    },
+    {
+      "chips": [],
+      "input": "chore: bump version to 0.43.0-beta.10 (Preview)"
+    },
+    {
+      "chips": [],
+      "input": "e.g"
+    },
+    {
+      "chips": [],
+      "input": "a.c"
+    },
+    {
+      "chips": [],
+      "input": "read/write"
+    },
+    {
+      "chips": [],
+      "input": "2026/12/03"
+    },
+    {
+      "chips": [
+        "file.md"
+      ],
+      "input": "see file.md"
+    },
+    {
+      "chips": [
+        "package.json",
+        "__init__.py"
+      ],
+      "input": "package.json __init__.py"
+    },
+    {
+      "chips": [
+        "src/a.c"
+      ],
+      "input": "src/a.c:12"
+    },
+    {
+      "chips": [
+        "src/components/Foo"
+      ],
+      "input": "src/components/Foo"
+    },
+    {
+      "chips": [],
+      "input": "https://example.com/file.md"
+    }
+  ],
+  "note": "Candidate chips before stat. Extensions start with a letter; bare names need a letter/underscore-led stem of at least two characters and a 2–10 character extension. Only existing files become chips.",
+  "version": 1
+}
