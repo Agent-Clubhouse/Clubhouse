@@ -18,6 +18,7 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as badgeSettings from '../services/badge-settings';
 import { clipboardSettings } from './settings-handlers';
 import * as autoUpdateService from '../services/auto-update-service';
+import { saveUpdateSettings } from '../services/update-settings-control';
 import * as soundService from '../services/sound-service';
 import { readImageSafe } from '../services/clipboard-guard';
 import * as sessionSettings from '../services/session-settings';
@@ -367,13 +368,7 @@ export function registerAppHandlers(): void {
   ipcMain.handle(IPC.APP.SAVE_UPDATE_SETTINGS, withValidatedArgs(
     [objectArg<UpdateSettings>()],
     async (_event, settings) => {
-      await autoUpdateService.saveSettings(settings);
-      settingsChanged('update');
-      if (settings.autoUpdate) {
-        await autoUpdateService.startPeriodicChecks();
-      } else {
-        autoUpdateService.stopPeriodicChecks();
-      }
+      await saveUpdateSettings(settings);
     },
   ));
 

@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { readUnclassified, shrinkBaseline } from '../../scripts/update-remote-parity-baseline.cjs';
 import baseline from './remote-parity-unclassified-baseline.json';
 import { IPC } from './ipc-channels';
+import { REMOTE_APP_SETTING_DEFINITIONS } from './remote-app-settings';
+import { ATTR } from './telemetry/attributes';
 import { MOBILE_COMMAND_TYPES } from './mobile-control';
 import { REMOTE_APPROVAL_CLASSES, REMOTE_PARITY_INVENTORY, type ParityEntry } from './remote-parity-inventory';
 
@@ -111,4 +113,13 @@ describe('remote parity inventory ratchet', () => {
     // grant kinds and helper kinds to acquire an answer classification at typecheck.
     expect(Object.keys(REMOTE_APPROVAL_CLASSES)).toHaveLength(12);
   });
+});
+
+it('backs both update-settings parity claims with catalog controls and bounded telemetry routes (#4269)', () => {
+  for (const key of ['update.autoUpdate', 'update.previewChannel']) expect(REMOTE_APP_SETTING_DEFINITIONS.find(row => row.key === key)?.kind).toBe('boolean');
+  for (const [channel, method] of [['app:get-update-settings', 'GET'], ['app:save-update-settings', 'PATCH']]) {
+    expect(REMOTE_PARITY_INVENTORY[channel]).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: '/api/v1/app/settings' } } });
+  }
+  expect(ATTR.annexRoute('GET /api/v1/app/settings').value).toBe('GET /api/v1/app/settings');
+  expect(ATTR.annexRoute('PATCH /api/v1/app/settings').value).toBe('PATCH /api/v1/app/settings');
 });

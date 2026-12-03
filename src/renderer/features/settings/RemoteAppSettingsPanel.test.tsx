@@ -16,6 +16,18 @@ beforeEach(() => {
 });
 const choose = (value: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Computer for app settings' }), { target: { value } });
 describe('selected computer app settings', () => {
+  it.each([['update.autoUpdate', 'Automatic updates'], ['update.previewChannel', 'Preview channel']] as const)('reviews %s on the selected computer and writes only after the human toggle', async (key, label) => {
+    const row: RemoteAppSetting = { key, revision: 'c'.repeat(64), stored: false, effective: false, source: 'saved', writable: true };
+    vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue({ ...settings(), catalog: [row] });
+    vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockResolvedValue({ ...settings(), catalog: [{ ...row, stored: true, effective: true }], result: { status: 'completed' } });
+    render(<RemoteAppSettingsPanel />); choose('host-b');
+    const toggle = await screen.findByRole('switch', { name: `${label} on Computer B` });
+    expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledWith('host-b', { version: 1, expectedRevision: 'c'.repeat(64), key, value: true }));
+    expect(await screen.findByRole('switch', { name: `${label} on Computer B` })).toHaveAttribute('aria-checked', 'true');
+  });
+
   it('reads Other app preferences only for the selected host without writing', async () => {
     window.clubhouse.annexClient.getOtherAppPreferences = vi.fn(async () => ({ version: 1, update: { version: 1, state: 'unavailable', reason: 'unreadable' }, clipboard: { version: 1, state: 'unavailable', reason: 'unreadable' }, editor: { version: 1, state: 'unavailable', reason: 'unreadable' } }));
     render(<RemoteAppSettingsPanel />); expect(window.clubhouse.annexClient.getOtherAppPreferences).not.toHaveBeenCalled();
