@@ -37,7 +37,7 @@ vi.mock('electron', () => ({
       return ses;
     }),
   },
-  webContents: { getAllWebContents: () => f.contents },
+  webContents: { getAllWebContents: () => f.contents, fromFrame: (frame: any) => f.contents.find((contents) => contents.id === frame.webContentsId) },
 }));
 vi.mock('./html-preview-identity', () => ({
   resolveHtmlPreviewScope: vi.fn(async () => ({
@@ -74,7 +74,7 @@ import {
 import { session } from 'electron';
 import { htmlRememberedChoice } from './html-preview-permissions';
 function owner(pid = 1, id = 1): any {
-  return Object.assign(new EventEmitter(), { id, mainFrame: { framesInSubtree: [{ osProcessId: pid }] }, isDestroyed: () => false, getOSProcessId: () => pid });
+  return Object.assign(new EventEmitter(), { id, mainFrame: { framesInSubtree: [{ osProcessId: pid, webContentsId: id }] }, isDestroyed: () => false, getOSProcessId: () => pid });
 }
 function guest(ses: unknown, pid = 2): any {
   return Object.assign(owner(pid, 100 + pid), {
@@ -342,4 +342,18 @@ it('refuses a guest sharing an out-of-process subframe with another surface', as
   expect(htmlPreviewState(own, state.id).reason).toContain('separate renderer');
   expect(child.forcefullyCrashRenderer).not.toHaveBeenCalled();
   expect(child.executeJavaScript).not.toHaveBeenCalled();
+});
+
+it('keeps a guest exclusive when the owner subtree includes that guest main frame', async () => {
+  const own = owner(), state = await openHtmlPreview(own, input), child = guest(f.sessions[0]);
+  own.mainFrame.framesInSubtree.push(child.mainFrame.framesInSubtree[0]);
+  f.contents.push(own, child);
+  f.metrics.push({ pid: 2, cpu: { cumulativeCPUUsage: 0 }, memory: { workingSetSize: 20_000 } });
+  attachHtmlPreview(own, child);
+  child.emit('did-finish-load');
+  await vi.waitFor(() => expect(child.executeJavaScript).toHaveBeenCalled());
+  expect(htmlPreviewState(own, state.id).reason).toBeUndefined();
+  expect(child.forcefullyCrashRenderer).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(htmlPreviewState(own, state.id).reason).toBeUndefined();
 });

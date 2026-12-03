@@ -79,7 +79,9 @@ function exclusive(guest: WebContents): boolean {
     return pid > 0 && !webContents.getAllWebContents().some((other) =>
       other.id !== guest.id && !other.isDestroyed() && (
         other.getOSProcessId() === pid ||
-        other.mainFrame.framesInSubtree.some((frame) => frame.osProcessId === pid)
+        other.mainFrame.framesInSubtree.some((frame) =>
+          webContents.fromFrame(frame)?.id !== guest.id && frame.osProcessId === pid
+        )
       ),
     );
   } catch {

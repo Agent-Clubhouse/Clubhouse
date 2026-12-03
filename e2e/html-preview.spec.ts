@@ -294,7 +294,8 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
             nativeDenied,
             separate: child.getOSProcessId() !== owner.getOSProcessId(),
             allFramesSeparate: webContents.getAllWebContents().filter((other) => other !== child && !other.isDestroyed())
-              .every((other) => other.mainFrame.framesInSubtree.every((frame) => frame.osProcessId !== child.getOSProcessId())),
+              .every((other) => other.mainFrame.framesInSubtree.every((frame) =>
+                webContents.fromFrame(frame)?.id === child.id || frame.osProcessId !== child.getOSProcessId())),
             url: child.getURL(),
             cookies: (await child.session.cookies.get({})).length,
             proxy: await child.session.resolveProxy('https://example.com'),
