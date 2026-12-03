@@ -155,6 +155,11 @@ describe('Windows metadata restoration through handle syscalls', () => {
     const { sys, backend, expected } = await fixture(); sys.nodes.get(original)!.stat.attributes |= attribute;
     await expect(backend.prepare(original, stage, expected)).rejects.toThrow('unsupported_windows_file_attributes'); expect(sys.handles.size).toBe(0);
   });
+  it.each([0x40, 0x80, 0x4000])('refuses unrepresented security control %s before metadata writes', async control => {
+    const { sys, backend, source, expected } = await fixture(); source.security.control |= control;
+    await expect(backend.prepare(original, stage, expected)).rejects.toThrow('unsupported_windows_security_control');
+    expect(sys.events.some(([operation]) => operation === 'setSecurity')).toBe(false); expect(sys.handles.size).toBe(0);
+  });
   it.each(['setSecurity', 'setBasicInfo', 'flushFile'])('refuses a failed %s and leaves original bytes and security unchanged', async operation => {
     const { sys, backend, source, expected } = await fixture(), before = copy(source);
     sys.hook = (op, name) => { if (op === operation && name === stage) throw new Error('ACCESS_DENIED'); };

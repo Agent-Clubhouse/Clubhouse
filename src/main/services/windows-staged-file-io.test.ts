@@ -132,6 +132,14 @@ describe('Windows native IO and shared journal with a portable handle fake', () 
     expect(await call({ op: 'saveCommit', session }, retired)).toMatchObject({ state: 'unknown' });
     expect(sys.publications).toBe(0); expect(sys.nodes.get(target)!.bytes).toEqual(original);
   });
+  it('cannot resume or publish an old upload after revocation retires its lease', async () => {
+    const session = await begin(); await upload(session);
+    await expect(call({ op: 'saveCommit', session }, async () => { throw new Error('pair revoked'); })).rejects.toThrow('pair revoked');
+    expect(sys.handles.size).toBe(0);
+    await expect(call({ op: 'saveCommit', session })).rejects.toThrow('windows_staging_lease_missing');
+    expect(sys.publications).toBe(0); expect(sys.nodes.get(target)!.bytes).toEqual(original);
+    expect(await call({ op: 'saveStatus', session })).toMatchObject({ state: 'failed' });
+  });
   it('refuses a named stream before creating any journal or stage', async () => {
     sys.nodes.get(target)!.streams.push(':Zone.Identifier:$DATA');
     expect(await saves.operation(target, { op: 'saveCheck' }, owner, current)).toMatchObject({ supported: false, reason: 'unsupported_windows_named_streams' });

@@ -52,13 +52,14 @@ std::wstring leaf(napi_env env, napi_value value) { auto result = wide(env, valu
 struct CloseHandleDeleter { void operator()(void* value) const { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); } };
 struct LocalFreeDeleter { void operator()(void* value) const { if (value) LocalFree(value); } };
 using LocalMemory = std::unique_ptr<void, LocalFreeDeleter>;
-std::vector<char> token_user() {
+std::vector<char> token_info(TOKEN_INFORMATION_CLASS kind) {
   HANDLE token; if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) { if (GetLastError() != ERROR_NO_TOKEN) win_check(false, "thread_token"); win_check(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token), "process_token"); }
   std::unique_ptr<void, CloseHandleDeleter> owned(token);
-  DWORD length = 0; GetTokenInformation(token, TokenUser, nullptr, 0, &length);
+  DWORD length = 0; GetTokenInformation(token, kind, nullptr, 0, &length);
   if (!length || length > 65536) throw Failure{"E2BIG", "token_user"};
-  std::vector<char> data(length); win_check(GetTokenInformation(token, TokenUser, data.data(), length, &length), "token_user"); return data;
+  std::vector<char> data(length); win_check(GetTokenInformation(token, kind, data.data(), length, &length), "token_user"); return data;
 }
+std::vector<char> token_user() { return token_info(TokenUser); }
 struct Security { LocalMemory memory; PSID owner, group; PACL dacl, sacl; SECURITY_DESCRIPTOR_CONTROL control; bool saclVisible; };
 Security security_of(OwnedHandle h) {
   PSECURITY_DESCRIPTOR descriptor = nullptr; PSID owner = nullptr, group = nullptr; PACL dacl = nullptr, sacl = nullptr;
@@ -129,11 +130,11 @@ OwnedHandle open_options(napi_env env, HANDLE parent, const std::wstring& name, 
   auto user = token_user(); auto sid = reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
   EXPLICIT_ACCESSW entries[1]{}; entries[0].grfAccessPermissions = FILE_ALL_ACCESS; entries[0].grfAccessMode = SET_ACCESS; entries[0].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT; entries[0].Trustee.TrusteeForm = TRUSTEE_IS_SID; entries[0].Trustee.ptstrName = static_cast<LPWSTR>(sid);
   PACL acl = nullptr; const auto aclResult = SetEntriesInAclW(1, entries, nullptr, &acl); if (aclResult) throw Failure{error_code(aclResult), "private_acl"}; LocalMemory memory(acl);
-  SECURITY_DESCRIPTOR descriptor; win_check(InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION), "private_descriptor"); win_check(SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE), "private_dacl"); win_check(SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED), "private_control");
+  SECURITY_DESCRIPTOR descriptor; win_check(InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION), "private_descriptor"); win_check(SetSecurityDescriptorOwner(&descriptor, sid, FALSE), "private_owner"); win_check(SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE), "private_dacl"); win_check(SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED), "private_control");
   return open_relative(parent, name, access, true, directory, exclusive, &descriptor);
 }
 napi_value stat_value(napi_env env, OwnedHandle h) {
-  const auto s = observe(h.value); auto result = object(env); const auto permissions = security_of(h); const auto user = token_user();
+  const auto s = observe(h.value); auto result = object(env); const auto permissions = security_of(h); const auto user = token_user(), owner = token_info(TokenOwner);
   const auto nodeIno = (static_cast<ULONGLONG>(s.node.nFileIndexHigh) << 32) | s.node.nFileIndexLow;
   auto time = object(env); property(env, time, "creation", text(env, decimal(s.basic.CreationTime))); property(env, time, "access", text(env, decimal(s.basic.LastAccessTime))); property(env, time, "write", text(env, decimal(s.basic.LastWriteTime))); property(env, time, "change", text(env, decimal(s.basic.ChangeTime)));
   property(env, result, "volume", text(env, std::to_string(s.id.VolumeSerialNumber))); property(env, result, "fileId", text(env, hex(s.id.FileId.Identifier, 16))); property(env, result, "kind", text(env, reparse(s) ? "other" : s.standard.Directory ? "directory" : GetFileType(h.value) == FILE_TYPE_DISK ? "file" : "other"));
@@ -141,7 +142,7 @@ napi_value stat_value(napi_env env, OwnedHandle h) {
   property(env, result, "nodeDev", text(env, std::to_string(s.node.dwVolumeSerialNumber))); property(env, result, "nodeIno", text(env, std::to_string(nodeIno)));
   const auto ms = [](LARGE_INTEGER value) { const auto unixTime = value.QuadPart - 116444736000000000LL; return static_cast<double>(unixTime / 10000000) * 1000 + static_cast<double>(unixTime % 10000000) / 10000; };
   property(env, result, "mtimeMs", number(env, ms(s.basic.LastWriteTime))); property(env, result, "ctimeMs", number(env, ms(s.basic.ChangeTime))); property(env, result, "atimeMs", number(env, ms(s.basic.LastAccessTime))); property(env, result, "birthtimeMs", number(env, ms(s.basic.CreationTime)));
-  property(env, result, "identity", text(env, s.identity)); property(env, result, "witness", text(env, s.witness)); property(env, result, "owned", boolean(env, EqualSid(permissions.owner, reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid)));
+  property(env, result, "identity", text(env, s.identity)); property(env, result, "witness", text(env, s.witness)); property(env, result, "owned", boolean(env, EqualSid(permissions.owner, reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid) || EqualSid(permissions.owner, reinterpret_cast<const TOKEN_OWNER*>(owner.data())->Owner)));
   property(env, result, "privateAccess", boolean(env, restricted_acl(permissions, true))); property(env, result, "safeParent", boolean(env, restricted_acl(permissions, false))); return result;
 }
 #define CALLBACK(name, count, ...) static napi_value name(napi_env env, napi_callback_info info) { return call(env, [&]() -> napi_value { Arguments a(env, info, count); __VA_ARGS__ }); }
