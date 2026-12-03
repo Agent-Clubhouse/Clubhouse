@@ -400,7 +400,7 @@ describe('bounded fail-closed import lifecycle history', () => {
     await expect(store.update(state => { state.plans.push(plan()); })).rejects.toMatchObject({ reason: 'history_unavailable' });
     expect(fs.readFileSync(file)).toEqual(original);
     expect(fs.readFileSync(saved)).toEqual(original);
-    expect(fs.statSync(file).ino).not.toBe(fs.statSync(saved).ino);
+    expect(fs.statSync(file, { bigint: true }).ino).not.toBe(fs.statSync(saved, { bigint: true }).ino);
   });
 
   it('preserves same-size staged tampering with exactly restored mtime instead of committing or cleaning it', async () => {
