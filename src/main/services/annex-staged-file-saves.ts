@@ -9,7 +9,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest, type RemoteSaveDisposition } from '../../shared/annex-files';
 import { RemoteFileError, fileVersion, type FileAuthority } from './annex-file-identity';
-import type { StagedSaveMetadataBackend } from './linux-staged-save-metadata';
+import type { StagedSaveMetadataBackend } from './staged-save-metadata';
 const exec = promisify(execFile);
 const identity = (s: Stats) => `${s.dev}:${s.ino}:${s.birthtimeMs}`;
 const token = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);

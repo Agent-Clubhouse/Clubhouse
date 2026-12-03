@@ -2,6 +2,7 @@
 import { createHash } from 'crypto';
 import { posix as path } from 'path';
 import { RemoteFileError } from './annex-file-identity';
+import type { StagedSaveMetadataBackend } from './staged-save-metadata';
 
 export interface LinuxSaveStat {
   dev: string; ino: string; size: number; uid: number; gid: number; mode: number; nlink: number;
@@ -26,12 +27,6 @@ export interface LinuxMetadataSyscalls {
   chown(fd: number, uid: number, gid: number): void;
   chmod(fd: number, mode: number): void;
   fsync(fd: number): void;
-}
-export interface StagedSaveMetadataBackend {
-  inspect(target: string): Promise<string>;
-  prepare(source: string, stage: string, expected: {
-    metadata?: string; originalVersion: string; stage: { dev: string; ino: string };
-  }): Promise<void>;
 }
 type Attribute = readonly [name: string, value: Buffer];
 interface Capture { stat: LinuxSaveStat; attributes: Attribute[]; fingerprint: string; }
