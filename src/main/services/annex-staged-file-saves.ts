@@ -286,6 +286,13 @@ export class StagedFileSaves {
     if (fileVersion(checked) !== fileVersion(s) || this.native && checked.nativeWitness !== s.nativeWitness) throw new RemoteFileError('file_changed_during_metadata_check');
     return Object.assign(s, { saveMetadata: metadata || undefined, saveParentVersion: fileVersion(parent), saveNativeParentVersion: parent.nativeWitness });
   }
+  private async ownedOperation(r: RecordState, current: FileAuthority, work: (r: RecordState, authority: FileAuthority) => Promise<unknown>) {
+    let authorityFailed = false;
+    const authority: FileAuthority = async () => { try { await current(); } catch (error) { authorityFailed = true; throw error; } };
+    if (current.check) authority.check = () => { try { current.check!(); } catch (error) { authorityFailed = true; throw error; } };
+    try { return await work(r, authority); }
+    finally { if (authorityFailed || r.state !== 'receiving' && r.state !== 'committing') this.windows?.releaseStage(r.stage); }
+  }
   async operation(target: string, req: RemoteFileRequest, owner: string, current: FileAuthority): Promise<unknown> {
     if (req.op === 'saveCheck') {
       try { await this.supported(target); await current(); return { supported: true, maximumBytes: LIMIT.stagedWriteBytes }; }
@@ -297,10 +304,10 @@ export class StagedFileSaves {
     await this.init();
     if (!token(req.session)) throw new RemoteFileError('invalid_save_session');
     return this.serialize(req.op === 'saveBegin' ? '@admission' : target, async () => {
-      await current();
       let r = this.records.get(req.session!);
       if (req.op === 'saveBegin') {
         if (r) throw new RemoteFileError('save_session_exists_query_status');
+        await current();
         if (!Number.isSafeInteger(req.total) || req.total! < 0 || req.total! > LIMIT.stagedWriteBytes || typeof req.digest !== 'string' || !/^[a-f0-9]{64}$/.test(req.digest) || typeof req.version !== 'string') throw new RemoteFileError('invalid_save_manifest');
         const all = [...this.records.values()];
         if (all.length >= 32 || all.filter(x => x.reserved !== false).length >= LIMIT.stagedSessions || all.filter(x => x.reserved !== false).reduce((n, x) => n + x.total, 0) + req.total! > LIMIT.stagedDiskBytes) throw new RemoteFileError('save_budget');
@@ -314,6 +321,7 @@ export class StagedFileSaves {
         r.nativeOriginalVersion = original.nativeWitness;
         // Reserve durable disk budget BEFORE creating a sibling. Unpinned interrupted allocation fails closed.
         await this.persist(r, true); this.records.set(r.session, r);
+        return this.ownedOperation(r, current, async (r, current) => {
         try {
           await current();
           await this.io.mkdir(r.stageDirectory!, { mode: 0o700 });
@@ -329,9 +337,9 @@ export class StagedFileSaves {
           await this.persist(r); this.schedule(r);
         } catch (cause) {
           const error = this.nativeError(cause);
+          r.state = 'failed'; r.reason = error instanceof RemoteFileError ? error.code : 'staging_failed'; r.expires = this.now() + LIMIT.sessionTtlMs;
           try {
             await this.cleanup(r);
-            r.state = 'failed'; r.reason = error instanceof RemoteFileError ? error.code : 'staging_failed'; r.expires = this.now() + LIMIT.sessionTtlMs;
             await this.persist(r); this.schedule(r);
           } catch {
             // telemetry-exempt: preserve the admission failure; a secondary cleanup/journal failure leaves durable recovery in control.
@@ -339,8 +347,11 @@ export class StagedFileSaves {
           throw error;
         }
         return this.disposition(r);
+        });
       }
       if (!r || r.owner !== owner || r.target !== target) throw new RemoteFileError('save_session_not_owned');
+      return this.ownedOperation(r, current, async (r, current) => {
+      await current();
       if (req.op === 'saveStatus') {
         if (r.state === 'unknown') {
           try { await this.reconcile(r, current); } catch { /* telemetry-exempt: status remains explicitly uncertain when durability or authority cannot be proven. */ }
@@ -428,8 +439,7 @@ export class StagedFileSaves {
         if (r.state === 'unknown') return this.disposition(r);
         throw error;
       }
-    }).catch(error => { this.windows?.releaseStage(this.paths.join(this.paths.dirname(target), `.clubhouse-save-${req.session}`, 'content')); throw error; }).finally(() => {
-      if (req.op === 'saveCommit' || req.op === 'saveAbort') this.windows?.releaseStage(this.paths.join(this.paths.dirname(target), `.clubhouse-save-${req.session}`, 'content'));
+      });
     });
   }
 }

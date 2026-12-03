@@ -95,6 +95,15 @@ describe('Windows native IO and shared journal with a portable handle fake', () 
     finally { await call({ op: 'saveAbort', session }); }
     expect(sys.nodes.get(target)!.bytes).toEqual(original); expect(sys.nodes.has(stage)).toBe(false);
   });
+  it.each(['saveChunk', 'saveBegin'] as const)('keeps the owned upload after an unowned %s is refused', async op => {
+    const session = await begin(), stage = `C:\\project\\.clubhouse-save-${session}\\content`;
+    expect(sys.handles.size).toBe(1);
+    const request: RemoteFileRequest = op === 'saveChunk' ? { op, session, offset: 0, data: draft.subarray(0, 262144).toString('base64') } : { op, session, total: draft.length, digest: hash(draft) };
+    await expect(saves.operation(target, request, 'another-window', current)).rejects.toThrow(op === 'saveChunk' ? 'save_session_not_owned' : 'save_session_exists_query_status');
+    expect(sys.handles.size).toBe(1); expect(() => sys.competingOpen(stage, 'read')).toThrow('EACCES');
+    await upload(session); expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' });
+    expect(sys.nodes.get(target)!.bytes).toEqual(draft); expect(sys.handles.size).toBe(0); expect(sys.publications).toBe(1);
+  });
   it('refuses a visible metadata copy failure without publishing or leaking the exclusive lease', async () => {
     const session = await begin(); await upload(session);
     sys.hook = op => { if (op === 'setSecurity') denied('EACCES'); };
