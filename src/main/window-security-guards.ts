@@ -12,6 +12,7 @@ import type { WebContents, WebPreferences } from 'electron';
 import { BROWSER_WEBVIEW_PARTITION } from '../shared/browser-partition';
 import { BROWSER_FILE_SETTING_LOCATION, isBrowserFileAccessAllowed } from './browser-file-access';
 import { isAllowedNavigation, isOpenExternalAllowed } from './navigation-guard';
+import { attachHtmlPreview, prepareHtmlPreviewAttachment } from './services/html-preview-host';
 import { appLog } from './services/log-service';
 
 export type WebviewUrlVerdict = 'allow' | 'file-off' | 'scheme' | 'file-redirect';
@@ -187,9 +188,14 @@ export function applyWindowSecurityGuards(win: BrowserWindow, entryUrl: string):
     openExternally(url);
   });
 
-  // App windows have no subframes today, so isMainFrame isn't checked: a
-  // future iframe's redirects would be held to the same entry-only rule,
-  // which fails closed (blocks) rather than open.
+  // App subframes must never navigate or receive an external-open action.
+  win.webContents.on('will-frame-navigate', (event) => {
+    if (event.isMainFrame) return;
+    event.preventDefault();
+    appLog('core:security', 'warn', 'Blocked app subframe navigation', { meta: { protocol: protocolOf(event.url) } });
+  });
+
+  // Redirects, including subframes, still obey the entry-only rule.
   win.webContents.on('will-redirect', (event, url) => {
     if (isAllowedNavigation(url, entryUrl)) return;
     event.preventDefault();
@@ -209,6 +215,13 @@ export function applyWindowSecurityGuards(win: BrowserWindow, entryUrl: string):
   // Force safe preferences and restrict the first URL of every webview
   win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
     hardenWebviewPreferences(webPreferences);
+    try {
+      if (prepareHtmlPreviewAttachment(win.webContents, webPreferences, params)) return;
+    } catch {
+      // telemetry-exempt: a rejected private preview registration contains no reportable URL or path.
+      event.preventDefault();
+      return;
+    }
 
     if (params.partition !== BROWSER_WEBVIEW_PARTITION) {
       appLog('core:security', 'warn', 'Blocked webview outside the Browser session', {
@@ -228,6 +241,6 @@ export function applyWindowSecurityGuards(win: BrowserWindow, entryUrl: string):
 
   // Guard everything the guest does after it attaches
   win.webContents.on('did-attach-webview', (_event, guest) => {
-    applyWebviewGuestGuards(guest);
+    if (!attachHtmlPreview(win.webContents, guest)) applyWebviewGuestGuards(guest);
   });
 }

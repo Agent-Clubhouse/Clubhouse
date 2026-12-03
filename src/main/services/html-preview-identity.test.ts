@@ -1,0 +1,81 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import * as path from 'path';
+const f = vi.hoisted(() => ({
+  peer: { epoch: 1 } as any,
+  projects: [] as any[],
+  registrations: new Map(),
+  snapshot: { projects: [] as any[], agents: {} as Record<string, unknown[]> },
+}));
+vi.mock('fs/promises', () => ({
+  stat: vi.fn(async () => ({ isFile: () => true })),
+  realpath: vi.fn(async (value: string) => value),
+}));
+vi.mock('./agent-runtime/chat-files', () => ({ resolveChatFile: vi.fn(async (_agent: string, file: string) => file) }));
+vi.mock('./project-store', () => ({ list: vi.fn(async () => f.projects) }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => f.registrations } }));
+vi.mock('./annex-peers', () => ({ getPeer: vi.fn(() => f.peer), trustOf: (peer: any) => peer }));
+vi.mock('./annex-client', () => ({ getSatellite: () => ({ alias: 'Mini', snapshot: f.snapshot }) }));
+vi.mock('./html-preview-permissions', async () => {
+  const crypto = await import('crypto');
+  return {
+    htmlScopeHash: (values: string[]) => crypto.createHash('sha256').update(JSON.stringify(values)).digest('hex'),
+  };
+});
+import { resolveHtmlPreviewScope } from './html-preview-identity';
+import { resolveChatFile } from './agent-runtime/chat-files';
+beforeEach(() => {
+  f.peer = { epoch: 1 };
+  f.projects = [];
+  f.registrations.clear();
+  f.snapshot = {
+    projects: [{ id: 'project', path: '/remote/project', name: 'Remote project' }],
+    agents: { project: [{ id: 'agent' }] },
+  };
+});
+it('binds local files to canonical file and owning project identities without persisting paths', async () => {
+  const root = path.resolve('/project');
+  f.projects = [{ id: 'p', path: root, name: 'Project' }];
+  const first = await resolveHtmlPreviewScope({ path: 'report.html', root });
+  const same = await resolveHtmlPreviewScope({ path: path.join(root, 'report.html') });
+  const sibling = await resolveHtmlPreviewScope({ path: path.join(root, 'other.html') });
+  expect(first).toEqual(same);
+  expect(first.fileKey).toMatch(/^[a-f0-9]{64}$/);
+  expect(first.projectKey).toBe(sibling.projectKey);
+  expect(first.fileKey).not.toBe(sibling.fileKey);
+  expect(await resolveHtmlPreviewScope({ path: path.resolve('/project-sibling/report.html') })).not.toHaveProperty(
+    'projectKey',
+    first.projectKey,
+  );
+});
+it('keeps external worktree file identities distinct while retaining the owning project scope', async () => {
+  const root = path.resolve('/project'),
+    checkout = path.resolve('/checkout');
+  f.projects = [{ id: 'p', path: root, name: 'Project' }];
+  f.registrations.set('agent', { projectPath: root, cwd: checkout });
+  const main = await resolveHtmlPreviewScope({ path: 'a.html', root }),
+    other = await resolveHtmlPreviewScope({ path: 'a.html', root: checkout });
+  expect(main.projectKey).toBe(other.projectKey);
+  expect(main.fileKey).not.toBe(other.fileKey);
+});
+it('binds remote choices to host trust, project and remote path, never receiving-computer filesystem resolution', async () => {
+  const first = await resolveHtmlPreviewScope({ projectId: 'remote||mini||project', path: 'report.html' });
+  expect(vi.mocked(resolveChatFile)).not.toHaveBeenCalled();
+  expect(first.fileKey).toMatch(/^[a-f0-9]{64}$/);
+  const agent = await resolveHtmlPreviewScope({ agentId: 'remote||mini||agent', path: 'report.html' });
+  expect(first).toEqual(agent);
+  const otherHost = await resolveHtmlPreviewScope({ projectId: 'remote||other||project', path: 'report.html' });
+  expect(first.fileKey).not.toBe(otherHost.fileKey);
+  f.peer = { epoch: 2 };
+  const rePair = await resolveHtmlPreviewScope({ projectId: 'remote||mini||project', path: 'report.html' });
+  expect(rePair.projectKey).not.toBe(first.projectKey);
+});
+it('fails closed for unknown or malformed remote identities and unvalidated snapshots', async () => {
+  f.peer = undefined;
+  expect(await resolveHtmlPreviewScope({ projectId: 'remote||missing||project', path: 'report.html' })).toEqual({
+    fileLabel: 'report.html',
+  });
+  expect(await resolveHtmlPreviewScope({ projectId: 'remote||malformed', path: 'report.html' })).toEqual({
+    fileLabel: 'report.html',
+  });
+  expect(resolveChatFile).not.toHaveBeenCalled();
+});

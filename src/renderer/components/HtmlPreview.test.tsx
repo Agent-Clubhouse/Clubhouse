@@ -1,0 +1,95 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { HtmlPreview } from './HtmlPreview';
+import type { HtmlPreviewApi, HtmlPreviewState } from '../../shared/html-preview';
+const state = (id = 'v1'): HtmlPreviewState => ({
+  id,
+  partition: 'html-preview-' + id,
+  url: `https://${id}.invalid/bootstrap`,
+  remote: false,
+  state: 'starting',
+  canRememberFile: true,
+  canRememberProject: true,
+});
+let bridge: HtmlPreviewApi;
+beforeEach(() => {
+  bridge = {
+    open: vi.fn(async () => state()),
+    status: vi.fn(async () => state()),
+    close: vi.fn(async () => {}),
+    allowRemote: vi.fn(async () => ({ ...state(), remote: true })),
+    fullView: vi.fn(async () => {}),
+    permissions: vi.fn(async () => ({ choices: [] })),
+    revoke: vi.fn(async () => {}),
+  };
+  window.clubhouse.htmlPreview = bridge;
+});
+it('renders only the registered guest URL; source never becomes app markup, srcdoc or a preload', async () => {
+  const source = '<script>globalThis.attack=true</script><p>report</p>';
+  render(<HtmlPreview content={source} identity="file" target={{ path: 'a.HTML' }} />);
+  const guest = await screen.findByTestId('html-preview-guest');
+  expect(guest.tagName).toBe('WEBVIEW');
+  expect(guest).toHaveAttribute('src', state().url);
+  expect(guest).toHaveAttribute('partition', state().partition);
+  for (const attribute of ['srcdoc', 'preload', 'allowpopups', 'nodeintegration'])
+    expect(guest).not.toHaveAttribute(attribute);
+  expect(document.querySelector('iframe,script')).toBeNull();
+  expect(screen.queryByText('report')).toBeNull();
+  expect(bridge.open).toHaveBeenCalledWith({
+    source,
+    target: { path: 'a.HTML', root: undefined, projectId: undefined, agentId: undefined },
+  });
+  expect(bridge.allowRemote).not.toHaveBeenCalled();
+  expect(bridge.fullView).not.toHaveBeenCalled();
+});
+it('makes remote consent one click, keeps the guest, and optional remembering requires a human selection', async () => {
+  render(<HtmlPreview content="report" identity="file" target={{ path: 'a.html' }} />);
+  const guest = await screen.findByTestId('html-preview-guest');
+  expect(screen.getByLabelText('Remember remote content')).toHaveValue('');
+  fireEvent.change(screen.getByLabelText('Remember remote content'), { target: { value: 'project' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load remote content' }));
+  await waitFor(() => expect(bridge.allowRemote).toHaveBeenCalledWith('v1', 'project'));
+  expect(screen.getByTestId('html-preview-guest')).toBe(guest);
+});
+it('resets per-view consent and closes the original session when changing files', async () => {
+  vi.mocked(bridge.open).mockResolvedValueOnce(state('v1')).mockResolvedValueOnce(state('v2'));
+  const { rerender, unmount } = render(<HtmlPreview content="a" identity="a" target={{ path: 'a.html' }} />);
+  await screen.findByTestId('html-preview-guest');
+  fireEvent.click(screen.getByRole('button', { name: 'Load remote content' }));
+  await waitFor(() => expect(bridge.allowRemote).toHaveBeenCalledTimes(1));
+  rerender(<HtmlPreview content="b" identity="b" target={{ path: 'b.htm' }} />);
+  await waitFor(() => expect(bridge.open).toHaveBeenCalledTimes(2));
+  expect(bridge.close).toHaveBeenCalledWith('v1');
+  expect(screen.getByLabelText('Remember remote content')).toHaveValue('');
+  expect(screen.getByRole('button', { name: 'Load remote content' })).toBeVisible();
+  unmount();
+  expect(bridge.close).toHaveBeenCalledWith('v2');
+});
+it('closes a late open after unmount', async () => {
+  let release!: (value: HtmlPreviewState) => void;
+  vi.mocked(bridge.open).mockReturnValueOnce(
+    new Promise((resolve) => {
+      release = resolve;
+    }),
+  );
+  const { unmount } = render(<HtmlPreview content="a" identity="a" target={{ path: 'a.html' }} />);
+  unmount();
+  await act(async () => release(state('late')));
+  expect(bridge.close).toHaveBeenCalledWith('late');
+});
+it('keeps Source available and explains unavailable isolation without an iframe fallback', async () => {
+  vi.mocked(bridge.open).mockResolvedValueOnce({
+    ...state(),
+    state: 'unavailable',
+    reason: 'Memory accounting unavailable. Source remains available.',
+  });
+  render(<HtmlPreview content="a" identity="a" target={{ path: 'a.html' }} />);
+  expect(await screen.findByRole('status')).toHaveTextContent('Memory accounting unavailable');
+  expect(screen.queryByTestId('html-preview-guest')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Open in browser.*leaves sandbox/ }));
+  await waitFor(() =>
+    expect(bridge.fullView).toHaveBeenCalledWith({
+      source: 'a',
+      target: { path: 'a.html', root: undefined, projectId: undefined, agentId: undefined },
+    }),
+  );
+});

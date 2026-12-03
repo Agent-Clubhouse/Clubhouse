@@ -1,3 +1,5 @@
+import type { PreviewUnavailableReason } from '../../../../../shared/received-artifact-previews';
+import type { HtmlPreviewTarget } from '../../../../../shared/html-preview';
 /**
  * File chips in chat (experimental rich chat content, #2350). Paths in agent
  * messages and tool output are matched in the shared text pass (before URLs),
@@ -20,6 +22,8 @@ import { ZipListingPreview } from '../../../../components/ZipListingPreview';
 import { useAgentStore } from '../../../../stores/agentStore';
 import { isRemoteAgentId, isRemoteProjectId } from '../../../../stores/remoteProjectStore';
 import { MarkdownPreview } from '../../../../plugins/builtin/files/MarkdownPreview';
+import { HtmlPreview } from '../../../../components/HtmlPreview';
+import { isHtmlFile } from '../../../../utils/html-preview';
 import { languageFromPath, ReadOnlyMonacoEditor } from '../../../../plugins/builtin/canvas/ReadOnlyMonacoEditor';
 import { findFilePaths, namesFileClearly, wholeFilePath, type FilePathMatch } from './file-paths';
 import { dataUrlOf } from './media';
@@ -198,17 +202,22 @@ const POPOVER_W = 560;
 const POPOVER_H = 420;
 
 interface PreviewBodyProps {
-  preview: ChatFilePreview;
+  preview: ChatFilePreview & { previewUnavailableReason?: PreviewUnavailableReason };
   target: Pick<Target, 'path' | 'line' | 'col'>;
   showOpenHint?: boolean;
   allowLocalFiles?: boolean;
+  allowHtmlPreview?: boolean;
+  identity?: string;
+  htmlTarget?: HtmlPreviewTarget;
 }
 
 export function PreviewBody(props: PreviewBodyProps) {
-  return <PreviewBodyContent key={props.target.path} {...props} />;
+  const agentId = useFileChips();
+  return <PreviewBodyContent key={`${agentId ?? ''}:${props.identity ?? props.target.path}`} {...props} />;
 }
 
-function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFiles = false }: PreviewBodyProps) {
+function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFiles = false, allowHtmlPreview = false, identity, htmlTarget }: PreviewBodyProps) {
+  const agentId = useFileChips();
   const [mode, setMode] = useState<'preview' | 'source'>(target.line !== undefined ? 'source' : 'preview');
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
@@ -222,17 +231,19 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
   if (preview.kind === 'zip') return <ZipListingPreview preview={preview} />;
   if (preview.kind === 'text' && preview.text !== undefined) {
     const markdown = preview.mimeType ? preview.mimeType === 'text/markdown' : languageFromPath(target.path) === 'markdown';
+    const html = allowHtmlPreview && preview.previewUnavailableReason !== 'html_preview_unavailable' && isHtmlFile(target.path);
+    const rendered = markdown || html;
     const lines = preview.text.split('\n').length;
     // Past the end of what's shown: the editor stops at its last line, and this says why.
-    const past = (!markdown || mode === 'source') && target.line !== undefined && target.line > lines;
+    const past = (!rendered || mode === 'source') && target.line !== undefined && target.line > lines;
     const note = past && preview.truncated
       ? `Line ${target.line} is past the first ${formatSize(preview.text.length)} shown here.${showOpenHint ? ' Open it in Files to go there.' : ''}`
       : past ? `Line ${target.line} is past the end of this file, which has ${lines} lines.`
         : preview.truncated ? `Showing the first ${formatSize(preview.text.length)}.${showOpenHint ? ' Open it in Files to see the rest.' : ''}` : null;
     return (
       <div className="flex flex-col min-h-0 flex-1">
-        {markdown && <div className="flex px-3 py-1 border-b border-surface-0">
-          <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-surface-0 flex-shrink-0" role="group" aria-label="Markdown view">
+        {rendered && <div className="flex px-3 py-1 border-b border-surface-0">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-surface-0 flex-shrink-0" role="group" aria-label={html ? 'HTML view' : 'Markdown view'}>
             {(['preview', 'source'] as const).map((value) => <button
               key={value}
               type="button"
@@ -243,7 +254,7 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
           </div>
         </div>}
         <div className="flex-1 min-h-[200px] overflow-hidden" data-testid="chat-file-preview-text">
-          {markdown && mode === 'preview'
+          {html && mode === 'preview' ? <HtmlPreview partial={!!preview.truncated} content={preview.text} identity={identity ?? target.path} target={htmlTarget ?? { path: target.path, agentId: agentId ?? undefined }} /> : markdown && mode === 'preview'
             ? <MarkdownPreview content={preview.text} allowLocalFiles={allowLocalFiles} allowLocalImages={false} />
             : <ReadOnlyMonacoEditor value={preview.text} filePath={target.path} {...(target.line !== undefined && { reveal: { line: target.line, ...(target.col !== undefined && { column: target.col }) } })} />}
         </div>
@@ -344,7 +355,7 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
       </div>
       {preview === undefined && <div className="p-4 text-[12.5px] text-ctp-overlay1 flex-1">Loading…</div>}
       {preview === null && <div className="p-4 text-[12.5px] text-ctp-subtext0 flex-1">This file is no longer available.</div>}
-      {preview && <PreviewBody preview={preview} target={target} allowLocalFiles={allowLocalFiles} />}
+      {preview && <PreviewBody preview={preview} target={target} allowLocalFiles={allowLocalFiles} allowHtmlPreview />}
       <div className="flex items-center gap-2 px-3 py-2 border-t border-surface-0">
         {error && <span className="mr-auto text-[12px] text-ctp-error" role="alert">{error}</span>}
         <span className="ml-auto" />

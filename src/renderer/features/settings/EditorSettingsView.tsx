@@ -1,3 +1,4 @@
+import { HtmlPreviewPermissions } from './HtmlPreviewPermissions';
 import { useEffect } from 'react';
 import { useEditorSettingsStore } from '../../stores/editorSettingsStore';
 import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, settingsInput } from './SettingsLayout';
@@ -87,6 +88,7 @@ export function EditorSettingsView() {
           </span>
         </SettingsField>
       </SettingsSection>
+      <HtmlPreviewPermissions />
     </SettingsPage>
   );
 }

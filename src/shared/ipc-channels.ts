@@ -1,4 +1,8 @@
 export const IPC = {
+  HTML_PREVIEW: {
+    OPEN: 'html-preview:open', STATUS: 'html-preview:status', ALLOW_REMOTE: 'html-preview:allow-remote',
+    CLOSE: 'html-preview:close', FULL_VIEW: 'html-preview:full-view', PERMISSIONS: 'html-preview:permissions', REVOKE: 'html-preview:revoke',
+  },
   /** Clubhouse-managed agents (#2819): agent parts, templates, setups, delivery status and restart. */
   MANAGED: {
     LIST_PARTS: 'managed:list-parts',

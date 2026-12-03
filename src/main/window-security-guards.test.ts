@@ -1,3 +1,4 @@
+vi.mock('./services/html-preview-host', () => ({ prepareHtmlPreviewAttachment: vi.fn(() => false), attachHtmlPreview: vi.fn(() => false) }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('./services/log-service', () => ({
@@ -15,6 +16,7 @@ vi.mock('electron', () => ({
 }));
 
 import { shell } from 'electron';
+import { attachHtmlPreview } from './services/html-preview-host';
 import { isBrowserFileAccessAllowed } from './browser-file-access';
 import { appLog } from './services/log-service';
 import { applyWindowSecurityGuards } from './window-security-guards';
@@ -250,6 +252,15 @@ describe('applyWindowSecurityGuards', () => {
       if (partition !== undefined) params.partition = partition;
       mockWin._trigger('will-attach-webview', event, {}, params);
       expect(event.preventDefault).toHaveBeenCalled();
+    });
+
+    it('does not apply Browser guards after a preview attachment is consumed', () => {
+      vi.mocked(attachHtmlPreview).mockReturnValueOnce(true);
+      const guest = { on: vi.fn(), setWindowOpenHandler: vi.fn() };
+      mockWin._trigger('did-attach-webview', {}, guest);
+      expect(attachHtmlPreview).toHaveBeenCalledWith(mockWin.webContents, guest);
+      expect(guest.on).not.toHaveBeenCalled();
+      expect(guest.setWindowOpenHandler).not.toHaveBeenCalled();
     });
 
     it('registers a guest guard on did-attach-webview', () => {

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { invoke, send, exposeInMainWorld, exposedApi } = vi.hoisted(() => {
+  Object.defineProperty(process, 'isMainFrame', { value: true, configurable: true });
   const exposedApi = { value: undefined as unknown };
 
   return {
@@ -153,6 +154,7 @@ describe('preload IPC bridge', () => {
       windowsPty: api.windowsPty,
       getPathForFile: api.getPathForFile,
       settings: api.settings,
+      htmlPreview: api.htmlPreview,
       ...Object.assign({}, ...domainSlices),
     };
     const exposed = exposedApi.value as Record<string, unknown>;
@@ -389,4 +391,12 @@ describe('preload IPC bridge', () => {
       );
     });
   });
+});
+
+
+it('never exposes the app bridge to a subframe', async () => {
+  vi.resetModules(); exposeInMainWorld.mockClear();
+  Object.defineProperty(process, 'isMainFrame', { value: false, configurable: true });
+  try { await import('./index'); expect(exposeInMainWorld).not.toHaveBeenCalled(); }
+  finally { Object.defineProperty(process, 'isMainFrame', { value: true, configurable: true }); }
 });
