@@ -18,6 +18,7 @@ const mockWriteFile = vi.fn().mockResolvedValue(undefined);
 const mockUnlink = vi.fn().mockResolvedValue(undefined);
 vi.mock('fs/promises', () => ({
   readdir: async () => [],
+  lstat: async () => ({ dev: 1, ino: 1, isDirectory: () => true, isSymbolicLink: () => false }),
   mkdir: (...args: unknown[]) => mockMkdir(...args),
   mkdtemp: (...args: [string]) => mockMkdtemp(...args),
   rmdir: (...args: unknown[]) => mockRmdir(...args),
@@ -75,6 +76,7 @@ const remoteWakeAdmission = vi.hoisted(() => ({ capture: vi.fn<() => (() => bool
 const remoteCaller = vi.hoisted(() => ({ value: undefined as undefined | { name: string; machineName: string; projectName?: string; targetName?: string } }));
 vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(), currentRemoteCaller: () => remoteCaller.value, captureRemoteCallAdmission: remoteWakeAdmission.capture, captureHeldMessageInput: remoteHeldInput.capture }));
 
+import { stopMessageFileCleanup } from './message-file-store';
 import { registerAgentTools, writeChunkedBracketedPaste, waitForBufferQuiescence } from './agent-tools';
 import { getScopedToolList, callTool, refusalReasonOf, buildToolName, invalidateToolListCache, runAgentToolForRemoteCaller, _resetForTesting as resetTools } from '../tool-registry';
 import { mcpAdapter } from '../mcp-adapter';
@@ -161,7 +163,8 @@ describe('AgentTools', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await stopMessageFileCleanup();
     vi.useRealTimers();
   });
 
