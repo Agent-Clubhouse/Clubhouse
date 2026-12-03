@@ -37,7 +37,7 @@ vi.mock('../agent-config', () => ({
       : agentId === 'escaper' ? { id: 'escaper', worktreePath: outside } : null),
 }));
 
-import { agentFolders, clearAgentFoldersCache, importChatImage, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from './chat-files';
+import { ChatFileAccessError, setChatFileExpiryCheck, agentFolders, clearAgentFoldersCache, importChatImage, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from './chat-files';
 import { readMobileChatContent } from '../annex-chat-content';
 import { agentMediaDir } from './chat-transcript';
 import { CHAT_FILE_PREVIEW_PDF_MAX_BYTES, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES } from '../../../shared/chat';
@@ -128,8 +128,8 @@ describe('statChatPaths', () => {
 
   it('never looks up network or device paths', async () => {
     expect(await statChatPaths('a1', ['//host/share/a.txt', '\\\\host\\share\\a.txt'])).toEqual([
-      { path: '//host/share/a.txt', exists: false, reason: 'missing' },
-      { path: '\\\\host\\share\\a.txt', exists: false, reason: 'missing' },
+      { path: '//host/share/a.txt', exists: false, reason: 'unreadable' },
+      { path: '\\\\host\\share\\a.txt', exists: false, reason: 'unreadable' },
     ]);
   });
 
@@ -383,4 +383,21 @@ it('sniffs ZIP bytes independently of the suffix and shares the same inert listi
   expect(local).toEqual({ ...sample.response.json, name: 'not-a-zip.txt' });
   expect(await readMobileChatContent(new URLSearchParams('path=not-a-zip.txt'), 'a1', () => true)).toEqual(local);
   expect(fs.existsSync(path.join(worktree, 'outside.txt'))).toBe(false);
+});
+
+describe('structured file access errors', () => {
+  afterEach(() => setChatFileExpiryCheck(() => false));
+  it('distinguishes missing paths from refused paths', async () => {
+    await expect(readChatFilePreview('a1', 'does-not-exist.md')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(readChatFilePreview('a1', '//host/share/a.md')).rejects.toMatchObject({ code: 'not_allowed' });
+    await expect(resolveChatLink('a1', 'does-not-exist.md')).rejects.toMatchObject({ code: 'not_found' });
+  });
+  it('checks expiry only after missing and includes the retention description', async () => {
+    const check = vi.fn(() => true);
+    setChatFileExpiryCheck(check);
+    await expect(readChatFilePreview('a1', '//host/share/a.md')).rejects.toMatchObject({ code: 'not_allowed' });
+    expect(check).not.toHaveBeenCalled();
+    await expect(readChatFilePreview('a1', 'does-not-exist.md')).rejects.toMatchObject({ code: 'expired' });
+    expect(new ChatFileAccessError('expired').message).toContain('30 days, subject to a 256 MiB delivery storage budget');
+  });
 });

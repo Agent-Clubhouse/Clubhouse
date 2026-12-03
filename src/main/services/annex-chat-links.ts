@@ -53,7 +53,7 @@ export async function readMobileChatLink(query: URLSearchParams, agentId: string
       ? { version: 1, type: 'directory', path: target.path, name: path.basename(target.path), ...listing }
       : { version: 1, type: 'not_allowed' };
   } else {
-    result = { version: 1, type: target.type };
+    result = { version: 1, type: target.type, ...(target.type === 'missing' && { error: 'not_found' }) };
   }
   if (!enabled()) throw new Error('Rich content disabled');
   return result;

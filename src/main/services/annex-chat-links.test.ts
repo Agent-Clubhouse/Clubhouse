@@ -60,9 +60,9 @@ describe('readMobileChatLink (#3208)', () => {
   });
 
   it('tells a missing path from one it refuses', async () => {
-    expect(await link('Some/Missing/')).toEqual({ version: 1, type: 'missing' });
-    expect(await link('src/main.ts', 'nobody')).toEqual({ version: 1, type: 'missing' });
-    expect(await link('   ')).toEqual({ version: 1, type: 'missing' });
+    expect(await link('Some/Missing/')).toEqual({ version: 1, type: 'missing', error: 'not_found' });
+    expect(await link('src/main.ts', 'nobody')).toEqual({ version: 1, type: 'missing', error: 'not_found' });
+    expect(await link('   ')).toEqual({ version: 1, type: 'missing', error: 'not_found' });
     // A network share is never looked up.
     expect(await link('//fileserver/share/notes.md')).toEqual({ version: 1, type: 'not_allowed' });
     expect(await link('file://fileserver/share/notes.md')).toEqual({ version: 1, type: 'not_allowed' });
