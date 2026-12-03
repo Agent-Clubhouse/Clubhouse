@@ -826,6 +826,45 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     expect(current.gitCalls).toEqual([]);
   });
 
+  it('preserves the initializing-stage receipt after a real staged ledger fault without duplicate import effects', async () => {
+    const plan = await preview();
+    await start(plan);
+    await approveDesktop();
+    const open = fsPromises.open;
+    let injected = false;
+    const fault = vi.spyOn(fsPromises, 'open').mockImplementation(async (name, flags, mode) => {
+      const handle = await open(name, flags, mode);
+      if (typeof name === 'string' && path.basename(name).startsWith(`import-${serial}.json.`) && path.basename(name).endsWith('.tmp')) {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, 'sync').mockImplementation(async () => {
+          await sync();
+          const bytes = fs.readFileSync(name, 'utf8');
+          if (!injected && bytes.includes('"phase": "initializing"')) {
+            injected = true;
+            fs.writeFileSync(name, bytes.replace('"version": 1', '"version": 9'));
+          }
+        });
+      }
+      return handle;
+    });
+    const started = await start(plan);
+    await terminal;
+    fault.mockRestore();
+    expect(injected).toBe(true);
+    const id = started.body.receipt.id;
+    const status = await call('get_repository_import', { importId: id });
+    expect(status.body).toMatchObject({ phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable', cloneCompleted: false });
+    expect(status.body.projectId).toBeUndefined();
+    expect((await store.get()).receipts[0]).toMatchObject({ phase: 'failed', failedAt: 'initializing', cloneCompleted: false });
+    expect(current.gitCalls).toEqual([]);
+    expect(fs.readdirSync(destination)).toEqual([]);
+    expect(await projectStore.list()).toEqual([]);
+    expect(await agentConfig.listDurable(destination)).toEqual([]);
+    expect((await start(plan)).body).toMatchObject({ status: 'existing_import', receipt: { id } });
+    expect((await call('cancel_repository_import', { importId: id, destination })).body.status).toBe('not_running');
+    expect(wakeWiredAgent).not.toHaveBeenCalled();
+  });
+
   it('keeps a terminal-notified public import owned until its full detached job settles', async () => {
     const plan = await preview();
     await start(plan);

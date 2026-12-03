@@ -673,7 +673,7 @@ export function registerAgentHandlers(): void {
   ));
 
   ipcMain.handle(IPC.AGENT.GET_CONTEXT_WINDOW_OPTIONS, withValidatedArgs(
-    [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
+    [stringArg({ minLength: 0 }), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, projectPath, orchestrator, model) => contextWindowOptionsFor(projectPath, orchestrator, model),
   ));
 

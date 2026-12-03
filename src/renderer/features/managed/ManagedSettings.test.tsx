@@ -255,11 +255,13 @@ describe('Templates page', () => {
     render(<TemplatesSettingsView />);
     fireEvent.click(await screen.findByTestId('managed-template-new'));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Lead' } });
+    vi.spyOn(window.clubhouse.agent, 'getContextWindowOptions').mockResolvedValue({ configurable: true, kind: 'tier', label: 'Context', description: 'Catalog tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] });
     // Without a CLI there is no model or effort to set.
     expect((screen.getByLabelText('Effort') as HTMLSelectElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'claude-code' } });
     await waitFor(() => expect((screen.getByLabelText('Effort') as HTMLSelectElement).disabled).toBe(false));
     fireEvent.change(screen.getByLabelText('Effort'), { target: { value: 'high' } });
+    fireEvent.change(await screen.findByLabelText('Context'), { target: { value: 'long_context' } });
     fireEvent.click(screen.getByRole('switch', { name: 'Orchestration' }));
     fireEvent.change(screen.getByLabelText('Helper selection'), { target: { value: 'fixed' } });
     const helperTemplate = screen.getByLabelText('Helper template') as HTMLSelectElement;
@@ -274,7 +276,7 @@ describe('Templates page', () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith({
       name: 'Lead', description: '', setup: { blocks: [], skills: [], mcps: [] },
       settings: {
-        orchestrator: 'claude-code', effort: 'high', helperTemplateId: 'qa', idleSleep: 30,
+        orchestrator: 'claude-code', effort: 'high', contextWindow: 'long_context', helperTemplateId: 'qa', idleSleep: 30,
         orchestration: { orchestrate: true, autoHelpers: true, control: 'ask-everything', connectToDispatcher: false },
       },
     }));

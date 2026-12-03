@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as agentConfig from '../agent-config';
 import { carryPersonaOrchestration, setOrchestrationPolicy } from '../orchestration-policy';
 import { resolveOrchestrator } from '../agent-system';
+import { contextWindowCheck } from '../context-window';
 import { legacyClubhouseModeEnabled, materializedDefaults, materializedInstructions, type MaterializedDefaults } from './legacy-migration';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { MANAGED_WILDCARDS } from '../../../shared/wildcard-replacer';
@@ -102,10 +103,11 @@ function createAgentRecord(projectPath: string, input: CreateManagedAgentInput, 
   const args: Parameters<typeof agentConfig.createDurable> = [
     projectPath, input.name, input.color, settings.model, true, settings.orchestrator, settings.access ?? settings.freeAgentMode,
   ];
-  if (input.deferDispatcherConnection || input.creationRequestId) {
+  if (input.deferDispatcherConnection || input.creationRequestId || settings.contextWindow) {
     args[10] = {
       ...(input.deferDispatcherConnection && { connectToDispatcher: false }),
       ...(input.creationRequestId && { creationRequestId: input.creationRequestId }),
+      ...(settings.contextWindow && { contextWindow: settings.contextWindow }),
     };
   }
   return agentConfig.createDurable(...args);
@@ -132,6 +134,7 @@ export async function applyManagedSettings(
   if (settings.orchestrator !== undefined) updates.orchestrator = settings.orchestrator;
   if (settings.model !== undefined) updates.model = settings.model;
   if (settings.effort !== undefined) updates.effort = settings.effort;
+  if (settings.contextWindow !== undefined) updates.contextWindow = settings.contextWindow;
   if (settings.sandbox !== undefined) updates.sandbox = settings.sandbox;
   if (settings.approvalPolicy !== undefined) updates.approvalPolicy = settings.approvalPolicy;
   if (settings.access !== undefined) updates.access = settings.access;
@@ -195,13 +198,32 @@ export async function prepareManagedAgentCreation(projectPath: string, input: Cr
     : base?.setup ?? { blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] };
   checkAccess?.(accessWithResolvedExecutionPolicy(newAgentLevel(projectPath, settings.access ?? settings.freeAgentMode), settings), namesAccess(input.settings) ? 'settings' : namesAccess(base?.settings) ? 'template' : 'default');
   settings.orchestrator = await availableOrchestrator(projectPath, settings.orchestrator);
+  await validateCreationContext(projectPath, settings);
   return { settings, setup };
+}
+
+async function validateCreationContext(projectPath: string, settings: ManagedTemplateSettings): Promise<void> {
+  if (settings.contextWindow == null) return;
+  if (typeof settings.contextWindow !== 'string' || !settings.contextWindow) throw new ManagedError('invalid', 'Context must be a choice offered by the selected CLI and model. Nothing was created.');
+  const checked = await contextWindowCheck(projectPath, settings.orchestrator, settings.model && settings.model !== 'default' ? settings.model : undefined, settings.contextWindow);
+  if (checked.state !== 'ok') throw new ManagedError('invalid', `Context choice was not confirmed. ${checked.message} Nothing was created.`);
+}
+
+/** Verify persisted desired state; this is not evidence of provider activation or a runtime numeric limit. */
+async function confirmCreationContext(projectPath: string, config: DurableAgentConfig, choice: string | null | undefined) {
+  if (!choice) return;
+  assertHandoffControlAuthority(); await agentConfig.flushAgentConfig(projectPath); assertHandoffControlAuthority();
+  const primary = await agentConfig.peekDurableConfigsChecked(projectPath, { strict: true });
+  const rows = primary.agents.filter(a => a.id === config.id && a.createdAt === config.createdAt);
+  assertHandoffControlAuthority();
+  if (!primary.readable || rows.length !== 1 || rows[0].contextWindow !== choice) throw new ManagedError('failed', 'The requested Context choice could not be confirmed in the durable record.');
 }
 
 export async function createManagedAgent(projectPath: string, input: CreateManagedAgentInput, checkAccess?: NewAgentAccessCheck, prepared?: PreparedManagedCreation): Promise<DurableAgentConfig> {
   if (input.managed === false) return createPlainAgent(projectPath, input, checkAccess);
   const service = managedAgents();
   const { settings, setup } = prepared ?? await prepareManagedAgentCreation(projectPath, input, checkAccess);
+  if (prepared) await validateCreationContext(projectPath, settings);
   if (prepared) checkAccess?.(accessWithResolvedExecutionPolicy(newAgentLevel(projectPath, settings.access ?? settings.freeAgentMode), settings), 'settings');
   // Managed agents always get their own folder: a worktree in a git project, a plain folder otherwise.
   // Only the setup goes in it, delivered at start: never the project's legacy agent defaults (#3243).
@@ -220,6 +242,7 @@ export async function createManagedAgent(projectPath: string, input: CreateManag
     };
     if (Object.keys(rest).length > 0) await applyManagedSettings(projectPath, config.id, rest,
       input.preserveOnFailure ? agentConfig.durableCreationPrecondition() : undefined);
+    await confirmCreationContext(projectPath, config, settings.contextWindow);
     if (input.preserveOnFailure) await agentConfig.finishImportedCreation(projectPath, config.id);
   } catch (err) {
     // Leave no half-made agent: it has no setup, so remove it with the folder and branch it was just given.
@@ -242,6 +265,7 @@ async function createPlainAgent(projectPath: string, input: CreateManagedAgentIn
   if (settings.freeAgentMode !== undefined && typeof settings.freeAgentMode !== 'boolean') throw new ManagedError('invalid', 'freeAgentMode must be true or false.');
   checkAccess?.(accessWithResolvedExecutionPolicy(newAgentLevel(projectPath, settings.access ?? settings.freeAgentMode), settings), namesAccess(settings) ? 'settings' : 'default');
   const orchestrator = await availableOrchestrator(projectPath, settings.orchestrator);
+  await validateCreationContext(projectPath, { ...settings, orchestrator });
   const config = await createAgentRecord(projectPath, input, { ...settings, orchestrator });
   if (hasExecutionPolicy(settings) || (settings.orchestration && Object.keys(settings.orchestration).length > 0)) {
     try {
@@ -256,6 +280,7 @@ async function createPlainAgent(projectPath: string, input: CreateManagedAgentIn
       throw err;
     }
   }
+  await confirmCreationContext(projectPath, config, settings.contextWindow);
   return (await agentConfig.getDurableConfig(projectPath, config.id)) ?? config;
 }
 
@@ -794,12 +819,12 @@ async function undoSwitch(agent: DurableAgentConfig, made: string[], backup: str
  * agent's own model before the switch.
  */
 export function settingsForConvert(currentCli: string, settings: ManagedTemplateSettings, agentModel?: string): ManagedTemplateSettings {
-  const { orchestrator, model, effort, ...rest } = settings;
+  const { orchestrator, model, effort, contextWindow, ...rest } = settings;
   const sameCli = !orchestrator || orchestrator === currentCli;
   const modelApplied = model !== undefined && sameCli;
   const norm = (m: string | undefined) => (m && m !== 'default' ? m : 'default');
   const runsTemplateModel = sameCli && norm(modelApplied ? model : agentModel) === norm(model);
-  return { ...rest, ...(modelApplied && { model }), ...(effort !== undefined && runsTemplateModel && { effort }) };
+  return { ...rest, ...(modelApplied && { model }), ...(effort !== undefined && runsTemplateModel && { effort }), ...(contextWindow !== undefined && runsTemplateModel && { contextWindow }) };
 }
 
 /** Copy the agent's MCP file aside in its folder before the first managed start overwrites it (D54). */

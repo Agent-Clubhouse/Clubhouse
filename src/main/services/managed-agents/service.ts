@@ -20,6 +20,7 @@ import { auditChanged, auditChanges, currentSettingsOrigin, withSettingsSurface 
 import { appLog } from '../log-service';
 import type { AssetPayload, AssetSource, BlockAssetPayload, CatalogEntry, McpAssetPayload, SkillAssetPayload } from '../../../shared/asset-catalog-types';
 import type { DurableAgentConfig } from '../../../shared/types';
+import { formatContextChoice } from '../../../shared/context-window';
 import { isEffortValue } from '../../../shared/agent-helpers';
 import { normalizeIdleSleep } from '../../../shared/idle-sleep';
 import { validateOrchestrationPatch } from '../../../shared/orchestration-policy';
@@ -1453,6 +1454,7 @@ export function settingsOf(agent: DurableAgentConfig, projectPath?: string, gran
     ...(agent.orchestrator && { orchestrator: agent.orchestrator }),
     ...(agent.model && { model: agent.model }),
     ...(agent.effort && { effort: agent.effort }),
+    ...(agent.contextWindow && { contextWindow: agent.contextWindow }),
     ...(agent.sandbox && { sandbox: agent.sandbox }),
     ...(agent.approvalPolicy && { approvalPolicy: agent.approvalPolicy }),
     ...((agent.access !== undefined || agent.freeAgentMode !== undefined) && { access: agentAccess(agent, projectPath) }),
@@ -1469,13 +1471,14 @@ export function settingsOf(agent: DurableAgentConfig, projectPath?: string, gran
  */
 export function templateSettingsToKeep(settings: ManagedTemplateSettings): ManagedTemplateSettings {
   validateExecutionPolicy(settings);
-  const { effort, idleSleep, helperTemplateId, grants, sandbox, approvalPolicy, ...rest } = settings;
+  const { effort, contextWindow, idleSleep, helperTemplateId, grants, sandbox, approvalPolicy, ...rest } = settings;
   const out: ManagedTemplateSettings = withAccess({ ...rest }, getPermissionMode());
   if (sandbox != null) out.sandbox = sandbox;
   if (approvalPolicy != null) out.approvalPolicy = approvalPolicy;
   const kept = normalizeTemplateGrants(grants);
   if (kept?.length) out.grants = kept;
   if (isEffortValue(effort)) out.effort = effort;
+  if (typeof contextWindow === 'string' && contextWindow) out.contextWindow = contextWindow;
   const idle = normalizeIdleSleep(idleSleep);
   if (idle !== 'inherit') out.idleSleep = idle;
   if (typeof helperTemplateId === 'string' && helperTemplateId && helperTemplateId.length <= 128) out.helperTemplateId = helperTemplateId;
@@ -1492,12 +1495,13 @@ function settingLabel(value: unknown): string {
 }
 
 function labelerFor(templateName: (id: string) => string | undefined): SettingLabeler {
-  const unset: Record<string, string> = { effort: 'CLI default', idleSleep: 'app default', helperTemplateId: 'app default' };
+  const unset: Record<string, string> = { effort: 'CLI default', contextWindow: 'CLI default', idleSleep: 'app default', helperTemplateId: 'app default' };
   return (key, value) => {
     if ((value === undefined || value === null) && unset[key]) return unset[key];
     // A template without a level gives agents the Default access (#2998), as creation does.
     if (key === 'access' && (value === undefined || value === null)) return `${accessLabel(getDefaultAccess())} (Default access)`;
     if (key === 'helperTemplateId' && typeof value === 'string') return templateName(value) ?? value;
+    if (key === 'contextWindow' && typeof value === 'string') return `${formatContextChoice(value)} (saved for next start)`;
     if (key === 'idleSleep' && typeof value === 'number') return `${value} min`;
     if (key === 'access' && isAccessLevel(value)) return accessLabel(value);
     if (key.startsWith('grants.')) return value === 'allow' ? 'Allow' : value === 'ask' ? 'Ask first' : value === 'off' ? 'Off' : 'default';
@@ -1512,6 +1516,7 @@ function flattenSettings(settings: ManagedTemplateSettings): Record<string, unkn
   if (settings.orchestrator !== undefined) out.orchestrator = settings.orchestrator;
   if (settings.model !== undefined) out.model = settings.model;
   if (settings.effort !== undefined && settings.effort !== null) out.effort = settings.effort;
+  if (settings.contextWindow != null) out.contextWindow = settings.contextWindow;
   const access = withAccess(settings, getPermissionMode()).access;
   if (access !== undefined) out.access = access;
   for (const [k, v] of Object.entries(settings.orchestration ?? {})) out[`orchestration.${k}`] = v;
@@ -1555,6 +1560,7 @@ function mergeSetting(out: ManagedTemplateSettings, from: ManagedTemplateSetting
   else if (key === 'approvalPolicy') out.approvalPolicy = from.approvalPolicy ?? null;
   else if (key === 'model') out.model = from.model ?? 'default';
   else if (key === 'effort') out.effort = from.effort ?? null;
+  else if (key === 'contextWindow') out.contextWindow = from.contextWindow ?? null;
   else if (key === 'access') out.access = withAccess(from, getPermissionMode()).access ?? getDefaultAccess();
   else if (key === 'idleSleep') out.idleSleep = from.idleSleep ?? null;
   else if (key === 'helperTemplateId') out.helperTemplateId = from.helperTemplateId ?? null;
@@ -1565,10 +1571,12 @@ function mergeSetting(out: ManagedTemplateSettings, from: ManagedTemplateSetting
 export function pushSettings(agent: DurableAgentConfig, current: ManagedTemplateSettings, next: ManagedTemplateSettings, changes: ManagedTemplateChange[]): ManagedTemplateSettings {
   const settings: ManagedTemplateSettings = {};
   for (const change of changes) {
-    if (change.kind === 'setting' && change.key !== 'effort') mergeSetting(settings, next, change.key, current);
+    if (change.kind === 'setting' && change.key !== 'effort' && change.key !== 'contextWindow') mergeSetting(settings, next, change.key, current);
   }
   const effort = effortOutcome(agent, changes, next);
   if (effort.send !== undefined) settings.effort = effort.send;
+  const context = contextOutcome(agent, changes, next);
+  if (context.send !== undefined) settings.contextWindow = context.send;
   return settings;
 }
 
@@ -1635,6 +1643,7 @@ export function checkTemplateSettings(raw: unknown): ManagedTemplateSettings {
   const bad = (what: string): never => { throw new ManagedError('invalid', `The template's ${what}. Nothing was changed.`); };
   if (s.orchestrator !== undefined && (typeof s.orchestrator !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(s.orchestrator))) bad('CLI isn\'t a CLI id');
   if (s.model !== undefined && (typeof s.model !== 'string' || !s.model || s.model.length > 200)) bad('model isn\'t a model id');
+  if (s.contextWindow != null && (typeof s.contextWindow !== 'string' || !s.contextWindow)) bad('contextWindow must be an offered Context choice id or null');
   if (s.effort !== undefined && s.effort !== null && !isEffortValue(s.effort)) bad('effort isn\'t an effort level such as low, medium or high');
   if (s.freeAgentMode !== undefined && typeof s.freeAgentMode !== 'boolean') bad('freeAgentMode must be true or false');
   if (s.access !== undefined && !isAccessLevel(s.access)) bad(`access isn't one of ${ACCESS_LEVELS.join(', ')}`);
@@ -1686,16 +1695,38 @@ function effortOutcome(agent: DurableAgentConfig, changes: ManagedTemplateChange
   return { resets };
 }
 
+/** Context values belong to the template's effective CLI/model, as durable settings do. */
+function contextOutcome(agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings): { send?: string | null; skipped?: string; resets: boolean } {
+  const has = (key: string) => changes.some(c => c.kind === 'setting' && c.key === key && !c.followsModel);
+  const cli = has('orchestrator') && next.orchestrator ? next.orchestrator : agent.orchestrator;
+  const cliChanged = (cli ?? '') !== (agent.orchestrator ?? '');
+  const model = has('model') ? modelOf(next.model) : cliChanged ? 'default' : modelOf(agent.model);
+  const fits = (!next.orchestrator || next.orchestrator === cli) && model === modelOf(next.model);
+  if (has('contextWindow') && next.contextWindow == null) return { send: null, resets: cliChanged };
+  if (next.contextWindow && (has('contextWindow') || cliChanged || model !== modelOf(agent.model))) {
+    return fits ? { send: next.contextWindow, resets: cliChanged }
+      : { resets: cliChanged, skipped: 'Context not applied: it runs another CLI or model' };
+  }
+  return { resets: cliChanged };
+}
+
 /** A pushed model or CLI change with no effort edit: say what happens to the effort. */
 function withEffortFollowingModel(changes: ManagedTemplateChange[], next: ManagedTemplateSettings, label: SettingLabeler): ManagedTemplateChange[] {
   const touchesModel = changes.some((c) => c.kind === 'setting' && (c.key === 'model' || c.key === 'orchestrator'));
   const effortEdited = changes.some((c) => c.kind === 'setting' && c.key === 'effort');
+  if (touchesModel && next.contextWindow && !changes.some(c => c.kind === 'setting' && c.key === 'contextWindow')) {
+    changes = [...changes, { kind: 'setting', key: 'contextWindow', from: 'rechecked for the new CLI/model', to: label('contextWindow', next.contextWindow), followsModel: true }];
+  }
   if (!touchesModel || effortEdited) return changes;
   // "CLI default" when the template has no effort, else its level, sent with the model.
   return [...changes, { kind: 'setting', key: 'effort', from: 'reset by the new model', to: label('effort', next.effort), followsModel: true }];
 }
 
 function pushApplies(change: ManagedTemplateChange, agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings, label: SettingLabeler, projectPath?: string): boolean {
+  if (change.kind === 'setting' && change.key === 'contextWindow') {
+    const outcome = contextOutcome(agent, changes, next);
+    return outcome.send !== undefined ? outcome.resets || label('contextWindow', outcome.send) !== label('contextWindow', agent.contextWindow) : outcome.resets && !!agent.contextWindow;
+  }
   if (change.kind !== 'setting' || change.key !== 'effort') return applies(change, agent, label, projectPath);
   const o = effortOutcome(agent, changes, next);
   if (o.send !== undefined) return o.resets || label('effort', o.send) !== label('effort', agent.effort);
@@ -1704,6 +1735,9 @@ function pushApplies(change: ManagedTemplateChange, agent: DurableAgentConfig, c
 }
 
 function describeSkipped(change: ManagedTemplateChange, agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings): string {
+  if (change.kind === 'setting' && change.key === 'contextWindow') {
+    return contextOutcome(agent, changes, next).skipped ?? (change.followsModel ? 'CLI/model unchanged, Context kept' : describeAlready(change));
+  }
   if (change.kind === 'setting' && change.key === 'effort') {
     const o = effortOutcome(agent, changes, next);
     if (o.skipped) return o.skipped;

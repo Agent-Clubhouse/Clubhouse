@@ -53,6 +53,7 @@ import type {
 // ── Concrete test subclass ────────────────────────────────────────────────
 
 class TestProvider extends BaseProvider {
+  contextCatalog<T>(opts: import('./types').ListModelsOptions | undefined, read: () => Promise<T | null>) { return this.cachedContextCatalog(opts, read); }
   readonly id = 'test-provider';
   readonly displayName = 'Test Provider';
   readonly shortName = 'TP';
@@ -560,4 +561,14 @@ describe('BaseProvider.listModels', () => {
     expect(provider.acceptsModel('default', list)).toBe(true);
     expect(provider.acceptsModel('live-b', list)).toBe(false);
   });
+});
+
+
+it('fresh Context validation cannot accept a warm catalog after authentication becomes unreadable (#4273)', async () => {
+  const p = new TestProvider();
+  const read = vi.fn<() => Promise<string | null>>().mockResolvedValueOnce('offered').mockResolvedValueOnce(null);
+  expect(await p.contextCatalog(undefined, read)).toBe('offered');
+  expect(await p.contextCatalog(undefined, read)).toBe('offered');
+  expect(await p.contextCatalog({ refresh: true }, read)).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
 });

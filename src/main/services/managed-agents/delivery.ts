@@ -168,6 +168,7 @@ export async function managedSettingsRows(service: ManagedAgentsService, agent: 
     cliName: provider?.displayName ?? agent.orchestrator,
     model: agent.model,
     effort: agent.effort,
+    contextWindow: agent.contextWindow,
     access,
     ...(agent.sandbox && { sandbox: agent.sandbox }),
     ...(agent.approvalPolicy && { approvalPolicy: agent.approvalPolicy }),

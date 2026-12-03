@@ -23,6 +23,8 @@ import {
   effortHelp, useModelEfforts,
 } from './settings-fields';
 import { AccessSelect, ControlSelect, DISPATCHER_HELP } from '../agents/helpers/OrchestrationFields';
+import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
+import { ContextWindowSelect, contextWindowHelp } from '../agents/ContextWindowField';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 
@@ -109,6 +111,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const { levelsFor, loading: effortsLoading } = useModelEfforts(cli || undefined);
   const effortLevels = cli ? levelsFor(modelValue) : [];
   const effortValue = settings.effort ?? '';
+  const contextOptions = useContextWindowOptions(!!cli, undefined, cli || undefined, modelValue === 'default' ? undefined : modelValue);
   // Access (#2761). Unset: an agent made from it starts at the Default access.
   // A template saved before #2761 may carry only the legacy flag.
   const accessValue = settingsAccess(settings);
@@ -216,7 +219,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
             id="managed-template-cli"
             className={selectClass}
             value={cli}
-            onChange={(e) => setSetting({ orchestrator: (e.target.value || undefined) as OrchestratorId | undefined, model: undefined, effort: undefined })}
+            onChange={(e) => setSetting({ orchestrator: (e.target.value || undefined) as OrchestratorId | undefined, model: undefined, effort: undefined, contextWindow: undefined })}
           >
             <option value="">Not set</option>
             {cli && !allOrchestrators.some((o) => o.id === cli) && <option value={cli}>{cli}</option>}
@@ -229,7 +232,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
             className={selectClass}
             value={modelValue}
             disabled={!cli || modelsLoading}
-            onChange={(e) => setSetting({ model: e.target.value === 'default' ? undefined : e.target.value, effort: undefined })}
+            onChange={(e) => setSetting({ model: e.target.value === 'default' ? undefined : e.target.value, effort: undefined, contextWindow: undefined })}
           >
             {modelChoices.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
           </select>
@@ -243,6 +246,10 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
             className={selectClass}
             onChange={(next) => setSetting({ effort: next || undefined })}
           />
+        </SettingsField>
+        <SettingsField label="Context" htmlFor="managed-template-context" help={cli ? contextWindowHelp(contextOptions) : 'Pick a CLI and exact model to discover Context choices.'}>
+          {cli && <ContextWindowSelect id="managed-template-context" options={contextOptions} value={settings.contextWindow ?? undefined} disabled={busy} className={selectClass} onChange={value => setSetting({ contextWindow: value ?? undefined })} />}
+          {settings.contextWindow && (!cli || contextOptions?.configurable === false) && <Button kind="quiet" onClick={() => setSetting({ contextWindow: undefined })}>Use CLI default</Button>}
         </SettingsField>
         <SettingsField
           label="Access"

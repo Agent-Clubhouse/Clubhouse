@@ -7,13 +7,13 @@
  * ChatCapabilities are hidden or disabled; nothing here checks provider ids.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isDispatcherAgent } from '../../dispatcher/dispatcherStore';
 import { DispatcherBehaviorChip } from '../../dispatcher/BehaviorChip';
 import { PendingApprovals } from '../../dispatcher/PendingApprovals';
 import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
-import { createChatViewState, useAnswering, type ChatViewState } from '../../../stores/chatStore';
+import { createChatViewState, useAnswering, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
 import { ChatHeader } from './ChatHeader';
 import { ChatHistory } from './ChatHistory';
 import { useRemoteChat } from './remote-chat';
@@ -26,8 +26,8 @@ import { DOT_LABEL, StatusDot } from '../agent-status';
 import { Button } from '../../../components/Button';
 import { useAgentReview } from '../review/useAgentReview';
 import { useAgentDetailsStore } from '../details/detailsStore';
-import { ApprovalAgentContext, InlineApprovalContext } from './InlineApproval';
-import { PermissionCard, QuestionCard } from './ApprovalDock';
+import { ApprovalAgentContext, InlineApprovalContext, InlineQuestionContext } from './InlineApproval';
+import { PermissionCard, QuestionCard, createQuestionDraft, type QuestionDraft } from './ApprovalDock';
 import { XIcon } from './icons';
 import { Composer, QueueList, TaskList, type ComposerContext, type ComposerLayout } from './Composer';
 import { contextSummary, pendingContextChoice } from '../ContextWindowField';
@@ -201,30 +201,44 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const question = selected?.kind === 'question' ? selected.request : undefined;
   // An answer sent from another view of this agent disables the card here too.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
-  const answerLocks = useRef(new Set<string>());
+  const answerLocks = useRef(new Map<string, symbol>());
+  const [questionDrafts, setQuestionDrafts] = useState<Record<string, QuestionDraft>>({});
+  const questionKey = (id: string) => JSON.stringify([agent.id, state.sessionId, id]);
+  const pinnedRef = useRef<HTMLDivElement>(null);
+  const pinnedId = useId();
+  const [questionFocus, setQuestionFocus] = useState<{ key: string; nonce: number } | null>(null);
   useEffect(() => {
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
+    setQuestionDrafts({});
+    setQuestionFocus(null);
   }, [agent.id, state.sessionId]);
   useEffect(() => {
     const ids = new Set(pending.map((p) => p.request.requestId));
-    for (const id of answerLocks.current) if (!ids.has(id)) answerLocks.current.delete(id);
+    for (const id of answerLocks.current.keys()) if (!ids.has(id)) answerLocks.current.delete(id);
     setAnswered((previous) => previous.size && [...previous].some((id) => !ids.has(id))
       ? new Set([...previous].filter((id) => ids.has(id))) : previous);
-  }, [pending]);
+    const questionKeys = new Set(state.pendingQuestions.map(request => questionKey(request.requestId)));
+    setQuestionDrafts(previous => Object.keys(previous).some(key => !questionKeys.has(key))
+      ? Object.fromEntries(Object.entries(previous).filter(([key]) => questionKeys.has(key))) : previous);
+  }, [pending, agent.id, state.sessionId]);
   // An answer goes to the request the user acted on, and only while it is still waiting. This check is as fresh as the
   // last render; the live-store check in useChatActions (stillWaiting) is the real guard, and a test covers it.
   const pendingIds = useRef(new Set<string>());
   pendingIds.current = new Set(pending.map((p) => p.request.requestId));
   const answer = async (id: string, send: () => Promise<boolean>) => {
-    if (!pendingIds.current.has(id) || answerLocks.current.has(id)) return false;
-    answerLocks.current.add(id);
-    setAnswered(new Set(answerLocks.current));
+    const current = currentSession.current;
+    if (current.agentId !== agent.id || current.sessionId !== state.sessionId
+      || actions.isSessionCurrent?.(state.sessionId) === false
+      || !pendingIds.current.has(id) || answerLocks.current.has(id)) return false;
+    const token = Symbol();
+    answerLocks.current.set(id, token);
+    setAnswered(new Set(answerLocks.current.keys()));
     let ok = false;
     try { ok = await send(); return ok; }
     finally {
-      if (!ok) { answerLocks.current.delete(id); setAnswered(new Set(answerLocks.current)); }
+      if (!ok && answerLocks.current.get(id) === token) { answerLocks.current.delete(id); setAnswered(new Set(answerLocks.current.keys())); }
     }
   };
   const respondPermission: ChatActions['respondPermission'] = (id, ...response) => answer(id, () => actions.respondPermission(id, ...response));
@@ -359,16 +373,32 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
       />
     );
   } else if (question) {
-    approval = <QuestionCard autoFocus={false} key={question.requestId} request={question} busy={questionBusy} onAnswer={answerQuestion} />;
+    const key = questionKey(question.requestId);
+    approval = <QuestionCard autoFocus={false} key={key} request={question} busy={questionBusy} onAnswer={answerQuestion}
+      draft={questionDrafts[key]} onDraftChange={update => setQuestionDrafts(previous => ({
+        ...previous, [key]: typeof update === 'function' ? update(previous[key] ?? createQuestionDraft()) : update,
+      }))} />;
   }
   const inlineApproval = (requestId: string, busy: boolean) => {
     const p = state.pendingPermissions.find((r) => r.requestId === requestId);
     if (p) return <PermissionCard autoFocus={false} busy={busy || answered.has(requestId)} key={p.requestId} request={p} agentName={agent.name} queueSize={1}
       extras={state.capabilities?.permissionExtras} plan={planForRequest(state.items, p)}
       diffs={diffsForRequest(state.items, p)} command={commandForRequest(state.items, p)} onRespond={respondPermission} />;
-    const q = state.pendingQuestions.find((r) => r.requestId === requestId);
-    return q ? <QuestionCard busy={busy || answered.has(requestId)} key={q.requestId} request={q} autoFocus={false} onAnswer={answerQuestion} /> : null;
+    return null;
   };
+  const inlineQuestion = (item: QuestionItem) => item.sessionId === state.sessionId && state.pendingQuestions.some(request => request.requestId === item.requestId)
+    ? <button type="button" aria-controls={pinnedId} className="self-start text-[12px] text-ctp-subtext0 hover:text-ctp-text" onClick={() => {
+      if (currentSession.current.agentId !== agent.id || currentSession.current.sessionId !== state.sessionId) return;
+      selectRequest(item.requestId);
+      setQuestionFocus(previous => ({ key: questionKey(item.requestId), nonce: (previous?.nonce ?? 0) + 1 }));
+    }}>Go to question</button> : null;
+  useEffect(() => {
+    if (question && questionFocus?.key === questionKey(question.requestId)) {
+      pinnedRef.current?.querySelector<HTMLElement>('[data-testid="chat-question"]')?.focus({ preventScroll: true });
+      pinnedRef.current?.querySelector<HTMLElement>('[data-testid="chat-question-current"]')?.scrollIntoView?.({ block: 'nearest' });
+      setQuestionFocus(null);
+    }
+  }, [questionFocus, question?.requestId, agent.id, state.sessionId]);
   const dock = (
       <>
         <PlanHandoff state={state} onImplement={onImplement} />
@@ -454,6 +484,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           {/* Canvas cards stay quiet: the focused view announces replies, not every card on the board. */}
           <ApprovalAgentContext.Provider value={agent.id}>
           <InlineApprovalContext.Provider value={inlineApproval}>
+          <InlineQuestionContext.Provider value={inlineQuestion}>
           <ChatStream
             state={state}
             agentName={agent.name}
@@ -466,6 +497,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
             debugMarks={debugMarks}
             emptyState={dispatcherIntro}
           />
+          </InlineQuestionContext.Provider>
           </InlineApprovalContext.Provider>
           </ApprovalAgentContext.Provider>
           {/* Only the approval scrolls inside its cap. Composer menus can still open upward. */}
@@ -491,12 +523,11 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                 // A permission card keeps its answers at the bottom and scrolls its request inside itself, which is capped to the same height
                 // as a question, plus the card's footer; the dock may take more of the column then, so the chat shrinks before the request text does (#3606).
                 // A question scrolls here.
-                <div className={`min-h-0 overflow-y-auto flex-shrink ${permission ? 'flex flex-col' : 'max-h-[min(40vh,320px)]'}`} data-testid="chat-pinned-approval">
-                  <div className="flex-shrink-0 flex items-center gap-2 py-0.5 text-[12px] text-ctp-subtext0">
-                    <span role="status">{pending.length} pending</span>
+                <div ref={pinnedRef} id={pinnedId} className={`min-h-0 overflow-y-auto flex-shrink ${permission ? 'flex flex-col' : 'max-h-[min(40vh,320px)]'}`} data-testid="chat-pinned-approval">
+                  <div className="flex-shrink-0 flex flex-wrap items-center gap-2 py-0.5 text-[12px] text-ctp-subtext0">
+                    <span role="status">{pending.length} pending{pending.length > 1 ? `; showing ${selectedIndex + 1} of ${pending.length}` : ''}</span>
                     {pending.length > 1 && <>
                       <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequest(pending[selectedIndex - 1].request.requestId)}>Previous request</button>
-                      <span>{selectedIndex + 1} of {pending.length}</span>
                       <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequest(pending[selectedIndex + 1].request.requestId)}>Next request</button>
                     </>}
                     <button type="button" className="ml-auto" onClick={() => {

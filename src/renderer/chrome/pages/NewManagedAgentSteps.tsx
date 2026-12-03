@@ -22,6 +22,8 @@ import { AccessSelect, ControlSelect, DISPATCHER_HELP } from '../../features/age
 import { controlHelp } from '../../features/agents/helpers/helper-model';
 import { useDispatcherConnection } from '../../features/dispatcher/useDispatcherEnabled';
 import { useEffectiveOrchestrators } from '../../hooks/useEffectiveOrchestrators';
+import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
+import { ContextWindowSelect, contextWindowHelp } from '../../features/agents/ContextWindowField';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useAgentStore } from '../../stores/agentStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
@@ -226,7 +228,7 @@ function useManagedAgents(): { list: CopyCandidate[] | null } {
 }
 
 /** What Copy another agent reads from the picked agent's durable config, besides what the agent list has. */
-type CopiedSettings = Pick<ManagedTemplateSettings, 'access' | 'orchestration' | 'effort' | 'idleSleep' | 'helperTemplateId' | 'grants'>;
+type CopiedSettings = Pick<ManagedTemplateSettings, 'access' | 'orchestration' | 'effort' | 'contextWindow' | 'idleSleep' | 'helperTemplateId' | 'grants'>;
 
 export function copySeed(c: { agent: Agent; setup: SetupDraft; orchestration?: OrchestrationPolicyConfig; config?: CopiedSettings }): BuilderSeed {
   const orchestration = c.config?.orchestration ?? c.orchestration;
@@ -241,6 +243,7 @@ export function copySeed(c: { agent: Agent; setup: SetupDraft; orchestration?: O
       ...(access && { access }),
       ...(orchestration && { orchestration: { ...orchestration } }),
       ...(c.config?.effort && { effort: c.config.effort }),
+      ...(c.config?.contextWindow && { contextWindow: c.config.contextWindow }),
       ...(c.config?.idleSleep && { idleSleep: c.config.idleSleep }),
       ...(c.config?.helperTemplateId && { helperTemplateId: c.config.helperTemplateId }),
       ...(c.config?.grants?.length && { grants: c.config.grants }),
@@ -264,6 +267,7 @@ async function copiedSettingsOf(c: CopyCandidate): Promise<CopiedSettings | unde
       ...(config.access && { access: config.access }),
       ...(config.orchestration && { orchestration: config.orchestration }),
       ...(config.effort && { effort: config.effort }),
+      ...(config.contextWindow && { contextWindow: config.contextWindow }),
       ...(config.idleSleep !== undefined && { idleSleep: config.idleSleep }),
       ...(config.helperTemplateId && { helperTemplateId: config.helperTemplateId }),
     };
@@ -336,6 +340,7 @@ export interface BuilderDraft {
   helperLimit: string;
   /** Empty: the CLI's default. */
   effort: string;
+  contextWindow: string;
   idleSleep: AgentIdleSleep;
   /** Unset: the app setting. */
   autoHelpers?: boolean;
@@ -360,6 +365,7 @@ export function draftFromSeed(seed: BuilderSeed): BuilderDraft {
     orchestrate: !!o.orchestrate,
     helperLimit: String(o.maxHelpers ?? DEFAULT_MAX_HELPERS),
     effort: seed.settings.effort ?? '',
+    contextWindow: seed.settings.contextWindow ?? '',
     idleSleep: normalizeIdleSleep(seed.settings.idleSleep),
     ...(o.autoHelpers !== undefined && { autoHelpers: o.autoHelpers }),
     ...(o.connectToDispatcher !== undefined && { connectToDispatcher: o.connectToDispatcher }),
@@ -390,8 +396,9 @@ export function builderSettings(draft: BuilderDraft, seed: BuilderSeed, opts: { 
   if (draft.access !== undefined) orchestration.access = draft.access;
   return {
     orchestrator: opts.orchestrator,
-    ...(draft.model !== 'default' && { model: draft.model }),
+    ...(draft.model !== 'default' ? { model: draft.model } : seed.settings.model ? { model: 'default' } : {}),
     ...(draft.effort && { effort: draft.effort }),
+    ...((draft.contextWindow || seed.settings.contextWindow) && { contextWindow: draft.contextWindow || null }),
     // A CLI without permission support starts at Ask first, whatever the draft says.
     access: opts.supportsPermissions ? draft.agentAccess ?? opts.defaultAccess : 'ask',
     orchestration,
@@ -446,6 +453,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
     : modelOptions;
   const { levelsFor, loading: effortsLoading } = useModelEfforts(resolvedOrchestrator, projectPath);
   const effortLevels = levelsFor(model);
+  const contextOptions = useContextWindowOptions(true, projectPath, resolvedOrchestrator, model === 'default' ? undefined : model);
   const { show: showDispatcher } = useDispatcherConnection();
   const settings = builderSettings(draft, seed, { orchestrator: resolvedOrchestrator, supportsPermissions, defaultAccess, limit });
 
@@ -487,7 +495,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
               <select
                 id="new-agent-builder-orchestrator"
                 value={resolvedOrchestrator}
-                onChange={(e) => change({ orchestrator: e.target.value, model: 'default', effort: '' })}
+                onChange={(e) => change({ orchestrator: e.target.value, model: 'default', effort: '', contextWindow: '' })}
                 className={`${selectClass} w-40`}
               >
                 {cliChoices.map((o) => {
@@ -495,7 +503,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
                   return <option key={o.id} value={o.id}>{o.displayName}{a && !a.available ? ' (not found)' : ''}</option>;
                 })}
               </select>
-              <select aria-label="Model" value={model} disabled={modelsLoading} onChange={(e) => change({ model: e.target.value, effort: '' })} className={`${selectClass} w-[120px]`}>
+              <select aria-label="Model" value={model} disabled={modelsLoading} onChange={(e) => change({ model: e.target.value, effort: '', contextWindow: '' })} className={`${selectClass} w-[120px]`}>
                 {modelsLoading ? <option value={model}>Loading…</option> : modelChoices.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
               </select>
             </SettingRow>
@@ -511,6 +519,10 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
             </SettingRow>
             <SettingRow label="Workspace" help="Clubhouse managed agents always get their own worktree and branch, or their own folder outside git.">
               <span className="text-[13px] text-ctp-text">Its own worktree and branch</span>
+            </SettingRow>
+            <SettingRow label="Context" htmlFor="new-agent-builder-context" help={contextWindowHelp(contextOptions)}>
+              <ContextWindowSelect id="new-agent-builder-context" options={contextOptions} value={draft.contextWindow || undefined} className={selectClass} disabled={busy} onChange={value => change({ contextWindow: value ?? '' })} />
+              {draft.contextWindow && contextOptions?.configurable === false && <Button kind="quiet" onClick={() => change({ contextWindow: '' })}>Use CLI default</Button>}
             </SettingRow>
             <SettingRow
               label="Access"
