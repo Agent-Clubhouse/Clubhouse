@@ -18,8 +18,10 @@ const NOTES = '# New Features\n- Added a thing\n\n# Bug Fixes\n- Fixed a thing';
 const BUMP_BODY = `Release: Big Release\n\n${NOTES}\n`;
 
 it('preserves the repository beta running-log example through extraction and manifests', () => {
+  // The repository skill is the input artifact whose published example must survive extraction.
+  // eslint-disable-next-line no-restricted-syntax
   const skill = fs.readFileSync(path.resolve('.clubhouse/parts/skills/prepare-beta/SKILL.md'), 'utf8');
-  const body = skill.split('   ```markdown\n')[1].split('   ```')[0].replace(/^   /gm, '');
+  const body = skill.split('   ```markdown\n')[1].split('   ```')[0].replace(/^ {3}/gm, '');
   const parsed = parsePrBody(body);
   expect(validateNotes(parsed.notes)).toEqual([]);
   expect(parsed.notes).toContain('## New in this beta');
