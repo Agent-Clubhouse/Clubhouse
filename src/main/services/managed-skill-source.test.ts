@@ -15,7 +15,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: fixture.deny }));
 vi.mock('./free-agent-settings', () => ({ accessForNewAgent: fixture.deny, agentAccess: fixture.deny, getPermissionMode: () => false, getDefaultAccess: () => 'ask' }));
 vi.mock('./orchestration-policy', () => ({ carryPersonaOrchestration: fixture.deny, setOrchestrationPolicy: fixture.deny }));
-vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn(), currentSettingsOrigin: () => ({ surface: 'ui' }) }));
+vi.mock('./settings-audit', async original => ({ ...await original<typeof import('./settings-audit')>(), auditChanged: vi.fn(), auditChanges: vi.fn() }));
 vi.mock('./managed-agents/legacy-migration', () => ({ legacyClubhouseModeEnabled: () => false, materializedDefaults: fixture.deny, materializedInstructions: fixture.deny }));
 vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: vi.fn() }));
 vi.mock('./managed-agents', () => ({ managedAgents: fixture.deny }));
@@ -30,6 +30,7 @@ import { clearAgentConfigCache, getDurableConfig, setManagedSetup, peekDurableCo
 import { CLUBHOUSE_MCP_PART_ID } from '../../shared/managed-agents-types';
 import { HostOperationError } from './annex-host-operations';
 import type { ManagedPartTarget } from '../../shared/remote-managed-parts';
+import { withSettingsSurface } from './settings-audit';
 let root: string, primary: string, catalogDir: string, stateDir: string, id: string, skillId: string, active: boolean, catalog: AssetCatalogStore, local: ManagedAgentsService;
 let captured: Awaited<ReturnType<ReturnType<typeof createManagedSkillSource>>> | undefined;
 const current = () => { if (!active) throw new HostOperationError('managed_skills_authorization_revoked'); };
@@ -116,4 +117,62 @@ it('keeps target retirement in the skill error domain after the original read le
   const source = await prepare(); await source.close();
   await updateDurableConfig(root, id, { mission: 'Later local mission' }); await configFlush(root);
   expect(() => source.publicationCurrent()).toThrow('managed_skills_stale');
+});
+
+
+it.each(['create', 'update', 'fork'] as const)('independent review: a legitimate paired human %s reaches the native catalog writer', async action => {
+  const source = await prepare(action === 'create' ? { projectId: 'project', agentId: id } : target());
+  source.validate(action, action === 'fork' ? undefined : draft);
+  const outcome = await withSettingsSurface('annex_desktop', 'original-paired-human-fingerprint', () => source.apply(action, action === 'fork' ? undefined : draft, current));
+  expect(outcome).toMatchObject({ applied: true, result: { complete: true, catalog: 'committed' } });
+});
+
+it.each(['sandbox', 'approvalPolicy'] as const)('independent review: skill fork refuses corrupt saved %s even with a flushed warm cache', async axis => {
+  await updateDurableConfig(root, id, { mission: 'Warm cache fixture' }); await configFlush(root);
+  expect(peekCachedDurableConfig(root, id)?.sandbox).toBe('workspace-write');
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); rows[0][axis] = null;
+  await fsp.writeFile(primary, JSON.stringify(rows));
+  const before = await fsp.readFile(primary, 'utf8'), catalogBefore = await catalog.read();
+  let outcome: unknown;
+  try { const source = await prepare(); outcome = await source.apply('fork', undefined, current); }
+  catch (error) { if (!(error instanceof HostOperationError)) throw error; outcome = { applied: false }; }
+  expect.soft(outcome).toMatchObject({ applied: false });
+  expect.soft(await fsp.readFile(primary, 'utf8')).toBe(before);
+  expect(await catalog.read()).toEqual(catalogBefore);
+});
+
+it.each(['sandbox', 'approvalPolicy'] as const)('independent review: back-to-shared refuses corrupt saved %s even with a warm cache', async axis => {
+  const first = await prepare(), made = await first.apply('fork', undefined, current);
+  expect(made.result?.complete).toBe(true);
+  const copy = made.result!.partId!;
+  await first.close(); await configFlush(root);
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); rows[0][axis] = null;
+  await fsp.writeFile(primary, JSON.stringify(rows));
+  const before = await fsp.readFile(primary, 'utf8');
+  let outcome: unknown;
+  try { const source = await prepare(target(copy)); outcome = await source.apply('back_to_shared', undefined, current); }
+  catch (error) { if (!(error instanceof HostOperationError)) throw error; outcome = { applied: false }; }
+  expect.soft(outcome).toMatchObject({ applied: false });
+  expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+});
+
+it('independent review: revocation during a Windows rename retry preserves the original selection', async () => {
+  const source = await prepare(), before = await fsp.readFile(primary, 'utf8');
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  let attempted = 0;
+  vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
+    if (String(to) === primary) { attempted++; active = false; throw Object.assign(new Error('Sharing fixture'), { code: 'EPERM' }); }
+    return actual.rename(from, to);
+  });
+  try {
+    const outcome = await source.apply('fork', undefined, current);
+    expect(outcome).toMatchObject({ applied: true, result: { complete: false, catalog: 'committed', selection: 'unknown' } });
+    expect(attempted).toBe(1);
+    expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+    vi.mocked(fsp.rename).mockImplementation(actual.rename);
+    await updateDurableConfig(root, id, { mission: 'After retry refusal' }); await configFlush(root);
+    expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ mission: 'After retry refusal', managed: { skills: [skillId] } });
+  } finally { Object.defineProperty(process, 'platform', platform); }
 });

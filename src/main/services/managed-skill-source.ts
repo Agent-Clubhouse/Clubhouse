@@ -1,4 +1,5 @@
 /** Native skill Builder operations on fixed host files. No installation, provider or process actions. */
+import { validateStoredExecutionPolicy } from '../../shared/execution-policy';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { DurableAgentConfig } from '../../shared/types';
@@ -81,6 +82,15 @@ export function createManagedSkillSource(overrides: Partial<ManagedSkillSourceDe
       const cache = deps.cached(selected.projectPath); if (cache.state === 'too_large') return fail('unavailable');
       let expected = structuredClone(cache.state === 'loaded' ? cache.agents : primary.value) as DurableAgentConfig[];
       let sameEntry = cache.state === 'loaded' ? cache.sameEntry : undefined, setupAccepted = false, healthy = true;
+      // Selection writes retain execution settings: validate the saved primary
+      // before preferring a warm snapshot, and validate the resulting snapshot too.
+      const selectionPolicies = () => {
+        const rows = Array.isArray(primary.value) ? primary.value.filter(a => record(a) && a.id === target.agentId && a.createdAt === selected.agent.createdAt) : [];
+        const resulting = expected.find(a => a.id === target.agentId && a.createdAt === selected.agent.createdAt);
+        if (rows.length !== 1 || !record(rows[0]) || !resulting) return fail('unavailable');
+        try { validateStoredExecutionPolicy(rows[0]); validateStoredExecutionPolicy(resulting); }
+        catch { /* telemetry-exempt: no saved content is echoed in a policy refusal. */ return fail('unavailable'); }
+      };
       const targetCurrent = () => {
         if (!setupAccepted) selectedTargetCurrent();
         primary.namespaceCurrent();
@@ -99,6 +109,7 @@ export function createManagedSkillSource(overrides: Partial<ManagedSkillSourceDe
       const revision = hash([selected.revision, catalog.signature, metadata.signature, content?.signature, primary.signature, expected]);
       return { revision, part, consumers, templates, selected: !!target.partId && selected.setup.skills.includes(target.partId), publicationCurrent, close: selected.close,
         validate(action: ManagedPartAction, draft?: ManagedSkillDraft) {
+          if (action !== 'update') selectionPolicies();
           if (action === 'create' && part || action !== 'create' && !part || action === 'update' && part?.builtin || action === 'back_to_shared' && !part?.forkedFrom) return fail('invalid');
           if (action === 'create' || action === 'update') {
             if (!draft) return fail('invalid');
@@ -111,10 +122,11 @@ export function createManagedSkillSource(overrides: Partial<ManagedSkillSourceDe
           return { name: part!.name, description: part!.description, content: part!.content };
         },
         async apply(action: ManagedPartAction, draft: ManagedSkillDraft | undefined, fence: () => void) {
+          if (action !== 'update') selectionPolicies();
           const svc = deps.service();
           let touched = false, accepted = false, metadataSaved = false, setupChecked = false, partId = target.partId;
           let expectedSetup = selected.setup;
-          const check = () => { fence(); projectCurrent(); effectCurrent(); };
+          const check = () => { fence(); projectCurrent(); effectCurrent(); if (action !== 'update') selectionPolicies(); };
           const result = (complete: boolean): ManagedPartResult => ({ ...(partId && { partId }), complete,
             catalog: accepted ? 'committed' : touched ? 'unknown' : 'not_changed', metadata: metadataSaved ? 'saved' : action === 'back_to_shared' ? 'not_changed' : 'unknown',
             selection: action === 'update' ? 'not_requested' : 'unknown' });
