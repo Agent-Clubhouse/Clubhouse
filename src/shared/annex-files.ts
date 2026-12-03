@@ -83,6 +83,19 @@ export function remoteLargeSaveUnavailableReason(reason: string | undefined): st
   if (reason === 'linux_staging_disk_full') return 'The Linux host has no available staging space';
   if (reason === 'linux_native_io_failed') return 'The Linux host could not safely complete native file I/O';
   if (reason === 'unsupported_linux_metadata_visibility') return 'This Linux host cannot verify all file permissions and attributes needed for a safe large save';
+  if (reason === 'unsupported_windows_reparse_point') return 'A Windows file path component cannot be safely opened without following reparse points';
+  if (reason === 'unsupported_windows_metadata_capture_failed') return 'The Windows host could not read all visible file permissions and attributes';
+  if (reason === 'unsupported_windows_metadata_restore_failed' || reason === 'unsupported_windows_metadata_restore_mismatch') return 'The Windows host could not preserve every visible permission and attribute';
+  if (reason === 'unsupported_windows_named_streams' || reason === 'unsupported_windows_stream_enumeration') return 'The Windows host could not verify or preserve the named streams for this file';
+  if (reason === 'unsupported_windows_extended_attributes') return 'The Windows host cannot preserve this file’s NTFS extended attributes';
+  if (reason === 'unsupported_windows_short_name' || reason === 'unsupported_windows_object_id') return 'The Windows host cannot preserve this file’s NTFS short name or object identifier';
+  if (reason === 'unsupported_windows_file_attributes') return 'The Windows host cannot preserve the native attributes for this file';
+  if (reason === 'unsupported_windows_security_control') return 'The Windows host cannot preserve this file’s security descriptor policy';
+  if (reason === 'unsupported_windows_private_stage') return 'The Windows host could not keep the unpublished staging file private';
+  if (reason === 'unsupported_windows_native_filesystem') return 'This Windows filesystem cannot provide the required native save guarantees';
+  if (reason === 'unsupported_windows_access_denied') return 'The Windows host was denied the access needed to preserve this file';
+  if (reason === 'windows_staging_disk_full') return 'The Windows host has no available staging space';
+  if (reason === 'windows_native_io_failed') return 'The Windows host could not safely complete native file I/O';
   if (reason === 'unsupported_windows_native_save_guarantees') return 'This Windows host cannot yet verify file identity, preserve security metadata, and confirm durable large-save publication';
   return reason ?? 'host capability unavailable';
 }

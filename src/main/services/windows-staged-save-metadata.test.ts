@@ -49,6 +49,7 @@ class FakeWindows implements WindowsSaveSyscalls {
   }
   security(handle: number, maximumBytes: number) { expect(maximumBytes).toBe(256 * 1024); return cloneSecurity(this.effect(handle, 'security').node.security); }
   streams(handle: number, maximumCount: number) { expect(maximumCount).toBe(256); return structuredClone(this.effect(handle, 'streams').node.streams); }
+  extras(handle: number) { this.effect(handle, 'extras'); return { eaBytes: 0, shortName: '', objectId: false }; }
   setSecurity(handle: number, security: WindowsSaveSecurity) {
     const node = this.effect(handle, 'setSecurity').node, before = node.security;
     node.security = cloneSecurity(security);
@@ -67,12 +68,7 @@ class FakeWindows implements WindowsSaveSyscalls {
   read(handle: number, offset: number, maximumBytes: number) { return Buffer.from(this.effect(handle, 'read').node.bytes.subarray(offset, offset + maximumBytes)); }
   flushFile(handle: number) { this.effect(handle, 'flushFile'); }
   flushDirectory(handle: number) { this.effect(handle, 'flushDirectory'); }
-  replaceFile(source: number, replacement: number, directory: number, name: string) {
-    const before = this.held(source), next = this.effect(replacement, 'replaceFile');
-    const destination = `${this.held(directory).name.replace(/\\$/, '')}\\${name}`;
-    if (this.nodes.get(destination) !== before.node) throw new Error('ORIGINAL_CHANGED');
-    this.nodes.set(destination, next.node); this.nodes.delete(next.name); this.changed(next.node);
-  }
+
 }
 async function fixture() {
   const sys = new FakeWindows(), backend = new WindowsStagedSaveMetadata(sys);
@@ -83,12 +79,7 @@ async function fixture() {
   const expected = { metadata, originalVersion, stage: { dev: replacement.stat.nodeDev, ino: replacement.stat.nodeIno } };
   return { sys, backend, source, replacement, expected };
 }
-async function approved() {
-  const f = await fixture(); await f.backend.prepare(original, stage, f.expected);
-  return { ...f, publication: { original: f.backend.witness(original), stage: f.backend.witness(stage) } };
-}
-
-describe('Windows metadata and replacement model through handle syscalls', () => {
+describe('Windows metadata restoration through handle syscalls', () => {
   it('preserves owner/group, DACL/SACL bytes, control bits, attributes and creation/access/write times', async () => {
     const { sys, backend, source, replacement, expected } = await fixture(), before = copy(source), bytes = Buffer.from(replacement.bytes);
     await backend.prepare(original, stage, expected);
@@ -128,6 +119,17 @@ describe('Windows metadata and replacement model through handle syscalls', () =>
     const { sys, backend, expected } = await fixture(); sys.nodes.get(original)!.streams.names.push(name);
     await expect(backend.prepare(original, stage, expected)).rejects.toThrow('unsupported_windows_named_streams');
     expect(sys.events.some(([op]) => op === 'setSecurity' || op === 'replaceFile')).toBe(false); expect(sys.handles.size).toBe(0);
+  });
+  it.each([
+    [{ eaBytes: 4, shortName: '', objectId: false }, 'unsupported_windows_extended_attributes'],
+    [{ eaBytes: 0, shortName: 'ORIGIN~1', objectId: false }, 'unsupported_windows_short_name'],
+    [{ eaBytes: 0, shortName: '', objectId: true }, 'unsupported_windows_object_id'],
+  ] as const)('refuses visible NTFS metadata it cannot preserve (%s)', async (extras, code) => {
+    const { sys, backend, source, expected } = await fixture(), before = copy(source);
+    sys.extras = () => extras;
+    await expect(backend.prepare(original, stage, expected)).rejects.toThrow(code);
+    expect(source).toEqual(before); expect(sys.events.some(([op]) => op === 'setSecurity' || op === 'replaceFile')).toBe(false);
+    expect(sys.handles.size).toBe(0);
   });
   it('refuses an incomplete or failed stream enumeration, including on the private stage', async () => {
     for (const name of [original, stage]) {
@@ -180,48 +182,6 @@ describe('Windows metadata and replacement model through handle syscalls', () =>
     const { sys, backend, expected } = await fixture();
     sys.hook = (op, name) => { if (op === 'security' && name === original) sys.add(original, 'file'); };
     await expect(backend.prepare(original, stage, expected)).rejects.toThrow('windows_file_path_changed'); expect(sys.handles.size).toBe(0);
-  });
-  it('performs one same-volume replacement with file and directory flushes and a verified final read', async () => {
-    const { sys, backend, source, replacement, publication } = await approved(), before = copy(source);
-    expect(backend.replace(original, stage, publication, () => {})).toEqual({ state: 'committed' });
-    expect(sys.nodes.get(original)).toBe(replacement); expect(sys.nodes.has(stage)).toBe(false); expect(source).toEqual(before);
-    expect(sys.events.filter(([op]) => op === 'replaceFile')).toHaveLength(1); expect(sys.events.some(([op]) => op === 'flushDirectory')).toBe(true); expect(sys.handles.size).toBe(0);
-  });
-  it.each(['same-length-bytes', 'owner', 'native-128-bit-id', 'timestamp'])('refuses a changed-original %s witness before replacing anything', async effect => {
-    const { sys, backend, source, publication } = await approved();
-    if (effect === 'same-length-bytes') source.bytes.fill(120);
-    else if (effect === 'owner') source.security.owner[0]++;
-    else if (effect === 'native-128-bit-id') source.stat.fileId += '1';
-    else source.stat.times.change += '1';
-    expect(() => backend.replace(original, stage, publication, () => {})).toThrow('changed_since_read');
-    expect(sys.events.some(([op]) => op === 'replaceFile')).toBe(false); expect(sys.handles.size).toBe(0);
-  });
-  it('rechecks bytes and security after the final synchronous authority callback', async () => {
-    const { sys, backend, source, publication } = await approved();
-    expect(() => backend.replace(original, stage, publication, () => { source.bytes.fill(120); })).toThrow('changed_since_read');
-    expect(sys.events.some(([op]) => op === 'replaceFile')).toBe(false); expect(sys.handles.size).toBe(0);
-  });
-  it.each(['before', 'after'])('keeps an authority failure %s replacement honest', async phase => {
-    const { sys, backend, publication } = await approved(); let calls = 0;
-    const current = () => { if (++calls === (phase === 'before' ? 1 : 2)) throw new Error('AUTHORITY_RETIRED'); };
-    if (phase === 'before') expect(() => backend.replace(original, stage, publication, current)).toThrow('unsupported_windows_publication_failed');
-    else expect(backend.replace(original, stage, publication, current)).toEqual({ state: 'unknown', reason: 'commit_outcome_uncertain' });
-    expect(sys.events.filter(([op]) => op === 'replaceFile')).toHaveLength(phase === 'before' ? 0 : 1); expect(sys.handles.size).toBe(0);
-  });
-  it('refuses a cross-volume stage without publication', async () => {
-    const { sys, backend, replacement, publication } = await approved(); replacement.stat.volume = 'different';
-    expect(() => backend.replace(original, stage, publication, () => {})).toThrow('unsupported_windows_stage_identity'); expect(sys.events.some(([op]) => op === 'replaceFile')).toBe(false);
-  });
-  it.each(['replaceFile', 'flushFile', 'flushDirectory'])('reports unknown after an attempted replacement fails at %s without a fallback or replay', async operation => {
-    const { sys, backend, publication } = await approved();
-    sys.hook = op => { if (op === operation) throw new Error('NATIVE_FAILURE'); };
-    expect(backend.replace(original, stage, publication, () => {})).toEqual({ state: 'unknown', reason: 'commit_outcome_uncertain' });
-    expect(sys.events.filter(([op]) => op === 'replaceFile')).toHaveLength(1); expect(sys.handles.size).toBe(0);
-  });
-  it('cannot confirm a mismatched post-publication file', async () => {
-    const { sys, backend, publication } = await approved();
-    sys.hook = op => { if (op === 'flushDirectory') sys.nodes.get(original)!.bytes.fill(120); };
-    expect(backend.replace(original, stage, publication, () => {})).toEqual({ state: 'unknown', reason: 'commit_outcome_uncertain' }); expect(sys.handles.size).toBe(0);
   });
   it.each(['C:\\project\\..\\original', 'C:\\project\\original:stream', 'C:\\project\\trailing.', '\\\\?\\C:\\project\\original', 'relative'])('rejects ambiguous path %s before opening handles', async name => {
     const sys = new FakeWindows(); await expect(new WindowsStagedSaveMetadata(sys).inspect(name)).rejects.toThrow('unsupported_windows_noncanonical_path'); expect(sys.handles.size).toBe(0);

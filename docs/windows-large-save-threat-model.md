@@ -1,9 +1,6 @@
-# Windows large remote saves: shared model, not admitted
+# Windows large remote saves: implementation and pending kernel acceptance
 
-Part of #4002. Windows still returns
-`unsupported_windows_native_save_guarantees` before recovery, journal writes,
-stage allocation or publication. Linux retains its visibility refusal. This
-branch adds no native dependency, privilege changes, packaging or CI wiring.
+Part of #4002. Windows requires the compatible owned Node-API add-on and its complete handle interface; a missing binary keeps the pre-effect refusal before recovery, journal writes or stage allocation. Native Windows kernel acceptance is pending. The existing owned package is extended without another dependency, privilege change, job, runner or secret. Linux admission and its metadata contract are unchanged.
 
 `WindowsSaveSyscalls` requires native relative-handle traversal. Every component,
 including the root and final component, is opened with reparse-point semantics
@@ -33,33 +30,42 @@ change time participates in the changed-original witness and may advance with
 the new inode/publication. Stage bytes are hashed before and after restoration,
 so restored timestamps cannot conceal a content change. Only the stage is modified.
 
-The unwired replacement model checks native identity, size, attributes, times,
-security and byte digests against the approved original/stage witnesses. It
-rechecks after the final synchronous authority callback and requests one native
-same-volume, atomic ReplaceFile-equivalent operation. ACL/merge errors cannot be
-ignored, and copy/delete is not a fallback. File and directory durability and
-the resulting inode, metadata and bytes must be observed. Every failure after
-the replacement attempt reports unknown; there is no automatic retry or rollback.
-This model does not turn a pathname replacement into an OS compare-and-swap.
+The original read token is bound to the full native volume/file-ID, creation,
+change/write time, attributes, links and size witness. Stage bytes are checked
+against the approved upload digest, and visible metadata fingerprints must still
+match the original. The final synchronous authority check precedes one native
+same-volume `SetFileInformationByHandle(FileRenameInfo)` operation relative to a
+held directory handle. ACL errors cannot be ignored; copy/delete is not a
+fallback. File and directory flushes and the resulting inode, metadata and bytes
+must be observed. Every failure after admission to publication remains unknown;
+there is no automatic retry or rollback. A native rename is not an OS inode
+compare-and-swap against another same-user writer between its final witness and
+the system call. The final destination entry is replaced rather than followed.
 
-The same host-only metadata seam and journal flow used by the Linux WIP are
-present here, with its interface in `staged-save-metadata.ts`. Only fingerprints
+The same host-only metadata seam and journal flow used by Linux are present here, with their interfaces in `staged-save-metadata.ts` and `staged-file-io.ts`. Windows uses real owner/DACL checks for private journals and directories, rather than treating Node’s synthetic POSIX uid/mode fields as security evidence. Only fingerprints
 enter the journal. Restore refusal fails before committing; interrupted commit
 remains unknown; recovery never restores or replays. Fake-handle tests run on
-macOS, and temporary real-file manager tests cover this journal integration.
+macOS. Real temporary-file tests in the existing Windows package job must still prove the native journal integration; those results are pending.
 
-Native implementation remains deferred. Before Windows admission it must prove
+Before acceptance, the native implementation must prove
 allocation, upload, cleanup (including readonly files), security access without
 elevation, relative-handle replacement, partial native-error handling and durable
 directory publication on supported Windows filesystems. NTFS extended attributes,
 short names, object IDs and other metadata must also be preserved or refused.
-Restoring the original DACL can grant other users access to the stage. A private
-directory alone is insufficient when Windows bypass-traverse privilege applies;
-the native implementation must retain a stage handle denying competing write
-and delete access throughout staging and metadata restoration, releasing it only
-after publication verification or owned cleanup. Real-kernel tests must prove
-this exclusion rather than relying on the stage name being hard to guess.
-The strong native witness must be retained through actual journal publication.
-See [ReplaceFileW's preservation and error semantics](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew).
+The stage is created with a protected owner-only DACL and retains that DACL
+through receiving and upload. The final synchronous publication handoff copies
+visible source metadata on the held stage handle immediately before the atomic
+rename, without a JavaScript await. An exclusive handle remains held through
+verification. An unpublished failure restores owner-only stage access before
+releasing that handle; the original file is never rolled back or retried.
+
+Windows has a narrow crash window between final metadata handoff and atomic
+publication. An interrupted stage in that window may retain the source file's
+permissions. This is a documented limit, not a claim of a transaction spanning
+those operations. Journal recovery on the next staged save removes only pinned,
+owned stages; ambiguous artifacts refuse recovery rather than risking another
+file. Delete-on-close is not used for publication.
+The full volume/file-ID witness is retained through actual journal publication. Windows creation time is mutable and is restored; it belongs to the changed-original witness, not the immutable stage identity. NTFS EAs, existing alternate short names, object IDs, named streams and unsupported attribute policies currently refuse rather than being silently discarded. Directory durability must succeed with the existing token; there is no volume flush or elevation fallback.
+See [the actual rename structure](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info) and [handle-based publication API](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle).
 Neither the syscall fake nor the portable macOS test fixtures provide Windows
 OS-level security, atomicity or durability evidence.

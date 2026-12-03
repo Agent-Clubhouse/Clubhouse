@@ -4,6 +4,8 @@
 
 #if defined(__linux__)
 napi_value InitLinux(napi_env env);
+#elif defined(_WIN32)
+napi_value InitWindows(napi_env env);
 #endif
 
 static napi_value Init(napi_env env, napi_value exports) {
@@ -25,6 +27,10 @@ static napi_value Init(napi_env env, napi_value exports) {
 #if defined(__linux__)
   value = InitLinux(env);
   if (!value || napi_set_named_property(env, exports, "linux", value) != napi_ok) return nullptr;
+  SET_VALUE("backendReady", napi_get_boolean(env, true, &value));
+#elif defined(_WIN32)
+  value = InitWindows(env);
+  if (!value || napi_set_named_property(env, exports, "windows", value) != napi_ok) return nullptr;
   SET_VALUE("backendReady", napi_get_boolean(env, true, &value));
 #else
   SET_VALUE("backendReady", napi_get_boolean(env, false, &value));

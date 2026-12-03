@@ -26,6 +26,28 @@
               "-fno-exceptions"
             ]
           }
+        ],
+        [
+          "OS=='win'",
+          {
+            "sources": [
+              "src/windows.cc"
+            ],
+            "libraries": [
+              "Advapi32.lib"
+            ],
+            "msvs_settings": {
+              "VCCLCompilerTool": {
+                "ExceptionHandling": 1,
+                "AdditionalOptions": [
+                  "/std:c++17"
+                ]
+              }
+            },
+            "defines": [
+              "_WIN32_WINNT=0x0A00"
+            ]
+          }
         ]
       ]
     }

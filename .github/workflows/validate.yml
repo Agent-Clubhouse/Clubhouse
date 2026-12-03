@@ -360,6 +360,15 @@ jobs:
       - name: Verify actual packaged Windows runtime
         if: runner.os == 'Windows'
         run: node scripts/ci/smoke-packaged.mjs
+      - name: Verify real Windows native large saves
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          CLUBHOUSE_REQUIRE_WINDOWS_NATIVE_SAVE: '1'
+        run: |
+          node scripts/native-file-save-artifact.js
+          node scripts/ci/require-windows-save-native.js
+          npx vitest run src/main/services/annex-staged-file-saves.windows-native.test.ts --maxWorkers=2
       - uses: actions/upload-artifact@v7
         if: always() && runner.os != 'macOS'
         with:
