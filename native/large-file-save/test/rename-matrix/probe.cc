@@ -39,11 +39,25 @@ napi_value probe(napi_env env, napi_callback_info callback) {
     };
     const ULONG inspect = READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_EA | SYNCHRONIZE;
     const ULONG broad = inspect | FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_ATTRIBUTES | DELETE;
-    auto pin = open(nullptr, L"\\??\\" + base, inspect, 7, true);
+    const auto slash = base.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) throw Failure{"EINVAL", "base_parent"};
+    auto outer = open(nullptr, L"\\??\\" + base.substr(0, slash), inspect, 7, true);
+    if (!outer) return finish("outer", status);
+    const auto leaf = base.substr(slash + 1);
+    auto pin = open(outer.get(), leaf, inspect, 7, true);
     if (!pin) return finish("pin", status);
     Handle residual;
-    if (get("residual")) { residual = open(pin.get(), L".", broad, 7, true); if (!residual) return finish("residual", status); }
-    auto root = open(pin.get(), L".", get("rootAccess"), get("rootShare"), true);
+    if (get("residual")) { residual = open(outer.get(), leaf, broad, 7, true); if (!residual) return finish("residual", status); }
+    Handle root;
+    if (get("method") == 0) root = open(pin.get(), L"", get("rootAccess"), get("rootShare"), true);
+    else if (get("method") == 1) {
+      const auto value = ReOpenFile(pin.get(), get("rootAccess"), get("rootShare"), FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+      if (value == INVALID_HANDLE_VALUE) {
+        // ReOpenFile exposes Win32 error codes, not an NTSTATUS.
+        return finish("root-Win32-error", static_cast<NTSTATUS>(GetLastError()));
+      }
+      root.reset(value);
+    } else root = open(outer.get(), leaf, get("rootAccess"), get("rootShare"), true);
     if (!root) return finish("root", status);
     Handle sourceParent;
     if (get("stage")) { sourceParent = open(pin.get(), L"stage", inspect, 7, true); if (!sourceParent) return finish("stage", status); }

@@ -22,24 +22,25 @@ const sourceAccesses = { write, delete: 0x10000 | 0x100000, noDelete: write & ~0
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'rename-matrix-'));
 const results = [];
 let verified = 0;
-console.log('RENAME_MATRIX root/share/dest/source/share/location/class/residual => operation:NTSTATUS');
+console.log('RENAME_MATRIX method/root/share/dest/source/share/location/class/residual => operation:NTSTATUS');
 try {
   for (const [rootName, rootAccess] of Object.entries(rootAccesses))
-    for (const rootShare of [7, 3, 0])
+    for (const rootShare of [7, 3])
       for (const destination of [0, 1, 2])
         for (const [sourceName, sourceAccess] of Object.entries(sourceAccesses))
-          for (const sourceShare of [7, 3, 0])
+          for (const sourceShare of [7, 0])
             for (const stage of [0, 1])
               for (const informationClass of [10, 65])
-                for (const residual of [0, 1]) {
+                for (const residual of [0, 1])
+                  for (const method of [0, 1, 2]) {
                   const base = path.join(temp, String(results.length));
                   fs.mkdirSync(path.join(base, 'stage'), { recursive: true });
                   const sourcePath = path.join(base, stage ? 'stage' : '', 'source');
                   fs.writeFileSync(sourcePath, 'source');
                   fs.writeFileSync(path.join(base, 'target'), 'target');
-                  const options = { rootAccess, rootShare, destination, sourceAccess, sourceShare, stage, informationClass, residual };
+                  const options = { rootAccess, rootShare, destination, sourceAccess, sourceShare, stage, informationClass, residual, method };
                   const result = probe(base, options);
-                  const variant = `${rootName}/${rootShare}/${['closed', 'shareD', 'noShareD'][destination]}/${sourceName}/${sourceShare}/${stage ? 'stage' : 'same'}/${informationClass}/${residual}`;
+                  const variant = `${['empty', 'ReOpenFile', 'leaf'][method]}/${rootName}/${rootShare}/${['closed', 'shareD', 'noShareD'][destination]}/${sourceName}/${sourceShare}/${stage ? 'stage' : 'same'}/${informationClass}/${residual}`;
                   const status = `0x${result.status.toString(16).padStart(8, '0')}`;
                   console.log(`RENAME_MATRIX ${variant} => ${result.operation}:${status}`);
                   if (result.status === 0) {

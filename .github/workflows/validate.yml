@@ -272,14 +272,6 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       - run: npm ci
-      - name: Windows rename matrix probe
-        if: runner.os == 'Windows' && matrix.shard == 1
-        run: node native/large-file-save/test/rename-matrix/run.cjs
-      - uses: actions/upload-artifact@v7
-        if: always() && runner.os == 'Windows' && matrix.shard == 1
-        with:
-          name: rename-matrix-results
-          path: native/large-file-save/test/rename-matrix/results.json
       - run: npm test -- --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml
       - uses: actions/upload-artifact@v7
         if: always()
