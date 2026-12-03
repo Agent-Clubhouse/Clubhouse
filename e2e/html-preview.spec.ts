@@ -167,6 +167,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
         await expect(app.window.getByTestId('html-preview')).toContainText('Remembered choice');
         // A real permitted CDN load exercises broker observations across async boundaries.
         await open(app, 'a-cdn-chart.html');
+        await expect(app.window.getByTestId('html-preview')).toHaveAttribute('data-html-preview-state', 'ready', { timeout: 35_000 });
         await expect.poll(() => guest(app.electronApp, 'document.body.dataset.render'), { timeout: 20_000 }).toBe('ready');
       }
       for (const fixture of manifest.fixtures.filter(
