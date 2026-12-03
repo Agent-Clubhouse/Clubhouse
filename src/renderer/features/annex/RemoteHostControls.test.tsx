@@ -67,6 +67,31 @@ describe('remote host controls', () => {
     await screen.findByText('Host day on Office: 2026-12-03. From the latest settings read.');
     await act(async () => { reads[0](dispatcher()); }); expect(screen.queryByText(/Host day on Office: 2026-12-02/)).not.toBeInTheDocument();
   });
+  it('shows usage, quota and scheduled rules together from two GETs and hides all three across pairing renewal', async () => {
+    const helpers = withRules();
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcher() : {
+      ...helpers, providers: { 'codex-cli': { ...helpers.providers['codex-cli'], quota: {
+        state: 'known', source: 'cli_query', asOf: helpers.serverTime, weekly: { usedPercent: 42, resetsAt: null },
+      } } },
+    }) as never);
+    open();
+    await screen.findByRole('table', { name: 'Scheduled provider preferences on Office' });
+    expect(screen.getByRole('table', { name: 'Dispatcher usage on Office' })).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Helper provider quota on Office' })).toHaveTextContent('42% used');
+    expect(screen.getAllByRole('table')).toHaveLength(3);
+    expect(remoteRead).toHaveBeenCalledTimes(2);
+    const original = useAnnexClientStore.getState().satellites;
+    act(() => useAnnexClientStore.setState({ satellites: original.map(s => ({ ...s, needsPairing: true })) }));
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    act(() => useAnnexClientStore.setState({ satellites: original }));
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    await screen.findByRole('table', { name: 'Scheduled provider preferences on Office' });
+    expect(screen.getAllByRole('table')).toHaveLength(3);
+    expect(remoteRead).toHaveBeenCalledTimes(4);
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
   it('projects quota from the existing helper GET without extra calls or writes, and withholds it after connection renewal', async () => {
     vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcher() : {
       ...routing(), serverTime: '2026-12-02T12:00:00Z', providers: { 'codex-cli': { ...routing().providers['codex-cli'], quota: {
