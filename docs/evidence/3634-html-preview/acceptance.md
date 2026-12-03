@@ -8,11 +8,13 @@ Focused tests cover all three viewer integrations, case-insensitive HTML detecti
 
 Session tests prove a slot is never shared by open views; every clearing operation and guest termination must finish before reuse; a second file cannot observe the first file's seeded state; and any clearing failure or missing termination permanently retires the slot. Main rebinds deny handlers on every admission. A slot shortage retains Source with an explanation.
 
-Validation uses `~/.clubhouse/orch/desktop-test-gate.sh mbp-4139-speed 4`, Vitest `--maxWorkers=2`, `tsc --noEmit`, and full errors-only ESLint. The PR records the exact final results; no local E2E was run.
+Validation uses `~/.clubhouse/orch/desktop-test-gate.sh mbp-4139-speed 6`, Vitest `--maxWorkers=4`, `tsc --noEmit`, and full errors-only ESLint. The PR records the exact final results; no local E2E was run.
 
 ## CI evidence, pending until produced
 
-`e2e/html-preview.spec.ts` reuses one disposable app per healthy worker and is assigned to existing E2E shard 1. It attaches eight real-world default/remote page and app screenshots, expected-versus-actual JSON, synthetic-host Chromium/Node DNS counters, origin/process/permission-state evidence, and app-responsive resource-fixture screenshots. Existing `playwright-traces-<OS>-1` artifacts already upload `test-results/`; no extra job is added. A failure/retry uses a fresh worker and app.
+`e2e/html-preview.spec.ts` reuses one disposable app per healthy worker and is assigned to existing E2E shard 1. It attaches eight real-world default/remote page and app screenshots, expected-versus-actual JSON, preview-session native cancellation and protocol observations, scoped broker counters with a permitted-resource positive control, synthetic-fixture Chromium DNS counters, origin/process/permission-state evidence, and app-responsive resource-fixture screenshots. Existing `playwright-traces-<OS>-1` artifacts already upload `test-results/`; no extra job is added. A failure/retry uses a fresh worker and app.
+
+Whole-browser network logs include other contexts and are retained as diagnostics. The acceptance oracle uses observations associated with the actual registered preview sessions, executed fixture DNS probes, and mandatory native/broker positive controls. An empty session/log, a missing control, or incomplete fixture matrix fails; a shared anonymization key is never treated as a session identity.
 
 Runtime acceptance is **deferred** until Linux/Windows CI produces and passes this evidence. DOM/unit tests do not establish Chromium process isolation, network denial, native cache clearing, responsiveness, remote CDN availability or visual quality. Independent security review is required before merge.
 

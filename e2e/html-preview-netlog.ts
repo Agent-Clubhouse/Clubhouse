@@ -80,6 +80,7 @@ export function classifyHtmlPreviewNetlog(log: NetLog) {
     { category: ReturnType<typeof category>; events: Record<string, number>; reachesDnsTask: boolean }
   > = {};
   let dnsTransactions = 0,
+    fixtureDnsTransactions = 0,
     hostileDnsTasks = 0,
     unattributedDnsTasks = 0,
     sockets = 0;
@@ -89,7 +90,10 @@ export function classifyHtmlPreviewNetlog(log: NetLog) {
       assigned = source ? hosts.get(root(source)) : undefined;
     const actual = assigned?.size ? [...assigned] : ['<unattributed>'];
     // Count every transaction phase, including cache-independent and unattributed events.
-    if (/^DNS_TRANSACTION(?:_|$)/.test(name)) dnsTransactions++;
+    if (/^DNS_TRANSACTION(?:_|$)/.test(name)) {
+      dnsTransactions++;
+      if (actual.some((host) => category(host) === 'hostile')) fixtureDnsTransactions++;
+    }
     for (const host of actual) {
       const row = byHost[host] || (byHost[host] = { category: category(host), events: {}, reachesDnsTask: false });
       row.events[name] = (row.events[name] || 0) + 1;
@@ -119,6 +123,7 @@ export function classifyHtmlPreviewNetlog(log: NetLog) {
     eventCount: log.events.length,
     resolverEvents: events.length,
     dnsTransactions,
+    fixtureDnsTransactions,
     hostileDnsTasks,
     unattributedDnsTasks,
     sockets,
