@@ -139,7 +139,7 @@ export function createManagedStateStore(dir: string = managedStateDir()): Manage
 
 /** Strict inspection only: malformed history is unavailable, never evidence of no prior restart. */
 export async function readRestartReceiptForDisplay(agentId: string, dir: string = managedStateDir()): Promise<ManagedRestartReceipt | null> {
-  const source = await readOnlyWorktreeFile(dir, 'state.json', 512 * 1024);
+  const source = await readOnlyWorktreeFile(dir, 'state.json', 512 * 1024, { strictMissing: true });
   if (source.state === 'missing') return null;
   if (source.state !== 'ok') throw new Error('Restart history unavailable.');
   let parsed: unknown;

@@ -21,3 +21,9 @@ Local and remote status use the same projector. The remote path adds an operatio
 Tests cover failures before/after stop, unavailable provider evidence, replacement-runtime observation races, failed receipt reads, malformed/oversized/symlink histories, unresolved receipts after reopen, completed lifecycle without provider confirmation, explicit fresh recovery, changed outcomes, selected-host wake without local calls, retired connections, raw-error redaction, persistent menu entry and the delayed restart-selection race. HTTP tests cover selected-host identity, pairing denial and closed errors. Existing managed UI, native restart/activation and inventory/telemetry/theme suites remain regression checks.
 
 Actual paired-host UI, process close during a real provider restart and real native/provider fault injection are deferred. Fixtures prove the safe presentation and routing; no live user's agent was restarted for acceptance. The existing native lifecycle fences remain authoritative. Independent review is required before merge.
+
+## Independent review: disappearing history before open
+
+Only the receipt reader opts into the passive helper's strict-missing mode. Once the leaf has been observed, a later ENOENT is unavailable evidence; if an ancestor was observed before initial leaf absence, its identity is checked before accepting that absence. Root disappearance is likewise unavailable. Genuine initial absence remains distinct. Other callers retain the helper's existing behavior and all writer contracts are unchanged.
+
+The supplied regression moves a valid requested state.json to retained-history.json immediately before the real open; receipt inspection rejects as unavailable and preserves the retained requested history. Helper regressions cover default compatibility, strict refusal, genuine absence without writes, and a disappearing observed ancestor. Existing unavailable-receipt UI tests continue to block recovery.

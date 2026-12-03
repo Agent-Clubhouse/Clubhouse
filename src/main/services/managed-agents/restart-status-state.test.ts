@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as fs from 'node:fs/promises';
+import * as fs from 'fs/promises';
+vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, open: vi.fn(actual.open) }; });
 import * as os from 'node:os';
 import * as path from 'node:path';
 vi.mock('electron', () => ({ app: { getPath: () => '/unused' } }));
@@ -14,6 +15,17 @@ describe('passive bounded restart receipt inspection', () => {
     expect(await readRestartReceiptForDisplay('a', dir)).toBeNull();
     expect(await fs.readdir(dir)).toEqual([]);
   });
+  it('refuses requested history moved away after leaf observation but before open (#4293 review)', async () => {
+    await write({ version: 1, restarts: [receipt] });
+    const open = vi.mocked(fs.open).getMockImplementation()!;
+    vi.mocked(fs.open).mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
+      await fs.rename(path.join(dir, 'state.json'), path.join(dir, 'retained-history.json'));
+      return open(...args);
+    });
+    await expect(readRestartReceiptForDisplay('a', dir)).rejects.toThrow('unavailable');
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'retained-history.json'), 'utf8')).restarts[0].outcome).toBe('requested');
+  });
+
   it('returns only the selected last validated receipt and never changes the file', async () => {
     await write({ version: 1, restarts: [receipt, { ...receipt, outcome: 'failed' }] });
     const before = await fs.readFile(path.join(dir, 'state.json'));
