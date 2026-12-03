@@ -10,7 +10,7 @@ export const FEDERATION_TOOLS = new Set(['add_project', 'preview_close_project',
 export const FEDERATION_READ_TOOLS: ReadonlySet<string> = new Set(['list_agents', 'list_handoffs', 'list_pending_approvals', 'list_projects']);
 /** Management tools a controller may run on another computer's Dispatcher (#4011). That Dispatcher runs each as
  * itself, through its ordinary registry, under its own grants, Ask first and human review. Immediate, never queued. */
-export const FEDERATION_MANAGEMENT_TOOLS: ReadonlySet<string> = new Set(['create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project', 'sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider']);
+export const FEDERATION_MANAGEMENT_TOOLS: ReadonlySet<string> = new Set(['set_agent_context_window', 'create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project', 'sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider']);
 /** Every tool the receiving Dispatcher runs as itself rather than for the remote caller. */
 export const FEDERATION_DISPATCHER_RUN_TOOLS: ReadonlySet<string> = new Set(['add_project', 'preview_close_project', 'close_project', ...FEDERATION_MANAGEMENT_TOOLS]);
 /** Callable over a controller connection: the original fixed set plus management. */

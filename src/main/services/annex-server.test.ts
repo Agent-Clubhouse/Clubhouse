@@ -246,6 +246,7 @@ vi.mock('./agent-config', () => {
   const listDurable = vi.fn().mockReturnValue([]);
   return {
   listDurable,
+  updateDurableConfig: vi.fn(),
   peekDurableConfigsChecked: vi.fn(),
   onAgentConfigChanged: vi.fn(() => () => {}),
   agentConfigGeneration: vi.fn(() => 0),
@@ -462,7 +463,8 @@ vi.mock('./agent-system', () => ({
 }));
 
 // Mock name-generator
-vi.mock('../../shared/name-generator', () => ({
+vi.mock('../../shared/name-generator', async original => ({
+  ...await original<typeof import('../../shared/name-generator')>(),
   generateQuickName: vi.fn().mockReturnValue('swift-fox'),
 }));
 
@@ -6759,6 +6761,44 @@ describe('annex-server', () => {
     vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
     expect(JSON.parse((await request(port, 'GET', '/api/v1/mobile/agents/a/settings', undefined, authHeaders(token))).body).state).toBe('running');
     expect((await request(port, 'GET', '/api/v1/mobile/agents/missing/settings', undefined, authHeaders(token))).status).toBe(404);
+  });
+
+  it('paired remote Context update persists a sleeping target without lifecycle effects and prepares its next-wake tier (#4297)', async () => {
+    const native = await vi.importActual<typeof import('./agent-config')>('./agent-config');
+    const mobile = await vi.importActual<typeof import('./mobile-agents')>('./mobile-agents');
+    const { contextWindowForLaunch } = await import('./context-window');
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'context-host-'));
+    const primary = path.join(root, '.clubhouse', 'agents.json');
+    const current = { id: 'context-sleeper', name: 'Sleeper', color: 'indigo', createdAt: '2026-12-03', orchestrator: 'copilot-cli', model: 'exact' };
+    const previousProvider = vi.mocked(agentSystem.resolveOrchestrator).getMockImplementation();
+    const previousProjects = vi.mocked(projectStore.list).getMockImplementation();
+    const previousAgents = vi.mocked(agentConfigModule.listDurable).getMockImplementation();
+    const offered = { configurable: true, kind: 'tier', label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] };
+    vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({ id: 'copilot-cli', capabilities: { permissions: true }, getContextWindowOptions: async () => offered } as never);
+    vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: root }] as never);
+    vi.mocked(agentConfigModule.listDurable).mockResolvedValue([current] as never);
+    await fsp.mkdir(path.dirname(primary), { recursive: true });
+    await fsp.writeFile(primary, JSON.stringify([current]));
+    vi.mocked(agentConfigModule.updateDurableConfig).mockImplementationOnce(native.updateDurableConfig);
+    vi.mocked(agentConfigModule.getDurableConfig).mockImplementationOnce(native.getDurableConfig);
+    vi.mocked(mobileAgents.updateMobileAgent).mockImplementationOnce(mobile.updateMobileAgent);
+    try {
+      const { port, token } = await startAndPair();
+      const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
+      vi.mocked(agentSystem.spawnAgent).mockClear(); vi.mocked(agentSystem.killAgent).mockClear();
+      const response = await request(port, 'POST', '/api/v1/mobile/commands', { version: 1, epoch: caps.epoch, commandId: nodeCrypto.randomUUID(), type: 'agent.update', agentId: current.id, contextWindow: 'long_context' }, authHeaders(token));
+      expect(response.status, response.body).toBe(200);
+      const saved = JSON.parse(await fsp.readFile(primary, 'utf8'))[0];
+      expect(saved.contextWindow).toBe('long_context');
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled(); expect(agentSystem.killAgent).not.toHaveBeenCalled();
+      expect(await contextWindowForLaunch(root, saved.orchestrator, saved.id, saved.model, saved.contextWindow)).toEqual({ value: 'long_context' });
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    } finally {
+      if (previousProvider) vi.mocked(agentSystem.resolveOrchestrator).mockImplementation(previousProvider); else vi.mocked(agentSystem.resolveOrchestrator).mockReset();
+      if (previousProjects) vi.mocked(projectStore.list).mockImplementation(previousProjects); else vi.mocked(projectStore.list).mockReset();
+      if (previousAgents) vi.mocked(agentConfigModule.listDurable).mockImplementation(previousAgents); else vi.mocked(agentConfigModule.listDurable).mockReset();
+      native.clearAgentConfigCache(); await fsp.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('dispatches agent.create and agent.update to the durable agent services', async () => {

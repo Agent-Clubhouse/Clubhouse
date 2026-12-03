@@ -305,6 +305,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     search_memory: INTERNAL_READ,
     update_project: INTERNAL_WRITE,
     update_agent: INTERNAL_WRITE,
+    set_agent_context_window: INTERNAL_WRITE,
     list_settings: INTERNAL_READ,
     read_settings: INTERNAL_READ,
     set_orchestrator_helpers: INTERNAL_WRITE,
