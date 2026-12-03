@@ -4,7 +4,7 @@ import * as path from 'path';
 import { launchApp, type ElectronApp } from './launch';
 import { assertRunLayout, clickExplorerTab } from './smoke-helpers';
 import manifest from '../test/html-preview/manifest.json';
-import { classifyHtmlPreviewNetlog } from './html-preview-netlog';
+import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures } from './html-preview-netlog';
 
 type App = Awaited<ReturnType<typeof launchApp>>;
 async function start(): Promise<App> {
@@ -114,40 +114,69 @@ test('real-world a–d pages render in default and remote modes with screenshots
 
 /** Start native NetLog before new guests. Only synthetic-host counters leave CI; raw logs are removed. */
 async function beginEvidence(app: App) {
-  await app.electronApp.evaluate(({ app: electron, webContents }) => {
-    const fs = process.getBuiltinModule('fs'),
-      path = process.getBuiltinModule('path'),
+  await app.electronApp.evaluate(({ app: electron, webContents, session }) => {
+    const path = process.getBuiltinModule('path'),
       crypto = process.getBuiltinModule('crypto');
     const dns = process.getBuiltinModule('dns/promises');
     const originalLookup = dns.lookup;
+    const prototype = Object.getPrototypeOf(session.defaultSession);
+    const originalSetProxy = prototype.setProxy;
     const evidence = {
       nodeDns: 0,
-      records: [] as Array<{ session: Electron.Session; file: string }>,
+      records: [] as Array<{ session: Electron.Session; file: string; started: Promise<void>; seen: boolean }>,
+      seenSessions: new Set<Electron.Session>(),
       windows: webContents.getAllWebContents().filter((value) => value.getType() === 'window').length,
     };
     dns.lookup = ((...args: any[]) => {
       if (String(args[0]).toLowerCase().endsWith('.html-preview-test.invalid')) evidence.nodeDns++;
       return (originalLookup as any)(...args);
     }) as typeof dns.lookup;
+    // The app awaits setProxy before returning the registered bootstrap to the UI.
+    // Gating that existing await covers both reused and newly allocated partitions
+    // before their first guest can navigate, without changing any app guard.
+    prototype.setProxy = async function (this: Electron.Session, config: Electron.ProxyConfig) {
+      if (
+        config.mode === 'fixed_servers' &&
+        config.proxyBypassRules === '<-loopback>' &&
+        /^http=127\.0\.0\.1:\d+;https=127\.0\.0\.1:\d+;socks=127\.0\.0\.1:\d+$/.test(config.proxyRules || '')
+      ) {
+        let record = evidence.records.find((record) => record.session === this);
+        if (!record) {
+          const file = path.join(electron.getPath('temp'), `html-preview-netlog-${crypto.randomUUID()}.json`);
+          const started = this.netLog.startLogging(file, { captureMode: 'default' });
+          // Preserve rejection for the awaited admission and final evidence checks.
+          void started.catch(() => {});
+          record = { session: this, file, started, seen: false };
+          evidence.records.push(record);
+        }
+        await record.started;
+        await originalSetProxy.call(this, config);
+        // A literal, local-only lookup is a deterministic recording control. It
+        // cannot issue a DNS transaction or change the preview's request policy.
+        await this.resolveHost('127.0.0.1', { source: 'localOnly' });
+        return;
+      }
+      return originalSetProxy.call(this, config);
+    };
     const created = (_event: unknown, child: Electron.WebContents) => {
-      if (child.getType() !== 'webview' || evidence.records.some((record) => record.session === child.session)) return;
-      const file = path.join(electron.getPath('temp'), `html-preview-netlog-${crypto.randomUUID()}.json`);
-      evidence.records.push({ session: child.session, file });
-      void child.session.netLog.startLogging(file, { captureMode: 'default' });
+      if (child.getType() !== 'webview') return;
+      evidence.seenSessions.add(child.session);
+      const record = evidence.records.find((record) => record.session === child.session);
+      if (record) record.seen = true;
     };
     electron.on('web-contents-created', created);
-    (globalThis as any).__htmlEvidence = { evidence, created, originalLookup };
-    // Avoid keeping fs through the listener; it is used only on collection.
-    void fs;
+    (globalThis as any).__htmlEvidence = { evidence, created, originalLookup, prototype, originalSetProxy };
   });
 }
 async function endEvidence(app: App) {
   const captured = await app.electronApp.evaluate(async ({ app: electron, webContents }) => {
-    const { evidence, created, originalLookup } = (globalThis as any).__htmlEvidence;
+    const { evidence, created, originalLookup, prototype, originalSetProxy } = (globalThis as any).__htmlEvidence;
     electron.off('web-contents-created', created);
+    prototype.setProxy = originalSetProxy;
     process.getBuiltinModule('dns/promises').lookup = originalLookup;
     const fs = process.getBuiltinModule('fs');
     const logs = [];
+    await Promise.all(evidence.records.map((record: any) => record.started));
     for (const record of evidence.records) {
       await record.session.netLog.stopLogging();
       try {
@@ -159,6 +188,8 @@ async function endEvidence(app: App) {
     delete (globalThis as any).__htmlEvidence;
     return {
       logs,
+      distinctSessions: evidence.seenSessions.size,
+      unobservedRecords: evidence.records.filter((record: any) => !record.seen).length,
       nodeDns: evidence.nodeDns,
       extraWindows:
         webContents.getAllWebContents().filter((value) => value.getType() === 'window').length - evidence.windows,
@@ -167,6 +198,9 @@ async function endEvidence(app: App) {
   const classification = captured.logs.map(classifyHtmlPreviewNetlog);
   return {
     classification,
+    distinctSessions: captured.distinctSessions,
+    unobservedRecords: captured.unobservedRecords,
+    coverageFailures: htmlPreviewEvidenceFailures(classification, captured.distinctSessions),
     nodeDns: captured.nodeDns,
     extraWindows: captured.extraWindows,
     dnsTransactions: classification.reduce((sum, row) => sum + row.dnsTransactions, 0),
@@ -270,6 +304,10 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
       body: JSON.stringify({ notes, native }, null, 2),
       contentType: 'application/json',
     });
+    expect(native.classification.length).toBeGreaterThanOrEqual(1);
+    expect(native.classification).toHaveLength(native.distinctSessions);
+    expect(native.coverageFailures).toEqual([]);
+    expect(native.unobservedRecords).toBe(0);
     expect(native).toMatchObject({
       dnsTransactions: 0,
       hostileDnsTasks: 0,

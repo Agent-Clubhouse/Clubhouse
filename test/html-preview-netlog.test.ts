@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { classifyHtmlPreviewNetlog } from '../e2e/html-preview-netlog';
+import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures } from '../e2e/html-preview-netlog';
 const types = {
   HOST_RESOLVER_MANAGER_REQUEST: 1,
   HOST_RESOLVER_MANAGER_JOB_CREATED: 2,
@@ -57,4 +57,31 @@ it('attributes a transaction to its manager job across multiple dependent source
   expect(result.dnsTransactions).toBe(1);
   expect(result.hostileDnsTasks).toBe(2);
   expect(result.byHost['socket.html-preview-test.invalid'].events.DNS_TRANSACTION).toBe(1);
+});
+
+it('rejects absent and empty logs as no evidence rather than a clean denial', () => {
+  expect(htmlPreviewEvidenceFailures([], 0)).toContain('no-session-logs');
+  const empty = classify([]);
+  expect(empty.dnsTransactions).toBe(0);
+  expect(htmlPreviewEvidenceFailures([empty], 1)).toEqual([
+    '0:empty-log',
+    '0:no-resolver-events',
+    '0:no-proxy-control',
+    '0:no-hostile-manager-control',
+  ]);
+});
+it('requires both positive controls in every distinct session log', () => {
+  const proxy = classify([{ type: 1, source: source(1), params: { host: '127.0.0.1:12345' } }]);
+  const hostile = classify([
+    { type: 1, source: source(2), params: { host: 'prefetch.html-preview-test.invalid:443' } },
+  ]);
+  expect(htmlPreviewEvidenceFailures([proxy], 1)).toContain('0:no-hostile-manager-control');
+  expect(htmlPreviewEvidenceFailures([hostile], 1)).toContain('0:no-proxy-control');
+  expect(htmlPreviewEvidenceFailures([proxy, hostile], 2)).not.toEqual([]);
+  const both = classify([
+    { type: 1, source: source(1), params: { host: '127.0.0.1:12345' } },
+    { type: 1, source: source(2), params: { host: 'prefetch.html-preview-test.invalid:443' } },
+  ]);
+  expect(htmlPreviewEvidenceFailures([both], 1)).toEqual([]);
+  expect(htmlPreviewEvidenceFailures([both], 2)).toContain('session-log-count');
 });

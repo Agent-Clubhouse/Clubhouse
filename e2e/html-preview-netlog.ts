@@ -104,5 +104,44 @@ export function classifyHtmlPreviewNetlog(log: NetLog) {
       JSON.stringify(event.params || {}).includes('.html-preview-test.invalid')
     )
       sockets++;
-  return { byHost, resolverEvents: events.length, dnsTransactions, hostileDnsTasks, unattributedDnsTasks, sockets };
+  return {
+    byHost,
+    eventCount: log.events.length,
+    resolverEvents: events.length,
+    dnsTransactions,
+    hostileDnsTasks,
+    unattributedDnsTasks,
+    sockets,
+  };
+}
+
+/** Coverage must be established before zero-denial counters are evidence. */
+export function htmlPreviewEvidenceFailures(
+  rows: ReturnType<typeof classifyHtmlPreviewNetlog>[],
+  distinctSessions: number,
+): string[] {
+  const failures: string[] = [];
+  if (rows.length < 1) failures.push('no-session-logs');
+  if (rows.length !== distinctSessions) failures.push('session-log-count');
+  for (const [index, row] of rows.entries()) {
+    if (row.eventCount < 1) failures.push(`${index}:empty-log`);
+    if (row.resolverEvents < 1) failures.push(`${index}:no-resolver-events`);
+    const hosts = Object.values(row.byHost);
+    if (
+      !hosts.some(
+        (host) =>
+          host.category === 'proxy' && Object.keys(host.events).some((name) => name.startsWith('HOST_RESOLVER')),
+      )
+    )
+      failures.push(`${index}:no-proxy-control`);
+    if (
+      !hosts.some(
+        (host) =>
+          host.category === 'hostile' &&
+          Object.keys(host.events).some((name) => /^HOST_RESOLVER_(?:MANAGER|IMPL)_REQUEST$/.test(name)),
+      )
+    )
+      failures.push(`${index}:no-hostile-manager-control`);
+  }
+  return failures;
 }
