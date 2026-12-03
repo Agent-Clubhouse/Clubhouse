@@ -673,6 +673,16 @@ describe('what a running session started with (D9, #2895)', () => {
     expect(record!.snapshot!.settings.find((r) => r.key === 'model')!.value).toBe('opus');
   });
 
+  it('fingerprints Context-only changes and records explicit default capture', async () => {
+    agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] };
+    const first = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider() }));
+    expect(first!.launch!.contextWindow).toBeNull();
+    agent.contextWindow = 'long_context';
+    const second = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider() }));
+    expect(second!.launch!.contextWindow).toBe('long_context');
+    expect(first!.fingerprint).not.toBe(second!.fingerprint);
+  });
+
   it('fingerprints the effort, which every launch passes', async () => {
     agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] };
     const first = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider() }));

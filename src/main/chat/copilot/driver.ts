@@ -398,6 +398,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     this.push({
       type: 'session_info',
       data: {
+        contextRequest: { provider: 'copilot-cli', operation: resumeId && !this.resumeFallback ? 'resume' : 'create', model: config.model ?? null, configuredModel: this.opts.model ?? null, tier: config.inference?.contextTier ?? null },
         nativeSessionId: this.sdk.sessionId,
         ...(cliVersion && { cliVersion }),
         ...(this.model && { model: this.model }),

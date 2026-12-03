@@ -15,6 +15,7 @@ import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
 import { createChatViewState, useAnswering, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
 import { ChatHeader } from './ChatHeader';
+import { ChatContextControl } from './ChatContextControl';
 import { ChatAccessControl } from './ChatAccessControl';
 import { ChatHistory } from './ChatHistory';
 import { useRemoteChat } from './remote-chat';
@@ -152,7 +153,9 @@ function useComposerContext(agent: Agent, state: ChatViewState, view: ChatViewCo
   const projectPath = useProjectStore((s) => (local ? s.projects.find((p) => p.id === agent.projectId)?.path : undefined));
   const { config } = useDurableConfig(projectPath, agent.id);
   const now = contextSummary(state.contextLimits, state.usage.context?.size);
-  const next = pendingContextChoice(config?.contextWindow, state.contextLimits);
+  const pending = pendingContextChoice(config?.contextWindow, state.contextLimits);
+  // A numeric report cannot establish whether a named tier is active or waiting.
+  const next = config?.contextWindow && !/^\d+$/.test(config.contextWindow) ? null : pending;
   if (!now && !next) return undefined;
   // The Settings page takes a context change while a managed agent runs, and only the main window shows it.
   const canOpen = view === 'main' && !!projectPath && !!config?.managed;
@@ -431,6 +434,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           onSend={onSend}
           onStop={() => { void actions.interrupt(); }}
           onLevelChange={(l) => { void actions.setLevel(l); }}
+          contextControl={<ChatContextControl agent={agent} state={state} disabled={ended || loading} />}
           accessControl={<ChatAccessControl agent={agent} state={state} actions={actions} disabled={ended || loading} />}
           onModelChange={actions.setModel ? (m, e) => { void actions.setModel?.(m, e); } : undefined}
           onEffortChange={actions.setEffort ? (e) => { void actions.setEffort?.(e); } : undefined}

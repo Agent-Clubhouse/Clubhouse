@@ -1,7 +1,7 @@
 import type { ChatDetailsEvidence, ChatDetailsField } from '../../../../shared/chat/details-evidence';
 import { CardNote } from './DetailsCard';
 const labels: Record<ChatDetailsField, string> = {
-  cliVersion: 'CLI version', model: 'Model', models: 'Model names', effort: 'Effort', level: 'Access', capabilities: 'CLI capabilities', contextLimits: 'Context limits', mcpServers: 'MCP connection reports', skills: 'Loaded skill names', inventory: 'CLI inventory', subagents: 'Subagent reports', sessionUsage: 'Session usage', turnUsage: 'Turn usage', turnTotal: 'Completed turn tokens', context: 'Context fill', limits: 'Plan limits',
+  contextRequest: 'SDK Context request', cliVersion: 'CLI version', model: 'Model', models: 'Model names', effort: 'Effort', level: 'Access', capabilities: 'CLI capabilities', contextLimits: 'Context limits', mcpServers: 'MCP connection reports', skills: 'Loaded skill names', inventory: 'CLI inventory', subagents: 'Subagent reports', sessionUsage: 'Session usage', turnUsage: 'Turn usage', turnTotal: 'Completed turn tokens', context: 'Context fill', limits: 'Plan limits',
 };
 export function ProviderEvidenceNotes({ evidence }: { evidence: ChatDetailsEvidence }) {
   return <details className="text-xs text-ctp-overlay1" data-testid="provider-evidence-times"><summary>CLI report times</summary>

@@ -475,6 +475,13 @@ describe('the setup-changed bar shows only for what a restart delivers (#3197)',
     expect(await statusFor('/p', 'orch')).toMatchObject({ waiting: true, cliChanged: true, changes: ['The CLI changed'] });
   });
 
+  it('reports a Context-only edit as waiting without restarting', async () => {
+    orch().contextWindow = 'long_context';
+    expect(await statusFor('/p', 'orch')).toMatchObject({ waiting: true, changes: ['Context changed'] });
+    delete orch().contextWindow;
+    expect(await statusFor('/p', 'orch')).toMatchObject({ waiting: false });
+  });
+
   it('names the launch setting that changed', async () => {
     orch().model = 'sonnet';
     expect(await statusFor('/p', 'orch')).toMatchObject({ waiting: true, changes: ['The model changed'] });
