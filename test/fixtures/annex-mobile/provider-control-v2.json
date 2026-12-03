@@ -8636,6 +8636,8 @@
             "telemetry.azure.enabled",
             "telemetry.otlp.enabled",
             "telemetry.framebriar.enabled",
+            "update.autoUpdate",
+            "update.previewChannel",
             "app.restart",
             "annex.reset"
           ]
