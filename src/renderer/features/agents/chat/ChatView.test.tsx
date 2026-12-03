@@ -720,9 +720,9 @@ describe('ChatView plans and questions', () => {
   it('offers Clubhouse\'s own hand-off when the driver has no plan approval', async () => {
     const { actions } = renderFixture('copilot', 'plan', makeActions(), FEWER_CAPABILITIES);
     expect(screen.getByTestId('chat-tasks')).toHaveTextContent('0/4');
-    fireEvent.click(screen.getByText('Switch to Ask first and implement'));
+    fireEvent.click(screen.getByText('Use Ask first for this session and implement'));
     await waitFor(() => expect(actions.send).toHaveBeenCalledWith('Implement the plan.', 'auto'));
-    expect(actions.setLevel).toHaveBeenCalledWith('ask');
+    expect(actions.setLevel).toHaveBeenCalledWith('ask', expect.any(String));
   });
 });
 
@@ -896,7 +896,7 @@ describe('ChatView composer', () => {
     expect(items[1]).toHaveTextContent('Ask first');
     expect(items[2]).toHaveTextContent('Full access');
     fireEvent.click(items.find((i) => i.textContent?.startsWith('Plan'))!);
-    expect(actions.setLevel).toHaveBeenCalledWith('plan');
+    expect(actions.setLevel).toHaveBeenCalledWith('plan', expect.any(String));
   });
 
   it('disables the level menu when the driver reports no live levels', () => {
@@ -1709,17 +1709,17 @@ describe('compound actions stop when their first step fails (#2057)', () => {
 
   it('implements the plan after a successful level change', async () => {
     const { actions } = renderFixture('copilot', 'plan', makeActions(), FEWER_CAPABILITIES);
-    fireEvent.click(screen.getByText('Switch to Ask first and implement'));
+    fireEvent.click(screen.getByText('Use Ask first for this session and implement'));
     await waitFor(() => expect(actions.send).toHaveBeenCalledWith('Implement the plan.', 'auto'));
-    expect(actions.setLevel).toHaveBeenCalledWith('ask');
+    expect(actions.setLevel).toHaveBeenCalledWith('ask', expect.any(String));
   });
 
   it('does not implement the plan when the level change fails', async () => {
     const actions = makeActions();
     actions.setLevel.mockResolvedValueOnce(false);
     renderFixture('copilot', 'plan', actions, FEWER_CAPABILITIES);
-    fireEvent.click(screen.getByText('Switch to Ask first and implement'));
-    await waitFor(() => expect(actions.setLevel).toHaveBeenCalledWith('ask'));
+    fireEvent.click(screen.getByText('Use Ask first for this session and implement'));
+    await waitFor(() => expect(actions.setLevel).toHaveBeenCalledWith('ask', expect.any(String)));
     // Let the failed level change settle and the handler finish before checking it didn't send.
     await act(async () => {
       await actions.setLevel.mock.results[0].value;

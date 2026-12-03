@@ -1205,6 +1205,12 @@ describe('useChatStore', () => {
     expect(chat.removeQueued).toHaveBeenLastCalledWith(AGENT);
   });
 
+  it('forwards an optional original-session Access witness without changing legacy calls', async () => {
+    window.clubhouse.chat.setLevel = vi.fn().mockResolvedValue(undefined);
+    await useChatStore.getState().setLevel(AGENT, 'auto', 'original-session');
+    expect(window.clubhouse.chat.setLevel).toHaveBeenCalledWith(AGENT, 'auto', 'original-session');
+  });
+
   it('initChatEventListener applies bridged events and returns the unsubscribe', () => {
     let listener: ((e: ChatEvent) => void) | undefined;
     const unsubscribe = vi.fn();

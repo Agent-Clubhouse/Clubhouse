@@ -10,6 +10,8 @@ const runtime = vi.hoisted(() => ({
   caps: undefined as unknown,
   sendMessage: vi.fn(async () => ({ delivery: 'prompt', messageId: 'm1' })),
   setModel: vi.fn(async () => {}),
+  setLevel: vi.fn(async () => {}),
+  getSessionId: () => 'original-session',
   setEffort: vi.fn(async () => {}),
   clearContext: vi.fn(async () => {}),
   compact: vi.fn(async () => {}),
@@ -394,5 +396,23 @@ describe('remote image IPC never resolves a controller-local path', () => {
     await expect(call(IPC.CHAT.READ_MEDIA, id, ref)).rejects.toThrow('off');
     expect(remoteImages.read).not.toHaveBeenCalled(); expect(remoteImages.upload).not.toHaveBeenCalled();
     richContent.on = true;
+  });
+});
+
+
+describe('Access session witness', () => {
+  it('preserves legacy calls and applies a witnessed call to the original session', async () => {
+    await call(IPC.CHAT.SET_LEVEL, 'agent', 'auto');
+    await call(IPC.CHAT.SET_LEVEL, 'agent', 'plan', 'original-session');
+    expect(runtime.setLevel.mock.calls).toEqual([['auto'], ['plan']]);
+  });
+  it('refuses a replacement session before changing Access', async () => {
+    await expect(call(IPC.CHAT.SET_LEVEL, 'agent', 'full_access', 'retired-session')).rejects.toThrow('original chat session changed');
+    expect(runtime.setLevel).not.toHaveBeenCalled();
+  });
+  it('still rejects unknown Access values and invalid witnesses', async () => {
+    await expect(call(IPC.CHAT.SET_LEVEL, 'agent', 'invalid', 'original-session')).rejects.toThrow('Unknown permission level');
+    await expect(call(IPC.CHAT.SET_LEVEL, 'agent', 'auto', '')).rejects.toThrow();
+    expect(runtime.setLevel).not.toHaveBeenCalled();
   });
 });

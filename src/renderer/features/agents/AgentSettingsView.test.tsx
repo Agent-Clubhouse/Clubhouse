@@ -179,6 +179,63 @@ describe('AgentSettingsView', () => {
     });
   });
 
+  describe('confirmed Access and Context saves (#4259)', () => {
+    it('keeps the confirmed Access while saving, shows failure, and permits a verified retry', async () => {
+      let stored = { id: 'agent-1', access: 'ask' };
+      window.clubhouse.agent.getDurableConfig = vi.fn(async () => stored as any);
+      let reject!: (error: Error) => void;
+      window.clubhouse.agent.updateDurableConfig = vi.fn().mockImplementationOnce(() => new Promise<void>((_resolve, no) => { reject = no; }))
+        .mockImplementation(async (_path, _id, patch) => { stored = { ...stored, ...patch }; });
+      renderSettings();
+      const picker = screen.getByRole('combobox', { name: 'Access' });
+      await waitFor(() => expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalled());
+      fireEvent.change(picker, { target: { value: 'auto' } });
+      expect(picker).toHaveValue('ask'); expect(picker).toBeDisabled();
+      expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Saving');
+      await act(async () => reject(new Error('synthetic failure')));
+      expect(picker).toHaveValue('ask'); expect(picker).not.toBeDisabled();
+      expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Save not confirmed');
+      fireEvent.change(picker, { target: { value: 'auto' } });
+      await waitFor(() => expect(picker).toHaveValue('auto'));
+      expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Saved for the next start');
+    });
+    it('handles a rejected Context save without a false selection or unhandled rejection', async () => {
+      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ id: 'agent-1', contextWindow: '500000' });
+      window.clubhouse.agent.getContextWindowOptions = vi.fn().mockResolvedValue(claudeContextWindowOptions('opus'));
+      window.clubhouse.agent.updateDurableConfig = vi.fn().mockRejectedValue(new Error('synthetic refusal'));
+      renderSettings();
+      const picker = await screen.findByRole('combobox', { name: 'Working context' });
+      await waitFor(() => expect(picker).toHaveValue('500000'));
+      fireEvent.change(picker, { target: { value: '300000' } });
+      await screen.findByText(/Save not confirmed/);
+      expect(picker).toHaveValue('500000'); expect(picker).not.toBeDisabled();
+    });
+    it('reads external Access and Context changes without writing them back', async () => {
+      const listeners: Array<() => void> = [];
+      const off = vi.spyOn(window.clubhouse.managed, 'onChanged').mockImplementation(callback => { listeners.push(() => callback({} as never)); return () => {}; });
+      let stored = { id: 'agent-1', access: 'ask', contextWindow: '500000' };
+      window.clubhouse.agent.getDurableConfig = vi.fn(async () => stored as any);
+      window.clubhouse.agent.getContextWindowOptions = vi.fn().mockResolvedValue(claudeContextWindowOptions('opus'));
+      renderSettings();
+      const context = await screen.findByRole('combobox', { name: 'Working context' });
+      await waitFor(() => expect(context).toHaveValue('500000'));
+      stored = { ...stored, access: 'auto', contextWindow: '300000' };
+      act(() => listeners.forEach(read => read()));
+      await waitFor(() => expect(context).toHaveValue('300000'));
+      expect(screen.getByRole('combobox', { name: 'Access' })).toHaveValue('auto');
+      expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
+      off.mockRestore();
+    });
+
+    it('does not call a save successful when durable readback differs', async () => {
+      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ id: 'agent-1', access: 'ask' });
+      renderSettings();
+      fireEvent.change(screen.getByRole('combobox', { name: 'Access' }), { target: { value: 'full_access' } });
+      await screen.findByText(/Save not confirmed/);
+      expect(screen.getByRole('combobox', { name: 'Access' })).toHaveValue('ask');
+    });
+  });
+
   describe('header', () => {
     it('renders agent name', () => {
       renderSettings();

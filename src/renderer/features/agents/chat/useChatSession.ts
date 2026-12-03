@@ -24,7 +24,7 @@ export interface ChatActions {
   respondPermission: (requestId: string, optionId: string, extras?: PermissionResponseExtras) => Promise<boolean>;
   answerQuestion: (requestId: string, answers: ChatQuestionAnswers) => Promise<boolean>;
   /** Resolves false when the level didn't change (a toast says why). */
-  setLevel: (level: PermissionLevel) => Promise<boolean>;
+  setLevel: (level: PermissionLevel, expectedSessionId?: string) => Promise<boolean>;
   /** Omitted effort keeps the current one; null returns it to the provider's default. */
   setModel?: (modelId: string, effort?: string | null) => Promise<void>;
   /** Effort alone, for an agent that offers no model choice. */
@@ -221,7 +221,11 @@ export function useChatActions(agentId: string): ChatActions {
     answerQuestion: async (requestId, answers) =>
       stillWaiting(store.getState().agents[agentId], requestId)
       && (await wrap("Couldn't send the answer", store.getState().answerQuestion)(agentId, requestId, answers)).ok,
-    setLevel: async (level) => (await wrap("Couldn't change the access", store.getState().setLevel)(agentId, level)).ok,
+    setLevel: async (level, expectedSessionId) => {
+      if (expectedSessionId !== undefined && store.getState().agents[agentId]?.sessionId !== expectedSessionId) return false;
+      const change = wrap("Couldn't change the access", store.getState().setLevel);
+      return (expectedSessionId === undefined ? await change(agentId, level) : await change(agentId, level, expectedSessionId)).ok;
+    },
     setModel: async (modelId, effort) => { await wrap("Couldn't change the model", store.getState().setModel)(agentId, modelId, effort); },
     setEffort: async (effort) => { await wrap("Couldn't change the effort", store.getState().setEffort)(agentId, effort); },
   }), [agentId, store, wrap]);
