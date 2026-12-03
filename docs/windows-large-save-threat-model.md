@@ -1,8 +1,5 @@
 # Windows large remote saves: implementation and pending kernel acceptance
 
-
-This is the shared save-path and primitive PR. Production Windows large saves retain the #4214 refusal: the owned add-on reports `backendReady: false`, and native rename explicitly refuses. Only main-owned test fixtures can supply the fake backend. Publication and full Windows save acceptance are deferred to the following rename PR; the publication design below is its required contract, not an enabled guarantee.
-
 Part of #4002. Windows requires the compatible owned Node-API add-on and its complete handle interface; a missing binary keeps the pre-effect refusal before recovery, journal writes or stage allocation. Native Windows kernel acceptance is pending. The existing owned package is extended without another dependency, privilege change, job, runner or secret. Linux admission and its metadata contract are unchanged.
 
 `WindowsSaveSyscalls` requires native relative-handle traversal. Every component,

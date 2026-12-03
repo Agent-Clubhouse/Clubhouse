@@ -1,49 +1,100 @@
-/** Windows kernel proof for the admitted primitives; production saves remain refused. */
+/** Real Windows proof. The package job sets a required flag, so missing functions fail collection. */
 import * as fs from 'fs/promises';
 import { constants } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { loadNativeFileSaveBinding } from './native-file-save-binding';
 import { StagedFileSaves } from './annex-staged-file-saves';
 import { WindowsStagedFileIO, nativeWindowsSyscalls, type NativeWindowsSyscalls } from './windows-staged-file-io';
-import { PinnedWindowsPath } from './windows-staged-save-metadata';
-import { requireWindowsSavePrimitiveBinding } from '../../../scripts/ci/require-windows-save-native';
-const binding = loadNativeFileSaveBinding() as ReturnType<typeof loadNativeFileSaveBinding> & { windows?: NativeWindowsSyscalls };
-if (process.env.CLUBHOUSE_REQUIRE_WINDOWS_NATIVE_SAVE === '1') requireWindowsSavePrimitiveBinding(binding);
-const native = process.platform === 'win32' ? binding?.windows : undefined;
-const original = Buffer.from('Windows original\n'.repeat(40000));
-const owner = 'original-paired-window', current = async () => {};
+import { PinnedWindowsPath, type WindowsSaveSecurity } from './windows-staged-save-metadata';
+import { fileVersion } from './annex-file-identity';
+import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/annex-files';
+import { requireWindowsSaveSyscalls } from '../../../scripts/ci/require-windows-save-native';
+const native = nativeWindowsSyscalls();
+if (process.env.CLUBHOUSE_REQUIRE_WINDOWS_NATIVE_SAVE === '1') requireWindowsSaveSyscalls(native);
+const owner = 'original-paired-window', current = async () => {}, hash = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+const original = Buffer.from('Windows original\n'.repeat(40000)), draft = Buffer.from('Windows 💛\n'.repeat(60000));
 let root: string, target: string, api: NativeWindowsSyscalls, io: WindowsStagedFileIO, saves: StagedFileSaves;
-function withFile<T>(name: string, action: (handle: number) => T, access: 'inspect' | 'read' | 'write' = 'inspect'): T {
+const call = (req: RemoteFileRequest, authority = current) => saves.operation(target, req, owner, authority) as Promise<RemoteSaveDisposition>;
+async function begin() {
+  const session = randomUUID(), readToken = randomUUID(), version = fileVersion(await fs.stat(target)); saves.rememberRead(owner, target, version, readToken);
+  await call({ op: 'saveBegin', session, readToken, version, total: draft.length, digest: hash(draft) }); return session;
+}
+async function upload(session: string) { for (let offset = 0; offset < draft.length; offset += 262144) await call({ op: 'saveChunk', session, offset, data: draft.subarray(offset, offset + 262144).toString('base64') }); }
+function withFile<T>(name: string, action: (handle: number) => T, access: 'inspect' | 'read' | 'writeCheck' | 'delete' = 'inspect'): T {
   const file = new PinnedWindowsPath(api, name, access); try { return action(file.handle); } finally { file.close(); }
 }
-describe.skipIf(process.platform !== 'win32' || !native)('real Windows save primitives before publication admission', () => {
+describe.skipIf(process.platform !== 'win32' || !native)('real Windows native large-save syscalls', () => {
   beforeEach(async () => {
-    api = native!; root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'large-save-primitives-'))); target = path.join(root, 'file.txt');
+    api = native!; root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'large-save-native-'))); target = path.join(root, 'file.txt');
     await fs.writeFile(target, original); io = new WindowsStagedFileIO(api); saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io });
   });
   afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
-  it('keeps production Windows large saves refused before journal or stage effects', async () => {
-    expect(binding!.backendReady).toBe(false); expect(nativeWindowsSyscalls()).toBeUndefined();
-    const production = new StagedFileSaves({ journalRoot: () => path.join(root, 'production-journal') });
-    expect(await production.operation(target, { op: 'saveCheck' }, owner, current)).toMatchObject({ supported: false, reason: 'unsupported_windows_native_save_guarantees' });
-    for (const op of ['saveBegin', 'saveChunk', 'saveCommit', 'saveStatus', 'saveAbort'] as const) {
-      await expect(production.operation(target, { op, session: randomUUID() }, owner, current)).rejects.toThrow('unsupported_windows_native_save_guarantees');
-    }
-    expect(await fs.readdir(root)).toEqual(['file.txt']); expect(await fs.readFile(target)).toEqual(original);
-  });
-  it('creates a private file exclusively, flushes bytes and refuses a name collision', async () => {
+  it('creates and replaces an exclusive journal without masking the first native failure', async () => {
     const directory = path.join(root, 'journal'); await io.async.mkdir(directory, { mode: 0o700 });
-    const name = path.join(directory, `${randomUUID()}.json`);
-    const handle = await io.async.open(name, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    try { await handle.writeFile('private journal'); await handle.sync(); expect(io.rawStat(name).privateAccess).toBe(true); }
-    finally { await handle.close(); }
-    await expect(io.async.open(name, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)).rejects.toMatchObject({ code: 'EEXIST' });
-    expect(await fs.readFile(name, 'utf8')).toBe('private journal'); io.checkDirectorySync(directory);
-    withFile(name, file => withFile(directory, parent => expect(() => api.rename(file, parent, 'unpublished.json', api.stat(file).witness, null)).toThrow('windows_rename_not_admitted')), 'write');
-    expect(await fs.readdir(directory)).toEqual([path.basename(name)]);
+    const primary = path.join(directory, `${randomUUID()}.json`), next = `${primary}.next`;
+    const write = async (name: string, text: string) => {
+      const handle = await io.async.open(name, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); }
+    };
+    await write(primary, '{"state":"receiving"}');
+    await expect(write(primary, 'collision')).rejects.toMatchObject({ code: 'EEXIST' });
+    await write(next, '{"state":"failed"}');
+    await io.async.rename(next, primary);
+    expect(await fs.readFile(primary, 'utf8')).toBe('{"state":"failed"}');
+    expect(await fs.readdir(directory)).toEqual([path.basename(primary)]);
+    io.checkDirectorySync(directory);
+  });
+  it('renames a held source over an existing name in the same held directory', async () => {
+    const source = path.join(root, 'rename-source.tmp'); await fs.writeFile(source, draft);
+    const before = io.rawStat(source).identity;
+    withFile(source, handle => withFile(root, directory => api.rename(handle, directory, path.basename(target), api.stat(handle).witness, io.rawStat(target).witness), 'directoryWrite'), 'write');
+    expect(io.rawStat(target).identity).toBe(before); expect(await fs.readFile(target)).toEqual(draft);
+    await expect(fs.stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+  it.each(['sibling', 'reparse'] as const)('refuses an unrelated %s target directory without moving either file', async kind => {
+    const source = path.join(root, 'rename-source.tmp'), other = path.join(root, 'other'); await fs.writeFile(source, draft); await fs.mkdir(other);
+    const destination = path.join(other, 'file.txt'); await fs.writeFile(destination, original);
+    const directory = kind === 'sibling' ? other : path.join(root, 'redirect');
+    if (kind === 'reparse') await fs.symlink(other, directory, 'junction');
+    const before = io.rawStat(source).identity, targetBefore = io.rawStat(destination).identity;
+    expect(() => withFile(source, handle => withFile(directory, parent => api.rename(handle, parent, 'file.txt', api.stat(handle).witness, io.rawStat(destination).witness), 'directoryWrite'), 'write')).toThrow(kind === 'sibling' ? 'rename_directory_boundary' : 'reparse_point');
+    expect(io.rawStat(source).identity).toBe(before); expect(io.rawStat(destination).identity).toBe(targetBefore);
+    expect(await fs.readFile(source)).toEqual(draft); expect(await fs.readFile(destination)).toEqual(original);
+  });
+  it('saves with an ordinary token, preserving visible metadata without requesting a SACL write', async () => {
+    const source = withFile(target, h => api.security(h, 256 * 1024));
+    // This is ordinary-token evidence only when the OS actually denies SACL access. Never enable a privilege.
+    expect(source.saclVisible).toBe(false); expect(source.sacl).toBeNull();
+    const masks: number[] = [], set = api.setSecurity as (handle: number, security: WindowsSaveSecurity) => number;
+    api = { ...api, setSecurity: (handle, security) => { expect(security.saclVisible).toBe(false); expect(security.sacl).toBeNull(); masks.push(set(handle, security)); } };
+    io = new WindowsStagedFileIO(api); saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io });
+    expect(await saves.operation(target, { op: 'saveCheck' }, owner, current)).toMatchObject({ supported: true });
+    const metadata = await io.metadata.inspect(target), before = io.rawStat(target), session = await begin(); await upload(session);
+    expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' });
+    expect(await io.metadata.inspect(target)).toBe(metadata); expect(io.rawStat(target).identity).not.toBe(before.identity);
+    expect(masks.length).toBeGreaterThan(0); expect(masks.every(mask => !(mask & 0x8))).toBe(true);
+    expect(await fs.readFile(target)).toEqual(draft); const identity = io.rawStat(target).identity;
+    expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' }); expect(io.rawStat(target).identity).toBe(identity);
+  });
+  it('preserves primary filename casing when the request differs only by case', async () => {
+    const actual = target; target = path.join(root, 'FILE.TXT');
+    const session = await begin(); await upload(session);
+    expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' });
+    expect(await fs.readdir(root)).toContain('file.txt'); expect(await fs.readdir(root)).not.toContain('FILE.TXT');
+    expect(await fs.readFile(actual)).toEqual(draft);
+  });
+  it('saves a primary long name with a real 8.3 alias and preserves that alias', async () => {
+    const long = path.join(root, 'Quarterly Report.docx'); await fs.rename(target, long); target = long;
+    const names = withFile(target, handle => api.extras(handle));
+    expect(names.primaryName).toBe('Quarterly Report.docx'); expect(names.requestedPrimary).toBe(true);
+    expect(names.shortName.length, 'kernel alias fixture must contain a real 8.3 alias').toBeGreaterThan(0);
+    expect(names.shortName.toUpperCase()).not.toBe(names.primaryName.toUpperCase());
+    const alias = path.join(root, names.shortName), session = await begin(); await upload(session);
+    expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' });
+    expect(withFile(target, handle => api.extras(handle)).shortName).toBe(names.shortName);
+    expect(io.rawStat(alias).identity).toBe(io.rawStat(target).identity); expect(await fs.readFile(alias)).toEqual(draft);
   });
   it('refuses an alias-only request before journal or stage allocation', async () => {
     const long = path.join(root, 'Quarterly Report.docx'); await fs.rename(target, long); target = long;
@@ -53,6 +104,13 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows save prim
     target = path.join(root, names.shortName);
     expect(await saves.operation(target, { op: 'saveCheck' }, owner, current)).toMatchObject({ supported: false, reason: 'unsupported_windows_short_name' });
     expect(await fs.readdir(root)).toEqual(['Quarterly Report.docx']); expect(await fs.readFile(long)).toEqual(original);
+  });
+  it('keeps an owner-only stage throughout upload and excludes competing data opens', async () => {
+    const session = await begin(), stage = path.join(root, `.clubhouse-save-${session}`, 'content');
+    expect(io.rawStat(stage).privateAccess).toBe(true);
+    try { for (const access of ['read', 'writeCheck', 'delete'] as const) expect(() => withFile(stage, () => {}, access)).toThrow(); await upload(session); }
+    finally { await call({ op: 'saveAbort', session }); }
+    expect(await fs.readFile(target)).toEqual(original); expect(await fs.readdir(root)).not.toContain(`.clubhouse-save-${session}`);
   });
   it('refuses a named NTFS alternate data stream before journal or stage allocation', async () => {
     await fs.writeFile(`${target}:Zone.Identifier`, 'visible stream');
@@ -68,5 +126,28 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows save prim
     const other = path.join(root, 'other.txt'); await fs.link(target, other);
     expect(await saves.operation(target, { op: 'saveCheck' }, owner, current)).toMatchObject({ supported: false, reason: 'unsupported_hardlinked_file' });
     expect((await fs.stat(target)).ino).toBe((await fs.stat(other)).ino); expect(await fs.readFile(other)).toEqual(original); expect(await fs.readdir(root)).not.toContain('journal');
+  });
+  it('refuses an uncopyable visible DACL without changing the original', async () => {
+    const metadata = await io.metadata.inspect(target), refused = { ...api, setSecurity: () => { throw Object.assign(new Error('fixture denial'), { code: 'EACCES' }); } };
+    io = new WindowsStagedFileIO(refused); saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io });
+    const session = await begin(); await upload(session);
+    await expect(call({ op: 'saveCommit', session })).rejects.toThrow('unsupported_windows_metadata_restore_failed'); expect(await io.metadata.inspect(target)).toBe(metadata); expect(await fs.readFile(target)).toEqual(original);
+    expect((await fs.readdir(root)).some(name => name.startsWith('.clubhouse-save-'))).toBe(false);
+  });
+  it('does not overwrite same-length external bytes changed during the final lookup', async () => {
+    const session = await begin(); await upload(session); const external = Buffer.alloc(original.length, 120); let checks = 0;
+    expect(await call({ op: 'saveCommit', session }, async () => { if (++checks === 3) await fs.writeFile(target, external); })).toMatchObject({ state: 'unknown' });
+    expect(await fs.readFile(target)).toEqual(external); expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'unknown' });
+  });
+  it('recovers a receiving journal after loss of its owned temporary handles without replay', async () => {
+    const session = await begin(); await upload(session); io.releaseStage(path.join(root, `.clubhouse-save-${session}`, 'content'));
+    io = new WindowsStagedFileIO(api); saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io });
+    expect(await call({ op: 'saveStatus', session })).toMatchObject({ state: 'aborted', reason: 'host_restarted' }); expect(await fs.readFile(target)).toEqual(original);
+  });
+  it('keeps a directory durability failure unknown and reconciles by GET without a replacement retry', async () => {
+    let calls = 0; saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io, syncDirectory: async name => { if (++calls === 1) throw new Error('fixture directory flush'); io.checkDirectorySync(name); } });
+    const session = await begin(); await upload(session); expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'unknown' });
+    const identity = io.rawStat(target).identity; expect(await call({ op: 'saveStatus', session })).toMatchObject({ state: 'committed' });
+    expect(io.rawStat(target).identity).toBe(identity); expect(await fs.readFile(target)).toEqual(draft);
   });
 });
