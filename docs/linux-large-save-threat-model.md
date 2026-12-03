@@ -1,69 +1,75 @@
-# Linux large remote saves: metadata preparation in progress
+# Linux native large remote saves
 
-Part of #4002. This branch does **not** enable Linux large saves. Linux still
-returns `unsupported_linux_metadata_visibility` before recovery, journal writes,
-stage allocation, or publication. Windows retains its native-guarantees refusal.
-There is no new native dependency, capability grant, elevation, packaging step,
-CI build step, or remote operation.
+Part of #4002. Linux uses the owned Node-API backend when a compatible binary
+is loaded. Missing or incompatible binaries refuse before journal recovery or
+staging. Windows retains `unsupported_windows_native_save_guarantees` until its
+separate backend lands. There is no elevation, capability adjustment, new IPC or
+Annex route, provider-specific exception, or automatic mutation retry.
 
-## Shared preparation
+## Filesystem and metadata boundary
 
-`LinuxStagedSaveMetadata` accepts a host-only synchronous syscall interface.
-Its future adapter must use real descriptor operations: `openat` with
-`O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, `O_DIRECTORY` for ancestors, `fstat`,
-`fstatat(AT_SYMLINK_NOFOLLOW)`, and descriptor xattr/chown/chmod/fsync operations.
-Every path component is opened relative to a held ancestor; neither an initial
-`realpath` nor an `lstat` followed by a pathname open meets this contract. Held
-descriptors are also checked against their directory entries. A final-component
-symlink, changed ancestor, hardlinked file, special file, or stage/source identity
-mismatch refuses.
+The native interface opens `/`, then every component relative to a held directory
+with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` and `O_DIRECTORY` on ancestors. Final
+symlinks, intermediate symlinks and nonregular files refuse. Namespace membership
+is checked against held descriptors; no `/proc/self/fd` pathname emulation or Node
+pathname mutation is used for Linux journals, stages, cleanup or publication.
 
-The visible xattr set is captured without a namespace allowlist. Binary and empty
-values, `user.*`, readable `security.*`, visible `trusted.*`, unknown namespaces,
-and `system.posix_acl_*` all participate. Capture is bounded to 1 MiB and brackets
-enumeration/reads with inode, size, owner/group, mode and nanosecond timestamp
-witnesses. A listed attribute that cannot be read refuses. This is a fingerprint
-of **visible** attributes; it makes no assertion about undiscoverable attributes.
+`statx` supplies full device/inode identity, birth time and nanosecond witnesses.
+Filesystems without a usable birth-time identity refuse instead of weakening
+stage-ownership checks. The native path requires `statx`, `faccessat2` (Linux 5.8+),
+inode-policy ioctls, xattrs and directory fsync. Unsupported guarantees refuse.
+Hardlinked originals and stages refuse. Existing local checks for ownership,
+special modes and an owned parent without group/other write remain in force.
+User-controlled inode flags, nondefault project quotas/allocation policy and
+unimplemented inode features also refuse rather than silently disappearing.
 
-Only the private stage is modified. Ownership/group are restored when permitted;
-an unsuccessful change refuses. Mode is restored before attributes, because
-chown/chmod and content writes can clear capabilities or alter ACLs. Extra
-inherited stage attributes are removed. Every original visible attribute is
-copied, including ACLs, and the final metadata, mode and ownership are compared
-exactly. An uncopyable trusted/security/ACL attribute or silent omission refuses.
-The original file receives no metadata or content writes from this preparation.
+Every **visible** xattr is captured without a namespace allowlist: binary/empty
+`user.*`, readable `security.*`, visible `trusted.*`, unknown namespaces and
+`system.posix_acl_*` participate. Reads are bounded and bracketed by identity,
+mode, ownership and nanosecond timestamp witnesses. Unreadable names/values,
+non-lossless name encoding, changed listings or excess metadata refuse. Ownership
+and group are restored when permitted, followed by mode and then attributes.
+Extra inherited attributes are removed. Exact inherited security labels need no
+redundant forbidden setter; cleared values are recaptured after chown/chmod.
+Final metadata and stage bytes must match. An uncopyable visible attribute refuses.
 
-The staged-save manager has a host-only metadata backend seam. It prepares at
-stage creation and after the final uploaded bytes, before stage approval. The
-existing journal stores only a compact fingerprint, never attribute values.
-Reservations, receiving/committing states, cleanup, expiry, uncertainty and
-GET-only reconciliation retain the macOS flow. A restoration refusal before
-`committing` fails and cleans the owned stage; restart during `committing`
-remains unknown and never restores or replays the save.
+Linux may hide `trusted.*` without `CAP_SYS_ADMIN`. The user accepted this OS limit
+on 2026-12-02: invisible trusted attributes cannot be discovered or preserved by
+this unprivileged atomic-replacement backend. An empty listing is not proof of
+absence. The app does not request or enable capabilities. See
+[Linux xattr(7)](https://www.man7.org/linux/man-pages/man7/xattr.7.html).
 
-## Decisions and native work still required
+## Original read, atomic publication and recovery
 
-Linux hides `trusted.*` without `CAP_SYS_ADMIN`; a successful empty `flistxattr`
-does not prove absence. The user is deciding whether incomplete visibility means
-refusal or an explicitly accepted boundary. No privilege escalation is proposed.
-See [Linux xattr(7)](https://www.man7.org/linux/man-pages/man7/xattr.7.html).
+The original read token additionally retains a native witness. It is never
+refreshed at submit to hide drift. Original and stage witnesses include full inode
+identity, size, mode, owner/group, link count and nanosecond modification/change
+times. A native stage identity reaches metadata preparation and owned cleanup.
+The stage is in a private 0700 sibling directory on the destination filesystem.
+Its data/metadata are fsynced before approval. After the final original authority
+lookup and synchronous check, the native rename rechecks both file witnesses
+without a JavaScript await, then performs the atomic same-directory replacement.
+When no destination exists (journal publication), `RENAME_NOREPLACE` prevents
+clobbering a competing name. Publication fsyncs the destination directory and
+checks final bytes/metadata before acknowledging success.
 
-The owned N-API module and its packaging/CI cost also await that decision. Before
-admission, the adapter must cover descriptor-based stage allocation, upload,
-verification, cleanup, same-directory atomic rename, and directory fsync, with
-Linux-only native integration tests. Inode flags and other filesystem/security
-features outside the visible xattr set must be preserved or explicitly refused.
-The final original witness must reach native publication intact. A held inode
-alone does not prove that the destination name still denotes that inode, and
-ordinary rename is not an OS-level compare-and-swap against another process.
-No atomicity or metadata-preservation claim for a production Linux writer is
-made by the syscall fake.
+An owned parent without group/other write excludes other UIDs from replacing
+names in that parent. As with ordinary atomic saves, another OS writer with file
+write access (including another same-UID process) can still race the final stat/rename:
+Linux rename is not an inode compare-and-swap. Neither advisory locks nor a
+post-check are described as providing that missing OS primitive. No final
+symlink is followed. Disagreement after a publication attempt stays unknown.
 
-## Cross-platform proof
+The existing reservation, receiving/committing, expiry, cleanup and recovery
+state machine is shared with macOS. Journals retain only metadata fingerprints
+and witnesses, never xattr values. Metadata refusal before committing fails and
+cleans only pinned owned stages. Interrupted commit remains unknown; status may
+reconcile already-published bytes and metadata with no replay. Foreign replaced
+stages are retained and require recovery rather than being deleted.
 
-The in-memory syscall fake checks no-follow descriptor traversal, binary metadata
-round trips, permission failures, hardlinks, inode/name swaps, same-millisecond
-nanosecond drift, silent attribute loss and stage changes. Temporary real-file
-manager tests exercise metadata preparation, journaled refusal, restart during
-commit, and no replay. Existing platform-refusal tests verify neither a supplied
-backend nor any save verb bypasses Linux/Windows admission.
+Portable syscall-fake and temporary-byte tests run on macOS. The existing Ubuntu
+package job restores the exact Electron-built binary and explicitly requires the
+Linux namespace before running real-kernel integration tests, so skips in the
+ordinary compiler-free unit jobs cannot masquerade as native proof. Tests cover
+binary xattrs, POSIX ACLs, mode/owner/group, symlinks, hardlinks, stale writes,
+metadata refusal, restart and fsync uncertainty. Windows stays refused.

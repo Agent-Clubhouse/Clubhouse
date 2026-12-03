@@ -54,6 +54,7 @@ class FakeLinux implements LinuxMetadataSyscalls {
   chown(fd: number, uid: number, gid: number) { const node = this.effect(fd, 'chown'); node.stat.uid = uid; node.stat.gid = gid; node.attributes.delete('security.capability'); this.changed(node); }
   chmod(fd: number, mode: number) { const node = this.effect(fd, 'chmod'); node.stat.mode = 0o100000 | mode; node.attributes.delete('system.posix_acl_access'); this.changed(node); }
   fsync(fd: number) { this.effect(fd, 'fsync'); }
+  fileFlags(fd: number) { this.effect(fd, 'flags'); return 0; }
 }
 const source = '/project/original', stage = '/project/.stage/content';
 const attributes = { 'user.opaque': Buffer.from([0, 255, 128, 10]), 'security.capability': Buffer.from([1, 2, 3]), 'security.selinux': Buffer.from('a_label\0'), 'trusted.example': Buffer.from('opaque'), 'system.posix_acl_access': Buffer.from([2, 0, 0, 0]), 'system.posix_acl_default': Buffer.from([1, 0]), 'future.unknown': Buffer.alloc(0) };
@@ -87,6 +88,12 @@ describe('Linux visible-metadata preparation through descriptor syscalls', () =>
     expect(await backend.inspect(source)).toBe(expected.metadata);
     node.attributes.set('user.empty', Buffer.alloc(0)); expect(await backend.inspect(source)).not.toBe(expected.metadata);
     expect(sys.descriptors.size).toBe(0);
+  });
+  it('preserves an exact inherited security label without requiring an unnecessary permission to reset it', async () => {
+    const { sys, backend, replacement, expected } = await fixture();
+    replacement.attributes.set('security.selinux', Buffer.from(attributes['security.selinux']));
+    sys.hook = (op, name, attribute) => { if (op === 'set' && name === stage && attribute === 'security.selinux') throw new Error('EPERM'); };
+    await backend.prepare(source, stage, expected); expect(replacement.attributes.get('security.selinux')).toEqual(attributes['security.selinux']); expect(sys.descriptors.size).toBe(0);
   });
   it.each(['user.opaque', 'security.capability', 'trusted.example', 'system.posix_acl_access'])('refuses unreadable %s before any stage mutation', async name => {
     const { sys, backend, replacement, expected } = await fixture(); const before = copy(replacement);
@@ -150,6 +157,16 @@ describe('Linux visible-metadata preparation through descriptor syscalls', () =>
     expect(sys.events.some(([op]) => op === 'chmod')).toBe(false);
     expected.stage.ino = '9007199254740993';
     await backend.prepare(source, stage, expected); expect(sys.descriptors.size).toBe(0);
+  });
+  it('refuses a stage on a different filesystem before touching its metadata', async () => {
+    const { sys, backend, replacement, expected } = await fixture(); replacement.stat.dev = '2'; expected.stage.dev = '2';
+    await expect(backend.prepare(source, stage, expected)).rejects.toThrow('unsupported_linux_stage_filesystem');
+    expect(sys.events.some(([op]) => op === 'chmod' || op === 'chown' || op === 'set')).toBe(false); expect(sys.descriptors.size).toBe(0);
+  });
+  it('refuses user inode flags before stage mutation instead of dropping them', async () => {
+    const { sys, backend, expected } = await fixture(); sys.fileFlags = () => 0x40;
+    await expect(backend.prepare(source, stage, expected)).rejects.toThrow('unsupported_linux_file_flags');
+    expect(sys.events.some(([op]) => op === 'chmod' || op === 'chown' || op === 'set')).toBe(false); expect(sys.descriptors.size).toBe(0);
   });
   it('closes both walks if fstat fails immediately after opening the stage', async () => {
     const { sys, backend, expected } = await fixture();

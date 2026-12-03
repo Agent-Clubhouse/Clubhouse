@@ -109,7 +109,10 @@ export class LinuxStagedFileIO {
   }
   readWitness(name: string, expectedVersion: string): string | undefined {
     try { const stat = this.stat(name); return fileVersion(stat) === expectedVersion ? stat.nativeWitness : undefined; }
-    catch { return undefined; } // telemetry-exempt: ordinary reads remain available when safe native saves cannot be admitted.
+    catch {
+      // telemetry-exempt: ordinary reads remain available when safe native saves cannot be admitted.
+      return undefined;
+    }
   }
   private held(fd: number) { const handle = this.handles.get(fd); if (!handle) fail('linux_staging_descriptor_retired'); handle.current(); return handle; }
   private open(name: string, flags: number | 'r'): number {

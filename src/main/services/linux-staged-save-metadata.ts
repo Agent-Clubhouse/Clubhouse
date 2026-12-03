@@ -8,6 +8,7 @@ export interface LinuxSaveStat {
   dev: string; ino: string; size: number; uid: number; gid: number; mode: number; nlink: number;
   mtimeMs: number; ctimeMs: number; mtimeNs: string; ctimeNs: string;
   kind: 'file' | 'directory' | 'other';
+  identity?: string;
 }
 export interface LinuxOpenOptions {
   noFollow: true; closeOnExec: true; nonBlock: true; directory: boolean;
@@ -27,6 +28,7 @@ export interface LinuxMetadataSyscalls {
   chown(fd: number, uid: number, gid: number): void;
   chmod(fd: number, mode: number): void;
   fsync(fd: number): void;
+  fileFlags(fd: number): number;
 }
 type Attribute = readonly [name: string, value: Buffer];
 interface Capture { stat: LinuxSaveStat; attributes: Attribute[]; fingerprint: string; }
@@ -34,7 +36,7 @@ const fail = (code: string): never => { throw new RemoteFileError(code); };
 const sameInode = (a: LinuxSaveStat, b: LinuxSaveStat) => a.dev === b.dev && a.ino === b.ino && a.kind === b.kind;
 const witness = (s: LinuxSaveStat) => JSON.stringify([s.dev, s.ino, s.kind, s.size, s.nlink, s.uid, s.gid, s.mode, s.mtimeNs, s.ctimeNs]);
 // This is the existing wire read witness, not a new renderer-supplied path or authority.
-const readVersion = (s: LinuxSaveStat) => createHash('sha256').update(`${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`).digest('hex');
+const readVersion = (s: LinuxSaveStat) => createHash('sha256').update(`${Number(s.dev)}:${Number(s.ino)}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`).digest('hex');
 const MAX_METADATA_BYTES = 1024 * 1024;
 
 /** Pins every ancestor and refuses a symlink in any component, including the final component.
@@ -90,6 +92,13 @@ export class LinuxStagedSaveMetadata implements StagedSaveMetadataBackend {
     const stat = this.sys.stat(file.fd);
     if (stat.kind !== 'file' && stat.kind !== 'directory') fail('unsupported_not_regular_file');
     if (stat.kind === 'file' && stat.nlink !== 1) fail('unsupported_hardlinked_file');
+    // Extents describe the new inode's storage format. Every user-controlled inode flag refuses.
+    if (stat.kind === 'file') {
+      let flags: number;
+      try { flags = this.sys.fileFlags(file.fd); }
+      catch { throw new RemoteFileError('unsupported_linux_file_flags'); }
+      if (flags & ~0x80000) fail('unsupported_linux_file_flags');
+    }
     const names = this.sys.listXattrs(file.fd, MAX_METADATA_BYTES).sort();
     let bytes = 0;
     const attributes = names.map((name, index): Attribute => {
@@ -113,21 +122,28 @@ export class LinuxStagedSaveMetadata implements StagedSaveMetadataBackend {
     catch (error) { if (error instanceof RemoteFileError) throw error; fail('unsupported_linux_metadata_capture_failed'); }
     finally { file?.close(); }
   }
-  async prepare(source: string, stage: string, expected: { metadata?: string; originalVersion: string; stage: { dev: string; ino: string } }): Promise<void> {
+  async prepare(source: string, stage: string, expected: { metadata?: string; originalVersion: string; stage: { dev: string; ino: string; identity?: string } }): Promise<void> {
     let original: PinnedPath | undefined, replacement: PinnedPath | undefined;
     try {
       original = new PinnedPath(this.sys, source); replacement = new PinnedPath(this.sys, stage);
       const before = this.capture(original), staged = this.capture(replacement);
       if (before.stat.kind !== 'file' || staged.stat.kind !== 'file' || sameInode(before.stat, staged.stat)) fail('unsupported_linux_stage_identity');
+      if (before.stat.dev !== staged.stat.dev) fail('unsupported_linux_stage_filesystem');
       if (before.fingerprint !== expected.metadata || readVersion(before.stat) !== expected.originalVersion) fail('changed_since_read');
       if (staged.stat.dev !== expected.stage.dev || staged.stat.ino !== expected.stage.ino) fail('linux_staging_identity_changed');
+      if (expected.stage.identity && staged.stat.identity !== expected.stage.identity) fail('linux_staging_identity_changed');
       if (before.stat.mode & 0o7000) fail('unsupported_file_ownership_or_special_mode');
       // All writes are to the private, pinned stage. chown/chmod can clear security.capability or
       // alter an ACL, so restore attributes LAST, after upload and ownership/mode changes.
       if (staged.stat.uid !== before.stat.uid || staged.stat.gid !== before.stat.gid) this.sys.chown(replacement.fd, before.stat.uid, before.stat.gid);
       this.sys.chmod(replacement.fd, before.stat.mode & 0o777);
-      for (const [name] of staged.attributes) if (!before.attributes.some(([wanted]) => name === wanted)) this.sys.removeXattr(replacement.fd, name);
-      for (const [name, value] of before.attributes) this.sys.setXattr(replacement.fd, name, value);
+      const inherited = this.capture(replacement).attributes;
+      for (const [name] of inherited) if (!before.attributes.some(([wanted]) => name === wanted)) this.sys.removeXattr(replacement.fd, name);
+      for (const [name, value] of [...before.attributes].sort(([a], [b]) => Number(a.startsWith('security.')) - Number(b.startsWith('security.')))) {
+        // Inherited security labels may be readable but not writable. Preserve an already exact
+        // value without a redundant forbidden set; chown/chmod-cleared values are recaptured above.
+        if (!inherited.some(([actual, bytes]) => actual === name && bytes.equals(value))) this.sys.setXattr(replacement.fd, name, value);
+      }
       this.sys.fsync(replacement.fd);
       const after = this.capture(replacement), current = this.capture(original);
       if (current.fingerprint !== before.fingerprint || witness(current.stat) !== witness(before.stat)) fail('changed_since_read');

@@ -13,8 +13,9 @@ describe('optional native large-save binding admission', () => {
     expect(loadNativeFileSaveBinding(platform, () => binding)).toBe(binding);
     for (const invalid of [{ ...binding, available: false }, { ...binding, platform: 'other' }, { ...binding, apiVersion: 2 }, { ...binding, compiledModuleAbi: -1 }, { ...binding, backendReady: undefined }]) expect(loadNativeFileSaveBinding(platform, () => invalid)).toBeUndefined();
   });
-  it('exposes only bounded startup evidence and never enables the foundation backend', () => {
-    expect(nativeFileSaveRuntime()).toMatchObject({ backendReady: false });
+  it('exposes only bounded startup evidence', () => {
+    expect(typeof nativeFileSaveRuntime().loaded).toBe('boolean');
+    expect(typeof nativeFileSaveRuntime().backendReady).toBe('boolean');
     expect(Object.keys(nativeFileSaveRuntime()).every(key => ['loaded', 'apiVersion', 'compiledModuleAbi', 'backendReady'].includes(key))).toBe(true);
   });
 });

@@ -243,12 +243,12 @@ it('refuses missing ownership support before staging or publication and preserve
 });
 
 it.each([
-  ['linux', 'unsupported_linux_metadata_visibility'],
+  ['linux', 'unsupported_linux_native_save_backend'],
   ['win32', 'unsupported_windows_native_save_guarantees'],
 ] as const)('refuses %s large saves before any journal, stage or publication effect', async (platform, reason) => {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const metadataBackend = { inspect: vi.fn(async () => 'unused'), prepare: vi.fn(async () => {}) };
-  saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), metadataBackend });
+  saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), metadataBackend, linuxBackend: null });
   const publication = vi.mocked(syncFs.renameSync), journalPublication = vi.mocked(fs.rename);
   publication.mockClear(); journalPublication.mockClear();
   const id = randomUUID(), version = fileVersion(await fs.stat(target)), readToken = randomUUID();

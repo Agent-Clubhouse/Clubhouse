@@ -70,7 +70,14 @@ CALLBACK(openAt, 3,
 CALLBACK(closeFd, 1, const int result = ::close(a.fd(0)); system_check(result == 0 || errno == EINTR, "close"); return nothing(env);)
 CALLBACK(statFd, 1, return stat_value(env, observe(a.fd(0), "", true));)
 CALLBACK(statAt, 2, const auto name = component(env, a[1]); return stat_value(env, observe(a.fd(0), name.c_str()));)
-CALLBACK(fileFlags, 1, int flags = 0; system_check(::ioctl(a.fd(0), FS_IOC_GETFLAGS, &flags) == 0, "file_flags"); return number(env, static_cast<uint32_t>(flags));)
+CALLBACK(fileFlags, 1,
+  int flags = 0; system_check(::ioctl(a.fd(0), FS_IOC_GETFLAGS, &flags) == 0, "file_flags");
+  struct fsxattr extended{}; system_check(::ioctl(a.fd(0), FS_IOC_FSGETXATTR, &extended) == 0, "inode_attributes");
+  // Project quotas and allocation/inheritance policy are not POSIX xattrs. Refuse instead of
+  // silently assigning the replacement to a different quota or dropping an inode policy.
+  if ((extended.fsx_xflags & ~FS_XFLAG_HASATTR) || extended.fsx_projid || extended.fsx_extsize || extended.fsx_cowextsize) throw Failure{"ENOTSUP", "inode_attributes"};
+  return number(env, static_cast<uint32_t>(flags));
+)
 CALLBACK(listXattrs, 2,
   const int fd = a.fd(0); const size_t maximum = integer(env, a[1], 1024 * 1024);
   const ssize_t size = ::flistxattr(fd, nullptr, 0); system_check(size >= 0, "listxattr");

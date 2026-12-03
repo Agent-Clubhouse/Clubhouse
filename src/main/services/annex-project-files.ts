@@ -41,6 +41,7 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
   await check();
   if (request.op === 'capabilities') return ANNEX_FILE_LIMITS;
   const canonicalRoot = await resolveRealPath(root);
+  const nativeSaveSpelling = process.platform === 'linux' && request.op.startsWith('save');
   const locate = async (input: unknown, linkItself = false) => {
     if (typeof input !== 'string' || !input || input.includes('\0')) throw new RemoteFileError('invalid_path');
     // Do not normalize before following links: link/.. must follow OS semantics.
@@ -49,7 +50,9 @@ export async function projectFileOperation(root: string, request: RemoteFileRequ
     if (!isPathAllowed(real, [canonicalRoot])) throw new RemoteFileError('path_denied');
     await assertAllowedPath(full, { linkItself });
     await check();
-    return real;
+    // Authorization still uses the resolved location. Native save I/O must receive the original
+    // spelling so neither a final nor an ancestor symlink is erased before its no-follow walk.
+    return nativeSaveSpelling ? full : real;
   };
   const link = request.op === 'delete' || request.op === 'rename';
   const target = await locate(request.path ?? '.', link);

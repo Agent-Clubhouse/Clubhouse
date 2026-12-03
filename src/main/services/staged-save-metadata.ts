@@ -2,6 +2,6 @@
 export interface StagedSaveMetadataBackend {
   inspect(target: string): Promise<string>;
   prepare(source: string, stage: string, expected: {
-    metadata?: string; originalVersion: string; stage: { dev: string; ino: string };
+    metadata?: string; originalVersion: string; stage: { dev: string; ino: string; identity?: string };
   }): Promise<void>;
 }
