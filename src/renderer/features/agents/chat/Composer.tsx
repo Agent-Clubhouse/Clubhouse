@@ -534,6 +534,7 @@ export interface ComposerProps {
   onStop: () => void;
   onLevelChange: (level: PermissionLevel) => void;
   /** Explicit saved-agent/session Access control, when supplied by the owning view. */
+  contextControl?: ReactNode;
   accessControl?: ReactNode;
   /** Omitted effort keeps the current one; null returns it to the provider's default (capabilities.effortDefault). */
   onModelChange?: (modelId: string, effort?: string | null) => void;
@@ -783,6 +784,7 @@ export function Composer(props: ComposerProps) {
         </>
       )}
       {props.behaviorChip ?? (<>
+      {props.contextControl}
       {props.accessControl ?? <LevelPill level={props.level} capabilities={capabilities} levelNames={props.levelNames} onChange={props.onLevelChange} compact={layout === 'narrow'} />}
       <ModelPill
         models={props.onModelChange ? props.models ?? [] : []}

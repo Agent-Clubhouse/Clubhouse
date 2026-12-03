@@ -39,6 +39,7 @@ export function useRemoteDetailsChat(agentId: string, details: RemoteAgentDetail
       models: v.models ?? [], level: v.level ?? null,
       effort: v.effort?.value ?? null, effortReported: !!v.effort, effortIsDefault: v.effort?.isDefault ?? false,
       capabilities: v.capabilities ? { ...MINIMAL_CHAT_CAPABILITIES, ...v.capabilities } : null,
+      contextRequest: v.contextRequest ?? null,
       contextLimits: v.contextLimits ?? null, mcpServers: v.mcpServers ?? null,
       providerSkills: v.skills ? { ...v.skills, sessionId: evidence.sessionId } : null,
       subagents: Object.fromEntries((v.subagents ?? []).map((s) => [s.subagentId, s])),

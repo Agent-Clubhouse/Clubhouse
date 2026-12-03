@@ -54,6 +54,7 @@ export class ChatDetailsRecorder {
       else {
         const info = event.data;
         if (info.models) set('models', bounded('models', info.models).map((m) => ({ id: text(m.id), label: text(m.label) })));
+        if (info.contextRequest !== undefined) set('contextRequest', info.contextRequest);
         if (info.contextLimits) set('contextLimits', { effectiveTokens: info.contextLimits.effectiveTokens, compactAtTokens: info.contextLimits.compactAtTokens, reservedTokens: info.contextLimits.reservedTokens, ...(info.contextLimits.note !== undefined && { note: info.contextLimits.note === null ? null : text(info.contextLimits.note) }) });
         if (info.mcpServers) set('mcpServers', bounded('mcpServers', info.mcpServers).map((m) => ({ name: text(m.name), status: m.status, ...(m.error && { error: text(safeMcpErrorLine(m.error) ?? 'MCP connection failed') }) })));
         if (info.providerInventory !== undefined) {

@@ -103,6 +103,18 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     });
     for (const removed of ['provider', 'streaming', 'contextTier', 'mcpServers', 'onEvent', 'onPermissionRequest', 'toolSearch']) expect(fake.configs[0]).not.toHaveProperty(removed);
     await session.close();
+    const events: ChatEventDraft[] = [];
+    for await (const event of session.events) events.push(event);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'session_info', data: expect.objectContaining({ contextRequest: { provider: 'copilot-cli', operation: resumeNativeSessionId ? 'resume' : 'create', model: 'saved-model', configuredModel: 'saved-model', tier: 'long_context' } }) }));
+  });
+
+  it('records create fallback and CLI default without claiming a tier or token limit', async () => {
+    fake.resume.mockRejectedValueOnce(new Error('session not found'));
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'fake', level: 'ask', resumeNativeSessionId: 'gone' });
+    await session.close();
+    const events: ChatEventDraft[] = [];
+    for await (const event of session.events) events.push(event);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'session_info', data: expect.objectContaining({ contextRequest: { provider: 'copilot-cli', operation: 'create', model: null, configuredModel: null, tier: null } }) }));
   });
 
   it.each([false, true])('carries BYOK model defaults through live switching, including existing resumed rows (%s)', async (exists) => {

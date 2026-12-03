@@ -1,3 +1,4 @@
+import { isContextRequest, type ContextRequest } from './context-request';
 /** Bounded, passive display facts for one live runtime open; no transcript or command authority. */
 import type { ChatDriverId, PermissionLevel } from './capabilities';
 import { CHAT_DRIVER_IDS, PERMISSION_LEVELS } from './capabilities';
@@ -15,6 +16,7 @@ export interface ChatDetailsValues {
   effort?: { value: string | null; isDefault: boolean };
   level?: PermissionLevel;
   capabilities?: { subagents: 'full' | 'ids_only' | 'none'; usage: 'cost' | 'tokens' | 'context' | 'none'; limits: boolean };
+  contextRequest?: ContextRequest;
   contextLimits?: ContextLimits;
   mcpServers?: ChatMcpServer[];
   skills?: ChatProviderSkills & { reportedAt: number };
@@ -26,7 +28,7 @@ export interface ChatDetailsValues {
   context?: { used: number; size: number; window?: 'input' | 'total' };
   limits?: UsageLimit[];
 }
-export const CHAT_DETAILS_FIELDS = ['cliVersion', 'model', 'models', 'effort', 'level', 'capabilities', 'contextLimits', 'mcpServers', 'skills', 'inventory', 'subagents', 'sessionUsage', 'turnUsage', 'turnTotal', 'context', 'limits'] as const;
+export const CHAT_DETAILS_FIELDS = ['cliVersion', 'model', 'models', 'effort', 'level', 'capabilities', 'contextLimits', 'contextRequest', 'mcpServers', 'skills', 'inventory', 'subagents', 'sessionUsage', 'turnUsage', 'turnTotal', 'context', 'limits'] as const;
 export type ChatDetailsField = typeof CHAT_DETAILS_FIELDS[number];
 export const CHAT_DETAILS_MAX_BYTES = 64 * 1024;
 export const CHAT_DETAILS_LIST_LIMIT = 64;
@@ -65,6 +67,7 @@ const validators: Record<ChatDetailsField, (v: unknown) => boolean> = {
   effort: (x) => record(x) && keys(x, ['value', 'isDefault']) && (x.value === null || text(x.value)) && typeof x.isDefault === 'boolean',
   level: (x) => PERMISSION_LEVELS.includes(x as PermissionLevel),
   capabilities: (x) => record(x) && keys(x, ['subagents', 'usage', 'limits']) && ['full', 'ids_only', 'none'].includes(x.subagents as string) && ['cost', 'tokens', 'context', 'none'].includes(x.usage as string) && typeof x.limits === 'boolean',
+  contextRequest: isContextRequest,
   contextLimits: (x) => record(x) && keys(x, ['effectiveTokens', 'compactAtTokens', 'reservedTokens', 'note']) && ['effectiveTokens', 'compactAtTokens', 'reservedTokens'].every((k) => nullableNumber(x[k])) && optional(x, 'note', (v) => v === null || text(v)),
   mcpServers: (x) => list(x, (m) => record(m) && keys(m, ['name', 'status', 'error']) && text(m.name) && ['connected', 'pending', 'needs_auth', 'failed', 'disabled', 'unknown'].includes(m.status as string) && optional(m, 'error', text)),
   skills: (x) => record(x) && keys(x, ['provider', 'driver', 'source', 'nativeSessionId', 'names', 'reportedAt']) && x.provider === 'claude-code' && ['claude_agent_sdk', 'claude_stream_json'].includes(x.driver as string) && x.source === 'system/init' && text(x.nativeSessionId) && (x.names === null || list(x.names, text)) && number(x.reportedAt),

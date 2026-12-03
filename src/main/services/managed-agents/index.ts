@@ -265,6 +265,7 @@ async function statusForSnapshot(agent: DurableAgentConfig | null, agentId: stri
   if (changes.length === 0 && record.launch && now.launch) {
     const was = record.launch, is = now.launch;
     if (was.model !== is.model) changes.push('The model changed');
+    if ((was.contextWindow ?? null) !== (is.contextWindow ?? null)) changes.push('Context changed');
     if (was.effort !== is.effort) changes.push('The effort changed');
     if (was.access !== is.access || was.freeAgentMode !== is.freeAgentMode) changes.push('Access changed');
     if (was.sandbox !== is.sandbox) changes.push('Sandbox changed');

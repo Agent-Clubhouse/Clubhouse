@@ -1536,3 +1536,13 @@ describe('subagent updates (#3250)', () => {
     expect(state.subagents.t2).toMatchObject({ name: 'code-reviewer', status: 'completed' });
   });
 });
+
+it('retires prior-run Context request and numeric limit on a new SDK open', () => {
+  const ev = makeEmitter();
+  let state = createChatViewState(AGENT);
+  state = reduceChatEvent(state, ev('session_info', { contextRequest: { provider: 'copilot-cli', operation: 'resume', configuredModel: 'm', model: 'm', tier: 'long_context' }, contextLimits: { effectiveTokens: 200000, compactAtTokens: null, reservedTokens: null } }));
+  state = reduceChatEvent(state, ev('session_started', { provider: 'copilot-cli', driver: 'copilot_sdk', resumed: false, cwd: '/fixture', capabilities: MINIMAL_CHAT_CAPABILITIES }));
+  expect(state.contextRequest).toBeNull();
+  expect(state.contextLimits).toBeNull();
+  expect(state.usage.context).toBeNull();
+});

@@ -414,6 +414,7 @@ export interface ChatEventDataMap {
     /** What the provider reported this session offers the model, for verified activation (#2855). Sent when it changes. */
     providerInventory?: import('./provider-inventory').ChatProviderInventory;
     /** The context this session works within, for a CLI that reports more than its usage's `context` (#2660). */
+    contextRequest?: import('./context-request').ContextRequest;
     contextLimits?: import('../context-window').ContextLimits;
   };
   session_state: { state: ChatSessionState };

@@ -1,3 +1,4 @@
+import { isContextRequest, type ContextRequest } from '../../shared/chat/context-request';
 /**
  * Chat store: per-agent view state for the native chat runtime.
  *
@@ -273,6 +274,7 @@ export interface ChatViewState {
   subagents: Record<string, SubagentInfo>;
   usage: ChatUsage;
   /** What the session reports beyond its usage's context: compaction point and reserve (#2660). */
+  contextRequest: ContextRequest | null;
   contextLimits: ContextLimits | null;
   commands: AvailableCommand[];
   /** Model choices from session_info (empty: no model menu). */
@@ -348,6 +350,7 @@ export function createChatViewState(agentId: string): ChatViewState {
     plan: [],
     subagents: {},
     usage: { turn: null, session: null, limits: [], context: null, turnTotal: null },
+    contextRequest: null,
     contextLimits: null,
     commands: [],
     models: [],
@@ -442,6 +445,7 @@ function startSession(state: ChatViewState, event: ChatEvent): ChatViewState {
     sessionStartedAt: event.ts,
     lastSeq: state.lastSeq,
     usage: { ...createChatViewState(event.agentId).usage, limits: state.usage.limits },
+    contextRequest: null,
     contextLimits: null,
   };
 }
@@ -619,6 +623,9 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         modelUnknown: false,
         level: d.level ?? state.level,
         // A new session (or another driver) sends its own picker lists in session_info.
+        contextRequest: null,
+        contextLimits: null,
+        usage: { ...state.usage, context: null },
         models: [],
         efforts: [],
         levelNames: {},
@@ -663,6 +670,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         providerSkills: d.providerSkills !== undefined
           ? { ...readProviderSkills(d.providerSkills)!, sessionId: event.sessionId, reportedAt: event.ts }
           : d.nativeSessionId !== undefined && d.nativeSessionId !== state.nativeSessionId ? null : state.providerSkills,
+        contextRequest: d.contextRequest !== undefined ? (isContextRequest(d.contextRequest) ? d.contextRequest : null) : state.contextRequest,
         contextLimits: d.contextLimits ?? state.contextLimits,
         capabilities: d.capabilities
           ? { ...(state.capabilities ?? MINIMAL_CHAT_CAPABILITIES), ...d.capabilities }
