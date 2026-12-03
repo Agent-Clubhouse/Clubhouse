@@ -67,6 +67,16 @@ describe('helpers', () => {
 
 describe('REST route templates', () => {
   it.each([
+    ['GET', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))$/, 'GET /api/v1/projects/:id/agents/:id/managed-mcps/:part'],
+    ['POST', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/reviews$/, 'POST /api/v1/projects/:id/agents/:id/managed-mcps/:part/reviews'],
+    ['GET', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/chunks\?offset=([0-9]+)$/, 'GET /api/v1/projects/:id/agents/:id/managed-mcps/:part/stages/:id/chunks'],
+  ])('templates the staged MCP %s route without part identity or offset query', (method, pattern, expected) => {
+    const template = routeTemplate(method as string, pattern as RegExp);
+    expect(template).toBe(expected);
+    expect(getAttributeSpec('clubhouse.annex.route')?.values).toContain(template);
+  });
+
+  it.each([
     ['GET', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))$/, 'GET /api/v1/projects/:id/agents/:id/managed-skills/:part'],
     ['POST', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/reviews$/, 'POST /api/v1/projects/:id/agents/:id/managed-skills/:part/reviews'],
     ['GET', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/chunks\?offset=([0-9]+)$/, 'GET /api/v1/projects/:id/agents/:id/managed-skills/:part/stages/:id/chunks'],

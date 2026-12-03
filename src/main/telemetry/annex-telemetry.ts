@@ -57,6 +57,9 @@ export function routeTemplate(method: string, pattern: RegExp): Parameters<typeo
     // Collapse grouped new/existing part routes after their identities have been templated.
     .replace('managed-skills/(?:new|parts/:id)', 'managed-skills/:part')
     .replace(/(\/managed-skills\/:part\/stages\/:id\/chunks)\\\?offset=\(\[0-9\]\+\)$/, '$1')
+    // Collapse grouped new/existing MCP routes after their identities have been templated.
+    .replace('managed-mcps/(?:new|parts/:id)', 'managed-mcps/:part')
+    .replace(/(\/managed-mcps\/:part\/stages\/:id\/chunks)\\\?offset=\(\[0-9\]\+\)$/, '$1')
     .replace(/\/git\/\([^)]*\)/g, '/git/:op');
   return `${method} ${path}` as Parameters<typeof ATTR.annexRoute>[0];
 }
