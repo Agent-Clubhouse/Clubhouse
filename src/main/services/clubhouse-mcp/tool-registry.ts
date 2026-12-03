@@ -118,7 +118,7 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  *
  * A tool may name several groups; it is available when any of them is on.
  */
-export type ToolGroup = 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch';
+export type ToolGroup = 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery';
 
 /**
  * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
@@ -143,6 +143,10 @@ interface ToolGroupGate {
 }
 
 const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
+  agentDelivery: {
+    isEnabled: agentId => !isTrackedDispatcherChat(agentId),
+    refusal: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.',
+  },
   orchestration: {
     isEnabled: (agentId) => !isTrackedDispatcher(agentId) && isOrchestrationEnabled(agentId),
     refusal: ORCHESTRATION_OFF_MESSAGE,
@@ -695,7 +699,7 @@ export function grantToolMap(): GrantToolMap {
 }
 
 /** The groups whose tools the Dispatcher can call, through its controller or its chat, as toolGroupGates opens them. */
-const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['dispatcher', 'dispatcherChat', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch']);
+const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['dispatcher', 'dispatcherChat', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch', 'agentDelivery']);
 
 /**
  * The grant actions a registered tool lets the running Dispatcher use (#3238):

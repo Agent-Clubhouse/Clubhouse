@@ -13,6 +13,8 @@ export interface HeldMessageHooks {
   /** Captures this attempt's original pairing, connection, saved target and service lifetime. */
   capture(record: Readonly<ReceiverDelivery> & { heldMessage: Held }): () => void;
   ready(targetId: string): boolean;
+  /** Passive connectivity evidence only; an offline sender keeps its unclaimed hold. */
+  available?(record: Readonly<ReceiverDelivery> & { heldMessage: Held }): boolean;
   /** Only rechecks the original sender's current Allow. No Ask/approval API. */
   authorize(record: Readonly<ReceiverDelivery> & { heldMessage: Held }): Promise<'allow' | 'refused' | 'unavailable'>;
   run(record: Readonly<ReceiverDelivery> & { heldMessage: Held }, beforeInput: () => void): Promise<AgentToolRunResult>;
@@ -114,15 +116,7 @@ export class HeldAgentDeliveryQueue {
       let check: () => void;
       try { check = this.hooks.capture(record); check(); }
       catch { /* telemetry-exempt: record an explicit refusal when authority retires. */ await this.settle(record.key, 'refused', 'authorization_revoked', answer('not_delivered', id, 'Not delivered: authorization revoked.', true)); continue; }
-      if (blocked.has(lane) || !this.hooks.ready(held.body.to)) { blocked.add(lane); continue; }
-      let authorized: Awaited<ReturnType<HeldMessageHooks['authorize']>>;
-      try { authorized = await this.hooks.authorize(record); check(); }
-      catch { /* telemetry-exempt: retain pending work without input while reauthorization is unavailable. */ authorized = 'unavailable'; }
-      if (this.closed) return;
-      if (authorized === 'unavailable') { blocked.add(lane); continue; }
-      if (authorized === 'refused') {
-        await this.settle(record.key, 'refused', 'authorization_revoked', answer('not_delivered', id, 'Not delivered: sender permission revoked.', true)); continue;
-      }
+      if (blocked.has(lane) || !this.hooks.ready(held.body.to) || this.hooks.available?.(record) === false) { blocked.add(lane); continue; }
       let claimed = false, started = false;
       const current = () => {
         if (this.closed) throw new Error('held_delivery_service_retired');
@@ -135,11 +129,20 @@ export class HeldAgentDeliveryQueue {
           const saved = file.inbox.find(value => value.key === record.key);
           if (!saved || !active(saved) || saved.payloadHash !== record.payloadHash) return;
           current();
-          if (!this.hooks.ready(held.body.to)) return;
+          if (!this.hooks.ready(held.body.to) || this.hooks.available?.(record) === false) return;
           saved.state = 'claimed'; saved.updatedAt = new Date(this.now()).toISOString(); claimed = true;
         }, this.now(), precondition(current));
         if (!claimed) { blocked.add(lane); continue; }
         current();
+        // The sole source check follows the native claim. A failed/uncertain
+        // check closes this attempt without input, rather than replaying it.
+        const authorized = await this.hooks.authorize(record);
+        current();
+        if (authorized !== 'allow') {
+          await this.settle(record.key, 'refused', authorized === 'refused' ? 'authorization_revoked' : 'held_source_unavailable',
+            answer('not_delivered', id, authorized === 'refused' ? 'Not delivered: sender permission revoked.' : 'Not delivered: current sender authorization could not be confirmed.', true));
+          continue;
+        }
         started = true;
         const result = await this.hooks.run(record, current);
         const classification = result.annexDelivery?.state ?? (result.isError ? 'indeterminate' : 'delivered');

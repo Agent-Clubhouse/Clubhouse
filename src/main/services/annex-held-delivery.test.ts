@@ -63,8 +63,17 @@ describe('receiver-owned held messages', () => {
   it.each(['refused', 'unavailable'] as const)('rechecks sender Allow at delivery (%s)', async mode => {
     await enqueue('one'); ready = true; source = mode; await queue.drain();
     expect(effects).toEqual([]);
-    expect(store.get().inbox[0].state).toBe(mode === 'refused' ? 'refused' : 'retry_later');
-    if (mode === 'unavailable') { source = 'allow'; await queue.drain(); expect(effects).toEqual(['one']); }
+    expect(store.get().inbox[0].state).toBe('refused');
+    expect(store.get().inbox[0].heldMessage).toBeUndefined();
+    source = 'allow'; await queue.drain(); expect(effects).toEqual([]);
+  });
+
+  it('keeps an offline source unclaimed and pending, then checks its current grant after reconnect', async () => {
+    await enqueue('offline'); ready = true;
+    hooks.available = () => false;
+    await queue.drain(); expect(hooks.authorize).not.toHaveBeenCalled();
+    expect(store.get().inbox[0].state).toBe('retry_later');
+    hooks.available = () => true; await queue.drain(); expect(effects).toEqual(['offline']);
   });
 
   it('refuses a changed receiver pairing or connection while asleep, without input', async () => {
@@ -98,9 +107,9 @@ describe('receiver-owned held messages', () => {
 
   it('keeps each sender/recipient lane ordered while an independent lane proceeds', async () => {
     await enqueue('one'); await enqueue('two'); await enqueue('independent', 'other'); ready = true;
-    hooks.authorize = vi.fn(async record => record.heldMessage.body.callId === 'one' ? 'unavailable' : 'allow');
+    hooks.available = record => record.heldMessage.body.callId !== 'one';
     await queue.drain(); expect(effects).toEqual(['independent']);
-    hooks.authorize = async () => 'allow'; await queue.drain(); expect(effects).toEqual(['independent', 'one', 'two']);
+    hooks.available = () => true; await queue.drain(); expect(effects).toEqual(['independent', 'one', 'two']);
   });
 
   it('never replays uncertain acceptance, including a crash after the durable claim', async () => {

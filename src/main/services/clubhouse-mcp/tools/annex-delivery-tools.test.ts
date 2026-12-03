@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { McpToolHandler } from '../types';
 import { tel } from '../../../telemetry/facade';
 
-const mocks = vi.hoisted(() => ({ cancelHandler: undefined as McpToolHandler | undefined, cancel: vi.fn(), registration: { projectPath: '/fixture', nonce: 'original' }, handler: undefined as McpToolHandler | undefined, read: vi.fn(), reconcile: vi.fn(), grant: undefined as unknown }));
-vi.mock('../tool-registry', () => ({ registerGlobalTool: (name: string, _definition: unknown, handler: McpToolHandler, options: unknown) => { if (name === 'cancel_delivery') mocks.cancelHandler = handler; else { mocks.handler = handler; mocks.grant = options; } } }));
+const mocks = vi.hoisted(() => ({ cancelGrant: undefined as unknown, cancelHandler: undefined as McpToolHandler | undefined, cancel: vi.fn(), registration: { projectPath: '/fixture', nonce: 'original' }, handler: undefined as McpToolHandler | undefined, read: vi.fn(), reconcile: vi.fn(), grant: undefined as unknown }));
+vi.mock('../tool-registry', () => ({ registerGlobalTool: (name: string, _definition: unknown, handler: McpToolHandler, options: unknown) => { if (name === 'cancel_delivery') { mocks.cancelHandler = handler; mocks.cancelGrant = options; } else { mocks.handler = handler; mocks.grant = options; } } }));
 vi.mock('../../annex-agent-calls', () => ({ cancelHeldDelivery: mocks.cancel, getDelivery: mocks.read, reconcileDirectCall: mocks.reconcile }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: () => mocks.registration } }));
@@ -49,6 +49,7 @@ describe('get_delivery', () => {
 describe('cancel_delivery', () => {
   it('uses the authenticated caller and a scoped native caller check, never request identity fields', async () => {
     registerAnnexDeliveryTools(); mocks.registration = { projectPath: '/fixture', nonce: 'original' };
+    expect(mocks.cancelGrant).toEqual({ group: 'agentDelivery', grant: { actions: ['agent.read'], target: 'self' } });
     mocks.cancel.mockResolvedValue({ content: [{ type: 'text', text: 'cancelled' }] });
     expect((await mocks.cancelHandler!('caller', { delivery_id: 'held' })).isError).toBeUndefined();
     expect(mocks.cancel).toHaveBeenCalledWith('caller', 'held', expect.any(Function));

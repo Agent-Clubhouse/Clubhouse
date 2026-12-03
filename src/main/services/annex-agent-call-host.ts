@@ -117,6 +117,7 @@ const FAILURE_REASONS: Record<string, string> = {
   sender_cancelled: 'Not delivered: cancelled by the sender.',
   cancellation_unconfirmed: 'Cancellation could not confirm whether earlier input was accepted. No new attempt will be sent.',
   held_delivery_unconfirmed: 'Input acceptance is unknown; this held message will not be retried.',
+  held_source_unavailable: 'Not delivered: current sender authorization could not be confirmed.',
   held_revocation_pending: 'Authorization was withdrawn. Cancellation is pending; prior input acceptance is not yet confirmed. No new input will be sent.',
   target_sleeping: 'The recipient is sleeping. Wake it first, then send new work. This delivery will not retry.',
   expired: 'No receiving-tool receipt arrived within seven days.',

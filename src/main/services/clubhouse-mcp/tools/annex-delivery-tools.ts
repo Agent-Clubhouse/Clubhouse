@@ -4,6 +4,7 @@ import { appLog } from '../../log-service';
 import { registerGlobalTool } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { mcpCallAccess } from '../mcp-call-gate';
+import { isTrackedDispatcherChat } from '../dispatcher-gate';
 
 export function registerAnnexDeliveryTools(): void {
   registerGlobalTool('cancel_delivery', {
@@ -16,12 +17,12 @@ export function registerAnnexDeliveryTools(): void {
     const registration = agentRegistry.get(agentId), nonce = registration?.nonce;
     try {
       return await cancelHeldDelivery(agentId, args.delivery_id, () => {
-        if (!registration || agentRegistry.get(agentId) !== registration || registration.nonce !== nonce || mcpCallAccess(agentId, registration.projectPath) === 'closed') throw new Error('held_cancellation_retired');
+        if (!registration || isTrackedDispatcherChat(agentId) || agentRegistry.get(agentId) !== registration || registration.nonce !== nonce || mcpCallAccess(agentId, registration.projectPath) === 'closed') throw new Error('held_cancellation_retired');
       });
     } catch {
       return { content: [{ type: 'text', text: 'Cancellation is not confirmed. Read get_delivery before issuing new work.' }], isError: true };
     }
-  }, { grant: { actions: ['agent.read'], target: 'self' } });
+  }, { group: 'agentDelivery', grant: { actions: ['agent.read'], target: 'self' } });
   registerGlobalTool('get_delivery', {
     description: 'Read your cross-machine delivery by delivery_id or check a direct call by its original callId in delivery_id. Delivered means the receiving tool/runtime accepted input, not that a model processed it. Indeterminate deliveries must not be blindly resent under a new key.',
     inputSchema: { type: 'object', properties: { delivery_id: { type: 'string' } }, required: ['delivery_id'] },

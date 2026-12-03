@@ -488,15 +488,16 @@ function heldCancellationStatus(status: SenderDelivery): McpToolResult {
 
 function createHeldQueue(recipient: HeldMessageRecipient): HeldAgentDeliveryQueue {
   const store = deliveries, generation = lifecycle, owner = transport, run = runTool;
-  const scopes = new WeakMap<ReceiverDelivery, { check(): void; bound: boolean; connection?: number }>();
+  const scopes = new WeakMap<ReceiverDelivery, { check(): void; bound: boolean; connection?: number; target?: Awaited<ReturnType<typeof describe>> }>();
   return new HeldAgentDeliveryQueue(store, {
     runtimeQueueSession,
     ready: recipient.ready,
+    available: record => !!owner?.connected(record.heldMessage.machine) && !!owner.checkHeldMessage,
     capture(record) {
       const held = record.heldMessage, pairing = wakePairings.capture(held.machine), runtime = getAgentRuntime(held.body.to), registration = agentRegistry.get(held.body.to), nonce = registration?.nonce;
       const process = runtime?.kind === 'pty' ? heldPtyManager.processIdentity(held.body.to) : undefined;
       const inputReady = recipient.ready(held.body.to);
-      const scope = { bound: false, connection: undefined as number | undefined, check: () => {
+      const scope = { bound: inputReady && !!owner?.connected(held.machine), connection: owner?.connectionGeneration?.(held.machine), check: () => {
         const epoch = outgoingEpoch(held.machine), direction = getConnectionDirection({ agentId: held.body.from.agentId, machineId: held.machine }, { agentId: held.body.to });
         if (generation !== lifecycle || owner !== transport || store !== deliveries || recipient !== heldRecipient || !pairing.current() || !directMember(held.machine)
           || !recipient.current(held.body.to, held.target, inputReady)
@@ -513,6 +514,7 @@ function createHeldQueue(recipient: HeldMessageRecipient): HeldAgentDeliveryQueu
       const held = record.heldMessage, scope = scopes.get(record)!;
       const target = await recipient.inspect(held.body.to); scope.check();
       if (!target || deliveryHash(target) !== deliveryHash(held.target)) return 'refused';
+      scope.target = await describe(held.body.to); scope.check();
       if (!owner?.connected(held.machine) || !owner.checkHeldMessage) return 'unavailable';
       scope.connection = owner.connectionGeneration?.(held.machine); scope.bound = true;
       const query: DirectCallReceiptQuery = { callId: held.body.callId, callerId: held.body.from.agentId, targetId: held.body.to, epoch: held.body.epoch!, payloadHash: record.payloadHash };
@@ -524,7 +526,7 @@ function createHeldQueue(recipient: HeldMessageRecipient): HeldAgentDeliveryQueu
     async run(record, check) {
       if (!run) throw new Error('held_message_unavailable');
       const held = record.heldMessage, body = held.body;
-      const target = await describe(body.to); check();
+      const target = scopes.get(record)?.target; check();
       let active = true;
       try {
         return await remoteCallers.run({ name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === held.machine)?.alias ?? 'another computer',
@@ -1113,7 +1115,12 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     const heldCurrent = body.heldMessage ? () => heldOwner === transport && heldStore === deliveries && heldLifecycle === lifecycle
       && directMember(machine) && deliveryHash(epoch) === deliveryHash(outgoingEpoch(machine)) && !!authorize?.()
       && !!heldSender && deliveryHash(readHeldAgentIdentity(heldSender.projectPath, callerId)) === deliveryHash(heldSender) : undefined;
-    await queue(machine, body, targetId, direct, heldCurrent, heldSender);
+    const admitted = await queue(machine, body, targetId, direct, heldCurrent, heldSender);
+    if (admitted !== body.callId) {
+      const joined = deliveries.get().deliveries.find(record => record.callId === admitted)!;
+      prepared?.(admitted);
+      return joined.result ?? queuedResult(admitted, `Delivery is ${joined.state}.`);
+    }
     // A prepared id is useful only after durable admission actually exists.
     prepared?.(body.callId);
     if (online && (!behind || body.heldMessage)) {
@@ -1316,12 +1323,20 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
   }), true);
 }
 
-async function queue(machine: string, body: AgentCallBody, targetId: string, direct?: { authorization: { policyHash: string }; current(): boolean }, heldCurrent?: () => boolean, heldSender?: HeldAgentIdentity): Promise<void> {
+async function queue(machine: string, body: AgentCallBody, targetId: string, direct?: { authorization: { policyHash: string }; current(): boolean }, heldCurrent?: () => boolean, heldSender?: HeldAgentIdentity): Promise<string> {
   const current = () => { if (direct && !direct.current() || body.heldMessage && !heldCurrent?.()) throw new Error('The original sender authority changed before admission.'); };
+  const idempotencyKeyHash = body.args.idempotency_key !== undefined || body.args.task_id !== undefined
+    ? deliveryHash([selfFingerprint(), body.from.agentId, machine, body.to, body.tool, body.args.idempotency_key ?? body.args.task_id, undefined, body.epoch]) : undefined;
+  let admitted = body.callId;
   await deliveries.update((file) => {
-    const existing = file.deliveries.find((r) => r.callId === body.callId);
+    const existing = file.deliveries.find((r) => r.callId === body.callId || idempotencyKeyHash && (r.idempotencyKeyHash === idempotencyKeyHash || r.callId === idempotencyKeyHash));
     if (existing) {
-      if (existing.payloadHash !== payloadHash(body)) throw new Error('idempotency_conflict: this delivery key already names different content.');
+      // A concurrent caller has its own provisional call ID/root and clock.
+      // Compare under the already admitted intent, just as the fast path does.
+      const comparison = { ...body, context: existing.context ?? body.context,
+        ...(body.heldMessage && existing.heldMessage && { heldMessage: existing.heldMessage }) };
+      if (existing.payloadHash !== payloadHash(comparison)) throw new Error('idempotency_conflict: this delivery key already names different content.');
+      admitted = existing.callId;
       return;
     }
     if (file.outbox.length >= OUTBOX_MAX_TOTAL || file.outbox.filter((i) => i.machine === machine).length >= OUTBOX_MAX_PER_MACHINE) throw new Error('Too many messages are already waiting. Retry after earlier deliveries finish.');
@@ -1330,9 +1345,10 @@ async function queue(machine: string, body: AgentCallBody, targetId: string, dir
     file.deliveries.push({
       callId: body.callId, callerId: body.from.agentId, targetId, tool: body.tool,
       state: 'queued', queuedAt, updatedAt: queuedAt, attempts: 0, payloadHash: payloadHash(body), context: body.context, ...(body.heldMessage && { heldMessage: body.heldMessage }),
-      ...((body.args.idempotency_key !== undefined || body.args.task_id !== undefined) && { idempotencyKeyHash: deliveryHash([selfFingerprint(), body.from.agentId, machine, body.to, body.tool, body.args.idempotency_key ?? body.args.task_id, undefined, body.epoch]) }),
+      ...(idempotencyKeyHash && { idempotencyKeyHash }),
     });
   }, Date.now(), direct || body.heldMessage ? { prepare: async () => { current(); }, check: current } : undefined);
+  return admitted;
 }
 
 /** Messages waiting for `machine`, in the order they were sent. */
@@ -1355,6 +1371,9 @@ const flushing = new Map<string, { generation: number; promise: Promise<void> }>
 const retryTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; at: number }>();
 
 function retryLater(machine: string, delay = RETRY_MS): void {
+  for (const item of waitingFor(machine)) {
+    if (item.body.heldMessage) delay = Math.min(delay, Math.max(1, Date.parse(item.body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS - Date.now()));
+  }
   const at = Date.now() + delay;
   const pending = retryTimers.get(machine);
   if (pending && pending.at <= at) return;
@@ -1468,9 +1487,22 @@ function receiptOf(raw: unknown, callId: string): AnnexDeliveryReceipt | undefin
   return receipt;
 }
 
+/** Local expiry never depends on a successful exchange with an offline peer. */
+async function expireHeldSourceMessages(machine: string): Promise<void> {
+  const generation = lifecycle;
+  for (const item of waitingFor(machine)) {
+    if (generation !== lifecycle) return;
+    if (!item.body.heldMessage || Date.parse(item.body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS > Date.now()) continue;
+    const status = deliveries.get().deliveries.find(record => record.callId === item.id);
+    const unknown = !!status?.attempts;
+    await finishDelivery(item, unknown ? 'indeterminate' : 'expired', text(unknown ? 'The held delivery outcome is unknown. No input will be resubmitted.' : 'Not delivered: expired after 24 hours.', true), unknown ? 'cancellation_unconfirmed' : 'held_message_expired');
+  }
+}
+
 /** Connections first, so the other machine has the links its messages need; then what waited. */
 async function syncThenFlush(machine: string): Promise<void> {
   try {
+    await expireHeldSourceMessages(machine);
     if (await syncDirectionsWith(machine)) await flushOutbox(machine);
     else if (waitingFor(machine).length > 0) retryLater(machine);
   } catch (err) {
@@ -1526,6 +1558,8 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
   if (!transport || generation !== lifecycle) return;
   const session = transport;
   const authorize = authorizeQueuedCall;
+  await expireHeldSourceMessages(machine);
+  if (generation !== lifecycle) return;
   // One deferred head per lane per pass. An all-busy machine waits for its
   // earliest retry timer instead of immediately selecting the same item again.
   const deferred = new Set<string>();
@@ -2806,6 +2840,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     if (self && direction) for (const machine of peersFor(direction, self)) void syncDirectionsWith(machine);
   });
   void (async () => {
+    for (const machine of new Set(deliveries.get().outbox.map(item => item.machine))) await expireHeldSourceMessages(machine);
     kickHeldMessages();
     await notifyFailures();
     const members = federation ? annexPeers.listPeers().filter((p) => p.role === 'member' && p.kind !== 'phone').map((p) => p.fingerprint.toLowerCase()) : [];

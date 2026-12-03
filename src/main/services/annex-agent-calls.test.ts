@@ -26,7 +26,7 @@ import {
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
   forwardGroupAgentCall, forwardWakeAgentCall, wakeCallFollowUpRefusal, forwardDispatcherRead, receiveDispatcherRead,
   groupCallFollowUpRefusal,
-  guardedGroupAgentCallEnvelope, cancelHeldMessageFromPeer, checkHeldMessageForPeer, cancelHeldDelivery,
+  guardedGroupAgentCallEnvelope, cancelHeldMessageFromPeer, checkHeldMessageForPeer, cancelHeldDelivery, captureHeldMessageInput,
 } from './annex-agent-calls';
 const receiveAgentCall: typeof receiveAgentCallNative = (machine, raw, at, authority) => {
   const ordinaryWake = raw && typeof raw === 'object' && 'tool' in raw && raw.tool === 'wake_agent' && !('group' in raw);
@@ -3030,6 +3030,113 @@ describe('held messages: pinned receiver queue and source recovery', () => {
   });
   afterEach(() => { delete transport.supportsHeldMessages; delete transport.checkHeldMessage; });
 
+  it.each(['source-grant', 'receiver-pairing', 'receiver-connection'] as const)('REVIEW: refuses %s retirement during native claim fsync', async axis => {
+    stop();
+    let sourceAllow = true;
+    const store = createAnnexDeliveryStore();
+    stop = startFixture(store, { heldRecipient: recipient, runTool: async (tool, targetId, callerId, args) => {
+      captureHeldMessageInput(targetId, args)?.();
+      seen.push({ tool, targetId, callerId, args, caller: currentRemoteCaller() });
+      return ok('native runtime accepted');
+    } });
+    transport.checkHeldMessage = async (_machine, query) => ({ status: 200, body: { version: 1, allowed: sourceAllow, callId: query.callId, payloadHash: query.payloadHash } });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const body = heldBody(); await receiveAgentCall(OTHER, body, undefined, authority());
+    const open = fs.promises.open.bind(fs.promises);
+    let retired = false;
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args), sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        await sync();
+        if (!retired) {
+          retired = true;
+          if (axis === 'source-grant') sourceAllow = false;
+          if (axis === 'receiver-pairing') state.peerPin = 'revoked-pin';
+          if (axis === 'receiver-connection') connected = false;
+        }
+      };
+      return handle;
+    });
+    ready = true; readySignal?.('receiver');
+    await vi.waitFor(() => expect(createAnnexDeliveryStore().get().inbox[0].heldMessage).toBeUndefined());
+    expect(retired).toBe(true);
+    expect.soft(seen).toEqual([]);
+    expect.soft(createAnnexDeliveryStore().get().inbox[0].state).toBe('refused');
+    sourceAllow = true; connected = true; state.peerPin = 'peer-pin';
+    readySignal?.('receiver');
+    await vi.waitFor(() => expect(createAnnexDeliveryStore().get().inbox[0].heldMessage).toBeUndefined());
+    expect(seen).toEqual([]);
+  });
+
+  it('does not admit a native claim after the original receiver pairing is withdrawn', async () => {
+    stop(); const store = createAnnexDeliveryStore();
+    const update = store.update.bind(store), claims: string[] = [];
+    vi.spyOn(store, 'update').mockImplementation((change, at, precondition) => update(file => {
+      change(file);
+      claims.push(...file.inbox.filter(record => record.state === 'claimed').map(record => record.key));
+    }, at, precondition));
+    stop = startFixture(store, { heldRecipient: recipient });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    await receiveAgentCall(OTHER, heldBody(), undefined, authority());
+    state.peerPairing = 'retired-before-claim'; ready = true; readySignal?.('receiver');
+    await vi.waitFor(() => expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('refused'));
+    expect(seen).toEqual([]);
+    // Any write only retires the held body; no durable input claim is admitted.
+    expect(createAnnexDeliveryStore().get().inbox[0].heldMessage).toBeUndefined();
+    expect(claims).toEqual([]);
+  });
+
+  it('keeps an offline source unclaimed until it reconnects, without waking the recipient', async () => {
+    stop(); const store = createAnnexDeliveryStore(); stop = startFixture(store, { heldRecipient: recipient });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    await receiveAgentCall(OTHER, heldBody(), undefined, authority());
+    connected = false; ready = true;
+    const authorize = vi.spyOn(transport, 'checkHeldMessage');
+    readySignal?.('receiver');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(store.get().inbox[0]).toMatchObject({ state: 'retry_later', reason: 'sleeping_held' });
+    expect(authorize).not.toHaveBeenCalled(); expect(seen).toEqual([]);
+    connected = true; readySignal?.('receiver');
+    await vi.waitFor(() => expect(store.get().inbox[0].state).toBe('delivered'));
+    expect(authorize).toHaveBeenCalledTimes(1); expect(seen).toHaveLength(1);
+  });
+
+  it.each(['saved-recipient', 'recipient-namespace'] as const)('REVIEW: refuses native %s replacement during claim fsync', async axis => {
+    const { nativeHeldMessageRecipient } = await import('./annex-held-recipient');
+    const { readHeldAgentIdentity } = await import('./held-agent-identity');
+    const root = fs.mkdtempSync(path.join(state.base, 'native-held-target-'));
+    const primary = path.join(root, '.clubhouse', 'agents.json');
+    const row = { id: 'receiver', name: 'Receiver', createdAt: 'original', worktreePath: root };
+    fs.mkdirSync(path.dirname(primary)); fs.writeFileSync(primary, JSON.stringify([row]));
+    const nativeRecipient = { ...recipient, inspect: async () => readHeldAgentIdentity(root, 'receiver'), current: nativeHeldMessageRecipient.current };
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { heldRecipient: nativeRecipient });
+    try {
+      await setConnectionLink(inbound.from, inbound.to, true);
+      await receiveAgentCall(OTHER, heldBody(), undefined, authority());
+      const open = fs.promises.open.bind(fs.promises);
+      let replaced = false;
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const handle = await open(...args), sync = handle.sync.bind(handle);
+        handle.sync = async () => {
+          await sync();
+          if (!replaced) {
+            replaced = true;
+            if (axis === 'recipient-namespace') {
+              fs.renameSync(root, root + '-original');
+              fs.mkdirSync(path.dirname(primary), { recursive: true });
+            }
+            fs.writeFileSync(primary, JSON.stringify([{ ...row, ...(axis === 'saved-recipient' && { createdAt: 'replacement' }) }]));
+          }
+        };
+        return handle;
+      });
+      ready = true; readySignal?.('receiver');
+      await vi.waitFor(() => expect(createAnnexDeliveryStore().get().inbox[0].heldMessage).toBeUndefined());
+      expect(replaced).toBe(true); expect(seen).toEqual([]);
+      expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('refused');
+    } finally { stop(); fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(root + '-original', { recursive: true, force: true }); }
+  });
+
   it('holds on the receiver, wakes normally, and accepts input once across retries and a service restart', async () => {
     stop(); const store = createAnnexDeliveryStore(); stop = startFixture(store, { heldRecipient: recipient });
     await setConnectionLink(inbound.from, inbound.to, true);
@@ -3094,6 +3201,60 @@ describe('held messages: pinned receiver queue and source recovery', () => {
       agentRegistry.untrack('here'); clearAgentConfigCache(); fs.rmSync(root, { recursive: true, force: true });
     });
     const send = (key: string, message = key) => forwardAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message', { message, idempotency_key: key, hold_if_sleeping: true }, undefined, undefined, () => true);
+
+    it('REVIEW: coalesces concurrent held sends with one exact idempotency key', async () => {
+      const results = await Promise.all([send('concurrent-exact'), send('concurrent-exact')]);
+      const ids = results.map(result => JSON.parse(textOf(result)).delivery_id);
+      expect(new Set(ids).size).toBe(1);
+      expect(waitingFor(OTHER)).toHaveLength(1);
+      expect(new Set(posts.filter(post => post.path.endsWith('/agent-call')).map(post => post.body.callId)).size).toBe(1);
+    });
+
+    it('REVIEW: refuses a concurrent same-key different-message held send', async () => {
+      const results = await Promise.allSettled([send('concurrent-changed', 'first'), send('concurrent-changed', 'second')]);
+      expect(waitingFor(OTHER)).toHaveLength(1);
+      expect(results.some(result => result.status === 'rejected' || result.value.isError)).toBe(true);
+    });
+
+    it('REVIEW: retires and notifies an offline sender payload at the 24 hour deadline', async () => {
+      await send('offline-expiry', 'PRIVATE_OFFLINE_HELD_MESSAGE');
+      connected = false;
+      const notices: unknown[] = [];
+      const offlineChecks = vi.spyOn(transport, 'connected');
+      stop(); stop = startFixture(createAnnexDeliveryStore(), { onDeliveryFailure: async notice => { notices.push(notice); return true; } });
+      vi.useFakeTimers();
+      try {
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60_000 + 60_000);
+        expect(offlineChecks.mock.calls.length).toBeGreaterThan(100);
+        await vi.waitFor(() => expect(waitingFor(OTHER)).toEqual([]));
+        expect.soft(waitingFor(OTHER)).toEqual([]);
+        expect.soft(JSON.stringify(createAnnexDeliveryStore().get())).not.toContain('PRIVATE_OFFLINE_HELD_MESSAGE');
+        expect.soft(notices).not.toEqual([]);
+      } finally { stop(); vi.useRealTimers(); }
+    }, 30_000);
+
+    it('allows the owner to cancel retained work after its sender message grant is withdrawn', async () => {
+      await send('withdrawn'); const item = waitingFor(OTHER)[0];
+      connected = false; stop();
+      stop = startFixture(createAnnexDeliveryStore(), { authorizeQueuedCall: async () => ({ allowed: false, reason: 'The message grant was removed.' }) });
+      expect(textOf(await cancelHeldDelivery('here', item.id, () => {}))).toContain('cancelling');
+      connected = true; respond = () => ({ status: 200, body: { version: 1, state: 'cancelled' } });
+      await flushOutbox(OTHER);
+      expect(getDelivery('here', item.id)).toMatchObject({ state: 'refused', reason: 'sender_cancelled' });
+      expect(posts.filter(post => post.path === '/api/v1/network/agent-call')).toHaveLength(1);
+    });
+
+    it('expires retained payloads and notifies on opening the store while its peer stays offline', async () => {
+      await send('offline-reopen', 'PRIVATE_EXPIRED_REOPEN_PAYLOAD');
+      connected = false; stop();
+      const notices: unknown[] = [], at = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(at + 24 * 60 * 60_000 + 1);
+      stop = startFixture(createAnnexDeliveryStore(), { onDeliveryFailure: async notice => { notices.push(notice); return true; } });
+      await vi.waitFor(() => expect(waitingFor(OTHER)).toEqual([]));
+      await vi.waitFor(() => expect(notices).toHaveLength(1));
+      expect(JSON.stringify(createAnnexDeliveryStore().get())).not.toContain('PRIVATE_EXPIRED_REOPEN_PAYLOAD');
+      expect(posts.filter(post => post.path === '/api/v1/network/agent-call')).toHaveLength(1);
+    });
 
     it('admits several messages in one lane, with stable per-call IDs and exact-key conflicts', async () => {
       const ids: string[] = [];
