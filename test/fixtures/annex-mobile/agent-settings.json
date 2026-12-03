@@ -307,7 +307,7 @@
           "value": "default"
         },
         "name": {
-          "editable": "sleeping",
+          "editable": "always",
           "value": "brave-otter"
         },
         "orchestrator": {

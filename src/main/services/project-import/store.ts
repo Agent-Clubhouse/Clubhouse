@@ -4,6 +4,7 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
+import { retirementFileWitness } from './retirement-witness';
 import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, containsControlCharacters, validateGithubUrl, validateImportBranch, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 
 export const IMPORT_STATE_MAX_BYTES = 128 * 1024;
@@ -69,7 +70,7 @@ function validPlan(value: unknown): value is ImportPlan {
 }
 
 function validReceipt(value: unknown): value is ImportReceipt {
-  return object(value) && keys(value, ['id', 'plan', 'phase', 'updatedAt', 'directoryIdentity', 'cloneCompleted', 'projectId', 'gitignore', 'reason', 'failedAt', 'progress', 'agentCreated', 'agentStarted', 'agentCreation'])
+  return object(value) && keys(value, ['id', 'plan', 'phase', 'updatedAt', 'directoryIdentity', 'cloneCompleted', 'projectId', 'gitignore', 'reason', 'failedAt', 'progress', 'agentCreated', 'agentStarted', 'agentCreation', 'retirement'])
     && typeof value.id === 'string' && ID.test(value.id) && validPlan(value.plan)
     && typeof value.phase === 'string' && PHASES.has(value.phase)
     && typeof value.updatedAt === 'number' && Number.isSafeInteger(value.updatedAt)
@@ -87,6 +88,22 @@ function validReceipt(value: unknown): value is ImportReceipt {
       && (value.agentCreation.agentId === undefined || boundedString(value.agentCreation.agentId, 200))
       && (value.agentCreation.receiptSaved === undefined || (value.agentCreation.receiptSaved === false && value.agentCreation.phase === 'completed'))
       && (value.agentCreation.phase !== 'completed' || boundedString(value.agentCreation.agentId, 200))))
+    && (value.retirement === undefined || (object(value.retirement)
+      && keys(value.retirement, ['id', 'importId', 'agentId', 'destination', 'directoryIdentity', 'project', 'outcome', 'reviewedAt', 'phase'])
+      && typeof value.retirement.id === 'string' && ID.test(value.retirement.id)
+      && value.retirement.importId === value.id && value.retirement.agentId === value.plan.agentId
+      && value.retirement.destination === value.plan.destination
+      && (value.retirement.directoryIdentity === undefined || boundedString(value.retirement.directoryIdentity, 100))
+      && (value.retirement.project === undefined || (object(value.retirement.project)
+        && keys(value.retirement.project, ['id', 'path']) && boundedString(value.retirement.project.id, 200)
+        && value.retirement.project.path === value.plan.destination))
+      && object(value.retirement.outcome) && keys(value.retirement.outcome, ['phase', 'reason', 'failedAt'])
+      && ['failed', 'cancelled', 'interrupted'].includes(String(value.retirement.outcome.phase))
+      && (value.retirement.outcome.reason === undefined || (typeof value.retirement.outcome.reason === 'string' && /^[a-z_]{1,100}$/.test(value.retirement.outcome.reason)))
+      && (value.retirement.outcome.failedAt === undefined || ['reserved', 'initializing'].includes(String(value.retirement.outcome.failedAt)))
+      && Number.isSafeInteger(value.retirement.reviewedAt) && Number(value.retirement.reviewedAt) >= 0
+      && ['pending', 'completed'].includes(String(value.retirement.phase))
+      && !value.cloneCompleted && !value.projectId && !value.agentCreation))
     && (value.progress === undefined || (typeof value.progress === 'number' && Number.isInteger(value.progress) && value.progress >= 0 && value.progress <= 100));
 }
 
@@ -117,35 +134,140 @@ export function decodeImportState(raw: string): ImportState {
   return { version: 1, plans: value.plans, receipts: value.receipts };
 }
 
+type HistoryCategory = 'read_version' | 'temp_seal' | 'commit' | 'close';
+interface FileSeal { stat: fs.BigIntStats; bytes: Buffer }
+const VERSION_FIELDS = ['dev', 'ino', 'mode', 'nlink', 'size', 'mtimeNs', 'ctimeNs'] as const;
+const SAFE_OPEN = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+function historyUnavailable(category: HistoryCategory, stage: string, fields: readonly string[] = []): ImportError {
+  appLog('core:project', 'warn', 'Import history verification failed', { meta: { category, stage, fields } });
+  return new ImportError('history_unavailable', 'Import history could not be verified safely. Existing history and checkout/project state were preserved; inspect status before retrying.');
+}
+
+function changedFields(expected: fs.BigIntStats, actual: fs.BigIntStats): string[] {
+  return VERSION_FIELDS.filter(field => expected[field] !== actual[field]);
+}
+
+function regular(stat: fs.BigIntStats): boolean {
+  return stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n;
+}
+
+/** Ctime is a candidate for byte verification, never permission to adopt a newer version. */
+function checkVersion(expected: fs.BigIntStats, actual: fs.BigIntStats, category: HistoryCategory, stage: string): boolean {
+  const fields = changedFields(expected, actual);
+  if (!regular(actual) || fields.some(field => field !== 'ctimeNs')) throw historyUnavailable(category, stage, fields);
+  return fields.includes('ctimeNs');
+}
+
+function readBounded(fd: number): Buffer {
+  const buffer = Buffer.alloc(IMPORT_STATE_MAX_BYTES + 1);
+  let total = 0;
+  while (total < buffer.length) {
+    const bytes = fs.readSync(fd, buffer, total, buffer.length - total, total);
+    if (!bytes) break;
+    total += bytes;
+  }
+  if (total > IMPORT_STATE_MAX_BYTES) throw new ImportError('history_corrupt', 'Import history exceeds its byte limit. Existing state was not replaced.');
+  return buffer.subarray(0, total);
+}
+
+/** Two bounded passes at most, always comparing the same previously sealed bytes. */
+function verifySeal(fd: number, file: string, seal: FileSeal, category: HistoryCategory, stage: string): FileSeal {
+  let ctimeDrift = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const current = fs.lstatSync(file, { bigint: true });
+    ctimeDrift = checkVersion(seal.stat, opened, category, stage) || ctimeDrift;
+    ctimeDrift = checkVersion(seal.stat, current, category, stage) || ctimeDrift;
+    let bytes: Buffer;
+    try { bytes = readBounded(fd); } catch {
+      // telemetry-exempt: oversized or unreadable staged/current bytes are never adopted.
+      throw historyUnavailable(category, `${stage}_bytes`);
+    }
+    if (!bytes.equals(seal.bytes)) throw historyUnavailable(category, `${stage}_bytes`);
+    const after = fs.fstatSync(fd, { bigint: true });
+    const atPath = fs.lstatSync(file, { bigint: true });
+    ctimeDrift = checkVersion(seal.stat, after, category, stage) || ctimeDrift;
+    ctimeDrift = checkVersion(seal.stat, atPath, category, stage) || ctimeDrift;
+    if ([current, after, atPath].every(stat => fileSignature(stat) === fileSignature(opened))) {
+      if (ctimeDrift) appLog('core:project', 'info', 'Import history metadata drift verified against exact bytes', {
+        meta: { category, stage, fields: ['ctimeNs'] },
+      });
+      return { stat: after, bytes: seal.bytes };
+    }
+  }
+  throw historyUnavailable(category, `${stage}_churn`, ['ctimeNs']);
+}
+
+/** Establish exact original encoded bytes before the asynchronous checked windows.
+ * No drift is tolerated during this initial, bounded synchronous acquisition.
+ * This is cooperative shared-host protection, not an atomic filesystem boundary.
+ */
+function captureSeal(file: string): FileSeal | undefined {
+  const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!before) return undefined;
+  if (!regular(before)) throw historyUnavailable('read_version', 'baseline_type');
+  const fd = fs.openSync(file, SAFE_OPEN);
+  let result: FileSeal | undefined;
+  let failure: ImportError | undefined;
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!regular(opened) || fileSignature(opened) !== fileSignature(before)) throw historyUnavailable('read_version', 'baseline_open', changedFields(before, opened));
+    const bytes = readBounded(fd);
+    const after = fs.fstatSync(fd, { bigint: true });
+    const atPath = fs.lstatSync(file, { bigint: true });
+    if (!regular(atPath) || bytes.length !== Number(before.size)
+      || fileSignature(after) !== fileSignature(before) || fileSignature(atPath) !== fileSignature(before)) {
+      throw historyUnavailable('read_version', 'baseline_read', changedFields(before, after));
+    }
+    result = { stat: after, bytes };
+  } catch (error) {
+    // telemetry-exempt: baseline acquisition never exposes raw filesystem diagnostics.
+    failure = error instanceof ImportError ? error : historyUnavailable('read_version', 'baseline_io');
+  } finally {
+    try { fs.closeSync(fd); } catch {
+      // telemetry-exempt: descriptor diagnostics and private paths stay local.
+      failure = historyUnavailable('close', 'baseline');
+    }
+  }
+  if (failure) throw failure;
+  return result;
+}
+
 export class ImportStore {
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly file = path.join(getBaseDirPath(), 'project-imports.json')) {}
 
-  private async read(): Promise<{ state: ImportState; signature?: string }> {
-    const unavailable = () => new ImportError('history_unavailable', 'Import history cannot be read safely. Existing state was not replaced.');
+  private async read(): Promise<{ state: ImportState; seal?: FileSeal }> {
+    let seal: FileSeal | undefined;
+    try { seal = captureSeal(this.file); } catch (error) {
+      // telemetry-exempt: only schema/verification categories, never raw filesystem diagnostics.
+      if (error instanceof ImportError) throw error;
+      throw historyUnavailable('read_version', 'baseline_io');
+    }
     let before: fs.BigIntStats;
     try {
       before = await fsp.lstat(this.file, { bigint: true });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (!seal && (error as NodeJS.ErrnoException).code === 'ENOENT') {
         await verifyMissingParent(this.file);
         return { state: { version: 1, plans: [], receipts: [] } };
       }
-      throw unavailable();
+      throw historyUnavailable('read_version', 'path_io');
     }
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) throw unavailable();
-    const signature = fileSignature(before);
+    if (!seal) throw historyUnavailable('read_version', 'appeared');
+    const pathDrift = checkVersion(seal.stat, before, 'read_version', 'path');
     let handle: fsp.FileHandle;
-    try {
-      handle = await fsp.open(this.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
-    } catch {
-      // telemetry-exempt: a previously observed ledger must not become an empty-store fallback.
-      throw unavailable();
+    try { handle = await fsp.open(this.file, SAFE_OPEN); } catch {
+      // telemetry-exempt: a previously observed ledger never becomes an empty-store fallback.
+      throw historyUnavailable('read_version', 'open_io');
     }
+    let result: { state: ImportState; seal: FileSeal } | undefined;
+    let failure: ImportError | undefined;
     try {
       const opened = await handle.stat({ bigint: true });
-      if (!opened.isFile() || fileSignature(opened) !== signature) throw unavailable();
+      const openDrift = checkVersion(seal.stat, opened, 'read_version', 'open');
       const buffer = Buffer.alloc(IMPORT_STATE_MAX_BYTES + 1);
       let total = 0;
       while (total < buffer.length) {
@@ -153,17 +275,37 @@ export class ImportStore {
         if (!bytesRead) break;
         total += bytesRead;
       }
-      if (total > IMPORT_STATE_MAX_BYTES) throw new ImportError('history_corrupt', 'Import history exceeds its byte limit. Existing state was not replaced.');
-      if (fileSignature(await handle.stat({ bigint: true })) !== signature
-        || fileSignature(await fsp.lstat(this.file, { bigint: true })) !== signature) throw unavailable();
-      return { state: decodeImportState(buffer.subarray(0, total).toString('utf8')), signature };
+      if (!buffer.subarray(0, total).equals(seal.bytes)) throw historyUnavailable('read_version', 'read_bytes');
+      const after = await handle.stat({ bigint: true });
+      const atPath = await fsp.lstat(this.file, { bigint: true });
+      const afterDrift = checkVersion(seal.stat, after, 'read_version', 'after_read');
+      const finalDrift = checkVersion(seal.stat, atPath, 'read_version', 'after_path');
+      seal = verifySeal(handle.fd, this.file, seal, 'read_version', 'read_seal');
+      if (pathDrift || openDrift || afterDrift || finalDrift) appLog('core:project', 'info', 'Import history metadata drift verified against exact bytes', {
+        meta: { category: 'read_version', stage: 'async_read', fields: ['ctimeNs'] },
+      });
+      result = { state: decodeImportState(seal.bytes.toString('utf8')), seal };
     } catch (error) {
       // telemetry-exempt: filesystem diagnostics and lifecycle paths stay private.
-      if (error instanceof ImportError) throw error;
-      throw unavailable();
+      failure = error instanceof ImportError ? error : historyUnavailable('read_version', 'read_io');
     } finally {
-      await handle.close();
+      try { await handle.close(); } catch {
+        // telemetry-exempt: failed close remains explicit even after a successful read.
+        failure = historyUnavailable('close', 'read');
+      }
     }
+    if (failure) throw failure;
+    return result!;
+  }
+
+  /** Seal the exact journal committed by this operation; never adopt a later valid ledger. */
+  retirementCommitWitness(expected: ImportState): () => void {
+    const witness = retirementFileWitness(this.file, IMPORT_STATE_MAX_BYTES);
+    decodeImportState(witness.bytes.toString('utf8'));
+    if (!witness.bytes.equals(Buffer.from(encodeImportState(expected), 'utf8'))) {
+      throw new ImportError('retirement_changed', 'The durable retirement intent changed before provenance commit.');
+    }
+    return witness.check;
   }
 
   async get(): Promise<ImportState> {
@@ -173,79 +315,95 @@ export class ImportStore {
 
   update(fn: (state: ImportState) => void): Promise<ImportState> {
     const operation = this.queue.then(async () => {
-      const { state, signature } = await this.read();
+      const { state, seal: original } = await this.read();
       fn(state);
       const body = encodeImportState(state);
-      // Revalidate our own encoding before committing, including the exact persisted byte bound.
       decodeImportState(body);
-      await fsp.mkdir(path.dirname(this.file), { recursive: true });
+      try { await fsp.mkdir(path.dirname(this.file), { recursive: true }); } catch {
+        // telemetry-exempt: parent creation diagnostics remain private.
+        throw historyUnavailable('temp_seal', 'parent');
+      }
       const temp = `${this.file}.${randomUUID()}.tmp`;
-      const handle = await fsp.open(temp, 'wx+', 0o600);
-      const unavailable = () => new ImportError('history_unavailable', 'Import history could not be saved safely. Existing committed history and any checkout/project were preserved; inspect status before retrying.');
+      let handle: fsp.FileHandle;
+      try { handle = await fsp.open(temp, 'wx+', 0o600); } catch {
+        // telemetry-exempt: temporary-file open errors contain private filesystem details.
+        throw historyUnavailable('temp_seal', 'open');
+      }
       const expected = Buffer.from(body, 'utf8');
       let created: fs.BigIntStats | undefined;
-      let sealed: string | undefined;
-      let writtenSealed = false;
+      let staged: FileSeal | undefined;
       let committed = false;
       let failure: ImportError | undefined;
-      const verifyTemp = (version?: string) => {
-        const opened = fs.fstatSync(handle.fd, { bigint: true });
-        const current = fs.lstatSync(temp, { bigint: true, throwIfNoEntry: false });
-        const owned = (stat: fs.BigIntStats) => created && stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n
-          && stat.dev === created.dev && stat.ino === created.ino && stat.mode === created.mode;
-        if (!owned(opened) || !current || !owned(current) || fileSignature(opened) !== fileSignature(current)
-          || (version !== undefined && fileSignature(opened) !== version)) throw unavailable();
-        return opened;
-      };
-      const verifyBytes = () => {
-        const buffer = Buffer.alloc(expected.length + 1);
-        let total = 0;
-        while (total < buffer.length) {
-          const bytes = fs.readSync(handle.fd, buffer, total, buffer.length - total, total);
-          if (!bytes) break;
-          total += bytes;
+      let category: HistoryCategory = 'temp_seal';
+      let stage = 'create';
+      const verifyOwned = (stat: fs.BigIntStats) => {
+        if (!created || !regular(stat) || stat.dev !== created.dev || stat.ino !== created.ino || stat.mode !== created.mode) {
+          throw historyUnavailable('temp_seal', 'identity', created ? changedFields(created, stat) : []);
         }
-        if (total !== expected.length || !buffer.subarray(0, total).equals(expected)) throw unavailable();
       };
       try {
         created = fs.fstatSync(handle.fd, { bigint: true });
-        sealed = fileSignature(created);
-        if (created.size !== 0n) throw unavailable();
-        verifyTemp(sealed);
+        if (!regular(created) || created.size !== 0n) throw historyUnavailable(category, stage);
+        staged = verifySeal(handle.fd, temp, { stat: created, bytes: Buffer.alloc(0) }, category, stage);
+        stage = 'write';
         await handle.writeFile(body, 'utf8');
-        const written = verifyTemp();
-        if (written.size !== BigInt(expected.length)) throw unavailable();
-        verifyBytes();
-        sealed = fileSignature(written);
-        verifyTemp(sealed);
-        writtenSealed = true;
+        const written = fs.fstatSync(handle.fd, { bigint: true });
+        verifyOwned(written);
+        if (written.size !== BigInt(expected.length)) throw historyUnavailable(category, stage, ['size']);
+        staged = verifySeal(handle.fd, temp, { stat: written, bytes: expected }, category, stage);
+        stage = 'sync';
         await handle.sync();
-        verifyTemp(sealed);
-        verifyBytes();
-        const current = fs.lstatSync(this.file, { bigint: true, throwIfNoEntry: false });
-        if ((current ? fileSignature(current) : undefined) !== signature) {
-          throw unavailable();
+        staged = verifySeal(handle.fd, temp, staged, category, stage);
+        // Preserve both final guards. If ctime moves during the other seal's check,
+        // repeat the pair once against the same original bytes, never newer state.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          category = 'commit'; stage = 'original';
+          let verifiedOriginal: FileSeal | undefined;
+          if (original) {
+            const fd = fs.openSync(this.file, SAFE_OPEN);
+            try { verifiedOriginal = verifySeal(fd, this.file, original, category, stage); }
+            finally {
+              try { fs.closeSync(fd); } catch {
+                // telemetry-exempt: classify close failure without raw descriptor diagnostics.
+                category = 'close'; stage = 'original';
+                failure = historyUnavailable(category, stage);
+              }
+            }
+            if (failure) throw failure;
+          }
+          category = 'temp_seal'; stage = 'precommit';
+          staged = verifySeal(handle.fd, temp, staged, category, stage);
+          category = 'commit'; stage = 'final_version';
+          const current = fs.lstatSync(this.file, { bigint: true, throwIfNoEntry: false });
+          if (!original) {
+            if (current) throw historyUnavailable(category, 'appeared');
+            break;
+          }
+          if (!current) throw historyUnavailable(category, 'disappeared');
+          checkVersion(original.stat, current, category, stage);
+          if (fileSignature(current) === fileSignature(verifiedOriginal!.stat)) break;
+          if (attempt === 1) throw historyUnavailable(category, 'final_churn', ['ctimeNs']);
         }
-        verifyTemp(sealed);
+        stage = 'rename';
         await fsp.rename(temp, this.file);
         committed = true;
-      } catch {
-        // telemetry-exempt: failure is explicit; remove only the unchanged owned temporary file.
+      } catch (error) {
+        // telemetry-exempt: cleanup only the exact owned staged bytes; preserve unexpected state.
+        failure = error instanceof ImportError ? error : historyUnavailable(category, `${stage}_io`);
         try {
-          if (!sealed) throw unavailable();
-          verifyTemp(sealed);
-          if (writtenSealed) verifyBytes();
-          verifyTemp(sealed);
+          if (!staged) throw failure;
+          verifySeal(handle.fd, temp, staged, 'temp_seal', 'cleanup');
           fs.unlinkSync(temp);
         } catch {
-          // telemetry-exempt: report preserved unexpected state without private paths or raw errors.
-          appLog('core:project', 'warn', 'Import history commit failed; unexpected temporary state was preserved');
+          // telemetry-exempt: no paths, raw errors or contents enter diagnostics.
+          appLog('core:project', 'warn', 'Import history commit failed; unexpected temporary state was preserved', {
+            meta: { category: 'temp_seal', stage: 'cleanup' },
+          });
         }
-        failure = unavailable();
       } finally {
         try { await handle.close(); } catch {
-          // telemetry-exempt: report the actual commit outcome without private paths or raw errors.
-          appLog('core:project', 'warn', 'Import history descriptor could not be closed safely', { meta: { committed } });
+          // telemetry-exempt: retain truthful postcommit-close semantics, without raw diagnostics.
+          appLog('core:project', 'warn', 'Import history descriptor could not be closed safely', { meta: { category: 'close', stage: 'temp', committed } });
           failure = new ImportError('history_unavailable', committed
             ? 'Import history was committed, but its file could not be closed safely. Inspect status before retrying.'
             : 'Import history could not be closed safely. Existing committed history was preserved; inspect status before retrying.');

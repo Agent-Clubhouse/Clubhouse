@@ -123,6 +123,8 @@ export const IPC = {
     CHANGED: 'project:changed',
     IMPORT_LIST: 'project:import-list',
     IMPORT_CANCEL: 'project:import-cancel',
+    IMPORT_RETIRE_REVIEW: 'project:import-retire-review',
+    IMPORT_RETIRE: 'project:import-retire',
     LINKS_HYDRATE: 'project:links-hydrate',
     LINKS_APPLY: 'project:links-apply',
     LINKS_CHANGED: 'project:links-changed',

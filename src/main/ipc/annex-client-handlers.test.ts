@@ -196,6 +196,17 @@ describe('annex-client-handlers', () => {
     expect(annexClient.requestAppSettings).not.toHaveBeenCalled();
   });
 
+  it.each(['update.autoUpdate', 'update.previewChannel'])('keeps %s behind the existing main-frame human window gate', async key => {
+    const patch = { version: 1, expectedRevision: 'b'.repeat(64), key, value: true };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS)!;
+    await expect(handler({ sender: {}, senderFrame: {} }, 'chosen-host', patch)).rejects.toThrow('local Clubhouse window');
+    expect(annexClient.requestAppSettings).not.toHaveBeenCalled();
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+    const frame = {}; const sender = Object.assign(new EventEmitter(), { mainFrame: frame });
+    await handler({ sender, senderFrame: frame }, 'chosen-host', patch);
+    expect(annexClient.requestAppSettings).toHaveBeenCalledWith('chosen-host', patch, expect.any(AbortSignal));
+  });
+
   it('captures the chosen host and retires its request when the human window closes', async () => {
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
     const frame = {};

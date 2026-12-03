@@ -20,8 +20,11 @@ const routing = () => ({ revision: 'revision-1', auto: { scopes: { app: { value:
 const withRules = (id = 'host-rule') => ({ ...routing(), serverTime: '2026-12-03T12:00:00.000Z', autoRules: { editable: true, rules: [{
   id, provider: 'codex-cli', startMs: Date.parse('2026-12-03T11:00:00Z'), endMs: Date.parse('2026-12-03T13:00:00Z'), createdAtMs: 0, zone: 'America/Los_Angeles',
 }] } });
+const withBudget = () => ({ ...routing(), serverTime: '2026-12-03T12:00:00.000Z', autoBudget: { invalid: false, policy: {
+  version: 1, enabled: true, reserves: { 'claude-code': 30, 'codex-cli': 0 },
+} }, providers: { 'codex-cli': { ...routing().providers['codex-cli'], enabled: true, available: false, autoCandidate: false } } });
 const update = { state: 'ready', currentVersion: '1', availableVersion: '2', reason: null, downloadProgress: 100, request: null };
-function open() { render(<RemoteHostControls satelliteId="host" />); fireEvent.click(screen.getByRole('button', { name: 'Computer settings' })); }
+function open() { render(<RemoteHostControls satelliteId="host" />); fireEvent.click(screen.getByRole('button', { name: 'Settings on Office' })); }
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -30,6 +33,34 @@ beforeEach(() => {
 });
 
 describe('remote host controls', () => {
+  it('labels an unavailable or missing remote target without a local fallback', () => {
+    useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, state: 'disconnected' as const })) }));
+    const view = render(<RemoteHostControls satelliteId="host" />);
+    expect(screen.getByRole('button', { name: 'Settings on Office (unavailable)' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('remote-host-controls'));
+    expect(screen.getByRole('dialog', { name: 'Office settings' })).toBeInTheDocument();
+    expect(remoteRead).not.toHaveBeenCalled(); expect(remoteCommand).not.toHaveBeenCalled();
+    view.unmount();
+    useAnnexClientStore.setState({ satellites: [] });
+    render(<RemoteHostControls satelliteId="missing" />);
+    expect(screen.getByRole('button', { name: 'Remote computer unavailable' })).toBeDisabled();
+    expect(remoteRead).not.toHaveBeenCalled();
+  });
+
+  it('updates the entry target while retaining the open modal target and unsaved draft', async () => {
+    useAnnexClientStore.setState(state => ({ satellites: [...state.satellites, { ...state.satellites[0], id: 'lab', alias: 'Lab' }] }));
+    const view = render(<RemoteHostControls satelliteId="host" />);
+    fireEvent.click(screen.getByTestId('remote-host-controls'));
+    const name = await screen.findByRole('textbox', { name: 'Dispatcher name' });
+    fireEvent.change(name, { target: { value: 'Unsaved Office draft' } });
+    view.rerender(<RemoteHostControls satelliteId="lab" />);
+    expect(screen.getByTestId('remote-host-controls')).toHaveAccessibleName('Settings on Lab');
+    expect(screen.getByRole('dialog', { name: 'Office settings' })).toBeInTheDocument();
+    expect(name).toHaveValue('Unsaved Office draft');
+    expect(vi.mocked(remoteRead).mock.calls.every(([id]) => id === 'host')).toBe(true);
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
   it('uses the existing selected-host settings read for usage without local usage reads or commands', async () => {
     const local = vi.spyOn(window.clubhouse.dispatcher, 'getUsage');
     open(); await screen.findByRole('table', { name: 'Dispatcher usage on Office' });
@@ -67,10 +98,10 @@ describe('remote host controls', () => {
     await screen.findByText('Host day on Office: 2026-12-03. From the latest settings read.');
     await act(async () => { reads[0](dispatcher()); }); expect(screen.queryByText(/Host day on Office: 2026-12-02/)).not.toBeInTheDocument();
   });
-  it('shows usage, quota and scheduled rules together from two GETs and hides all three across pairing renewal', async () => {
+  it('shows usage, quota, scheduled rules and saved budget together from two GETs and hides all four across pairing renewal', async () => {
     const helpers = withRules();
     vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcher() : {
-      ...helpers, providers: { 'codex-cli': { ...helpers.providers['codex-cli'], quota: {
+      ...helpers, autoBudget: withBudget().autoBudget, providers: { 'codex-cli': { ...helpers.providers['codex-cli'], ...withBudget().providers['codex-cli'], quota: {
         state: 'known', source: 'cli_query', asOf: helpers.serverTime, weekly: { usedPercent: 42, resetsAt: null },
       } } },
     }) as never);
@@ -78,7 +109,8 @@ describe('remote host controls', () => {
     await screen.findByRole('table', { name: 'Scheduled provider preferences on Office' });
     expect(screen.getByRole('table', { name: 'Dispatcher usage on Office' })).toBeInTheDocument();
     expect(screen.getByRole('table', { name: 'Helper provider quota on Office' })).toHaveTextContent('42% used');
-    expect(screen.getAllByRole('table')).toHaveLength(3);
+    expect(screen.getByRole('table', { name: 'Auto budget and providers on Office' })).toHaveTextContent('30% (saved)');
+    expect(screen.getAllByRole('table')).toHaveLength(4);
     expect(remoteRead).toHaveBeenCalledTimes(2);
     const original = useAnnexClientStore.getState().satellites;
     act(() => useAnnexClientStore.setState({ satellites: original.map(s => ({ ...s, needsPairing: true })) }));
@@ -87,7 +119,7 @@ describe('remote host controls', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
     await screen.findByRole('table', { name: 'Scheduled provider preferences on Office' });
-    expect(screen.getAllByRole('table')).toHaveLength(3);
+    expect(screen.getAllByRole('table')).toHaveLength(4);
     expect(remoteRead).toHaveBeenCalledTimes(4);
     expect(remoteCommand).not.toHaveBeenCalled();
   });
@@ -167,10 +199,55 @@ describe('remote host controls', () => {
     expect(remoteCommand).not.toHaveBeenCalled();
   });
 
+  it('shows saved Auto budget and provider flags from the existing helper GET with no additional requests or commands', async () => {
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcher() : withBudget()) as never);
+    open();
+    expect(await screen.findByRole('table', { name: 'Auto budget and providers on Office' })).toHaveTextContent('0% (saved)');
+    expect(screen.getByText('30% (saved)')).toBeInTheDocument();
+    expect(remoteRead).toHaveBeenCalledTimes(2);
+    expect(remoteCommand).not.toHaveBeenCalled();
+    const original = useAnnexClientStore.getState().satellites;
+    act(() => useAnnexClientStore.setState({ satellites: original.map(s => ({ ...s, connectionGeneration: 3 })) }));
+    expect(screen.queryByRole('table', { name: 'Auto budget and providers on Office' })).not.toBeInTheDocument();
+    act(() => useAnnexClientStore.setState({ satellites: original }));
+    expect(screen.queryByRole('table', { name: 'Auto budget and providers on Office' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    expect(await screen.findByText('30% (saved)')).toBeInTheDocument();
+    expect(remoteRead).toHaveBeenCalledTimes(4);
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
+  it('keeps the newest budget observation and discards a late response from retired pairing', async () => {
+    const reads: Array<(value: unknown) => void> = [];
+    vi.mocked(remoteRead).mockImplementation((_id, resource) => resource === 'helper-routing' ? new Promise(resolve => reads.push(resolve)) : Promise.resolve(dispatcher()));
+    open(); await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, needsPairing: true })) })));
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, needsPairing: false })) })));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads[1](withBudget()));
+    expect(await screen.findByText('30% (saved)')).toBeInTheDocument();
+    const older = withBudget(); older.autoBudget.policy.reserves['claude-code'] = 80;
+    await act(async () => reads[0](older));
+    expect(screen.queryByText('80% (saved)')).not.toBeInTheDocument();
+    expect(screen.getByText('30% (saved)')).toBeInTheDocument();
+  });
+
+  it('clears budget evidence before refresh and leaves it unavailable when the host refuses', async () => {
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcher() : withBudget()) as never);
+    open(); await screen.findByText('30% (saved)');
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => { if (resource === 'helper-routing') throw new Error('Budget read refused'); return dispatcher() as never; });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    expect(screen.queryByText('30% (saved)')).not.toBeInTheDocument();
+    expect(await screen.findByText('Budget read refused')).toBeInTheDocument();
+    expect(screen.getByText(/Auto budget and provider settings are unavailable/)).toBeInTheDocument();
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
   it('opens only after a person chooses settings, reads the selected host, and retains a refused draft before a successful save', async () => {
     render(<RemoteHostControls satelliteId="host" />);
     expect(remoteRead).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Computer settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings on Office' }));
     const name = await screen.findByRole('textbox', { name: 'Dispatcher name' });
     expect(name).toHaveValue('Host Dispatcher');
     expect(screen.getByRole('textbox', { name: 'Dispatcher personality' })).toHaveValue('Keep custom host text.');

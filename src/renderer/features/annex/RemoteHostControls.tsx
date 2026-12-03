@@ -4,12 +4,13 @@ import type { MobileDispatcherSettings } from '../../../main/services/mobile-dis
 import type { AutoLevel, HelperRoutingSettings } from '../../../shared/helper-routing';
 import type { AppUpdateRequest, AppUpdateStatus } from '../../../shared/app-update';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { useSatelliteName } from '../../hooks/useSatelliteName';
+import { satelliteName, useSatelliteName } from '../../hooks/useSatelliteName';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { RemoteHelperRequests } from './RemoteHelperRequests';
+import { RemoteAutoBudget } from './RemoteAutoBudget';
 import { RemoteHelperQuota, useHelperQuotaObservation } from './RemoteHelperQuota';
 import { RemoteHelperRules } from './RemoteHelperRules';
 
@@ -48,8 +49,10 @@ const validRouting = (value: unknown): value is HelperRoutingSettings => {
 export function RemoteHostControls({ satelliteId }: { satelliteId: string }) {
   const [openHost, setOpenHost] = useState<string | null>(null);
   const host = useSatelliteName(openHost ?? satelliteId) || 'Other computer';
+  const target = useAnnexClientStore(state => state.satellites.find(item => item.id === satelliteId));
+  const targetLabel = target ? `Settings on ${satelliteName(target) || 'Other computer'}${target.state === 'connected' && !target.needsPairing ? '' : ' (unavailable)'}` : 'Remote computer unavailable';
   return <>
-    <Button kind="ghost" onClick={() => setOpenHost(satelliteId)} data-testid="remote-host-controls">Computer settings</Button>
+    <Button kind="ghost" className="max-w-full" disabled={!target} title={targetLabel} aria-label={targetLabel} onClick={() => setOpenHost(satelliteId)} data-testid="remote-host-controls"><span className="truncate">{targetLabel}</span></Button>
     {openHost && <RemoteHostForm key={openHost} satelliteId={openHost} host={host} onClose={() => setOpenHost(null)} />}
   </>;
 }
@@ -63,6 +66,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
   const usageAttempt = useRef(0);
   const [usageRead, setUsageRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
   const [rulesRead, setRulesRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
+  const [budgetRead, setBudgetRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
   const [enabled, setEnabled] = useState(satellite?.snapshot?.dispatcher?.enabled === true);
   const [settings, setSettings] = useState<MobileDispatcherSettings | null>(null);
   const [draft, setDraft] = useState<DispatcherDraft | null>(null);
@@ -108,6 +112,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
     const attempt = ++usageAttempt.current, owner = usageOwner.current.token;
     setUsageRead({ owner, loading: true });
     setRulesRead({ owner, loading: true });
+    setBudgetRead({ owner, loading: true });
     setDispatcherError(null); setRoutingError(null);
     await Promise.allSettled([
       remoteRead(satelliteId, 'dispatcher-settings').then((value) => {
@@ -121,12 +126,13 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
       readRouting().then((value) => {
         if (!validRouting(value)) throw new Error('The host did not share editable helper presets.');
         if (attempt === usageAttempt.current) setRulesRead({ owner, value: { serverTime: value.serverTime, autoRules: value.autoRules }, loading: false });
+        if (attempt === usageAttempt.current) setBudgetRead({ owner, value: { serverTime: value.serverTime, autoBudget: value.autoBudget, providers: value.providers }, loading: false });
         if (!routingDirty) takeRouting(value); else {
           setRouting(value);
           if (!routingChanges.auto) setAuto(value.auto.scopes.app.value);
           if (!routingChanges.copilotAuto) setCopilotAuto(value.copilotAuto ?? true);
         }
-      }).catch((e) => { setRoutingError(messageOf(e)); if (attempt === usageAttempt.current) setRulesRead({ owner, loading: false }); }),
+      }).catch((e) => { setRoutingError(messageOf(e)); if (attempt === usageAttempt.current) { setRulesRead({ owner, loading: false }); setBudgetRead({ owner, loading: false }); } }),
     ]);
   };
   useEffect(() => { if (connected) void load(); }, [satelliteId, connected]); // Reads never run against local settings.
@@ -247,6 +253,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
       </fieldset>
       <RemoteHelperQuota host={host} connected={connected && !satellite?.needsPairing} loading={quota.loading} value={quota.value} />
       <RemoteHelperRules host={host} connected={connected && !satellite?.needsPairing} loading={rulesRead?.owner === usageOwner.current.token && rulesRead.loading} value={rulesRead?.owner === usageOwner.current.token ? rulesRead.value : undefined} />
+      <RemoteAutoBudget host={host} connected={connected && !satellite?.needsPairing} loading={budgetRead?.owner === usageOwner.current.token && budgetRead.loading} value={budgetRead?.owner === usageOwner.current.token ? budgetRead.value : undefined} />
       <fieldset disabled={busy || !connected} className="space-y-3">
         <legend className="font-medium">Clubhouse update</legend>
         {update && <p className="text-sm">Current {update.currentVersion}{update.availableVersion ? `; available ${update.availableVersion}` : ''}. {update.reason}</p>}

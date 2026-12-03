@@ -702,13 +702,16 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
       void shutdown.catch(() => {});
       release();
       await expect(pending).rejects.toBe(creationFailure);
-      await expect(shutdown).rejects.toMatchObject({
-        name: 'AgentConfigFlushError', errors: [creationFailure, policyFailure],
-        failures: [
-          expect.objectContaining({ projectPath: project.path, kind: 'creation', error: creationFailure, attempts: 1 }),
-          expect.objectContaining({ projectPath: otherRoot, kind: 'policy', error: policyFailure, attempts: 1 }),
-        ],
-      });
+      // Both projects drain concurrently, so failures arrive in completion order.
+      const aggregated = await shutdown.then(() => undefined, (error: unknown) => error) as { name?: string; errors?: unknown[]; failures?: unknown[] } | undefined;
+      expect(aggregated?.name).toBe('AgentConfigFlushError');
+      expect(aggregated?.errors).toHaveLength(2);
+      expect(aggregated?.errors).toEqual(expect.arrayContaining([creationFailure, policyFailure]));
+      expect(aggregated?.failures).toHaveLength(2);
+      expect(aggregated?.failures).toEqual(expect.arrayContaining([
+        expect.objectContaining({ projectPath: project.path, kind: 'creation', error: creationFailure, attempts: 1 }),
+        expect.objectContaining({ projectPath: otherRoot, kind: 'policy', error: policyFailure, attempts: 1 }),
+      ]));
       expect(attempts).toEqual({ first: 1, second: 1 });
     } finally {
       release();

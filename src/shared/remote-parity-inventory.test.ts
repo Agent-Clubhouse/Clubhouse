@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { readUnclassified, shrinkBaseline } from '../../scripts/update-remote-parity-baseline.cjs';
 import baseline from './remote-parity-unclassified-baseline.json';
 import { IPC } from './ipc-channels';
+import { REMOTE_APP_SETTING_DEFINITIONS } from './remote-app-settings';
+import { ATTR } from './telemetry/attributes';
 import { MOBILE_COMMAND_TYPES } from './mobile-control';
 import { REMOTE_APPROVAL_CLASSES, REMOTE_PARITY_INVENTORY, type ParityEntry } from './remote-parity-inventory';
 
@@ -68,6 +70,15 @@ describe('remote parity inventory ratchet', () => {
     const remaining = Object.values(REMOTE_PARITY_INVENTORY).filter(row => row.kind === 'legacy-unclassified').length;
     expect(remaining).toBeLessThanOrEqual(baseline.unclassified.length);
   });
+  it('records local human retirement as deferred remote work, without claiming host-only or remote parity', () => {
+    for (const channel of [IPC.PROJECT.IMPORT_RETIRE_REVIEW, IPC.PROJECT.IMPORT_RETIRE]) {
+      const row = REMOTE_PARITY_INVENTORY[channel];
+      expect(row.kind).toBe('legacy-unclassified');
+      expect(row.reason).toContain('Local human');
+      expect(row.reason).toContain('deferred');
+      expect(baseline.unclassified).toContain(channel);
+    }
+  });
   it('rejects replacement debt even when the total count stays flat, and accepts a backfill', () => {
     const legacy: ParityEntry = { kind: 'legacy-unclassified', reason: 'test' };
     const classified: ParityEntry = { kind: 'n/a', reason: 'test' };
@@ -111,4 +122,13 @@ describe('remote parity inventory ratchet', () => {
     // grant kinds and helper kinds to acquire an answer classification at typecheck.
     expect(Object.keys(REMOTE_APPROVAL_CLASSES)).toHaveLength(12);
   });
+});
+
+it('backs both update-settings parity claims with catalog controls and bounded telemetry routes (#4269)', () => {
+  for (const key of ['update.autoUpdate', 'update.previewChannel']) expect(REMOTE_APP_SETTING_DEFINITIONS.find(row => row.key === key)?.kind).toBe('boolean');
+  for (const [channel, method] of [['app:get-update-settings', 'GET'], ['app:save-update-settings', 'PATCH']]) {
+    expect(REMOTE_PARITY_INVENTORY[channel]).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: '/api/v1/app/settings' } } });
+  }
+  expect(ATTR.annexRoute('GET /api/v1/app/settings').value).toBe('GET /api/v1/app/settings');
+  expect(ATTR.annexRoute('PATCH /api/v1/app/settings').value).toBe('PATCH /api/v1/app/settings');
 });

@@ -80,6 +80,10 @@ export const project = {
     return () => { ipcRenderer.removeListener(IPC.PROJECT.CHANGED, listener); };
   },
   listImports: () => typedInvoke((channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_LIST),
+  reviewImportRetirement: (agentId: string, importId: string, destination: string) => typedInvoke(
+    (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_RETIRE_REVIEW, agentId, importId, destination),
+  retireImport: (reviewId: string) => typedInvoke(
+    (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_RETIRE, reviewId),
   cancelImport: (importId: string, destination: string) => typedInvoke(
     (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_CANCEL, importId, destination),
   pickHandoffArtifact: (request: import('../shared/handoff-artifacts').ArtifactPickRequest): Promise<import('../shared/handoff-artifacts').ArtifactHumanResult<import('../shared/handoff-artifacts').ArtifactPickValue>> => ipcRenderer.invoke(IPC.PROJECT.PICK_HANDOFF_ARTIFACT, request),

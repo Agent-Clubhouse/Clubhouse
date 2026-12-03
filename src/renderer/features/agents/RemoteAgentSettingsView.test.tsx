@@ -66,6 +66,18 @@ async function changeReadyControl(label: string, value: string) {
 }
 
 describe('remote agent settings edits', () => {
+  it('uses host live-rename capability while leaving spawn fields disabled and waits for the host outcome', async () => {
+    const live = settings(); live.sleeping = false; live.settings.name.editable = 'always';
+    read.mockResolvedValueOnce(live).mockResolvedValue({ ...live, settings: { ...live.settings, name: { ...live.settings.name, value: 'Live host name' } } });
+    show();
+    await changeReadyControl('Name', 'Live host name');
+    expect(screen.getByLabelText('Model')).toBeDisabled();
+    await clickReadyButton('Save settings');
+    await waitFor(() => expect(command).toHaveBeenCalledWith('sat', expect.objectContaining({ type: 'agent.update', agentId: 'a1', name: 'Live host name' })));
+    expect(await screen.findByText('Saved on Studio. Values below were read back from that computer.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Name')).toHaveValue('Live host name');
+  });
+
   it('mounts selected-host permission rules with dirty-page/CLI/leave guards and no local permission access', async () => {
     const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readPermissions'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'savePermissions');
     show(); await readyControl('Allowed tools, one per line');

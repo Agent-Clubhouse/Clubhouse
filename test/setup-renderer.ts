@@ -66,6 +66,8 @@ vi.stubGlobal('clubhouse', {
   project: {
     onChanged: () => noop,
     list: async () => [],
+    reviewImportRetirement: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
+    retireImport: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
     listImports: async () => ({ ok: true, value: [] }),
     cancelImport: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
     add: asyncNoop,

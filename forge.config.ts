@@ -11,6 +11,7 @@ import { FuseV1Options, FuseVersion, getCurrentFuseWire } from '@electron/fuses'
 import path from 'path';
 import fs from 'fs';
 
+import { stageNativeFileSaveArtifact } from './scripts/native-file-save-artifact';
 import { prepareNativeModules } from './scripts/package-native-modules';
 import { mainConfig } from './webpack.main.config';
 import { rendererConfig } from './webpack.renderer.config';
@@ -187,7 +188,7 @@ const config: ForgeConfig = {
         }
       : {}),
     asar: {
-      unpack: '{**/node_modules/node-pty/**/*.node,**/node_modules/node-pty/**/spawn-helper,**/.webpack/main/bridge/clubhouse-mcp-bridge.js}',
+      unpack: '{**/node_modules/node-pty/**/*.node,**/node_modules/clubhouse-file-save-native/**/*.node,**/node_modules/node-pty/**/spawn-helper,**/.webpack/main/bridge/clubhouse-mcp-bridge.js}',
     },
     afterCopy: [
       (buildPath: string, _electronVersion: string, _platform: string, _arch: string, callback: (err?: Error) => void) => {
@@ -202,7 +203,10 @@ const config: ForgeConfig = {
     ],
   },
   rebuildConfig: {
-    onlyModules: [],
+    // Node-API is ABI-stable, but package this module against the actual Electron headers.
+    // macOS retains its existing backend and never builds the owned Linux/Windows module.
+    onlyModules: process.platform === 'darwin' ? [] : ['clubhouse-file-save-native'],
+    force: true,
   },
   makers: [
     new MakerZIP({}, ['darwin']),
@@ -248,6 +252,7 @@ const config: ForgeConfig = {
         }
 
         await assertHardenedFuseWire(packagedAppPath);
+        stageNativeFileSaveArtifact(path.resolve(__dirname), outputPath, packageResult.platform, packageResult.arch);
       }
     },
   },

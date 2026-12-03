@@ -260,3 +260,60 @@ PATH fixtures also calibrate a controlled pre-launch observer at `spawn` and
 admissions even if a rejected probe could fall back successfully. On Windows,
 this is an admission observation, not a claim that POSIX script bytes named
 `git.exe` are natively launchable.
+
+### Retire a failed pre-clone claim
+
+On the host that owns the import, open **Repository imports → Review retirement**.
+Review the exact caller, receipt id, canonical destination, stopped outcome and
+independent registered project id (if any), then explicitly confirm that the
+checkout was acquired independently. Only stopped attempts whose durable history
+never progressed beyond initialization, with no checkout-completed, project or
+agent outcome, qualify. The importer-created directory itself cannot be adopted
+by retirement. Running/starting work, mismatched provenance, changed directory or
+project identities, and unreadable/ambiguous stores refuse the operation.
+
+Retirement writes a durable intent before releasing the matching registry claim.
+The original plan, receipt stage/reason/outcomes and history bounds are retained;
+the receipt also records the reviewed outcome and pending/completed retirement.
+The registry retains the exact retirement id. A failed store commit is reconciled
+by reviewing that same retirement again, including after restart. Recovery never
+replays checkout or registration. No Git process runs and no checkout content,
+settings, permissions, agents or connections are changed. A registered independent
+project keeps its real id and is deliberately marked ordinary. If registration
+has not happened, later Add project establishes that identity separately.
+
+Retirement approval grants no registration, reuse, agent creation, connection or
+wake. The retired import id cannot authorize those operations; use the independent
+project through their existing explicit approvals. Existing destinations remain
+ineligible for future imports. Remote clients can inspect history, but retirement
+review and confirmation currently require the owning host's desktop UI.
+
+Retirement publishes its registry change only through a native pre-rename fence.
+After staging, and again after each transient Windows rename wait, it checks the
+original directory identity, exact primary-registry bytes/version, exact durable
+intent bytes/version, and expected staged-registry bytes/version. A changed owner,
+unrelated concurrent project, replacement directory, altered ledger or staged file
+refuses publication and retains the pending intent for explicit reconciliation.
+These retirement-only fences do not change ordinary project registration writes.
+
+### Ledger metadata drift
+
+The import ledger seals the exact original encoded bytes before its asynchronous
+read/open checks. That initial bounded synchronous acquisition requires a complete
+stable version, including ctime. Later ctime-only differences can be accepted only
+when the same no-follow file identity, regular-file type, link count, mode, size and
+mtime still match and the exact previously sealed bytes match. Staged bytes are
+checked against the expected encoding; the original committed ledger is checked
+again against its original byte seal immediately before rename, even when metadata
+appears unchanged. Verification permits at most two passes using the same expected
+bytes; it never adopts a newer ledger as a retry strategy. Replacement, content
+change, structural changes or persistent churn refuse the operation and preserve
+unexpected temporary state. This remains cooperative shared-host protection, not
+an atomic filesystem security boundary.
+
+Sanitized ledger diagnostics distinguish `read_version`, `temp_seal`, `commit` and
+`close`, with bounded stage names and changed field names. They include no content,
+private paths, raw filesystem errors or attribution to a security product. A close
+failure after rename still reports that history was committed. Modeled ctime tests
+do not establish native Windows success; native Windows verification with protection
+settings unchanged remains a separate acceptance requirement.

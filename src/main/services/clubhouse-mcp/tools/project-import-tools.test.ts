@@ -550,6 +550,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     const file = path.join(destination, 'human-notes.txt');
     fs.writeFileSync(file, 'preserve this user modification');
     expect((await call('get_repository_import', { importId: id })).body.phase).toBe('fetching');
+    await expect(current.service!.reviewRetirementForUser('dispatcher', id, destination)).rejects.toMatchObject({ reason: 'import_busy' });
     const cancelled = await handlers.get(IPC.PROJECT.IMPORT_CANCEL)!(event, id, destination);
     expect(cancelled.value.status).toBe('cancellation_requested');
     await terminal;
@@ -578,6 +579,290 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     expect(interrupted.body).toMatchObject({ phase: 'partial', projectId: partial.body.projectId, reason: 'registration_receipt_interrupted' });
     expect((await start(plan)).body.status).toBe('existing_import');
     expect(current.gitCalls.filter((args) => args[0] === 'fetch')).toHaveLength(1);
+  });
+
+  it.each([
+    { restart: false, registered: true, terminalSaveFails: true }, { restart: true, registered: true, terminalSaveFails: true },
+    { restart: true, registered: false, terminalSaveFails: true }, { restart: false, registered: true, terminalSaveFails: false },
+  ])('retires only the reviewed pre-clone claim, preserving independent registration and history (%o)', async ({ restart, registered, terminalSaveFails }) => {
+    const plan = await preview();
+    await start(plan);
+    await approveDesktop();
+    const write = (change: Parameters<ImportStore['update']>[0]) => ImportStore.prototype.update.call(store, change);
+    const stopped = new Promise<void>((resolve) => {
+      vi.mocked(appLog).mockImplementation((_ns, _level, message) => {
+        if (message.includes('Import receipt could not be saved')) setImmediate(resolve);
+      });
+    });
+    vi.mocked(store.update).mockImplementation((change) => ImportStore.prototype.update.call(store, (state) => {
+      change(state);
+      if (state.receipts.some(r => r.phase === 'initializing' || (terminalSaveFails && r.phase !== 'reserved'))) throw new ImportError('history_unavailable', 'private initializing fault');
+    }).then(state => {
+      if (state.receipts.some(r => !ACTIVE_PHASES.has(r.phase))) finish();
+      return state;
+    }));
+    const started = await start(plan);
+    if (terminalSaveFails) await stopped;
+    else await terminal;
+    const id = started.body.receipt.id;
+    expect((await call('get_repository_import', { importId: id })).body).toMatchObject({ phase: 'failed', failedAt: 'initializing', cloneCompleted: false });
+    expect(current.gitCalls).toEqual([]);
+    expect((await call('cancel_repository_import', { importId: id, destination })).body.status).toBe('not_running');
+    vi.mocked(store.update).mockImplementation(write);
+    if (restart) current.service = new ProjectImportService({ store, git: runner });
+    // Explicit fixture/user acquisition, outside import recovery. Preserve the abandoned empty directory.
+    const abandoned = `${destination}-abandoned`;
+    fs.renameSync(destination, abandoned);
+    execFileSync(binary, ['-c', 'protocol.file.allow=always', 'clone', '--quiet', '--template=', '--', fixture.source, destination], { env: importGitEnvironment(sourceEnvironment(), empty), stdio: 'pipe' });
+    const independent = registered ? (await registerProjectFolder(destination)).project : undefined;
+    if (independent) {
+      expect((await call('create_managed_agent', { project: destination, name: 'independent' })).body.reason).toBe('import_receipt_required');
+      expect((await call('create_managed_agent', { project: destination, importId: id, name: 'independent' })).body.reason).toBe('project_not_registered');
+    }
+    const original = (await store.get()).receipts[0];
+    const snapshot = (folder: string): unknown => fs.readdirSync(folder).sort().map(name => {
+      const file = path.join(folder, name);
+      return [name, fs.lstatSync(file).isDirectory() ? snapshot(file) : fs.readFileSync(file).toString('base64')];
+    });
+    const bytes = snapshot(destination);
+    const reviewHandler = handlers.get(IPC.PROJECT.IMPORT_RETIRE_REVIEW)!;
+    expect((await reviewHandler(event, 'other', id, destination)).ok).toBe(false);
+    expect((await reviewHandler(event, 'dispatcher', id, `${destination}-wrong`)).ok).toBe(false);
+    const reviewed = await reviewHandler(event, 'dispatcher', id, destination);
+    expect(reviewed.ok, JSON.stringify(reviewed)).toBe(true);
+    expect(reviewed.value).toMatchObject({ agentId: 'dispatcher', importId: id, destination, ...(independent && { project: { id: independent.id, path: destination } }) });
+    const commands = current.gitCalls.length;
+    const retired = await handlers.get(IPC.PROJECT.IMPORT_RETIRE)!(event, reviewed.value.id);
+    expect(retired.ok, JSON.stringify(retired)).toBe(true);
+    expect(retired.value.retirement.phase).toBe('completed');
+    expect(snapshot(destination)).toEqual(bytes);
+    expect(current.gitCalls).toHaveLength(commands);
+    const { retirement, ...retained } = (await store.get()).receipts[0];
+    expect(retained).toEqual(original);
+    expect(retirement).toMatchObject({ phase: 'completed', importId: id });
+    const project = independent ?? (await registerProjectFolder(destination)).project;
+    expect((await registerProjectFolder(destination)).project.id).toBe(project.id);
+    expect(await projectStore.projectImportMembership(project)).toBe('ordinary');
+    expect((await call('create_managed_agent', { project: destination, importId: id, name: 'independent' })).body.reason).toBe('import_retired');
+    const args = { project: destination, name: 'independent', connectToDispatcher: false, settings: { orchestrator: 'copilot-cli', access: 'ask' } };
+    await setAgentGrant(fixture.dispatcher, 'dispatcher', { action: 'agent.create', target: { kind: 'project', project: 'any' }, mode: 'ask' });
+    const asked = await call('create_managed_agent', args);
+    expect(asked.body.status, asked.text).toBe('needs_approval');
+    await approveDesktop('create_managed_agent');
+    const created = await call('create_managed_agent', args);
+    expect(created.body, created.text).toMatchObject({ status: 'sleeping' });
+    expect(await agentConfig.listDurable(destination)).toHaveLength(1);
+    expect(wakeWiredAgent).not.toHaveBeenCalled();
+    expect(bindingManager.getBindingsForAgent('dispatcher').some(b => b.targetId === created.body.id)).toBe(false);
+    current.service = new ProjectImportService({ store, git: runner });
+    expect(await current.service.importForProject('dispatcher', project)).toBeUndefined();
+  });
+
+  const seedStoppedClaim = async () => {
+    const plan = await preview();
+    const receipt = { id: crypto.randomUUID(), plan, phase: 'failed' as const, failedAt: 'initializing' as const,
+      reason: 'history_unavailable', cloneCompleted: false, updatedAt: Date.now(), agentCreated: false as const, agentStarted: false as const };
+    await store.update(state => { state.receipts.push(receipt); });
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+    fs.mkdirSync(destination);
+    const project = (await registerProjectFolder(destination)).project;
+    return { receipt, project };
+  };
+
+  it.each(['journal', 'provenance', 'completion', 'provenance-after-commit'] as const)('reconciles the exact durable retirement after %s failure and restart', async fault => {
+    const { receipt, project } = await seedStoppedClaim();
+    const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
+    const write = (change: Parameters<ImportStore['update']>[0]) => ImportStore.prototype.update.call(store, change);
+    vi.mocked(store.update).mockImplementation(change => write(state => {
+      change(state);
+      if (state.receipts.some(r => r.retirement?.phase === (fault === 'journal' ? 'pending' : 'completed'))
+        && (fault === 'journal' || fault === 'completion')) throw new ImportError('history_unavailable', 'modeled ledger refusal');
+    }));
+    const rename = fsPromises.rename;
+    const refused = vi.spyOn(fsPromises, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === path.join(fixture.base, 'projects.json') && fault === 'provenance') throw new Error('modeled registry refusal');
+      await rename(from, to);
+      if (String(to) === path.join(fixture.base, 'projects.json') && fault === 'provenance-after-commit') throw new Error('modeled postcommit refusal');
+    });
+    await expect(current.service!.retireForUser(review.id)).rejects.toBeDefined();
+    refused.mockRestore();
+    vi.mocked(store.update).mockImplementation(write);
+    const durable = (await store.get()).receipts[0];
+    expect(durable.retirement?.phase).toBe(fault === 'journal' ? undefined : 'pending');
+    expect(await projectStore.projectImportMembership(project)).toEqual(['completion', 'provenance-after-commit'].includes(fault) ? 'ordinary' : expect.objectContaining({ importId: receipt.id }));
+    current.service = new ProjectImportService({ store, git: runner });
+    const retry = await current.service.reviewRetirementForUser('dispatcher', receipt.id, destination);
+    if (fault !== 'journal') expect(retry.id).toBe(review.id);
+    await current.service.retireForUser(retry.id);
+    expect(await projectStore.projectImportMembership(project)).toBe('ordinary');
+    expect((await store.get()).receipts[0]).toMatchObject({ ...receipt, retirement: { phase: 'completed' } });
+    expect(current.gitCalls).toEqual([]);
+    expect(await agentConfig.listDurable(destination)).toEqual([]);
+  });
+
+  it.each(['directory', 'registry', 'history', 'valid-history', 'staged-registry'] as const)('refuses a post-stage %s change at the native retirement pre-rename fence', async change => {
+    const { receipt, project } = await seedStoppedClaim();
+    const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
+    const registry = path.join(fixture.base, 'projects.json');
+    const history = path.join(fixture.base, `import-${serial}.json`);
+    let preserved = fs.readFileSync(registry, 'utf8');
+    let staged = false;
+    let changedHistory: string | undefined;
+    current.afterWrite = async file => {
+      if (!path.basename(file).startsWith('projects.json.tmp.')) return;
+      staged = true;
+      if (change === 'directory') {
+        fs.renameSync(destination, path.join(path.dirname(destination), `${path.basename(destination)}-review-original`));
+        fs.mkdirSync(destination);
+        fs.writeFileSync(path.join(destination, 'independent.txt'), 'preserve replacement');
+      } else if (change === 'registry') {
+        const raw = JSON.parse(preserved);
+        raw.repositoryImports[0].agentId = 'other-owner';
+        raw.projects.push({ id: 'unrelated-project', name: 'Unrelated', path: path.join(fixture.root, 'unrelated-project') });
+        preserved = JSON.stringify(raw);
+        fs.writeFileSync(registry, preserved);
+      } else if (change === 'history' || change === 'valid-history') {
+        const raw = JSON.parse(fs.readFileSync(history, 'utf8'));
+        raw.receipts[0].reason = 'operation_failed';
+        changedHistory = change === 'history' ? 'unreadable independent history' : JSON.stringify(raw);
+        fs.writeFileSync(history, changedHistory);
+      } else {
+        fs.writeFileSync(file, '{"version":1,"projects":[],"ordinaryProjectIds":["unreviewed"]}');
+      }
+    };
+    await expect(current.service!.retireForUser(review.id)).rejects.toBeDefined();
+    expect(staged).toBe(true);
+    expect(fs.readFileSync(registry, 'utf8')).toBe(preserved);
+    const state = JSON.parse(preserved);
+    expect(state.repositoryImports.every((entry: { retiredBy?: string }) => !entry.retiredBy)).toBe(true);
+    expect(state.ordinaryProjectIds ?? []).not.toContain(project.id);
+    if (changedHistory) expect(fs.readFileSync(history, 'utf8')).toBe(changedHistory);
+    else expect((await store.get()).receipts[0].retirement?.phase).toBe('pending');
+    if (change === 'directory') expect(fs.readFileSync(path.join(destination, 'independent.txt'), 'utf8')).toBe('preserve replacement');
+    if (change === 'registry') expect(state.projects.some((entry: { id: string }) => entry.id === 'unrelated-project')).toBe(true);
+    expect(current.gitCalls).toEqual([]);
+  });
+
+  it.each(['directory', 'registry', 'history'] as const)('rechecks %s after a Windows retirement rename retry wait', async change => {
+    const { receipt, project } = await seedStoppedClaim();
+    const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
+    const registry = path.join(fixture.base, 'projects.json');
+    const history = path.join(fixture.base, `import-${serial}.json`);
+    let preserved = fs.readFileSync(registry, 'utf8');
+    let attempts = 0;
+    let mutated = false;
+    let mutationError: unknown;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const rename = fsPromises.rename;
+    const fault = vi.spyOn(fsPromises, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === registry) {
+        attempts++;
+        if (attempts === 1) {
+          timer = setTimeout(() => {
+            try {
+              if (change === 'directory') {
+                fs.renameSync(destination, path.join(path.dirname(destination), `${path.basename(destination)}-retry-original`));
+                fs.mkdirSync(destination);
+              } else if (change === 'registry') {
+                const raw = JSON.parse(preserved);
+                raw.repositoryImports[0].agentId = 'different-owner';
+                raw.projects.push({ id: 'retry-unrelated', name: 'Unrelated', path: path.join(fixture.root, 'retry-unrelated') });
+                preserved = JSON.stringify(raw);
+                fs.writeFileSync(registry, preserved);
+              } else fs.writeFileSync(history, 'changed during retry wait');
+              mutated = true;
+            } catch (error) { mutationError = error; }
+          }, 10);
+          throw Object.assign(new Error('modeled transient sharing refusal'), { code: 'EACCES' });
+        }
+      }
+      return rename(from, to);
+    });
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try { await expect(current.service!.retireForUser(review.id)).rejects.toBeDefined(); }
+    finally {
+      Object.defineProperty(process, 'platform', platform);
+      if (timer) clearTimeout(timer);
+      fault.mockRestore();
+    }
+    expect(mutationError).toBeUndefined();
+    expect(mutated).toBe(true);
+    expect(attempts).toBe(1);
+    expect(fs.readFileSync(registry, 'utf8')).toBe(preserved);
+    const raw = JSON.parse(preserved);
+    expect(raw.repositoryImports[0].retiredBy).toBeUndefined();
+    expect(raw.ordinaryProjectIds ?? []).not.toContain(project.id);
+    if (change === 'history') expect(fs.readFileSync(history, 'utf8')).toBe('changed during retry wait');
+    expect(current.gitCalls).toEqual([]);
+  });
+
+  it.each(['project', 'directory', 'owner', 'history', 'provenance', 'outcome'] as const)('refuses changed %s after retirement review without downgrading provenance', async change => {
+    const { receipt, project } = await seedStoppedClaim();
+    const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
+    if (change === 'project') {
+      const file = path.join(fixture.base, 'projects.json');
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      raw.projects[0].id = 'different-independent-project';
+      fs.writeFileSync(file, JSON.stringify(raw));
+    }
+    if (change === 'directory') {
+      fs.renameSync(destination, `${destination}-moved`);
+      fs.mkdirSync(destination);
+    }
+    if (change === 'history') fs.writeFileSync(path.join(fixture.base, `import-${serial}.json`), 'unreadable history');
+    if (change === 'outcome') await store.update(state => { state.receipts[0].cloneCompleted = true; });
+    if (change === 'owner' || change === 'provenance') {
+      const file = path.join(fixture.base, 'projects.json');
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (change === 'owner') raw.repositoryImports[0].agentId = 'other';
+      else raw.repositoryImports.push({ ...raw.repositoryImports[0] });
+      fs.writeFileSync(file, JSON.stringify(raw));
+    }
+    await expect(current.service!.retireForUser(review.id)).rejects.toBeDefined();
+    const raw = JSON.parse(fs.readFileSync(path.join(fixture.base, 'projects.json'), 'utf8'));
+    expect(raw.repositoryImports.every((entry: { retiredBy?: string }) => !entry.retiredBy)).toBe(true);
+    expect(raw.ordinaryProjectIds ?? []).not.toContain(project.id);
+    expect(current.gitCalls).toEqual([]);
+  });
+
+  it('preserves the initializing-stage receipt after a real staged ledger fault without duplicate import effects', async () => {
+    const plan = await preview();
+    await start(plan);
+    await approveDesktop();
+    const open = fsPromises.open;
+    let injected = false;
+    const fault = vi.spyOn(fsPromises, 'open').mockImplementation(async (name, flags, mode) => {
+      const handle = await open(name, flags, mode);
+      if (typeof name === 'string' && path.basename(name).startsWith(`import-${serial}.json.`) && path.basename(name).endsWith('.tmp')) {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, 'sync').mockImplementation(async () => {
+          await sync();
+          const bytes = fs.readFileSync(name, 'utf8');
+          if (!injected && bytes.includes('"phase": "initializing"')) {
+            injected = true;
+            fs.writeFileSync(name, bytes.replace('"version": 1', '"version": 9'));
+          }
+        });
+      }
+      return handle;
+    });
+    const started = await start(plan);
+    await terminal;
+    fault.mockRestore();
+    expect(injected).toBe(true);
+    const id = started.body.receipt.id;
+    const status = await call('get_repository_import', { importId: id });
+    expect(status.body).toMatchObject({ phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable', cloneCompleted: false });
+    expect(status.body.projectId).toBeUndefined();
+    expect((await store.get()).receipts[0]).toMatchObject({ phase: 'failed', failedAt: 'initializing', cloneCompleted: false });
+    expect(current.gitCalls).toEqual([]);
+    expect(fs.readdirSync(destination)).toEqual([]);
+    expect(await projectStore.list()).toEqual([]);
+    expect(await agentConfig.listDurable(destination)).toEqual([]);
+    expect((await start(plan)).body).toMatchObject({ status: 'existing_import', receipt: { id } });
+    expect((await call('cancel_repository_import', { importId: id, destination })).body.status).toBe('not_running');
+    expect(wakeWiredAgent).not.toHaveBeenCalled();
   });
 
   it('keeps a terminal-notified public import owned until its full detached job settles', async () => {

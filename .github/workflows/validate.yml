@@ -281,8 +281,8 @@ jobs:
 
   # Builds the app once per OS; the E2E shards and Annex E2E reuse it. E2E
   # launches .webpack/<arch>/main with Electron from node_modules (e2e/launch.ts),
-  # and forge rebuilds no native modules (rebuildConfig.onlyModules is empty),
-  # so .webpack/ is the whole artifact.
+  # The one owned native large-save module is built for Electron and staged
+  # with .webpack/; E2E shards restore that exact artifact without compilation.
   build:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.e2e == 'true' }}
@@ -318,6 +318,7 @@ jobs:
             ~/.cache/electron
             ~/Library/Caches/electron
             ~/AppData/Local/electron/Cache
+            ~/.electron-gyp
           key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: npm ci
       # E2E only needs webpack output, not distributable installers.
@@ -337,11 +338,21 @@ jobs:
       - name: Build unsigned isolated macOS test artifact
         if: runner.os == 'macOS'
         run: node scripts/ci/package-integration.mjs
+      - name: Verify actual packaged Linux runtime and native add-on
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          native_arch=$(node -p 'process.arch')
+          sandbox="out/Clubhouse-linux-${native_arch}/chrome-sandbox"
+          # Match the installed package's sandbox helper; do not disable Chromium's sandbox.
+          sudo chown root:root "$sandbox"
+          sudo chmod 4755 "$sandbox"
+          xvfb-run --auto-servernum node scripts/ci/smoke-packaged.mjs
       - name: Verify actual packaged Windows runtime
         if: runner.os == 'Windows'
         run: node scripts/ci/smoke-packaged.mjs
       - uses: actions/upload-artifact@v7
-        if: always() && runner.os == 'Windows'
+        if: always() && runner.os != 'macOS'
         with:
           name: packaged-runtime-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           path: packaged-runtime-evidence/
@@ -402,6 +413,8 @@ jobs:
         with:
           name: webpack-${{ matrix.os }}
           path: .webpack/
+      - name: Restore owned native file-save artifact
+        run: node scripts/native-file-save-artifact.js
       - name: Run E2E tests (shard ${{ matrix.shard }}/3)
         if: runner.os != 'Linux'
         run: npx playwright test --config=playwright.config.ts --reporter=line,junit
@@ -456,6 +469,8 @@ jobs:
         with:
           name: webpack-${{ matrix.os }}
           path: .webpack/
+      - name: Restore owned native file-save artifact
+        run: node scripts/native-file-save-artifact.js
       - name: Run Annex E2E tests
         if: runner.os != 'Linux'
         run: npx playwright test --reporter=line,junit
@@ -517,6 +532,8 @@ jobs:
         with:
           name: webpack-${{ matrix.os }}
           path: .webpack/
+      - name: Restore owned native file-save artifact
+        run: node scripts/native-file-save-artifact.js
       - name: Run chat E2E tests
         if: runner.os != 'Linux'
         run: npx playwright test --reporter=line,junit
@@ -573,6 +590,8 @@ jobs:
         with:
           name: webpack-${{ matrix.os }}
           path: .webpack/
+      - name: Restore owned native file-save artifact
+        run: node scripts/native-file-save-artifact.js
       - name: Run stable-mode E2E tests
         if: runner.os != 'Linux'
         run: npx playwright test e2e/stable-mode.spec.ts e2e/layout-default.spec.ts --reporter=line,junit
@@ -633,6 +652,8 @@ jobs:
         with:
           name: webpack-${{ matrix.os }}
           path: .webpack/
+      - name: Restore owned native file-save artifact
+        run: node scripts/native-file-save-artifact.js
       - name: Run classic layout E2E tests
         if: runner.os != 'Linux'
         run: npx playwright test --reporter=line,junit

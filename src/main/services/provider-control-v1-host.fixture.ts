@@ -9,8 +9,8 @@ import { CHAT_ATTACHMENTS_MAX, PERMISSION_LEVELS } from '../../shared/chat';
 import { MOBILE_COMMAND_TYPES as CURRENT_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileCommand as CurrentMobileCommand, type MobileResponse } from '../../shared/mobile-control';
 import { AGENT_IDLE_SLEEP_MINUTES } from '../../shared/idle-sleep';
 
-type MobileCommand = Exclude<CurrentMobileCommand, { type: 'agent.restart' | 'dispatcher.restart' | 'agent.deleteWithPatch' | 'handoff.offer' | 'handoff.respond' | 'handoff.cancel' }>;
-const MOBILE_COMMAND_TYPES = CURRENT_COMMAND_TYPES.filter((type): type is MobileCommand['type'] => type !== 'agent.restart' && type !== 'dispatcher.restart' && type !== 'agent.deleteWithPatch' && type !== 'handoff.offer' && type !== 'handoff.respond' && type !== 'handoff.cancel');
+type MobileCommand = Exclude<CurrentMobileCommand, { type: 'agent.restart' | 'dispatcher.restart' | 'agent.deleteWithPatch' | 'handoff.offer' | 'handoff.respond' | 'handoff.cancel' | 'group.create' }>;
+const MOBILE_COMMAND_TYPES = CURRENT_COMMAND_TYPES.filter((type): type is MobileCommand['type'] => type !== 'agent.restart' && type !== 'dispatcher.restart' && type !== 'agent.deleteWithPatch' && type !== 'handoff.offer' && type !== 'handoff.respond' && type !== 'handoff.cancel' && type !== 'group.create');
 
 export class MobileControlError extends Error {
   /** `detail` is a sentence for the user (e.g. why a name was refused); the receipt's message falls back to the code. */

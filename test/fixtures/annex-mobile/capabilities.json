@@ -43,6 +43,8 @@
           "telemetry.azure.enabled",
           "telemetry.otlp.enabled",
           "telemetry.framebriar.enabled",
+          "update.autoUpdate",
+          "update.previewChannel",
           "app.restart",
           "annex.reset"
         ]
@@ -132,7 +134,8 @@
         "app.update.cancel",
         "handoff.offer",
         "handoff.respond",
-        "handoff.cancel"
+        "handoff.cancel",
+        "group.create"
       ],
       "contextWindow": {
         "version": 1
@@ -213,6 +216,15 @@
           "delete-review-mode"
         ],
         "snapshotField": "grantRequests",
+        "version": 1
+      },
+      "groupCreate": {
+        "capability": "human-group-create-v1",
+        "command": "group.create",
+        "outcomePath": "/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}",
+        "pairedDesktopOnly": true,
+        "resultOnGetOnly": true,
+        "submitPath": "/api/v1/mobile/commands?receiptVersion=1",
         "version": 1
       },
       "groupRoles": {

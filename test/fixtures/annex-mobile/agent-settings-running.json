@@ -309,7 +309,7 @@
           "value": "opus"
         },
         "name": {
-          "editable": "sleeping",
+          "editable": "always",
           "value": "planner"
         },
         "orchestrator": {
