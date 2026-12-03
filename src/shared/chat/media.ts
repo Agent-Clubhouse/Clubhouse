@@ -5,6 +5,8 @@
  * dimensions and media refs.
  */
 
+import type { ZipListingPreview } from '../received-artifact-previews';
+
 /** The flag's id in experimental settings. */
 export const RICH_CHAT_CONTENT_FLAG = 'richChatContent';
 
@@ -129,7 +131,7 @@ export const CHAT_FILE_PREVIEW_MEDIA_MAX_BYTES = 16 * 1024 * 1024;
 /** PDF previews are read whole and rendered by pdf.js in the renderer, so they stop at this size. */
 export const CHAT_FILE_PREVIEW_PDF_MAX_BYTES = 16 * 1024 * 1024;
 
-export type ChatFileKind = 'text' | 'image' | 'video' | 'audio' | 'pdf' | 'other';
+export type ChatFileKind = 'text' | 'image' | 'video' | 'audio' | 'pdf' | 'zip' | 'other';
 
 /**
  * Why a mentioned path has no chip: nothing there, a folder, something that
@@ -163,6 +165,10 @@ export interface ChatFilePreview {
   data?: Uint8Array;
   /** Too large to preview here; open it in Files instead. */
   tooLarge?: boolean;
+  /** ZIP listings contain directory metadata only, never data/extracted entries. */
+  entries?: ZipListingPreview['entries'];
+  entryCount?: number;
+  caps?: ZipListingPreview['caps'];
 }
 
 // ── Local images in agent markdown (#2422) ──────────────────────────────────

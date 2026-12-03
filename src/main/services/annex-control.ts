@@ -621,7 +621,7 @@ function makeBulkLane(link: Link): ControlBulkLane {
         onClientFrame(link, { ...message, frame: { ...message.frame, payload: { ...payload, base64: body.toString('utf8') } } }, true);
       }
     },
-    send: (frame, written) => rawSend(link, frame, written),
+    send: (frame, written, beforeSend) => rawSend(link, frame, written, beforeSend),
     binary: (bytes, written, stillOwned) => {
       if (!bulkAllowed(link) || link.ws.readyState !== WebSocket.OPEN) return false;
       // Hold at most one chunk per transfer while control/events drain; keep
@@ -631,6 +631,7 @@ function makeBulkLane(link: Link): ControlBulkLane {
         if (link.ws.bufferedAmount + bytes.length > 2 * BULK_CHUNK_BYTES) {
           const timer = setTimeout(send, 10); timer.unref?.(); return;
         }
+        if (!stillOwned()) { written(); return; }
         try { link.ws.send(bytes, written); } catch { closeLink(link, 1001, 'write_failed'); }
       };
       send(); return true;
@@ -937,9 +938,22 @@ async function onRequest(link: Link, message: Extract<ControlMessage, { type: 'r
     refuseLink(link, CONTROL_CLOSE_REVOKED, 'authorization_revoked', 'revoked while a request ran');
     return;
   }
-  if (!guarded && outcome.kind === 'response' && link.features?.has('bulk') && (binaryPath(request.path) || outcome.response.body.length > BULK_CHUNK_BYTES)) {
+  // Only the two mobile content surfaces opt into fenced bulk. Other private reads retain inline delivery.
+  const privateRead = server.isGuardedPrivateReadRequest?.(request) === true
+    && /^\/api\/v1\/mobile\/(?:agents|artifacts)\/[^/?#]+\/content(?:\?|$)/.test(request.path);
+  if ((!guarded || privateRead) && outcome.kind === 'response' && link.features?.has('bulk') && (binaryPath(request.path) || outcome.response.body.length > BULK_CHUNK_BYTES)) {
     const { status, headers, body } = outcome.response;
-    if (link.bulk.send('response', id, { status, headers }, body, release)) return;
+    let retired = false;
+    const current = privateRead ? () => {
+      if (retired) return false;
+      try { if (!outcome.assertRecoveryCurrent) throw new Error('private_authority_unavailable'); outcome.assertRecoveryCurrent(); return true; }
+      catch { // telemetry-exempt: private source and native errors never enter diagnostics.
+        retired = true; sendError(link, id, 'authorization_revoked'); release(); return false;
+      }
+    } : undefined;
+    if (current && !current()) return;
+    if (link.bulk.send('response', id, { status, headers }, body, release, current)) return;
+    if (retired) return;
     sendError(link, id, 'busy'); release(); return;
   }
   let frame: ControlMessage = outcome.kind === 'response' ? { v: 1, type: 'response', id, ...toWire(outcome.response) }

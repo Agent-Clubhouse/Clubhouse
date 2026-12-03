@@ -43,6 +43,7 @@ it.each([
   ['out-of-file directory', (body: Buffer) => body.writeUInt32LE(body.length, body.length - 22 + 16), 'malformed'],
   ['ZIP64 offset sentinel', (body: Buffer) => body.writeUInt32LE(0xffffffff, body.length - 22 + 16), 'zip64_unsupported'],
   ['record count mismatch', (body: Buffer) => body.writeUInt16LE(1, body.length - 22 + 10), 'malformed'],
+  ['AES method without a trustworthy flag', (body: Buffer) => body.writeUInt16LE(99, body.readUInt32LE(body.length - 6) + 10), 'encrypted'],
   ['entry expansion bound', (body: Buffer) => body.writeUInt32LE(ZIP_LISTING_CAPS.maxTotalUncompressedBytes + 1, body.readUInt32LE(body.length - 6) + 24), 'bounds_exceeded'],
 ] as const)('refuses %s before exposing a partial listing', async (_name, mutate, reason) => {
   const body = Buffer.from(bytes); mutate(body);

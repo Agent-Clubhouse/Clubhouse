@@ -22,14 +22,14 @@ interface Transfer {
   timer: ReturnType<typeof setTimeout>;
 }
 interface Receiving extends Transfer { chunks: Buffer[]; credit: boolean }
-interface Sending extends Transfer { body: Buffer; credit: boolean; pumping: boolean; writing: boolean; done(): void }
+interface Sending extends Transfer { body: Buffer; credit: boolean; pumping: boolean; writing: boolean; done(): void; current?: () => boolean }
 export interface BulkHooks {
   allowed(): boolean;
   /** Checks the operation, live subscription/request owner and per-type size before retaining bytes. */
   accept(kind: BulkKind, id: string, meta: Record<string, unknown>, size: number): boolean;
   rejectStart?(kind: BulkKind, id: string, meta: Record<string, unknown>, size: number): boolean;
   complete(kind: BulkKind, id: string, meta: Record<string, unknown>, body: Buffer): void;
-  send(frame: Frame, written?: () => void): boolean;
+  send(frame: Frame, written?: () => void, beforeSend?: () => boolean): boolean;
   binary(bytes: Buffer, written: () => void, stillOwned: () => boolean): boolean;
   progress?(id: string): void;
   fail(): void;
@@ -63,13 +63,13 @@ export class ControlBulkLane {
       this.hooks.send(this.frame(t, 'cancel')); this.cancelToken(t.token);
     }
   }
-  send(kind: BulkKind, id: string, meta: Record<string, unknown>, body: Buffer, done: () => void = () => {}): boolean {
+  send(kind: BulkKind, id: string, meta: Record<string, unknown>, body: Buffer, done: () => void = () => {}, current?: () => boolean): boolean {
     if (this.outgoing.size >= BULK_MAX_TRANSFERS || !this.hooks.allowed()) return false;
     const token = randomUUID();
     if (!this.reserve(token, id)) return false;
-    const t: Sending = { token, id, kind, meta, body, size: body.length, offset: 0, seq: 0, hash: createHash('sha256'), timer: this.timer(token), credit: false, pumping: false, writing: false, done };
+    const t: Sending = { token, id, kind, meta, body, size: body.length, offset: 0, seq: 0, hash: createHash('sha256'), timer: this.timer(token), credit: false, pumping: false, writing: false, done, ...(current && { current }) };
     this.outgoing.set(token, t);
-    if (!this.hooks.send({ ...this.frame(t, 'start'), kind, meta, size: t.size })) { this.cancelToken(token); return false; }
+    if (!this.current(t) || !this.hooks.send({ ...this.frame(t, 'start'), kind, meta, size: t.size }, undefined, current && (() => this.current(t)))) { this.cancelToken(token); return false; }
     return true;
   }
   receive(frame: Frame): void {
@@ -131,24 +131,28 @@ export class ControlBulkLane {
     t.credit = true;
     this.hooks.send(this.frame(t, 'credit'));
   }
+  private current(t: Sending): boolean {
+    if (!t.current || t.current()) return true;
+    this.cancelToken(t.token); return false;
+  }
   private pump(t: Sending): void {
     if (t.pumping || t.writing || !t.credit) return;
     t.pumping = true;
     // Yield after each chunk so request/approval/event traffic gets the socket first.
     setImmediate(() => {
       t.pumping = false;
-      if (this.outgoing.get(t.token) !== t || !this.hooks.allowed() || !t.credit) return;
+      if (this.outgoing.get(t.token) !== t || !this.hooks.allowed() || !t.credit || !this.current(t)) return;
       t.credit = false;
       if (t.offset === t.size) {
         this.outgoing.delete(t.token); clearTimeout(t.timer);
-        this.hooks.send({ ...this.frame(t, 'finish'), digest: t.hash.digest('hex') }, t.done); return;
+        this.hooks.send({ ...this.frame(t, 'finish'), digest: t.hash.digest('hex') }, t.done, t.current && (() => this.current(t))); return;
       }
       const body = t.body.subarray(t.offset, t.offset + BULK_CHUNK_BYTES);
       const frame = Buffer.allocUnsafe(HEADER_BYTES + body.length);
       frame.write(t.token, 0, 36, 'ascii'); frame.writeUInt32BE(t.seq++, 36); body.copy(frame, HEADER_BYTES);
       t.hash.update(body); t.offset += body.length; this.touch(t);
       t.writing = true;
-      if (!this.hooks.binary(frame, () => { t.writing = false; this.pump(t); }, () => this.outgoing.get(t.token) === t)) this.cancelToken(t.token);
+      if (!this.hooks.binary(frame, () => { t.writing = false; this.pump(t); }, () => this.outgoing.get(t.token) === t && this.current(t))) this.cancelToken(t.token);
     });
   }
 }

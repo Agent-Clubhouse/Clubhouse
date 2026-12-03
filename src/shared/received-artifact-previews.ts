@@ -2,6 +2,8 @@
 import { MOBILE_CONTENT_MAX_BYTES } from './annex-binary-limits';
 import { CHAT_FILE_PREVIEW_TEXT_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS } from './chat/media';
 import type { ArtifactDetectedType } from './handoff-artifacts';
+import type { HandoffArtifactOffer } from './handoff-artifacts';
+import type { ChatFilePreview } from './chat/media';
 
 export const RECEIVED_ARTIFACT_PREVIEW_ROUTES = {
   list: '/api/v1/mobile/artifacts',
@@ -38,7 +40,7 @@ export interface ZipListingPreview {
   caps: typeof ZIP_LISTING_CAPS;
 }
 export type ZipPreviewRefusalReason = 'malformed' | 'bounds_exceeded' | 'zip64_unsupported' | 'encrypted' | 'unsupported_encoding';
-export type PreviewUnavailableReason = 'not_staged' | 'preview_staging_limit' | 'binary_preview_limit';
+export type PreviewUnavailableReason = 'not_staged' | 'preview_staging_limit' | 'binary_preview_limit' | 'html_preview_unavailable';
 export interface ReceivedArtifactDescriptor {
   id: string; name: string; size: number; reportedType: ArtifactDetectedType;
   state: 'offered' | 'transferring' | 'verified'; expiresAt: number;
@@ -57,6 +59,9 @@ export interface ReceivedArtifactFilePreview {
   mimeType?: string; text?: string; base64?: string; truncated?: boolean; tooLarge?: boolean;
 }
 export type ReceivedArtifactPreview = (ReceivedArtifactFilePreview | ZipListingPreview) & ReceivedArtifactPreviewMetadata;
+export type NativeReceivedArtifactPreview = ChatFilePreview & ReceivedArtifactPreviewMetadata;
+export type ArtifactPreviewValue = { kind: 'preview'; offer: HandoffArtifactOffer; preview: NativeReceivedArtifactPreview }
+  | { kind: 'unavailable'; offer: HandoffArtifactOffer; error: 'zip_preview_unavailable'; reason: ZipPreviewRefusalReason };
 export interface ReceivedArtifactPreviewCapability {
   version: 1; enabled: boolean;
   listPath: typeof RECEIVED_ARTIFACT_PREVIEW_ROUTES.list;

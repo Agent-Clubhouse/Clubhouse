@@ -373,3 +373,109 @@ it.each(['desktop', 'annex'] as const)('%s cancellation during the first payload
     reservedBytes: [...received.values()].reduce((sum, value) => sum + value.offer.manifest.file.size, 0),
   }).toEqual({ code: 'cancelled', staging: [], reserved: false, reservedBytes: 0 });
 });
+
+it('keeps phone preview reads GET-only until a human explicitly prepares a bounded stage', async () => {
+  const { offer, authority } = receiver(Buffer.from('Hello, phone.\n'), 'hello.txt');
+  await service.network(authority, { op: 'offer', offer });
+  await expect(service.readPreview(offer.id, () => document.current(), 'phone')).rejects.toThrow('artifact_not_ready');
+  expect(calls).toEqual([]); expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false);
+  const prepared = await service.preview(document, offer.id);
+  expect(prepared).toMatchObject({ kind: 'preview', preview: { kind: 'text', text: 'Hello, phone.\n' } });
+  const count = calls.length;
+  expect(await service.readPreview(offer.id, () => document.current(), 'phone')).toMatchObject({ kind: 'text', text: 'Hello, phone.\n' });
+  expect(calls).toHaveLength(count); expect(fs.readdirSync(target)).toEqual([]);
+  expect((await service.listPreviews(() => document.current())).artifacts[0].previewAvailable).toBe(true);
+  await service.decline(document, offer.id);
+  expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false);
+});
+
+it('reuses a verified preview for Save without another transfer or source connection', async () => {
+  const data = handoffArtifactZip(), { offer, authority } = receiver(data);
+  await service.network(authority, { op: 'offer', offer }); await service.preview(document, offer.id);
+  calls.length = 0; remote = async () => { throw new Error('Cached Save must not download again'); };
+  const result = await service.save(document, offer.id, prompts());
+  expect(result.offer.state).toBe('saved'); expect(calls).toEqual([]);
+  expect(await fs.promises.readFile(path.join(target, offer.manifest.file.name))).toEqual(data);
+  expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false);
+});
+
+it('does not stage an offer over 64 MiB and returns clearly reported metadata only', async () => {
+  const { offer, authority } = receiver();
+  offer.manifest = sealArtifactManifest({ ...offer.manifest, file: { ...offer.manifest.file, size: 64 * 1024 * 1024 + 1 } });
+  await service.network(authority, { op: 'offer', offer });
+  expect(await service.preview(document, offer.id)).toMatchObject({ kind: 'preview', preview: { kind: 'other', tooLarge: true, previewUnavailableReason: 'preview_staging_limit' } });
+  expect(calls).toEqual([]); expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false);
+});
+
+it.each(['owner', 'decline', 'expiry', 'cancel'] as const)('refuses later phone reads after preview %s retirement', async kind => {
+  const { offer, authority } = receiver(Buffer.from('Private preview'), 'preview.txt');
+  await service.network(authority, { op: 'offer', offer }); await service.preview(document, offer.id);
+  if (kind === 'owner') owners.set(A, 'replacement-private-source-owner');
+  if (kind === 'decline') await service.decline(document, offer.id);
+  if (kind === 'expiry') { now = offer.expiresAt + 1; await service.listPreviews(() => document.current()); }
+  if (kind === 'cancel') await service.network(authority, { op: 'cancel', offer });
+  await expect(service.readPreview(offer.id, () => document.current(), 'phone')).rejects.toThrow();
+  if (kind !== 'owner') expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false);
+});
+
+it('retires an in-flight preview on explicit cancellation without saving any destination', async () => {
+  const { offer, authority } = receiver(), waiting = barrier(), original = remote;
+  await service.network(authority, { op: 'offer', offer });
+  remote = async (route, body) => { await waiting.promise; return original(route, body); };
+  const pending = service.preview(document, offer.id), rejection = expect(pending).rejects.toThrow();
+  await vi.waitFor(() => expect(calls).toHaveLength(1)); service.cancelSave(document, offer.id); waiting.release(); await rejection;
+  expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false); expect(fs.readdirSync(target)).toEqual([]);
+});
+
+it('never accepts a changed transfer hash merely to produce a preview', async () => {
+  const { offer, authority } = receiver(Buffer.from('Original text'), 'preview.txt'), original = remote;
+  await service.network(authority, { op: 'offer', offer });
+  remote = async (route, body) => {
+    const result = await original(route, body);
+    return body.op === 'read' ? { ...result, body: { ...(result.body as object), data: Buffer.from('Changed bytes').toString('base64') } } : result;
+  };
+  await expect(service.preview(document, offer.id)).rejects.toThrow();
+  expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false); expect(fs.readdirSync(target)).toEqual([]);
+});
+
+it('retires and deletes a completed preview stage on a late human cancel', async () => {
+  const { offer, authority } = receiver(Buffer.from('Private preview'), 'preview.txt');
+  await service.network(authority, { op: 'offer', offer }); await service.preview(document, offer.id);
+  await service.cancelSave(document, offer.id);
+  expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false);
+  await expect(service.readPreview(offer.id, () => document.current(), 'phone')).rejects.toThrow();
+});
+
+it.each(['payload', 'directory'] as const)('refuses a replaced preview %s and never follows it during read or cleanup', async kind => {
+  const { offer, authority } = receiver(Buffer.from('Original private bytes'), 'preview.txt');
+  await service.network(authority, { op: 'offer', offer }); await service.preview(document, offer.id);
+  const stage = path.join(roots.received, offer.id), payload = path.join(stage, 'payload');
+  const sentinel = path.join(target, 'sentinel'); await fs.promises.writeFile(sentinel, 'Must remain');
+  if (kind === 'payload') { await fs.promises.unlink(payload); await fs.promises.symlink(sentinel, payload); }
+  else { await fs.promises.rename(stage, stage + '-original'); await fs.promises.symlink(target, stage, 'dir'); }
+  const count = calls.length;
+  await expect(service.readPreview(offer.id, () => document.current(), 'phone')).rejects.toThrow();
+  const declined = await service.decline(document, offer.id);
+  expect(declined.offer.state).toBe('declined'); expect(declined.cleanupFailed).toBe(kind === 'directory');
+  expect(await fs.promises.readFile(sentinel, 'utf8')).toBe('Must remain'); expect(calls).toHaveLength(count);
+});
+
+it('keeps an authenticated malformed ZIP stage reusable by Save without extracting or downloading again', async () => {
+  const data = Buffer.from([0x50, 0x4b, 3, 4, 0, 0, 0]), { offer, authority } = receiver(data, 'broken.zip');
+  await service.network(authority, { op: 'offer', offer });
+  expect(await service.preview(document, offer.id)).toMatchObject({ kind: 'unavailable', error: 'zip_preview_unavailable', reason: 'malformed' });
+  const count = calls.length;
+  await expect(service.readPreview(offer.id, () => document.current(), 'phone')).rejects.toThrow('zip_preview_unavailable');
+  expect((await service.save(document, offer.id, prompts())).offer.state).toBe('saved');
+  expect(await fs.promises.readFile(path.join(target, 'broken.zip'))).toEqual(data); expect(calls).toHaveLength(count);
+  expect(await fs.promises.readdir(target)).toEqual(['broken.zip']);
+});
+
+it('binds a pending publication to its original verified stage even after an explicit cancel and new Preview', async () => {
+  const { offer, authority } = receiver(Buffer.from('Same bytes, new stage'), 'preview.txt');
+  await service.network(authority, { op: 'offer', offer }); await service.preview(document, offer.id);
+  const publication = service.previewPublicationCurrent(offer.id, () => document.current());
+  const view = await service.listPreviews(() => document.current()), inbox = service.inboxPublicationCurrent(view, () => document.current());
+  await service.cancelSave(document, offer.id); await service.preview(document, offer.id);
+  expect(() => publication()).toThrow(); expect(() => inbox()).toThrow();
+});

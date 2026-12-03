@@ -74,7 +74,8 @@ export async function readZipListing(source: ZipPreviewSource): Promise<ZipListi
     const directory = await read(directoryOffset, directoryBytes), entries: ZipPreviewEntry[] = [];
     let offset = 0, totalUncompressed = 0, totalCompressed = 0;
     for (let index = 0; index < count; index++) {
-      source.current(); ensure(offset + 46 <= directory.length && u32(directory, offset) === 0x02014b50);
+      if (index % 64 === 0) source.current();
+      ensure(offset + 46 <= directory.length && u32(directory, offset) === 0x02014b50);
       const flags = u16(directory, offset + 8), compressedSize = u32(directory, offset + 20), uncompressedSize = u32(directory, offset + 24);
       const nameBytes = u16(directory, offset + 28), extraBytes = u16(directory, offset + 30), commentBytes = u16(directory, offset + 32);
       const entryDisk = u16(directory, offset + 34), attributes = u32(directory, offset + 38), localOffset = u32(directory, offset + 42);
@@ -82,7 +83,7 @@ export async function readZipListing(source: ZipPreviewSource): Promise<ZipListi
       ensure(next <= directory.length);
       if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff || entryDisk === 0xffff) return refuse('zip64_unsupported');
       ensure(entryDisk === 0);
-      if (flags & (1 | 0x40 | 0x2000)) return refuse('encrypted');
+      if (flags & (1 | 0x40 | 0x2000) || u16(directory, offset + 10) === 99) return refuse('encrypted');
       const extraEnd = offset + 46 + nameBytes + extraBytes;
       for (let extra = offset + 46 + nameBytes; extra < extraEnd;) {
         ensure(extra + 4 <= extraEnd);

@@ -7,6 +7,7 @@ import type { artifactHost } from '../services/handoff-artifact-host';
 import { artifactFailure, HandoffArtifactError } from '../services/handoff-artifact-errors';
 import type { ArtifactHumanDocument } from '../services/handoff-artifact-selections';
 import * as annexIdentity from '../services/annex-identity';
+import type { ArtifactPreviewValue } from '../../shared/received-artifact-previews';
 
 const invalid = (): never => { throw new HandoffArtifactError('invalid'); };
 const record = (raw: unknown, allowed: string[]): Record<string, unknown> => {
@@ -85,7 +86,7 @@ export function registerHandoffArtifactHandlers(): void {
       try { document.current(); } catch { throw new HandoffArtifactError('outcome_unknown'); }
       return { kind: 'declined', ...declined };
     }
-    if (input.action === 'cancel') { host.cancelSave(document, input.id); document.current(); return { kind: 'cancellation-requested' }; }
+    if (input.action === 'cancel') { await host.cancelSave(document, input.id); document.current(); return { kind: 'cancellation-requested' }; }
     if (input.action !== 'save') return invalid();
     const saved = await host.save(document, input.id, {
       chooseFolder: async () => {
@@ -100,5 +101,11 @@ export function registerHandoffArtifactHandlers(): void {
     });
     try { document.current(); } catch { throw new HandoffArtifactError('outcome_unknown'); }
     return { kind: 'saved', ...saved };
+  }));
+  ipcMain.handle(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, (event, raw: unknown) => result<ArtifactPreviewValue>(async () => {
+    const { document, host } = await human(event), input = record(raw, ['id']);
+    if (Object.keys(input).length !== 1 || !isArtifactId(input.id)) return invalid();
+    const publication = host.previewPublicationCurrent(input.id, () => document.current());
+    const value = await host.preview(document, input.id); publication(); document.current(); return value;
   }));
 }

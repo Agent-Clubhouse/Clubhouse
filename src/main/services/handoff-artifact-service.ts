@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { isDeepStrictEqual } from 'util';
-import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_READ_LIMITS, HANDOFF_ARTIFACT_TRANSFER, supportsHandoffArtifactTransfer, HANDOFF_ARTIFACT_ROUTES, isArtifactId, parseHandoffArtifactOffer, type HandoffArtifactOffer } from '../../shared/handoff-artifacts';
+import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_CHUNK_BYTES, HANDOFF_ARTIFACT_READ_LIMITS, HANDOFF_ARTIFACT_TRANSFER, supportsHandoffArtifactTransfer, HANDOFF_ARTIFACT_ROUTES, isArtifactId, parseHandoffArtifactOffer, type HandoffArtifactOffer } from '../../shared/handoff-artifacts';
 import { parseHandoffTransferRequest } from '../../shared/handoff-transfer';
 import { HandoffArtifactError, artifactFailure } from './handoff-artifact-errors';
 import { openFrozenHandoffArtifact, type FrozenHandoffArtifact } from './handoff-artifact-files';
@@ -13,6 +13,9 @@ import { reviewArtifactDestination, saveHandoffArtifact, type ArtifactDestinatio
 import { HandoffArtifactSelections, type ArtifactHumanDocument, type ArtifactAgentSourceAuthority } from './handoff-artifact-selections';
 import { HandoffArtifactStore, type StoredHandoffArtifact } from './handoff-artifact-store';
 import { HandoffTransferInterrupted, Staging } from './handoff-transfer-receiver';
+import { RECEIVED_ARTIFACT_PREVIEW_LIMITS, type ArtifactPreviewValue, type NativeReceivedArtifactPreview, type ReceivedArtifactsView } from '../../shared/received-artifact-previews';
+import { ArtifactPreviewNotReadyError, readArtifactPreviewContent, unstagedPreviewMetadata } from './artifact-preview-content';
+import { ZipPreviewError, ZipPreviewBusyError } from './zip-preview';
 
 export interface ArtifactTransport { machine: string; current(): void; post(route: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; body: unknown }> }
 export interface ArtifactNetworkAuthority { machine: string; owner: string; current(): void }
@@ -26,6 +29,7 @@ export interface HumanArtifactOptions {
 }
 interface SourceFile { artifact?: FrozenHandoffArtifact; record: StoredHandoffArtifact; restored: boolean; agentCurrent?(): void; release?(): Promise<void>; cleanup?: Promise<void> }
 interface ActiveOffer { document: ArtifactHumanDocument; controller: AbortController; posted: boolean; offer?: HandoffArtifactOffer; release?(): Promise<void>; registered?: boolean }
+interface PreviewStage { artifact: FrozenHandoffArtifact; record: StoredHandoffArtifact; timer?: ReturnType<typeof setTimeout>; cleanup?: Promise<void>; retired?: boolean }
 const fail = (code: 'refused' | 'busy' | 'invalid' | 'cancelled' | 'outcome_unknown' | 'incompatible_peer'): never => { throw new HandoffArtifactError(code); };
 const terminal = (value: HandoffArtifactOffer) => ['saved', 'cancelled', 'declined', 'expired', 'failed'].includes(value.state);
 const immutable = ({ state: _state, result: _result, ...value }: HandoffArtifactOffer) => value;
@@ -37,7 +41,9 @@ export class HumanArtifactService {
   private readonly sources = new Map<string, SourceFile>();
   private readonly received = new Map<string, StoredHandoffArtifact>();
   private readonly offering = new Map<string, ActiveOffer>();
-  private readonly saving = new Map<string, { document: ArtifactHumanDocument; controller: AbortController }>();
+  private readonly saving = new Map<string, { document: ArtifactHumanDocument; controller: AbortController; preview?: boolean }>();
+  private readonly previews = new Map<string, PreviewStage>();
+  private previewReads = 0;
   private readonly readQueue = new HandoffArtifactReadQueue();
   private readonly reads = new Map<string, number>();
   private selections!: HandoffArtifactSelections;
@@ -77,8 +83,8 @@ export class HumanArtifactService {
     for (const [id, value] of this.sources) if (value.record.offer.expiresAt <= this.now() && !keep.has(id)) {
       try { await this.cleanupSource(id); } catch { keep.add(id); /* telemetry-exempt: unsafe private-cache cleanup remains reserved */ }
     }
-    for (const [id, value] of this.received) if (value.offer.expiresAt <= this.now() && !keep.has(id)) {
-      try { await this.remove(this.roots.received, id); this.received.delete(id); } catch { keep.add(id); /* telemetry-exempt: unsafe private-cache cleanup remains reserved */ }
+    for (const [id, value] of this.received) if ((value.offer.expiresAt <= this.now() || this.previews.get(id)?.retired) && !keep.has(id)) {
+      try { await this.cleanupReceived(id); } catch { keep.add(id); /* telemetry-exempt: unsafe private-cache cleanup remains reserved */ }
     }
     await this.selections.sweep(); await this.store.prune(this.now(), keep, () => this.options.currentApp());
   }
@@ -231,7 +237,13 @@ export class HumanArtifactService {
       const offer = old?.offer ?? incoming;
       return { ...value, offer: raw.op === 'cancel' && !terminal(offer) && !['saving', 'unknown'].includes(offer.state) ? { ...offer, state: 'cancelled' } : offer };
     }); check();
-    if (result.offer.state === 'cancelled') this.saving.get(incoming.id)?.controller.abort();
+    if (result.offer.state === 'cancelled') {
+      this.saving.get(incoming.id)?.controller.abort();
+      if (!this.saving.has(incoming.id) && this.previews.has(incoming.id)) {
+        try { await this.cleanupReceived(incoming.id); }
+        catch { /* telemetry-exempt: cancelled private staging remains inaccessible and reserved if cleanup cannot be confirmed. */ }
+      }
+    }
     return result.offer.state === 'saving' && !this.saving.has(result.offer.id) ? { ...result.offer, state: 'unknown' } : result.offer;
   }
   private async cleanupSource(id: string): Promise<void> {
@@ -263,14 +275,19 @@ export class HumanArtifactService {
       });
       let cleanupFailed = false;
       this.received.set(id, declined); // Retain the reservation if private staging cannot be safely removed.
-      try { await this.remove(this.roots.received, id); this.received.delete(id); }
+      try { await this.cleanupReceived(id); }
       catch { cleanupFailed = true; /* telemetry-exempt: declined receipt and private-cache cleanup are separate outcomes */ }
       return { offer: declined.offer, cleanupFailed };
     } finally { if (this.saving.get(id) === active) this.saving.delete(id); }
   }
-  cancelSave(document: ArtifactHumanDocument, id: string): void {
+  cancelSave(document: ArtifactHumanDocument, id: string): void | Promise<void> {
     document.current(); const active = this.saving.get(id);
-    if (!active || active.document !== document) return fail('refused'); active.controller.abort();
+    if (active) { if (active.document !== document) return fail('refused'); active.controller.abort(); return; }
+    const cached = this.previews.get(id);
+    if (!cached) return fail('refused');
+    const record = this.previewRecord(id, () => document.current());
+    if (record.owner !== cached.record.owner || !isDeepStrictEqual(immutable(record.offer), immutable(cached.record.offer))) return fail('refused');
+    return this.cleanupReceived(id).catch(error => { const failure = artifactFailure(error); failure.cleanupFailed = true; throw failure; });
   }
   async transfer(authority: ArtifactNetworkAuthority, raw: unknown): Promise<{ body: unknown; current(): void }> {
     let request: ReturnType<typeof parseHandoffTransferRequest>;
@@ -299,6 +316,178 @@ export class HumanArtifactService {
       return { body: { offset: request.offset, totalBytes: record.offer.manifest.file.size, data: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex'), eof: request.offset + bytes.length === record.offer.manifest.file.size }, current: check };
     } finally { const left = (this.reads.get(authority.machine) ?? 1) - 1; if (left) this.reads.set(authority.machine, left); else this.reads.delete(authority.machine); }
   }
+  private previewRecord(id: string, current: () => void): StoredHandoffArtifact {
+    current(); this.options.currentApp();
+    if (!isArtifactId(id)) return fail('invalid');
+    const record = this.store.get(id);
+    if (!record || record.direction !== 'received' || !['offered', 'transferring', 'verified'].includes(record.offer.state)) return fail('refused');
+    this.previewCheck(record, current)(); return record;
+  }
+  private previewCheck(record: StoredHandoffArtifact, current: () => void): () => void {
+    return this.guard(record, () => {
+      current(); if (!this.options.incomingAllowed()) return fail('refused');
+      const latest = this.store.get(record.offer.id);
+      if (!latest || latest.direction !== 'received' || latest.owner !== record.owner
+        || !isDeepStrictEqual(immutable(latest.offer), immutable(record.offer))
+        || !['offered', 'transferring', 'verified'].includes(latest.offer.state)) return fail('refused');
+    });
+  }
+  private rememberPreview(record: StoredHandoffArtifact, artifact: FrozenHandoffArtifact): PreviewStage {
+    const previous = this.previews.get(record.offer.id); if (previous?.timer) clearTimeout(previous.timer);
+    const value: PreviewStage = { artifact, record };
+    value.timer = setTimeout(() => {
+      if (this.previews.get(record.offer.id) !== value) return;
+      this.saving.get(record.offer.id)?.controller.abort();
+      void this.cleanupReceived(record.offer.id).catch(() => {}); // telemetry-exempt: inaccessible cleanup failures retain their reservation for safe maintenance.
+    }, Math.max(0, record.offer.expiresAt - this.now()));
+    value.timer.unref?.(); this.previews.set(record.offer.id, value); return value;
+  }
+  private verifiedPreview(record: StoredHandoffArtifact): PreviewStage | undefined {
+    const value = this.previews.get(record.offer.id);
+    if (value && (value.retired || value.record.owner !== record.owner || value.record.direction !== record.direction
+      || !isDeepStrictEqual(immutable(value.record.offer), immutable(record.offer)))) return fail('refused');
+    value?.artifact.assertCurrent(); return value;
+  }
+  private async cleanupReceived(id: string, artifact?: FrozenHandoffArtifact): Promise<void> {
+    this.options.currentApp(); const cached = this.previews.get(id);
+    if (cached?.cleanup) return cached.cleanup;
+    if (cached) cached.retired = true;
+    const run = async () => {
+      if (cached) await cached.artifact.cleanup(); else if (artifact) await artifact.cleanup(); else await this.remove(this.roots.received, id);
+      if (cached?.timer) clearTimeout(cached.timer);
+      if (this.previews.get(id) === cached) this.previews.delete(id);
+      this.received.delete(id);
+    };
+    const work = run(); if (cached) cached.cleanup = work;
+    try { await work; } catch (error) { if (cached) cached.cleanup = undefined; throw error; }
+  }
+  async listPreviews(current: () => void): Promise<ReceivedArtifactsView> {
+    current(); await this.init(); current(); await this.maintain(); current();
+    const artifacts: ReceivedArtifactsView['artifacts'] = [];
+    for (const record of this.store.list()) {
+      if (record.direction !== 'received' || !['offered', 'transferring', 'verified'].includes(record.offer.state)) continue;
+      try { this.previewCheck(record, current)(); } catch (error) { if (error instanceof HandoffArtifactError && error.code === 'refused') continue; throw error; }
+      const tooLarge = record.offer.manifest.file.size > RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes;
+      let ready = false;
+      const cached = this.verifiedPreview(record);
+      if (!tooLarge && cached && !this.saving.has(record.offer.id)) { try { cached.artifact.assertCurrent(); ready = true; } catch { /* telemetry-exempt: a changed private stage is not advertised as ready. */ } }
+      artifacts.push({ id: record.offer.id, name: record.offer.manifest.file.name, size: record.offer.manifest.file.size,
+        reportedType: record.offer.manifest.inspection.detected, state: record.offer.state as 'offered' | 'transferring' | 'verified', expiresAt: record.offer.expiresAt,
+        previewAvailable: ready, ...(!ready && { previewUnavailableReason: tooLarge ? 'preview_staging_limit' as const : 'not_staged' as const }) });
+    }
+    this.options.currentApp(); current(); return { version: 1, artifacts };
+  }
+  previewPublicationCurrent(id: string, current: () => void): () => void {
+    const original = this.previewRecord(id, current), check = this.previewCheck(original, current);
+    let stage = this.previews.get(id);
+    return () => {
+      check();
+      if (original.offer.manifest.file.size <= RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes) {
+        const cached = this.verifiedPreview(original); if (!cached) throw new ArtifactPreviewNotReadyError();
+        stage ??= cached; if (cached !== stage) return fail('refused');
+        stage.artifact.assertCurrent();
+      }
+    };
+  }
+  inboxPublicationCurrent(view: ReceivedArtifactsView, current: () => void): () => void {
+    const checks = view.artifacts.map(row => {
+      const original = this.previewRecord(row.id, current), check = this.previewCheck(original, current);
+      const stage = row.previewAvailable ? this.verifiedPreview(original) : undefined;
+      return () => { check(); if (row.previewAvailable && (!stage || this.verifiedPreview(original) !== stage)) throw new ArtifactPreviewNotReadyError(); };
+    });
+    return () => { this.options.currentApp(); current(); checks.forEach(check => check()); };
+  }
+  /** Read-only for phone GET. Opening an existing stage verifies it; no network/download is reachable. */
+  async readPreview(id: string, current: () => void, mode: 'desktop' | 'phone', ownPreparation?: AbortController): Promise<NativeReceivedArtifactPreview> {
+    current(); await this.init(); current();
+    const record = this.previewRecord(id, current), check = this.previewCheck(record, current);
+    const busy = () => { const active = this.saving.get(id); return !!active && !(active.preview && active.controller === ownPreparation); };
+    if (busy()) throw new ZipPreviewBusyError();
+    const metadata = { name: record.offer.manifest.file.name, size: record.offer.manifest.file.size, reportedType: record.offer.manifest.inspection.detected };
+    if (metadata.size > RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes) { check(); return unstagedPreviewMetadata(metadata); }
+    if (record.offer.state !== 'verified' || !this.received.has(id)) throw new ArtifactPreviewNotReadyError();
+    if (this.previewReads >= 2) throw new ZipPreviewBusyError();
+    this.previewReads++;
+    try {
+      let cached = this.verifiedPreview(record);
+      if (!cached) {
+        const artifact = await openFrozenHandoffArtifact(path.join(this.roots.received, id), record.offer.manifest, async () => check(), check);
+        check(); cached = this.rememberPreview(record, artifact);
+      }
+      const artifact = cached.artifact;
+      const currentStage = () => {
+        check(); if (busy()) throw new ZipPreviewBusyError();
+        if (cached!.retired || !this.previews.has(id) || this.previews.get(id)?.retired) return fail('refused');
+        artifact.assertCurrent();
+      };
+      const result = await readArtifactPreviewContent({ ...metadata, current: currentStage, read: async (offset, length) => {
+        currentStage(); const out = Buffer.alloc(length); let read = 0;
+        while (read < length) {
+          const chunk = await artifact.read(offset + read, currentStage, Math.min(length - read, HANDOFF_ARTIFACT_CHUNK_BYTES)); currentStage();
+          const count = Math.min(chunk.length, length - read); if (!count) return fail('refused');
+          chunk.copy(out, read, 0, count); read += count;
+        }
+        currentStage(); return out;
+      } }, mode);
+      currentStage(); return result;
+    } finally { this.previewReads--; }
+  }
+  /** Only the native human IPC handler calls this preparation action. Phone GET never does. */
+  async preview(document: ArtifactHumanDocument, id: string): Promise<ArtifactPreviewValue> {
+    document.current(); await this.init(); document.current();
+    const record = this.previewRecord(id, () => document.current());
+    if (record.offer.manifest.file.size <= RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes) {
+      if (this.saving.has(id) || [...this.saving.values()].filter(value => value.preview).length >= 2) return fail('busy');
+      const active = { document, controller: new AbortController(), preview: true }; this.saving.set(id, active);
+      const timer = setTimeout(() => active.controller.abort(), Math.max(0, record.offer.expiresAt - this.now())); timer.unref?.();
+      const check = this.previewCheck(record, () => { document.current(); if (active.controller.signal.aborted) return fail('cancelled'); });
+      try {
+        check();
+        const old = this.verifiedPreview(record);
+        if (old) old.artifact.assertCurrent();
+        else if (record.offer.state === 'verified' && this.received.has(id)) {
+          const artifact = await openFrozenHandoffArtifact(path.join(this.roots.received, id), record.offer.manifest, async () => check(), check);
+          check(); this.rememberPreview(record, artifact);
+        } else {
+          const peer = record.offer.from.machine, held = [...this.received.values()];
+          if (!this.received.has(id) && (held.length >= HANDOFF_ARTIFACT_LIMITS.active || held.filter(value => value.offer.from.machine === peer).length >= HANDOFF_ARTIFACT_LIMITS.perPeer
+            || this.sentBytes() + held.reduce((sum, value) => sum + value.offer.manifest.file.size, 0) + record.offer.manifest.file.size > HANDOFF_ARTIFACT_LIMITS.totalBytes)) return fail('busy');
+          this.received.set(id, record);
+          const transport = this.options.captureTransport(peer, check, active.controller.signal);
+          await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'transferring' } }));
+          const artifact = await receiveHandoffArtifact({ id, stagingRoot: this.roots.received, manifest: record.offer.manifest, signal: active.controller.signal,
+            authorize: async () => check(), current: check, request: async (request, signal) => {
+              const reply = await this.readQueue.run(peer, signal!, check, () => transport.post(HANDOFF_ARTIFACT_ROUTES.transfer, request, signal)); check();
+              if (reply.status !== 200) return fail('refused'); return reply.body;
+            } });
+          const saved = await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'verified' } }));
+          check(); this.received.set(id, saved); this.rememberPreview(saved, artifact);
+        }
+        check();
+        const preview = await this.readPreview(id, check, 'desktop', active.controller); check();
+        return { kind: 'preview', offer: this.previewRecord(id, check).offer, preview };
+      } catch (error) {
+        if (error instanceof ZipPreviewError) { check(); return { kind: 'unavailable', offer: this.previewRecord(id, check).offer, error: 'zip_preview_unavailable', reason: error.reason }; }
+        if (error instanceof ZipPreviewBusyError) { check(); return fail('busy'); }
+        const failure = artifactFailure(error);
+        try { await this.cleanupReceived(id); } catch { failure.cleanupFailed = true; /* telemetry-exempt: failed safe cleanup stays reserved and inaccessible. */ }
+        throw failure;
+      } finally {
+        clearTimeout(timer);
+        if (active.controller.signal.aborted && this.previews.has(id)) {
+          try { await this.cleanupReceived(id); } catch { /* telemetry-exempt: cancelled preview cleanup remains reserved if its original stage cannot be safely removed. */ }
+        }
+        if (this.saving.get(id) === active) this.saving.delete(id);
+      }
+    }
+    try {
+      const preview = await this.readPreview(id, () => document.current(), 'desktop'); document.current();
+      return { kind: 'preview', offer: this.previewRecord(id, () => document.current()).offer, preview };
+    } catch (error) {
+      if (error instanceof ZipPreviewError) return { kind: 'unavailable', offer: this.previewRecord(id, () => document.current()).offer, error: 'zip_preview_unavailable', reason: error.reason };
+      if (error instanceof ZipPreviewBusyError) return fail('busy'); throw error;
+    }
+  }
   async save(document: ArtifactHumanDocument, id: string, prompts: ArtifactDestinationPrompts): Promise<{ offer: HandoffArtifactOffer; cleanupFailed: boolean }> {
     document.current(); await this.init(); document.current();
     if (this.saving.has(id)) return fail('busy');
@@ -312,31 +501,36 @@ export class HumanArtifactService {
       const now = this.store.get(id); if (!now || !['offered', 'transferring', 'verified', 'saving', 'saved'].includes(now.offer.state)) return fail('refused');
     });
     try {
-      check(); const transport = this.options.captureTransport(record.offer.from.machine, check, active.controller.signal);
+      check(); const cached = this.verifiedPreview(record);
+      const transport = cached ? undefined : this.options.captureTransport(record.offer.from.machine, check, active.controller.signal);
       const peer = record.offer.from.machine, held = [...this.received.values()];
       if (!this.received.has(id) && (held.length >= HANDOFF_ARTIFACT_LIMITS.active || held.filter(value => value.offer.from.machine === peer).length >= HANDOFF_ARTIFACT_LIMITS.perPeer
         || this.sentBytes() + held.reduce((sum, value) => sum + value.offer.manifest.file.size, 0) + record.offer.manifest.file.size > HANDOFF_ARTIFACT_LIMITS.totalBytes)) return fail('busy');
       this.received.set(id, record);
-      await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'transferring' } }));
-      const artifact = await receiveHandoffArtifact({ id, stagingRoot: this.roots.received, manifest: record.offer.manifest, signal: active.controller.signal, authorize: async () => check(), current: check,
-        request: async (request, signal) => {
-          let reply: Awaited<ReturnType<ArtifactTransport['post']>>;
-          try { reply = await this.readQueue.run(peer, signal!, check, () => transport.post(HANDOFF_ARTIFACT_ROUTES.transfer, request, signal)); }
-          catch (error) {
-            check();
-            if (error instanceof HandoffArtifactError && ['interrupted', 'transport_retired'].includes(error.code)) throw new HandoffTransferInterrupted();
-            throw error;
-          }
-          check(); if (reply.status === 503) throw new HandoffTransferInterrupted(); if (reply.status !== 200) return fail('refused'); return reply.body;
-        } });
-      await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'verified' } }));
+      let artifact: FrozenHandoffArtifact;
+      if (cached) { check(); cached.artifact.assertCurrent(); artifact = cached.artifact; }
+      else {
+        await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'transferring' } }));
+        artifact = await receiveHandoffArtifact({ id, stagingRoot: this.roots.received, manifest: record.offer.manifest, signal: active.controller.signal, authorize: async () => check(), current: check,
+          request: async (request, signal) => {
+            let reply: Awaited<ReturnType<ArtifactTransport['post']>>;
+            try { reply = await this.readQueue.run(peer, signal!, check, () => transport!.post(HANDOFF_ARTIFACT_ROUTES.transfer, request, signal)); }
+            catch (error) {
+              check();
+              if (error instanceof HandoffArtifactError && ['interrupted', 'transport_retired'].includes(error.code)) throw new HandoffTransferInterrupted();
+              throw error;
+            }
+            check(); if (reply.status === 503) throw new HandoffTransferInterrupted(); if (reply.status !== 200) return fail('refused'); return reply.body;
+          } });
+        await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'verified' } }));
+      }
       const destination = await reviewArtifactDestination(artifact, { authorize: async () => check(), current: check }, prompts);
       const result = await saveHandoffArtifact({ artifact, destination, authorize: async () => check(), current: check,
         beforeCommit: async () => { await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'saving' } })); } });
       applied = true;
       const saved = await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'saved', result: result.receipt } }));
       let cleanupFailed = result.cleanupFailed;
-      try { await artifact.cleanup(); this.received.delete(id); } catch { cleanupFailed = true; /* telemetry-exempt: known save and private-cache cleanup are separate outcomes */ }
+      try { await this.cleanupReceived(id, artifact); } catch { cleanupFailed = true; /* telemetry-exempt: known save and private-cache cleanup are separate outcomes */ }
       return { offer: saved.offer, cleanupFailed };
     } catch (caught) {
       let error = caught;
@@ -347,7 +541,7 @@ export class HumanArtifactService {
         if (error instanceof HandoffTransferInterrupted) throw new HandoffArtifactError('interrupted');
       }
       const failure = applied ? new HandoffArtifactError('outcome_unknown') : artifactFailure(error);
-      try { await this.remove(this.roots.received, id); this.received.delete(id); }
+      try { await this.cleanupReceived(id); }
       catch { failure.cleanupFailed = true; /* telemetry-exempt: never follow a retired private cache path */ }
       throw failure;
     }

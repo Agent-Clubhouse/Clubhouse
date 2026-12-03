@@ -129,6 +129,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "project:pick-handoff-artifact": { kind: 'host-only', reason: 'Human local native file choice and document-owned review reference only; no agent arbitrary-path API. Paired computer offers use the separate artifact endpoints.' },
   "project:list-handoff-artifact-offers": { kind: 'host-only', reason: 'Local human inbox spans senders. Network status reads remain restricted to the original paired sender and offer; no remote global inbox.' },
   "project:save-handoff-artifact": { kind: 'host-only', reason: 'Requires this computer’s originating human window, native destination folder and explicit native overwrite choice; never a sender-selected path or agent apply operation.' },
+  "project:preview-handoff-artifact": { kind: 'host-only', reason: 'Only this host’s originating human main frame can prepare a private preview stage, capped at 64 MiB, with no destination or Save. Phone routes only read an already verified stage and cannot initiate preparation.' },
   // AGENT
   "agent:create-durable": legacy,
   "agent:durable-creation-event": {"kind":"host-only","reason":"Main-to-renderer notification of local durable creation progress; this IPC is not a request or an approval answer."},
