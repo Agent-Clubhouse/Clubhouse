@@ -24,17 +24,18 @@ function plan(): ImportPlan {
     parentIdentity: '1:2', createdAt: 1, expiresAt: 100, effects: IMPORT_EFFECTS,
   };
 }
-function duringTemp(stage: 'write' | 'sync', change: (file: string) => void) {
+function duringTemp(stage: 'write' | 'sync' | 'both', change: (file: string, boundary: 'write' | 'sync') => void) {
   const open = fsp.open;
   return vi.spyOn(fsp, 'open').mockImplementation(async (name, flags, mode) => {
     const handle = await open(name, flags, mode);
     if (typeof name === 'string' && name.endsWith('.tmp')) {
-      if (stage === 'write') {
+      if (stage === 'write' || stage === 'both') {
         const write = handle.writeFile.bind(handle);
-        vi.spyOn(handle, 'writeFile').mockImplementation(async (...args) => { await write(...args); change(name); });
-      } else {
+        vi.spyOn(handle, 'writeFile').mockImplementation(async (...args) => { await write(...args); change(name, 'write'); });
+      }
+      if (stage === 'sync' || stage === 'both') {
         const sync = handle.sync.bind(handle);
-        vi.spyOn(handle, 'sync').mockImplementation(async () => { await sync(); change(name); });
+        vi.spyOn(handle, 'sync').mockImplementation(async () => { await sync(); change(name, 'sync'); });
       }
     }
     return handle;
@@ -372,6 +373,52 @@ describe('bounded fail-closed import lifecycle history', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(concurrent);
     expect(fs.statSync(file, { bigint: true })).toMatchObject({ ino: before.ino, size: before.size, mtimeNs: before.mtimeNs });
     expect(decodeImportState(concurrent).plans).toHaveLength(1);
+  });
+
+  it('rejects an exact-byte conflict even when only formatting changed and decoded history is equal', async () => {
+    const { file } = temporary();
+    const store = new ImportStore(file);
+    await store.update(() => {});
+    fs.utimesSync(file, 1, 1);
+    const original = fs.readFileSync(file, 'utf8');
+    const concurrent = original.replace('  "version"', ' \t"version"');
+    expect(decodeImportState(concurrent)).toEqual(decodeImportState(original));
+    expect(Buffer.byteLength(concurrent)).toBe(Buffer.byteLength(original));
+    duringTemp('sync', () => { fs.writeFileSync(file, concurrent); fs.utimesSync(file, 1, 1); });
+    await expect(store.update(() => {})).rejects.toMatchObject({ reason: 'history_unavailable' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(concurrent);
+  });
+
+  it('preserves a different-inode valid original ledger installed during staging, even with identical bytes', async () => {
+    const { root, file } = temporary();
+    const store = new ImportStore(file);
+    await store.update(() => {});
+    const original = fs.readFileSync(file);
+    const saved = path.join(root, 'old-history.json');
+    duringTemp('sync', () => { fs.renameSync(file, saved); fs.writeFileSync(file, original); });
+    await expect(store.update(state => { state.plans.push(plan()); })).rejects.toMatchObject({ reason: 'history_unavailable' });
+    expect(fs.readFileSync(file)).toEqual(original);
+    expect(fs.readFileSync(saved)).toEqual(original);
+    expect(fs.statSync(file).ino).not.toBe(fs.statSync(saved).ino);
+  });
+
+  it('preserves same-size staged tampering with exactly restored mtime instead of committing or cleaning it', async () => {
+    const { file } = temporary();
+    const store = new ImportStore(file);
+    await store.update(() => {});
+    const committed = fs.readFileSync(file, 'utf8');
+    let temp = '';
+    let before: fs.BigIntStats;
+    const changed = committed.replace('"version": 1', '"version": 9');
+    duringTemp('both', (name, boundary) => {
+      temp = name;
+      if (boundary === 'write') { fs.utimesSync(name, 1, 1); before = fs.statSync(name, { bigint: true }); }
+      else { fs.writeFileSync(name, changed); fs.utimesSync(name, 1, 1); }
+    });
+    await expect(store.update(() => {})).rejects.toMatchObject({ reason: 'history_unavailable' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(committed);
+    expect(fs.readFileSync(temp, 'utf8')).toBe(changed);
+    expect(fs.statSync(temp, { bigint: true })).toMatchObject({ ino: before!.ino, size: before!.size, mtimeNs: before!.mtimeNs });
   });
 
   it.each(['mode', 'nlink'] as const)('refuses modeled staged %s changes even when bytes remain exact', async field => {
