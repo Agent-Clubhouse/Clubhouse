@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import { isCopilotHooksDocument, isCopilotClubhouseHookEntry, hasUnrecognizedCopilotCallback } from './copilot-hooks-document';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -74,7 +75,9 @@ async function repairLegacyVersionOnlyDocument(file: string, contents: string): 
     });
     if (now !== contents) return readCopilotHooksConfigUnlocked(file);
     // The queue coordinates Clubhouse starts, not edits from external programs.
+    assertRemoteManagementAuthority();
     await fsp.writeFile(temporary, JSON.stringify({ version: 1, hooks: {} }, null, 2), { encoding: 'utf-8', flag: 'wx' });
+    assertRemoteManagementAuthority();
     await fsp.rename(temporary, file);
   } catch (err) {
     await fsp.unlink(temporary).catch((cleanupError: NodeJS.ErrnoException) => {
@@ -103,6 +106,7 @@ async function moveLegacyPermissionsAside(file: string, contents: string): Promi
   // Never replace an earlier backup, whose rules may differ.
   for (let n = 2; await fsp.lstat(backup).then(() => true, () => false); n++) backup = `${file}${LEGACY_PERMISSIONS_BACKUP_SUFFIX}-${n}`;
   try {
+    assertRemoteManagementAuthority();
     await fsp.rename(file, backup);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return readCopilotHooksConfigUnlocked(file);

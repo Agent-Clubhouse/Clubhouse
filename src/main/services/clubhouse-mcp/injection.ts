@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from '../remote-management-authority';
 /**
  * MCP Config Injection — injects Clubhouse MCP server entry into
  * the agent's .mcp.json (or orchestrator-equivalent) config file.
@@ -266,10 +267,13 @@ async function injectTomlMcp(
   // Write atomically
   const dir = path.dirname(mcpConfigPath);
   if (!(await pathExists(dir))) {
+    assertRemoteManagementAuthority();
     await fsp.mkdir(dir, { recursive: true });
   }
   const tmpPath = mcpConfigPath + '.tmp.' + randomUUID().slice(0, 8);
+  assertRemoteManagementAuthority();
   await fsp.writeFile(tmpPath, updated, 'utf-8');
+  assertRemoteManagementAuthority();
   await fsp.rename(tmpPath, mcpConfigPath);
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into TOML config', {
@@ -305,10 +309,13 @@ async function injectJsonMcp(
   // Write config atomically (write to temp, then rename)
   const dir = path.dirname(mcpConfigPath);
   if (!(await pathExists(dir))) {
+    assertRemoteManagementAuthority();
     await fsp.mkdir(dir, { recursive: true });
   }
   const tmpPath = mcpConfigPath + '.tmp.' + randomUUID().slice(0, 8);
+  assertRemoteManagementAuthority();
   await fsp.writeFile(tmpPath, JSON.stringify(config, null, 2), 'utf-8');
+  assertRemoteManagementAuthority();
   await fsp.rename(tmpPath, mcpConfigPath);
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into config', {
@@ -362,10 +369,13 @@ export function injectTemplateMcpServers(
     // Write atomically
     const dir = path.dirname(mcpConfigPath);
     if (!(await pathExists(dir))) {
+      assertRemoteManagementAuthority();
       await fsp.mkdir(dir, { recursive: true });
     }
     const tmpPath = mcpConfigPath + '.tmp.' + randomUUID().slice(0, 8);
+    assertRemoteManagementAuthority();
     await fsp.writeFile(tmpPath, JSON.stringify(config, null, 2), 'utf-8');
+    assertRemoteManagementAuthority();
     await fsp.rename(tmpPath, mcpConfigPath);
 
     appLog('core:mcp', 'info', 'Injected template MCP servers into config', {

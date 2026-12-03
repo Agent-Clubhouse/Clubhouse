@@ -165,6 +165,15 @@ describe('chat spawn', () => {
       () => tryStartChatAgent(params, provider, undefined, null))).rejects.toThrow('No further management effect');
     expect(started).not.toHaveBeenCalled();
   });
+  it('independent review: remote chat preparation does not reach MCP injection after revocation', async () => {
+    const driver = new FakeChatDriver(); registerChatDriver(driver);
+    mode.value = { mode: 'chat', driver: driver.id };
+    let live = true;
+    vi.spyOn(driver, 'probe').mockImplementationOnce(async () => { await Promise.resolve(); live = false; return { handshakeOk: true, capabilities: driver.capabilities }; });
+    await expect(withRemoteManagementAuthority(() => { if (!live) throw new RemoteManagementAuthorityError(); }, () => tryStartChatAgent(params, provider, undefined, null))).rejects.toThrow('No further management effect');
+    expect(injectClubhouseMcp).not.toHaveBeenCalled();
+  });
+
   it('lets an accepted chat own its events and later clear without inheriting the old remote scope', async () => {
     const driver = new FakeChatDriver(); registerChatDriver(driver);
     mode.value = { mode: 'chat', driver: driver.id };

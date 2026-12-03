@@ -7,7 +7,7 @@ import { captureControllerPublication, isNetworkComputer, remoteMachineOf, valid
 import { onFederationControllersChanged, remoteFederationController } from './dispatcher-federation';
 import { onDevicePresenceChanged } from './annex-device-signal';
 import * as annexPeers from './annex-peers';
-import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection, onFederationStatusChanged } from './dispatcher-federation-policy';
+import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection, onFederationStatusChanged } from './dispatcher-federation-policy';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { getDispatcherAgentId, isDispatcherEnabled, onDispatcherChanged } from './dispatcher/dispatcher-service';
@@ -62,7 +62,7 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
       content: [{ type: 'text', text: 'That controller is not connected through this computer’s Annex Network membership.' }],
       isError: true, annexDelivery: { state: 'refused', reason: 'not_connected' },
     };
-    if ((['send_message', 'send_file', 'hand_off_request'].includes(request.tool) || FEDERATION_MANAGEMENT_TOOLS.has(request.tool)) && federatedRequests()?.allowed(caller.machineId!, request.args, request.tool) === false) return {
+    if ((['send_message', 'send_file', 'hand_off_request'].includes(request.tool) || FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)) && federatedRequests()?.allowed(caller.machineId!, request.args, request.tool) === false) return {
       content: [{ type: 'text', text: 'This controller connection is paused after a fixed limit was reached.' }],
       isError: true, annexDelivery: { state: 'refused', reason: 'controller_link_paused' },
     };
@@ -76,11 +76,9 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
       try { input = await receiveFederatedNewsCause(request); }
       catch (err) { return { content: [{ type: 'text', text: err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err) }], isError: true, annexDelivery: { state: 'refused', reason: err instanceof FederationRefusal ? err.code : 'controller_limit' } }; }
     }
-    if (FEDERATION_MANAGEMENT_TOOLS.has(request.tool)) return runManagement(request.targetId, request.tool, request.args, caller as { agentId: string; machineId: string });
+    if (FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)) return runManagement(request.targetId, request.tool, request.args, caller as { agentId: string; machineId: string });
     const run = (args: Record<string, unknown>) => {
-      const deliver = () => FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)
-        ? callTool(request.targetId, request.tool, Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'machine')))
-        : runAgentToolForRemoteCaller(request.tool, request.targetId, `${caller.agentId}@${caller.machineId}`, args);
+      const deliver = () => runAgentToolForRemoteCaller(request.tool, request.targetId, `${caller.agentId}@${caller.machineId}`, args);
       return input ? withFederationInput(input, deliver) : deliver();
     };
     // A follower's news (#3352): checked, named by the authenticated machine only, and told to this controller.
@@ -131,7 +129,7 @@ export async function readForController(request: DispatcherReadRequest, assertAu
  * the registry, so an approval here covers exactly what the same local call would ask.
  */
 async function runManagement(targetId: string, tool: string, args: Record<string, unknown>, caller: { agentId: string; machineId: string }): Promise<AgentToolRunResult> {
-  if (!FEDERATION_MANAGEMENT_TOOLS.has(tool) || targetId !== getDispatcherAgentId()) return {
+  if (!FEDERATION_DISPATCHER_RUN_TOOLS.has(tool) || targetId !== getDispatcherAgentId()) return {
     content: [{ type: 'text', text: 'That is not available on this computer\'s Dispatcher.' }], isError: true, annexDelivery: { state: 'refused', reason: 'not_dispatcher' },
   };
   const notReady = dispatcherNotReady(targetId);

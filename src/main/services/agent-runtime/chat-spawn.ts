@@ -1,4 +1,4 @@
-import { captureRemoteManagementAuthority, outsideRemoteManagementCall } from '../remote-management-authority';
+import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, outsideRemoteManagementCall, RemoteManagementAuthorityError } from '../remote-management-authority';
 import { copilotProtocolRecovery } from '../../chat/copilot/compatibility';
 import { assertExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import { LogRedactor } from '../../../shared/log-redaction';
@@ -479,6 +479,7 @@ async function runChatStart(
   const { signal } = start.controller;
   /** Called after every await: a cancelled start stops where it is. */
   const checkpoint = () => {
+    assertRemoteManagementAuthority();
     if (signal.aborted) throw new ChatStartCancelledError();
   };
 
@@ -642,7 +643,7 @@ async function runChatStart(
       checkpoint();
       if (injectFile) await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);
     } catch (err) {
-      if (err instanceof ChatStartCancelledError) throw err;
+      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError) throw err;
       // Antigravity refused its config (#3793): starting would run an unintended MCP setup.
       if (err instanceof AntigravityMcpConfigError) throw err;
       appLog('core:mcp', 'warn', 'MCP bridge injection skipped for chat agent', {

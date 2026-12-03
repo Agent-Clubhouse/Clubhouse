@@ -334,7 +334,6 @@ export async function updateAgentAppearance(
     write.icon = null;
   }
   await agentConfig.updateDurable(projectPath, config.id, write);
-  // The file goes once nothing points at it: an emoji replaced the image, or it was cleared.
-  if (emoji || imagePath === '') await agentConfig.removeAgentIconFile(config.id);
+  // Native metadata commits own reference-aware image cleanup, including backups.
   return describeAgent((await agentConfig.getDurableConfig(projectPath, config.id)) ?? config);
 }

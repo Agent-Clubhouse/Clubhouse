@@ -1,3 +1,4 @@
+import { captureIconCleanup } from './icon-cleanup';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, remoteManagementPrecondition } from './remote-management-authority';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import type { SettingsCommitPrecondition } from './settings-store';
@@ -20,7 +21,7 @@ import { accessForLegacyToggle, isAccessLevel, legacyFreeAgentMode, type AccessL
 import { tagError } from '../telemetry/types';
 import { resolveOrchestrator, isAgentRunning } from './agent-system';
 import type { HelperContextStatus } from '../../shared/helper-routing';
-import { auditChanged, auditChanges, type AuditKeyFormat } from './settings-audit';
+import { auditChanges, type AuditKeyFormat } from './settings-audit';
 import { contextWindowCheck } from './context-window';
 import { pathExists } from './fs-utils';
 import { CLUBHOUSE_LOCAL_PATTERNS, ensureLocalExcludes } from './local-excludes';
@@ -3821,6 +3822,11 @@ async function updateDurableInner(
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
   if (!agent) return;
+  const iconDirectory = path.join(app.getPath('home'), app.isPackaged ? '.clubhouse' : '.clubhouse-dev', 'agent-icons');
+  const cleanupIcon = updates.icon !== undefined || updates.emoji !== undefined ? captureIconCleanup(iconDirectory, agentId, [
+    { file: agentsConfigPath(projectPath), rows: value => Array.isArray(value) && value.every(isAgentRecord) ? value : undefined },
+    { file: agentsBackupPath(projectPath), optional: true, rows: value => Array.isArray(value) && value.every(isAgentRecord) ? value : undefined },
+  ], () => { const entry = configCache.get(projectPath); return !!entry && !entry.pendingFlush && !entry.dirty; }) : undefined;
   const auditBefore = pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG);
   if (updates.name !== undefined) agent.name = updates.name;
   if (updates.color !== undefined) agent.color = updates.color;
@@ -3841,6 +3847,7 @@ async function updateDurableInner(
     }
   }
   await writeAgents(projectPath, agents, false, undefined, undefined, { agentId, fields: [...Object.keys(updates), ...(updates.emoji ? ['icon'] : [])] });
+  if (cleanupIcon) { await flushAgentConfig(projectPath); await cleanupIcon(); }
   await auditChanges('agent', 'agent', agentId, auditBefore, pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG), AGENT_IDENTITY_AUDIT_CATALOG);
 }
 
@@ -5261,39 +5268,25 @@ async function getAgentIconsDir(): Promise<string> {
 
 /** Save a cropped PNG data URL as the agent's icon. Returns the filename. */
 export async function saveAgentIcon(projectPath: string, agentId: string, dataUrl: string): Promise<string> {
-  await removeAgentIconFile(agentId);
-
-  const filename = `${agentId}.png`;
-  const dest = path.join(await getAgentIconsDir(), filename);
-
-  // Strip data URL prefix and write binary
   const base64 = dataUrl.replace(/^data:image\/[\w+.-]+;base64,/, '');
-  await fsp.writeFile(dest, Buffer.from(base64, 'base64'));
-
-  // Update agents.json
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (agent) {
-    agent.icon = filename;
-    await writeAgents(projectPath, agents);
-    await auditChanged('agent', 'agent.icon', agentId);
-  }
-
+  const filename = await writeAgentIconFile(agentId, Buffer.from(base64, 'base64'), 'png');
+  await updateDurable(projectPath, agentId, { icon: filename });
   return filename;
 }
 
 /**
- * Store an image as the agent's icon file and drop its old one. Returns the
- * filename for `updateDurable` to record. The name follows the content, so a
+ * Stage a uniquely named image; `updateDurable` owns postcommit cleanup.
+ * The name follows the content and upload, so a
  * window can tell a new image from the old without reading it.
  */
 export async function writeAgentIconFile(agentId: string, bytes: Uint8Array, extension: string): Promise<string> {
   const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
-  const filename = `${agentId}.${hash}.${extension}`;
+  const filename = `${agentId}.${hash}.${randomUUID()}.${extension}`;
   const destination = path.join(await getAgentIconsDir(), filename);
   assertRemoteManagementAuthority();
-  await fsp.writeFile(destination, bytes);
-  await removeAgentIconFile(agentId, filename);
+  await fsp.writeFile(destination, bytes, { flag: 'wx' });
+  // Old images remain until the referencing metadata has committed.
+
   return filename;
 }
 
@@ -5336,13 +5329,7 @@ export async function removeAgentIconFile(agentId: string, keep?: string): Promi
 
 /** Remove agent icon metadata and file. */
 export async function removeAgentIcon(projectPath: string, agentId: string): Promise<void> {
-  await removeAgentIconFile(agentId);
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (agent) {
-    delete agent.icon;
-    await writeAgents(projectPath, agents);
-  }
+  await updateDurable(projectPath, agentId, { icon: null });
 }
 
 // ---------------------------------------------------------------------------
