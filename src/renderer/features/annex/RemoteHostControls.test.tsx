@@ -17,6 +17,9 @@ const dispatcher = () => ({
 const routing = () => ({ revision: 'revision-1', auto: { scopes: { app: { value: false, editable: true } } }, copilotAuto: true, providers: {
   'codex-cli': { autoEligible: true, cells: { medium: { editable: true, effective: { model: 'host-model', effort: null } } }, choices: { models: [{ id: 'host-model', label: 'Host model', efforts: ['high'] }, { id: 'other-model', label: 'Other model', efforts: [] }] } },
 } });
+const withRules = (id = 'host-rule') => ({ ...routing(), serverTime: '2026-12-03T12:00:00.000Z', autoRules: { editable: true, rules: [{
+  id, provider: 'codex-cli', startMs: Date.parse('2026-12-03T11:00:00Z'), endMs: Date.parse('2026-12-03T13:00:00Z'), createdAtMs: 0, zone: 'America/Los_Angeles',
+}] } });
 const update = { state: 'ready', currentVersion: '1', availableVersion: '2', reason: null, downloadProgress: 100, request: null };
 function open() { render(<RemoteHostControls satelliteId="host" />); fireEvent.click(screen.getByRole('button', { name: 'Computer settings' })); }
 
@@ -83,6 +86,59 @@ describe('remote host controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
     expect(await screen.findByText('42% used')).toBeInTheDocument();
     expect(remoteRead).toHaveBeenCalledTimes(4);
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
+  it('shows saved scheduled preferences from the existing host GET and invalidates them across renewal and ABA', async () => {
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcher() : withRules()) as never);
+    open();
+    expect(await screen.findByRole('table', { name: 'Scheduled provider preferences on Office' })).toBeInTheDocument();
+    expect(remoteRead).toHaveBeenCalledTimes(2);
+    expect(remoteRead).toHaveBeenCalledWith('host', 'helper-routing');
+    expect(remoteCommand).not.toHaveBeenCalled();
+    const original = useAnnexClientStore.getState().satellites;
+    act(() => useAnnexClientStore.setState({ satellites: original.map(s => ({ ...s, connectionGeneration: 2 })) }));
+    expect(screen.queryByRole('table', { name: 'Scheduled provider preferences on Office' })).not.toBeInTheDocument();
+    act(() => useAnnexClientStore.setState({ satellites: original }));
+    expect(screen.queryByRole('table', { name: 'Scheduled provider preferences on Office' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    expect(await screen.findByText('host-rule')).toBeInTheDocument();
+    expect(remoteRead).toHaveBeenCalledTimes(4);
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
+  it('does not resurrect scheduled rules when pairing state returns to its original value', async () => {
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcher() : withRules()) as never);
+    open(); await screen.findByText('host-rule');
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, needsPairing: true })) })));
+    expect(screen.queryByText('host-rule')).not.toBeInTheDocument();
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, needsPairing: false })) })));
+    expect(screen.queryByText('host-rule')).not.toBeInTheDocument();
+    expect(remoteRead).toHaveBeenCalledTimes(2);
+  });
+
+  it('withholds a retired helper read and keeps the newest rule snapshot when an old response arrives later', async () => {
+    const reads: Array<(value: unknown) => void> = [];
+    vi.mocked(remoteRead).mockImplementation((_id, resource) => resource === 'helper-routing' ? new Promise(resolve => reads.push(resolve)) : Promise.resolve(dispatcher()));
+    open(); await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, connectionGeneration: 2 })) })));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads[1](withRules('new-rule')));
+    expect(await screen.findByText('new-rule')).toBeInTheDocument();
+    await act(async () => reads[0](withRules('retired-rule')));
+    expect(screen.queryByText('retired-rule')).not.toBeInTheDocument();
+    expect(screen.getByText('new-rule')).toBeInTheDocument();
+  });
+
+  it('clears rule evidence on refresh and leaves it unavailable after a rejected GET', async () => {
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcher() : withRules()) as never);
+    open(); await screen.findByText('host-rule');
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => { if (resource === 'helper-routing') throw new Error('Host read refused'); return dispatcher() as never; });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    expect(screen.queryByText('host-rule')).not.toBeInTheDocument();
+    expect(await screen.findByText('Host read refused')).toBeInTheDocument();
+    expect(screen.getByText(/Scheduled provider preferences are unavailable/)).toBeInTheDocument();
     expect(remoteCommand).not.toHaveBeenCalled();
   });
 
