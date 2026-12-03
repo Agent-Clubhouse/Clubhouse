@@ -15,6 +15,7 @@ import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
 import { createChatViewState, useAnswering, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
 import { ChatHeader } from './ChatHeader';
+import { ChatAccessControl } from './ChatAccessControl';
 import { ChatHistory } from './ChatHistory';
 import { useRemoteChat } from './remote-chat';
 import { isNewChromeEnabled } from '../../../chrome/chromeFlag';
@@ -135,7 +136,7 @@ function PlanHandoff({ state, onImplement }: { state: ChatViewState; onImplement
         onClick={() => onImplement(level)}
         className="h-7 px-2.5 rounded-md bg-ctp-accent text-ctp-on-accent text-[12px] font-medium"
       >
-        Switch to {LEVEL_LABELS[level]} and implement
+        Use {LEVEL_LABELS[level]} for this session and implement
       </button>
     </div>
   );
@@ -348,7 +349,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const onImplement = (level: PermissionLevel) => {
     void (async () => {
       // Implementing in the old level would run the plan unapproved (or not at all).
-      if (!(await actions.setLevel(level))) return;
+      if (!state.sessionId || !(await actions.setLevel(level, state.sessionId))) return;
+      if (actions.isSessionCurrent?.(state.sessionId) === false) return;
       returnToLatest();
       await actions.send('Implement the plan.', 'auto');
     })();
@@ -429,6 +431,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           onSend={onSend}
           onStop={() => { void actions.interrupt(); }}
           onLevelChange={(l) => { void actions.setLevel(l); }}
+          accessControl={<ChatAccessControl agent={agent} state={state} actions={actions} disabled={ended || loading} />}
           onModelChange={actions.setModel ? (m, e) => { void actions.setModel?.(m, e); } : undefined}
           onEffortChange={actions.setEffort ? (e) => { void actions.setEffort?.(e); } : undefined}
           context={composerContext}

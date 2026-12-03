@@ -1083,7 +1083,7 @@ interface ChatStoreState {
   removeQueued: (agentId: string, messageIds?: string[]) => Promise<string[]>;
   respondPermission: (agentId: string, requestId: string, optionId: string, extras?: PermissionResponseExtras) => Promise<void>;
   answerQuestion: (agentId: string, requestId: string, answers: ChatQuestionAnswers) => Promise<void>;
-  setLevel: (agentId: string, level: PermissionLevel) => Promise<void>;
+  setLevel: (agentId: string, level: PermissionLevel, expectedSessionId?: string) => Promise<void>;
   setModel: (agentId: string, modelId: string, effort?: string | null) => Promise<void>;
   /** Effort alone, for an agent that offers no model choice. */
   setEffort: (agentId: string, effort: string | null) => Promise<void>;
@@ -1353,9 +1353,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       answerOnce(agentId, requestId, () => (remoteChatTarget(agentId)
         ? remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
         : window.clubhouse.chat.answerQuestion(agentId, requestId, answers))),
-    setLevel: (agentId, level) => (remoteChatTarget(agentId)
-      ? remoteChat.setLevel(agentId, get().agents[agentId]?.sessionId, level)
-      : window.clubhouse.chat.setLevel(agentId, level)),
+    setLevel: (agentId, level, expectedSessionId) => (remoteChatTarget(agentId)
+      ? remoteChat.setLevel(agentId, expectedSessionId ?? get().agents[agentId]?.sessionId, level)
+      : expectedSessionId === undefined ? window.clubhouse.chat.setLevel(agentId, level)
+        : window.clubhouse.chat.setLevel(agentId, level, expectedSessionId)),
     setModel: (agentId, modelId, effort) => (remoteChatTarget(agentId)
       ? remoteChat.setModel(agentId, get().agents[agentId]?.sessionId, modelId, effort)
       : window.clubhouse.chat.setModel(agentId, modelId, effort)),

@@ -18,6 +18,16 @@ describe('useChatActions results (#2057)', () => {
     expect(result.current.isSessionCurrent?.('new')).toBe(true);
   });
 
+  it('refuses a retired session and forwards the captured witness only for a current session', async () => {
+    const setLevel = vi.fn(async () => {});
+    useChatStore.setState({ agents: { 'agent-1': { ...createChatViewState('agent-1'), sessionId: 'new' } }, setLevel });
+    const { result } = renderHook(() => useChatActions('agent-1'));
+    await expect(result.current.setLevel('auto', 'old')).resolves.toBe(false);
+    expect(setLevel).not.toHaveBeenCalled();
+    await expect(result.current.setLevel('auto', 'new')).resolves.toBe(true);
+    expect(setLevel).toHaveBeenCalledWith('agent-1', 'auto', 'new');
+  });
+
   it('resolves true when interrupt and setLevel succeed', async () => {
     useChatStore.setState({ interrupt: vi.fn(async () => {}), setLevel: vi.fn(async () => {}) });
     const { result } = renderHook(() => useChatActions('agent-1'));
