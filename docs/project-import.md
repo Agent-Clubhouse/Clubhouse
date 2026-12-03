@@ -287,3 +287,11 @@ wake. The retired import id cannot authorize those operations; use the independe
 project through their existing explicit approvals. Existing destinations remain
 ineligible for future imports. Remote clients can inspect history, but retirement
 review and confirmation currently require the owning host's desktop UI.
+
+Retirement publishes its registry change only through a native pre-rename fence.
+After staging, and again after each transient Windows rename wait, it checks the
+original directory identity, exact primary-registry bytes/version, exact durable
+intent bytes/version, and expected staged-registry bytes/version. A changed owner,
+unrelated concurrent project, replacement directory, altered ledger or staged file
+refuses publication and retains the pending intent for explicit reconciliation.
+These retirement-only fences do not change ordinary project registration writes.

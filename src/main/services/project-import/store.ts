@@ -4,6 +4,7 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
+import { retirementFileWitness } from './retirement-witness';
 import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, containsControlCharacters, validateGithubUrl, validateImportBranch, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 
 export const IMPORT_STATE_MAX_BYTES = 128 * 1024;
@@ -180,6 +181,16 @@ export class ImportStore {
     } finally {
       await handle.close();
     }
+  }
+
+  /** Seal the exact journal committed by this operation; never adopt a later valid ledger. */
+  retirementCommitWitness(expected: ImportState): () => void {
+    const witness = retirementFileWitness(this.file, IMPORT_STATE_MAX_BYTES);
+    decodeImportState(witness.bytes.toString('utf8'));
+    if (!witness.bytes.equals(Buffer.from(encodeImportState(expected), 'utf8'))) {
+      throw new ImportError('retirement_changed', 'The durable retirement intent changed before provenance commit.');
+    }
+    return witness.check;
   }
 
   async get(): Promise<ImportState> {

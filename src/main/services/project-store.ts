@@ -2,6 +2,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { randomUUID } from 'crypto';
+import { retirementFileWitness } from './project-import/retirement-witness';
 import type { ImportRetirementReview } from '../../shared/project-import';
 import { Project } from '../../shared/types';
 import { appLog } from './log-service';
@@ -542,8 +543,9 @@ async function readStore(): Promise<ProjectStoreV1> {
 // Retain the same staged bytes and atomic replacement; never unlink the target.
 const STORE_RENAME_DELAYS_MS = [50, 100, 200, 400];
 const STORE_RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-async function renameStore(from: string, to: string): Promise<void> {
+async function renameStore(from: string, to: string, beforeCommit?: () => void): Promise<void> {
   for (let attempt = 0; ; attempt++) {
+    beforeCommit?.();
     try {
       await fsp.rename(from, to);
       return;
@@ -556,10 +558,10 @@ async function renameStore(from: string, to: string): Promise<void> {
   }
 }
 
-async function writeStore(store: ProjectStoreV1): Promise<void> {
-  return registryMutation(() => writeStoreInner(store));
+async function writeStore(store: ProjectStoreV1, beforeCommit?: () => void): Promise<void> {
+  return registryMutation(() => writeStoreInner(store, beforeCommit));
 }
-async function writeStoreInner(store: ProjectStoreV1): Promise<void> {
+async function writeStoreInner(store: ProjectStoreV1, beforeCommit?: () => void): Promise<void> {
   const storePath = await getStorePath();
   const backupPath = await getBackupPath();
 
@@ -579,8 +581,13 @@ async function writeStoreInner(store: ProjectStoreV1): Promise<void> {
   // files if the process crashes mid-write.
   const tmpPath = storePath + '.tmp.' + randomUUID().slice(0, 8);
   await persist.timed('projects', async () => {
-    await fsp.writeFile(tmpPath, JSON.stringify(store, null, 2), 'utf-8');
-    await renameStore(tmpPath, storePath);
+    const body = JSON.stringify(store, null, 2);
+    if (beforeCommit) await fsp.writeFile(tmpPath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    else await fsp.writeFile(tmpPath, body, 'utf-8');
+    // Only retirement adds these fences; ordinary registry callers retain their existing behavior.
+    const staged = beforeCommit ? retirementFileWitness(tmpPath, RETIREMENT_REGISTRY_MAX_BYTES) : undefined;
+    if (staged && !staged.bytes.equals(Buffer.from(body, 'utf8'))) throw new Error('Retirement registry staging changed.');
+    await renameStore(tmpPath, storePath, beforeCommit && (() => { staged!.check(); beforeCommit(); }));
   });
 
   appLog('core:project-store', 'info', `Wrote ${store.projects.length} project(s) to disk`, {
@@ -698,8 +705,10 @@ export async function reserveRepositoryImport(destination: string, importId: str
 }
 
 /** Strict primary-only read: recovery must never quarantine, migrate or guess provenance. */
-async function retirementRegistry(): Promise<ProjectStoreV1> {
-  const raw = JSON.parse(await fsp.readFile(path.join(getBaseDirPath(), 'projects.json'), 'utf8'));
+const RETIREMENT_REGISTRY_MAX_BYTES = 16 * 1024 * 1024;
+function retirementRegistry() {
+  const witness = retirementFileWitness(path.join(getBaseDirPath(), 'projects.json'), RETIREMENT_REGISTRY_MAX_BYTES);
+  const raw = JSON.parse(witness.bytes.toString('utf8'));
   const parsed = migrate(raw);
   if (!raw || Array.isArray(raw) || raw.version !== CURRENT_VERSION || parsed.dropped || parsed.merged.length
     || Object.keys(raw).some((key) => !['version', 'projects', 'ordinaryProjectIds', 'repositoryImports'].includes(key))
@@ -707,7 +716,7 @@ async function retirementRegistry(): Promise<ProjectStoreV1> {
     || new Set(parsed.store.repositoryImports?.map((entry) => projectPathKey(entry.destination))).size !== (parsed.store.repositoryImports?.length ?? 0)) {
     throw new Error('Project registry is ambiguous. No import provenance was changed.');
   }
-  return parsed.store;
+  return { state: parsed.store, check: witness.check };
 }
 
 function retirementMembership(state: ProjectStoreV1, review: Pick<ImportRetirementReview, 'importId' | 'agentId' | 'destination'>) {
@@ -722,7 +731,7 @@ function retirementMembership(state: ProjectStoreV1, review: Pick<ImportRetireme
 
 export async function reviewRepositoryImportRetirement(scope: Pick<ImportRetirementReview, 'importId' | 'agentId' | 'destination'>) {
   await projectUpdateQueue;
-  const state = await retirementRegistry();
+  const { state } = retirementRegistry();
   const membership = retirementMembership(state, scope);
   const projects: Project[] = [];
   for (const project of state.projects) {
@@ -733,10 +742,10 @@ export async function reviewRepositoryImportRetirement(scope: Pick<ImportRetirem
 }
 
 /** Journal intent before the one serialized registry change; a retry only reconciles that exact intent. */
-export async function retireRepositoryImport(review: ImportRetirementReview, journal: () => Promise<void>, assertCurrent: () => void): Promise<void> {
+export async function retireRepositoryImport(review: ImportRetirementReview, journal: () => Promise<() => void>, assertCurrent: () => void): Promise<void> {
   return registryMutation(() => {
     const run = async () => {
-      const state = await retirementRegistry();
+      const { state, check: assertRegistry } = retirementRegistry();
       const membership = retirementMembership(state, review);
       assertCurrent();
       if (membership.retiredBy) {
@@ -750,13 +759,13 @@ export async function retireRepositoryImport(review: ImportRetirementReview, jou
       const project = matches[0] && { id: matches[0].id, path: matches[0].path };
       if (matches.length > 1 || JSON.stringify(project) !== JSON.stringify(review.project)) throw new Error('The reviewed independent project changed.');
       assertCurrent();
-      await journal();
-      if (JSON.stringify(await retirementRegistry()) !== JSON.stringify(state)) throw new Error('Project provenance changed while journaling retirement.');
-      assertCurrent();
+      const assertIntent = await journal();
+      const beforeCommit = () => { assertRegistry(); assertIntent(); assertCurrent(); };
+      beforeCommit();
       const ordinary = new Set(state.ordinaryProjectIds ?? []);
       if (project) ordinary.add(project.id);
       await writeStore({ ...state, ordinaryProjectIds: [...ordinary], repositoryImports: state.repositoryImports!.map((entry) =>
-        entry === membership ? { ...entry, retiredBy: review.id } : entry) });
+        entry === membership ? { ...entry, retiredBy: review.id } : entry) }, beforeCommit);
       notifyProjectsChanged();
     };
     const next = projectUpdateQueue.then(run, run);

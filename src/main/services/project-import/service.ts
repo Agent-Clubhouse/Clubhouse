@@ -654,12 +654,13 @@ export class ProjectImportService {
       };
       const retirement: ImportRetirement = receipt.retirement ?? { ...review, reviewedAt: this.deps.now(), phase: 'pending' };
       await projectStore.retireRepositoryImport(review, async () => {
-        await this.deps.store.update((state) => {
+        const committed = await this.deps.store.update((state) => {
           const current = state.receipts.find((r) => r.id === receipt.id);
           if (!current || JSON.stringify(current) !== approved.receipt) throw new ImportError('retirement_changed', 'History changed before the retirement journal committed.');
           current.retirement = retirement;
         });
         this.terminal.delete(receipt.id);
+        return this.deps.store.retirementCommitWitness(committed);
       }, assertCurrent);
       await this.deps.store.update((state) => {
         const current = state.receipts.find((r) => r.id === receipt.id);

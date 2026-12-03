@@ -116,6 +116,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "project:changed": {"kind":"host-only","reason":"Main-to-renderer invalidation of the project list; this IPC is not a project mutation."},
   "project:import-list": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/mobile/projects/imports"}},"reason":"Registered host route for this control; normal host validation applies."},
   "project:import-cancel": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/mobile/projects/imports/cancel"}},"reason":"Registered host route for this control; normal host validation applies."},
+  "project:import-retire-review": { kind: 'legacy-unclassified', reason: 'Local human review of one exact failed pre-clone claim. Remote review support is deferred; no remote equivalent is implemented.' },
+  "project:import-retire": { kind: 'legacy-unclassified', reason: 'Local human confirmation of the retained retirement review. Remote confirmation support is deferred; no host route or mobile approval equivalent is implemented.' },
   "project:links-hydrate": legacy,
   "project:links-apply": legacy,
   "project:links-changed": {"kind":"host-only","reason":"Main-to-renderer project-link view invalidation; this IPC is not a link operation."},

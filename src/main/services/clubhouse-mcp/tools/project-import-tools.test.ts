@@ -700,6 +700,103 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     expect(await agentConfig.listDurable(destination)).toEqual([]);
   });
 
+  it.each(['directory', 'registry', 'history', 'valid-history', 'staged-registry'] as const)('refuses a post-stage %s change at the native retirement pre-rename fence', async change => {
+    const { receipt, project } = await seedStoppedClaim();
+    const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
+    const registry = path.join(fixture.base, 'projects.json');
+    const history = path.join(fixture.base, `import-${serial}.json`);
+    let preserved = fs.readFileSync(registry, 'utf8');
+    let staged = false;
+    let changedHistory: string | undefined;
+    current.afterWrite = async file => {
+      if (!path.basename(file).startsWith('projects.json.tmp.')) return;
+      staged = true;
+      if (change === 'directory') {
+        fs.renameSync(destination, path.join(path.dirname(destination), `${path.basename(destination)}-review-original`));
+        fs.mkdirSync(destination);
+        fs.writeFileSync(path.join(destination, 'independent.txt'), 'preserve replacement');
+      } else if (change === 'registry') {
+        const raw = JSON.parse(preserved);
+        raw.repositoryImports[0].agentId = 'other-owner';
+        raw.projects.push({ id: 'unrelated-project', name: 'Unrelated', path: path.join(fixture.root, 'unrelated-project') });
+        preserved = JSON.stringify(raw);
+        fs.writeFileSync(registry, preserved);
+      } else if (change === 'history' || change === 'valid-history') {
+        const raw = JSON.parse(fs.readFileSync(history, 'utf8'));
+        raw.receipts[0].reason = 'operation_failed';
+        changedHistory = change === 'history' ? 'unreadable independent history' : JSON.stringify(raw);
+        fs.writeFileSync(history, changedHistory);
+      } else {
+        fs.writeFileSync(file, '{"version":1,"projects":[],"ordinaryProjectIds":["unreviewed"]}');
+      }
+    };
+    await expect(current.service!.retireForUser(review.id)).rejects.toBeDefined();
+    expect(staged).toBe(true);
+    expect(fs.readFileSync(registry, 'utf8')).toBe(preserved);
+    const state = JSON.parse(preserved);
+    expect(state.repositoryImports.every((entry: { retiredBy?: string }) => !entry.retiredBy)).toBe(true);
+    expect(state.ordinaryProjectIds ?? []).not.toContain(project.id);
+    if (changedHistory) expect(fs.readFileSync(history, 'utf8')).toBe(changedHistory);
+    else expect((await store.get()).receipts[0].retirement?.phase).toBe('pending');
+    if (change === 'directory') expect(fs.readFileSync(path.join(destination, 'independent.txt'), 'utf8')).toBe('preserve replacement');
+    if (change === 'registry') expect(state.projects.some((entry: { id: string }) => entry.id === 'unrelated-project')).toBe(true);
+    expect(current.gitCalls).toEqual([]);
+  });
+
+  it.each(['directory', 'registry', 'history'] as const)('rechecks %s after a Windows retirement rename retry wait', async change => {
+    const { receipt, project } = await seedStoppedClaim();
+    const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
+    const registry = path.join(fixture.base, 'projects.json');
+    const history = path.join(fixture.base, `import-${serial}.json`);
+    let preserved = fs.readFileSync(registry, 'utf8');
+    let attempts = 0;
+    let mutated = false;
+    let mutationError: unknown;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const rename = fsPromises.rename;
+    const fault = vi.spyOn(fsPromises, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === registry) {
+        attempts++;
+        if (attempts === 1) {
+          timer = setTimeout(() => {
+            try {
+              if (change === 'directory') {
+                fs.renameSync(destination, path.join(path.dirname(destination), `${path.basename(destination)}-retry-original`));
+                fs.mkdirSync(destination);
+              } else if (change === 'registry') {
+                const raw = JSON.parse(preserved);
+                raw.repositoryImports[0].agentId = 'different-owner';
+                raw.projects.push({ id: 'retry-unrelated', name: 'Unrelated', path: path.join(fixture.root, 'retry-unrelated') });
+                preserved = JSON.stringify(raw);
+                fs.writeFileSync(registry, preserved);
+              } else fs.writeFileSync(history, 'changed during retry wait');
+              mutated = true;
+            } catch (error) { mutationError = error; }
+          }, 10);
+          throw Object.assign(new Error('modeled transient sharing refusal'), { code: 'EACCES' });
+        }
+      }
+      return rename(from, to);
+    });
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try { await expect(current.service!.retireForUser(review.id)).rejects.toBeDefined(); }
+    finally {
+      Object.defineProperty(process, 'platform', platform);
+      if (timer) clearTimeout(timer);
+      fault.mockRestore();
+    }
+    expect(mutationError).toBeUndefined();
+    expect(mutated).toBe(true);
+    expect(attempts).toBe(1);
+    expect(fs.readFileSync(registry, 'utf8')).toBe(preserved);
+    const raw = JSON.parse(preserved);
+    expect(raw.repositoryImports[0].retiredBy).toBeUndefined();
+    expect(raw.ordinaryProjectIds ?? []).not.toContain(project.id);
+    if (change === 'history') expect(fs.readFileSync(history, 'utf8')).toBe('changed during retry wait');
+    expect(current.gitCalls).toEqual([]);
+  });
+
   it.each(['project', 'directory', 'owner', 'history', 'provenance', 'outcome'] as const)('refuses changed %s after retirement review without downgrading provenance', async change => {
     const { receipt, project } = await seedStoppedClaim();
     const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
