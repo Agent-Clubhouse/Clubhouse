@@ -15,5 +15,5 @@ function requireWindowsSaveBinding(binding, platform = process.platform) {
   if (platform !== 'win32' || !binding?.available || !binding.backendReady) throw new Error('Required native Windows save backend was not built');
   requireWindowsSaveSyscalls(binding.windows);
 }
-if (require.main === module) requireWindowsSavePrimitiveBinding(require('clubhouse-file-save-native'));
+if (require.main === module) requireWindowsSaveBinding(require('clubhouse-file-save-native'));
 module.exports = { WINDOWS_SAVE_PRIMITIVE_FUNCTIONS, requireWindowsSavePrimitiveBinding, WINDOWS_SAVE_NATIVE_FUNCTIONS, requireWindowsSaveBinding, requireWindowsSaveSyscalls };

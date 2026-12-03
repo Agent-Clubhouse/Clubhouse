@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 const MAX_WALK = 500;
 
 /** The notes must open with one of the bump PR's section headings. */
-export const KNOWN_HEADINGS = ['# New Features', '# Bug Fixes', '# Improvements'];
+export const KNOWN_HEADINGS = ['## New in this beta', '# New Features', '# Bug Fixes', '# Improvements'];
 
 /** Lines that only show up in an ordinary PR description, never in release notes. */
 const PR_BODY_MARKERS = [

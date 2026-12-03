@@ -196,7 +196,7 @@ export class WindowsStagedFileIO {
         if (targetWitness && target?.witness !== targetWitness) fail('changed_since_read');
         this.sys.rename(fd, parent.handle, path.basename(to), sourceWitness ?? source.witness, targetWitness ?? target?.witness ?? null);
         if (file.retained) file.name = to;
-      }, 'directoryWrite');
+      }, 'inspect');
     } finally { this.close(fd); }
   }
   checkDirectorySync(name: string) { this.withPath(name, file => { file.current(); this.sys.flushDirectory(file.handle); }, 'directoryWrite'); }

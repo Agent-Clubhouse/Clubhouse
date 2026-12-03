@@ -1,3 +1,4 @@
+import artifactPreviewFixture from '../../../../test/fixtures/annex-mobile/received-artifact-previews-v1.json';
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -373,4 +374,13 @@ describe('explicit scratch/home paths shared by desktop and Annex', () => {
     }
     expect(lookup).not.toHaveBeenCalled();
   });
+});
+
+it('sniffs ZIP bytes independently of the suffix and shares the same inert listing with phone content', async () => {
+  const sample = artifactPreviewFixture.zipCases.find(row => row.name === 'traversal-names')!;
+  fs.writeFileSync(path.join(worktree, 'not-a-zip.txt'), Buffer.from(sample.source.base64, 'base64'));
+  const local = await readChatFilePreview('a1', 'not-a-zip.txt');
+  expect(local).toEqual({ ...sample.response.json, name: 'not-a-zip.txt' });
+  expect(await readMobileChatContent(new URLSearchParams('path=not-a-zip.txt'), 'a1', () => true)).toEqual(local);
+  expect(fs.existsSync(path.join(worktree, 'outside.txt'))).toBe(false);
 });

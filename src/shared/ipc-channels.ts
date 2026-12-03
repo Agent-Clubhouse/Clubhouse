@@ -141,6 +141,7 @@ export const IPC = {
     PICK_HANDOFF_ARTIFACT: 'project:pick-handoff-artifact',
     LIST_HANDOFF_ARTIFACT_OFFERS: 'project:list-handoff-artifact-offers',
     SAVE_HANDOFF_ARTIFACT: 'project:save-handoff-artifact',
+    PREVIEW_HANDOFF_ARTIFACT: 'project:preview-handoff-artifact',
   },
   AGENT: {
     READ_CLI_CONFIG_SCOPES: 'agent:read-cli-config-scopes',

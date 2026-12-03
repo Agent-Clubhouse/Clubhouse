@@ -31,7 +31,7 @@ static napi_value Init(napi_env env, napi_value exports) {
 #elif defined(_WIN32)
   value = InitWindows(env);
   if (!value || napi_set_named_property(env, exports, "windows", value) != napi_ok) return nullptr;
-  SET_VALUE("backendReady", napi_get_boolean(env, false, &value));
+  SET_VALUE("backendReady", napi_get_boolean(env, true, &value));
 #else
   SET_VALUE("backendReady", napi_get_boolean(env, false, &value));
 #endif

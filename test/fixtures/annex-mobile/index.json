@@ -110,6 +110,7 @@
     "pty-reattach.json",
     "pty.json",
     "queued-bursts.json",
+    "received-artifact-previews-v1.json",
     "replay.json",
     "rest-catalog.json",
     "reviewed-grant-answers.json",

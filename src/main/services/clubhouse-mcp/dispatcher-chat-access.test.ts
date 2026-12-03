@@ -29,11 +29,13 @@ vi.mock('../dispatcher/dispatcher-channel', async (original) => ({
   handOffToDispatcher: handOff,
 }));
 
-const reports = vi.hoisted(() => ({ fetch: vi.fn(), cache: vi.fn(), granted: false }));
+const reports = vi.hoisted(() => ({ fetch: vi.fn(), cache: vi.fn(), granted: false, configure: false }));
 vi.mock('../annex-peer-reports', () => ({ fetchAnnexPeerReport: reports.fetch, getAnnexPeerReportCached: reports.cache }));
 vi.mock('../agent-grants-store', async (original) => {
   const actual = await original<typeof import('../agent-grants-store')>();
-  return { ...actual, getAgentGrantChanges: (id: string) => id === 'report-reader'
+  return { ...actual, getAgentGrantChanges: (id: string) => id === 'chat' && reports.configure
+    ? { changes: [{ action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' }] }
+    : id === 'report-reader'
     ? { changes: reports.granted ? [{ action: 'annex.read', target: { kind: 'app' }, mode: 'allow' }] : [] }
     : actual.getAgentGrantChanges(id) };
 });
@@ -48,6 +50,7 @@ import {
   _resetDispatcherGateForTesting, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, setDispatcherAgent, setDispatcherChatAgent,
 } from './dispatcher-gate';
 import { callerGrants } from './grant-check';
+import * as durableConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { DISPATCHER_CHAT_INSTRUCTIONS } from '../dispatcher/dispatcher-service';
 
@@ -75,7 +78,7 @@ beforeEach(() => {
   setDispatcherChatAgent('chat', true);
   setDispatcherAgent('dispatcher', true);
   handOff.mockClear();
-  reports.granted = false; reports.fetch.mockReset(); reports.cache.mockReset();
+  reports.granted = false; reports.configure = false; reports.fetch.mockReset(); reports.cache.mockReset();
   reports.cache.mockReturnValue(null); reports.fetch.mockResolvedValue({ label: 'reported by Mini at time', fetchedAt: 'time' });
 });
 
@@ -98,6 +101,19 @@ describe('the Dispatcher\'s chat', () => {
       const actions = toolGrantDeclarations(tool.grant!).flatMap((d) => d.actions);
       expect(actions.some((action) => callerGrants('chat').some((g) => g.action === action)), name).toBe(false);
     }
+  });
+
+  it('withholds Context writes and refuses stale calls even if chat retains a configure grant', async () => {
+    reports.configure = true;
+    expect(names('chat')).not.toContain('set_agent_context_window');
+    expect(names('dispatcher')).toContain('set_agent_context_window');
+    const write = vi.spyOn(durableConfig, 'updateDurableConfig');
+    try {
+      const result = await callTool('chat', 'set_agent_context_window', { agent: 'target', context_window: 'long_context' });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('Dispatcher chat cannot configure agents');
+      expect(write).not.toHaveBeenCalled();
+    } finally { write.mockRestore(); }
   });
 
   it('lists the rule reader only, and cannot call any rule write even with a stale tool list', async () => {

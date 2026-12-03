@@ -82,6 +82,7 @@ vi.stubGlobal('clubhouse', {
     pickHandoffArtifact: async () => ({ ok: false, error: { code: 'cancelled', findingClasses: [], indeterminate: false, cleanupFailed: false } }),
     listHandoffArtifactOffers: async () => ({ ok: true, value: [] }),
     saveHandoffArtifact: async () => ({ ok: false, error: { code: 'refused', findingClasses: [], indeterminate: false, cleanupFailed: false } }),
+    previewHandoffArtifact: async () => ({ ok: false, error: { code: 'refused', findingClasses: [], indeterminate: false, cleanupFailed: false } }),
     gitInit: asyncNoop,
     update: asyncNoop,
     pickIcon: asyncNoop,

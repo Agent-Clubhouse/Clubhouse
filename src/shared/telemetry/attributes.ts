@@ -591,7 +591,7 @@ export const ATTR = {
     // actions (#2952), the permission model's action.* (#2921)
     'create_action', 'list_actions', 'update_action', 'delete_action', 'run_action', 'action_history', 'subscribe',
     // provider changes (#2845)
-    'preview_provider', 'change_provider',
+    'preview_provider', 'change_provider', 'set_agent_context_window',
     // managed agents: parts, setup, templates and restart (#2900)
     'list_agent_parts', 'get_agent_part', 'create_agent_part', 'update_agent_part', 'fork_agent_part', 'delete_agent_part',
     'discover_agent_assets', 'import_agent_asset',
@@ -1038,6 +1038,8 @@ export const ATTR = {
     'GET /api/v1/actions/operations/:id',
     'POST /api/v1/actions/operations',
     'GET /api/v1/mobile/agents/:id/content',
+    'GET /api/v1/mobile/artifacts',
+    'GET /api/v1/mobile/artifacts/:id/content',
     'GET /api/v1/mobile/agents/:id/attachments/:id',
     'GET /api/v1/mobile/agents/:id/link',
     'GET /api/v1/operations/capabilities',
