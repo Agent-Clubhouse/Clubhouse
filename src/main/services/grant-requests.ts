@@ -262,6 +262,12 @@ export function withdrawGrantRequest(requestId: string): void {
   emit({ kind: 'closed', requestIds: [requestId], reason: 'withdrawn' });
 }
 
+/** Retire one host-owned operation, including an answer it has not consumed. Never grants permission. */
+export function retireGrantRequest(requestId: string): void {
+  withdrawGrantRequest(requestId);
+  for (const [key, approval] of approvals) if (approval.requestId === requestId) approvals.delete(key);
+}
+
 export function _resetGrantRequestsForTesting(opts: { keepListeners?: boolean } = {}): void {
   if (timer) clearTimeout(timer);
   timer = null;

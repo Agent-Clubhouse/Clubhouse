@@ -15496,15 +15496,16 @@ describe('annex-server', () => {
       });
     });
 
-    describe('guarded group-call route publication', () => {
+    describe('guarded group/wake call route publication', () => {
       beforeEach(() => { vi.mocked(annexPeers.listPeers).mockImplementation(() => { const peer = annexPeers.getPeer(MEMBER.fingerprint); return peer ? [peer] : []; }); });
       const route = '/api/v1/network/agent-call';
       const legacy = { v: 1, callId: 'native-original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: {} };
       const group = { ...legacy, group: { version: 1, id: 'group', createdAt: 'original', host: MEMBER.fingerprint.toLowerCase() }, groupIssuedAt: '2026-01-01' };
-      it.each(['group', 'malformed', 'legacy'] as const)('classifies the resolved %s envelope without changing legacy replay bytes', async kind => {
+      const wake = { ...legacy, tool: 'wake_agent', args: {}, wake: { version: 1, issuedAt: new Date().toISOString() }, epoch: { sender: 'peer', receiver: 'host' } };
+      it.each(['group', 'wake', 'malformed', 'legacy'] as const)('classifies the resolved %s envelope without changing legacy replay bytes', async kind => {
         const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockResolvedValue({ result: { content: [{ type: 'text', text: 'PRIVATE_GROUP_CALL_RESULT' }] } });
         await startAndPair(); const link = targetLink();
-        const input = kind === 'group' ? group : kind === 'legacy' ? legacy : { invalid: true };
+        const input = kind === 'group' ? group : kind === 'wake' ? wake : kind === 'legacy' ? legacy : { invalid: true };
         const id = 'group-classifier-' + ++nextId;
         const first = await link.ask('POST', route, input, id); expect(first.status).toBe(200);
         const second = await link.ask('POST', route, input, id);
@@ -15512,7 +15513,7 @@ describe('annex-server', () => {
         expect(receive).toHaveBeenCalledOnce();
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
       });
-      it('refuses direct late grant publication before a private body byte without rewriting a prior modeled effect', async () => {
+      it.each(['group', 'wake'] as const)('refuses direct late %s publication before a private body byte without rewriting a prior modeled effect', async intent => {
         let live = true, effects = 0;
         vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
           effects++; authority?.bindPublication?.(() => { if (!live) throw new Error('private authority retired'); });
@@ -15527,13 +15528,13 @@ describe('annex-server', () => {
           await original(ctx, match);
         });
         try {
-          const result = await request(port, 'POST', route, group);
+          const result = await request(port, 'POST', route, intent === 'group' ? group : wake);
           expect(result.status).toBe(403); expect(bodies).toEqual(['{"error":"authorization_revoked"}']); expect(effects).toBe(1);
           expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
         } finally { selected.handler = original; }
       });
 
-      it.each(['pairing', 'same-scalar-pin', 'grant'] as const)('withholds the original buffered group answer after %s retirement', async kind => {
+      it.each((['pairing', 'same-scalar-pin', 'grant'] as const).flatMap(kind => (['group', 'wake'] as const).map(intent => ({ kind, intent }))))('withholds the original buffered $intent answer after $kind retirement', async ({ kind, intent }) => {
         let live = true;
         const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
           authority?.bindPublication?.(() => { if (!live) throw new Error('PRIVATE_GROUP_CALL_GRANT'); });
@@ -15545,7 +15546,7 @@ describe('annex-server', () => {
         vi.spyOn(selected, 'handler').mockImplementation(async (...args) => { await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; }); });
         try {
           const id = 'group-final-' + ++nextId;
-          link.send('POST', route, group, id); await vi.waitFor(() => expect(completed).toBe(true));
+          link.send('POST', route, intent === 'group' ? group : wake, id); await vi.waitFor(() => expect(completed).toBe(true));
           expect(receive).toHaveBeenCalledOnce();
           if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' };
           if (kind === 'grant') live = false;

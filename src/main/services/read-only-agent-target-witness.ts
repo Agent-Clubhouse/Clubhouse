@@ -26,7 +26,7 @@ function metadataAdmission(budget: ReadOnlyMetadataBudget | undefined, bytes: nu
   if (file) budget.remainingFiles--;
 }
 
-function inventory(root: string, relative: string, maxBytes = MAX_INVENTORY_BYTES, budget?: ReadOnlyMetadataBudget): { value: unknown; signature: string; byteLength: number; rootNamespace?: string } {
+function inventory(root: string, relative: string, maxBytes = MAX_INVENTORY_BYTES, budget?: ReadOnlyMetadataBudget, sizePolicy: 'catalog' | 'local-launch' = 'catalog'): { value: unknown; signature: string; byteLength: number; rootNamespace?: string } {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_INVENTORY_BYTES) throw new ReadOnlyMetadataLimitError('Invalid metadata read bound.');
   metadataAdmission(budget, 0, true);
   const anchor = fs.realpathSync(root);
@@ -41,7 +41,7 @@ function inventory(root: string, relative: string, maxBytes = MAX_INVENTORY_BYTE
   }
   const leaf = chain.get(file)!;
   if (!leaf.isFile()) throw new Error('Inventory witness unavailable.');
-  if (leaf.size > BigInt(maxBytes)) throw new ReadOnlyMetadataLimitError('Inventory exceeds the read bound.', 'file');
+  if (sizePolicy === 'catalog' && leaf.size > BigInt(maxBytes)) throw new ReadOnlyMetadataLimitError('Inventory exceeds the read bound.', 'file');
   const same = (a: fs.BigIntStats, b: fs.BigIntStats) => a.dev === b.dev && a.ino === b.ino;
   const verify = () => {
     for (const [member, original] of chain) {
@@ -54,7 +54,7 @@ function inventory(root: string, relative: string, maxBytes = MAX_INVENTORY_BYTE
   try {
     const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile() || !same(leaf, before)) throw new Error('Inventory changed while opening.');
-    if (before.size > BigInt(maxBytes)) throw new ReadOnlyMetadataLimitError('Inventory exceeds the read bound.', 'file');
+    if (sizePolicy === 'catalog' && before.size > BigInt(maxBytes)) throw new ReadOnlyMetadataLimitError('Inventory exceeds the read bound.', 'file');
     verify();
     metadataAdmission(budget, Number(before.size) + 1, false);
     const bytes = Buffer.alloc(Number(before.size) + 1);
@@ -62,7 +62,7 @@ function inventory(root: string, relative: string, maxBytes = MAX_INVENTORY_BYTE
     while (size < bytes.length) { const n = fs.readSync(fd, bytes, size, bytes.length - size, size); if (!n) break; size += n; }
     const after = fs.fstatSync(fd, { bigint: true });
     verify();
-    if (size > maxBytes) throw new ReadOnlyMetadataLimitError('Inventory exceeds the read bound.', 'file');
+    if (sizePolicy === 'catalog' && size > maxBytes) throw new ReadOnlyMetadataLimitError('Inventory exceeds the read bound.', 'file');
     if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw new Error('Inventory changed while reading.');
     const digest = createHash('sha256').update(bytes.subarray(0, size)).digest('hex');
     const identity = [...chain.values()].map((stat) => `${stat.dev}:${stat.ino}`).join('/');
@@ -75,6 +75,17 @@ function inventory(root: string, relative: string, maxBytes = MAX_INVENTORY_BYTE
     const rootNamespace = namespace && namespace.length <= 8192 ? namespace : undefined;
     return { rootNamespace, value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size))), signature: `${identity}:${after.size}:${after.mtimeNs}:${after.ctimeNs}:${digest}`, byteLength: size };
   } finally { fs.closeSync(fd); }
+}
+
+/** Native launch fence only, for an already admitted registered project.
+ * Matches the ordinary launch read's file-size policy; this is never a catalog
+ * projector or a wire DTO. Namespace/descriptor freshness and no-recovery
+ * behavior are the same as the bounded read below.
+ */
+export function readReadOnlyLaunchAgentPrimary(projectPath: string): { raw: unknown; rootNamespace?: string } {
+  if (typeof projectPath !== 'string' || !path.isAbsolute(projectPath) || projectPath.includes('\0')) throw new Error('Launch project was not admitted.');
+  const read = inventory(projectPath, '.clubhouse/agents.json', MAX_INVENTORY_BYTES, undefined, 'local-launch');
+  return { raw: read.value, rootNamespace: read.rootNamespace };
 }
 
 function absentAgentInventory(projectPath: string): string {

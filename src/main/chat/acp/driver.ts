@@ -497,7 +497,7 @@ class AcpDriverSession implements ChatDriverSession {
 
   // ── Sending ──────────────────────────────────────────────────────────────
 
-  async send(content: ChatContentBlock[], delivery: MessageDelivery): Promise<MessageDelivery> {
+  async send(content: ChatContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
     if (this.conn.ended || this.closing || !this.sessionId || !this.negotiated) throw new Error('The ACP session is not open');
     const running = this.turn;
     if (running && !(this.claims.steer && delivery === 'steer')) {
@@ -507,7 +507,7 @@ class AcpDriverSession implements ChatDriverSession {
     // A steer that finds the turn already over starts a new one, and says so.
     // Anything that can fail before the prompt is written fails the send itself.
     const prompt = toAcpPrompt(content, this.negotiated.prompt);
-    const answer = this.conn.request<PromptResponse>(ACP_AGENT_METHODS.sessionPrompt, { sessionId: this.sessionId, prompt }, { timeoutMs: null });
+    const answer = this.conn.request<PromptResponse>(ACP_AGENT_METHODS.sessionPrompt, { sessionId: this.sessionId, prompt }, { timeoutMs: null, ...(beforeInput && { beforeWrite: beforeInput }) });
     if (running) {
       // Documented to join the running turn: no new turn starts, and the turn
       // ends only once this prompt has been answered too.

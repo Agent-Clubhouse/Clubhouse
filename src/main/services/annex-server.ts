@@ -5619,7 +5619,7 @@ async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void
   if (ctx.requireMtls()) return;
   const protectedEnvelope = agentCalls.guardedGroupAgentCallEnvelope(JSON.stringify(body));
   if (!protectedEnvelope) ctx.assertRecoveryCurrent = priorPublication;
-  const group = !!body && typeof body === 'object' && 'group' in body;
+  const group = !!body && typeof body === 'object' && ('group' in body || 'tool' in body && body.tool === 'wake_agent');
   if (group) {
     try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The original group call authorization changed.' }); return; }
   }

@@ -21,13 +21,17 @@ vi.mock('./annex-peers', () => ({ trustOf: (peer: Record<string, unknown>) => ({
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
-  AGENT_CALL_VERSION, agentDeliveryCapabilities, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardActionsRead, canContinueActionsRead, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall, receiveDirections,
+  AGENT_CALL_VERSION, agentDeliveryCapabilities, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardActionsRead, canContinueActionsRead, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall as receiveAgentCallNative, receiveDirections,
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
-  forwardGroupAgentCall, forwardDispatcherRead, receiveDispatcherRead,
+  forwardGroupAgentCall, forwardWakeAgentCall, wakeCallFollowUpRefusal, forwardDispatcherRead, receiveDispatcherRead,
   groupCallFollowUpRefusal,
   guardedGroupAgentCallEnvelope,
 } from './annex-agent-calls';
+const receiveAgentCall: typeof receiveAgentCallNative = (machine, raw, at, authority) => {
+  const ordinaryWake = raw && typeof raw === 'object' && 'tool' in raw && raw.tool === 'wake_agent' && !('group' in raw);
+  return receiveAgentCallNative(machine, raw, at, authority ?? (ordinaryWake ? { key: 'test-original-pairing', assertOperation: () => {}, assertRequest: () => {} } : undefined));
+};
 import { createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile } from './annex-delivery-store';
 import {
   getConnectionDirection, listAllConnectionDirections, putConnectionDirection, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, clearUserRemovedAgentNetworkSources, removeConnectionDirections, setConnectionLink, setConnectionTools, updateAgentNetworkLinks,
@@ -54,6 +58,7 @@ const transport: AgentCallTransport = {
   connected: () => connected,
   supportsDurableDelivery: async () => true,
   supportsGroupCalls: async () => false,
+  supportsWakeGrants: async () => true,
   post: async (machine, urlPath, body) => { posts.push({ machine, path: urlPath, body }); return respond(urlPath, body); },
   machineName: () => 'Studio',
   onConnected: (listener) => { connectedListener = listener; return () => { connectedListener = null; }; },
@@ -92,6 +97,7 @@ function startFixture(deliveryStore = createAnnexDeliveryStore(), overrides: Par
   return startAgentCalls({
     deliveryStore,
     transport,
+    wakeReceiver: { capture: () => ({ current: () => {}, prepare: async () => ({ kind: 'approved' }), dispose: () => {} }) },
     authorizeQueuedCall: async () => ({ allowed: true }),
     runTool: async (tool, targetId, callerId, args) => { seen.push({ tool, targetId, callerId, args, caller: currentRemoteCaller() }); return ok('ran here'); },
     describeLocalAgent: async (id) => (id === 'receiver' ? { name: 'Builder' } : id === 'here' ? { name: 'Helper', projectName: 'Atlas' } : undefined),
@@ -117,6 +123,278 @@ function nextRetry(ms = 3_600_000): void {
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ms);
 }
 
+describe('ordinary remote wake continuations', () => {
+  const target = `there@${OTHER}`;
+  const input = { message: 'first prompt' };
+  const options = () => ({ authorize: () => true, current: () => true });
+  const pendingReply = (_path: string, body: Record<string, unknown>) => ({ status: 200, body: {
+    result: ok(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: ['human-wake'], expiresAt: new Date(Date.now() + 60_000).toISOString() })),
+    delivery: { callId: body.callId, state: 'retry_later', reason: 'wake_approval_pending' },
+  } });
+  beforeEach(async () => {
+    useMemoryDeliveryStore();
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+    await setConnectionTools({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, []);
+  });
+
+  it('continues only the same known pending operation with the exact opaque identities, once', async () => {
+    respond = pendingReply;
+    const pending = JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', input, options())));
+    expect(pending.status).toBe('needs_approval');
+    const first = structuredClone(posts.find(post => post.path.endsWith('/agent-call'))!.body);
+    expect(first.wake).toMatchObject({ version: 1, issuedAt: expect.any(String) });
+    expect(wakeCallFollowUpRefusal('here', target, input, pending.callId)).toBeUndefined();
+    expect(wakeCallFollowUpRefusal('other-caller', target, input, pending.callId)).toBeDefined();
+    const count = posts.length;
+    expect(JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', { message: 'changed' }, { callId: pending.callId, requestIds: pending.requestIds }))).status).toBe('not_sent');
+    expect(JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', input, { callId: pending.callId, requestIds: ['forged'] }))).status).toBe('not_sent');
+    expect(posts).toHaveLength(count);
+    respond = (_path, body) => delivered(body, 'woke once');
+    expect(await forwardWakeAgentCall('here', target, 'There', input, { callId: pending.callId, requestIds: pending.requestIds })).toEqual(ok('woke once'));
+    const last = posts.at(-1)!.body;
+    expect(last.callId).toBe(first.callId); expect(last.args).toEqual(first.args); expect(last.wake).toEqual(first.wake); expect(last.context).toEqual(first.context);
+    expect(last.wakeApproval).toEqual(pending.requestIds);
+    expect(waitingFor(OTHER)).toEqual([]);
+    const finished = posts.length;
+    expect(JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', input, { callId: pending.callId, requestIds: pending.requestIds }))).status).toBe('not_sent');
+    expect(posts).toHaveLength(finished);
+  });
+
+  it.each(['pin', 'pairing', 'source', 'service'] as const)('retires pending source authority across %s without a new POST', async change => {
+    respond = pendingReply;
+    const store = useMemoryDeliveryStore();
+    let live = true;
+    const dispose = vi.fn();
+    const pending = JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', input, { ...options(), current: () => live, dispose })));
+    const count = posts.length;
+    if (change === 'pin') { state.peerPin = 'replacement'; devicesChanged(); state.peerPin = 'peer-pin'; devicesChanged(); }
+    if (change === 'pairing') { notePairingRenewed(OTHER); }
+    if (change === 'source') live = false;
+    if (change === 'service') { stop(); stop = startFixture(store); }
+    expect(JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', input, { callId: pending.callId, requestIds: pending.requestIds }))).status).toBe('not_sent');
+    expect(posts).toHaveLength(count); expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('preserves offline refusal and refuses an old receiver capability before a wake POST', async () => {
+    connected = false;
+    expect(textOf(await forwardWakeAgentCall('here', target, 'There', {}, options()))).toContain('offline');
+    expect(waitingFor(OTHER)).toEqual([]);
+    connected = true;
+    vi.spyOn(transport, 'supportsWakeGrants').mockResolvedValue(false);
+    expect(JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', {}, options())))).toMatchObject({ status: 'not_sent', error: 'wake_grants_unsupported' });
+    expect(posts.filter(post => post.path.endsWith('/agent-call'))).toEqual([]);
+  });
+
+  it('keeps known pending work through a proven offline continuation refusal, without waking on reconnect', async () => {
+    respond = pendingReply;
+    const pending = JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', input, options())));
+    const count = posts.length;
+    connected = false;
+    expect(textOf(await forwardWakeAgentCall('here', target, 'There', input, { callId: pending.callId, requestIds: pending.requestIds }))).toContain('offline');
+    expect(posts).toHaveLength(count);
+    connected = true;
+    expect(wakeCallFollowUpRefusal('here', target, input, pending.callId)).toBeUndefined();
+    expect(posts).toHaveLength(count); expect(waitingFor(OTHER)).toEqual([]);
+  });
+
+  it('uses GET-only recovery after an uncertain effect and never resubmits that operation', async () => {
+    vi.spyOn(transport, 'post').mockRejectedValueOnce(new Error('lost reply after dispatch'));
+    const unknown = JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', input, options())));
+    expect(unknown.status).toBe('unknown');
+    const read = vi.fn(async (machine: string, query: DirectCallReceiptQuery) => ({ callId: query.callId, state: 'delivered', receiptAt: new Date().toISOString() }));
+    expect(await reconcileDirectCall('here', unknown.callId, read)).toMatchObject({ state: 'delivered' });
+    expect(read).toHaveBeenCalledOnce();
+    expect(JSON.parse(textOf(await forwardWakeAgentCall('here', target, 'There', input, { callId: unknown.callId, requestIds: ['human-wake'] }))).status).toBe('not_sent');
+    expect(waitingFor(OTHER)).toEqual([]);
+  });
+
+  it('bounds pending source continuations by count and expiry, then admits independent work', async () => {
+    vi.useFakeTimers();
+    try {
+      respond = pendingReply;
+      for (let i = 0; i < 200; i++) expect(JSON.parse(textOf(await forwardWakeAgentCall(`caller-${i}`, target, 'There', {}, options()))).status).toBe('needs_approval');
+      const full = JSON.parse(textOf(await forwardWakeAgentCall('overflow', target, 'There', {}, options())));
+      expect(full).toMatchObject({ status: 'not_sent', error: 'wake_call_capacity' });
+      const sent = posts.length;
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(posts).toHaveLength(sent);
+      expect(JSON.parse(textOf(await forwardWakeAgentCall('fresh-caller', target, 'There', {}, options()))).status).toBe('needs_approval');
+    } finally { stop(); vi.useRealTimers(); }
+  });
+});
+
+describe('receiver wake Ask lifetime and durable claims', () => {
+  const request = () => call({ tool: 'wake_agent', args: {}, wake: { version: 1, issuedAt: new Date().toISOString() }, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' } });
+  const authority = () => ({ key: 'original-wake-pair', assertOperation: () => {}, assertRequest: () => {} });
+  let answered: boolean, alive: boolean;
+  const dispose = vi.fn();
+  const capture = vi.fn((_machine: string, _body: unknown, current: () => void) => ({
+    current: () => { current(); if (!alive) throw new Error('receiver grant retired'); }, dispose,
+    prepare: async (ids?: readonly string[]) => answered && ids?.[0] === 'human-wake'
+      ? { kind: 'approved' as const }
+      : { kind: 'pending' as const, requestIds: ['human-wake'], expiresAt: new Date(Date.now() + 60_000).toISOString() },
+  }));
+  let store: AnnexDeliveryStore;
+  beforeEach(async () => {
+    answered = false; alive = true; dispose.mockClear(); capture.mockClear();
+    store = useMemoryDeliveryStore();
+    await setConnectionLink(inbound.from, inbound.to, true);
+    await setConnectionTools(inbound.from, inbound.to, []);
+    stop(); stop = startFixture(store, { wakeReceiver: { capture } });
+  });
+  it('requires original route authority and advertises only the installed receiver contract', async () => {
+    expect(agentDeliveryCapabilities()).toMatchObject({ wakeGrantVersion: 1 });
+    expect(await receiveAgentCallNative(OTHER, request())).toMatchObject({ status: 403, error: 'wake_grants_unavailable' });
+    expect(capture).not.toHaveBeenCalled(); expect(seen).toEqual([]);
+    stop(); stop = startFixture(store, { wakeReceiver: undefined });
+    expect(agentDeliveryCapabilities()).not.toHaveProperty('wakeGrantVersion');
+  });
+  it('does not start before the human answer and exact follow-up, and persists the completed receipt', async () => {
+    const body = request(), auth = authority();
+    expect(await receiveAgentCall(OTHER, body, now, auth)).toMatchObject({ delivery: { state: 'retry_later', reason: 'wake_approval_pending' } });
+    expect(seen).toEqual([]);
+    answered = true;
+    expect(await receiveAgentCall(OTHER, body, now, auth)).toMatchObject({ delivery: { state: 'retry_later' } });
+    expect(seen).toEqual([]);
+    expect(await receiveAgentCall(OTHER, { ...body, wakeApproval: ['human-wake'] }, now, auth)).toMatchObject({ delivery: { state: 'delivered' } });
+    expect(seen).toHaveLength(1);
+    expect(store.get().inbox[0]).toMatchObject({ state: 'delivered', wakeCall: { authorityKey: auth.key } });
+    stop(); stop = startFixture(store, { wakeReceiver: { capture } });
+    expect(await receiveAgentCall(OTHER, { ...body, wakeApproval: ['human-wake'] }, now, auth)).toMatchObject({ delivery: { state: 'delivered' } });
+    expect(seen).toHaveLength(1);
+  });
+  it.each(['direction', 'pairing', 'grant', 'restart'] as const)('never rebinds a pending approval after %s retirement', async change => {
+    const body = request(), auth = authority();
+    await receiveAgentCall(OTHER, body, now, auth);
+    answered = true;
+    if (change === 'direction') { await setConnectionLink(inbound.from, inbound.to, false); await setConnectionLink(inbound.from, inbound.to, true); }
+    if (change === 'pairing') notePairingRenewed(OTHER);
+    if (change === 'grant') {
+      alive = false;
+      const { notifyToolGateChange } = await import('./clubhouse-mcp/orchestration-gate'); notifyToolGateChange(`sender@${OTHER}`);
+      alive = true;
+    }
+    if (change === 'restart') { stop(); stop = startFixture(store, { wakeReceiver: { capture } }); }
+    expect(await receiveAgentCall(OTHER, { ...body, wakeApproval: ['human-wake'] }, now, auth)).toMatchObject({ delivery: { state: 'indeterminate' } });
+    expect(seen).toEqual([]); expect(capture).toHaveBeenCalledOnce(); expect(dispose).toHaveBeenCalledOnce();
+  });
+  it('expires a pending receiver without approval or wake effects', async () => {
+    vi.useFakeTimers();
+    try {
+      const body = request(), auth = authority();
+      await receiveAgentCall(OTHER, body, now, auth);
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(dispose).toHaveBeenCalledOnce(); expect(seen).toEqual([]);
+      expect(await receiveAgentCall(OTHER, { ...body, wakeApproval: ['human-wake'] }, now, auth)).toMatchObject({ delivery: { state: 'indeterminate' } });
+    } finally { stop(); vi.useRealTimers(); }
+  });
+  it('reads a live pending receipt through GET, then reports uncertainty after restart without executing', async () => {
+    const body = request(), auth = authority();
+    await receiveAgentCall(OTHER, body, now, auth);
+    const query: DirectCallReceiptQuery = { callId: body.callId, callerId: 'sender', targetId: 'receiver',
+      epoch: { sender: 'peer-epoch', receiver: 'self-epoch' }, payloadHash: store.get().inbox[0].payloadHash };
+    expect(receiveDirectCallReceipt(OTHER, query)).toMatchObject({ state: 'pending' });
+    expect(seen).toEqual([]);
+    stop(); stop = startFixture(store, { wakeReceiver: { capture } });
+    expect(receiveDirectCallReceipt(OTHER, query)).toMatchObject({ state: 'indeterminate' });
+    expect(seen).toEqual([]);
+  });
+  it('exports the main-owned locator only for the active exact target and withdraws it after the call', async () => {
+    const locate = vi.fn(async () => ({ projectPath: '/approved', agentConfig: { id: 'receiver' } } as never));
+    let retained: ReturnType<typeof captureRemoteCallAdmission>;
+    stop(); stop = startFixture(store, { wakeReceiver: { capture: () => ({ current: () => {}, prepare: async () => ({ kind: 'approved' }), locate, dispose }) },
+      runTool: async (tool, targetId, _caller, args) => {
+        retained = captureRemoteCallAdmission(targetId, tool, args);
+        await expect(retained!.locate!('replacement')).rejects.toThrow('wake_authorization_retired');
+        expect(locate).not.toHaveBeenCalled();
+        expect(await retained!.locate!('receiver')).toMatchObject({ projectPath: '/approved' });
+        return ok('woke once');
+      } });
+    expect(await receiveAgentCall(OTHER, request(), now, authority())).toMatchObject({ delivery: { state: 'delivered' } });
+    await expect(retained!.locate!('receiver')).rejects.toThrow('wake_authorization_retired');
+    expect(locate).toHaveBeenCalledOnce();
+  });
+});
+
+describe('native wake commit authority boundaries', () => {
+  const inboundBody = () => call({ tool: 'wake_agent', args: {}, wake: { version: 1, issuedAt: new Date().toISOString() }, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' } });
+  it.each(['sender', 'receiver'] as const)('%s refuses both admission and pending publication after temp fsync', async side => {
+    for (const step of [1, 2]) {
+      const filename = `wake-${side}-fsync-${step}.json`, store = createAnnexDeliveryStore(filename);
+      let live = true, syncs = 0;
+      const dispose = vi.fn();
+      stop(); stop = startFixture(store, { wakeReceiver: { capture: (_machine, _body, current) => ({
+        current, dispose, prepare: async () => ({ kind: 'pending', requestIds: ['human'], expiresAt: new Date(Date.now() + 60_000).toISOString() }),
+      }) } });
+      const from = side === 'sender' ? { agentId: 'here' } : inbound.from;
+      const to = side === 'sender' ? { agentId: 'there', machineId: OTHER } : inbound.to;
+      await setConnectionLink(from, to, true); await setConnectionTools(from, to, []);
+      respond = (_path, body) => ({ status: 200, body: { result: ok(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: ['human'], expiresAt: new Date(Date.now() + 60_000).toISOString() })),
+        delivery: { callId: body.callId, state: 'retry_later', reason: 'wake_approval_pending' } } });
+      const nativeOpen = fs.promises.open;
+      const open = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof fs.promises.open>) => {
+        const handle = await nativeOpen(...args);
+        if (path.basename(String(args[0])).startsWith(`.${filename}.tmp-`)) {
+          const sync = handle.sync.bind(handle);
+          vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); if (++syncs === step) live = false; });
+        }
+        return handle;
+      });
+      const before = posts.filter(post => post.path.endsWith('/agent-call')).length;
+      try {
+        if (side === 'sender') {
+          const result = JSON.parse(textOf(await forwardWakeAgentCall('here', `there@${OTHER}`, 'There', {}, { authorize: () => live, current: () => live })));
+          expect(result.status).toBe(step === 1 ? 'not_sent' : 'unknown');
+          expect(posts.filter(post => post.path.endsWith('/agent-call'))).toHaveLength(before + (step === 1 ? 0 : 1));
+        } else {
+          const result = await receiveAgentCall(OTHER, inboundBody(), now, { key: 'native-original', assertRequest: () => { if (!live) throw new Error('revoked'); }, assertOperation: () => { if (!live) throw new Error('revoked'); } });
+          expect(result).toMatchObject({ status: step === 1 ? 403 : 503 });
+          expect(dispose).toHaveBeenCalledOnce(); expect(seen).toEqual([]);
+        }
+        expect(syncs).toBe(step); expect(live).toBe(false);
+        const file = fs.existsSync(path.join(state.base, filename)) ? JSON.parse(fs.readFileSync(path.join(state.base, filename), 'utf8')) as DeliveryFile : undefined;
+        if (step === 1) expect(file?.[side === 'sender' ? 'deliveries' : 'inbox'] ?? []).toEqual([]);
+        else expect(file![side === 'sender' ? 'deliveries' : 'inbox'][0].state).toBe(side === 'sender' ? 'indeterminate' : 'claimed');
+      } finally { open.mockRestore(); }
+    }
+  });
+
+  it.each(['sender', 'receiver'] as const)('%s refuses authority retired while its native commit is queued', async side => {
+    const filename = `wake-${side}-queued.json`, store = createAnnexDeliveryStore(filename);
+    let live = true, release!: () => void, entered!: () => void, admitted!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; }), atSync = new Promise<void>(resolve => { entered = resolve; }), queued = new Promise<void>(resolve => { admitted = resolve; });
+    stop(); stop = startFixture(store);
+    const from = side === 'sender' ? { agentId: 'here' } : inbound.from;
+    const to = side === 'sender' ? { agentId: 'there', machineId: OTHER } : inbound.to;
+    await setConnectionLink(from, to, true); await setConnectionTools(from, to, []);
+    const nativeOpen = fs.promises.open;
+    const open = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof fs.promises.open>) => {
+      const handle = await nativeOpen(...args);
+      if (path.basename(String(args[0])).startsWith(`.${filename}.tmp-`)) {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); entered(); await held; });
+      }
+      return handle;
+    });
+    const blocker = store.update(() => {});
+    await atSync;
+    const update = store.update.bind(store);
+    const queuedWrite = vi.spyOn(store, 'update').mockImplementation((...args) => { admitted(); return update(...args); });
+    const original = () => { if (!live) throw new Error('revoked'); };
+    const call = side === 'sender'
+      ? forwardWakeAgentCall('here', `there@${OTHER}`, 'There', {}, { authorize: () => live, current: () => live })
+      : receiveAgentCall(OTHER, inboundBody(), now, { key: 'native-queued', assertRequest: original, assertOperation: original });
+    try {
+      await queued; live = false; release(); await blocker;
+      const result = await call;
+      if (side === 'sender') expect(JSON.parse(textOf(result as McpToolResult)).status).toBe('not_sent');
+      else expect(result).toMatchObject({ status: 403 });
+      expect(store.get().deliveries).toEqual([]); expect(store.get().inbox).toEqual([]);
+      expect(seen).toEqual([]); expect(posts.filter(post => post.path.endsWith('/agent-call'))).toEqual([]);
+    } finally { release(); await blocker; await call; queuedWrite.mockRestore(); open.mockRestore(); }
+  });
+});
+
 describe('distinct group-intent delivery', () => {
   const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: SELF };
   const groupBody = (overrides: Record<string, unknown> = {}) => call({ tool: 'sleep_agent', args: { force: false }, group,
@@ -124,8 +402,9 @@ describe('distinct group-intent delivery', () => {
   const authority = () => ({ key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} });
 
   it('advertises group support only with the actual installed receiver, preserving old capability shape otherwise', () => {
+    stop(); stop = startFixture(undefined, { wakeReceiver: undefined });
     expect(agentDeliveryCapabilities()).toEqual({ deliveryVersion: 1, receiptBoundary: 'runtime-accepted' });
-    stop(); stop = startFixture(undefined, { groupReceiver: { capture: () => ({ current: () => {}, run: async () => ({ kind: 'refused', code: 'inert' }) }) } });
+    stop(); stop = startFixture(undefined, { wakeReceiver: undefined, groupReceiver: { capture: () => ({ current: () => {}, run: async () => ({ kind: 'refused', code: 'inert' }) }) } });
     expect(agentDeliveryCapabilities()).toEqual({ deliveryVersion: 1, receiptBoundary: 'runtime-accepted', groupCallVersion: 1 });
   });
   it('refuses group-flagged list_actions before group admission, approval, native effect or alternate transport', async () => {

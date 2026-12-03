@@ -555,6 +555,21 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     await drafts.waitFor('session_started');
     return { transport, session, drafts };
   }
+  it('refuses scoped input after attachment preparation without retaining its fence', async () => {
+    const { session, transport } = await scripted();
+    let live = true;
+    const fence = vi.fn(() => { if (!live) throw new Error('authority retired'); });
+    const pending = session.send([{ type: 'text', text: 'scoped' }], 'prompt', fence);
+    live = false;
+    await expect(pending).rejects.toThrow('authority retired');
+    expect(transport.sent).toEqual([]);
+    const calls = fence.mock.calls.length;
+    await session.send([{ type: 'text', text: 'local' }], 'prompt');
+    expect(transport.sent).toHaveLength(1);
+    expect(fence).toHaveBeenCalledTimes(calls);
+    await session.close();
+  });
+
   it('scrubs a planted system prompt from driver-level RPC error diagnostics (#1919)', async () => {
     const marker = 'CLAUDE-DRIVER-PRIVATE-SYSTEM-1919';
     const transport = new ScriptedTransport();

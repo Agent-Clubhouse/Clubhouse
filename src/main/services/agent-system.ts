@@ -174,6 +174,8 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   managedTemplate?: QuickTemplateChoice;
   /** Main-only, synchronous authorization fence immediately before runtime creation. */
   beforeCreate?: (runtime?: AgentRuntime) => void;
+  /** Main-only scoped remote wake: authority for its first message, after creation. */
+  beforeInput?: () => void;
 }
 
 export function isHeadlessAgent(agentId: string): boolean {
@@ -847,6 +849,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
           ...(preapprovedClubhouseTools && { preapprovedClubhouseTools }),
           ...(loadAllTools && { loadAllTools }),
           beforeCreate: p.beforeCreate,
+          ...(p.beforeInput && { beforeInput: p.beforeInput }),
           ...(quickRun && { observeStarted: (runtime: NonNullable<ReturnType<typeof getAgentRuntime>>) => observeQuickRuntime(() => getAgentRuntime(p.agentId) === runtime) }),
         }, provider, commandPrefix, durableConfig, () => { chatStartMs = Date.now(); }, chatFacts));
         recordChatStart(chatStartMs, result, chatFacts, result === 'failed' ? { ...chatContext, noTerminalFallback: true } : chatContext);
@@ -1354,8 +1357,8 @@ async function spawnPtyAgent(
       if (capture) trackSessionCapture(exitAgentId, capture);
     }
   }), commandPrefix];
-  if (managed || params.beforeCreate || params.onRuntimeCreated) spawnArgs.push({
-    beforeCreate: () => { assertRemoteManagementAuthority(); assertLaunchesOpen(); managed?.assertCanCreate(); params.beforeCreate?.(); },
+  if (managed || params.beforeCreate || params.beforeInput || params.onRuntimeCreated) spawnArgs.push({
+    beforeCreate: () => { assertRemoteManagementAuthority(); assertLaunchesOpen(); managed?.assertCanCreate(); params.beforeCreate?.(); if (params.mission) params.beforeInput?.(); },
     onCreated: (identity: string) => { createdIdentity = identity; params.onRuntimeCreated?.(identity); },
     onObservedExit: () => { managedExitConfirmed = true; },
   });

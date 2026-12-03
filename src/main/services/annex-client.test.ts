@@ -799,6 +799,19 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [{ deliveryVersion: 1, receiptBoundary: 'runtime-accepted' }, false],
+      [{ deliveryVersion: 1, receiptBoundary: 'runtime-accepted', wakeGrantVersion: 1 }, true],
+      [{ deliveryVersion: 1, receiptBoundary: 'runtime-accepted', wakeGrantVersion: '1' }, false],
+      [null, false],
+    ])('negotiates only the explicit recipient wake grant contract: %j', async (body, expected) => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) });
+      await expect(annexClient.supportsAgentWakeGrants(fingerprint)).resolves.toBe(expected);
+      expect(annexControl.request).toHaveBeenCalledExactlyOnceWith(fingerprint,
+        expect.objectContaining({ method: 'POST', path: '/api/v1/network/agent-delivery-capabilities', body: '{}' }), expect.objectContaining({ maxResponseBytes: 4096 }));
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('retains the original indeterminate write failure without a route fallback', async () => {
       const error = new annexControl.ControlRequestError('timeout', true, 'original-write');
       vi.mocked(annexControl.request).mockRejectedValueOnce(error);

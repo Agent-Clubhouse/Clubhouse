@@ -489,11 +489,12 @@ class CodexChatSession implements ChatDriverSession {
     this.flushEarly();
   }
 
-  async send(content: ContentBlock[], delivery: MessageDelivery): Promise<MessageDelivery> {
-    return (await this.sendWithReceipt(content, delivery)).delivery;
+  async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
+    return (await (beforeInput ? this.sendWithReceipt(content, delivery, beforeInput) : this.sendWithReceipt(content, delivery))).delivery;
   }
 
-  async sendWithReceipt(content: ContentBlock[], delivery: MessageDelivery): Promise<ChatSendReceipt> {
+  async sendWithReceipt(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<ChatSendReceipt> {
+    beforeInput?.();
     this.logRedactor.remember(content);
     const threadId = this.requireThread();
     const command = parseCodexSlashCommand(content);
@@ -532,7 +533,8 @@ class CodexChatSession implements ChatDriverSession {
     const input = toCodexInput(content);
     if (delivery === 'steer' && this.client.getActiveTurnId(threadId)) {
       try {
-        await this.client.turnSteer(threadId, input);
+        if (beforeInput) await this.client.turnSteer(threadId, input, undefined, beforeInput);
+        else await this.client.turnSteer(threadId, input);
         return { delivery: 'steer' };
       } catch (err) {
         // The turn can end between the check and the steer, and Codex then
@@ -547,7 +549,8 @@ class CodexChatSession implements ChatDriverSession {
     const overrides = this.nextTurn;
     this.nextTurn = {};
     try {
-      const { turn } = await this.client.turnStart({ threadId, input, ...overrides });
+      const turnParams = { threadId, input, ...overrides };
+      const { turn } = await (beforeInput ? this.client.turnStart(turnParams, beforeInput) : this.client.turnStart(turnParams));
       return { delivery: 'prompt', nativeTurn: { id: turn.id, completed: turn.status !== 'inProgress' || turn.id === this.lastEndedTurnId } };
     } catch (err) {
       this.nextTurn = { ...overrides, ...this.nextTurn };

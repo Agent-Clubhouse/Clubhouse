@@ -37,17 +37,21 @@ export async function writeChunkedBracketedPaste(
   chunkSize?: number,
   chunkDelayMs = 30,
   postEndMarkerDelayMs = 150,
+  beforeInput?: () => void,
 ): Promise<void> {
+  beforeInput?.();
   ptyManager.write(agentId, '\x1b[200~');
 
   // Always delay after start marker so the CLI can enter paste mode
   await sleep(chunkDelayMs);
 
   if (!chunkSize || body.length <= chunkSize) {
+    beforeInput?.();
     ptyManager.write(agentId, body);
   } else {
     for (let offset = 0; offset < body.length; offset += chunkSize) {
       if (offset > 0) await sleep(chunkDelayMs);
+      beforeInput?.();
       ptyManager.write(agentId, body.slice(offset, offset + chunkSize));
     }
   }
@@ -55,6 +59,7 @@ export async function writeChunkedBracketedPaste(
   // Always delay before end marker so the last write is fully processed
   await sleep(chunkDelayMs);
 
+  beforeInput?.();
   ptyManager.write(agentId, '\x1b[201~');
 
   // Delay AFTER end marker so the CLI can exit paste mode before \r arrives
@@ -113,6 +118,7 @@ export async function waitForBufferQuiescence(
 export async function submitAfterPaste(
   agentId: string,
   timing: PasteSubmitTiming,
+  beforeInput?: () => void,
 ): Promise<void> {
   const bufferBefore = ptyManager.getBuffer(agentId)?.length ?? 0;
 
@@ -125,6 +131,7 @@ export async function submitAfterPaste(
   } else {
     await sleep(timing.initialDelayMs);
   }
+  beforeInput?.();
   ptyManager.write(agentId, '\r');
 
   if (timing.quiescenceMs) {
@@ -140,6 +147,7 @@ export async function submitAfterPaste(
   if (bufferAfterFirst > bufferBefore) return; // First Enter worked
 
   // Second Enter — submit the message
+  beforeInput?.();
   ptyManager.write(agentId, '\r');
   await sleep(timing.finalCheckDelayMs);
 }

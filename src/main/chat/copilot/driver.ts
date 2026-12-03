@@ -504,9 +504,10 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     return this.models.find((m) => m.id === model)?.supportedReasoningEfforts ?? [];
   }
 
-  async send(content: ContentBlock[], delivery: MessageDelivery): Promise<MessageDelivery> {
+  async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
     this.logRedactor.remember(content);
     const command = await this.commandIn(content);
+    beforeInput?.();
     if (command === 'hidden') return delivery;
     if (command) {
       if (this.turnRunning && !command.info.allowDuringAgentExecution) {
@@ -525,9 +526,11 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       .filter(Boolean)
       .join('\n');
     const prompt = this.heldPreamble ? `${this.heldPreamble}\n${body}` : body;
-    this.heldPreamble = undefined;
+    if (!beforeInput) this.heldPreamble = undefined;
     const images = await Promise.all(content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(imageAttachment));
     const attachments = images.length ? { attachments: images } : {};
+    beforeInput?.();
+    if (beforeInput) this.heldPreamble = undefined;
     if (this.turnRunning) {
       // 'immediate' reaches the next model request of this run; 'enqueue' waits for it to finish.
       const actual: MessageDelivery = delivery === 'queued' ? 'queued' : 'steer';

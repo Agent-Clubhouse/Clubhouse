@@ -1017,9 +1017,11 @@ describe('AgentTools', () => {
 
     it('MCP05 threads only the main-owned recipient admission and throwing authorization callbacks', async () => {
       let allowed = true;
-      remoteWakeAdmission.capture.mockReturnValueOnce(() => allowed);
-      await callTool('dispatcher-1', agentToolName(toTarget, 'wake_agent'), { message: 'Task', admission: true, authorize: true });
+      const locate = vi.fn();
+      remoteWakeAdmission.capture.mockReturnValueOnce(Object.assign(() => allowed, { locate }));
+      await callTool('dispatcher-1', agentToolName(toTarget, 'wake_agent'), { message: 'Task', admission: true, authorize: true, locate: true });
       const request = lifecycle.wakeWiredAgent.mock.calls[0][0];
+      expect(request.locate).toBe(locate);
       expect(remoteWakeAdmission.capture).toHaveBeenCalledWith('orch-1', 'wake_agent', expect.objectContaining({ message: 'Task' }));
       expect(request.admission()).toBe(true);
       await expect(request.authorize()).resolves.toBeUndefined();

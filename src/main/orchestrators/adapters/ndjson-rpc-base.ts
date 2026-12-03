@@ -15,6 +15,8 @@ export class ProcessExitedError extends Error {
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 
 export interface RpcRequestOptions {
+  /** Main-only scoped wake admission, after logging/preparation and before the native request write. */
+  beforeWrite?: () => void;
   /**
    * Per-request timeout override in milliseconds.  `null` disables the
    * timeout — for requests whose reply legitimately takes minutes, such as

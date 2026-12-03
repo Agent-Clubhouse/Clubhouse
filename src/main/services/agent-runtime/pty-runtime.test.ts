@@ -15,6 +15,7 @@ const queue = vi.hoisted(() => ({ resolvePermissionDetailed: vi.fn(() => ({ stat
 vi.mock('../annex-permission-queue', () => queue);
 
 import { PtyAgentRuntime, contentToText } from './pty-runtime';
+import { runAgentWork } from '../launch-gate';
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -37,6 +38,22 @@ describe('PtyAgentRuntime', () => {
     expect(input.writeChunkedBracketedPaste).not.toHaveBeenCalled();
     expect(input.submitAfterPaste).toHaveBeenCalledWith('a1', timing);
     expect(result).toEqual({ delivery: 'prompt' });
+    expect(pty.processIdentity).not.toHaveBeenCalled();
+  });
+
+  it('refuses scoped input after waiting in the native work queue, without affecting later local input', async () => {
+    let live = true, release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const blocker = runAgentWork('a1', () => hold);
+    const beforeInput = vi.fn(() => { if (!live) throw new Error('input authority retired'); });
+    const pending = rt.sendMessage('scoped', { source: 'mcp', beforeInput });
+    const refused = expect(pending).rejects.toThrow('input authority retired');
+    live = false; release(); await blocker; await refused;
+    expect(pty.write).not.toHaveBeenCalled();
+    const checks = beforeInput.mock.calls.length; pty.processIdentity.mockClear();
+    await rt.sendMessage('local', { source: 'user', submit: false });
+    expect(pty.write.mock.calls.map(call => call[1])).toEqual(['local']);
+    expect(beforeInput).toHaveBeenCalledTimes(checks); expect(pty.processIdentity).not.toHaveBeenCalled();
   });
 
   it('pastes multi-line text with chunking and the post-paste delay', async () => {

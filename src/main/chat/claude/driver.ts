@@ -758,7 +758,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     }
   }
 
-  async send(content: ContentBlock[], delivery: MessageDelivery): Promise<MessageDelivery> {
+  async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
     this.logRedactor.remember(content);
     const text = content
       .map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? b.path : b.type === 'resource' ? b.text ?? b.uri : ''))
@@ -767,6 +767,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     const images = await Promise.all(
       content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(claudeImageInput),
     );
+    beforeInput?.();
     // Idle: whatever was asked, the message starts a turn.
     const actual: MessageDelivery = this.turnRunning ? delivery : 'prompt';
     if (!this.turnRunning) this.beginTurn('prompt');
