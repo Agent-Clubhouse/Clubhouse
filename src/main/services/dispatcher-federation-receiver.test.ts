@@ -1,3 +1,4 @@
+import { messageFileStoreRoot } from './clubhouse-mcp/tools/message-file-store';
 /** Transport → real receiver → real agent tool → real Dispatcher delivery/wake.
  * Only the CLI/runtime boundary and saved device/config I/O are fakes. */
 import * as fs from 'fs';
@@ -111,7 +112,7 @@ describe('production sleeping-controller delivery (#3345)', () => {
       expect(fs.readFileSync(file, 'utf8')).toBe('File from the project agent');
       expect(path.basename(file)).toMatch(/^[0-9a-f-]{36}\.md$/);
       expect(path.basename(path.dirname(file))).toMatch(/^clubhouse-a2a-/);
-      expect(path.dirname(path.dirname(file))).toBe(os.tmpdir());
+      expect(path.dirname(path.dirname(file))).toBe(messageFileStoreRoot());
       expect(file).not.toContain('untrusted-task');
       expect(state.spawn.mock.calls[0][0].mission).toContain('Filename hint: "plan.md"');
       fs.rmSync(file, { force: true });

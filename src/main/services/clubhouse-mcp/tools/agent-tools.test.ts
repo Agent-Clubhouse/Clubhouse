@@ -1453,7 +1453,7 @@ describe('AgentTools', () => {
     let sendFileToolName: string;
     beforeEach(() => { sendFileToolName = agentToolName(sourceBinding, 'send_file'); });
 
-    it('writes content to temp file and sends single-line PTY notification', async () => {
+    it('writes content to retained file and sends single-line PTY notification', async () => {
       mockAgentRegistryGet.mockReturnValue({ runtime: 'pty', orchestrator: 'claude-code' });
       const promise = callTool('agent-1', sendFileToolName, {
         content: 'multi\nline\ncontent',

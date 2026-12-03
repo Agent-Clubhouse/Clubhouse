@@ -43,6 +43,7 @@ export const KNOWN_LOG_NAMESPACES: readonly string[] = [
   'core:managed',
   'core:materialization',
   'core:mcp',
+  'core:message-deliveries',
   'core:cli',
   'core:orchestration',
   'core:orchestrator',
