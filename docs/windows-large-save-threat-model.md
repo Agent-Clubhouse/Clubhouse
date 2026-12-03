@@ -13,10 +13,16 @@ file. Concatenating names for ordinary `CreateFileW` does not implement this
 contract. Ambiguous paths and explicit stream paths refuse. Volume and full
 128-bit file IDs remain lossless strings, independent of Node's wire witness.
 
-Owner/group SIDs, DACL/SACL bytes, and descriptor control/inheritance bits are
-captured and compared. NULL ACLs and absent ACLs remain distinct through control
-bits. Unavailable SACL visibility refuses; an unavailable SACL is never treated
-as empty. Nothing enables `SeSecurityPrivilege` or requests elevation. See
+Owner/group SIDs, DACL bytes, and visible descriptor control/inheritance bits are
+captured and compared. A SACL readable with the existing token is also preserved;
+failure to copy or verify any visible metadata refuses. NULL ACLs and absent
+ACLs remain distinct through control bits. As with Linux's invisible `trusted.*`
+attributes, an ordinary Windows token's unreadable SACL is an accepted OS limit:
+it cannot be compared or copied and may differ on the replacement inode. An
+unavailable SACL is explicitly marked unknown, distinct from a visible null ACL;
+neither its bytes nor SACL control bits are passed to the metadata setter. No
+SACL write is requested for an unreadable SACL. Nothing enables
+`SeSecurityPrivilege` or requests elevation. See
 [Microsoft's SACL access documentation](https://learn.microsoft.com/en-us/windows/win32/secauthz/sacl-access-right).
 Complete alternate-stream enumeration is mandatory for both original and stage;
 any named stream refuses before metadata writes. Hardlinks also refuse.
@@ -47,6 +53,12 @@ allocation, upload, cleanup (including readonly files), security access without
 elevation, relative-handle replacement, partial native-error handling and durable
 directory publication on supported Windows filesystems. NTFS extended attributes,
 short names, object IDs and other metadata must also be preserved or refused.
+Restoring the original DACL can grant other users access to the stage. A private
+directory alone is insufficient when Windows bypass-traverse privilege applies;
+the native implementation must retain a stage handle denying competing write
+and delete access throughout staging and metadata restoration, releasing it only
+after publication verification or owned cleanup. Real-kernel tests must prove
+this exclusion rather than relying on the stage name being hard to guess.
 The strong native witness must be retained through actual journal publication.
 See [ReplaceFileW's preservation and error semantics](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew).
 Neither the syscall fake nor the portable macOS test fixtures provide Windows

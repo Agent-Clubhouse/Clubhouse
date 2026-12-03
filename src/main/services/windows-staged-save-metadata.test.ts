@@ -49,7 +49,17 @@ class FakeWindows implements WindowsSaveSyscalls {
   }
   security(handle: number, maximumBytes: number) { expect(maximumBytes).toBe(256 * 1024); return cloneSecurity(this.effect(handle, 'security').node.security); }
   streams(handle: number, maximumCount: number) { expect(maximumCount).toBe(256); return structuredClone(this.effect(handle, 'streams').node.streams); }
-  setSecurity(handle: number, security: WindowsSaveSecurity) { const node = this.effect(handle, 'setSecurity').node; node.security = cloneSecurity(security); this.changed(node); }
+  setSecurity(handle: number, security: WindowsSaveSecurity) {
+    const node = this.effect(handle, 'setSecurity').node, before = node.security;
+    node.security = cloneSecurity(security);
+    if (!security.saclVisible) {
+      expect(security.sacl).toBeNull();
+      const saclControl = 0x10 | 0x20 | 0x200 | 0x800 | 0x2000;
+      node.security.sacl = before.sacl; node.security.saclVisible = before.saclVisible;
+      node.security.control = node.security.control & ~saclControl | before.control & saclControl;
+    }
+    this.changed(node);
+  }
   setBasicInfo(handle: number, attributes: number, times: Pick<WindowsSaveTimes, 'creation' | 'access' | 'write'>) {
     const node = this.effect(handle, 'setBasicInfo').node; node.stat.attributes = attributes;
     node.stat.times.creation = times.creation; node.stat.times.access = times.access; node.stat.times.write = times.write; this.changed(node);
@@ -94,12 +104,25 @@ describe('Windows metadata and replacement model through handle syscalls', () =>
     const absent = await backend.inspect(original); sys.nodes.get(original)!.security.control ^= 0x4;
     expect(await backend.inspect(original)).not.toBe(absent); expect(sys.handles.size).toBe(0);
   });
-  it('refuses unreadable SACLs rather than treating them as empty or enabling privileges', async () => {
-    const { sys, backend, replacement, expected } = await fixture(), before = copy(replacement);
-    sys.nodes.get(original)!.security.saclVisible = false;
-    await expect(backend.inspect(original)).rejects.toThrow('unsupported_windows_sacl_visibility');
-    await expect(backend.prepare(original, stage, expected)).rejects.toThrow('unsupported_windows_sacl_visibility');
-    expect(replacement).toEqual(before); expect(sys.handles.size).toBe(0);
+  it('preserves visible metadata without copying or clearing an unreadable SACL', async () => {
+    const { sys, backend, source, replacement, expected } = await fixture();
+    source.security.saclVisible = replacement.security.saclVisible = false;
+    source.security.sacl = Buffer.from('hidden source SACL'); replacement.security.sacl = Buffer.from('hidden inherited stage SACL');
+    const sourceBefore = copy(source), hiddenStage = Buffer.from(replacement.security.sacl);
+    expected.metadata = await backend.inspect(original);
+    await backend.prepare(original, stage, expected);
+    expect(source).toEqual(sourceBefore); expect(replacement.security.sacl).toEqual(hiddenStage);
+    expect(replacement.security.owner).toEqual(source.security.owner); expect(replacement.security.dacl).toEqual(source.security.dacl);
+    expect(await backend.inspect(stage)).toBe(expected.metadata); expect(sys.handles.size).toBe(0);
+  });
+  it('distinguishes an invisible SACL from a visible null SACL and keeps visible metadata fenced', async () => {
+    const { sys, backend, source } = await fixture(); source.security.saclVisible = false;
+    const unknown = await backend.inspect(original);
+    source.security.sacl = Buffer.from('another hidden value'); source.security.control ^= 0x2000;
+    expect(await backend.inspect(original)).toBe(unknown);
+    source.security.owner[0]++; expect(await backend.inspect(original)).not.toBe(unknown); source.security.owner[0]--;
+    source.security.saclVisible = true; source.security.sacl = null;
+    expect(await backend.inspect(original)).not.toBe(unknown); expect(sys.handles.size).toBe(0);
   });
   it.each([':Zone.Identifier:$DATA', ':secret:$DATA', ':metadata:$UNKNOWN'])('enumerates and refuses named stream %s before any mutation', async name => {
     const { sys, backend, expected } = await fixture(); sys.nodes.get(original)!.streams.names.push(name);

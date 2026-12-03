@@ -20,8 +20,9 @@ export interface WindowsSaveOpen {
 }
 /** Each child is one component relative to an already-open directory HANDLE. The adapter must
  * implement this natively; concatenating paths for CreateFileW cannot satisfy this contract.
- * Security reads include owner, group, DACL, SACL and descriptor control/inheritance bits.
- * No implementation may enable SeSecurityPrivilege, ignore ACL errors or fall back to copy/delete. */
+ * Security reads include owner, group, DACL and visible descriptor control/inheritance bits.
+ * SACL is copied only when readable with the existing token; an invisible SACL is a documented
+ * OS limit. No implementation may enable SeSecurityPrivilege or fall back to copy/delete. */
 export interface WindowsSaveSyscalls {
   openRoot(root: string, options: WindowsSaveOpen): number;
   openRelative(directory: number, name: string, options: WindowsSaveOpen): number;
@@ -48,6 +49,7 @@ const identity = (s: WindowsSaveStat) => JSON.stringify([s.volume, s.fileId, s.k
 const statWitness = (s: WindowsSaveStat) => JSON.stringify([identity(s), s.links, s.size, s.attributes, s.reparseTag, s.times.creation, s.times.access, s.times.write, s.times.change]);
 const nodeVersion = (s: WindowsSaveStat) => hash(`${s.nodeDev}:${s.nodeIno}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`);
 const REPARSE = 0x400;
+const SACL_CONTROL = 0x10 | 0x20 | 0x200 | 0x800 | 0x2000;
 const PERMITTED_ATTRIBUTES = 0x1 | 0x2 | 0x4 | 0x20 | 0x80 | 0x100 | 0x2000;
 function ordinary(s: WindowsSaveStat) {
   if (s.attributes & REPARSE || s.reparseTag) fail('unsupported_windows_reparse_point');
@@ -113,8 +115,9 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
   private capture(file: PinnedWindowsPath): Capture {
     file.current(); const stat = this.sys.stat(file.handle); ordinary(stat);
     const observed = this.sys.security(file.handle, 256 * 1024);
-    const security = { ...observed, owner: Buffer.from(observed.owner), group: Buffer.from(observed.group), dacl: observed.dacl === null ? null : Buffer.from(observed.dacl), sacl: observed.sacl === null ? null : Buffer.from(observed.sacl) };
-    if (!security.saclVisible) fail('unsupported_windows_sacl_visibility');
+    const security = { ...observed, owner: Buffer.from(observed.owner), group: Buffer.from(observed.group), dacl: observed.dacl === null ? null : Buffer.from(observed.dacl),
+      sacl: !observed.saclVisible || observed.sacl === null ? null : Buffer.from(observed.sacl),
+      control: observed.saclVisible ? observed.control : observed.control & ~SACL_CONTROL };
     const parts = [security.owner, security.group, security.dacl, security.sacl];
     if (parts.reduce((n, value) => n + (value?.length ?? 0), 0) > 256 * 1024) fail('unsupported_windows_security_too_large');
     if (stat.kind === 'file') {
@@ -124,7 +127,7 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
     }
     file.current();
     if (statWitness(stat) !== statWitness(this.sys.stat(file.handle))) fail('windows_metadata_changed_during_capture');
-    const metadata = `windows-security-v1:${hash(JSON.stringify([parts.map(value => value === null ? null : value.toString('base64')), security.control, stat.attributes, stat.times.creation, stat.times.access, stat.times.write]))}`;
+    const metadata = `windows-security-v1:${hash(JSON.stringify([parts.map(value => value === null ? null : value.toString('base64')), security.saclVisible, security.control, stat.attributes, stat.times.creation, stat.times.access, stat.times.write]))}`;
     return { stat, security, metadata };
   }
   private digest(file: PinnedWindowsPath, expected: WindowsSaveStat) {
