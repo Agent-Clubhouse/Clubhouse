@@ -8,7 +8,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 import { namespacedAgentId, namespacedProjectId, useRemoteProjectStore } from '../stores/remoteProjectStore';
-import { useNetworkSidebarStore, _resetNetworkSidebarForTesting } from './sidebar/networkSidebarStore';
+import { _resetNetworkSidebarForTesting } from './sidebar/networkSidebarStore';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispatcherSelection';
 import { useAgentSettingsPages } from '../features/agents/agentSettingsPages';
