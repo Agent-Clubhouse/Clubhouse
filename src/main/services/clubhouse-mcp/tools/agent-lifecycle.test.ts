@@ -9,6 +9,7 @@ vi.mock('electron', () => ({
 }));
 
 const system = vi.hoisted(() => ({
+  isAgentStarting: vi.fn(),
   isAgentRunning: vi.fn(),
   isAgentStopping: vi.fn(),
   waitForAgentStopped: vi.fn(),
@@ -44,7 +45,7 @@ vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {
 vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: mocks.getBindingsForAgent } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
-import { sleepAgent, wakeWiredAgent } from './agent-lifecycle';
+import { agentInputReadiness, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
 
 const request = { callerId: 'dispatcher', targetId: 'target', targetName: 'boss' };
 
@@ -61,6 +62,7 @@ describe('agent-lifecycle', () => {
     running = true;
     system.isAgentRunning.mockImplementation((id: string) => id === 'target' && running);
     system.isAgentStopping.mockReturnValue(false);
+    system.isAgentStarting.mockReturnValue(false);
     system.waitForAgentStopped.mockImplementation(async () => { running = false; return true; });
     system.killAgent.mockImplementation(async () => { running = false; });
     system.spawnAgent.mockImplementation(async () => { running = true; });
@@ -241,6 +243,27 @@ describe('agent-lifecycle', () => {
 
   describe('wakeWiredAgent', () => {
     beforeEach(() => { running = false; });
+
+    it('keeps a wake retryable while reading saved configuration, then reports sleep again after refusal', async () => {
+      expect(agentInputReadiness('target')).toBe('sleeping');
+      let release!: () => void;
+      const locate = vi.fn(() => new Promise<null>(resolve => { release = () => resolve(null); }));
+      const pending = wakeWiredAgent({ ...request, locate });
+      await vi.waitFor(() => expect(locate).toHaveBeenCalledOnce());
+      try { expect(agentInputReadiness('target')).toBe('starting'); }
+      finally { release(); await pending; }
+      expect(agentInputReadiness('target')).toBe('sleeping');
+    });
+
+    it('does not call a native launch or stopping runtime sleeping before its registry entry exists', () => {
+      system.isAgentStarting.mockReturnValue(true);
+      expect(agentInputReadiness('target')).toBe('starting');
+      system.isAgentStarting.mockReturnValue(false);
+      system.isAgentStopping.mockReturnValue(true);
+      expect(agentInputReadiness('target')).toBe('stopping');
+      system.isAgentStopping.mockReturnValue(false);
+      expect(agentInputReadiness('target')).toBe('sleeping');
+    });
 
     it.each([false, true])('MCP05 final runtime preparation fences retired admission (revoked=%s)', async (revoke) => {
       let allowed = true, release!: () => void, creates = 0;
