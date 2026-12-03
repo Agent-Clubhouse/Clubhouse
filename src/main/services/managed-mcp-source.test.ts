@@ -6,7 +6,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'node:crypto';
-const fixture = vi.hoisted(() => ({ home: '', auditSurface: 'ui', rename: vi.fn(), deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
+const fixture = vi.hoisted(() => ({ home: '', rename: vi.fn(), deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
 vi.mock('electron', () => ({ app: { getPath: () => fixture.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('child_process', () => ({ exec: fixture.deny, execSync: fixture.deny, execFile: fixture.deny, execFileSync: fixture.deny, spawn: fixture.deny }));
 vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, promises: { ...actual.promises, rename: fixture.rename }, watch: vi.fn() }; });
@@ -15,7 +15,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: fixture.deny }));
 vi.mock('./free-agent-settings', () => ({ accessForNewAgent: fixture.deny, agentAccess: fixture.deny, getPermissionMode: () => false, getDefaultAccess: () => 'ask' }));
 vi.mock('./orchestration-policy', () => ({ carryPersonaOrchestration: fixture.deny, setOrchestrationPolicy: fixture.deny }));
-vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn(), currentSettingsOrigin: () => ({ surface: fixture.auditSurface }), withSettingsSurface: async (surface: string, _target: unknown, fn: () => unknown) => { const previous = fixture.auditSurface; fixture.auditSurface = surface; try { return await fn(); } finally { fixture.auditSurface = previous; } } }));
+vi.mock('./settings-audit', async original => ({ ...await original<typeof import('./settings-audit')>(), auditChanged: vi.fn(), auditChanges: vi.fn() }));
 vi.mock('./managed-agents/legacy-migration', () => ({ legacyClubhouseModeEnabled: () => false, materializedDefaults: fixture.deny, materializedInstructions: fixture.deny }));
 vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: vi.fn() }));
 vi.mock('./managed-agents', () => ({ managedAgents: fixture.deny }));
@@ -30,6 +30,7 @@ import { clearAgentConfigCache, getDurableConfig, setManagedSetup, peekDurableCo
 import { CLUBHOUSE_MCP_PART_ID } from '../../shared/managed-agents-types';
 import { HostOperationError } from './annex-host-operations';
 import type { ManagedPartTarget } from '../../shared/remote-managed-parts';
+import { withSettingsSurface } from './settings-audit';
 let root: string, primary: string, catalogDir: string, stateDir: string, id: string, mcpId: string, active: boolean, catalog: AssetCatalogStore, local: ManagedAgentsService;
 let captured: Awaited<ReturnType<ReturnType<typeof createManagedMcpSource>>> | undefined;
 const current = () => { if (!active) throw new HostOperationError('managed_mcps_authorization_revoked'); };
@@ -145,4 +146,46 @@ it.each(['sandbox', 'approvalPolicy'] as const)('refuses selection writes when a
   const source = await prepare();
   await expect(source.apply('fork', undefined, current)).rejects.toThrow('managed_mcps_unavailable');
   expect(await fsp.readFile(primary, 'utf8')).toBe(originalPrimary); expect(await fsp.readFile(path.join(catalogDir, 'catalog.json'), 'utf8')).toBe(originalCatalog);
+});
+
+it.each(['create', 'update', 'fork'] as const)('a legitimate paired human %s reaches the native MCP catalog writer', async action => {
+  const source = await prepare(action === 'create' ? { projectId: 'project', agentId: id } : target());
+  source.validate(action, action === 'fork' ? undefined : draft);
+  const outcome = await withSettingsSurface('annex_desktop', 'original-paired-human-fingerprint', () => source.apply(action, action === 'fork' ? undefined : draft, current));
+  expect(outcome).toMatchObject({ applied: true, result: { complete: true, catalog: 'committed' } });
+});
+
+it.each(['sandbox', 'approvalPolicy'] as const)('back-to-shared refuses corrupt saved %s even with a warm cache', async axis => {
+  const first = await prepare(), made = await first.apply('fork', undefined, current);
+  expect(made.result?.complete).toBe(true);
+  const copy = made.result!.partId!;
+  await first.close(); await configFlush(root);
+  const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); rows[0][axis] = null;
+  await fsp.writeFile(primary, JSON.stringify(rows));
+  const before = await fsp.readFile(primary, 'utf8'), catalogBefore = await catalog.read();
+  const source = await prepare(target(copy));
+  await expect(source.apply('back_to_shared', undefined, current)).rejects.toThrow('managed_mcps_unavailable');
+  expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+  expect(await catalog.read()).toEqual(catalogBefore);
+});
+
+it('revocation during a Windows rename retry preserves the original MCP selection', async () => {
+  const source = await prepare(), before = await fsp.readFile(primary, 'utf8');
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  let attempted = 0;
+  vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
+    if (String(to) === primary) { attempted++; active = false; throw Object.assign(new Error('Sharing fixture'), { code: 'EPERM' }); }
+    return actual.rename(from, to);
+  });
+  try {
+    const outcome = await source.apply('fork', undefined, current);
+    expect(outcome).toMatchObject({ applied: true, result: { complete: false, catalog: 'committed', selection: 'unknown' } });
+    expect(attempted).toBe(1);
+    expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+    vi.mocked(fsp.rename).mockImplementation(actual.rename);
+    await updateDurableConfig(root, id, { mission: 'After retry refusal' }); await configFlush(root);
+    expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ mission: 'After retry refusal', managed: { mcps: [CLUBHOUSE_MCP_PART_ID, mcpId] } });
+  } finally { Object.defineProperty(process, 'platform', platform); }
 });
