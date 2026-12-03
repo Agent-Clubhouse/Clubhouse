@@ -29,6 +29,8 @@ import type { HelperStartWarning } from '../../shared/helper-routing';
 import { QUOTA_STALE_MS, quotaRefetchDelaySeconds } from '../../shared/helper-routing';
 import { CLAUDE_WORKING_WINDOW_NOTE } from '../../shared/context-window';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { app } from 'electron';
+import { cleanupMessageFiles, storeMessageFile, isExpiredMessageFile, MESSAGE_FILE_RETENTION_MS, MESSAGE_FILE_RETENTION_DESCRIPTION } from './clubhouse-mcp/tools/message-file-store';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -212,6 +214,7 @@ vi.mock('./agent-runtime/chat-files', async (importOriginal) => {
     ? { path: candidate, exists: true, kind: 'text', size: 1234, name: 'guide.md' }
     : { path: candidate, exists: false, reason: 'missing' }),
   readChatFilePreview: async (_agentId: string, candidate: string) => {
+    if (candidate.includes(`${path.sep}message-deliveries${path.sep}`)) return actual.readChatFilePreview(_agentId, candidate);
     if (candidate === 'docs/old.md') throw new actual.ChatFileAccessError('not_found');
     if (candidate.startsWith('//')) throw new actual.ChatFileAccessError('not_allowed');
     return { kind: 'text', name: 'README.md', text: '# App' };
@@ -2897,6 +2900,27 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
 
     W.providers = {};
     vi.mocked(Date.now).mockRestore();
+  }, TEST_TIMEOUT_MS);
+
+  it('an opened delivery chip reports expiry after cleanup on desktop and mobile', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'delivery-chip-'));
+    const getPath = vi.spyOn(app, 'getPath').mockReturnValue(root);
+    const desktop = await vi.importActual<typeof import('./agent-runtime/chat-files')>('./agent-runtime/chat-files');
+    desktop.setChatFileExpiryCheck(isExpiredMessageFile);
+    try {
+      const file = await storeMessageFile('retained delivery');
+      expect(await desktop.readChatFilePreview('durable_chat', file)).toMatchObject({ text: 'retained delivery' });
+      await cleanupMessageFiles(undefined, Date.now() + MESSAGE_FILE_RETENTION_MS + 1000);
+      await expect(desktop.readChatFilePreview('durable_chat', file)).rejects.toMatchObject({
+        code: 'expired', message: expect.stringContaining(MESSAGE_FILE_RETENTION_DESCRIPTION),
+      });
+      const mobile = await exchange('GET', '/api/v1/mobile/agents/durable_chat/content?' + new URLSearchParams({ path: file }));
+      expect(mobile.response).toEqual({ status: 404, body: { error: 'content_unavailable', code: 'expired' } });
+    } finally {
+      desktop.setChatFileExpiryCheck(() => false);
+      getPath.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   }, TEST_TIMEOUT_MS);
 
   it('chat stat metadata and shared detection rules (#4318)', async () => {

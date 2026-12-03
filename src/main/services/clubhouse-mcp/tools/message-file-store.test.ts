@@ -1,0 +1,48 @@
+import * as fs from 'fs/promises';
+import * as path from 'path';
+import * as os from 'os';
+import { afterEach, expect, it, vi } from 'vitest';
+vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('electron', () => ({ app: { getPath: () => root, on: vi.fn(), removeListener: vi.fn() } }));
+import { app } from 'electron';
+import { cleanupMessageFiles, MESSAGE_FILE_RETENTION_MS, MESSAGE_FILE_BUDGET_BYTES, MESSAGE_FILE_SWEEP_MS, startMessageFileCleanup, stopMessageFileCleanup, isExpiredMessageFile, messageFileStoreRoot } from './message-file-store';
+import { createMessageFile } from './message-file';
+let root: string;
+afterEach(async () => { await stopMessageFileCleanup(); vi.useRealTimers(); if (root) await fs.rm(root, { recursive: true, force: true }); });
+it('retains a delivery after ten minutes and removes it at 30 days, including startup leftovers', async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'delivery-retention-'));
+  const now = Date.now();
+  const file = await createMessageFile('private', root);
+  await cleanupMessageFiles(root, now + 10 * 60 * 1000);
+  expect(await fs.readFile(file, 'utf8')).toBe('private');
+  await cleanupMessageFiles(root, now + MESSAGE_FILE_RETENTION_MS + 1000);
+  await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  const candidate = path.join(messageFileStoreRoot(), path.basename(path.dirname(file)), path.basename(file));
+  expect(isExpiredMessageFile(candidate)).toBe(true);
+  expect(isExpiredMessageFile(path.join(root, 'ordinary.md'))).toBe(false);
+});
+it('evicts oldest deliveries first to reserve space within the size budget', async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'delivery-budget-'));
+  const old = await createMessageFile('old', root);
+  const directory = path.dirname(old);
+  const olderDirectory = directory.replace(/clubhouse-a2a-\d+-/, `clubhouse-a2a-${Date.now() - 1000}-`);
+  await fs.rename(directory, olderDirectory);
+  const recent = await createMessageFile('new', root);
+  await cleanupMessageFiles(root, Date.now(), MESSAGE_FILE_BUDGET_BYTES - 3);
+  await expect(fs.stat(path.join(olderDirectory, path.basename(old)))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(recent, 'utf8')).toBe('new');
+});
+it('schedules a startup sweep and an hourly unreferenced timer only once', async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'delivery-schedule-')); 
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const interval = vi.spyOn(globalThis, 'setInterval');
+  startMessageFileCleanup(); startMessageFileCleanup();
+  expect(interval).toHaveBeenCalledTimes(1);
+  expect(interval).toHaveBeenCalledWith(expect.any(Function), MESSAGE_FILE_SWEEP_MS);
+  expect(app.on).toHaveBeenCalledWith('will-quit', stopMessageFileCleanup);
+  await stopMessageFileCleanup();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(app.removeListener).toHaveBeenCalledWith('will-quit', stopMessageFileCleanup);
+  startMessageFileCleanup();
+  expect(interval).toHaveBeenCalledTimes(2);
+});

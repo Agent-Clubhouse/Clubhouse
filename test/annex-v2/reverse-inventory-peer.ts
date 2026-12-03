@@ -1,3 +1,4 @@
+import { messageFileStoreRoot } from '../../src/main/services/clubhouse-mcp/tools/message-file-store';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as https from 'https';
@@ -611,7 +612,7 @@ export async function createInventoryPeer(alias: string) {
     },
     async deliveredFile(file: string) {
       const directory = path.dirname(file);
-      if (path.dirname(directory) !== fixture.dir || !path.basename(directory).startsWith('clubhouse-a2a-')
+      if (path.dirname(directory) !== messageFileStoreRoot() || !path.basename(directory).startsWith('clubhouse-a2a-')
         || !/^[a-f0-9-]{36}\.md$/.test(path.basename(file))) throw new Error('Unexpected delivered fixture file');
       const bytes = await fs.promises.readFile(file);
       await fs.promises.unlink(file);
