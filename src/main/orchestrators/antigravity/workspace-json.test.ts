@@ -332,7 +332,7 @@ describe('receipt store (QA B1)', () => {
     expect(JSON.parse(await fsp.readFile(storeFile, 'utf-8'))).toEqual({});
     // Permission bits are POSIX-only; Windows reports them as 0o666.
     if (process.platform !== 'win32') expect(fs.statSync(storeFile).mode & 0o077).toBe(0);
-  });
+  }, 30_000); // Real fsync/rename across six files can exceed the default under Windows CI load.
 
   it('a malformed store entry refuses rather than being trusted', async () => {
     const storeFile = path.join(tmp, 'userData', 'receipts.json');
