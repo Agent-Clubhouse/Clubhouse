@@ -44,6 +44,22 @@ Keep Source and offer **Open in browser / full view**, clearly labeled **leaves 
 
 Temporary copies use a private app-owned location, exclusive UUID names and restrictive permissions. Keep them long enough for the external browser to read, then expire/sweep only verified owned, unchanged regular files without following symlinks or deleting user edits. Describe cleanup failures locally without leaking file/content data. Opening full view is outside the sandbox policy and requires an explicit person click every time; remembering remote-content consent never remembers this action.
 
+## Platform mappings
+
+Desktop requirements above are unchanged: explicitly registered out-of-process guest, dedicated in-memory session, no preload/Node/app bridge, deny-by-default owned proxy and guest request cancellation, no proxy bypass, WebRTC non-proxied UDP disabled, deny-all permission request/check handlers, native navigation/popup/download guards, and CPU/RSS/hang budgets. Remote consent keeps the same guest and relaxes only the documented proxy/request resource rules; every other guard remains active.
+
+The policy owner explicitly accepts this iOS mapping for Clubhouse-Go #764:
+
+- Rendering runs in WebKit’s out-of-process, OS-sandboxed **WebContent process shared across views**, rather than a desktop-style dedicated process per preview. This is an accepted residual difference.
+- Every preview gets a fresh non-persistent `WKWebsiteDataStore`, no script message handlers, an opaque origin, and `javaScriptCanOpenWindowsAutomatically = false`.
+- A `WKContentRuleList` blocks every subresource load, including WebSockets, until the per-view or remembered human opt-in swaps to the relaxed list. CSP is applied as well. The same resource and interaction policy remains the target.
+- A document-start user script, installed in all frames, disables WebRTC/media-capture entry points (`RTCPeerConnection`, `RTCDataChannel`, `getUserMedia` and related APIs) with non-configurable definitions. CSP `frame-src 'none'` and the rule list block nested frames/fresh globals. This is explicitly **best-effort WebRTC denial beyond host-level enforcement**, not a claim equivalent to an OS network boundary.
+- In place of desktop CPU/RSS caps, a **5-second wall-clock watchdog** tears down an unresponsive view, and `webContentProcessDidTerminate` retires it on process loss. Show the unavailable reason and retain Source. The implementation must arrange its watchdog outside the blocked WebContent event loop.
+- Navigation-delegate policy blocks navigation, popups and downloads. Full view is an explicit Safari / `SFSafariViewController` fallback, labeled as leaving preview isolation.
+- The same real-world cases (a–d), screenshots/expected-versus-actual notes, remembered-choice behavior and shared hostile fixtures apply. Go receives a separate security review for this mapping.
+
+Security-review scope explicitly includes the iOS **shared process** and **best-effort WebRTC denial** residual risks, opaque-origin construction, rule-list coverage and watchdog behavior. Neither residual difference weakens desktop’s process/resource requirements. Findings go privately to Clubhouse-Orchestrator for Tael routing.
+
 ## Shared fixtures and acceptance
 
 Fixtures live under `test/html-preview/` for desktop CI and reuse by Go #764. Include an index of expected behavior in default and remote-enabled modes and record actual CI observations alongside screenshot artifacts.
