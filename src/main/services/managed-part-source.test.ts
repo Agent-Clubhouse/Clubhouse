@@ -160,3 +160,11 @@ it('refuses invalid or conflicting new names at read-only review validation, pre
   expect(() => source.validate({ ...change('create', { projectId: 'project', agentId: id }), draft: { ...draft, content: '' } })).toThrow('managed_parts_invalid');
   expect(await fsp.readFile(path.join(catalogDir, 'catalog.json'), 'utf8')).toBe(before);
 });
+
+it('keeps a native-valid block description over 2000 characters readable remotely', async () => {
+  const value = { ...draft, description: 'd'.repeat(2001) };
+  const created = await local.createPart({ ...value, content: { kind: 'block', content: value.content } });
+  expect((await local.getPart(created.id)).description).toBe(value.description);
+  const source = await prepare(target(created.id));
+  expect(source.part?.description).toBe(value.description);
+});

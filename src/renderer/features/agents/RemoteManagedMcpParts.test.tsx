@@ -89,3 +89,11 @@ it('keeps the required Clubhouse MCP read-only and offers no copy, as the native
   expect(screen.queryByRole('button', { name: 'Make an agent copy' })).not.toBeInTheDocument();
   expect(screen.getByLabelText('Command')).toBeDisabled(); expect(action).not.toHaveBeenCalled();
 });
+
+it('allows a human to save a description over 2000 characters without truncation', () => {
+  const action = vi.fn(), description = 'd'.repeat(2001);
+  render(<RemoteMcpDraft source={view()} scopeId="long-description" active busy={false} onDirty={vi.fn()} onAction={action} />);
+  fireEvent.change(screen.getByLabelText('MCP description'), { target: { value: description } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save MCP server' }));
+  expect(action).toHaveBeenCalledWith('update', { ...old, description });
+});

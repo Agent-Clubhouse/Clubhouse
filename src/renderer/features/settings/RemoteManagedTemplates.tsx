@@ -37,7 +37,7 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
   const value = { ...draft, settings: settings ?? draft.settings }, baseline = source?.template ?? blank();
   const dirty = !!source && (JSON.stringify(value) !== JSON.stringify({ name: baseline.name, description: baseline.description, setup: baseline.setup, settings: baseline.settings }) || !settings);
   const pending = !!original && (!original.receipt || original.receipt.state === 'pending' || original.receipt.applied === null);
-  const locked = busy || blocked || pending, valid = !!settings && !!draft.name.trim() && draft.name.length <= 200 && draft.description.length <= 2000;
+  const locked = busy || blocked || pending, valid = !!settings && !!draft.name.trim() && draft.name.length <= 200;
   const knownCopy = original?.receipt?.applied === true && !original.receipt.result?.complete && !!original.receipt.result?.templateId && (original.action === 'create' || original.action === 'copy');
   useLayoutEffect(() => { onBusy(busy || dirty || pending); }, [busy, dirty, pending, onBusy]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; onBusy(false); }; }, [onBusy]);

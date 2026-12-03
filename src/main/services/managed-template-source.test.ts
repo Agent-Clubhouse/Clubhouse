@@ -400,3 +400,11 @@ it('preserves the newer explicit local null reset even when the older guarded wr
   retireUnpersistedAgentConfig(persistence); await flushAgentConfig(root);
   const saved = JSON.parse(await fsp.readFile(primary, 'utf8'))[0]; expect(saved.approvalPolicy).toBeUndefined(); expect(saved.mission).toBe('Local reset save');
 });
+
+it('keeps a native-valid template description over 2000 characters readable remotely', async () => {
+  const value = { ...edited(), name: 'Long description template', description: 'd'.repeat(2001) };
+  const created = await local.saveTemplate(value); id = created.id;
+  expect(created.description).toBe(value.description);
+  const source = await open();
+  expect(source.template?.description).toBe(value.description);
+});

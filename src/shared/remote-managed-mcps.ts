@@ -21,7 +21,7 @@ const text = (v: unknown, max: number): v is string => typeof v === 'string' && 
 const integer = (v: unknown, max: number) => Number.isSafeInteger(v) && Number(v) >= 0 && Number(v) <= max;
 /** Structural shape only, with no remote-only command/URL/argument/env count or byte cap. */
 export function isManagedMcpDraft(v: unknown): v is ManagedMcpDraft {
-  if (!object(v) || !keys(v, ['name', 'description', 'content']) || !text(v.name, 200) || !text(v.description, 2000) || !object(v.content)
+  if (!object(v) || !keys(v, ['name', 'description', 'content']) || !text(v.name, 200) || typeof v.description !== 'string' || !object(v.content)
     || !keys(v.content, ['serverKey', 'transport', 'command', 'args', 'url', 'envVars'])) return false;
   const c = v.content;
   return typeof c.serverKey === 'string' && ['stdio', 'http', 'sse'].includes(String(c.transport))
@@ -43,7 +43,7 @@ function viewMetadata(v: Record<string, unknown>, target: ManagedPartTarget) {
     && Array.isArray(v.templates) && v.templates.every(t => text(t, 200));
 }
 function partMetadata(p: Record<string, unknown>, target: ManagedPartTarget) {
-  return !!target.partId && p.id === target.partId && text(p.name, 200) && text(p.description, 2000)
+  return !!target.partId && p.id === target.partId && text(p.name, 200) && typeof p.description === 'string'
     && integer(p.revision, Number.MAX_SAFE_INTEGER) && Number(p.revision) > 0 && typeof p.builtin === 'boolean'
     && (p.forkedFrom === undefined || isManagedPartTarget({ ...target, partId: p.forkedFrom }));
 }
@@ -66,7 +66,7 @@ export const cleanedManagedMcpDraft = (v: ManagedMcpDraft): ManagedMcpDraft => (
 } });
 function mcpSummary(s: unknown, action: ManagedPartAction): s is ManagedMcpSummary {
   return object(s) && keys(s, ['action', 'name', 'description', 'serverKey', 'transport', 'payloadHash', 'shared', 'stageDigest'])
-    && s.action === action && s.shared === (action === 'update') && text(s.name, 200) && text(s.description, 2000) && typeof s.serverKey === 'string' && ['stdio', 'http', 'sse'].includes(String(s.transport)) && isRevision(s.payloadHash)
+    && s.action === action && s.shared === (action === 'update') && text(s.name, 200) && typeof s.description === 'string' && typeof s.serverKey === 'string' && ['stdio', 'http', 'sse'].includes(String(s.transport)) && isRevision(s.payloadHash)
     && (action === 'create' || action === 'update' ? isRevision(s.stageDigest) : s.stageDigest === undefined);
 }
 export function isManagedMcpAdmission(v: unknown, change: ManagedMcpChange): v is ManagedMcpAdmission {

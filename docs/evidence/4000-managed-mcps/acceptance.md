@@ -8,6 +8,8 @@ MCP validation is the native validator: no new command, URL, argument, environme
 
 The local and remote editors share pure controlled fields, without local PartDialog hooks in the remote flow. Untouched saved arguments retain embedded newlines when only metadata changes. Deliberately editing Arguments retains the existing one-per-line parser. The required Clubhouse MCP is read-only and cannot be copied, matching the native service. Dirty drafts and outstanding outcomes retain the original human lifetime and the existing busy locks.
 
+Descriptions follow the uncapped native metadata writers for MCPs, skills, instruction blocks and templates. Draft, private header/view, review-summary, skill-parser and human-editor validation impose no separate 2,000-character limit. Existing staging byte/session/expiry admission, control-envelope limits and native payload limits remain in force. The review regression creates a native-valid 2,001-character description for each kind and verifies remote availability; guard and human-save tests cover the same values without truncation.
+
 ## Risk-targeted proof
 
 - Native disposable catalog/config writers: read without cache warming or metadata writes, create/select, update without policy changes, native fork/back, partial committed catalog identity, revoke-before-agents.json-rename, retirement of only refused unpersisted selection and later local writes.
@@ -29,5 +31,7 @@ Live paired Windows/Linux runtime acceptance remains #4077. Disposable fixtures 
 After rebasing onto main with #4280 merged, all checks ran through the desktop gate with two workers and no file parallelism: 1,736 core tests across 15 files, 12 actual direct/reverse MCP and skills route tests (1,196 unrelated server cases intentionally filtered), and 167 Annex/load-sentinel/telemetry tests (two expected skips; six files passed and one skipped). This is 1,915 passing tests across the three batches. Typecheck passed. Lint passed for 33 changed TypeScript files (zero errors, 567 warnings).
 
 The native writer tests use the real settings-audit scope for paired-human create/update/fork, both corrupt-policy axes for fork and back-to-shared, and Windows rename-retry revocation followed by an independent local write. Telemetry tests cover every registered route plus exact grouped MCP templates with all identities templated and the fixed offset query pattern removed. The standalone candidate skill-policy review repro is archived outside the repository and is not part of this PR.
+
+The description-parity review fix passed 217 tests across 18 focused suites, typecheck, and lint for 18 changed TypeScript files (zero errors or warnings). This includes the exact independent-review MCP regression, one native 2,001-character regression for each other kind, private-header/review-summary checks and human save controls.
 
 The staging baseline matches main at 376 unclassified channels; only this IPC row is classified. All settings pins match LF-normalized hashes. One light self-review checked private source/hash binding, host-only field projection, aggregate admission and expiry, native persistence/authority fences, required built-in behavior and original-ID recovery.

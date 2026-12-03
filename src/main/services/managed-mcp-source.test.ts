@@ -189,3 +189,12 @@ it('revocation during a Windows rename retry preserves the original MCP selectio
     expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0]).toMatchObject({ mission: 'After retry refusal', managed: { mcps: [CLUBHOUSE_MCP_PART_ID, mcpId] } });
   } finally { Object.defineProperty(process, 'platform', platform); }
 });
+
+it('independent review repro: native-valid long MCP descriptions remain readable remotely', async () => {
+  const value = { ...draft, description: 'd'.repeat(2001) };
+  const created = await local.createPart({ ...value, content: { kind: 'mcp', ...value.content } });
+  expect((await local.getPart(created.id)).description).toBe(value.description);
+  // A native-valid saved MCP must remain available to remote read/fork/update.
+  const source = await prepare(target(created.id));
+  expect(source.part?.description).toBe(value.description);
+});
