@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from '../remote-management-authority';
 /**
  * Antigravity managed instructions (#3792). Antigravity reads the worktree's
  * `AGENTS.md`, which may hold the project's own text, so Clubhouse writes only
@@ -165,15 +166,19 @@ async function replaceIfUnchanged(file: string, expected: Buffer | null, next: B
   await withFileLock(file, async () => {
     if (!(await sameAs(file, expected))) throw changedRefused();
     if (next === null) {
+      assertRemoteManagementAuthority();
       await fsp.rm(file, { force: true });
       return;
     }
+    assertRemoteManagementAuthority();
     await fsp.mkdir(path.dirname(file), { recursive: true });
     const tmp = path.join(path.dirname(file), `.${path.basename(file)}.clubhouse-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
     try {
+      assertRemoteManagementAuthority();
       await fsp.writeFile(tmp, next, { flag: 'wx', ...(mode !== undefined && { mode }) });
       if (mode !== undefined && process.platform !== 'win32') await fsp.chmod(tmp, mode);
       if (!(await sameAs(file, expected))) throw changedRefused();
+      assertRemoteManagementAuthority();
       await fsp.rename(tmp, file);
     } catch (err) {
       await fsp.rm(tmp, { force: true });

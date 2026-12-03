@@ -1,3 +1,4 @@
+import { withRemoteManagementContinuation } from '../../remote-management-authority';
 import { requiredTemplateConsumerPolicy } from '../../managed-agents/template-consumer-policy';
 import { accessWithExecutionPolicy, hasExecutionPolicy, validateStoredExecutionPolicy } from '../../../../shared/execution-policy';
 /**
@@ -1089,7 +1090,7 @@ export function registerManagedTools(): void {
         if (!status.running) throw new ArgError(`${t.agentName} isn't running. It gets its setup when it next starts; restart_agent never wakes an agent.`);
         const now = optionalBoolean(args, 'now') === true;
         // No catalog grant: a restart writes no parts, and the spawn must not inherit one.
-        const restart = restartManagedAgent(t.project.path, t.agentId, {
+        const restart = withRemoteManagementContinuation(() => restartManagedAgent(t.project.path, t.agentId, {
           fresh: optionalBoolean(args, 'fresh'), whenTurnEnds: !now,
           authorize: async () => {
             const stableArgs = { ...args, project: t.project.path, agent: t.agentId };
@@ -1127,7 +1128,7 @@ export function registerManagedTools(): void {
               }
             }, { refresh });
           },
-        }).finally(stopListening);
+        })).finally(stopListening);
         delegated = true;
         const answer = (r: { resumed: boolean; noSession?: boolean }) => json({ status: 'restarted', resumed: r.resumed,
           ...(r.noSession && { note: 'There was no conversation to resume, so it started a new one.' }) });

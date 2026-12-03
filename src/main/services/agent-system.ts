@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, outsideRemoteManagementCall, RemoteManagementAuthorityError } from './remote-management-authority';
 import { getProviderRecovery, noteProviderRecovery, retireProviderAttempt } from './provider-recovery';
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
 import { takeHookSessionId } from './hook-session-ids';
@@ -329,6 +330,12 @@ function announceAwake(agentId: string): void {
 export const RESUME_BLOCKED_NOTICE = "That session kept failing every turn, so it isn't resumed. A new session started instead.";
 
 export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
+  const remote = captureRemoteManagementAuthority();
+  if (remote) {
+    remote();
+    const original = params.beforeCreate;
+    params = { ...params, beforeCreate: runtime => { original?.(runtime); remote(); } };
+  }
   assertGroupWakeRegistrationFence(params.groupWakeRegistration);
   // Quit and update close this before stopping runtimes (#2053).
   assertLaunchesOpen();
@@ -974,26 +981,26 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
         if (mcpPort <= 0) delete spawnEnv.CLUBHOUSE_MCP_PORT;
         noteSpawnKind(params.agentId, params.kind);
         assertLaunchesOpen();
-        await tel.step('clubhouse.headless.spawn', () => headlessManager.spawnHeadless(
+        await tel.step('clubhouse.headless.spawn', () => outsideRemoteManagementCall(() => headlessManager.spawnHeadless(
           params.agentId,
           params.cwd,
           headlessBin,
           headlessArgs,
           spawnEnv,
           headlessResult.outputKind || 'stream-json',
-          (exitAgentId) => {
+          (exitAgentId) => outsideRemoteManagementCall(() => {
             configPipeline.restoreForAgent(exitAgentId);
             if (params.kind !== 'durable') bindingManager.unbindAgent(exitAgentId);
             untrackAgent(exitAgentId);
             takeKillRequest(exitAgentId);
-          },
+          }),
           commandPrefix,
           headlessResult.createEventNormalizer,
           // The caller's fence, after the spawn's own awaits and just before the process starts (#3613).
           params.beforeCreate,
           quickRun ? observeQuickRuntime : undefined,
           { provider: provider.id, ...(params.model && { model: params.model }), ...(params.effort && { effort: params.effort }) },
-        ));
+        )));
         facts.noPid = !headlessManager.hasPid(params.agentId);
         announceAwake(params.agentId);
         return;
@@ -1319,7 +1326,7 @@ async function spawnPtyAgent(
     // Freeze PATH/symlink resolution to the exact installed binary that supplied flag evidence.
     binary = managed.binary;
   }
-  const spawnArgs: Parameters<typeof ptyManager.spawn> = [params.agentId, params.cwd, binary, args, spawnEnv, (exitAgentId, exitCode, buffer, killed) => {
+  const spawnArgs: Parameters<typeof ptyManager.spawn> = [params.agentId, params.cwd, binary, args, spawnEnv, (exitAgentId, exitCode, buffer, killed) => outsideRemoteManagementCall(() => {
     reportRecovery('terminal_closed');
     if (managed) {
       void managed.exited().catch(() => {
@@ -1341,9 +1348,9 @@ async function spawnPtyAgent(
       });
       if (capture) trackSessionCapture(exitAgentId, capture);
     }
-  }, commandPrefix];
+  }), commandPrefix];
   if (managed || params.beforeCreate || params.onRuntimeCreated) spawnArgs.push({
-    beforeCreate: () => { assertLaunchesOpen(); managed?.assertCanCreate(); params.beforeCreate?.(); },
+    beforeCreate: () => { assertRemoteManagementAuthority(); assertLaunchesOpen(); managed?.assertCanCreate(); params.beforeCreate?.(); },
     onCreated: (identity: string) => { createdIdentity = identity; params.onRuntimeCreated?.(identity); },
     onObservedExit: () => { managedExitConfirmed = true; },
   });
@@ -1361,10 +1368,10 @@ async function spawnPtyAgent(
     const inputs = captureFederationInputs();
     rollbackAssignment = await activateLocalCausalInput(params.agentId, inputs);
     federation = prepareFederationInputs(params.agentId, inputs);
-    await tel.step('clubhouse.pty.spawn', () => withErrorType('pty_spawn_failed', () => ptyManager.spawn(...spawnArgs)));
+    await tel.step('clubhouse.pty.spawn', () => withErrorType('pty_spawn_failed', () => outsideRemoteManagementCall(() => ptyManager.spawn(...spawnArgs))));
     reportRecovery(ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_closed');
     if (provider.id === ANTIGRAVITY_PROVIDER_ID) {
-      void enforceAntigravityBridgeIdentity(params.agentId, nonce, spawnedAt).catch((err: unknown) => {
+      void outsideRemoteManagementCall(() => enforceAntigravityBridgeIdentity(params.agentId, nonce, spawnedAt)).catch((err: unknown) => {
         // The check itself failed: fail closed, as if the bridge never authenticated,
         // unless a newer run (new nonce) has replaced this one.
         appLog('core:mcp', 'error', 'Antigravity bridge identity check failed; stopping the run', {
@@ -1618,6 +1625,7 @@ export async function killAgent(
   trigger: 'user' | 'agent_tool' = 'user',
   opts: KillAgentOptions = {},
 ): Promise<void> {
+  assertRemoteManagementAuthority();
   opts.beforeStop?.();
   appLog('core:agent', 'info', 'Killing agent', { meta: { agentId, trigger, waitForExit: opts.waitForExit === true } });
   agentKillRequested(agentId, trigger);
@@ -1628,11 +1636,13 @@ export async function killAgent(
   try {
     // A chat start in progress is cancelled (and its runtime stopped) here.
     if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure })) return;
+    assertRemoteManagementAuthority();
     opts.beforeStop?.();
     const tracked = agentRegistry.get(agentId);
 
     if (tracked?.runtime === 'chat' || isChatAgent(agentId)) {
       const runtime = getAgentRuntime(agentId);
+      assertRemoteManagementAuthority();
       opts.beforeStop?.();
       // Subscribe to this runtime before stop: an already-ending chat can
       // resolve stop before its onEnded cleanup registers sleep/history writes.
@@ -1648,6 +1658,7 @@ export async function killAgent(
       return;
     }
     if (tracked?.runtime === 'headless' || (!tracked && headlessManager.isHeadless(agentId))) {
+      assertRemoteManagementAuthority();
       opts.beforeStop?.();
       const exited = opts.waitForExit && headlessManager.isHeadless(agentId) ? waitForAgentExit(agentId) : undefined;
       if (!exited) untrackAgent(agentId);
@@ -1660,6 +1671,7 @@ export async function killAgent(
       return;
     }
     const exitCmd = opts.exitCommand ?? (await resolveOrchestrator(projectPath, tracked?.orchestrator || orchestrator)).getExitCommand();
+    assertRemoteManagementAuthority();
     opts.beforeStop?.();
     const exited = opts.waitForExit && ptyManager.isRunning(agentId) ? waitForAgentExit(agentId) : undefined;
     ptyManager.gracefulKill(agentId, exitCmd);
@@ -1671,7 +1683,7 @@ export async function killAgent(
     appLog('core:agent', 'warn', 'killAgent failed (process may already be dead)', {
       meta: { agentId, error: err instanceof Error ? err.message : String(err) },
     });
-    if (opts.throwOnFailure || opts.beforeStop) throw err;
+    if (opts.throwOnFailure || opts.beforeStop || err instanceof RemoteManagementAuthorityError) throw err;
   }
 }
 

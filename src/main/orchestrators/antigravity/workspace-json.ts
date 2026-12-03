@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from '../../services/remote-management-authority';
 /**
  * Receipt-owned edits of Antigravity workspace JSON files (#3793, #3794):
  * `.agents/mcp_config.json` (mcp-config.ts) and `.agents/hooks.json`.
@@ -403,8 +404,9 @@ async function readNoFollow(file: string, relFile: string): Promise<string | nul
 
 async function writeTemp(file: string, text: string, mode: number): Promise<string> {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.tmp.${randomUUID().slice(0, 8)}`);
+  assertRemoteManagementAuthority();
   const handle = await fsp.open(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | nofollow(), mode);
-  try { await handle.writeFile(text, 'utf-8'); }
+  try { assertRemoteManagementAuthority(); await handle.writeFile(text, 'utf-8'); }
   finally { await handle.close(); }
   return tmp;
 }
@@ -436,10 +438,11 @@ async function swapFile(
   try {
     if (expected === null) {
       if (tmp === null) return 'done';
-      try { return await linkOrConflict(tmp, file); }
+      try { assertRemoteManagementAuthority(); return await linkOrConflict(tmp, file); }
       catch (err) { throw new AntigravityWorkspaceError('write_failed', `${relFile}: the file system refused the write (${errCode(err)}); nothing was changed`); }
     }
     const aside = path.join(path.dirname(file), `.${path.basename(file)}.prev.${randomUUID().slice(0, 8)}`);
+    assertRemoteManagementAuthority();
     try { await fsp.rename(file, aside); }
     catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'conflict';
@@ -450,10 +453,12 @@ async function swapFile(
     try {
       const moved = await readNoFollow(aside, relFile);
       if (moved !== expected) outcome = 'conflict';
-      else if (tmp !== null) outcome = await linkOrConflict(tmp, file);
+      else if (tmp !== null) { assertRemoteManagementAuthority(); outcome = await linkOrConflict(tmp, file); }
       else {
         // Durable proof the delete compared clean, before the moved bytes go.
+        assertRemoteManagementAuthority();
         await onDeleteVerified();
+        assertRemoteManagementAuthority();
         outcome = 'done';
       }
     } catch (err) {
@@ -575,6 +580,7 @@ export async function transact(
     if (result === 'unchanged') return { file, changed: false, created: false, deleted: false };
     let createdDir = false;
     if (current === null && result.next !== null) {
+      assertRemoteManagementAuthority();
       try { await fsp.mkdir(dir); createdDir = true; }
       catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
       await safeTarget(worktree, relFile, options.home);

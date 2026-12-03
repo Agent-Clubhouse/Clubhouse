@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority, captureRemoteManagementAuthority } from './remote-management-authority';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -33,6 +34,7 @@ interface RepositoryImportMembership {
 
 async function getBaseDir(): Promise<string> {
   const dir = getBaseDirPath();
+  assertRemoteManagementAuthority();
   await fsp.mkdir(dir, { recursive: true });
   return dir;
 }
@@ -52,6 +54,7 @@ async function getQuarantinePath(): Promise<string> {
 
 async function getIconsDir(): Promise<string> {
   const dir = path.join(await getBaseDir(), 'project-icons');
+  assertRemoteManagementAuthority();
   await fsp.mkdir(dir, { recursive: true });
   return dir;
 }
@@ -562,6 +565,11 @@ async function writeStore(store: ProjectStoreV1, beforeCommit?: () => void): Pro
   return registryMutation(() => writeStoreInner(store, beforeCommit));
 }
 async function writeStoreInner(store: ProjectStoreV1, beforeCommit?: () => void): Promise<void> {
+  const remote = captureRemoteManagementAuthority();
+  const retirement = !!beforeCommit;
+  const original = beforeCommit;
+  if (remote) beforeCommit = () => { original?.(); remote(); };
+  beforeCommit?.();
   const storePath = await getStorePath();
   const backupPath = await getBackupPath();
 
@@ -571,6 +579,7 @@ async function writeStoreInner(store: ProjectStoreV1, beforeCommit?: () => void)
   // rotated, so invalid data can never clobber a healthy backup.
   if (await pathExists(storePath) && await isRotatableStore(storePath)) {
     try {
+      beforeCommit?.();
       await fsp.copyFile(storePath, backupPath);
     } catch {
       // Non-fatal — best-effort backup
@@ -582,12 +591,13 @@ async function writeStoreInner(store: ProjectStoreV1, beforeCommit?: () => void)
   const tmpPath = storePath + '.tmp.' + randomUUID().slice(0, 8);
   await persist.timed('projects', async () => {
     const body = JSON.stringify(store, null, 2);
-    if (beforeCommit) await fsp.writeFile(tmpPath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    beforeCommit?.();
+    if (retirement) await fsp.writeFile(tmpPath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     else await fsp.writeFile(tmpPath, body, 'utf-8');
-    // Only retirement adds these fences; ordinary registry callers retain their existing behavior.
-    const staged = beforeCommit ? retirementFileWitness(tmpPath, RETIREMENT_REGISTRY_MAX_BYTES) : undefined;
+    // Guarded callers retain their exact evidence through every native rename attempt.
+    const staged = retirement ? retirementFileWitness(tmpPath, RETIREMENT_REGISTRY_MAX_BYTES) : undefined;
     if (staged && !staged.bytes.equals(Buffer.from(body, 'utf8'))) throw new Error('Retirement registry staging changed.');
-    await renameStore(tmpPath, storePath, beforeCommit && (() => { staged!.check(); beforeCommit(); }));
+    await renameStore(tmpPath, storePath, beforeCommit && (() => { staged?.check(); beforeCommit(); }));
   });
 
   appLog('core:project-store', 'info', `Wrote ${store.projects.length} project(s) to disk`, {
@@ -1023,10 +1033,12 @@ export async function removeIconFile(projectId: string, keep?: string): Promise<
     const files = await fsp.readdir(iconsDir);
     for (const file of files) {
       if (file.startsWith(projectId + '.') && file !== keep) {
+        assertRemoteManagementAuthority();
         await fsp.unlink(path.join(iconsDir, file));
       }
     }
   } catch {
+    assertRemoteManagementAuthority();
     // icons dir may not exist yet
   }
 }
@@ -1066,6 +1078,7 @@ export async function writeIconFile(projectId: string, bytes: Uint8Array, extens
   const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 12);
   const filename = `${projectId}.${hash}.${extension}`;
   const iconsDir = await getIconsDir();
+  assertRemoteManagementAuthority();
   await fsp.writeFile(path.join(iconsDir, filename), bytes);
   await removeIconFile(projectId, filename);
   return filename;

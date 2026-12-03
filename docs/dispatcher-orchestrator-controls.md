@@ -204,6 +204,24 @@ service lifecycle and pairing before authenticated I/O, and publication commits
 check that guard again before the atomic rename. A delayed response or request
 from a removed pairing cannot label its endpoint as belonging to a later pairing.
 
+
+Remote management runs through the receiving Dispatcher's ordinary tools, grants
+and human approvals. Its original controller, pairing, local Dispatcher runtime
+and unpaused link remain required across handler waits, native file commits and
+rename retries. Observed revocation stays final for that call even if the link
+resumes. The call's authority scope closes at its response; only an explicitly
+owned restart continuation keeps it until the ordinary local restart finishes.
+No additional remote content, size or timing limits apply.
+
+Agent-cache writes retain the original authority with their exact field writers,
+including when another call drains the flush. Refusal retires only that writer's
+uncommitted changes and preserves later local edits. A new uncommitted record
+edited by another local writer stays fenced and pending for local inspection and
+explicit disposal; it is neither silently published nor discarded. Provider-file
+replacement keeps its original identity/content checks, and restoration of moved
+original bytes and recording an already completed effect remain truthful after a
+revocation. Partial effects are not reported as an all-or-nothing transaction.
+
 ## The network lead (#3351)
 
 Settings › Dispatcher has **Lead** on a computer that's in an Annex Network with

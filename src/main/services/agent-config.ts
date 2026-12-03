@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, remoteManagementPrecondition } from './remote-management-authority';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { validateExecutionPolicy, validateStoredExecutionPolicy } from '../../shared/execution-policy';
@@ -91,7 +92,7 @@ export function durableCreationPrecondition(): { prepare(): Promise<void>; check
 }
 
 function ensureCreationDirectory(dir: string): Promise<void> {
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   const scope = currentCreationGit();
   if (!scope) return ensureDir(dir);
   scope.assertConsent();
@@ -118,7 +119,7 @@ async function creationInsideGitRepo(projectPath: string): Promise<boolean> {
  * can come from another agent (#2221).
  */
 function execGitFileAsync(args: string[], cwd: string, maxBuffer?: number, signal?: AbortSignal): Promise<string> {
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   const git = currentCreationGit();
   if (git) return git.run(args, cwd, signal);
   return new Promise((resolve, reject) => {
@@ -130,7 +131,7 @@ function execGitFileAsync(args: string[], cwd: string, maxBuffer?: number, signa
 }
 
 async function ensureDir(dir: string): Promise<void> {
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   await fsp.mkdir(dir, { recursive: true });
 }
 
@@ -249,12 +250,18 @@ export async function ensureGitignore(projectPath: string, assertSafe?: () => vo
 
 // --- Write-back cache with dirty tracking and debounced flush ---
 
+function assertAgentMutationAuthority(): void {
+  assertHandoffControlAuthority();
+  assertRemoteManagementAuthority();
+}
+const AGENT_PRESENCE = '\0presence';
+
 interface AgentFieldWriter {
   revision: number; before: unknown; previous?: AgentFieldWriter; committed: boolean; retired: boolean;
 }
 interface PendingAgentPersistence {
   revision: number; precondition: SettingsCommitPrecondition; agentId: string; createdAt?: string;
-  fields: Map<string, AgentFieldWriter>; refused?: Error;
+  fields: Map<string, AgentFieldWriter>; refused?: Error; membershipConflict?: boolean;
 }
 interface AgentPersistenceMutation { precondition: SettingsCommitPrecondition; before: DurableAgentConfig; after: DurableAgentConfig }
 interface AgentFieldOwnership { snapshot: Map<string, DurableAgentConfig>; fields: Map<string, Map<string, AgentFieldWriter>> }
@@ -275,41 +282,56 @@ interface CacheEntry {
   persistence?: PendingAgentPersistence[];
   /** Allocated only while guarded mutations need per-field writer provenance. */
   fieldOwnership?: AgentFieldOwnership;
+  /** Allocated on the first remote read, before its caller can mutate shared rows.
+   * Updated for every accepted writer thereafter; contains no authority token. */
+  acceptedSnapshot?: Map<string, DurableAgentConfig>;
   /** Filesystem identity of the project directory (see projectIdentity). */
   identity?: string;
 }
 
 /** Track acceptance, including explicit same-value local saves. Retirement never infers ownership from values. */
-function recordAgentFieldWriters(entry: CacheEntry, mutation?: AgentPersistenceMutation, written?: { agentId: string; fields: readonly string[] }): void {
-  if (!entry.fieldOwnership && !mutation) return;
+function recordAgentFieldWriters(entry: CacheEntry, mutation?: AgentPersistenceMutation, written?: { agentId: string; fields: readonly string[] }, remote?: SettingsCommitPrecondition): void {
+  if (!entry.fieldOwnership && !mutation && !remote) {
+    if (entry.acceptedSnapshot) entry.acceptedSnapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
+    return;
+  }
   if (!entry.fieldOwnership) {
-    const snapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
-    snapshot.set(mutation!.before.id, structuredClone(mutation!.before));
+    const snapshot = entry.acceptedSnapshot ?? new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
+    if (mutation) snapshot.set(mutation.before.id, structuredClone(mutation.before));
     entry.fieldOwnership = { snapshot, fields: new Map() };
   }
   const state = entry.fieldOwnership;
-  const owned = new Map<string, AgentFieldWriter>();
-  for (const agent of entry.agents) {
-    const before = state.snapshot.get(agent.id);
-    const identityChanged = !before || before.createdAt !== agent.createdAt;
-    const names = new Set([...Object.keys(before ?? {}), ...Object.keys(agent), ...(written?.agentId === agent.id ? written.fields : [])]);
-    const named = new Set(written?.agentId === agent.id ? written.fields : []);
-    let fields = state.fields.get(agent.id);
-    if (!fields) { fields = new Map(); state.fields.set(agent.id, fields); }
+  const current = new Map(entry.agents.map(agent => [agent.id, agent]));
+  for (const id of new Set([...state.snapshot.keys(), ...current.keys()])) {
+    const before = state.snapshot.get(id), agent = current.get(id);
+    const identityChanged = before?.createdAt !== agent?.createdAt || !!before !== !!agent;
+    const names = new Set([...Object.keys(before ?? {}), ...Object.keys(agent ?? {}), ...(written?.agentId === id ? written.fields : [])]);
+    const named = new Set(written?.agentId === id ? written.fields : []);
+    let fields = state.fields.get(id);
+    if (!fields) { fields = new Map(); state.fields.set(id, fields); }
+    if (identityChanged) names.add(AGENT_PRESENCE);
+    const ordinaryOwned = new Map<string, AgentFieldWriter>(), remoteOwned = new Map<string, AgentFieldWriter>();
     for (const name of names) {
       const key = name as keyof DurableAgentConfig;
-      if (!identityChanged && !named.has(name) && JSON.stringify(before?.[key]) === JSON.stringify(agent[key])) continue;
-      const guarded = mutation?.after.id === agent.id && (named.has(name)
+      if (name !== AGENT_PRESENCE && !identityChanged && !named.has(name) && JSON.stringify(before?.[key]) === JSON.stringify(agent?.[key])) continue;
+      const guarded = mutation?.after.id === id && (named.has(name)
         || JSON.stringify(mutation.before[key]) !== JSON.stringify(mutation.after[key]));
       const writer: AgentFieldWriter = { revision: entry.revision,
-        before: structuredClone(before?.[key]), previous: guarded && !identityChanged ? fields.get(name) : undefined, committed: false, retired: false };
+        before: structuredClone(name === AGENT_PRESENCE ? before && { agent: before, index: [...state.snapshot.keys()].indexOf(id) } : before?.[key]),
+        previous: (guarded || remote) && !identityChanged ? fields.get(name) : undefined, committed: false, retired: false };
       fields.set(name, writer);
-      if (guarded) owned.set(name, writer);
+      if (guarded) ordinaryOwned.set(name, writer);
+      if (remote) remoteOwned.set(name, writer);
     }
+    const add = (precondition: SettingsCommitPrecondition, owned: Map<string, AgentFieldWriter>) => {
+      if (owned.size || precondition === mutation?.precondition) (entry.persistence ??= []).push({ revision: entry.revision, precondition,
+        agentId: id, createdAt: (agent ?? before)?.createdAt, fields: owned });
+    };
+    if (mutation?.after.id === id) add(mutation.precondition, ordinaryOwned);
+    if (remote) add(remote, remoteOwned);
   }
   state.snapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
-  if (mutation) (entry.persistence ??= []).push({ revision: entry.revision, precondition: mutation.precondition,
-    agentId: mutation.after.id, createdAt: mutation.after.createdAt, fields: owned });
+  if (entry.acceptedSnapshot) entry.acceptedSnapshot = state.snapshot;
 }
 
 /** Discard only fields whose last-writer receipt is still this refused operation's. */
@@ -320,9 +342,38 @@ function retireRefusedAgentChanges(projectPath: string, entry: CacheEntry): void
   for (const row of refused) for (const writer of row.fields.values()) if (!writer.committed) writer.retired = true;
   let changed = false;
   for (const row of refused.reverse()) {
-    const agent = entry.agentsById.get(row.agentId), fields = state.fields.get(row.agentId);
-    if (!agent || agent.createdAt !== row.createdAt || !fields) continue;
+    let agent = entry.agentsById.get(row.agentId);
+    const fields = state.fields.get(row.agentId);
+    if (!fields || (agent && agent.createdAt !== row.createdAt)) continue;
+    const presence = row.fields.get(AGENT_PRESENCE);
+    if (presence && !presence.committed && fields.get(AGENT_PRESENCE) === presence) {
+      const original = presence.before as { agent: DurableAgentConfig; index: number } | undefined;
+      if (!original) {
+        const locallyEdited = agent && [...Object.keys(agent)].some(name => fields.get(name) !== row.fields.get(name));
+        if (locallyEdited) {
+          // Never publish an unauthorized creation or discard another writer's
+          // edits to it. Keep this conflict fenced until local disposal removes
+          // the uncommitted record; unrelated records remain intact.
+          row.membershipConflict = true;
+          row.refused = new Error('Remote creation authority ended while another writer edited its uncommitted record. Its local edits remain pending; inspect the record locally before disposing it. No record was published.');
+          entry.persistence!.push(row);
+          continue;
+        }
+        entry.agents = entry.agents.filter(value => value !== agent);
+        entry.agentsById.delete(row.agentId);
+        changed = true;
+        continue;
+      }
+      if (!agent) {
+        agent = structuredClone(original.agent);
+        entry.agents.splice(Math.min(original.index, entry.agents.length), 0, agent);
+        entry.agentsById.set(agent.id, agent);
+        changed = true;
+      }
+    }
+    if (!agent) continue;
     for (const [name, writer] of row.fields) {
+      if (name === AGENT_PRESENCE) continue;
       if (writer.committed || fields.get(name) !== writer) continue;
       let value = writer.before, previous = writer.previous;
       // An overwritten, refused ancestor must not resurrect when its later guarded writer retires.
@@ -335,6 +386,7 @@ function retireRefusedAgentChanges(projectPath: string, entry: CacheEntry): void
     }
   }
   state.snapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
+  if (entry.acceptedSnapshot) entry.acceptedSnapshot = state.snapshot;
   if (!entry.persistence.length) delete entry.fieldOwnership;
   entry.dirty = JSON.stringify(entry.agents) !== entry.diskSnapshot;
   if (changed) { entry.revision++; notifyAgentConfigChanged(projectPath); }
@@ -904,7 +956,7 @@ const AGENTS_RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 async function renameAgentsFile(from: string, to: string, beforeRename: () => void | Promise<void>, commitCheck?: () => void): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     await beforeRename();
-    assertHandoffControlAuthority();
+    assertAgentMutationAuthority();
     commitCheck?.();
     try {
       await fsp.rename(from, to);
@@ -1244,6 +1296,8 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     catch (error) { return refuse(row, error); }
   };
   const flushPromise = (async () => {
+    // A locally disposed conflicted creation no longer has anything to publish.
+    if (entry.persistence?.some(row => row.membershipConflict)) retireRefusedAgentChanges(projectPath, entry);
     for (const row of [...entry.persistence ?? []]) checkGuard(row);
     // Share a queued flush with other mutations/barriers in this event-loop turn.
     // pendingFlush is installed before yielding; every waiter still awaits disk.
@@ -1359,6 +1413,12 @@ function scheduleFlush(projectPath: string, entry: CacheEntry, delay = FLUSH_DEL
   }, delay);
 }
 
+function exposeAgents(entry: CacheEntry): DurableAgentConfig[] {
+  if (captureRemoteManagementAuthority() && !entry.acceptedSnapshot) {
+    entry.acceptedSnapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
+  }
+  return entry.agents;
+}
 async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
   let entry = configCache.get(projectPath);
   if (!entry) {
@@ -1367,7 +1427,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
     const diskAgents = disk.agents;
     // A concurrent read may have populated the cache while we were awaiting.
     const existing = configCache.get(projectPath);
-    if (existing) return existing.agents;
+    if (existing) return exposeAgents(existing);
 
     const reassignment = reassignForeignAgentIds(projectPath, identity, diskAgents);
     const agents = reassignment?.agents ?? diskAgents;
@@ -1408,11 +1468,12 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
       }
     }
   }
-  return entry.agents;
+  return exposeAgents(entry);
 }
 
 async function writeAgents(projectPath: string, agents: DurableAgentConfig[], deferFlush = false, accepted?: () => void, persistence?: AgentPersistenceMutation, written?: { agentId: string; fields: readonly string[] }): Promise<void> {
   assertHandoffControlAuthority();
+  const remote = remoteManagementPrecondition();
   let entry = configCache.get(projectPath);
   if (!entry) {
     entry = {
@@ -1448,10 +1509,13 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
   if (entry.identity) syncAgentIdClaims(entry.identity, agents);
   entry.revision++;
   entry.dirty = true;
-  recordAgentFieldWriters(entry, persistence, written);
+  recordAgentFieldWriters(entry, persistence, written, remote);
   try { accepted?.(); } catch { /* telemetry-exempt: a private observer cannot reinterpret accepted native cache state. */ }
   if (!deferFlush) scheduleFlush(projectPath, entry);
   notifyAgentConfigChanged(projectPath);
+  // The remote tool must keep its bounded scope until its own accepted revision
+  // reaches disk. Shared/unscoped flushes retain every original row precondition.
+  if (remote) await flushEntry(projectPath, entry);
 }
 
 /** Called with the project path after a project's agent list may have changed. */
@@ -2957,13 +3021,13 @@ async function mutateAgentRecord(
   const scope = currentCreationGit();
   // Import preparation can invalidate a clean cache; load the mutation snapshot afterward.
   if (scope) await scope.assertCurrent();
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
   if (!agent) return null;
   scope?.assertConsent();
   scope?.assertFilesystem();
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   const before = scope ? cloneAgent(agent) : undefined;
   fn(agent);
   await writeCreationMutation(projectPath, agents, agent, before, activeCreations.get(agentId)?.deferWritesUntilReady);
@@ -2972,6 +3036,7 @@ async function mutateAgentRecord(
 }
 
 async function removeAgentRecord(projectPath: string, agentId: string): Promise<void> {
+  assertAgentMutationAuthority();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   if (!agentsById.has(agentId)) return;
   await writeAgents(projectPath, agents.filter((a) => a.id !== agentId));
@@ -3081,8 +3146,9 @@ async function cleanupPartialWorktree(
       }
     }
     try {
-      assertHandoffControlAuthority();
-      await fsp.rm(part.wtPath, { recursive: true, force: true });
+      assertAgentMutationAuthority();
+      assertRemoteManagementAuthority();
+    await fsp.rm(part.wtPath, { recursive: true, force: true });
     } catch {
       // telemetry-exempt: best-effort cleanup; the creation's own failure is what gets reported.
     }
@@ -3202,14 +3268,14 @@ export async function beginDurableCreation(
   const parentAgents = parentProject ? await readAgents(parentProject) : undefined;
 
   await currentCreationGit()?.assertCurrent();
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   await ensureCreationDirectory(clubhouseDir(projectPath));
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   // The Dispatcher's folder is no repo, so it needs no exclude (#2535). An imported checkout
   // got the managed .gitignore block when it was registered, and its Git runs under the importer's
   // pin, so it is left alone. Anywhere else the repository's own exclude file protects Clubhouse's
   // local files; agent creation never edits a tracked .gitignore (#3623).
-  if (!isDispatcherPath(projectPath) && !currentCreationGit()) await ensureLocalExcludes(projectPath, assertHandoffControlAuthority);
+  if (!isDispatcherPath(projectPath) && !currentCreationGit()) await ensureLocalExcludes(projectPath, assertAgentMutationAuthority);
 
   // Access (#2761): the caller's level, else the app's Default access.
   const access = accessForNewAgent(params, projectPath);
@@ -3219,7 +3285,7 @@ export async function beginDurableCreation(
 
   // From here until the record is in the cache there is no await, so two
   // creations in this process cannot both claim the same folder or branch.
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   const parentAgentId = params.parentAgentId;
   const problem = creationProblem(projectPath, plan, agents, folderOnDisk, parentAgentId, parentAgents ?? agents);
   if (problem) throw problem;
@@ -3317,10 +3383,10 @@ async function claimAgentFolder(wtPath: string, folder: string): Promise<true> {
   const scope = currentCreationGit();
   const parent = path.dirname(wtPath);
   await ensureCreationDirectory(parent);
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   const identity = scope ? fs.lstatSync(parent) : undefined;
   if (scope) await scope.assertCurrent();
-  assertHandoffControlAuthority();
+  assertAgentMutationAuthority();
   try {
     if (scope) {
       scope.assertConsent();
@@ -3354,7 +3420,7 @@ async function runDurableCreation(
     if (options.emitEvents) emitCreationEvent(projectPath, id, stage, startMs, config, reason);
   };
   const checkCancelled = () => {
-    assertHandoffControlAuthority();
+    assertAgentMutationAuthority();
     if (signal.aborted) throw new DurableCreationCancelledError();
   };
   /** Update the record; a missing record means it was removed mid-create. */
@@ -3561,6 +3627,7 @@ async function runDurableCreation(
 async function stopDurableCreation(projectPath: string, agentId: string): Promise<boolean> {
   const active = activeCreations.get(agentId);
   if (!active || path.resolve(active.projectPath) !== path.resolve(projectPath)) return false;
+  assertRemoteManagementAuthority();
   active.controller.abort();
   await active.settled;
   return true;
@@ -3743,7 +3810,7 @@ async function renameDurableGuardedInner(projectPath: string, agentId: string, n
   const agent = agentsById.get(agentId);
   if (!agent) return;
   agent.name = newName;
-  await writeAgents(projectPath, agents);
+  await writeAgents(projectPath, agents, false, undefined, undefined, { agentId, fields: ['name'] });
 }
 
 async function updateDurableInner(
@@ -3773,7 +3840,7 @@ async function updateDurableInner(
       delete agent.icon;
     }
   }
-  await writeAgents(projectPath, agents);
+  await writeAgents(projectPath, agents, false, undefined, undefined, { agentId, fields: [...Object.keys(updates), ...(updates.emoji ? ['icon'] : [])] });
   await auditChanges('agent', 'agent', agentId, auditBefore, pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG), AGENT_IDENTITY_AUDIT_CATALOG);
 }
 
@@ -3817,6 +3884,7 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   forgetDelivery(agentId);
   if (!legacy) await releaseForeignHelpersOf(projectPath, agentId, progress);
   // Its chat can't be opened any more, so nothing can show its images (#2828).
+  assertRemoteManagementAuthority();
   await removeAgentChatMedia(agentId);
   stillCurrent?.(); progress?.finished();
   if (branch) report?.(branch);
@@ -3865,6 +3933,7 @@ async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfi
     await assertDeleteReview(projectPath, agentId);
     legacy?.beforeEffect(projectPath, agentId);
     noteDeleteReviewEffect();
+    assertRemoteManagementAuthority();
     await fsp.rm(worktreePath, { recursive: true, force: true });
     legacy?.observe();
   }
@@ -5185,6 +5254,7 @@ export async function resolveHelpersForDelete(
 async function getAgentIconsDir(): Promise<string> {
   const dirName = app.isPackaged ? '.clubhouse' : '.clubhouse-dev';
   const dir = path.join(app.getPath('home'), dirName, 'agent-icons');
+  assertRemoteManagementAuthority();
   await fsp.mkdir(dir, { recursive: true });
   return dir;
 }
@@ -5220,7 +5290,9 @@ export async function saveAgentIcon(projectPath: string, agentId: string, dataUr
 export async function writeAgentIconFile(agentId: string, bytes: Uint8Array, extension: string): Promise<string> {
   const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
   const filename = `${agentId}.${hash}.${extension}`;
-  await fsp.writeFile(path.join(await getAgentIconsDir(), filename), bytes);
+  const destination = path.join(await getAgentIconsDir(), filename);
+  assertRemoteManagementAuthority();
+  await fsp.writeFile(destination, bytes);
   await removeAgentIconFile(agentId, filename);
   return filename;
 }
@@ -5252,10 +5324,12 @@ export async function removeAgentIconFile(agentId: string, keep?: string): Promi
     const files = await fsp.readdir(iconsDir);
     for (const file of files) {
       if (file.startsWith(agentId + '.') && file !== keep) {
+        assertRemoteManagementAuthority();
         await fsp.unlink(path.join(iconsDir, file));
       }
     }
   } catch {
+    assertRemoteManagementAuthority();
     // icons dir may not exist yet
   }
 }

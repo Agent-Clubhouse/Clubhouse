@@ -1,3 +1,4 @@
+import { captureRemoteManagementAuthority, outsideRemoteManagementCall } from '../remote-management-authority';
 import { copilotProtocolRecovery } from '../../chat/copilot/compatibility';
 import { assertExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import { LogRedactor } from '../../../shared/log-redaction';
@@ -376,6 +377,12 @@ export async function tryStartChatAgent(
   onStarting?: () => void,
   facts: ChatStartFacts = { attempts: [] },
 ): Promise<ChatStartResult> {
+  const remote = captureRemoteManagementAuthority();
+  if (remote) {
+    remote();
+    const original = params.beforeCreate;
+    params = { ...params, beforeCreate: runtime => { original?.(runtime); remote(); } };
+  }
   // Durable agents get chat; quick agents stay fire-and-forget unless someone
   // started them to talk to (from a phone), when they follow the same setting.
   if (params.kind !== 'durable' && !(params.kind === 'quick' && params.interactive)) return 'terminal';
@@ -696,7 +703,7 @@ async function runChatStart(
         recordSessionCapture({ orchestrator: provider.id, agentId: params.agentId, runtime: 'chat', result, source: 'provider_reported', exitCode });
       };
       // Tracked so quit and update wait for it before the final config flush (#2053).
-      trackSessionCapture(params.agentId, touchSessionEntry(params.projectPath, params.agentId, id, provider.id).then(() => captured('captured'), (err) => {
+      trackSessionCapture(params.agentId, outsideRemoteManagementCall(() => touchSessionEntry(params.projectPath, params.agentId, id, provider.id)).then(() => captured('captured'), (err) => {
         appLog('core:chat', 'warn', 'Failed to persist native session id', {
           meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
         });
@@ -705,7 +712,7 @@ async function runChatStart(
       }));
     };
     let stopIdleWatch = () => {};
-    const cleanup = (reason: SessionEndReason, exitCode: number) => {
+    const cleanup = (reason: SessionEndReason, exitCode: number) => outsideRemoteManagementCall(() => {
       stopIdleWatch();
       // The session's last activity is when it ended.
       const nativeId = runtime.getNativeSessionId();
@@ -719,7 +726,7 @@ async function runChatStart(
       if (sleep) trackSessionCapture(params.agentId, recordSleep(params.projectPath, params.agentId, sleep));
       recordBreadcrumb(exitCode === 0 ? 'event' : 'error', `chat.ended.${codePart(reason)}`, exitCode);
       broadcastAgentExit(params.agentId, exitCode);
-    };
+    });
 
     const runtime: ChatAgentRuntime = new ChatAgentRuntime({
       agentId: params.agentId,
@@ -832,7 +839,7 @@ async function runChatStart(
     setAgentIdleSleep(params.agentId, durableConfig?.idleSleep);
     stopIdleWatch = onAgentIdleSleepChange(params.agentId, () => runtime.idleTimeoutChanged());
     try {
-      await runtime.start(params.mission, params.missionRouted);
+      await outsideRemoteManagementCall(() => runtime.start(params.mission, params.missionRouted));
       try { params.observeStarted?.(runtime); }
       catch { /* telemetry-exempt: read-only display observations never affect runtime lifecycle. */ }
       if (resumeResult) recordResumeOutcome(provider.id, params.agentId, resumeResult, 'chat');

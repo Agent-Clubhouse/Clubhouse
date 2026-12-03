@@ -2354,3 +2354,35 @@ describe('peekProjectsChecked (D99)', () => {
     expect(await peekProjectsChecked()).toEqual({ projects: [], readable: false });
   });
 });
+
+import { withRemoteManagementAuthority } from './remote-management-authority';
+describe('remote management registry commits', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockStoreFile({ version: 1, projects: [{ id: 'proj_remote', name: 'Original', path: path.join(os.tmpdir(), 'remote-project') }] });
+    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
+    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
+    vi.mocked(fsp.rename).mockResolvedValue(undefined);
+  });
+  it('refuses after staging and leaves an ordinary caller able to write', async () => {
+    let live = true;
+    vi.mocked(fsp.writeFile).mockImplementationOnce(async () => { live = false; });
+    await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+      () => update('proj_remote', { displayName: 'Remote' }))).rejects.toThrow('remote revoked');
+    expect(fsp.rename).not.toHaveBeenCalled();
+    await update('proj_remote', { displayName: 'Local' });
+    expect(fsp.rename).toHaveBeenCalledTimes(1);
+  });
+  it('rechecks after a Windows rename retry wait', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    let live = true;
+    vi.mocked(fsp.rename).mockImplementationOnce(async () => { live = false; throw Object.assign(new Error('sharing violation'), { code: 'EPERM' }); });
+    try {
+      await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+        () => update('proj_remote', { displayName: 'Remote' }))).rejects.toThrow('remote revoked');
+      expect(fsp.rename).toHaveBeenCalledTimes(1);
+    } finally { Object.defineProperty(process, 'platform', platform); }
+  });
+});
