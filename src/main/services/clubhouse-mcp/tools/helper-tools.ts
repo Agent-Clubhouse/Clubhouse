@@ -1287,7 +1287,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
   if (helper.creation) {
     throw new HelperToolError(helper.creation.state === 'creating'
       ? `${helper.name} is still being created. You will get a message when it has started.`
-      : `${helper.name} failed to create: ${helper.creation.reason ?? 'unknown reason'}`);
+      : `${helper.name} failed to create earlier (${helper.creation.reason ?? 'unknown reason'}). Nothing was retried. Dispose this helper with dispose_helper, then call start_helper again.`);
   }
   if (spawning.has(helper.id)) {
     return jsonResult({

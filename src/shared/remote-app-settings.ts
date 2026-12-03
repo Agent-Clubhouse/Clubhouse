@@ -19,6 +19,8 @@ export const REMOTE_APP_SETTING_DEFINITIONS = [
   { key: 'telemetry.azure.enabled', label: 'Application Insights export', group: 'Telemetry', kind: 'boolean' },
   { key: 'telemetry.otlp.enabled', label: 'OTLP export', group: 'Telemetry', kind: 'boolean' },
   { key: 'telemetry.framebriar.enabled', label: 'Developer telemetry export', group: 'Telemetry', kind: 'boolean' },
+  { key: 'update.autoUpdate', label: 'Automatic updates', group: 'Updates', kind: 'boolean' },
+  { key: 'update.previewChannel', label: 'Preview channel', group: 'Updates', kind: 'boolean' },
   { key: 'app.restart', label: 'Restart Clubhouse', group: 'App', kind: 'action' },
   { key: 'annex.reset', label: 'Reset Annex Network', group: 'Annex', kind: 'action' },
 ] as const;
