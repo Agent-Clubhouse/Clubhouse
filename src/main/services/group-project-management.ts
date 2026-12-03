@@ -1,5 +1,6 @@
 /** Shared management entry points for the directory and MCP (#3617). */
 import type { GroupProjectCreateOptions } from '../../shared/group-project-types';
+import { assertGroupWriteCurrent, currentGroupWriteScope } from './group-project-write-authority';
 import { groupProjectHost } from './group-project-host';
 import { beginAutoJoin, releaseMembershipBindings } from './group-project-membership';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
@@ -10,6 +11,11 @@ import * as annexEventBus from './annex-event-bus';
 export async function createManagedGroupProject(name: string, options?: GroupProjectCreateOptions) {
   const project = await groupProjectHost.create(name, options);
   await beginAutoJoin(project.id);
+  assertGroupWriteCurrent(project.id);
+  const scope = currentGroupWriteScope(project.id);
+  if (scope?.creation) {
+    await groupProjectHost.publishCreation(project.id);
+  }
   annexEventBus.emitGroupProjectChanged('created', project);
   return project;
 }

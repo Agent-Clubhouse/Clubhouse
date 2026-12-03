@@ -108,6 +108,7 @@ export function createManagedStateStore(dir: string = managedStateDir()): Manage
   }
 
   async function save(state: ManagedState, precondition?: SettingsCommitPrecondition): Promise<void> {
+    if (precondition) { await precondition.prepare(); precondition.check(); }
     await fsp.mkdir(dir, { recursive: true });
     if (precondition) { await replaceFile(file, JSON.stringify(state, null, 2), undefined, precondition); return; }
     const tmp = `${file}.${randomUUID()}.tmp`;

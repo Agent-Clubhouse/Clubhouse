@@ -56,6 +56,7 @@ vi.mock('../../src/main/services/annex-network-profile', async (importOriginal) 
   annexNetworkProfile: () => ({ host: '127.0.0.1', advertise: false }),
 }));
 vi.mock('../../src/main/services/project-store', () => ({
+  projectRegistryMutationState: () => ({ generation: 0, pending: false }),
   list: async () => {
     // Here because a build carries on without a canvas it can't read, but not without its projects.
     if (H.fault === 'fail') {
@@ -76,6 +77,10 @@ vi.mock('../../src/main/services/project-store', () => ({
   },
 }));
 vi.mock('../../src/main/services/agent-config', () => ({
+  // These protocol fixtures have no native agent cache or persistence lease.
+  peekCachedDurableConfigs: () => ({ state: 'unloaded', current: () => true }),
+  readDurableRegistrationLease: async () => null,
+  flushAgentConfig: async () => {},
   peekDurableConfigs: async (projectPath: string) => (await import('../../src/main/services/agent-config')).listDurable(projectPath),
   listDurable: async (projectPath: string) => Array.from({ length: H.agentsPerProject }, (_, a) => ({
     id: `durable_${projectPath.slice(-1)}_${a}`, name: `agent-${a}`, color: 'indigo', createdAt: '2026-01-01T00:00:00.000Z',

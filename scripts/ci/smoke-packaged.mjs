@@ -1,4 +1,4 @@
-// Hosted Windows only: execute the real hardened package, never the dev entry.
+// Hosted Linux/Windows only: execute the real hardened package, never the dev entry.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,9 +10,9 @@ import { getCurrentFuseWire } from '@electron/fuses';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Hosted CI only');
-assert.equal(process.platform, 'win32');
+assert.ok(['linux', 'win32'].includes(process.platform));
 assert.equal(path.resolve(process.env.GITHUB_WORKSPACE || ''), root);
-const binary = path.join(root, 'out', `Clubhouse-win32-${process.arch}`, 'Clubhouse.exe');
+const binary = path.join(root, 'out', `Clubhouse-${process.platform}-${process.arch}`, process.platform === 'win32' ? 'Clubhouse.exe' : 'clubhouse');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const fuses = await getCurrentFuseWire(binary);
 // Fuse wire values are ASCII '0'/'1'. Do not modify the binary to test it.
@@ -25,7 +25,7 @@ seed('experimental-settings.json', { telemetry: false });
 seed('logging-settings.json', { enabled: true, minLogLevel: 'info', telemetryRecording: false });
 seed('annex-settings.json', { enabled: false, enableServer: false, enableClient: false });
 // Keep only basic display/runtime variables; never pass CI credentials to the app.
-const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA']
+const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'HOME', 'TMPDIR', 'DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'LANG']
   .filter(key => process.env[key]).map(key => [key, process.env[key]]));
 Object.assign(env, {
   CLUBHOUSE_USER_DATA: profile, CLUBHOUSE_DISABLE_AUTO_UPDATE: '1',
@@ -60,6 +60,9 @@ try {
   }
   assert.ok(runtime, 'No packaged runtime report within 30 seconds');
   assert.equal(runtime.packaged, true);
+  assert.equal(runtime.nativeFileSave?.loaded, true, 'Packaged Electron must load its owned native add-on');
+  assert.equal(runtime.nativeFileSave.apiVersion, 1);
+  assert.equal(runtime.nativeFileSave.compiledModuleAbi, Number(runtime.modules), 'Forge must rebuild against the packaged Electron headers');
   assert.equal(runtime.electron, pkg.devDependencies.electron);
   assert.match(runtime.node, /^\d+\.\d+\.\d+$/);
   assert.match(runtime.chrome, /^\d+\.\d+\.\d+\.\d+$/);
@@ -69,14 +72,17 @@ try {
   const evidence = {
     sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
     runtime, fuses, binarySha256: createHash('sha256').update(fs.readFileSync(binary)).digest('hex'),
-    scope: 'Actual packaged Windows startup; no renderer automation, Annex pairing or network probe',
+    scope: `Actual packaged ${process.platform} startup; no renderer automation, Annex pairing or network probe`,
   };
   fs.writeFileSync(path.join(output, 'runtime.json'), JSON.stringify(evidence, null, 2) + '\n');
   console.log(JSON.stringify(evidence, null, 2));
 } finally {
   if (child.pid) {
     // Target only this owned packaged process and its descendants, never an image name.
-    try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already exited */ }
+    try {
+      if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      else process.kill(-child.pid, 'SIGKILL');
+    } catch { /* already exited */ }
     await Promise.race([exited, pause(5000)]);
   }
   fs.writeFileSync(path.join(output, 'console.log'), consoleOutput);

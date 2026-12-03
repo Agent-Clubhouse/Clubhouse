@@ -53,7 +53,7 @@ export type MobileAgentState = 'creating' | 'failed' | 'starting' | 'running' | 
 
 const DEFAULT_ORCHESTRATOR = 'claude-code';
 /** agent.update settings read at spawn: everything but auto-sleep. */
-const SPAWN_SETTINGS = ['name', 'color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'contextWindow'] as const satisfies ReadonlyArray<keyof MobileAgentUpdate>;
+const SPAWN_SETTINGS = ['color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'contextWindow'] as const satisfies ReadonlyArray<keyof MobileAgentUpdate>;
 /** Shown when a spawn setting changes on an awake agent, as on the Settings card. */
 const LOCKED_DETAIL = 'Sleep the agent to change these';
 
@@ -367,7 +367,7 @@ export async function buildAgentSettings(
     /** Settings marked `sleeping` can change now. */
     sleeping: state === 'sleeping' || state === 'failed',
     settings: {
-      name: field(config.name, identity),
+      name: field(config.name, dispatcher ? 'never' : state === 'creating' ? 'sleeping' : 'always'),
       color: field(config.color, identity),
       emoji: field(config.emoji ?? null, identity),
       hasImageIcon: !!config.icon,
@@ -634,7 +634,7 @@ function patchedRecordKeys(updates: DurableConfigUpdates, identity: { name?: str
 
 /**
  * agent.update (#2452): the Settings card's rules. Auto-sleep changes at any
- * time; everything else is read at spawn, so it only changes while the agent
+ * time, as does the display name. Spawn settings only change while the agent
  * sleeps. Everything is checked before anything is written.
  */
 export async function updateMobileAgent(

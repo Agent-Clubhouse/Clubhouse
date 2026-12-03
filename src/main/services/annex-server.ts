@@ -1,3 +1,7 @@
+import { createAnnexManagedTemplates } from './annex-managed-templates-host';
+import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES } from '../../shared/remote-managed-templates';
+import { runMobileGroupCreate } from './mobile-group-create';
+import { MOBILE_GROUP_CREATE_CAPABILITY } from '../../shared/mobile-group-create';
 import { createAnnexGroupDelete } from './annex-group-delete-host';
 import { GROUP_DELETE_PREFIX, GROUP_DELETE_LIMITS } from '../../shared/remote-group-delete';
 import { createAnnexManagedParts } from './annex-managed-parts-host';
@@ -3783,6 +3787,7 @@ const agentInstructions = createAnnexAgentInstructions();
 const agentProviderSkills = createAnnexAgentProviderSkills();
 const managedSetup = createAnnexManagedSetup();
 const managedParts = createAnnexManagedParts();
+const managedTemplates = createAnnexManagedTemplates();
 const agentProviderMcp = createAnnexAgentProviderMcp();
 const agentPermissions = createAnnexAgentPermissions();
 const agentLaunchCatalog = createAnnexAgentLaunchCatalog();
@@ -3797,7 +3802,7 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'agent-launch-catalog' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3827,6 +3832,12 @@ const HOST_OPERATION_FEATURES: Record<'agent-launch-catalog' | 'managed-parts' |
     operations: managedParts.operations,
     read: (match, current, owner) => managedParts.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
+  },
+  'managed-templates': {
+    prefix: MANAGED_TEMPLATES_PREFIX, reviewBytes: MANAGED_TEMPLATES_BYTES, responseBytes: MANAGED_TEMPLATES_BYTES,
+    operations: managedTemplates.operations,
+    read: (match, current, owner) => managedTemplates.read(match[1] ? { templateId: decodeURIComponent(match[1]) } : {}, owner ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft', 'consumers']), target: match[1] ? { templateId: decodeURIComponent(match[1]) } : {} }),
   },
   'managed-setup': {
     prefix: MANAGED_SETUP_PREFIX, reviewBytes: MANAGED_SETUP_LIMITS.encodedBytes, responseBytes: MANAGED_SETUP_LIMITS.encodedBytes,
@@ -5827,6 +5838,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     ...(patchReady && { deleteSavePatch: DELETE_PATCH_CAPABILITY }),
     appSettings: { version: 1, path: '/api/v1/app/settings', writes: ['richChatContent', ...REMOTE_APP_SETTING_DEFINITIONS.map((row) => row.key)] },
     groupRoles: { version: 1, capability: HUMAN_GROUP_ROLES_CAPABILITY, path: '/api/v1/group-projects/{groupProjectId}/roles', outcomePath: '/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}', localDesktopOnly: true },
+    groupCreate: { version: 1, capability: MOBILE_GROUP_CREATE_CAPABILITY, command: 'group.create', submitPath: '/api/v1/mobile/commands?receiptVersion=1', outcomePath: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', resultOnGetOnly: true, pairedDesktopOnly: true },
     commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing',
       selfRevoke: { version: 1, reviewPath: '/api/v1/mobile/pairing', method: 'DELETE', reviewTtlMs: 60_000 },
@@ -6553,6 +6565,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
       throw error;
     }
   }
+  if (input.type === 'group.create') return runMobileGroupCreate({ name: input.name, scope: input.scope, ...(input.membership && { membership: input.membership }) }, assertAuthorized);
   const command = localizeCommandAgent(input);
   if (command.type === 'dispatcher.restart') {
     const { startDispatcherFresh } = await import('./dispatcher/dispatcher-clear-chat');
@@ -6901,9 +6914,16 @@ async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): Promise<
   if (query.getAll('epoch').length !== 1 || query.getAll('commandId').length !== 1) {
     sendJson(ctx.res, 400, { error: 'invalid_receipt' }); return;
   }
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const lifetime = humanPairings.capture(principal.fingerprint);
+  const current = () => {
+    if (!server || server !== tlsServer || generation !== serverGeneration || !lifetime.current() || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)) throw new Error('authorization_revoked');
+  };
   const pairing = commandPairing(ctx);
   const response = mobileCommands.lookup(pairing ? ctx.mobilePrincipal : undefined, query.get('epoch'), query.get('commandId'), pairing, ctx.mobilePrincipal ? humanPairings.capture(ctx.mobilePrincipal).key : undefined);
-  sendJson(ctx.res, response.statusCode, response.body);
+  ctx.assertRecoveryCurrent = current;
+  try { current(); sendPrivateJson(ctx.res, response.statusCode, response.body, current); }
+  catch { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); }
 }
 
 /** Host-derived menu eligibility and turn state, with no mutation. */
@@ -6957,6 +6977,7 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch =
   }
   try {
     const input: unknown = JSON.parse((await readCappedBody(ctx.req, dedicatedPatch ? DELETE_PATCH_COMMAND_MAX_BYTES : MAX_BODY_SIZE)).toString());
+    if (!!input && typeof input === 'object' && (input as MobileCommand).type === 'group.create') ctx.res.setHeader('Cache-Control', 'no-store');
     const deletePatch = !!input && typeof input === 'object' && (input as MobileCommand).type === DELETE_PATCH_COMMAND;
     // Refuse before execute/lookup, including an ID already reserved on the dedicated route. No generic result replay.
     if (deletePatch && !dedicatedPatch) { const denied = mobileCommands.reject('invalid_command', 400); reply(denied.statusCode, denied.body); return; }
@@ -6964,7 +6985,8 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch =
     const quickV2 = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.spawn' && (input as { contractVersion?: unknown }).contractVersion === 2;
     const policyUpdate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'agent.update' && namesExecutionPolicy(input as import('../../shared/mobile-control').MobileAgentUpdate);
     const handoff = !!input && typeof input === 'object' && typeof (input as MobileCommand).type === 'string' && (input as MobileCommand).type.startsWith('handoff.');
-    const originalLifetime = quickV2 || policyUpdate || deletePatch || handoff;
+    const groupCreate = !!input && typeof input === 'object' && (input as MobileCommand).type === 'group.create';
+    const originalLifetime = quickV2 || policyUpdate || deletePatch || handoff || groupCreate;
     // A peer can be revoked while its body is streaming; recheck before execution.
     const peer = findPairedPeer(ctx.mobilePrincipal);
     const principal = ctx.reauthorize().ok && pairing && commandPairing(ctx) === pairing ? ctx.mobilePrincipal : undefined;
@@ -7343,7 +7365,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat(\?.*)?$/, handler: handleMobileChatRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/sessions$/, handler: handleMobileChatSessionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/events\/([^/?]+)(\?.*)?$/, handler: handleMobileFullEventRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/mobile\/command-receipt(\?.*)?$/, handler: handleMobileCommandReceiptRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/command-receipt(\?.*)?$/, handler: Object.assign(handleMobileCommandReceiptRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/managed$/, handler: handleManagedRemoteRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands(?:\?receiptVersion=1)?$/, handler: (ctx: AnnexRouteContext) => handleMobileCommandRoute(ctx) },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/create-options$/, handler: handleMobileCreateOptionsRoute },
@@ -7382,6 +7404,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/parts\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-parts', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/managed-parts\/operations$/, handler: hostOperationRoute('managed-parts', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/managed-parts\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-parts', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/new$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/new\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/managed-templates\/operations$/, handler: hostOperationRoute('managed-templates', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/managed-templates\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup$/, handler: hostOperationRoute('managed-setup', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup\/reviews$/, handler: hostOperationRoute('managed-setup', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/managed-setup\/operations$/, handler: hostOperationRoute('managed-setup', 'submit') },

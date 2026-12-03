@@ -156,6 +156,7 @@ export async function applyManagedSettings(
   if (settings.grants?.length) {
     if (agentPrecondition) {
       const grantsPrecondition: import('../settings-store').SettingsCommitPrecondition = {
+        ...(precondition?.atomicCommitted && { atomicCommitted: precondition.atomicCommitted }),
         prepare: async () => {
           await precondition?.prepare();
           await agentPrecondition.prepare();

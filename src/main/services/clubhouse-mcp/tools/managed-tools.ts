@@ -1,4 +1,5 @@
-import { accessWithExecutionPolicy, accessWithResolvedExecutionPolicy, hasExecutionPolicy, validateStoredExecutionPolicy } from '../../../../shared/execution-policy';
+import { requiredTemplateConsumerPolicy } from '../../managed-agents/template-consumer-policy';
+import { accessWithExecutionPolicy, hasExecutionPolicy, validateStoredExecutionPolicy } from '../../../../shared/execution-policy';
 /**
  * Builder tools (#2900), in the `dispatcher` tool group: every builder
  * action as a Clubhouse MCP tool, so the
@@ -291,14 +292,8 @@ function checkConsumerExecutionPolicy(callerId: string, agent: DurableAgentConfi
   if (settings.sandbox === undefined && settings.approvalPolicy === undefined) return;
   validateStoredExecutionPolicy(agent);
   const after = { ...agent, ...(settings.access && { access: settings.access }) };
-  for (const key of ['sandbox', 'approvalPolicy'] as const) {
-    if (settings[key] === null) delete after[key];
-    else if (settings[key] !== undefined) Object.assign(after, { [key]: settings[key] });
-  }
-  // Terminal defaults are host configuration, so a reset without a verified
-  // resolved policy requires authority for the broadest possible default.
   const level = isAccessLevel(after.access) ? after.access : agentAccess(after, projectPath);
-  const required = accessWithResolvedExecutionPolicy(level, after, true);
+  const required = requiredTemplateConsumerPolicy(agent, settings, level);
   const refused = accessCeilingRefusal(callerId, required, `push resulting execution settings for ${agent.name}`);
   if (refused) throw new ArgError(refused);
 }

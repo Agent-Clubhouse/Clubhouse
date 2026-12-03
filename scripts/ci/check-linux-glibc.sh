@@ -19,9 +19,9 @@ while IFS= read -r f; do
     echo "::error::$f needs glibc $need, newer than $max."
     exit 1
   fi
-done < <(find "$root" -path '*node-pty*' -type f \( -name '*.node' -o -name spawn-helper \))
+done < <(find "$root" -type f \( -path '*node-pty*' -o -path '*clubhouse-file-save-native*' \) \( -name '*.node' -o -name spawn-helper \))
 if [ "$found" -eq 0 ]; then
   echo "::error::No Linux node-pty binary found under $root"
   exit 1
 fi
-echo "Every node-pty binary needs glibc $max or older"
+echo "Every packaged native binary needs glibc $max or older"

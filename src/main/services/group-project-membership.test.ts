@@ -1,3 +1,7 @@
+import { withGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
+import { createManagedGroupProject } from './group-project-management';
+import { runMobileGroupCreate } from './mobile-group-create';
+import { withSettingsSurface } from './settings-audit';
 /**
  * Group project membership (#3357): a record on the host, with auto-join,
  * exclusions, explicit helpers and ephemeral quick agents. Bindings are
@@ -28,6 +32,7 @@ vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.home } 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./project-store', () => ({
   list: vi.fn(async () => fx.projects),
+  projectRegistryMutationState: () => ({ generation: 0, pending: false }),
   onProjectsChanged: vi.fn(() => () => undefined),
 }));
 vi.mock('./agent-config', () => ({
@@ -60,14 +65,14 @@ vi.mock('./canvas-wire-source', () => ({
     },
   },
 }));
-import { _resetAllBoardsForTesting, flushAllBulletinBoards, getBulletinBoard } from './group-project-bulletin';
+import { _resetAllBoardsForTesting, flushAllBulletinBoards, getBulletinBoard, retireGroupCreationBoard } from './group-project-bulletin';
 
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { listDurable } from './agent-config';
 import * as projectStore from './project-store';
 import { appLog } from './log-service';
 import {
-  _resetPersistedBindingSourcesForTesting, keepHeldBinding, markBindingRemovedByUser, rebuildPersistedBindings, registerPersistedBindingSource,
+  _resetPersistedBindingSourcesForTesting, claimSourceBinding, keepHeldBinding, markBindingRemovedByUser, rebuildPersistedBindings, registerPersistedBindingSource, releaseSourceBinding,
 } from './persisted-bindings';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
@@ -77,7 +82,7 @@ import { initGroupProjectLifecycle, _resetLifecycleForTesting } from './group-pr
 import { roleModeOf, setGroupProjectRole } from './group-project-roles';
 import {
   _resetMembershipForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
-  releaseMembershipBindings, onMembershipChanged, setAutomaticMembership, confirmUnlinkedMembers, quickMemberName, memberPolicyKey, reconcileMembership, recordMemberDisabledTools, savedMemberDisabledTools, watchGroupProjectMembership,
+  GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, releaseCreationMembershipBindings, releaseMembershipBindings, onMembershipChanged, setAutomaticMembership, confirmUnlinkedMembers, quickMemberName, memberPolicyKey, reconcileMembership, recordMemberDisabledTools, savedMemberDisabledTools, watchGroupProjectMembership,
 } from './group-project-membership';
 
 const PROJ_A = { id: 'proj_a', name: 'Alpha', path: path.join('work', 'alpha') };
@@ -1156,5 +1161,70 @@ describe('linked automatic membership (#3546)', () => {
     fx.satellites[0].snapshot = { ...remoteSnapshot(), snapshotTruncated: { omitted: ['agents'] } };
     await reconcileMembership();
     expect((await getMembership('gp_linked')).explicit).toEqual([]);
+  });
+});
+
+
+describe('private human creation membership initialization', () => {
+  it('retires only the original creation target and membership source, preserving another source claim', async () => {
+    await start();
+    registerPersistedBindingSource({ id: 'other-owner', prune: true, collect: async () => [] });
+    const binding = { agentId: 'lead', targetId: 'gp_private', targetKind: 'group-project' as const, label: 'Private' };
+    claimSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, binding);
+    claimSourceBinding('other-owner', binding);
+    const scope: GroupWriteScope = { groupProjectId: binding.targetId, active: true, effects: new Set(), check() {}, creation: { published: false, notifications: [], provisionalMembershipClaims: new Set([binding.agentId]) } };
+    await withGroupWriteScope(scope, async () => {
+      expect(() => releaseCreationMembershipBindings('another-group')).toThrow('another target');
+      releaseCreationMembershipBindings(binding.targetId);
+    });
+    expect(membersOf(binding.targetId)).toEqual([binding.agentId]);
+    expect(releaseSourceBinding('other-owner', binding.agentId, binding.targetId)).toBe('unbound');
+    expect(membersOf(binding.targetId)).toEqual([]);
+  });
+  it.each([1, 2])('releases %i provisional membership claims when a synchronous observer revokes the human', async count => {
+    const other = await groupProjectHost.create('Other', { scope: { level: 'project', projectId: PROJ_B.id, reach: 'local' } });
+    await start(); await beginAutoJoin(other.id);
+    const originalBindings = bindingManager.getAllBindings();
+    let live = true, injected = false, newId = '';
+    const off = bindingManager.onChange(() => {
+      const bindings = bindingManager.getAllBindings().filter(b => b.targetKind === 'group-project' && b.targetId !== other.id);
+      if (!injected && bindings.length === count) { injected = true; live = false; newId = bindings[0].targetId; }
+    });
+    try {
+      await expect(withSettingsSurface('mobile', 'paired-phone', () => runMobileGroupCreate({ name: 'Refused phone group', scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } }, () => { if (!live) throw new Error('revoked human'); }))).rejects.toThrow('outcome_unknown');
+      expect(injected).toBe(true);
+      expect(membersOf(newId)).toEqual([]);
+      expect(bindingManager.getAllBindings()).toEqual(originalBindings);
+      expect((await groupProjectRegistry.list()).map(project => project.id)).toEqual([other.id]);
+    } finally { off(); }
+  });
+  it('initializes only the host-generated group and preserves existing groups and bindings', async () => {
+    const other = await groupProjectHost.create('Other', { scope: { level: 'project', projectId: PROJ_B.id, reach: 'local' } });
+    await start(); await beginAutoJoin(other.id);
+    const original = await getMembership(other.id), held = membersOf(other.id);
+    const mutate = vi.spyOn(groupProjectHost, 'updateMembership');
+    const scope: GroupWriteScope = { groupProjectId: '', active: true, effects: new Set(), check() {}, creation: { published: false, notifications: [] } };
+    let checkedPrivate = false, leakedPrivate = false, missingReceipt = false;
+    bindingManager.onChange(() => {
+      if (scope.creation!.published || !scope.groupProjectId) return;
+      checkedPrivate = true; leakedPrivate ||= groupProjectRegistry.getSync(scope.groupProjectId) !== null;
+      missingReceipt ||= membersOf(scope.groupProjectId).some(agentId => !scope.creation!.provisionalMembershipClaims?.has(agentId));
+    });
+    const created = await withGroupWriteScope(scope, () => createManagedGroupProject('Phone', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } }));
+    expect(scope.groupProjectId).toBe(created.id); expect(scope.creation!.published).toBe(true); expect(checkedPrivate).toBe(true); expect(leakedPrivate).toBe(false); expect(missingReceipt).toBe(false);
+    expect(membersOf(created.id)).toEqual(['dev', 'lead']);
+    expect(membersOf(other.id)).toEqual(held); expect(await getMembership(other.id)).toEqual(original);
+    expect(mutate.mock.calls.every(([id]) => id === created.id)).toBe(true);
+  });
+  it('checks original human authority after asynchronous inventory before claiming any member binding', async () => {
+    await start(); let live = true;
+    vi.mocked(listDurable).mockImplementationOnce(async projectPath => { live = false; return fx.configs.get(projectPath) ?? []; });
+    const scope: GroupWriteScope = { groupProjectId: '', active: true, effects: new Set(), check() { if (!live) throw new Error('revoked human'); }, creation: { published: false, notifications: [] } };
+    await expect(withGroupWriteScope(scope, async () => {
+      try { return await createManagedGroupProject('Phone', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } }); }
+      catch (error) { groupProjectRegistry.discardCreation(scope.groupProjectId); retireGroupCreationBoard(scope.groupProjectId); throw error; }
+    })).rejects.toThrow('revoked');
+    expect(membersOf(scope.groupProjectId)).toEqual([]);
+    expect(await groupProjectRegistry.list()).toEqual([]);
   });
 });

@@ -14,7 +14,7 @@ import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { replaceFile } from './settings-store';
 import { bulletinPath, groupProjectDir } from './group-project-paths';
-import { beforeGroupWriteEffect } from './group-project-write-authority';
+import { currentGroupWriteScope, groupWritePrecondition, beforeGroupWriteEffect } from './group-project-write-authority';
 
 type BulletinPostResult = Parameters<typeof ATTR.bulletinPostResult>[0];
 
@@ -107,6 +107,7 @@ class BulletinBoard {
   private revision = 0;
   /** A board made again (deleted and recreated, or reset) never matches a witness taken from an earlier one. */
   private readonly instance = randomBytes(8).toString('hex');
+  private creationPrecondition?: import('./settings-store').SettingsCommitPrecondition;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingFlush: Promise<void> | null = null;
 
@@ -227,6 +228,7 @@ class BulletinBoard {
   }
 
   private markDirty(): void {
+    if (currentGroupWriteScope(this.projectId)?.creation) this.creationPrecondition = groupWritePrecondition(this.projectId, 'create-bulletin');
     this.dirty = true;
     this.revision++;
     this.scheduleFlush();
@@ -256,11 +258,13 @@ class BulletinBoard {
     }
     const revision = this.revision;
     const contents = JSON.stringify(data, null, 2);
+    const precondition = this.creationPrecondition;
 
     const flushPromise = (async () => {
+      if (precondition) { await precondition.prepare(); precondition.check(); }
       await ensureDir(path.dirname(bulletinPath(this.projectId)));
-      await persist.timed('bulletin', () => replaceFile(bulletinPath(this.projectId), contents, undefined));
-      if (this.revision === revision) this.dirty = false;
+      await persist.timed('bulletin', () => replaceFile(bulletinPath(this.projectId), contents, undefined, precondition));
+      if (this.revision === revision) { this.dirty = false; this.creationPrecondition = undefined; }
     })().finally(() => {
       if (this.pendingFlush === flushPromise) this.pendingFlush = null;
     });
@@ -746,6 +750,7 @@ class BulletinBoard {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     this.pendingFlush = null;
+    this.creationPrecondition = undefined;
     this.topics.clear();
     this.protectedTopics.clear();
     this.inboxOwners.clear();
@@ -771,6 +776,14 @@ export function getBulletinBoard(projectId: string): BulletinBoard {
     boards.set(projectId, board);
   }
   return board;
+}
+
+/** Retire only this scope's unpublished private cache; never remove native files. */
+export function retireGroupCreationBoard(id: string): void {
+  const scope = currentGroupWriteScope(id);
+  if (!scope?.creation || scope.creation.published) return;
+  const board = boards.get(id);
+  board?._resetForTesting(); boards.delete(id);
 }
 
 /** Flush all live bulletin boards before shutdown so pending writes hit disk. */

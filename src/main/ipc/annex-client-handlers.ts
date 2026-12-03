@@ -1,4 +1,5 @@
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
+import { isTemplateTarget, isTemplateChange } from '../../shared/remote-managed-templates';
 import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
 import { humanRoleWindow } from '../services/human-role-window';
 import { isAgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
@@ -954,6 +955,24 @@ export function registerAnnexClientHandlers(): void {
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
     if (!isAgentLaunchCatalogTarget(target)) throw new Error('agent_launch_catalog_invalid');
     const result = await annexClient.requestAgentLaunchCatalog(host, target, document);
+    document.current(); return result;
+  });
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_TEMPLATES, async (event, host: string, action: string, raw: unknown) => {
+    const document = instructionDocument(event);
+    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+    let result: unknown;
+    if (action === 'read' && isTemplateTarget(raw)) result = await annexClient.requestManagedTemplates(host, raw, document);
+    else if (action === 'review') {
+      const input = record(raw, ['target', 'revision', 'action', 'draft', 'consumers', 'readProof']), { readProof, ...change } = input;
+      if (!isTemplateChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('managed_templates_invalid');
+      result = await annexClient.reviewManagedTemplates(host, { ...change, readProof }, document);
+    } else {
+      const input = record(raw, ['target', 'operation', 'admission']);
+      if (!isTemplateTarget(input.target)) throw new Error('managed_templates_invalid');
+      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedTemplates(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
+      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedTemplatesOutcome(host, input.target, input.operation, document);
+      else throw new Error('managed_templates_invalid');
+    }
     document.current(); return result;
   });
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PROVIDER_MCP, async (event, host: string, action: string, raw: unknown) => {

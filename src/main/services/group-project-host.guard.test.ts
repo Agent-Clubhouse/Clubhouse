@@ -36,7 +36,7 @@ const RULES: Array<{ name: string; applies: (text: string) => boolean; pattern: 
   {
     name: 'registry mutation',
     applies: (text) => text.includes('group-project-registry'),
-    pattern: /groupProjectRegistry\s*\.\s*(create|update|delete|setScope|flush|_setForTesting)\s*\(/,
+    pattern: /groupProjectRegistry\s*\.\s*(create|update|delete|setScope|flush|publishCreation|discardCreation|_setForTesting)\s*\(/,
   },
   {
     name: 'board mutation',
@@ -52,7 +52,7 @@ const RULES: Array<{ name: string; applies: (text: string) => boolean; pattern: 
   {
     name: 'board write helper',
     applies: () => true,
-    pattern: /\b(ensureProjectChannels|ensureInboxChannel|destroyBulletinBoard|flushAllBulletinBoards)\b/,
+    pattern: /\b(ensureProjectChannels|ensureInboxChannel|destroyBulletinBoard|flushAllBulletinBoards|retireGroupCreationBoard)\b/,
   },
   {
     name: 'store module import',

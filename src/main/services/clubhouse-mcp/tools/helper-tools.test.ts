@@ -1912,6 +1912,24 @@ describe('sleep_helper and wake_helper', () => {
     expect(mockSpawnAgent).not.toHaveBeenCalled();
   });
 
+  it('reports an earlier failed creation without retrying or spawning, and names disposal and a fresh start', async () => {
+    const creation = controllableCreation();
+    await callTool('orch', 'start_helper', { name: 'failed-helper', task: 'Synthetic task' });
+    creation.fail('helper_failed-helper', 'The selected base is not available locally');
+    await _settleHelperStartsForTesting();
+    const result = await callTool('orch', 'wake_helper', { helper: 'failed-helper', message: 'Retry' });
+    expect(result.isError).toBe(true);
+    const text = result.content[0].text;
+    expect(text).toContain('failed to create earlier');
+    expect(text).toContain('The selected base is not available locally');
+    expect(text).toContain('Nothing was retried');
+    expect(text).toContain('dispose_helper');
+    expect(text).toContain('start_helper');
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(sent.get('helper_failed-helper')).toBeUndefined();
+  });
+
   it('wakes a sleeping helper with the resolved launch settings, resuming its session', async () => {
     mockResolveLaunch.mockResolvedValue({ freeAgentMode: true, permissionMode: 'skip-all', level: 'bypass', ceiling: 'bypass', clamped: false });
     const result = await callTool('orch', 'wake_helper', { helper: 'mine', message: 'Rebase on main' });
