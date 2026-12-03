@@ -54,8 +54,16 @@ it('checks native auth-directory context without disclosing a source parent path
   expect(error).toMatchObject({ code: 'secret_blocked', findingClasses: expect.arrayContaining(['path.aws']) });
   expect(JSON.stringify(error)).not.toContain(root); expect(String(error)).not.toContain('.aws'); expect(await fsp.readdir(staging)).toEqual([]);
 });
+/** Model only the size boundary; keep the physical fixture tiny on every filesystem. */
+function sourceSize(size: number) {
+  const original = fs.lstatSync;
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: { bigint?: boolean }) => {
+    const stat = original(file, options as { bigint: true });
+    return file === source && options?.bigint ? new Proxy(stat, { get(target, key) { return key === 'size' ? BigInt(size) : Reflect.get(target, key); } }) : stat;
+  }) as typeof fs.lstatSync);
+}
 it('refuses oversized selection before staging or transfer calls', async () => {
-  const handle = await fsp.open(source, 'wx'); await handle.truncate(HANDOFF_ARTIFACT_BOUNDS.perFileBytes + 1); await handle.close();
+  await fsp.writeFile(source, Buffer.alloc(17)); sourceSize(HANDOFF_ARTIFACT_BOUNDS.perFileBytes + 1);
   const transfer = vi.fn();
   await expect(freeze().then(transfer)).rejects.toMatchObject({ code: 'bounds_exceeded' });
   expect(transfer).not.toHaveBeenCalled(); expect(await fsp.readdir(staging)).toEqual([]);
@@ -98,8 +106,8 @@ it('does not open a source or stage it when resolved-source authorization refuse
   expect(open).not.toHaveBeenCalled(); expect(await fsp.readdir(staging)).toEqual([]);
 });
 
-it('admits a sparse 8 GiB source before content copying, without allocating its contents', async () => {
-  const file = await fsp.open(source, 'wx'); await file.truncate(HANDOFF_ARTIFACT_BOUNDS.perFileBytes); await file.close();
+it('admits an 8 GiB size boundary before content copying with a tiny physical fixture', async () => {
+  await fsp.writeFile(source, Buffer.alloc(17)); sourceSize(HANDOFF_ARTIFACT_BOUNDS.perFileBytes);
   const admitted = vi.fn((size: number) => { expect(size).toBe(8 * 1024 ** 3); throw new HandoffArtifactError('cancelled'); });
   await expect(freezeHandoffArtifact({ source, stagingRoot: staging, id: randomUUID(), current, authorize: async () => {}, admit: admitted })).rejects.toMatchObject({ code: 'cancelled' });
   expect(admitted).toHaveBeenCalledOnce(); expect(await fsp.readdir(staging)).toEqual([]);

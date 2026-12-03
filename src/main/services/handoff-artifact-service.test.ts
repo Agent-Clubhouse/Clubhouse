@@ -173,7 +173,12 @@ it('keeps a post-dispatch save ambiguous and refuses both replay and a false can
 it('refuses source findings and oversized selection with zero transport requests', async () => {
   await fs.promises.writeFile(source, '-----BEGIN PRIVATE KEY-----\nSYNTHETIC_VALUE');
   await expect(pick()).rejects.toMatchObject({ code: 'secret_blocked' }); expect(calls).toEqual([]);
-  const file = await fs.promises.open(source, 'w'); await file.truncate(HANDOFF_ARTIFACT_LIMITS.perFileBytes + 1); await file.close();
+  // NTFS does not promise a sparse extension; model the size on the small real file.
+  const original = fs.lstatSync;
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, statOptions?: { bigint?: boolean }) => {
+    const stat = original(file, statOptions as { bigint: true });
+    return file === source && statOptions?.bigint ? new Proxy(stat, { get(target, key) { return key === 'size' ? BigInt(HANDOFF_ARTIFACT_LIMITS.perFileBytes) + 1n : Reflect.get(target, key); } }) : stat;
+  }) as typeof fs.lstatSync);
   await expect(pick()).rejects.toMatchObject({ code: 'bounds_exceeded' }); expect(calls).toEqual([]); expect(await fs.promises.readdir(roots.sent)).toEqual([]);
 });
 it.each(['disabled', 'old-host'] as const)('retires the consumed human draft and releases private quota after a %s capability refusal with no offer', async kind => {
