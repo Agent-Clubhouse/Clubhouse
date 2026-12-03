@@ -99,6 +99,7 @@ export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promis
 }
 
 const FAILURE_REASONS: Record<string, string> = {
+  target_sleeping: 'The recipient is sleeping. Wake it first, then send new work. This delivery will not retry.',
   expired: 'No receiving-tool receipt arrived within seven days.',
   authorization_revoked: 'The sender connection or permission was revoked.',
   peer_revoked: 'The target computer was removed from the Annex Network.',

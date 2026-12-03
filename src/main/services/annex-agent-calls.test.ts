@@ -864,7 +864,7 @@ describe('sending a call to another machine', () => {
     expect(calls.map((p) => p.body.tool)).toEqual(['send_message', 'send_file']);
   });
 
-  it('reports a sleeping recipient as stored work awaiting readiness, then returns confirmed delivery', async () => {
+  it('retains a transient or legacy unclassified readiness retry, then returns confirmed delivery', async () => {
     respond = (_path, body) => ({ status: 200, body: { result: { ...ok('Recipient is asleep'), isError: true }, delivery: { callId: body.callId, state: 'retry_later', reason: 'target_not_ready' } } });
     const result = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'hello', idempotency_key: 'sleeping-copy' });
     const queued = JSON.parse(textOf(result));
@@ -878,6 +878,33 @@ describe('sending a call to another machine', () => {
     await flushOutbox(OTHER);
     expect(getDelivery('here', queued.delivery_id)).toMatchObject({ state: 'delivered' });
     expect(await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'hello', idempotency_key: 'sleeping-copy' })).toEqual(ok('Runtime accepted input'));
+  });
+
+  it.each([false, true])('retires confirmed sleeping work instead of retrying or waking it (initially offline=%s)', async (offline) => {
+    connected = !offline;
+    const refusal = { ...ok('Agent there is sleeping. Wake it first, then send new work with a new idempotency_key. Input was not accepted and this delivery will not retry.'), isError: true };
+    respond = (_path, body) => ({ status: 200, body: { result: refusal, delivery: { callId: body.callId, state: 'refused', reason: 'target_sleeping', receiptAt: new Date().toISOString() } } });
+    const args = { message: 'hello', idempotency_key: 'sleeping-refusal' };
+    const first = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', args);
+    let id: string;
+    if (offline) {
+      id = JSON.parse(textOf(first)).delivery_id;
+      expect(getDelivery('here', id)).toMatchObject({ state: 'queued', attempts: 0 });
+      connected = true;
+      await flushOutbox(OTHER);
+    } else {
+      expect(first).toEqual(refusal);
+      id = posts.find(p => p.path === '/api/v1/network/agent-call')!.body.callId;
+    }
+    expect(getDelivery('here', id)).toMatchObject({ state: 'refused', reason: 'target_sleeping' });
+    expect(waitingFor(OTHER)).toHaveLength(0);
+    const sent = posts.length;
+    respond = (_path, body) => delivered(body, 'Runtime accepted input');
+    nextRetry(61_000);
+    await flushOutbox(OTHER);
+    expect(await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', args)).toEqual(refusal);
+    expect(posts).toHaveLength(sent);
+    expect(await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { ...args, idempotency_key: 'new-awake-work' })).toEqual(ok('Runtime accepted input'));
   });
 
   it.each(['delivered', 'refused', 'expired', 'indeterminate'] as const)('does not report a final %s delivery without a retained result as queued', async (state) => {
@@ -1084,6 +1111,21 @@ describe('durable receipts and crash boundaries (#3334)', () => {
     busy = false;
     expect(await receiveAgentCall(OTHER, body, now)).toMatchObject({ delivery: { state: 'delivered' } });
     expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('durably retains a sleeping refusal across receiver restart and requires a fresh intent after wake', async () => {
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const run = vi.fn(async () => ({ ...ok('Agent is sleeping. Wake it first.'), isError: true, annexDelivery: { state: 'refused' as const, reason: 'target_sleeping' } }));
+    restart({ runTool: run });
+    const body = call({ callId: 'sleeping-retired' });
+    expect(await receiveAgentCall(OTHER, body, now)).toMatchObject({ result: { isError: true }, delivery: { state: 'refused', reason: 'target_sleeping' } });
+    const awake = vi.fn(async () => ok('accepted by runtime'));
+    restart({ runTool: awake });
+    expect(await receiveAgentCall(OTHER, body, now)).toMatchObject({ result: { isError: true }, delivery: { state: 'refused', reason: 'target_sleeping' } });
+    expect(awake).not.toHaveBeenCalled();
+    expect(await receiveAgentCall(OTHER, call({ callId: 'fresh-awake-intent' }), now)).toMatchObject({ delivery: { state: 'delivered' } });
+    expect(run).toHaveBeenCalledOnce();
+    expect(awake).toHaveBeenCalledOnce();
   });
 
   it('does not automatically repeat an unclassified throw that may follow a partial side effect', async () => {

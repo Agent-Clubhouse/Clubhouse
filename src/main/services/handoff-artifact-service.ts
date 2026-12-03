@@ -3,17 +3,18 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { isDeepStrictEqual } from 'util';
-import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES, isArtifactId, parseHandoffArtifactOffer, type HandoffArtifactOffer } from '../../shared/handoff-artifacts';
+import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_READ_LIMITS, HANDOFF_ARTIFACT_TRANSFER, supportsHandoffArtifactTransfer, HANDOFF_ARTIFACT_ROUTES, isArtifactId, parseHandoffArtifactOffer, type HandoffArtifactOffer } from '../../shared/handoff-artifacts';
 import { parseHandoffTransferRequest } from '../../shared/handoff-transfer';
 import { HandoffArtifactError, artifactFailure } from './handoff-artifact-errors';
 import { openFrozenHandoffArtifact, type FrozenHandoffArtifact } from './handoff-artifact-files';
+import { HandoffArtifactReadQueue } from './handoff-artifact-read-queue';
 import { receiveHandoffArtifact } from './handoff-artifact-receiver';
 import { reviewArtifactDestination, saveHandoffArtifact, type ArtifactDestinationPrompts } from './handoff-artifact-save';
 import { HandoffArtifactSelections, type ArtifactHumanDocument, type ArtifactAgentSourceAuthority } from './handoff-artifact-selections';
 import { HandoffArtifactStore, type StoredHandoffArtifact } from './handoff-artifact-store';
 import { HandoffTransferInterrupted, Staging } from './handoff-transfer-receiver';
 
-export interface ArtifactTransport { machine: string; current(): void; post(route: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }> }
+export interface ArtifactTransport { machine: string; current(): void; post(route: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; body: unknown }> }
 export interface ArtifactNetworkAuthority { machine: string; owner: string; current(): void }
 export interface HumanArtifactOptions {
   machine: string; name(): string; currentApp(): void; incomingAllowed(): boolean;
@@ -25,7 +26,7 @@ export interface HumanArtifactOptions {
 }
 interface SourceFile { artifact?: FrozenHandoffArtifact; record: StoredHandoffArtifact; restored: boolean; agentCurrent?(): void; release?(): Promise<void>; cleanup?: Promise<void> }
 interface ActiveOffer { document: ArtifactHumanDocument; controller: AbortController; posted: boolean; offer?: HandoffArtifactOffer; release?(): Promise<void>; registered?: boolean }
-const fail = (code: 'refused' | 'busy' | 'invalid' | 'cancelled' | 'outcome_unknown'): never => { throw new HandoffArtifactError(code); };
+const fail = (code: 'refused' | 'busy' | 'invalid' | 'cancelled' | 'outcome_unknown' | 'incompatible_peer'): never => { throw new HandoffArtifactError(code); };
 const terminal = (value: HandoffArtifactOffer) => ['saved', 'cancelled', 'declined', 'expired', 'failed'].includes(value.state);
 const immutable = ({ state: _state, result: _result, ...value }: HandoffArtifactOffer) => value;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -37,6 +38,7 @@ export class HumanArtifactService {
   private readonly received = new Map<string, StoredHandoffArtifact>();
   private readonly offering = new Map<string, ActiveOffer>();
   private readonly saving = new Map<string, { document: ArtifactHumanDocument; controller: AbortController }>();
+  private readonly readQueue = new HandoffArtifactReadQueue();
   private readonly reads = new Map<string, number>();
   private selections!: HandoffArtifactSelections;
   private roots!: { sent: string; received: string };
@@ -58,7 +60,8 @@ export class HumanArtifactService {
       await this.store.prune(this.now(), new Set(), () => this.options.currentApp());
       this.selections = new HandoffArtifactSelections({ stagingRoot: this.roots.sent, now: this.now, externalResources: () => {
         const restored = [...this.sources.values()].filter(value => value.restored);
-        return { count: restored.length, bytes: restored.reduce((sum, value) => sum + value.record.offer.manifest.file.size, 0) };
+        return { count: restored.length, bytes: restored.reduce((sum, value) => sum + value.record.offer.manifest.file.size, 0)
+          + [...this.received.values()].reduce((sum, value) => sum + value.offer.manifest.file.size, 0) };
       } });
     })();
   }
@@ -78,6 +81,10 @@ export class HumanArtifactService {
       try { await this.remove(this.roots.received, id); this.received.delete(id); } catch { keep.add(id); /* telemetry-exempt: unsafe private-cache cleanup remains reserved */ }
     }
     await this.selections.sweep(); await this.store.prune(this.now(), keep, () => this.options.currentApp());
+  }
+  private sentBytes(): number {
+    return this.selections.reservedBytes() + [...this.sources.values()].filter(value => value.restored)
+      .reduce((sum, value) => sum + value.record.offer.manifest.file.size, 0);
   }
   private owner(machine: string): string { const owner = this.options.peerOwner(machine); if (!owner) return fail('refused'); return owner; }
   private guard(record: StoredHandoffArtifact, current: () => void): () => void {
@@ -123,7 +130,10 @@ export class HumanArtifactService {
     try {
       const transport = this.options.captureTransport(machine, current, active.controller.signal);
       const capability = await transport.post(HANDOFF_ARTIFACT_ROUTES.offers, { op: 'capabilities' }); current(); transport.current();
-      if (capability.status !== 200 || !object(capability.body) || capability.body.v !== 1 || capability.body.accepts !== true || capability.body.perFileBytes !== HANDOFF_ARTIFACT_LIMITS.perFileBytes) return fail('refused');
+      if (capability.status === 404) return fail('incompatible_peer');
+      if (capability.status !== 200 || !object(capability.body) || capability.body.accepts !== true) return fail('refused');
+      if (capability.body.v !== 2 || capability.body.perFileBytes !== HANDOFF_ARTIFACT_LIMITS.perFileBytes
+        || !supportsHandoffArtifactTransfer(capability.body.transfer)) return fail('incompatible_peer');
       const selected = await take(transport), at = this.now();
       active.release = selected.release;
       const offer = parseHandoffArtifactOffer({ v: 1, kind: 'artifact', id: selected.id, createdAt: at, expiresAt: at + HANDOFF_ARTIFACT_LIMITS.retentionMs,
@@ -198,7 +208,7 @@ export class HumanArtifactService {
   async network(authority: ArtifactNetworkAuthority, raw: unknown): Promise<unknown> {
     this.options.currentApp(); authority.current();
     if (!object(raw) || typeof raw.op !== 'string') return fail('invalid');
-    if (raw.op === 'capabilities' && Object.keys(raw).length === 1) return { v: 1, accepts: this.options.incomingAllowed(), perFileBytes: HANDOFF_ARTIFACT_LIMITS.perFileBytes };
+    if (raw.op === 'capabilities' && Object.keys(raw).length === 1) return { v: 2, accepts: this.options.incomingAllowed(), perFileBytes: HANDOFF_ARTIFACT_LIMITS.perFileBytes, transfer: HANDOFF_ARTIFACT_TRANSFER };
     await this.init(); authority.current();
     await this.maintain(); authority.current();
     if (this.owner(authority.machine) !== authority.owner) return fail('refused');
@@ -279,11 +289,11 @@ export class HumanArtifactService {
     });
     check();
     const all = [...this.reads.values()].reduce((sum, value) => sum + value, 0), count = this.reads.get(authority.machine) ?? 0;
-    if (all >= HANDOFF_ARTIFACT_LIMITS.active || count >= HANDOFF_ARTIFACT_LIMITS.perPeer) return fail('busy');
+    if (all >= HANDOFF_ARTIFACT_READ_LIMITS.total || count >= HANDOFF_ARTIFACT_READ_LIMITS.perPeer) return fail('busy');
     this.reads.set(authority.machine, count + 1);
     try {
       source.artifact ??= await openFrozenHandoffArtifact(path.join(this.roots.sent, request.id), record.offer.manifest, async () => check(), check); check();
-      if (request.op === 'manifest') return { body: { manifest: source.artifact.manifest }, current: check };
+      if (request.op === 'manifest') return { body: { manifest: source.artifact.manifest, transfer: HANDOFF_ARTIFACT_TRANSFER }, current: check };
       if (request.file !== 0 || request.offset > record.offer.manifest.file.size) return fail('invalid');
       const bytes = await source.artifact.read(request.offset, check); check();
       return { body: { offset: request.offset, totalBytes: record.offer.manifest.file.size, data: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex'), eof: request.offset + bytes.length === record.offer.manifest.file.size }, current: check };
@@ -305,13 +315,13 @@ export class HumanArtifactService {
       check(); const transport = this.options.captureTransport(record.offer.from.machine, check, active.controller.signal);
       const peer = record.offer.from.machine, held = [...this.received.values()];
       if (!this.received.has(id) && (held.length >= HANDOFF_ARTIFACT_LIMITS.active || held.filter(value => value.offer.from.machine === peer).length >= HANDOFF_ARTIFACT_LIMITS.perPeer
-        || held.reduce((sum, value) => sum + value.offer.manifest.file.size, 0) + record.offer.manifest.file.size > HANDOFF_ARTIFACT_LIMITS.totalBytes)) return fail('busy');
+        || this.sentBytes() + held.reduce((sum, value) => sum + value.offer.manifest.file.size, 0) + record.offer.manifest.file.size > HANDOFF_ARTIFACT_LIMITS.totalBytes)) return fail('busy');
       this.received.set(id, record);
       await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'transferring' } }));
-      const artifact = await receiveHandoffArtifact({ id, stagingRoot: this.roots.received, manifest: record.offer.manifest, authorize: async () => check(), current: check,
-        request: async request => {
+      const artifact = await receiveHandoffArtifact({ id, stagingRoot: this.roots.received, manifest: record.offer.manifest, signal: active.controller.signal, authorize: async () => check(), current: check,
+        request: async (request, signal) => {
           let reply: Awaited<ReturnType<ArtifactTransport['post']>>;
-          try { reply = await transport.post(HANDOFF_ARTIFACT_ROUTES.transfer, request); }
+          try { reply = await this.readQueue.run(peer, signal!, check, () => transport.post(HANDOFF_ARTIFACT_ROUTES.transfer, request, signal)); }
           catch (error) {
             check();
             if (error instanceof HandoffArtifactError && ['interrupted', 'transport_retired'].includes(error.code)) throw new HandoffTransferInterrupted();
@@ -328,8 +338,14 @@ export class HumanArtifactService {
       let cleanupFailed = result.cleanupFailed;
       try { await artifact.cleanup(); this.received.delete(id); } catch { cleanupFailed = true; /* telemetry-exempt: known save and private-cache cleanup are separate outcomes */ }
       return { offer: saved.offer, cleanupFailed };
-    } catch (error) {
-      if (error instanceof HandoffTransferInterrupted) throw new HandoffArtifactError('interrupted');
+    } catch (caught) {
+      let error = caught;
+      if (error instanceof HandoffTransferInterrupted) {
+        // A cancel/retirement after receiver teardown must still release owned staging.
+        try { check(); }
+        catch (retired) { error = artifactFailure(retired); } // telemetry-exempt: use the normal cleanup/reservation-release path.
+        if (error instanceof HandoffTransferInterrupted) throw new HandoffArtifactError('interrupted');
+      }
       const failure = applied ? new HandoffArtifactError('outcome_unknown') : artifactFailure(error);
       try { await this.remove(this.roots.received, id); this.received.delete(id); }
       catch { failure.cleanupFailed = true; /* telemetry-exempt: never follow a retired private cache path */ }

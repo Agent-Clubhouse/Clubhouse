@@ -14,3 +14,8 @@ export function parseHandoffTransferRequest(raw: unknown): HandoffTransferReques
     && Number.isSafeInteger(value.offset) && (value.offset as number) >= 0 && (value.offset as number) <= 16 * 1024 ** 3) return { op: 'read', id: value.id, file: value.file as number, offset: value.offset as number };
   throw new Error('Invalid handoff transfer operation.');
 }
+
+/** Flat alphabet/padding check; canonical pad bits are checked by the native receiver. */
+export function isHandoffBase64(value: string): boolean {
+  return value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value);
+}

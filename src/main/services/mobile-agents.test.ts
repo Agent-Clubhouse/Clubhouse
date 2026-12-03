@@ -17,8 +17,8 @@ vi.mock('./managed-agents', () => ({ managedAgents: () => managedTest.service ??
   saveSetup: async (_p: string, id: string, setup: DurableAgentConfig['managed']) => { managedTest.agents.get(id)!.managed = { version: 1, ...setup! }; },
 }) }));
 vi.mock('./agent-config', () => ({
-  createDurable: vi.fn(async (_p, name, color, model, _wt, orchestrator, access) => {
-    const config = { id: 'managed_new', name, color, model, orchestrator, access, createdAt: 'now', worktreePath: `/work/app/.clubhouse/agents/${name}`, branch: `${name}/standby` };
+  createDurable: vi.fn(async (_p, name, color, model, _wt, orchestrator, access, _branch, _mcps, _worktree, options) => {
+    const config = { id: 'managed_new', name, color, model, orchestrator, access, ...(options?.contextWindow && { contextWindow: options.contextWindow }), createdAt: 'now', worktreePath: `/work/app/.clubhouse/agents/${name}`, branch: `${name}/standby` };
     managedTest.agents.set(config.id, config);
     return config;
   }),
@@ -34,6 +34,7 @@ vi.mock('./agent-creation', async (importOriginal) => ({
   ...await importOriginal<typeof import('./agent-creation')>(),
   startDurableCreation: vi.fn(),
 }));
+const creationContextOptions = vi.hoisted(() => vi.fn(async () => ({ configurable: false, state: 'unsupported', label: 'Context', reason: 'This CLI has no context setting.' } as import('../../shared/context-window').ContextWindowOptions)));
 const getModelOptions = vi.hoisted(() => vi.fn(async (id?: string, _opts?: unknown) => (id === 'codex-cli' ? [] : [{ id: 'default', label: 'Default' }, { id: 'opus', label: 'Opus' }])));
 vi.mock('./agent-system', () => ({
   getAvailableOrchestrators: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock('./agent-system', () => ({
     id: id ?? 'claude-code',
     checkAvailability: async () => ({ available: true }),
     getModelOptions: (opts?: unknown) => getModelOptions(id, opts),
+    getContextWindowOptions: creationContextOptions,
   })),
 }));
 vi.mock('./dispatcher/dispatcher-settings', () => ({ dispatcherEnablement: vi.fn(() => ({ savedOn: false, enabled: false, reason: 'switch_off' })) }));
@@ -119,7 +121,7 @@ describe('create options', () => {
   it('lists the enabled orchestrators with availability, permissions, chat and models', async () => {
     vi.mocked(checkAvailability).mockImplementation(async (_p, id) => (id === 'codex-cli' ? { available: false, error: 'Codex not found' } : { available: true }));
     const options = await buildCreateOptions(project);
-    expect(options.orchestrators).toEqual([
+    expect(options.orchestrators.map(o => ({ ...o, models: o.models.map(({ contextWindow: _context, ...model }) => model) }))).toEqual([
       { id: 'claude-code', displayName: 'claude-code', shortName: 'cl', available: true, permissions: true, accessLevels: ['plan', 'ask', 'auto_edit', 'auto', 'full_access'], chat: true, models: [{ id: 'default', label: 'Default' }, { id: 'opus', label: 'Opus' }] },
       { id: 'codex-cli', displayName: 'codex-cli', shortName: 'co', available: false, unavailableReason: 'Codex not found', permissions: false, accessLevels: ['ask'], chat: false, models: [{ id: 'default', label: 'Default' }] },
     ]);
@@ -129,6 +131,7 @@ describe('create options', () => {
       defaults: { orchestrator: 'claude-code', color: 'indigo', model: 'default', useWorktree: true, access: 'ask' },
       freeAgentMode: { allowed: true },
     });
+    expect(options.orchestrators[0].models[0].contextWindow).toMatchObject({ configurable: false, state: 'unsupported' });
     expect(options.accessLevels.map((l) => l.id)).toEqual(['plan', 'ask', 'auto_edit', 'auto', 'full_access']);
     expect(options.accessLevels[3]).toEqual({ id: 'auto', label: 'Auto', description: 'A check decides what needs your approval. It can be wrong.' });
     expect(options.colors).toContainEqual({ id: 'rose', label: 'Rose', hex: '#f43f5e' });
@@ -1128,4 +1131,19 @@ it('propagates the canonical Access flush failure before any completed host read
   const reads = vi.mocked(agentConfig.getDurableConfig).mock.calls.length;
   await expect(updateMobileAgent(project, agent(), { agentId: 'durable_1', access: 'plan' }, { live: undefined, assertAuthorized: allow })).rejects.toThrow('synthetic disk full');
   expect(agentConfig.getDurableConfig).toHaveBeenCalledTimes(reads);
+});
+
+it('managed mobile creation persists exact catalog Context before first wake and reports only saved evidence (#4273)', async () => {
+  const offered = { configurable: true as const, kind: 'tier' as const, label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] as const };
+  creationContextOptions.mockResolvedValueOnce({ ...offered, applies: [...offered.applies] }).mockResolvedValueOnce({ ...offered, applies: [...offered.applies] });
+  const result = await createMobileAgent(project, { projectId: project.id, name: 'context-mobile', color: 'indigo', managed: true, blank: true, orchestrator: 'claude-code', model: 'exact', contextWindow: 'long_context' }, allow);
+  expect(managedTest.agents.get(result.agentId)?.contextWindow).toBe('long_context');
+  expect(result).toMatchObject({ state: 'sleeping', contextWindow: { savedDesired: 'long_context', launchRequested: null, runtimeEffectiveTokens: null, activation: 'not_confirmed' } });
+  expect(startDurableCreation).not.toHaveBeenCalled();
+});
+
+it('mobile creation refuses an unconfirmed Context rather than creating at a fallback (#4273)', async () => {
+  creationContextOptions.mockResolvedValueOnce({ configurable: false, state: 'unavailable', label: 'Context', reason: 'login catalog unavailable' });
+  expect(await refusal(createMobileAgent(project, { projectId: project.id, name: 'context-unavailable', color: 'indigo', managed: true, blank: true, orchestrator: 'claude-code', model: 'exact', contextWindow: 'long_context' }, allow))).toMatchObject({ code: 'create_refused', detail: expect.stringContaining('login catalog unavailable') });
+  expect(agentConfig.createDurable).not.toHaveBeenCalled();
 });

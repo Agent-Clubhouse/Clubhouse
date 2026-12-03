@@ -754,3 +754,14 @@ it('PHONE16 original effective lifetime scopes duplicate and receipt lookup inde
 it.each([undefined, null, '', 'a'.repeat(47), 'a'.repeat(49), 'A'.repeat(48), {}, []])('PHONE16 refuses invalid original read handle %j', expectedState => {
   expect(() => parseMobileCommand({ version: 1, epoch: 'e', commandId: 'id', type: 'agent.update', agentId: 'registered', sandbox: null, expectedState })).toThrow('invalid_command');
 });
+
+
+describe('managed creation Context schema (#4273)', () => {
+  const command = { version: 1, commandId: 'context-create', epoch: 'epoch', type: 'agent.create', projectId: 'p', name: 'context-agent', color: 'indigo', managed: true, blank: true };
+  it.each(['long_context', null])('preserves the requested Context %s', contextWindow => {
+    expect(parseMobileCommand({ ...command, contextWindow })).toMatchObject({ contextWindow });
+  });
+  it.each([1000000, {}, []])('refuses malformed Context %j', contextWindow => {
+    expect(() => parseMobileCommand({ ...command, contextWindow })).toThrow('invalid_command');
+  });
+});

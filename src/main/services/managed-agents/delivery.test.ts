@@ -634,6 +634,7 @@ describe('previewManagedSetup', () => {
       { key: 'cli', label: 'CLI', value: 'Claude Code' },
       { key: 'model', label: 'Model', value: 'opus' },
       { key: 'effort', label: 'Effort', value: 'high' },
+      { key: 'contextWindow', label: 'Context (saved)', value: 'CLI default' },
       // Saved before #2761, with the old mode at its default (skip-all).
       { key: 'access', label: 'Access', value: 'Full access' },
       { key: 'orchestration', label: 'Orchestration', value: 'Can start helpers' },

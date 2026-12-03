@@ -12,7 +12,8 @@ import { freezeHandoffArtifact, artifactInspection, sealArtifactManifest, Handof
 import { receiveHandoffArtifact } from './handoff-artifact-receiver';
 import { HandoffTransferInterrupted } from './handoff-transfer-receiver';
 import { handoffArtifactZip } from '../../../test/fixtures/handoff-artifact-zip';
-import { HANDOFF_CHUNK_BYTES, type HandoffTransferRequest } from '../../shared/handoff-transfer';
+import type { HandoffTransferRequest } from '../../shared/handoff-transfer';
+import { HANDOFF_ARTIFACT_CHUNK_BYTES, HANDOFF_ARTIFACT_TRANSFER } from '../../shared/handoff-artifacts';
 import type { HandoffArtifactManifest } from '../../shared/handoff-artifacts';
 
 let root: string, sender: string, receiver: string, live: boolean;
@@ -23,11 +24,11 @@ beforeEach(async () => {
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); expect(leaves.deny).not.toHaveBeenCalled(); });
 const current = () => { if (!live) throw new HandoffArtifactError('cancelled'); };
 const authorize = async () => current();
-const bytes = handoffArtifactZip;
+const bytes = () => handoffArtifactZip(HANDOFF_ARTIFACT_CHUNK_BYTES + 128);
 function requestFor(manifest: HandoffArtifactManifest, data: Buffer) {
   return vi.fn(async (request: HandoffTransferRequest) => {
-    if (request.op === 'manifest') return { manifest };
-    const chunk = data.subarray(request.offset, request.offset + HANDOFF_CHUNK_BYTES);
+    if (request.op === 'manifest') return { manifest, transfer: HANDOFF_ARTIFACT_TRANSFER };
+    const chunk = data.subarray(request.offset, request.offset + HANDOFF_ARTIFACT_CHUNK_BYTES);
     return { offset: request.offset, totalBytes: data.length, data: chunk.toString('base64'), sha256: createHash('sha256').update(chunk).digest('hex'), eof: request.offset + chunk.length === data.length };
   });
 }
@@ -37,15 +38,15 @@ async function source(data = bytes(), name = 'sample.zip') {
 }
 it('resumes a disconnected 2 MiB ZIP and independently verifies the complete exact bytes', async () => {
   const data = bytes(), frozen = await source(data), id = randomUUID();
-  const transport = requestFor(frozen.manifest, data); let reads = 0;
-  const interrupted = vi.fn(async (request: HandoffTransferRequest) => { if (request.op === 'read' && ++reads === 2) throw new HandoffTransferInterrupted(); return transport(request); });
+  const transport = requestFor(frozen.manifest, data);
+  const interrupted = vi.fn(async (request: HandoffTransferRequest) => { if (request.op === 'read' && request.offset === HANDOFF_ARTIFACT_CHUNK_BYTES) throw new HandoffTransferInterrupted(); return transport(request); });
   const options = { id, stagingRoot: receiver, manifest: frozen.manifest, current, authorize };
   await expect(receiveHandoffArtifact({ ...options, request: interrupted })).rejects.toBeInstanceOf(HandoffTransferInterrupted);
-  expect((await fs.stat(path.join(receiver, id, 'payload'))).size).toBe(HANDOFF_CHUNK_BYTES);
+  expect((await fs.stat(path.join(receiver, id, 'payload'))).size).toBe(HANDOFF_ARTIFACT_CHUNK_BYTES);
   transport.mockClear();
   const received = await receiveHandoffArtifact({ ...options, request: transport });
   try {
-    expect(transport.mock.calls.find(([request]) => request.op === 'read')![0]).toMatchObject({ offset: HANDOFF_CHUNK_BYTES });
+    expect(transport.mock.calls.find(([request]) => request.op === 'read')![0]).toMatchObject({ offset: HANDOFF_ARTIFACT_CHUNK_BYTES });
     expect(await fs.readFile(path.join(received.root, 'payload'))).toEqual(data);
     expect(received.manifest.manifest_sha256).toBe(frozen.manifest.manifest_sha256);
   } finally { await received.cleanup(); await frozen.cleanup(); }

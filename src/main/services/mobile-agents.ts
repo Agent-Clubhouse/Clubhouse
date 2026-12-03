@@ -134,13 +134,16 @@ async function modelOptions(projectPath: string, orchestrator: string): Promise<
  * Orchestrators, models per orchestrator and colours: what both the create form and settings pick from.
  * `personas` is always empty: personas were retired (#2901), and the key stays for phones that read it.
  */
-export async function buildAgentOptions(projectPath: string) {
+export async function buildAgentOptions(projectPath: string, includeContext = false) {
   const orchestrators = effectiveOrchestrators();
   const rows = await Promise.all(orchestrators.map(async (o) => {
     const [availability, models] = await Promise.all([
       checkAvailability(projectPath, o.id).catch((err: unknown) => ({ available: false, error: err instanceof Error ? err.message : 'unavailable' })),
       modelOptions(projectPath, o.id),
     ]);
+    const contextModels: Array<{ id: string; label: string; contextWindow?: ContextWindowOptions }> = includeContext
+      ? await Promise.all(models.map(async model => ({ ...model, contextWindow: await contextWindowOptionsFor(projectPath, o.id, model.id === 'default' ? undefined : model.id) })))
+      : models;
     return {
       id: o.id, displayName: o.displayName, shortName: o.shortName, ...(o.badge ? { badge: o.badge } : {}),
       available: availability.available, ...(availability.error ? { unavailableReason: availability.error } : {}),
@@ -149,7 +152,7 @@ export async function buildAgentOptions(projectPath: string) {
       // The Access levels a new agent on this CLI can be given (#3207), as the New agent page offers them.
       accessLevels: [...accessChoices(o.id)],
       chat: chatAvailable(o.id),
-      models,
+      models: contextModels,
     };
   }));
   const personas: Array<{ id: string; name: string; source: 'builtin' | 'user' | 'project' }> = [];
@@ -164,10 +167,11 @@ export async function buildCreateOptions(project: MobileAgentProject) {
     id: t.id, name: t.name, description: t.description, builtin: t.builtin,
     ...(t.settings.orchestrator !== undefined && { orchestrator: t.settings.orchestrator }),
     ...(t.settings.model !== undefined && { model: t.settings.model }),
+    ...(t.settings.contextWindow !== undefined && { contextWindow: t.settings.contextWindow }),
     ...(t.settings.access !== undefined && { access: t.settings.access }),
   }));
   const [options, isGitRepo, catalog, defaultMcps] = await Promise.all([
-    buildAgentOptions(project.path),
+    buildAgentOptions(project.path, true),
     isInsideGitRepo(project.path).catch(() => false),
     readMcpCatalog(project.path).catch((): McpCatalogEntry[] => []),
     readDefaultMcps(project.path).catch((): string[] => []),
@@ -501,6 +505,7 @@ export async function createMobileAgent(project: MobileAgentProject, command: Mo
     throw invalid('managed_required', 'templateId and blank require managed: true.');
   }
   if (command.managed === true) return createMobileManagedAgent(project, command, name, assertAuthorized);
+  if (command.contextWindow !== undefined) throw invalid('managed_required', 'Creation Context requires managed: true.');
   const isGit = await isInsideGitRepo(project.path).catch(() => false);
   const useWorktree = command.useWorktree ?? isGit;
   if (useWorktree && !isGit) throw new MobileControlError('not_git_repo', 409);
@@ -570,6 +575,7 @@ async function createMobileManagedAgent(project: MobileAgentProject, command: Mo
     settings: {
       ...(command.orchestrator !== undefined && { orchestrator: command.orchestrator as OrchestratorId }),
       ...(command.model !== undefined && { model: command.model }),
+      ...(command.contextWindow !== undefined && { contextWindow: command.contextWindow }),
     },
   };
   try {
@@ -581,6 +587,7 @@ async function createMobileManagedAgent(project: MobileAgentProject, command: Mo
     const legacy = await legacyDefaultsNotCopied(project.path);
     return {
       agentId: config.id, projectId: project.id, name: config.name,
+      ...(prepared.settings.contextWindow && { contextWindow: { savedDesired: config.contextWindow, launchRequested: null, runtimeEffectiveTokens: null, activation: 'not_confirmed' } }),
       branch: config.branch ?? null, worktreePath: config.worktreePath ?? null,
       state: config.creation?.state === 'creating' ? 'creating' as const : 'sleeping' as const,
       ...(legacy && { legacyDefaults: legacy }),
