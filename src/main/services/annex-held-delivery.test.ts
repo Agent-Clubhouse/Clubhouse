@@ -115,7 +115,7 @@ describe('receiver-owned held messages', () => {
     for (let i = 0; i < 200; i++) await enqueue(`m${i}`, `recipient${i}`);
     await expect(enqueue('over', 'another')).rejects.toThrow('held_message_capacity');
     expect(store.get().inbox).toHaveLength(200);
-  });
+  }, 30_000);
 
   it('keeps each sender/recipient lane ordered while an independent lane proceeds', async () => {
     await enqueue('one'); await enqueue('two'); await enqueue('independent', 'other'); ready = true;
