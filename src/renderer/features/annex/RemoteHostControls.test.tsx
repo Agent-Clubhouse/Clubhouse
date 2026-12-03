@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { emptyUsageTotals } from '../../../shared/dispatcher-usage';
 import { RemoteHostControls } from './RemoteHostControls';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -10,6 +11,7 @@ const dispatcher = () => ({
   identity: { name: { value: 'Host Dispatcher', maxLength: 80 }, color: { value: 'blue' }, emoji: { value: null } },
   personality: { value: { preset: 'custom', text: 'Keep custom host text.' }, maxLength: 4000 },
   models: { byHand: false, note: 'Model note', roles: [{ id: 'chat', label: 'Talking with you', pick: { provider: 'codex-cli', model: 'host-model', effort: null, contextWindow: null } }] },
+  usage: { day: '2026-12-02', conversations: { ...emptyUsageTotals(), turns: 3, input: 1200 }, background: emptyUsageTotals() },
   clearChat: { expectedState: 'clear-token' }, forgetEverything: { expectedState: 'forget-token' },
 });
 const routing = () => ({ revision: 'revision-1', auto: { scopes: { app: { value: false, editable: true } } }, copilotAuto: true, providers: {
@@ -25,6 +27,43 @@ beforeEach(() => {
 });
 
 describe('remote host controls', () => {
+  it('uses the existing selected-host settings read for usage without local usage reads or commands', async () => {
+    const local = vi.spyOn(window.clubhouse.dispatcher, 'getUsage');
+    open(); await screen.findByRole('table', { name: 'Dispatcher usage on Office' });
+    expect(screen.getByText('3 turns, 1.2K tokens in and 0 out')).toBeInTheDocument();
+    expect(remoteRead).toHaveBeenCalledWith('host', 'dispatcher-settings'); expect(remoteCommand).not.toHaveBeenCalled(); expect(local).not.toHaveBeenCalled();
+  });
+  it('hides the previous usage after a connection generation changes until a fresh explicit read', async () => {
+    open(); await screen.findByRole('table', { name: 'Dispatcher usage on Office' });
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, connectionGeneration: 2 })) })));
+    expect(screen.queryByRole('table', { name: 'Dispatcher usage on Office' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' })); await screen.findByRole('table', { name: 'Dispatcher usage on Office' });
+  });
+  it('does not resurrect a usage observation when pairing state returns to the same values', async () => {
+    open(); await screen.findByRole('table', { name: 'Dispatcher usage on Office' });
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, needsPairing: true })) })));
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, needsPairing: false })) })));
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' })); await screen.findByRole('table', { name: 'Dispatcher usage on Office' });
+  });
+  it('withholds late usage from a retired connection and does not display it after reconnect', async () => {
+    let release!: (value: unknown) => void;
+    vi.mocked(remoteRead).mockImplementation((_host, resource) => resource === 'dispatcher-settings' ? new Promise(resolve => { release = resolve; }) : Promise.resolve(routing()));
+    open(); await waitFor(() => expect(release).toBeTypeOf('function'));
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, connectionGeneration: 5, state: 'disconnected' as const })) })));
+    await act(async () => { release(dispatcher()); }); expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => ({ ...s, state: 'connected' as const })) })));
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
+  it('keeps the latest explicit read when an older settings response arrives afterwards', async () => {
+    const reads: Array<(value: unknown) => void> = [];
+    vi.mocked(remoteRead).mockImplementation((_host, resource) => resource === 'dispatcher-settings' ? new Promise(resolve => { reads.push(resolve); }) : Promise.resolve(routing()));
+    open(); await waitFor(() => expect(reads).toHaveLength(1)); fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' })); await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => { reads[1]({ ...dispatcher(), usage: { ...dispatcher().usage, day: '2026-12-03' } }); });
+    await screen.findByText('Host day on Office: 2026-12-03. From the latest settings read.');
+    await act(async () => { reads[0](dispatcher()); }); expect(screen.queryByText(/Host day on Office: 2026-12-02/)).not.toBeInTheDocument();
+  });
   it('opens only after a person chooses settings, reads the selected host, and retains a refused draft before a successful save', async () => {
     render(<RemoteHostControls satelliteId="host" />);
     expect(remoteRead).not.toHaveBeenCalled();

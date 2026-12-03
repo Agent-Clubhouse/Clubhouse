@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { RemoteDispatcherUsage } from './RemoteDispatcherUsage';
 import type { MobileDispatcherSettings } from '../../../main/services/mobile-dispatcher-settings';
 import type { AutoLevel, HelperRoutingSettings } from '../../../shared/helper-routing';
 import type { AppUpdateRequest, AppUpdateStatus } from '../../../shared/app-update';
@@ -54,6 +55,11 @@ export function RemoteHostControls({ satelliteId }: { satelliteId: string }) {
 function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; host: string; onClose: () => void }) {
   const satellite = useAnnexClientStore((state) => state.satellites.find((item) => item.id === satelliteId));
   const connected = satellite?.state === 'connected';
+  const usageContext = JSON.stringify([satelliteId, satellite?.id, satellite?.fingerprint, satellite?.state, satellite?.connectionGeneration, satellite?.needsPairing === true]);
+  const usageOwner = useRef({ context: usageContext, token: Symbol() });
+  if (usageOwner.current.context !== usageContext) usageOwner.current = { context: usageContext, token: Symbol() };
+  const usageAttempt = useRef(0);
+  const [usageRead, setUsageRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
   const [enabled, setEnabled] = useState(satellite?.snapshot?.dispatcher?.enabled === true);
   const [settings, setSettings] = useState<MobileDispatcherSettings | null>(null);
   const [draft, setDraft] = useState<DispatcherDraft | null>(null);
@@ -91,15 +97,18 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
     setRouting(value); setAuto(value.auto.scopes.app.value); setCopilotAuto(value.copilotAuto ?? true); setRoutingDirty(false); setRoutingChanges({ auto: false, copilotAuto: false });
   };
   const load = async () => {
+    const attempt = ++usageAttempt.current, owner = usageOwner.current.token;
+    setUsageRead({ owner, loading: true });
     setDispatcherError(null); setRoutingError(null);
     await Promise.allSettled([
       remoteRead(satelliteId, 'dispatcher-settings').then((value) => {
         if (!validDispatcher(value)) throw new Error('The host did not share editable Dispatcher settings.');
+        if (attempt === usageAttempt.current) setUsageRead({ owner, value: value.usage, loading: false });
         setEnabled(true); setSettings(value);
         const fresh = draftOf(value);
         setDraft((previous) => previous ? Object.fromEntries(Object.entries(fresh).map(([field, text]) => [field, changedFields.has(field as keyof DispatcherDraft) ? previous[field as keyof DispatcherDraft] : text])) as DispatcherDraft : fresh);
         if (!modelDirty) { setByHand(value.models.byHand); pickRole(value, role); }
-      }).catch((e) => setDispatcherError(messageOf(e))),
+      }).catch((e) => { setDispatcherError(messageOf(e)); if (attempt === usageAttempt.current) setUsageRead({ owner, loading: false }); }),
       remoteRead(satelliteId, 'helper-routing').then((value) => {
         if (!validRouting(value)) throw new Error('The host did not share editable helper presets.');
         if (!routingDirty) takeRouting(value); else {
@@ -206,6 +215,8 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
           <div className="flex gap-2"><Button onClick={() => setConfirm('clearChat')} disabled={!settings.clearChat.expectedState}>Clear chat</Button><Button kind="danger" onClick={() => setConfirm('forgetEverything')} disabled={!settings.forgetEverything.expectedState}>Forget everything</Button></div>
         </>}
       </fieldset>
+      <RemoteDispatcherUsage host={host} connected={connected && !satellite?.needsPairing}
+        loading={usageRead?.owner === usageOwner.current.token && usageRead.loading} value={usageRead?.owner === usageOwner.current.token ? usageRead.value : undefined} />
       <fieldset disabled={busy || !connected} className="space-y-3">
         <legend className="font-medium">Helper presets</legend>
         {routingError && <p role="status" className="text-sm text-ctp-subtext1">{routingError}</p>}
