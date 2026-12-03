@@ -197,7 +197,6 @@
     "group-project:answer-auto-join-offer",
     "group-project:clear-all-messages",
     "group-project:confirm-unlinked-members",
-    "group-project:create",
     "group-project:create-hosts",
     "group-project:create-on-host",
     "group-project:delete",

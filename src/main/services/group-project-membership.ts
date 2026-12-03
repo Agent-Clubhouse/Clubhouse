@@ -1,3 +1,4 @@
+import { assertGroupWriteCurrent, beforeGroupWriteEffect, currentGroupWriteScope, deferGroupCreationNotification, withoutGroupWriteScope } from './group-project-write-authority';
 import { knownGroupProjectTools } from '../../shared/group-project-permissions';
 /**
  * Group project membership (#3357): who is in a group project, as a record
@@ -280,10 +281,11 @@ interface Snapshot {
   resolution: Resolution;
 }
 
-async function snapshotAll(): Promise<{ snapshots: Snapshot[]; inventory: Inventory; quick: Map<string, QuickFact> }> {
+async function snapshotAll(onlyId?: string): Promise<{ snapshots: Snapshot[]; inventory: Inventory; quick: Map<string, QuickFact> }> {
   const [projects, inventory, quick] = await Promise.all([groupProjectHost.list(), readInventory(), liveQuickAgents()]);
   const snapshots: Snapshot[] = [];
   for (const gp of projects) {
+    if (onlyId && gp.id !== onlyId) continue;
     if (!isReplica(gp)) await reconcileLinkedMembers(gp);
     const membership = await groupProjectHost.getMembership(gp.id);
     if (!isManagedMembership(membership)) { managedSeen.delete(gp.id); continue; }
@@ -474,16 +476,17 @@ async function adopt(gp: GroupProject, inventory: Inventory, canvasWires?: Persi
  * that are gone. Runs after every change here and, debounced, after agent,
  * project and registry changes.
  */
-export async function reconcileMembership(): Promise<void> {
+export async function reconcileMembership(onlyId?: string): Promise<void> {
   if (!listed) return; // Before the first rebuild: it binds everything.
   if (migrated) {
     const inventory = await readInventory();
     for (const gp of await groupProjectHost.list()) {
+      if (onlyId && gp.id !== onlyId) continue;
       if (!isReplica(gp) && !(await isMembershipManaged(gp.id)) && isNewGroupProject(gp)) await adopt(gp, inventory);
     }
   }
-  const { snapshots, inventory, quick } = await snapshotAll();
-  const next = new Map<string, Set<string>>();
+  const { snapshots, inventory, quick } = await snapshotAll(onlyId);
+  const next = onlyId ? new Map(listed) : new Map<string, Set<string>>();
   const changed = new Set<string>();
   for (const s of snapshots) {
     if (!isReplica(s.gp) && s.resolution.members.length > 0) {
@@ -500,30 +503,42 @@ export async function reconcileMembership(): Promise<void> {
     for (const member of s.resolution.members) {
       if (!isReplica(s.gp) && groupProjectHost.localAgentId(s.gp, member.agentId) === null) continue;
       if (before.has(member.agentId)) continue;
+      assertGroupWriteCurrent(s.gp.id);
       const binding = memberBinding(s.gp, s.membership, member);
-      const outcome = claimSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, binding);
-      if (outcome === 'created' && binding.disabledTools) bindingManager.setDisabledTools(member.agentId, s.gp.id, binding.disabledTools);
-      publishAppEvent({ type: 'group_project.member_joined', groupProjectId: s.gp.id, memberAddress: member.agentId });
+      beforeGroupWriteEffect(s.gp.id, 'binding');
+      const outcome = currentGroupWriteScope(s.gp.id)?.creation
+        ? withoutGroupWriteScope(() => claimSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, binding))
+        : claimSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, binding);
+      if (outcome === 'created' && binding.disabledTools) {
+        beforeGroupWriteEffect(s.gp.id, 'binding-tools');
+        if (currentGroupWriteScope(s.gp.id)?.creation) withoutGroupWriteScope(() => bindingManager.setDisabledTools(member.agentId, s.gp.id, binding.disabledTools!));
+        else bindingManager.setDisabledTools(member.agentId, s.gp.id, binding.disabledTools);
+      }
+      const joined = () => publishAppEvent({ type: 'group_project.member_joined', groupProjectId: s.gp.id, memberAddress: member.agentId });
+      if (!deferGroupCreationNotification(s.gp.id, joined)) joined();
       changed.add(s.gp.id);
     }
     const unverified = new Set(s.resolution.unverified);
     for (const agentId of before) {
       if (ids.has(agentId)) continue;
       if (unverified.has(agentId)) { ids.add(agentId); continue; }
+      beforeGroupWriteEffect(s.gp.id, 'binding');
       releaseSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, agentId, s.gp.id);
-      publishAppEvent({ type: 'group_project.member_left', groupProjectId: s.gp.id, memberAddress: agentId });
+      const left = () => publishAppEvent({ type: 'group_project.member_left', groupProjectId: s.gp.id, memberAddress: agentId });
+      if (!deferGroupCreationNotification(s.gp.id, left)) left();
       changed.add(s.gp.id);
     }
     // Judged against this machine's agents: never for a group project hosted elsewhere (#3363).
     if (!isReplica(s.gp)) await tidy(s, inventory, quick);
   }
   for (const [gpId, before] of listed) {
+    if (onlyId && gpId !== onlyId) continue;
     if (next.has(gpId)) continue;
     for (const agentId of before) releaseSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, agentId, gpId);
     changed.add(gpId);
   }
   listed = next;
-  for (const gpId of changed) notify(gpId);
+  for (const gpId of changed) if (!deferGroupCreationNotification(gpId, () => notify(gpId))) notify(gpId);
 }
 
 /** Drop explicit entries whose agent is gone for good: a deleted or disposed helper, a finished quick run. */
@@ -559,8 +574,9 @@ async function tidy(s: Snapshot, inventory: Inventory, quick: ReadonlyMap<string
 let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
 let reconcileChain: Promise<void> = Promise.resolve();
 
-function runReconcile(): Promise<void> {
-  reconcileChain = reconcileChain.then(reconcileMembership).catch((err) => {
+function runReconcile(onlyId?: string, strict = false): Promise<void> {
+  reconcileChain = reconcileChain.catch(() => {}).then(() => reconcileMembership(onlyId)).catch((err) => {
+    if (strict) throw err;
     // telemetry-exempt: the next change retries; logged
     appLog('core:group-project', 'error', 'Group project membership reconcile failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
   });
@@ -732,7 +748,8 @@ export async function beginAutoJoin(groupProjectId: string): Promise<void> {
       draft.includeLinkedComputers = gp.scope?.level === 'project' && gp.scope.reach === 'network';
     }
   });
-  await runReconcile();
+  const guarded = !!currentGroupWriteScope(groupProjectId)?.creation;
+  await runReconcile(guarded ? groupProjectId : undefined, guarded);
 }
 
 /**

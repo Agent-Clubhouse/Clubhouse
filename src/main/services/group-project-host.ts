@@ -57,7 +57,7 @@ import { formatAgentAddress } from '../../shared/agent-address';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { ControlRequestError } from './annex-control';
-import { assertGroupWriteCurrent, beforeGroupWriteEffect, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, withoutGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
+import { deferGroupCreationNotification, assertGroupWriteCurrent, beforeGroupWriteEffect, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, withoutGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
 import { projectLinksStore } from './project-links-store';
 import type { GroupScopeMemberOutcome } from '../../shared/remote-group-scope-apply';
 import type { ScopeRecordTransition } from './group-project-registry';
@@ -446,6 +446,7 @@ class GroupProjectHostService {
   }
 
   private emit(change: GroupProjectChange): void {
+    if (deferGroupCreationNotification(change.groupProjectId, () => this.emit(change))) return;
     for (const listener of this.listeners) {
       try {
         withoutGroupWriteScope(() => listener(change));

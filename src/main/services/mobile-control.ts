@@ -1,3 +1,4 @@
+import { isMobileGroupCreateInput } from '../../shared/mobile-group-create';
 import { editedPlanInput, PERMISSION_PLAN_MAX_CHARS, PERMISSION_MESSAGE_MAX_CHARS } from '../../shared/chat/permission-input';
 import type { PermissionResponseExtras } from '../../shared/chat';
 import { PendingChatRequestError } from '../../shared/chat';
@@ -53,6 +54,7 @@ export const MOBILE_COMMAND_FIELDS: Readonly<Record<MobileCommand['type'], reado
   'agent.spawn': ['projectId', 'prompt', 'model', 'orchestrator', 'contractVersion', 'access', 'parentAgentId'],
   'agent.create': ['managed', 'templateId', 'blank', 'projectId', 'name', 'color', 'orchestrator', 'model', 'persona', 'freeAgentMode', 'access', 'useWorktree', 'mcpIds', 'branchName', 'branchFrom', 'folderName', 'orchestration'],
   'agent.update': ['agentId', 'name', 'color', 'emoji', 'orchestrator', 'model', 'runtime', 'persona', 'clubhouseMode', 'freeAgentMode', 'access', 'idleSleep', 'contextWindow', 'orchestration', 'sandbox', 'approvalPolicy', 'expectedState'],
+  'group.create': ['name', 'scope', 'membership'],
   'project.setPinned': ['projectId', 'pinned'],
   'project.setInactive': ['projectId', 'inactive'],
   'helper.approve': ['requestId', 'force', 'followUp'],
@@ -77,7 +79,7 @@ const CREATE_OPTIONAL = new Set(['managed', 'templateId', 'blank', 'orchestrator
 /** Commands whose fields are all optional, with at least one set: Settings > Dispatcher's (#3206). */
 const ANY_OF = new Set<string>(['dispatcher.update', 'dispatcher.setModels']);
 export const isOptionalCommandField = (type: MobileCommand['type'], key: string): boolean =>
-  type.startsWith('handoff.') ? ['manifest', 'target_agent', 'target_project', 'reason'].includes(key) : type === 'agent.deleteWithPatch' ? false : key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
+  type === 'group.create' ? key === 'membership' : type.startsWith('handoff.') ? ['manifest', 'target_agent', 'target_project', 'reason'].includes(key) : type === 'agent.deleteWithPatch' ? false : key === 'contractVersion' || (type === 'agent.start' && (key === 'expectedState' || key === 'expectedNextWake')) ? true : ANY_OF.has(type) ? true : type === 'agent.update' ? key !== 'agentId' : type === 'agent.create' ? CREATE_OPTIONAL.has(key)
     : type === 'agent.spawn' && ['access', 'parentAgentId'].includes(key) ? true
     : type === 'helperRouting.update' && ROUTING_OPTIONAL.has(key) ? true
       : OPTIONAL.has(key);
@@ -96,6 +98,11 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   if (type === 'dispatcher.restart' && value.scope !== 'work' && value.scope !== 'both') throw new MobileControlError('invalid_command', 400);
   if (type === 'agent.deleteWithPatch' && (!['keep', 'dispose'].includes(value.helpers as string) || !text(value.reviewId, 128) || typeof value.reviewedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(value.reviewedDigest))) throw new MobileControlError('invalid_command', 400);
   if (Object.keys(value).some((k) => !['version', 'commandId', 'epoch', 'type', ...fields].includes(k))) throw new MobileControlError('invalid_command', 400);
+  if (type === 'group.create') {
+    const { version: _version, commandId: _id, epoch: _epoch, type: _type, ...creation } = value;
+    if (!isMobileGroupCreateInput(creation)) throw new MobileControlError('invalid_command', 400);
+    return value as unknown as MobileCommand;
+  }
   // `model` may be left out to change the effort alone, but not both.
   if (type === 'chat.setModel' && value.model === undefined && value.effort === undefined) throw new MobileControlError('invalid_command', 400);
   for (const key of fields) {
@@ -198,6 +205,8 @@ interface Entry {
   humanPairing?: string;
   /** Its guarded dedicated route owns all publication; generic lookup must not reveal even pending/settled presence. */
   dedicatedPatch?: true;
+  /** Only this command has an explicitly versioned private GET result projection. */
+  groupCreate?: true;
 }
 export const MOBILE_COMMAND_WAIT_MS = 15_000;
 export const MOBILE_COMMAND_TTL_MS = 60 * 60 * 1000;
@@ -219,6 +228,7 @@ export class MobileCommandService {
     const entry = this.entries.get(JSON.stringify([principal, commandId]));
     if (!entry || entry.dedicatedPatch) return this.reject('receipt_unknown', 404, commandId);
     if (entry.pairing !== pairing || entry.humanPairing !== undefined && entry.humanPairing !== humanPairing || entry.expires <= this.now()) return this.reject('receipt_unknown', 404, commandId);
+    if (entry.groupCreate) return { statusCode: entry.latest.body.status === 'pending' ? 202 : 200, body: structuredClone(entry.latest.body) };
     // Only disposition is returned here. Detailed results belong to the original request.
     const { status } = entry.latest.body;
     return { statusCode: status === 'pending' ? 202 : 200, body: { version: 1, commandId, epoch, status } };
@@ -228,7 +238,7 @@ export class MobileCommandService {
     // Enforced again here even if a new transport forgets its gate.
     if (!principal) return this.reject('client_certificate_required', 403);
     let command: MobileCommand;
-    try { command = parseMobileCommand(input); }
+    try { command = parseMobileCommand(input); if (command.type === 'group.create') command = structuredClone(command); }
     catch (e) { // telemetry-exempt: bounded validation errors are returned to the caller, with no content logged.
       const err = e as MobileControlError; return this.reject(err.code, err.statusCode); }
     if (command.epoch !== this.epoch) return this.reject('epoch_mismatch', 409, command.commandId);
@@ -236,9 +246,10 @@ export class MobileCommandService {
     const policyUpdate = command.type === 'agent.update' && (command.sandbox !== undefined || command.approvalPolicy !== undefined);
     const deletePatch = command.type === 'agent.deleteWithPatch';
     const handoff = command.type.startsWith('handoff.');
-    if ((quickV2 || policyUpdate || deletePatch || handoff) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
-    const lifetime = quickV2 || policyUpdate || deletePatch || handoff ? humanPairing : undefined;
-    for (const [key, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(key);
+    const groupCreate = command.type === 'group.create';
+    if ((quickV2 || policyUpdate || deletePatch || handoff || groupCreate) && !humanPairing) return this.reject('authorization_revoked', 403, command.commandId);
+    const lifetime = quickV2 || policyUpdate || deletePatch || handoff || groupCreate ? humanPairing : undefined;
+    for (const [key, entry] of this.entries) if (entry.expires <= this.now() && !entry.groupCreate) this.entries.delete(key);
     // A generic command with the same public ID must see its own absent reservation,
     // never conflict with or join a dedicated reviewed mutation.
     const key = JSON.stringify(deletePatch ? ['delete-patch', principal, command.commandId] : [principal, command.commandId]);
@@ -247,6 +258,8 @@ export class MobileCommandService {
     if (existing) {
       if (existing.pairing !== pairing || existing.humanPairing !== lifetime) return this.reject('command_scope_changed', 409, command.commandId);
       if (existing.fingerprint !== fingerprint) return this.reject('command_conflict', 409, command.commandId);
+      if (existing.groupCreate && existing.expires <= this.now()) return this.reject('command_expired', 409, command.commandId);
+      if (existing.groupCreate) return { statusCode: 202, body: { version: 1, commandId: command.commandId, epoch: this.epoch, status: 'pending' } };
       return existing.latest.body.status === 'pending' ? existing.firstResponse : existing.latest;
     }
     if (this.entries.size >= this.capacity) return this.reject('command_capacity', 429, command.commandId);
@@ -278,9 +291,9 @@ export class MobileCommandService {
         resolve(final);
       });
     });
-    const entry: Entry = { fingerprint, pairing, ...(lifetime && { humanPairing: lifetime }), ...(deletePatch && { dedicatedPatch: true }), expires: Infinity, firstResponse, latest: pending };
+    const entry: Entry = { fingerprint, pairing, ...(groupCreate && { groupCreate: true }), ...(lifetime && { humanPairing: lifetime }), ...(deletePatch && { dedicatedPatch: true }), expires: Infinity, firstResponse, latest: pending };
     this.entries.set(key, entry);
-    return firstResponse;
+    return groupCreate ? pending : firstResponse;
   }
 }
 

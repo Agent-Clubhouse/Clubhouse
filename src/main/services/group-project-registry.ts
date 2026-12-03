@@ -12,7 +12,7 @@ import { persist } from '../telemetry/persist';
 import { replaceFile, type SettingsCommitPrecondition } from './settings-store';
 import * as projectStore from './project-store';
 import { groupProjectsDir, registryPath, tombstonesPath } from './group-project-paths';
-import { beforeGroupWriteEffect, withoutGroupWriteScope } from './group-project-write-authority';
+import { bindGroupCreation, ownsGroupCreation, groupWritePrecondition, beforeGroupWriteEffect, withoutGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
 
 /** Main-owned scope transition only; never accepted from IPC or HTTP. */
 export interface ScopeRecordTransition {
@@ -78,6 +78,7 @@ function sameScope(left: GroupProjectScope | undefined, right: GroupProjectScope
 
 class GroupProjectRegistry {
   private projects = new Map<string, GroupProject>();
+  private creating = new Map<string, { project: GroupProject; scope: GroupWriteScope }>();
   /** Tombstoned ids: kept for the host's cleanup, invisible to every reader. */
   private hidden = new Set<string>();
   /** Tombstones unreadable: hide every record (fail closed). */
@@ -202,6 +203,7 @@ class GroupProjectRegistry {
   }
 
   private async writeSnapshot(data: string, precondition?: SettingsCommitPrecondition): Promise<void> {
+    if (precondition) { await precondition.prepare(); precondition.check(); }
     await ensureDir(groupProjectsDir());
     await persist.timed('group_registry', () => replaceFile(registryPath(), data, undefined, precondition));
   }
@@ -272,7 +274,7 @@ class GroupProjectRegistry {
     let id: string;
     // Ids stay unique across machines (#3356): 48 random bits beside the time.
     do id = `gp_${Date.now()}_${randomBytes(6).toString('hex')}`;
-    while (this.projects.has(id) || !isUnusedId(id));
+    while (this.projects.has(id) || this.creating.has(id) || !isUnusedId(id));
     const project: GroupProject = {
       id,
       name,
@@ -283,9 +285,48 @@ class GroupProjectRegistry {
       host: { machine: host.machine },
       metadata: { ...metadata },
     };
-    this.projects.set(id, project);
-    this.markDirty();
+    const creation = bindGroupCreation(id);
+    if (creation) this.creating.set(id, { project, scope: creation });
+    else { this.projects.set(id, project); this.markDirty(); }
     return project;
+  }
+
+  /** Publish only the fully initialized private record, with original native commit authority. */
+  async publishCreation(id: string): Promise<void> {
+    const entry = this.creating.get(id);
+    if (!entry || !ownsGroupCreation(id)) throw new Error('The original group creation is unavailable.');
+    await this.flush();
+    entry.scope.check();
+    const revision = this.revision;
+    const precondition = groupWritePrecondition(id, 'create-record')!;
+    const check = () => {
+      precondition.check();
+      if (this.revision !== revision || this.creating.get(id) !== entry || this.projects.has(id)) throw new Error('The group registry changed during creation.');
+    };
+    const candidates = new Map(this.projects); candidates.set(id, entry.project);
+    const work = (async () => {
+      await this.writeSnapshot(serializeProjects(candidates, this.inferredScopeIds, this.inferredScopeCandidates), {
+        prepare: async () => { await precondition.prepare(); check(); }, check,
+      });
+      // Complete the admitted native publication even if authority retired during the syscall.
+      // Subsequent work still checks the original authority and retains an unknown outcome.
+      this.projects.set(id, entry.project); this.creating.delete(id);
+      entry.scope.creation!.published = true;
+      this.revision++;
+      this.notifyListeners();
+    })().finally(() => {
+      if (this.pendingFlush === work) {
+        this.pendingFlush = null;
+        if (this.dirty) withoutGroupWriteScope(() => this.scheduleFlush());
+      }
+    });
+    this.pendingFlush = work;
+    await work;
+    entry.scope.check();
+  }
+
+  discardCreation(id: string): void {
+    if (ownsGroupCreation(id)) this.creating.delete(id); // Private cache only, never delete native data.
   }
 
   /**
@@ -344,7 +385,7 @@ class GroupProjectRegistry {
 
   async get(id: string): Promise<GroupProject | null> {
     await this.ensureLoaded();
-    return this.isHidden(id) ? null : this.projects.get(id) ?? null;
+    return this.isHidden(id) ? null : this.projects.get(id) ?? (ownsGroupCreation(id) ? this.creating.get(id)?.project : undefined) ?? null;
   }
 
   private isHidden(id: string): boolean {
@@ -353,7 +394,7 @@ class GroupProjectRegistry {
 
   /** Synchronous lookup from in-memory cache (returns null if not yet loaded). */
   getSync(id: string): GroupProject | null {
-    return this.isHidden(id) ? null : this.projects.get(id) ?? null;
+    return this.isHidden(id) ? null : this.projects.get(id) ?? (ownsGroupCreation(id) ? this.creating.get(id)?.project : undefined) ?? null;
   }
 
   /**
@@ -372,7 +413,7 @@ class GroupProjectRegistry {
   }
 
   private visible(): GroupProject[] {
-    return [...this.projects.values()].filter((project) => !this.isHidden(project.id));
+    return [...this.projects.values(), ...[...this.creating.values()].filter(entry => ownsGroupCreation(entry.project.id)).map(entry => entry.project)].filter((project) => !this.isHidden(project.id));
   }
 
   /** Whether a record exists, hidden or not. Only the host uses this. */
@@ -474,6 +515,7 @@ class GroupProjectRegistry {
     this.flushTimer = null;
     this.pendingFlush = null;
     this.projects.clear();
+    this.creating.clear();
     this.hidden.clear();
     this.hideAll = false;
     this.inferredScopeIds.clear();

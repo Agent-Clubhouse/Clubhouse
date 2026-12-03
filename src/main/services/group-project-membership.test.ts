@@ -1,3 +1,5 @@
+import { withGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
+import { createManagedGroupProject } from './group-project-management';
 /**
  * Group project membership (#3357): a record on the host, with auto-join,
  * exclusions, explicit helpers and ephemeral quick agents. Bindings are
@@ -60,7 +62,7 @@ vi.mock('./canvas-wire-source', () => ({
     },
   },
 }));
-import { _resetAllBoardsForTesting, flushAllBulletinBoards, getBulletinBoard } from './group-project-bulletin';
+import { _resetAllBoardsForTesting, flushAllBulletinBoards, getBulletinBoard, retireGroupCreationBoard } from './group-project-bulletin';
 
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { listDurable } from './agent-config';
@@ -1156,5 +1158,37 @@ describe('linked automatic membership (#3546)', () => {
     fx.satellites[0].snapshot = { ...remoteSnapshot(), snapshotTruncated: { omitted: ['agents'] } };
     await reconcileMembership();
     expect((await getMembership('gp_linked')).explicit).toEqual([]);
+  });
+});
+
+
+describe('private human creation membership initialization', () => {
+  it('initializes only the host-generated group and preserves existing groups and bindings', async () => {
+    const other = await groupProjectHost.create('Other', { scope: { level: 'project', projectId: PROJ_B.id, reach: 'local' } });
+    await start(); await beginAutoJoin(other.id);
+    const original = await getMembership(other.id), held = membersOf(other.id);
+    const mutate = vi.spyOn(groupProjectHost, 'updateMembership');
+    const scope: GroupWriteScope = { groupProjectId: '', active: true, effects: new Set(), check() {}, creation: { published: false, notifications: [] } };
+    let checkedPrivate = false, leakedPrivate = false;
+    bindingManager.onChange(() => {
+      if (scope.creation!.published || !scope.groupProjectId) return;
+      checkedPrivate = true; leakedPrivate ||= groupProjectRegistry.getSync(scope.groupProjectId) !== null;
+    });
+    const created = await withGroupWriteScope(scope, () => createManagedGroupProject('Phone', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } }));
+    expect(scope.groupProjectId).toBe(created.id); expect(scope.creation!.published).toBe(true); expect(checkedPrivate).toBe(true); expect(leakedPrivate).toBe(false);
+    expect(membersOf(created.id)).toEqual(['dev', 'lead']);
+    expect(membersOf(other.id)).toEqual(held); expect(await getMembership(other.id)).toEqual(original);
+    expect(mutate.mock.calls.every(([id]) => id === created.id)).toBe(true);
+  });
+  it('checks original human authority after asynchronous inventory before claiming any member binding', async () => {
+    await start(); let live = true;
+    vi.mocked(listDurable).mockImplementationOnce(async projectPath => { live = false; return fx.configs.get(projectPath) ?? []; });
+    const scope: GroupWriteScope = { groupProjectId: '', active: true, effects: new Set(), check() { if (!live) throw new Error('revoked human'); }, creation: { published: false, notifications: [] } };
+    await expect(withGroupWriteScope(scope, async () => {
+      try { return await createManagedGroupProject('Phone', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } }); }
+      catch (error) { groupProjectRegistry.discardCreation(scope.groupProjectId); retireGroupCreationBoard(scope.groupProjectId); throw error; }
+    })).rejects.toThrow('revoked');
+    expect(membersOf(scope.groupProjectId)).toEqual([]);
+    expect(await groupProjectRegistry.list()).toEqual([]);
   });
 });
