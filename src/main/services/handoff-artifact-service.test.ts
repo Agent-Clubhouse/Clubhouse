@@ -346,3 +346,30 @@ it('counts sent reservations against the incoming 16 GiB staging budget before p
   await expect(service.save(document, offer.id, prompts())).rejects.toMatchObject({ code: 'busy' });
   expect(calls).toEqual([]); expect(await fs.promises.readdir(roots.received)).toEqual([]);
 });
+
+it.each(['desktop', 'annex'] as const)('%s cancellation during the first payload stat cleans staging and releases the reservation', async kind => {
+  const { Staging } = await import('./handoff-transfer-receiver');
+  const { offer, authority } = receiver(Buffer.from([0x80]), 'fixture.bin');
+  offer.manifest = sealArtifactManifest({ v: 1, kind: 'artifact', file: { ...offer.manifest.file, size: 8 * 1024 ** 3 },
+    inspection: { detected: 'binary', archive: false, coverage: 'path-only' } });
+  await service.network(authority, { op: 'offer', offer });
+  const entered = barrier(), held = barrier(), open = Staging.prototype.open;
+  vi.spyOn(Staging.prototype, 'open').mockImplementation(async function(name) {
+    const file = await open.call(this, name);
+    if (name === path.join(roots.received, offer.id, 'payload')) {
+      const stat = file.stat.bind(file);
+      vi.spyOn(file, 'stat').mockImplementationOnce(async (...args) => { entered.release(); await held.promise; return stat(...args); });
+    }
+    return file;
+  });
+  const outcome = service.save(document, offer.id, prompts()).catch(error => error);
+  try {
+    await entered.promise;
+    if (kind === 'desktop') service.cancelSave(document, offer.id); else await service.network(authority, { op: 'cancel', offer });
+  } finally { held.release(); }
+  const failure = await outcome;
+  const { received } = service as unknown as { received: Map<string, { offer: HandoffArtifactOffer }> };
+  expect({ code: failure.code, staging: await fs.promises.readdir(roots.received), reserved: received.has(offer.id),
+    reservedBytes: [...received.values()].reduce((sum, value) => sum + value.offer.manifest.file.size, 0),
+  }).toEqual({ code: 'cancelled', staging: [], reserved: false, reservedBytes: 0 });
+});

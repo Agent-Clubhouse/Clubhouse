@@ -108,7 +108,15 @@ export async function receiveHandoffArtifact(options: ReceiveHandoffArtifactOpti
     const verified = await openFrozenHandoffArtifact(stage.root, manifest, options.authorize, options.current);
     await check(); verified.assertCurrent(); return verified;
   } catch (failure) {
-    if (failure instanceof HandoffTransferInterrupted) throw failure;
+    if (failure instanceof HandoffTransferInterrupted) {
+      // The pipeline's own abort drains reads; only the original save can authorize resume.
+      try {
+        if (options.signal?.aborted) fail('cancelled');
+        await check();
+        if (options.signal?.aborted) fail('cancelled');
+      } catch (retired) { failure = artifactFailure(retired); } // telemetry-exempt: preserve cancellation/authority failure for cleanup below.
+      if (failure instanceof HandoffTransferInterrupted) throw failure;
+    }
     const error = failure instanceof HandoffTransferRefused ? new HandoffArtifactError('refused') : artifactFailure(failure);
     if (allocated) { try { await stage.remove(); } catch { error.cleanupFailed = true; /* telemetry-exempt: never follow a retired staging parent during cleanup */ } }
     throw error;

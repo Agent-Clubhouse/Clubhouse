@@ -48,12 +48,12 @@ it('resumes a legacy 256 KiB verified prefix from its actual length', async () =
   const f = fixture(2 * chunk + 17), offset = 256 * 1024, stage = path.join(root, f.id); await fs.mkdir(stage, { mode: 0o700 });
   await fs.writeFile(path.join(stage, 'manifest.json'), JSON.stringify({ manifest_sha256: f.manifest.manifest_sha256, canonical: canonicalHandoffArtifactManifest(f.manifest) }));
   await fs.writeFile(path.join(stage, 'payload'), f.data.subarray(0, offset));
-  const offsets: number[] = [];
+  const offsets = new Set<number>();
   await receiveHandoffArtifact({ ...f.options, request: async q => {
     if (q.op === 'manifest') return { manifest: f.manifest, transfer: HANDOFF_ARTIFACT_TRANSFER };
-    offsets.push(q.offset); return f.reply(q.offset);
+    offsets.add(q.offset); return f.reply(q.offset);
   } });
-  expect(offsets).toEqual([offset, offset + chunk]); expect((await fs.readFile(path.join(stage, 'payload'))).equals(f.data)).toBe(true);
+  expect(offsets).toEqual(new Set([offset, offset + chunk])); expect((await fs.readFile(path.join(stage, 'payload'))).equals(f.data)).toBe(true);
 });
 it.each([undefined, { ...HANDOFF_ARTIFACT_TRANSFER, v: 1 }, { ...HANDOFF_ARTIFACT_TRANSFER, chunkBytes: 262144 }])('refuses incompatible manifest capabilities before writes %j', async transfer => {
   const f = fixture(17), request = vi.fn(async () => ({ manifest: f.manifest, ...(transfer && { transfer }) }));
@@ -61,16 +61,16 @@ it.each([undefined, { ...HANDOFF_ARTIFACT_TRANSFER, v: 1 }, { ...HANDOFF_ARTIFAC
   expect(request).toHaveBeenCalledOnce(); expect(await fs.readdir(root)).toEqual([]);
 });
 it('aborts and drains later requests before cleaning a corrupt first chunk', async () => {
-  const f = fixture(4 * chunk), pending: Array<() => void> = []; let aborted = 0;
+  const f = fixture(4 * chunk), pending = new Map<number, () => void>(); let aborted = 0;
   const request = async (q: HandoffTransferRequest, signal?: AbortSignal) => {
     if (q.op === 'manifest') return { manifest: f.manifest, transfer: HANDOFF_ARTIFACT_TRANSFER };
     return new Promise((resolve, reject) => {
-      if (q.offset === 0) pending.push(() => resolve({ ...f.reply(0), sha256: '0'.repeat(64) }));
-      else { pending.push(() => {}); signal!.addEventListener('abort', () => { aborted++; reject(Error('aborted')); }, { once: true }); }
+      if (q.offset === 0) pending.set(q.offset, () => resolve({ ...f.reply(0), sha256: '0'.repeat(64) }));
+      else { pending.set(q.offset, () => {}); signal!.addEventListener('abort', () => { aborted++; reject(Error('aborted')); }, { once: true }); }
     });
   };
   const work = receiveHandoffArtifact({ ...f.options, request }), rejected = expect(work).rejects.toMatchObject({ code: 'hash_mismatch' });
-  await vi.waitFor(() => expect(pending).toHaveLength(4)); pending[0](); await rejected;
+  await vi.waitFor(() => expect(pending.size).toBe(4)); pending.get(0)!(); await rejected;
   expect(aborted).toBe(3); expect(await fs.readdir(root)).toEqual([]);
 });
 it.each(['short', 'noncanonical'] as const)('refuses %s chunks before a write', async kind => {

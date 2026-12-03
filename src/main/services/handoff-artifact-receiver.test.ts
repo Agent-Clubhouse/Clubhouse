@@ -38,8 +38,8 @@ async function source(data = bytes(), name = 'sample.zip') {
 }
 it('resumes a disconnected 2 MiB ZIP and independently verifies the complete exact bytes', async () => {
   const data = bytes(), frozen = await source(data), id = randomUUID();
-  const transport = requestFor(frozen.manifest, data); let reads = 0;
-  const interrupted = vi.fn(async (request: HandoffTransferRequest) => { if (request.op === 'read' && ++reads === 2) throw new HandoffTransferInterrupted(); return transport(request); });
+  const transport = requestFor(frozen.manifest, data);
+  const interrupted = vi.fn(async (request: HandoffTransferRequest) => { if (request.op === 'read' && request.offset === HANDOFF_ARTIFACT_CHUNK_BYTES) throw new HandoffTransferInterrupted(); return transport(request); });
   const options = { id, stagingRoot: receiver, manifest: frozen.manifest, current, authorize };
   await expect(receiveHandoffArtifact({ ...options, request: interrupted })).rejects.toBeInstanceOf(HandoffTransferInterrupted);
   expect((await fs.stat(path.join(receiver, id, 'payload'))).size).toBe(HANDOFF_ARTIFACT_CHUNK_BYTES);

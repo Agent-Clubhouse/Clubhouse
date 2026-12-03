@@ -339,7 +339,12 @@ export class HumanArtifactService {
       try { await artifact.cleanup(); this.received.delete(id); } catch { cleanupFailed = true; /* telemetry-exempt: known save and private-cache cleanup are separate outcomes */ }
       return { offer: saved.offer, cleanupFailed };
     } catch (error) {
-      if (error instanceof HandoffTransferInterrupted) throw new HandoffArtifactError('interrupted');
+      if (error instanceof HandoffTransferInterrupted) {
+        // A cancel/retirement after receiver teardown must still release owned staging.
+        try { check(); }
+        catch (retired) { error = artifactFailure(retired); } // telemetry-exempt: use the normal cleanup/reservation-release path.
+        if (error instanceof HandoffTransferInterrupted) throw new HandoffArtifactError('interrupted');
+      }
       const failure = applied ? new HandoffArtifactError('outcome_unknown') : artifactFailure(error);
       try { await this.remove(this.roots.received, id); this.received.delete(id); }
       catch { failure.cleanupFailed = true; /* telemetry-exempt: never follow a retired private cache path */ }
