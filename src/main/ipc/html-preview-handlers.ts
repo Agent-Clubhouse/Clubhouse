@@ -1,0 +1,89 @@
+import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { IPC } from '../../shared/ipc-channels';
+import { HTML_PREVIEW_LIMITS, type HtmlPreviewOpen } from '../../shared/html-preview';
+import {
+  allowHtmlPreviewRemote,
+  closeHtmlPreview,
+  htmlPreviewState,
+  openHtmlPreview,
+} from '../services/html-preview-host';
+import { openHtmlFullView, sweepHtmlFullViews } from '../services/html-preview-full-view';
+import { listHtmlPreviewPermissions, revokeHtmlPreviewPermission } from '../services/html-preview-permissions';
+import { stringArg, withValidatedArgs, type ArgValidator } from './validation';
+const C = IPC.HTML_PREVIEW;
+function owner(event: IpcMainInvokeEvent) {
+  if (
+    !BrowserWindow.fromWebContents(event.sender) ||
+    !event.senderFrame ||
+    event.senderFrame !== event.sender.mainFrame
+  ) {
+    throw new Error('HTML previews require the Clubhouse app window.');
+  }
+  return event.sender;
+}
+const input: ArgValidator<HtmlPreviewOpen> = (value) => {
+  if (!value || typeof value !== 'object') throw new Error('Invalid HTML snapshot.');
+  const record = value as Record<string, unknown>;
+  if (
+    Object.keys(record).some((key) => !['source', 'target'].includes(key)) ||
+    typeof record.source !== 'string' ||
+    Buffer.byteLength(record.source, 'utf8') > HTML_PREVIEW_LIMITS.sourceBytes ||
+    !record.target ||
+    typeof record.target !== 'object'
+  )
+    throw new Error('Invalid HTML snapshot.');
+  const target = record.target as Record<string, unknown>;
+  if (Object.keys(target).some((key) => !['path', 'root', 'projectId', 'agentId'].includes(key)))
+    throw new Error('Invalid HTML target.');
+  stringArg({ maxLength: 4096 })(target.path, 'path');
+  for (const key of ['root', 'projectId', 'agentId']) stringArg({ maxLength: 4096, optional: true })(target[key], key);
+  return value as HtmlPreviewOpen;
+};
+const id = stringArg({ maxLength: 64 });
+const remember: ArgValidator<'file' | 'project' | undefined> = (value) => {
+  if (value !== undefined && value !== 'file' && value !== 'project') throw new Error('Invalid HTML permission scope.');
+  return value as 'file' | 'project' | undefined;
+};
+export function registerHtmlPreviewHandlers(): void {
+  void sweepHtmlFullViews().catch(() => {}); // telemetry-exempt: only owned expired copies are considered; unsafe or locked files are retained.
+  // Human app-window bridge only. There is no Annex, tool, plugin or Browser grant route.
+  ipcMain.handle(
+    C.OPEN,
+    withValidatedArgs([input], (event, snapshot) => openHtmlPreview(owner(event as IpcMainInvokeEvent), snapshot)),
+  );
+  ipcMain.handle(
+    C.STATUS,
+    withValidatedArgs([id], (event, key) => htmlPreviewState(owner(event as IpcMainInvokeEvent), key)),
+  );
+  ipcMain.handle(
+    C.ALLOW_REMOTE,
+    withValidatedArgs([id, remember], (event, key, scope) =>
+      allowHtmlPreviewRemote(owner(event as IpcMainInvokeEvent), key, scope),
+    ),
+  );
+  ipcMain.handle(
+    C.CLOSE,
+    withValidatedArgs([id], (event, key) => closeHtmlPreview(owner(event as IpcMainInvokeEvent), key)),
+  );
+  ipcMain.handle(
+    C.FULL_VIEW,
+    withValidatedArgs([input], (event, snapshot) => {
+      owner(event as IpcMainInvokeEvent);
+      return openHtmlFullView(snapshot.source);
+    }),
+  );
+  ipcMain.handle(
+    C.PERMISSIONS,
+    withValidatedArgs([], (event) => {
+      owner(event as IpcMainInvokeEvent);
+      return listHtmlPreviewPermissions();
+    }),
+  );
+  ipcMain.handle(
+    C.REVOKE,
+    withValidatedArgs([id], (event, key) => {
+      owner(event as IpcMainInvokeEvent);
+      return revokeHtmlPreviewPermission(key);
+    }),
+  );
+}

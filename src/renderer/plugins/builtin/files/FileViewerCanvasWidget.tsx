@@ -15,6 +15,8 @@ import { useEditorSettingsStore } from '../../../../renderer/stores/editorSettin
 import { CanvasFileTree } from '../canvas/CanvasFileTree';
 import { ReadOnlyMonacoEditor } from '../canvas/ReadOnlyMonacoEditor';
 import { MarkdownPreview } from './MarkdownPreview';
+import { HtmlPreview } from '../../../components/HtmlPreview';
+import { isHtmlFile } from '../../../utils/html-preview';
 import { ResizableSidebar } from '../canvas/ResizableSidebar';
 import { useRemoteProject } from '../../../hooks/useRemoteProject';
 import { RemoteComputerBadge } from '../../../features/annex/RemoteComputerBadge';
@@ -252,8 +254,8 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
             </Tooltip>
           </>
         )}
-        {filePath && isMarkdownFile(filePath) && fileContent !== null && !currentFile?.preview && (
-          <span className="flex items-center gap-0.5 flex-shrink-0" role="group" aria-label="Markdown view">
+        {filePath && (isMarkdownFile(filePath) || isHtmlFile(filePath)) && fileContent !== null && !currentFile?.preview && (
+          <span className="flex items-center gap-0.5 flex-shrink-0" role="group" aria-label={filePath && isHtmlFile(filePath) ? 'HTML view' : 'Markdown view'}>
             {(['preview', 'source'] as const).map((mode) => (
               <button
                 key={mode}
@@ -296,7 +298,9 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
 
         <div className="flex-1 min-w-0 flex flex-col">
           {filePath && currentFile?.preview ? (
-            <PreviewBody preview={currentFile.preview} target={{ path: filePath }} showOpenHint={false} allowLocalFiles={!remote.isRemote} />
+            <PreviewBody preview={currentFile.preview} htmlTarget={{ path: filePath!, root: rootPath, projectId }} identity={fileKey!} target={{ path: filePath }} showOpenHint={false} allowLocalFiles={!remote.isRemote} />
+          ) : filePath && fileContent !== null && isHtmlFile(filePath) && previewMode === 'preview' ? (
+            <HtmlPreview content={fileContent} identity={fileKey!} target={{ path: filePath!, root: rootPath, projectId }} />
           ) : filePath && fileContent !== null && isMarkdownFile(filePath) && previewMode === 'preview' ? (
             <MarkdownPreview content={fileContent} allowLocalFiles={!remote.isRemote} />
           ) : filePath && fileContent !== null ? (

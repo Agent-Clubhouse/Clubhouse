@@ -1,3 +1,4 @@
+vi.mock('./services/html-preview-host', () => ({ prepareHtmlPreviewAttachment: vi.fn(() => false), attachHtmlPreview: vi.fn(() => false) }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('./services/log-service', () => ({

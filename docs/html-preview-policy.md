@@ -42,7 +42,7 @@ Proof includes distinct app/guest PIDs and an executable busy-loop fixture: app 
 
 Keep Source and offer **Open in browser / full view**, clearly labeled **leaves the preview sandbox**. Never auto-open it. A desktop click opens an authorized local saved file, or an app-owned temporary HTML copy, using correct `file:` URL handling and the system HTML/browser handler; it does not relax the in-app Browser’s file guard. Remote content is never interpreted as a receiving-host local path. A copy contains only the loaded HTML snapshot and no local companion files; warn when the loaded snapshot is partial or differs from the saved file.
 
-Temporary copies use a private app-owned location, exclusive UUID names and restrictive permissions. Keep them long enough for the external browser to read, then expire/sweep only verified owned, unchanged regular files without following symlinks or deleting user edits. Describe cleanup failures locally without leaking file/content data. Opening full view is outside the sandbox policy and requires an explicit person click every time; remembering remote-content consent never remembers this action.
+Temporary copies use a private app-owned location, exclusive UUID names and restrictive permissions (0700 directories/0600 files on POSIX; on Windows, the existing owner-only protected/inheritable DACL verifier seals a newly created root under userData and validates its ancestor chain before any source is written). Keep them long enough for the external browser to read, then expire/sweep only verified owned, unchanged regular files without following symlinks or deleting user edits. Describe cleanup failures locally without leaking file/content data. Opening full view is outside the sandbox policy and requires an explicit person click every time; remembering remote-content consent never remembers this action.
 
 ## Platform mappings
 
@@ -59,6 +59,14 @@ The policy owner explicitly accepts this iOS mapping for Clubhouse-Go #764:
 - The same real-world cases (a–d), screenshots/expected-versus-actual notes, remembered-choice behavior and shared hostile fixtures apply. Go receives a separate security review for this mapping.
 
 Security-review scope explicitly includes the iOS **shared process** and **best-effort WebRTC denial** residual risks, opaque-origin construction, rule-list coverage and watchdog behavior. Neither residual difference weakens desktop’s process/resource requirements. Findings go privately to Clubhouse-Orchestrator for Tael routing.
+
+## Desktop session reuse limits
+
+At most four in-memory session slots exist. A slot belongs exclusively to one open view. After that view is closed and its guest termination is observed, await connection closure, all-type browsing/storage removal, HTTP/code-cache removal, host-resolver and HTTP-auth cache clearing, and reset default certificate verification before marking the slot reusable. Rebind deny permission/device handlers and the private proxy/request policies before the next attachment. Any clearing rejection or unobserved guest termination permanently retires that slot; exhaustion explains the refusal and retains Source, without using a shared/default session. No client certificate, certificate exception, origin HTTP authentication or cookies are admitted.
+
+Remote HTTP(S) resources use the owned Node broker: every redirect is bounded and rechecked, public DNS answers are pinned, standard TLS hostname/certificate verification is required, and request/body/response/time budgets apply. No client certificate, cookie jar, origin authentication, reusable TLS agent, system proxy setting or proxy environment variable is used. A network requiring a system/corporate proxy may need the explicit full-view fallback.
+
+Electron does not expose a separate TLS resumption-cache reset. Residual TLS resumption state for a public origin that the next file would independently have to opt into is an accepted platform limit; it never restores remote consent, credentials, a certificate exception, storage or app access. Security review verifies the no-auth/no-certificate admission invariant and the awaited reuse fence.
 
 ## Shared fixtures and acceptance
 

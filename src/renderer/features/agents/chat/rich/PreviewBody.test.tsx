@@ -82,3 +82,15 @@ it.each([true, false])('blocks local images and safely handles links with allowL
   expect(openExternal).toHaveBeenCalledWith('https://example.com');
   expect(useFilePreviewStore.getState().target?.path ?? null).toBe(allowLocalFiles ? '/tmp/notes.md' : null);
 });
+
+it.each(['report.html', 'REPORT.HTM', 'Report.HtMl'])('preserves exact HTML Source and line targets for %s without executing it', path => {
+  const source = '<!doctype html>\r\n<script>globalThis.htmlAttack = true</script>\n<p>é &amp; 漢  </p>\r\n';
+  render(<PreviewBody preview={{ ...preview, name: path, text: source }} target={{ path, line: 2, col: 3 }} />);
+  expect(screen.getByRole('group', { name: 'HTML view' })).toBeInTheDocument();
+  expect(screen.getByTestId('source').textContent).toBe(source); expect(screen.getByTestId('source')).toHaveAttribute('data-line', '2');
+  expect(screen.getByTestId('source')).toHaveAttribute('data-save', 'false');
+  expect(document.querySelector('script')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(screen.getByTestId('html-preview')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Source' })); expect(screen.getByTestId('source').textContent).toBe(source);
+});

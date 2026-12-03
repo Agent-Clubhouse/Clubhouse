@@ -1,0 +1,245 @@
+import { EventEmitter } from 'events';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+const f = vi.hoisted(() => ({
+  sessions: [] as any[],
+  contents: [] as any[],
+  metrics: [] as any[],
+  remembered: undefined as string | undefined,
+  revoked: undefined as ((id: string) => void) | undefined,
+}));
+vi.mock('electron', () => ({
+  app: { getAppMetrics: () => f.metrics },
+  net: { request: vi.fn() },
+  session: {
+    fromPartition: vi.fn(() => {
+      const ses = {
+        protocol: { handle: vi.fn(), unhandle: vi.fn() },
+        setPermissionRequestHandler: vi.fn(),
+        setPermissionCheckHandler: vi.fn(),
+        on: vi.fn(),
+        setProxy: vi.fn(async () => {}),
+        webRequest: { onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn(), onHeadersReceived: vi.fn() },
+        closeAllConnections: vi.fn(async () => {}),
+        clearStorageData: vi.fn(async () => {}),
+        clearData: vi.fn(async () => {}),
+        clearCache: vi.fn(async () => {}),
+        clearCodeCaches: vi.fn(async () => {}),
+        clearHostResolverCache: vi.fn(async () => {}),
+        clearAuthCache: vi.fn(async () => {}),
+        setCertificateVerifyProc: vi.fn(),
+        allowNTLMCredentialsForDomains: vi.fn(),
+        setDevicePermissionHandler: vi.fn(),
+        getPreloadScripts: vi.fn(() => []),
+        unregisterPreloadScript: vi.fn(),
+      };
+      f.sessions.push(ses);
+      return ses;
+    }),
+  },
+  webContents: { getAllWebContents: () => f.contents },
+}));
+vi.mock('./html-preview-identity', () => ({
+  resolveHtmlPreviewScope: vi.fn(async () => ({
+    fileKey: 'file-key',
+    projectKey: 'project-key',
+    fileLabel: 'file.html',
+  })),
+}));
+vi.mock('./html-preview-permissions', () => ({
+  htmlRememberedChoice: () => f.remembered,
+  onHtmlPermissionRevoked: (fn: typeof f.revoked) => {
+    f.revoked = fn;
+  },
+  rememberHtmlPreview: vi.fn(async () => 'remembered'),
+}));
+vi.mock('./html-preview-network', async (original) => ({
+  ...(await original<typeof import('./html-preview-network')>()),
+  HtmlPreviewProxy: class {
+    start = vi.fn(async () => 12345);
+    abort = vi.fn();
+    close = vi.fn();
+  },
+}));
+import {
+  allowHtmlPreviewRemote,
+  attachHtmlPreview,
+  closeHtmlPreview,
+  htmlPreviewState,
+  htmlPreviewTesting as t,
+  openHtmlPreview,
+  prepareHtmlPreviewAttachment,
+} from './html-preview-host';
+import { session } from 'electron';
+function owner(pid = 1, id = 1): any {
+  return Object.assign(new EventEmitter(), { id, mainFrame: {}, isDestroyed: () => false, getOSProcessId: () => pid });
+}
+function guest(ses: unknown, pid = 2): any {
+  return Object.assign(owner(pid, 100 + pid), {
+    session: ses,
+    loadURL: vi.fn(async () => {}),
+    stop: vi.fn(),
+    close: vi.fn(function (this: EventEmitter) {
+      this.emit('destroyed');
+    }),
+    forcefullyCrashRenderer: vi.fn(),
+    executeJavaScript: vi.fn(async () => '<html><head></head><body>prepared</body></html>'),
+    setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+  });
+}
+beforeEach(() => {
+  t.sessions.slots.length = 0;
+  f.sessions.length = 0;
+  f.contents.length = 0;
+  f.metrics.length = 0;
+  f.remembered = undefined;
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  for (const view of [...t.views.values()]) t.dispose(view);
+  vi.useRealTimers();
+});
+const input = { source: '<script>globalThis.page=true</script>', target: { path: 'file.html' } };
+it('creates a non-persistent session with native permission, request, cookie, proxy and download guards', async () => {
+  const own = owner();
+  const state = await openHtmlPreview(own, input);
+  const ses = f.sessions[0];
+  expect(state.remote).toBe(false);
+  expect(state.partition).not.toMatch(/^persist:/);
+  expect(session.fromPartition).toHaveBeenCalledWith(state.partition, { cache: false });
+  expect(ses.setProxy).toHaveBeenCalledWith({
+    mode: 'fixed_servers',
+    proxyRules: 'http=127.0.0.1:12345;https=127.0.0.1:12345;socks=127.0.0.1:12345',
+    proxyBypassRules: '<-loopback>',
+  });
+  const decision = vi.fn();
+  ses.setPermissionRequestHandler.mock.calls[0][0](null, 'camera', decision);
+  expect(decision).toHaveBeenCalledWith(false);
+  expect(ses.setPermissionCheckHandler.mock.calls[0][0]()).toBe(false);
+  const event = { preventDefault: vi.fn() };
+  ses.on.mock.calls.find((call: any[]) => call[0] === 'will-download')[1](event);
+  expect(event.preventDefault).toHaveBeenCalled();
+  const before = ses.webRequest.onBeforeSendHeaders.mock.calls[0][0];
+  const result = vi.fn();
+  before({ requestHeaders: { Cookie: 'secret', Authorization: 'secret', Referer: 'secret', Accept: '*/*' } }, result);
+  expect(result).toHaveBeenCalledWith({ cancel: false, requestHeaders: { Accept: '*/*' } });
+  before({ requestHeaders: { 'Sec-Purpose': 'prefetch' } }, result);
+  expect(result.mock.lastCall[0].cancel).toBe(true);
+});
+it('admits only the exact owner and a one-use registered bootstrap, stripping all app access', async () => {
+  const own = owner();
+  const state = await openHtmlPreview(own, input);
+  const prefs: any = { preload: '/bad', preloadURL: 'file:///bad', nodeIntegration: true, webviewTag: true };
+  expect(() => prepareHtmlPreviewAttachment(owner(3), prefs, { partition: state.partition, src: state.url })).toThrow();
+  expect(() => prepareHtmlPreviewAttachment(own, prefs, { partition: state.partition, src: 'file:///bad' })).toThrow();
+  expect(prepareHtmlPreviewAttachment(own, prefs, { partition: state.partition, src: state.url })).toBe(true);
+  expect(prefs).toMatchObject({
+    sandbox: true,
+    nodeIntegration: false,
+    nodeIntegrationInSubFrames: false,
+    nodeIntegrationInWorker: false,
+    contextIsolation: true,
+    webSecurity: true,
+    webviewTag: false,
+  });
+  expect(prefs.preload).toBeUndefined();
+  expect(prefs.preloadURL).toBeUndefined();
+  expect(() => prepareHtmlPreviewAttachment(own, prefs, { partition: state.partition, src: state.url })).toThrow();
+  expect(prepareHtmlPreviewAttachment(own, {}, { partition: 'unregistered', src: state.url })).toBe(false);
+  expect(() => htmlPreviewState(owner(5), state.id)).toThrow();
+});
+it('enforces one issued navigation, default request denial, remote type limits and blocked local resources', async () => {
+  const own = owner(),
+    state = await openHtmlPreview(own, input),
+    view = t.views.get(state.id)!;
+  const request = (url: string, resourceType: string) => t.requestAllowed(view, { url, resourceType } as never);
+  expect(request(state.url, 'mainFrame')).toBe(true);
+  expect(request(state.url, 'mainFrame')).toBe(false);
+  expect(request('https://example.com/a', 'script')).toBe(false);
+  expect(request('data:image/png;base64,AA==', 'image')).toBe(true);
+  await allowHtmlPreviewRemote(own, state.id);
+  expect(request('https://example.com/a', 'script')).toBe(true);
+  for (const type of ['mainFrame', 'subFrame', 'webSocket', 'ping', 'object', 'cspReport'])
+    expect(request('https://example.com/a', type)).toBe(false);
+  for (const url of [
+    'file:///tmp/a',
+    'http://127.0.0.1/a',
+    'https://localhost/a',
+    view.base + 'companion.js',
+    'data:text/html,x',
+    'blob:https://example.com/id',
+  ])
+    expect(request(url, 'script')).toBe(false);
+});
+it('keeps the guest while granting remote content, and revocation removes access and reloads that guest', async () => {
+  const own = owner(),
+    state = await openHtmlPreview(own, input),
+    child = guest(f.sessions[0]);
+  const nativeLoad = child.loadURL;
+  f.contents.push(own, child);
+  expect(attachHtmlPreview(own, child)).toBe(true);
+  const view = t.views.get(state.id)!;
+  view.prepared = '<p>ready</p>';
+  const allowed = await allowHtmlPreviewRemote(own, state.id, 'file');
+  expect(allowed.remote).toBe(true);
+  expect(allowed.partition).toBe(state.partition);
+  expect(nativeLoad).toHaveBeenCalledTimes(1);
+  f.revoked!('remembered');
+  await Promise.resolve();
+  expect(htmlPreviewState(own, state.id).remote).toBe(false);
+  expect(nativeLoad).toHaveBeenCalledTimes(2);
+  expect(view.guest).toBe(child);
+  expect(child.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith('disable_non_proxied_udp');
+  expect(child.setWindowOpenHandler.mock.calls[0][0]()).toEqual({ action: 'deny' });
+  const event = { preventDefault: vi.fn() };
+  child.emit('will-navigate', event);
+  child.emit('will-frame-navigate', event);
+  child.emit('will-redirect', event);
+  expect(event.preventDefault).toHaveBeenCalledTimes(3);
+  await expect(child.loadURL('data:text/html,bad')).rejects.toThrow('navigation');
+});
+it('bounds simultaneous open admission even while identities and proxy setup await', async () => {
+  const own = owner();
+  const results = await Promise.allSettled(Array.from({ length: 8 }, () => openHtmlPreview(own, input)));
+  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(4);
+});
+it('kills only the exclusive busy guest after five seconds while owner remains live', async () => {
+  const own = owner(),
+    state = await openHtmlPreview(own, input),
+    child = guest(f.sessions[0]);
+  f.contents.push(own, child);
+  f.metrics.push({ pid: 2, cpu: { cumulativeCPUUsage: 0 }, memory: { workingSetSize: 20_000 } });
+  attachHtmlPreview(own, child);
+  child.executeJavaScript.mockImplementation(() => new Promise(() => {}));
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(htmlPreviewState(own, state.id).reason).toContain('responding');
+  expect(child.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+  expect(own.isDestroyed()).toBe(false);
+});
+it('refuses shared-process isolation without crashing the app or another guest', async () => {
+  const own = owner(),
+    state = await openHtmlPreview(own, input),
+    child = guest(f.sessions[0], 1);
+  f.contents.push(own, child);
+  attachHtmlPreview(own, child);
+  child.emit('did-finish-load');
+  await Promise.resolve();
+  expect(htmlPreviewState(own, state.id).reason).toContain('separate renderer');
+  expect(child.forcefullyCrashRenderer).not.toHaveBeenCalled();
+  expect(child.executeJavaScript).not.toHaveBeenCalled();
+});
+it('bounds RSS before executing source and cleans owner listeners and state on close', async () => {
+  const own = owner(),
+    state = await openHtmlPreview(own, input),
+    child = guest(f.sessions[0]);
+  f.contents.push(own, child);
+  f.metrics.push({ pid: 2, cpu: { cumulativeCPUUsage: 0 }, memory: { workingSetSize: 300 * 1024 } });
+  attachHtmlPreview(own, child);
+  child.emit('did-finish-load');
+  await Promise.resolve();
+  expect(htmlPreviewState(own, state.id).reason).toContain('memory');
+  expect(child.executeJavaScript).not.toHaveBeenCalled();
+  closeHtmlPreview(own, state.id);
+  expect(t.views.has(state.id)).toBe(false);
+  expect(own.listenerCount('destroyed')).toBe(0);
+});

@@ -33,6 +33,7 @@ import { parseWindowsPtyArg } from '../shared/windows-pty';
 import { chat } from './chat';
 import { dispatcher } from './dispatcher';
 import { actions } from './actions';
+import { htmlPreview } from './html-preview';
 
 export const api = {
   platform: process.platform as 'darwin' | 'win32' | 'linux',
@@ -84,18 +85,22 @@ export const api = {
   ...chat,
   ...dispatcher,
   ...actions,
+  htmlPreview,
 };
 
 export type ClubhouseAPI = typeof api;
 
-contextBridge.exposeInMainWorld('clubhouse', api);
+// Embedded preview documents never receive the app bridge or privileged listeners.
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld('clubhouse', api);
 
-// A file dropped where no surface takes it must not navigate the app window.
-if (typeof globalThis.document !== 'undefined') {
-  installFileDropGuard(globalThis.document);
-}
+  // A file dropped where no surface takes it must not navigate the app window.
+  if (typeof globalThis.document !== 'undefined') {
+    installFileDropGuard(globalThis.document);
+  }
 
-// Only the app's top frame installs the native content-menu fallback.
-if (typeof globalThis.window !== 'undefined' && globalThis.window.top === globalThis.window) {
-  installContentContextMenu(globalThis.window, (context) => ipcRenderer.invoke(IPC.APP.CONTENT_CONTEXT_MENU, context));
+  // Only the app's top frame installs the native content-menu fallback.
+  if (typeof globalThis.window !== 'undefined' && globalThis.window.top === globalThis.window) {
+    installContentContextMenu(globalThis.window, (context) => ipcRenderer.invoke(IPC.APP.CONTENT_CONTEXT_MENU, context));
+  }
 }
