@@ -295,3 +295,25 @@ intent bytes/version, and expected staged-registry bytes/version. A changed owne
 unrelated concurrent project, replacement directory, altered ledger or staged file
 refuses publication and retains the pending intent for explicit reconciliation.
 These retirement-only fences do not change ordinary project registration writes.
+
+### Ledger metadata drift
+
+The import ledger seals the exact original encoded bytes before its asynchronous
+read/open checks. That initial bounded synchronous acquisition requires a complete
+stable version, including ctime. Later ctime-only differences can be accepted only
+when the same no-follow file identity, regular-file type, link count, mode, size and
+mtime still match and the exact previously sealed bytes match. Staged bytes are
+checked against the expected encoding; the original committed ledger is checked
+again against its original byte seal immediately before rename, even when metadata
+appears unchanged. Verification permits at most two passes using the same expected
+bytes; it never adopts a newer ledger as a retry strategy. Replacement, content
+change, structural changes or persistent churn refuse the operation and preserve
+unexpected temporary state. This remains cooperative shared-host protection, not
+an atomic filesystem security boundary.
+
+Sanitized ledger diagnostics distinguish `read_version`, `temp_seal`, `commit` and
+`close`, with bounded stage names and changed field names. They include no content,
+private paths, raw filesystem errors or attribution to a security product. A close
+failure after rename still reports that history was committed. Modeled ctime tests
+do not establish native Windows success; native Windows verification with protection
+settings unchanged remains a separate acceptance requirement.
