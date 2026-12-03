@@ -597,6 +597,9 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     vi.mocked(store.update).mockImplementation((change) => ImportStore.prototype.update.call(store, (state) => {
       change(state);
       if (state.receipts.some(r => r.phase === 'initializing' || (terminalSaveFails && r.phase !== 'reserved'))) throw new ImportError('history_unavailable', 'private initializing fault');
+    }).then(state => {
+      if (state.receipts.some(r => !ACTIVE_PHASES.has(r.phase))) finish();
+      return state;
     }));
     const started = await start(plan);
     if (terminalSaveFails) await stopped;
