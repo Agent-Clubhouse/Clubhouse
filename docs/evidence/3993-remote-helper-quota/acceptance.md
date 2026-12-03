@@ -14,10 +14,10 @@ Observation ownership includes host ID, fingerprint, state, connection generatio
 
 ## Proof
 
-Gated focused validation: 87 tests across five files (RemoteHelperQuota, RemoteHostControls, shared helper-routing, settings-capability-inventory and Tailwind theme classes). Typecheck passed. Full lint passed with no errors and existing warnings. The existing inventory pins/baseline are unchanged: these Annex renderer files are outside the pinned settings roots, and no API inventory surface changes.
+Gated focused validation: 132 tests across eight files (RemoteHelperQuota, RemoteHostControls, RemoteDispatcherUsage, shared helper-routing/Dispatcher settings contracts, mobile-dispatcher-settings, settings-capability-inventory and Tailwind theme classes). Typecheck passed. Full lint passed with no errors and existing warnings. The existing inventory pins/baseline are unchanged: these Annex renderer files are outside the pinned settings roots, and no API inventory surface changes.
 
 Regression coverage includes actual zero usage, every unknown reason with stale attached percentages, malformed numbers and timestamps, missing windows, explicit reported limits, exclusion of model names/host labels, read failures, context renewal and ABA, late replies, refresh clearing, and no extra GET or command. Existing host settings mutation tests pass unchanged.
 
 Light self-review checked the diff against the renderer-only scope and confirmed no host/service, IPC, preload, transport, permission, save-backend or reserved catalog files changed. The only shared wiring is the helper-routing read observation and table mounting in RemoteHostControls, plus its tests.
 
-Paired-computer runtime acceptance is deferred: this pass used mocked renderer/contract tests, not an actual paired host or live quota CLI. Open the PR only after #4263 lands; rebase and repeat focused validation against the combined wiring first.
+Paired-computer runtime acceptance is deferred: this pass used mocked renderer/contract tests, not an actual paired host or live quota CLI. Rebased after #4263 landed onto origin/main fc042416b55fe5adb6fcb9208ed752cf3787513f. Combined validation retains the Dispatcher usage tests and independent observation ownership alongside the new quota table.
