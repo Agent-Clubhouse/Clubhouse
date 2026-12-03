@@ -21,7 +21,7 @@ vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => state.revi
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.callTool, runAgentToolForRemoteCaller: vi.fn(), refusalReasonOf: (r: unknown) => (r as { refusal?: string }).refusal }));
 vi.mock('./annex-agent-calls', async (original) => ({ ...await original<typeof import('./annex-agent-calls')>(), isNetworkComputer: () => true }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined }));
-vi.mock('./dispatcher-federation-context', () => ({ federationTurnOpen: () => false, withFederationInput: vi.fn() }));
+vi.mock('./dispatcher-federation-context', () => ({ onFederationTurnInput: vi.fn(), federationTurnOpen: () => false, withFederationInput: vi.fn() }));
 vi.mock('./dispatcher-federation-runtime', () => ({ countFederatedDuplicate: vi.fn(), federatedRequests: () => undefined, receiveFederatedNewsCause: vi.fn(), receiveFederatedRequest: vi.fn() }));
 vi.mock('./dispatcher-follower-news', () => ({ isForwardedNewsCall: () => false, receiveFollowerNews: vi.fn() }));
 
