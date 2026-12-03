@@ -1,3 +1,5 @@
+const phoneGroupCreateFixture = vi.hoisted(() => ({ run: vi.fn() }));
+vi.mock('./mobile-group-create', () => ({ runMobileGroupCreate: phoneGroupCreateFixture.run }));
 const otherPreferencesReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-other-app-preferences-host', () => ({ createAnnexOtherAppPreferencesRead: () => otherPreferencesReadFixture.read }));
 const humanRolesFixture = vi.hoisted(() => ({ read: vi.fn(), submit: vi.fn(), outcome: vi.fn() }));
@@ -13466,6 +13468,59 @@ describe('annex-server', () => {
       const res = await request(port, 'POST', '/api/v1/group-projects/gp_missing/polling', { enabled: false }, authHeaders(token));
       expect(res.status).toBe(404);
       expect(JSON.parse(res.body).error).toBe('group_project_not_found');
+    });
+  });
+
+  describe('paired human group.create command', () => {
+    const created = { version: 1, groupProjectId: 'gp_fixture', name: 'Phone group', scope: { level: 'app', reach: 'local' } };
+    beforeEach(() => { phoneGroupCreateFixture.run.mockImplementation(async (_input, current) => { current(); return created; }); });
+    it.each(['phone', 'desktop'] as const)('uses the %s human command ledger and GET-only private result', async kind => {
+      const peer = { ...TEST_CONTROLLER, kind };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer as never); vi.mocked(annexPeers.listPeers).mockReturnValue([peer] as never);
+      const { port } = await startAndPair();
+      const epoch = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body).epoch;
+      const body = { version: 1, commandId: 'create-human', epoch, type: 'group.create', name: created.name, scope: created.scope };
+      const path = '/api/v1/mobile/commands?receiptVersion=1';
+      const ack = await request(port, 'POST', path, body);
+      expect(ack.status).toBe(202); expect(JSON.parse(ack.body)).toEqual({ version: 1, epoch, commandId: body.commandId, status: 'pending' });
+      const get = () => request(port, 'GET', `/api/v1/mobile/command-receipt?epoch=${epoch}&commandId=${body.commandId}`);
+      await vi.waitFor(async () => expect(JSON.parse((await get()).body)).toMatchObject({ status: 'completed', result: created }));
+      expect((await request(port, 'POST', path, body)).status).toBe(202);
+      expect(phoneGroupCreateFixture.run).toHaveBeenCalledExactlyOnceWith({ name: body.name, scope: body.scope }, expect.any(Function));
+      expect((await request(port, 'POST', path, { ...body, name: 'different intent' })).status).toBe(409);
+    });
+    it('does not widen the existing computer-only network create route for a phone', async () => {
+      const peer = { ...TEST_CONTROLLER, kind: 'phone' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer as never); vi.mocked(annexPeers.listPeers).mockReturnValue([peer] as never);
+      const { port } = await startAndPair();
+      expect((await request(port, 'POST', '/api/v1/network/group-projects/create', { name: 'Not a computer' })).status).toBe(403);
+      expect(phoneGroupCreateFixture.run).not.toHaveBeenCalled();
+    });
+    it('retains the original pairing nonce across native preparation and cannot transfer its receipt to renewed equal-scalar trust', async () => {
+      const peer = { ...TEST_CONTROLLER, kind: 'phone' };
+      vi.mocked(annexPeers.getPeer).mockReturnValue(peer as never); vi.mocked(annexPeers.listPeers).mockReturnValue([peer] as never);
+      const { port } = await startAndPair();
+      let release!: () => void, entered!: () => void, effects = 0, finished = false;
+      const held = new Promise<void>(resolve => { release = resolve; }), ready = new Promise<void>(resolve => { entered = resolve; });
+      phoneGroupCreateFixture.run.mockImplementationOnce(async (_input, current) => {
+        try { entered(); await held; current(); effects++; return created; } finally { finished = true; }
+      });
+      const epoch = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body).epoch;
+      const body = { version: 1, commandId: 'retired-create', epoch, type: 'group.create', name: created.name, scope: created.scope };
+      try {
+        expect((await request(port, 'POST', '/api/v1/mobile/commands?receiptVersion=1', body)).status).toBe(202);
+        await ready;
+        annexServer.regeneratePin();
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(peer.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin })).status).toBe(200);
+        // The mock still presents identical saved trust fields; the real accepted PIN retired the nonce.
+        release(); await vi.waitFor(() => expect(finished).toBe(true));
+        expect(effects).toBe(0);
+        expect((await request(port, 'GET', `/api/v1/mobile/command-receipt?epoch=${epoch}&commandId=${body.commandId}`)).status).toBe(404);
+        expect((await request(port, 'POST', '/api/v1/mobile/commands?receiptVersion=1', body)).status).toBe(409);
+      } finally { release(); }
     });
   });
 

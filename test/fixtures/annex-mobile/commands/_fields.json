@@ -348,6 +348,17 @@
         "answer"
       ]
     },
+    "group.create": {
+      "fields": [
+        "name",
+        "scope",
+        "membership"
+      ],
+      "required": [
+        "name",
+        "scope"
+      ]
+    },
     "handoff.cancel": {
       "fields": [
         "agentId",

@@ -1,0 +1,36 @@
+{
+  "cases": [
+    {
+      "name": "POST acknowledgement only; original GET outcome is in group-create-v1.json",
+      "request": {
+        "commandId": "phone-group-create",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "membership": {
+          "autoJoin": true,
+          "includeLinkedComputers": false
+        },
+        "name": "Phone planning",
+        "scope": {
+          "level": "project",
+          "projectId": "proj_app",
+          "reach": "local"
+        },
+        "type": "group.create",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "phone-group-create",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "status": "pending",
+          "version": 1
+        },
+        "headers": {
+          "cache-control": "no-store"
+        },
+        "status": 202
+      }
+    }
+  ],
+  "type": "group.create"
+}
