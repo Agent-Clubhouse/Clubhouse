@@ -388,6 +388,7 @@ import {
 import * as os from 'os';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { agentRegistry } from './agent-registry';
+import { onAgentInputReady } from './agent-input-ready';
 import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { resolveProjectMcpServers } from './agent-mcp-servers';
 import { onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
@@ -668,6 +669,19 @@ describe('agent-system', () => {
       }
       await expect(withAgentActivity('agent-1', async () => 'released')).resolves.toBe('released');
     }, 2000);
+
+    it('publishes readiness only after spawn settles and keeps observer failure outside local launch', async () => {
+      const { isAgentStarting } = await import('./agent-system');
+      const states: boolean[] = [];
+      const offBad = onAgentInputReady(() => { throw new Error('observer fixture failed'); });
+      const off = onAgentInputReady(id => { if (id === 'agent-1') states.push(isAgentStarting(id)); });
+      mockPtySpawn.mockImplementationOnce(async () => { mockPtyIsRunning.mockReturnValue(true); });
+      try {
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' })).resolves.toBeUndefined();
+        expect(states).toEqual([false]);
+        expect(mockPtySpawn).toHaveBeenCalledTimes(1);
+      } finally { offBad(); off(); }
+    });
 
     it('refuses to launch while the app shuts down (#2053)', async () => {
       const { closeLaunches, reopenLaunches, LaunchesClosedError } = await import('./launch-gate');

@@ -7,7 +7,7 @@ vi.mock('./dispatcher-federation-requests', async original => ({ ...await origin
     const next = structuredClone(h.file); change(next); if (!current()) throw new Error('retired'); h.file = next;
   } }),
 }));
-vi.mock('./dispatcher-federation-context', () => ({ federationTurnInputs: () => [], startFederationTurnTracking: () => () => {}, withFederationInput: vi.fn() }));
+vi.mock('./dispatcher-federation-context', () => ({ onFederationTurnInput: vi.fn(), federationTurnInputs: () => [], startFederationTurnTracking: () => () => {}, withFederationInput: vi.fn() }));
 vi.mock('./annex-agent-calls', () => ({ captureControllerPublication: () => ({ current: () => true, epoch: { sender: 'local-pair', receiver: h.pairing } }),
   forwardPreparedAgentCall: h.send, flushOutbox: vi.fn(), getDelivery: h.delivery, isNetworkComputer: () => true }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: 'local' }) }));

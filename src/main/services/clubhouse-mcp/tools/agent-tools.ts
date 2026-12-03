@@ -16,7 +16,7 @@ import { mcpAdapter } from '../mcp-adapter';
 import { bindingManager } from '../binding-manager';
 import { isTrackedDispatcher } from '../dispatcher-gate';
 import { agentRegistry } from '../../agent-registry';
-import { captureControllerPublication, captureRemoteCallAdmission, currentRemoteCaller, type AgentToolRunResult } from '../../annex-agent-calls';
+import { captureControllerPublication, captureRemoteCallAdmission, captureHeldMessageInput, currentRemoteCaller, type AgentToolRunResult } from '../../annex-agent-calls';
 import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, optionalString, numberWithDefault } from './validation';
@@ -321,7 +321,8 @@ export function registerAgentTools(): void {
         appLog('core:mcp', 'info', 'send_message: delivering', {
           meta: { targetAgent: targetId, taskId, runtime: runtime.kind, forceSubmit, messageLength: taggedMessage.length },
         });
-        const sent = await runtime.sendMessage(taggedMessage, { source: 'mcp', taskId, submit: forceSubmit, routed, ...(remote && { delivery: 'queued' }) });
+        const beforeInput = remote ? captureHeldMessageInput(targetId, args) : undefined;
+        const sent = await runtime.sendMessage(taggedMessage, { source: 'mcp', taskId, submit: forceSubmit, routed, ...(remote && { delivery: 'queued' }), ...(beforeInput && { beforeInput }) });
         noteDispatcherReached(agentId, targetId);
 
         return remoteInputReceipt({ content: [{ type: 'text', text: sentText(targetName, isBidirectional) }] }, sent, true);

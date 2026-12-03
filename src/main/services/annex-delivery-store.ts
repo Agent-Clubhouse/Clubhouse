@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { isMachineFingerprint } from '../../shared/agent-address';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus } from '../../shared/annex-delivery';
 import type { McpToolResult } from './clubhouse-mcp/types';
+import { validHeldMessageApprovalFields, type HeldMessageApprovalFields } from './held-message-approval';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 
 export const DELIVERY_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
@@ -13,6 +14,7 @@ export const DELIVERY_MAX_RESULT_BYTES = 64 * 1024;
 /** Exact group identity only. Roles and permissions are resolved by the recipient. */
 export interface GroupAgentCallIntent { version: 1; id: string; createdAt: string; host: string }
 export interface WakeAgentCallIntent { version: 1; issuedAt: string }
+export interface HeldMessageIntent { version: 1; issuedAt: string }
 
 export interface DurableAgentCall {
   v: number;
@@ -29,11 +31,12 @@ export interface DurableAgentCall {
   groupIssuedAt?: string;
   wake?: WakeAgentCallIntent;
   wakeApproval?: string[];
+  heldMessage?: HeldMessageIntent;
 }
 
 /** Preserve the byte-for-byte legacy digest input when there is no scoped intent. */
 export const agentCallPayloadHash = (body: DurableAgentCall): string => deliveryHash({ from: body.from.agentId, to: body.to, tool: body.tool, args: body.args,
-  ...(body.context && { context: body.context }), ...(body.epoch && { epoch: body.epoch }), ...(body.group && { group: body.group, ...(body.groupIssuedAt && { groupIssuedAt: body.groupIssuedAt }) }), ...(body.wake && { wake: body.wake }) });
+  ...(body.context && { context: body.context }), ...(body.epoch && { epoch: body.epoch }), ...(body.group && { group: body.group, ...(body.groupIssuedAt && { groupIssuedAt: body.groupIssuedAt }) }), ...(body.wake && { wake: body.wake }), ...(body.heldMessage && { heldMessage: body.heldMessage, heldOrigin: body.from }) });
 
 export function validGroupAgentCallIntent(value: unknown): value is GroupAgentCallIntent {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -44,16 +47,25 @@ export function validGroupAgentCallIntent(value: unknown): value is GroupAgentCa
     && Object.keys(group).every(key => ['version', 'id', 'createdAt', 'host'].includes(key));
 }
 
-export interface DeliveryOutboxItem {
+export interface DeliveryOutboxItem extends HeldMessageApprovalFields {
   id: string;
   machine: string;
   body: DurableAgentCall;
   queuedAt: string;
   /** Receiver-independent, local-only proof that this exact queued news passed sender approval. */
   remoteDispatcherAuthorization?: { policyHash: string };
+  /** Cancellation is durable before contacting the recipient; it never becomes input. */
+  heldCancellation?: true;
+  heldCancellationReason?: 'sender_cancelled' | 'authorization_revoked' | 'held_message_expired';
+  /** Saved local sender, not the peer's display/from fields and not a grant. */
+  heldSender?: import('./held-agent-identity').HeldAgentIdentity;
 }
 
 export interface SenderDelivery extends AnnexDeliveryStatus {
+  idempotencyKeyHash?: string;
+  heldMessage?: HeldMessageIntent;
+  /** Native provenance of a durable receiving-host hold, never just a reason string. */
+  heldAdmitted?: true;
   groupCall?: { intent: GroupAgentCallIntent; machine: string };
   /** Main-only provenance: the receiver explicitly returned safe-to-retry target readiness. */
   readinessRetry?: boolean;
@@ -65,6 +77,8 @@ export interface SenderDelivery extends AnnexDeliveryStatus {
 }
 
 export interface ReceiverDelivery {
+  /** State lookup only, bounded by the original hold TTL and the existing host record cap. */
+  heldCall?: { callerId: string; targetId: string; expiresAt: string };
   groupCall?: { authorityKey: string };
   wakeCall?: { authorityKey: string };
   /** Volatile queue acceptance belongs only to this receiver lifecycle. */
@@ -76,6 +90,45 @@ export interface ReceiverDelivery {
   state: 'claimed' | AnnexDeliveryReceipt['state'];
   reason?: string;
   result?: McpToolResult;
+  heldMessage?: {
+    version: 1;
+    machine: string;
+    body: DurableAgentCall;
+    target: { projectPath: string; identity: string; namespace: string };
+    authorityHash: string;
+    expiresAt: string;
+  };
+}
+
+function validHeldRecord(record: ReceiverDelivery): boolean {
+  const held = record.heldMessage;
+  if (held === undefined) return true;
+  if (!held || held.version !== 1 || !isMachineFingerprint(held.machine) || held.machine !== held.machine.toLowerCase()
+    || typeof held.authorityHash !== 'string' || !/^[a-f0-9]{64}$/.test(held.authorityHash)
+    || !held.target || [held.target.projectPath, held.target.identity, held.target.namespace].some(value => typeof value !== 'string' || !value || value.includes('\0'))
+    || !Number.isFinite(Date.parse(record.createdAt)) || !Number.isFinite(Date.parse(held.expiresAt)) || !held.body || held.body.tool !== 'send_message' || held.body.group || held.body.wake
+    || !held.body.heldMessage || held.body.heldMessage.version !== 1 || !Number.isFinite(Date.parse(held.body.heldMessage.issuedAt))
+    || !held.body.args || held.body.args.hold_if_sleeping !== true || typeof held.body.args.message !== 'string' || !held.body.args.message
+    || typeof held.body.callId !== 'string' || !held.body.callId || held.body.callId.length > 200
+    || !held.body.from || typeof held.body.from.agentId !== 'string' || !held.body.from.agentId || held.body.from.agentId.includes('@')
+    || typeof held.body.to !== 'string' || !held.body.to || held.body.to.includes('@') || !held.body.epoch
+    || typeof held.body.epoch.sender !== 'string' || typeof held.body.epoch.receiver !== 'string'
+    || Buffer.byteLength(JSON.stringify(held.body)) > 512 * 1024 || agentCallPayloadHash(held.body) !== record.payloadHash
+    || Date.parse(held.expiresAt) > Date.parse(record.createdAt) + 24 * 60 * 60_000
+    || Date.parse(held.expiresAt) > Date.parse(held.body.heldMessage.issuedAt) + 24 * 60 * 60_000
+    || !['claimed', 'retry_later'].includes(record.state)) return false;
+  return record.key === `${held.machine}/${deliveryHash({ sender: held.body.epoch.receiver, receiver: held.body.epoch.sender })}/${held.body.callId}`;
+}
+
+function validHeldCallIdentity(record: ReceiverDelivery): boolean {
+  const identity = record.heldCall;
+  if (identity === undefined) return true;
+  return !!identity && [identity.callerId, identity.targetId].every(id => typeof id === 'string' && !!id && id.length <= 200 && !id.includes('@'))
+    && Number.isFinite(Date.parse(record.createdAt)) && Number.isFinite(Date.parse(identity.expiresAt))
+    && Date.parse(identity.expiresAt) <= Date.parse(record.createdAt) + 24 * 60 * 60_000
+    && Object.keys(identity).every(key => ['callerId', 'targetId', 'expiresAt'].includes(key))
+    && (!record.heldMessage || identity.callerId === record.heldMessage.body.from.agentId
+      && identity.targetId === record.heldMessage.body.to && identity.expiresAt === record.heldMessage.expiresAt);
 }
 
 export interface DeliveryFile {
@@ -135,9 +188,13 @@ export function createAnnexDeliveryStore(filename = 'annex-agent-outbox.json'): 
     }
     if (raw.version !== 1 || !Array.isArray(raw.outbox) || !Array.isArray(raw.inbox) || !Array.isArray(raw.deliveries)) throw new Error('Invalid delivery store');
     const file = raw as unknown as DeliveryFile;
-    if (file.inbox.some((r) => !r || typeof r.key !== 'string' || typeof r.payloadHash !== 'string' || !Number.isFinite(Date.parse(r.updatedAt)) || !['claimed', 'delivered', 'refused', 'retry_later', 'indeterminate'].includes(r.state))
+    if (file.inbox.some((r) => !r || typeof r.key !== 'string' || typeof r.payloadHash !== 'string' || !Number.isFinite(Date.parse(r.updatedAt)) || !['claimed', 'delivered', 'refused', 'retry_later', 'indeterminate'].includes(r.state) || !validHeldRecord(r) || !validHeldCallIdentity(r))
       || file.deliveries.some((r) => !r || typeof r.callId !== 'string' || typeof r.payloadHash !== 'string' || !Number.isFinite(Date.parse(r.updatedAt)))
-      || file.outbox.some((r) => !r || typeof r.id !== 'string' || !r.body || r.body.callId !== r.id || typeof r.machine !== 'string' || !Number.isFinite(Date.parse(r.queuedAt)))) throw new Error('Invalid delivery records');
+      || file.outbox.some((r) => !r || typeof r.id !== 'string' || !r.body || r.body.callId !== r.id || typeof r.machine !== 'string' || !Number.isFinite(Date.parse(r.queuedAt))
+        || !validHeldMessageApprovalFields(r)
+        || r.heldCancellation !== undefined && (r.heldCancellation !== true || !r.body.heldMessage)
+        || r.heldCancellationReason !== undefined && (!r.heldCancellation || !['sender_cancelled', 'authorization_revoked', 'held_message_expired'].includes(r.heldCancellationReason))
+        || r.body.heldMessage && (!r.heldSender || [r.heldSender.projectPath, r.heldSender.identity, r.heldSender.namespace].some(value => typeof value !== 'string' || !value || value.includes('\0'))))) throw new Error('Invalid delivery records');
     return file;
   }, {
     atomic: true, mode: 0o600, rollBackFailedSaves: true,
@@ -175,10 +232,11 @@ export function createAnnexDeliveryStore(filename = 'annex-agent-outbox.json'): 
         const waiting = new Set(file.outbox.map((i) => i.id));
         file.inbox = file.inbox.filter((r) => now - Date.parse(r.updatedAt) < DELIVERY_RETENTION_MS);
         file.deliveries = file.deliveries.filter((r) => waiting.has(r.callId) || r.failureNotified === false || now - Date.parse(r.updatedAt) < DELIVERY_RETENTION_MS);
+        for (const record of file.inbox) if (record.heldCall && Date.parse(record.heldCall.expiresAt) <= now) delete record.heldCall;
         change(file);
         // Reserve space for each in-flight outcome, so accepting a call cannot
         // consume the capacity needed to durably finish an earlier one.
-        const reserved = file.inbox.filter((r) => r.state === 'claimed').length * DELIVERY_MAX_RESULT_BYTES;
+        const reserved = file.inbox.filter((r) => r.state === 'claimed' || r.state === 'retry_later' && !!r.heldMessage).length * DELIVERY_MAX_RESULT_BYTES;
         // Match settings-store's on-disk encoding, not its smaller compact form.
         if (file.inbox.length + file.deliveries.length > DELIVERY_MAX_RECORDS || Buffer.byteLength(JSON.stringify(file, null, 2)) + reserved > DELIVERY_MAX_BYTES) {
           throw new DeliveryStoreError('delivery_store_full', 'The durable delivery store is full. Existing receipts are retained; retry after they expire.');

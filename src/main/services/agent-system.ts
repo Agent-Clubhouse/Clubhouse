@@ -1,4 +1,5 @@
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, outsideRemoteManagementCall, RemoteManagementAuthorityError } from './remote-management-authority';
+import { publishAgentInputReady } from './agent-input-ready';
 import { getProviderRecovery, noteProviderRecovery, retireProviderAttempt } from './provider-recovery';
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
 import { takeHookSessionId } from './hook-session-ids';
@@ -380,6 +381,7 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
     throw error;
   } finally {
     inflightSpawns.delete(spawn);
+    if (isAgentRunning(params.agentId) && !isAgentStarting(params.agentId)) publishAgentInputReady(params.agentId);
   }
 }
 

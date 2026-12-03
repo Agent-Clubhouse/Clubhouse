@@ -80,6 +80,7 @@ import { purgeGroupProjectViews } from '../services/group-project-delete-service
 import { onMembershipChanged as onNetworkMembershipChanged } from '../services/annex-network-membership';
 import { injectPtyMessage } from '../services/group-project-lifecycle';
 import { authorizeQueuedAnnexCall, isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
+import { nativeHeldMessageRecipient } from '../services/annex-held-recipient';
 import * as annexPeers from '../services/annex-peers';
 import * as annexClient from '../services/annex-client';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
@@ -615,6 +616,9 @@ export function restorePersistedBindings(): Promise<void> {
         },
         supportsGroupCalls: (machine) => annexClient.supportsGroupAgentCalls(machine),
         supportsWakeGrants: (machine) => annexClient.supportsAgentWakeGrants(machine),
+        supportsHeldMessages: (machine) => annexClient.supportsHeldAgentMessages(machine),
+        checkHeldMessage: (machine, query) => annexClient.requestHeldMessageCheck(machine, query),
+        readDeliveryReceipt: (machine, query) => annexClient.requestDirectCallReceipt(machine, query),
         connectionGeneration: (machine) => annexClient.getSatellite(machine)?.connectionGeneration,
         lastHeardAt: (machine) => annexClient.getSatellite(machine)?.snapshotAt,
         machineName: (machine) => annexClient.machineAlias(machine),
@@ -629,6 +633,7 @@ export function restorePersistedBindings(): Promise<void> {
       nameOfLocalSender: (id) => isDispatcherAgentId(id) ? dispatcherDisplayName()
         : isDispatcherChatAgentId(id) ? dispatcherDisplayName() : undefined,
       authorizeQueuedCall: authorizeQueuedAnnexCall,
+      heldRecipient: nativeHeldMessageRecipient,
       // News a follower queued for the lead and the lead didn't take shows here instead (#3352).
       onDeliveryFailure: async (notice) => (await newsDeliveryFailed(notice)) || reportAnnexDeliveryFailure(notice),
     });
