@@ -263,6 +263,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/types.ts","sha256":"87f98018a395fe24c6562194b5062e002e359ec1d2f8cb350b6d62ae14434abc"},
     {"file":"src/shared/managed-agents-types.ts","sha256":"c11cce9e345d962e6f87991cdf8479e45ecf746a6d31892fa83cf1fb42af0d89"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"7e407815c9b56d74d6dd4f8f65671ae106efe3d68b81e6101f4a8508c4d4b427"},
+    {"file":"src/main/services/managed-template-source.ts","sha256":"bda9cdb76700f1744259caf6c20f5699a39afbb66f80c4f19e211da50fbb0634"},
     {"file":"src/main/services/managed-settings.ts","sha256":"8018d4a89efd8e5d4eaad5b3311ce2aa85995c2d0c25e6da4cc8b602be37d286"},
     {"file":"src/main/ipc/settings-handlers.ts","sha256":"35210b78552ea701582d14573dfcae94849a434b9ae875c4c596ee584538d50d"}
   ],
