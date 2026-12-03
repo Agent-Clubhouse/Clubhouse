@@ -377,12 +377,12 @@ export class HumanArtifactService {
     }
     this.options.currentApp(); current(); return { version: 1, artifacts };
   }
-  previewPublicationCurrent(id: string, current: () => void): () => void {
+  previewPublicationCurrent(id: string, current: () => void, requireStage = true): () => void {
     const original = this.previewRecord(id, current), check = this.previewCheck(original, current);
     let stage = this.previews.get(id);
     return () => {
       check();
-      if (original.offer.manifest.file.size <= RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes) {
+      if (requireStage && original.offer.manifest.file.size <= RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes) {
         const cached = this.verifiedPreview(original); if (!cached) throw new ArtifactPreviewNotReadyError();
         stage ??= cached; if (cached !== stage) return fail('refused');
         stage.artifact.assertCurrent();

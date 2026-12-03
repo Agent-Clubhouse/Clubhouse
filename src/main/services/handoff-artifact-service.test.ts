@@ -377,6 +377,8 @@ it.each(['desktop', 'annex'] as const)('%s cancellation during the first payload
 it('keeps phone preview reads GET-only until a human explicitly prepares a bounded stage', async () => {
   const { offer, authority } = receiver(Buffer.from('Hello, phone.\n'), 'hello.txt');
   await service.network(authority, { op: 'offer', offer });
+  const authorityCurrent = service.previewPublicationCurrent(offer.id, () => document.current(), false);
+  expect(() => authorityCurrent()).not.toThrow();
   await expect(service.readPreview(offer.id, () => document.current(), 'phone')).rejects.toThrow('artifact_not_ready');
   expect(calls).toEqual([]); expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false);
   const prepared = await service.preview(document, offer.id);
@@ -386,6 +388,7 @@ it('keeps phone preview reads GET-only until a human explicitly prepares a bound
   expect(calls).toHaveLength(count); expect(fs.readdirSync(target)).toEqual([]);
   expect((await service.listPreviews(() => document.current())).artifacts[0].previewAvailable).toBe(true);
   await service.decline(document, offer.id);
+  expect(() => authorityCurrent()).toThrow();
   expect(fs.existsSync(path.join(roots.received, offer.id))).toBe(false);
 });
 

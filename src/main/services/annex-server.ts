@@ -6421,6 +6421,7 @@ const mobileArtifactPreviewRoute = (content: boolean) => Object.assign(async (ct
     if (!authorized() || !receivedArtifactPreviewsEnabled()) throw new Error('artifact_preview_authorization_revoked');
   });
   ctx.assertRecoveryCurrent = current;
+  let contentCurrent = current;
   try {
     current(); const query = new URL(ctx.url, 'http://localhost').searchParams;
     if ([...query.keys()].length) { sendPrivateJson(ctx.res, 400, { error: 'invalid_query' }, current); return; }
@@ -6431,11 +6432,13 @@ const mobileArtifactPreviewRoute = (content: boolean) => Object.assign(async (ct
     }
     const host = artifactHost();
     if (content) {
-      const publication = host.previewPublicationCurrent(id!, current);
-      const { data, ...metadata } = await host.readPreview(id!, current, 'phone'); current();
+      contentCurrent = combinePrivateReadAssertions(current, host.previewPublicationCurrent(id!, current, false));
+      ctx.assertRecoveryCurrent = contentCurrent; contentCurrent();
+      const publication = host.previewPublicationCurrent(id!, contentCurrent);
+      const { data, ...metadata } = await host.readPreview(id!, contentCurrent, 'phone'); contentCurrent();
       const result = data && data.byteLength > RECEIVED_ARTIFACT_PREVIEW_LIMITS.binaryBytes ? { ...metadata, tooLarge: true }
         : { ...metadata, ...(data && { base64: Buffer.from(data).toString('base64') }) };
-      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, publication);
+      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(contentCurrent, publication);
       sendPrivateJson(ctx.res, 200, result, ctx.assertRecoveryCurrent);
     } else {
       const view = await host.listPreviews(current); current();
@@ -6444,14 +6447,14 @@ const mobileArtifactPreviewRoute = (content: boolean) => Object.assign(async (ct
     }
   } catch (error) {
     // telemetry-exempt: no offer name, path, bytes or native error enters diagnostics or refusal bodies.
-    ctx.assertRecoveryCurrent = current;
+    ctx.assertRecoveryCurrent = contentCurrent;
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     if (!receivedArtifactPreviewsEnabled()) { sendJson(ctx.res, 404, { error: 'artifact_unavailable' }); return; }
-    if (error instanceof ZipPreviewError) { sendPrivateJson(ctx.res, 422, { error: 'zip_preview_unavailable', reason: error.reason }, current); return; }
-    if (error instanceof ZipPreviewBusyError) { sendPrivateJson(ctx.res, 429, { error: 'preview_busy' }, current); return; }
-    if (error instanceof ArtifactPreviewNotReadyError) { sendPrivateJson(ctx.res, 409, { error: 'artifact_not_ready' }, current); return; }
+    if (error instanceof ZipPreviewError) { sendPrivateJson(ctx.res, 422, { error: 'zip_preview_unavailable', reason: error.reason }, contentCurrent); return; }
+    if (error instanceof ZipPreviewBusyError) { sendPrivateJson(ctx.res, 429, { error: 'preview_busy' }, contentCurrent); return; }
+    if (error instanceof ArtifactPreviewNotReadyError) { sendPrivateJson(ctx.res, 409, { error: 'artifact_not_ready' }, contentCurrent); return; }
     const failure = artifactFailure(error);
-    sendPrivateJson(ctx.res, failure.code === 'refused' ? 404 : 503, { error: failure.code === 'refused' ? 'artifact_unavailable' : 'content_unavailable' }, current);
+    sendPrivateJson(ctx.res, failure.code === 'refused' ? 404 : 503, { error: failure.code === 'refused' ? 'artifact_unavailable' : 'content_unavailable' }, contentCurrent);
   }
 }, { privateRead: true as const });
 const handleMobileArtifactInboxRoute = mobileArtifactPreviewRoute(false);

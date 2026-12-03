@@ -4595,6 +4595,12 @@ describe('annex-server', () => {
       humanArtifactFixture.readPreview.mockResolvedValueOnce({ kind: 'text', text: { toJSON() { live = false; return 'PRIVATE_RETIRED_CONTENT'; } } });
       const result = await get(port); expect(result.status).toBe(403); expect(result.body).not.toContain('PRIVATE_RETIRED_CONTENT');
     });
+    it('withholds even a bounded refusal if its original offer authority retires during IO', async () => {
+      const { port } = await startAndPair(); let live = true;
+      humanArtifactFixture.previewPublicationCurrent.mockImplementation((_id, current) => () => { current(); if (!live) throw new Error('PRIVATE_SOURCE'); });
+      humanArtifactFixture.readPreview.mockImplementationOnce(async () => { live = false; throw new ArtifactPreviewNotReadyError(); });
+      const result = await get(port); expect(result.status).toBe(403); expect(result.body).not.toContain('artifact_not_ready');
+    });
     it('base64 encodes whole bounded binary content without serializing native byte arrays', async () => {
       const { port } = await startAndPair(); humanArtifactFixture.readPreview.mockResolvedValueOnce({ kind: 'pdf', name: 'a.pdf', size: 3, data: new Uint8Array([1, 2, 3]), reportedType: 'pdf' });
       const result = JSON.parse((await get(port)).body); expect(result.base64).toBe('AQID'); expect(result).not.toHaveProperty('data');
