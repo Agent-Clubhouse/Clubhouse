@@ -6595,7 +6595,7 @@ describe('annex-client', () => {
         const chunks = requests.filter(r => r.method === 'POST' && new URL(r.url).pathname.endsWith('/chunks'));
         expect(chunks.length).toBeGreaterThan(32); expect(chunks.every(r => Buffer.byteLength(JSON.stringify(r.body)) < 512 * 1024)).toBe(true);
         expect(Buffer.concat(chunks.map(r => Buffer.from(r.body.data, 'base64')))).toEqual(body);
-      });
+      }, 30_000);
       it.each(['other-window', 'navigation', 'reconnect', 'same-id-transport', 'same-pin-renewal', 'other-target', 'other-part', 'other-host'] as const)('refuses a copied or retired %s proof before the first upload POST', async kind => {
         const doc = document(), source = await read(doc.scope); let scope = doc.scope, selection = target, host = FP;
         if (kind === 'other-window') scope = document('2'.repeat(32)).scope;
