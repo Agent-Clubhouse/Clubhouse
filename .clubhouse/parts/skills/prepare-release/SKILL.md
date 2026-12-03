@@ -219,7 +219,7 @@ If `git log` listed any commits, warn the user: `main` has moved past the bump c
 
 **Clearly instruct the user:** "Run this command only after the PR is merged to main." If the PR hasn't merged yet, say you'll provide the command with the sha once it has.
 
-If notes need fixing after a release has shipped, use the **Republish Release Notes** workflow (`.github/workflows/republish-notes.yml`) instead of cutting a new version.
+If notes need fixing after a release has shipped, report the proposed correction to the user. The user dispatches the **Republish Release Notes** workflow (`.github/workflows/republish-notes.yml`) instead of cutting a new version. Do not dispatch a publishing workflow yourself.
 
 Then return to your standby branch:
 ```bash
