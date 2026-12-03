@@ -7,6 +7,18 @@ description: Prepare a new release by analyzing commits since the last tag, clas
 
 Automates the release preparation workflow: analyze changes since the last release, propose a version bump with release notes, and open a PR that feeds the tag-driven release pipeline.
 
+## Scope, evidence and user-only GO
+
+Freeze the candidate SHA and included PRs before drafting. Record each run’s steps, commands, observed SHAs, checks, failures, rerun justification and outstanding acceptance in the preparation report, outside the public bump PR body. Use public product language only: no private names or external links in notes. Carry a `# Known limits` section for concrete limitations and pending acceptance.
+
+Never bump, tag or publish without the user’s explicit GO. A preparation request or approval of wording is not GO. After the bump merges, verify main CI is green on the exact bump merge commit, not a later head, before presenting tag commands. At most one rerun is allowed, only for a demonstrated known-flaky test (for example the Windows Settings test); otherwise stop and fix the failure.
+
+Present this block to the user before release execution:
+
+> USER-ONLY GO: Confirm the exact version, scope, notes and bump commit. Pushing the signed tag publishes immediately: the release environment has no approval gate. Only you run the tag/push commands after exact-commit main CI is green. The agent never tags or publishes.
+
+Return to standby following the managed Identity block (“return to your standby branch”).
+
 ## Prerequisites
 
 - You must be on a clean working tree (no uncommitted changes)
@@ -23,7 +35,7 @@ Automates the release preparation workflow: analyze changes since the last relea
 2. **Read current version** from `package.json` (the `"version"` field).
 
 3. **Check for prerelease suffix:**
-   If the current `package.json` version carries a prerelease suffix (`-beta.N`; `release.yml` rejects any other shape, including `-rc.N`), the target stable version **is** the base version with the suffix stripped. Do not apply minor or patch bump logic; record the prerelease base version as the target (e.g., `0.41.0-beta.5` → `0.41.0`). Then continue with steps 4 and 5 and Phases 2 and 3 as usual: the notes for a promoted release cover everything since the previous stable tag, betas included. Only Phase 4's bump logic is skipped. This mirrors the promotion path documented in `prepare-beta/SKILL.md:199-207`.
+   If the current `package.json` version carries a prerelease suffix (`-beta.N`; `release.yml` rejects any other shape, including `-rc.N`), the target stable version **is** the base version with the suffix stripped. Do not apply minor or patch bump logic; record the prerelease base version as the target (e.g., `0.41.0-beta.5` → `0.41.0`). Then continue with steps 4 and 5 and Phases 2 and 3 as usual: the notes for a promoted release cover everything since the previous stable tag, betas included. Only Phase 4's bump logic is skipped. This mirrors the promotion path documented in the sibling `prepare-beta/SKILL.md` stable promotion section.
 
 4. **Find the last stable release:**
    ```bash
@@ -122,7 +134,7 @@ Iterate until the user confirms. Do not proceed to Phase 5 until explicit confir
 
 ## Phase 5: Create Version Bump PR
 
-Once the user confirms:
+Only after the user explicitly says GO for the exact version, scope, title and notes:
 
 1. **Create branch:**
    ```bash
@@ -160,6 +172,9 @@ Once the user confirms:
 
    # Improvements
    - Description D from the confirmed table
+
+   # Known limits
+   - Concrete limitations and outstanding acceptance, if any
    ```
 
    Section mapping:

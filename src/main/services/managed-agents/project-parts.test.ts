@@ -72,6 +72,29 @@ beforeEach(() => {
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 describe('parts checked into a project repository', () => {
+  it('imports the actual release skills from this checkout without changing their bytes', async () => {
+    repo = fs.realpathSync(path.resolve(__dirname, '../../../..'));
+    projects.list = [{ id: 'proj-1', name: 'Clubhouse', path: repo }];
+    const inv = await inventory();
+    for (const name of ['prepare-beta', 'prepare-release']) {
+      const offered = inv.items.find((part) => part.key === `skill:${name}`)!;
+      expect(offered).toMatchObject({ state: 'available', kind: 'skill' });
+      const added = await user(() => addProjectPart(service, repo, offered.key, offered.hash!, { mode: 'copy', name }));
+      const part = await service.getPart(added.id);
+      expect(part.content.kind).toBe('skill');
+      if (part.content.kind !== 'skill') throw new Error('Expected skill');
+      const entry = part.content.files.find((file) => file.path === 'SKILL.md')!;
+      expect(Buffer.from(entry.content)).toEqual(fs.readFileSync(path.join(repo, '.clubhouse/parts/skills', name, 'SKILL.md')));
+      const preview = await service.checkSetup({ blocks: [], skills: [added.id], mcps: [] });
+      expect(preview.skills).toContain(added.id);
+      agents.push({ id: name, name, worktreePath: path.join(root, name) } as DurableAgentConfig);
+      setManagedSetup.mockResolvedValueOnce(undefined);
+      const saved = await service.saveSetup(repo, name, preview);
+      expect(saved.skills).toContain(added.id);
+      expect(setManagedSetup).toHaveBeenLastCalledWith(repo, name, expect.objectContaining({ skills: [added.id] }));
+    }
+  });
+
   it('lists what the repository offers without writing to the library, running anything or selecting it', async () => {
     const inv = await inventory();
     expect(inv).toMatchObject({ projectId: 'proj-1', projectName: 'Demo', gone: [] });

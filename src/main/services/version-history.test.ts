@@ -81,6 +81,16 @@ describe('version history', () => {
     });
   });
 
+  it('looks up cumulative notes for the exact beta version', () => {
+    const notes = '## New in this beta\n- Remote editing\n\nCumulative changes since last stable (v0.42.0).\n\n# New Features\n- Managed agents\n# Known limits\n- Phone acceptance pending';
+    const entries = filterVersionHistory([
+      makeEntry('0.43.0-beta.9', new Date().toISOString(), 'Expanded preview', notes),
+      makeEntry('0.43.0-beta.10', new Date().toISOString(), 'Later', 'Later notes'),
+    ], '0.43.0-beta.9');
+    expect(entries.find((entry) => entry.version === '0.43.0-beta.9')?.releaseNotes).toBe(notes);
+    expect(composeVersionHistoryMarkdown(entries)).toContain(notes);
+  });
+
   describe('composeVersionHistoryMarkdown', () => {
     it('formats single entry correctly', () => {
       const entries: VersionHistoryEntry[] = [

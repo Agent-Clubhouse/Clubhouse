@@ -81,6 +81,20 @@ describe('WhatsNewDialog', () => {
     expect(screen.getByText(/Fixed crash on startup/)).toBeInTheDocument();
   });
 
+  it('renders a cumulative beta log with its delta and known limits', () => {
+    useUpdateStore.setState({ showWhatsNew: true, whatsNew: {
+      version: '0.43.0-beta.9',
+      releaseNotes: '## New in this beta\n- Remote editing\n\nCumulative changes since last stable (v0.42.0).\n\n# New Features\n- Managed agents\n# Known limits\n- Phone acceptance pending',
+    } });
+    render(<WhatsNewDialog />);
+    const headings = screen.getByTestId('whats-new-dialog').querySelectorAll('.help-content h1, .help-content h2');
+    expect(headings[0].textContent).toBe('New in this beta');
+    expect(headings[1].textContent).toBe('New Features');
+    for (const text of ['New in this beta', 'Cumulative changes since last stable (v0.42.0).', 'Remote editing', 'Managed agents', 'Known limits', 'Phone acceptance pending']) {
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
+  });
+
   it('Got it button dismisses the dialog', () => {
     useUpdateStore.setState({
       showWhatsNew: true,
