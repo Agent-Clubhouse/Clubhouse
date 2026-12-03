@@ -917,6 +917,8 @@ export const ATTR = {
   annexDisconnectReason: enumAttr('clubhouse.annex.disconnect.reason', [
     'heartbeat_timeout', 'heartbeat_failed', 'ws_error', 'connection_closed', 'user', 'other',
   ]),
+  /** Failed connects represented by this loop summary, never a peer identifier. */
+  annexReconnectFailures: intAttr('clubhouse.annex.reconnect.failures'),
   attemptBucket: enumAttr('clubhouse.attempt_bucket', ['1', '2', '3-5', '6-10', '>10']),
   /** Event types the satellite streams; anything unlisted is `other`. */
   annexEventType: enumAttr('clubhouse.annex.event.type', [
@@ -1415,6 +1417,7 @@ export const SPANS = {
   'clubhouse.annex.discover': { level: 'standard', root: true },
   /** Controller: connectToSatellite → first snapshot (or failure). */
   'clubhouse.annex.connect': { level: 'standard', root: true },
+  'clubhouse.annex.reconnect.summary': { level: 'standard', root: true },
   /** Controller: agent:spawn / agent:wake sent to a satellite; carries traceparent. */
   'clubhouse.annex.remote_spawn': { level: 'standard', root: true },
   /** Authenticated satellite request, per bounded route template. */

@@ -260,9 +260,18 @@ interface PendingConnect {
 
 /** Keyed by satellite fingerprint, locally only; the key is never exported. */
 const connects = new Map<string, PendingConnect>();
+const RECONNECT_SUMMARY_MS = 60_000;
+const reconnectLoops = new Map<string, { lastSummaryMs: number; failures: number }>();
+
+/** A user action or completed connection ends the local retry loop. */
+export function resetConnectLoop(key: string): void {
+  connects.delete(key);
+  reconnectLoops.delete(key);
+}
 
 export function connectStarted(key: string, host: string | undefined, atMs = Date.now()): void {
-  if (!isTelemetryActive() || connects.has(key)) return;
+  if (!isTelemetryActive()) { resetConnectLoop(key); return; }
+  if (connects.has(key)) return;
   connects.set(key, { startMs: atMs, family: addrFamily(host) });
 }
 
@@ -289,19 +298,41 @@ export function connectAuthMode(key: string, authMode: AuthMode): void {
 /** A snapshot arrived: the connect succeeded. A no-op when no connect is pending. */
 export function connectSucceeded(key: string, atMs = Date.now()): void {
   const mode = connects.get(key)?.authMode;
-  endConnect(key, mode ? [ATTR.annexAuthMode(mode)] : [], undefined, atMs);
+  const attrs: TelAttr[] = mode ? [ATTR.annexAuthMode(mode)] : [];
+  const failures = reconnectLoops.get(key)?.failures;
+  if (failures) attrs.push(ATTR.annexReconnectFailures(failures));
+  endConnect(key, attrs, undefined, atMs);
+  resetConnectLoop(key);
 }
 
 /**
  * A pending connect ended without a snapshot. `undefined` (the user
- * disconnected while connecting) drops it without a span.
+ * disconnected while connecting) drops it without a span. Automatic retries
+ * emit the first failure, then at most one counted summary per minute.
  */
 export function connectFailed(key: string, errorType: ErrorType | undefined, atMs = Date.now()): void {
-  if (!errorType) {
-    connects.delete(key);
+  if (!errorType || !isTelemetryActive()) { resetConnectLoop(key); return; }
+  const pending = connects.get(key);
+  if (!pending) return;
+  const loop = reconnectLoops.get(key);
+  if (!loop) {
+    reconnectLoops.set(key, { lastSummaryMs: atMs, failures: 0 });
+    endConnect(key, [ATTR.annexReconnectFailures(1)], errorType, atMs);
     return;
   }
-  endConnect(key, [], errorType, atMs);
+  connects.delete(key);
+  loop.failures = Math.min(Number.MAX_SAFE_INTEGER, loop.failures + 1);
+  if (atMs - loop.lastSummaryMs < RECONNECT_SUMMARY_MS) return;
+  replaySpan({
+    name: 'clubhouse.annex.reconnect.summary',
+    startMs: loop.lastSummaryMs,
+    endMs: atMs,
+    attrs: [controller, ATTR.addrFamily(pending.family), ATTR.annexReconnectFailures(loop.failures)],
+    outcome: 'error',
+    errorType,
+  });
+  loop.lastSummaryMs = atMs;
+  loop.failures = 0;
 }
 
 /** Map the client's local disconnect text to a connect error type (the text is never sent). */
@@ -342,4 +373,5 @@ export function recordHeartbeatRtt(ms: number): void {
 /** Test-only reset. */
 export function _resetAnnexTelemetryForTests(): void {
   connects.clear();
+  reconnectLoops.clear();
 }
