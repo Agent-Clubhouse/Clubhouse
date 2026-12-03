@@ -1,3 +1,4 @@
+vi.mock('../agents/chat/rich/FileChips', () => ({ PreviewBody: ({ preview }: { preview: { text?: string; kind: string } }) => <pre data-testid="received-preview-source">{preview.text ?? preview.kind}</pre> }));
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { HandoffArtifactsPanel } from './HandoffArtifactsPanel';
 import { ARTIFACT_ARCHIVE_DISCLOSURE, ARTIFACT_PATH_ONLY_DISCLOSURE, type ArtifactFileSelection, type ArtifactOfferView, type HandoffArtifactOffer } from '../../../shared/handoff-artifacts';
@@ -9,12 +10,13 @@ const manifest = { v: 1 as const, kind: 'artifact' as const, file: { name: 'samp
 const selected = (): ArtifactFileSelection => ({ reference: 'c'.repeat(64), expiresAt: Date.now() + 60000, manifest });
 const offer = (state: HandoffArtifactOffer['state'] = 'offered'): HandoffArtifactOffer => ({ v: 1, kind: 'artifact', id: '11111111-1111-4111-8111-111111111111', createdAt: 1000, expiresAt: Date.now() + 60000, from: { actor: 'human', name: 'Sender desktop', machine: source }, to: { machine }, state, manifest });
 let rows: ArtifactOfferView[];
-const pick = vi.fn(), list = vi.fn(), save = vi.fn();
+const pick = vi.fn(), list = vi.fn(), save = vi.fn(), previewFile = vi.fn();
 beforeEach(() => {
+  previewFile.mockReset();
   rows = []; list.mockImplementation(async () => ({ ok: true, value: rows }));
   pick.mockImplementation(async raw => ({ ok: true, value: raw.action === 'pick' ? { kind: 'selection', selection: selected() } : raw.action === 'offer' ? { kind: 'offer', offer: offer() } : { kind: 'cancelled' } }));
   save.mockResolvedValue({ ok: true, value: { kind: 'saved', offer: offer('saved'), cleanupFailed: false } });
-  Object.assign(window.clubhouse.project, { pickHandoffArtifact: pick, listHandoffArtifactOffers: list, saveHandoffArtifact: save });
+  Object.assign(window.clubhouse.project, { pickHandoffArtifact: pick, listHandoffArtifactOffers: list, saveHandoffArtifact: save, previewHandoffArtifact: previewFile });
 });
 afterEach(() => vi.useRealTimers());
 const mount = () => render(<HandoffArtifactsPanel devices={[device]} enabled />);
@@ -128,4 +130,41 @@ it.each(['agent', 'dispatcher'] as const)('labels %s origin and waits for the pe
   expect(save).not.toHaveBeenCalled(); expect(pick).not.toHaveBeenCalled();
   fireEvent.click(within(card).getByRole('button', { name: 'Choose folder and save' }));
   await waitFor(() => expect(save).toHaveBeenCalledWith({ action: 'save', id: incoming.id }));
+});
+
+it('previews only on a human click, without invoking Save or a native destination choice', async () => {
+  rows = [{ direction: 'received', offer: offer() }];
+  previewFile.mockResolvedValue({ ok: true, value: { kind: 'preview', offer: offer('verified'), preview: { kind: 'text', name: 'sample.zip', size: 5, text: '<script>inert</script>', reportedType: 'zip', typeMismatch: true } } });
+  mount(); await screen.findByRole('article'); expect(previewFile).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview received file' }));
+  await screen.findByTestId('received-preview-source');
+  expect(previewFile).toHaveBeenCalledExactlyOnceWith({ id: offer().id }); expect(save).not.toHaveBeenCalled();
+  expect(document.querySelector('script')).toBeNull(); expect(screen.getByText(/does not match the detected content/)).toBeInTheDocument();
+});
+
+it('shows the staging cap without attempting a large preview transfer', async () => {
+  const large = offer(); large.manifest = { ...large.manifest, file: { ...large.manifest.file, size: 64 * 1024 * 1024 + 1 } };
+  rows = [{ direction: 'received', offer: large }]; mount();
+  expect(await screen.findByText(/exceeds the 64 MiB preview staging limit/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Preview received file' })).not.toBeInTheDocument();
+  expect(previewFile).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
+});
+
+it.each(['cancel', 'pairing'] as const)('drops a late preview reply after %s retirement', async kind => {
+  let release!: (value: unknown) => void;
+  rows = [{ direction: 'received', offer: offer() }]; previewFile.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const ui = mount(); fireEvent.click(await screen.findByRole('button', { name: 'Preview received file' }));
+  if (kind === 'cancel') fireEvent.click(await screen.findByRole('button', { name: 'Cancel preview' }));
+  else ui.rerender(<HandoffArtifactsPanel devices={[{ ...device, pairedAt: 'replacement' }]} enabled />);
+  await act(async () => { release({ ok: true, value: { kind: 'preview', offer: offer('verified'), preview: { kind: 'text', name: 'sample.zip', size: 5, text: 'Late private bytes' } } }); });
+  expect(screen.queryByText('Late private bytes')).not.toBeInTheDocument();
+  expect(save).toHaveBeenCalledWith({ action: 'cancel', id: offer().id });
+});
+
+it('keeps rendered HTML unavailable while preserving the exact inert source', async () => {
+  rows = [{ direction: 'received', offer: offer() }];
+  previewFile.mockResolvedValue({ ok: true, value: { kind: 'preview', offer: offer('verified'), preview: { kind: 'text', name: 'sample.html', size: 25, text: '<script>inert</script>', mimeType: 'text/html', previewUnavailableReason: 'html_preview_unavailable' } } });
+  mount(); fireEvent.click(await screen.findByRole('button', { name: 'Preview received file' }));
+  expect(await screen.findByText(/Rendered HTML preview is unavailable/)).toBeInTheDocument();
+  expect(screen.getByTestId('received-preview-source')).toHaveTextContent('<script>inert</script>'); expect(document.querySelector('iframe, script')).toBeNull();
 });

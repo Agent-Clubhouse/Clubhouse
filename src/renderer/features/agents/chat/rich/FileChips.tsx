@@ -16,6 +16,7 @@ import { createPortal } from 'react-dom';
 import type { ChatFileInfo, ChatFilePreview, ChatFileUnavailable } from '../../../../../shared/chat';
 import { LAYER_PORTAL_ATTR } from '../../../../components/layers';
 import { Button } from '../../../../components/Button';
+import { ZipListingPreview } from '../../../../components/ZipListingPreview';
 import { useAgentStore } from '../../../../stores/agentStore';
 import { isRemoteAgentId, isRemoteProjectId } from '../../../../stores/remoteProjectStore';
 import { MarkdownPreview } from '../../../../plugins/builtin/files/MarkdownPreview';
@@ -218,8 +219,9 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
     void dataUrlOf({ mimeType: preview.mimeType, data: preview.data }).then((v) => { if (!cancelled) setSrc(v); }, (): undefined => undefined);
     return () => { cancelled = true; };
   }, [preview]);
+  if (preview.kind === 'zip') return <ZipListingPreview preview={preview} />;
   if (preview.kind === 'text' && preview.text !== undefined) {
-    const markdown = languageFromPath(target.path) === 'markdown';
+    const markdown = preview.mimeType ? preview.mimeType === 'text/markdown' : languageFromPath(target.path) === 'markdown';
     const lines = preview.text.split('\n').length;
     // Past the end of what's shown: the editor stops at its last line, and this says why.
     const past = (!markdown || mode === 'source') && target.line !== undefined && target.line > lines;

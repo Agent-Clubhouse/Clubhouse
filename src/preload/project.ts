@@ -89,5 +89,6 @@ export const project = {
   pickHandoffArtifact: (request: import('../shared/handoff-artifacts').ArtifactPickRequest): Promise<import('../shared/handoff-artifacts').ArtifactHumanResult<import('../shared/handoff-artifacts').ArtifactPickValue>> => ipcRenderer.invoke(IPC.PROJECT.PICK_HANDOFF_ARTIFACT, request),
   listHandoffArtifactOffers: (refresh?: string): Promise<import('../shared/handoff-artifacts').ArtifactHumanResult<import('../shared/handoff-artifacts').ArtifactOfferView[]>> => ipcRenderer.invoke(IPC.PROJECT.LIST_HANDOFF_ARTIFACT_OFFERS, refresh),
   saveHandoffArtifact: (request: import('../shared/handoff-artifacts').ArtifactSaveRequest): Promise<import('../shared/handoff-artifacts').ArtifactHumanResult<import('../shared/handoff-artifacts').ArtifactSaveValue>> => ipcRenderer.invoke(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, request),
+  previewHandoffArtifact: (request: { id: string }): Promise<import('../shared/handoff-artifacts').ArtifactHumanResult<import('../shared/received-artifact-previews').ArtifactPreviewValue>> => ipcRenderer.invoke(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, request),
   },
 };
