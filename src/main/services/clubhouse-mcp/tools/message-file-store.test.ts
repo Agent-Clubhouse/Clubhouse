@@ -33,7 +33,7 @@ it('evicts oldest deliveries first to reserve space within the size budget', asy
 });
 it('schedules a startup sweep and an hourly unreferenced timer only once', async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'delivery-schedule-')); 
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const interval = vi.spyOn(globalThis, 'setInterval');
   startMessageFileCleanup(); startMessageFileCleanup();
   expect(interval).toHaveBeenCalledTimes(1);

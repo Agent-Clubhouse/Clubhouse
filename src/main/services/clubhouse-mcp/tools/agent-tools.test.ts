@@ -17,7 +17,7 @@ const mockRmdir = vi.fn().mockResolvedValue(undefined);
 const mockWriteFile = vi.fn().mockResolvedValue(undefined);
 const mockUnlink = vi.fn().mockResolvedValue(undefined);
 vi.mock('fs/promises', () => ({
-  readdir: vi.fn().mockResolvedValue([]),
+  readdir: async () => [],
   mkdir: (...args: unknown[]) => mockMkdir(...args),
   mkdtemp: (...args: [string]) => mockMkdtemp(...args),
   rmdir: (...args: unknown[]) => mockRmdir(...args),
