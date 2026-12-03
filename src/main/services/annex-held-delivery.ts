@@ -52,7 +52,7 @@ export class HeldAgentDeliveryQueue {
         || body.args.hold_if_sleeping !== true || typeof body.args.message !== 'string' || !body.args.message
         || !Number.isFinite(Date.parse(held.expiresAt)) || Date.parse(held.expiresAt) <= this.now()
         || Date.parse(held.expiresAt) > this.now() + HELD_MESSAGE_TTL_MS) throw new Error('invalid_held_message');
-      file.inbox.push({ key, payloadHash: hash, createdAt: at, updatedAt: at, state: 'retry_later', reason: 'sleeping_held',
+      file.inbox.push({ key, payloadHash: hash, heldCall: { callerId: body.from.agentId, targetId: body.to, expiresAt: held.expiresAt }, createdAt: at, updatedAt: at, state: 'retry_later', reason: 'sleeping_held',
         result: answer('held', body.callId, 'Waiting for the recipient’s next ordinary wake. This message never wakes it.'), heldMessage: structuredClone(held) });
     }, this.now(), precondition(current));
     current();
@@ -100,6 +100,11 @@ export class HeldAgentDeliveryQueue {
   }
 
   private async drainPass(): Promise<void> {
+    if (this.store.get().inbox.some(record => record.heldCall && Date.parse(record.heldCall.expiresAt) <= this.now())) {
+      await this.store.update(file => {
+        for (const record of file.inbox) if (record.heldCall && Date.parse(record.heldCall.expiresAt) <= this.now()) delete record.heldCall;
+      }, this.now());
+    }
     const blocked = new Set<string>();
     for (const record of this.store.get().inbox) {
       if (this.closed) return;

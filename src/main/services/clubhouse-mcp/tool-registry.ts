@@ -40,6 +40,8 @@ import { getDispatcherPresence } from '../dispatcher-presence';
 import { canonical } from '../../../shared/canonical';
 import { getAgentGrantRevision } from '../agent-grants-store';
 import { captureGroupCallRegistration, resetGroupCallRegistrationsForTesting } from '../group-call-registration';
+import { heldMessageApprovalFactory } from '../held-message-approval';
+import { effectiveAgentGrants } from '../agent-grants-service';
 import { getIdentity as getAnnexIdentity } from '../annex-identity';
 
 /** The refusal a Dispatcher tool returns for any other agent. */
@@ -916,7 +918,7 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
         ...template.definition,
         ...(binding.targetKind === 'agent' && remoteMachineOf(binding.targetId) && template.nameSuffix === 'send_message' && !isRemoteDispatcherWire(binding) && {
           inputSchema: { ...template.definition.inputSchema, properties: { ...template.definition.inputSchema.properties,
-            hold_if_sleeping: { type: 'boolean', description: 'Optional: hold for the recipient’s next ordinary wake, without waking it. Expires after 24 hours; currently requires Allow. Use cancel_delivery with the returned deliveryId to cancel before delivery.' },
+            hold_if_sleeping: { type: 'boolean', description: 'Optional: hold for the recipient’s next ordinary wake, without waking it. Expires after 24 hours; uses the same approval as an ordinary send. Use cancel_delivery with the returned deliveryId to cancel before delivery.' },
           } },
         }),
         ...(binding.targetKind === 'agent' && remoteMachineOf(binding.targetId) && template.nameSuffix === WAKE_TOOL && !isRemoteDispatcherWire(binding) && {
@@ -1228,7 +1230,6 @@ export async function callTool(
     if (args.hold_if_sleeping !== undefined) {
       if (parsed.suffix !== 'send_message' || binding.targetKind !== 'agent' || !remoteMachineOf(binding.targetId)
         || isRemoteDispatcherWire(binding) || typeof args.hold_if_sleeping !== 'boolean') return refuse('invalid_args', 'Held delivery is an optional boolean on an ordinary remote send_message.');
-      if (args.hold_if_sleeping && granted.ok === false) return refuse('tool_denied', 'Held delivery currently requires an Allow grant for agent.message on this bound target. Ask first cannot be retained by this version; no approval was requested.');
     }
 
     if (remoteGroup) { const refused = groupFinalRefusal(); if (refused) return refuse('tool_denied', refused.message); }
@@ -1291,15 +1292,25 @@ export async function callTool(
         return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, stableArgs, undefined, undefined, authorize);
       }
       if (args.hold_if_sleeping === true) {
-        const policy = canonical(callerGrants(agentId)), revision = getAgentGrantRevision(agentId);
+        const policy = canonical(callerGrants(agentId)), revision = getAgentGrantRevision(agentId), approvalVersion = callApprovalVersion(agentId);
         const stableArgs = structuredClone(args);
+        const context = grantApprovalContext(agentId, toolName, stableArgs, template.grant, targets, wireOf(binding));
+        const connection = getConnectionDirection({ agentId }, { agentId: address.agentId, machineId: address.machine });
+        const connectionBasis = canonical(connection);
         const current = () => agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
           && getAgentGrantRevision(agentId) === revision && canonical(callerGrants(agentId)) === policy
           && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed'
           && bindingManager.getBindingsForAgent(agentId).find(value => value.targetKind === binding.targetKind && value.targetId === binding.targetId) === binding
           && !binding.disabledTools?.includes('send_message')
-          && checkToolGrant(agentId, template.grant, stableArgs, wireOf(binding), targets).ok;
-        return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, stableArgs, undefined, undefined, current);
+          && callApprovalVersion(agentId) === approvalVersion
+          && canonical(getConnectionDirection({ agentId }, { agentId: address.agentId, machineId: address.machine })) === connectionBasis
+          && approvedCall.run({ key: callKey(agentId, toolName, stableArgs), approval: wireApproval }, () =>
+            callGrantIsApproved(agentId, toolName, stableArgs, checkToolGrant(agentId, template.grant, stableArgs, wireOf(binding), targets), context));
+        const approval = wireApproval && await heldMessageApprovalFactory({ approval: wireApproval, context, callerId: agentId, projectPath: originalCaller!.projectPath,
+          targetId: binding.targetId, args: stableArgs, current, policy: async () => ({
+            grants: await effectiveAgentGrants(originalCaller!.projectPath, agentId), revision, connection,
+          }) });
+        return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, stableArgs, undefined, undefined, current, approval);
       }
       return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, args);
     }

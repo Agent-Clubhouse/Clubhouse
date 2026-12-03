@@ -618,6 +618,7 @@ export function restorePersistedBindings(): Promise<void> {
         supportsWakeGrants: (machine) => annexClient.supportsAgentWakeGrants(machine),
         supportsHeldMessages: (machine) => annexClient.supportsHeldAgentMessages(machine),
         checkHeldMessage: (machine, query) => annexClient.requestHeldMessageCheck(machine, query),
+        readDeliveryReceipt: (machine, query) => annexClient.requestDirectCallReceipt(machine, query),
         connectionGeneration: (machine) => annexClient.getSatellite(machine)?.connectionGeneration,
         lastHeardAt: (machine) => annexClient.getSatellite(machine)?.snapshotAt,
         machineName: (machine) => annexClient.machineAlias(machine),

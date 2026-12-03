@@ -26,20 +26,24 @@ import {
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
   forwardGroupAgentCall, forwardWakeAgentCall, wakeCallFollowUpRefusal, forwardDispatcherRead, receiveDispatcherRead,
   groupCallFollowUpRefusal,
-  guardedGroupAgentCallEnvelope, cancelHeldMessageFromPeer, checkHeldMessageForPeer, cancelHeldDelivery, captureHeldMessageInput,
+  guardedGroupAgentCallEnvelope, cancelHeldMessageFromPeer, checkHeldMessageForPeer, cancelHeldDelivery, captureHeldMessageInput, heldMessageStatusForPeer,
 } from './annex-agent-calls';
 const receiveAgentCall: typeof receiveAgentCallNative = (machine, raw, at, authority) => {
   const ordinaryWake = raw && typeof raw === 'object' && 'tool' in raw && raw.tool === 'wake_agent' && !('group' in raw);
   return receiveAgentCallNative(machine, raw, at, authority ?? (ordinaryWake ? { key: 'test-original-pairing', assertOperation: () => {}, assertRequest: () => {} } : undefined));
 };
 import { agentRegistry } from './agent-registry';
-import { updateDurableConfig, flushAgentConfig, clearAgentConfigCache } from './agent-config';
-import { createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile, type DurableAgentCall } from './annex-delivery-store';
+import { updateDurableConfig, flushAgentConfig, clearAgentConfigCache, setOrchestrationConfig } from './agent-config';
+import { createAnnexDeliveryStore, deliveryHash, agentCallPayloadHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile, type DurableAgentCall } from './annex-delivery-store';
 import {
   getConnectionDirection, listAllConnectionDirections, putConnectionDirection, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, clearUserRemovedAgentNetworkSources, removeConnectionDirections, setConnectionLink, setConnectionTools, updateAgentNetworkLinks,
 } from './connection-grants-store';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import type { McpToolResult } from './clubhouse-mcp/types';
+import { heldMessageApprovalFactory } from './held-message-approval';
+import { effectiveAgentGrants } from './agent-grants-service';
+import { getAgentGrantRevision, updateAgentGrantChanges } from './agent-grants-store';
+import { authorizeQueuedAnnexCall } from './annex-agent-call-host';
 import { currentSettingsOrigin } from './settings-audit';
 import { devicesChanged } from './annex-device-signal';
 import { notePairingRenewed } from './annex-pairing-renewal';
@@ -3135,6 +3139,36 @@ describe('held messages: pinned receiver queue and source recovery', () => {
       expect(replaced).toBe(true); expect(seen).toEqual([]);
       expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('refused');
     } finally { stop(); fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(root + '-original', { recursive: true, force: true }); }
+    });
+
+  it('physically deletes state-only identity at its deadline while the receiver has no pending input', async () => {
+    stop(); const store = createAnnexDeliveryStore(); stop = startFixture(store, { heldRecipient: recipient });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const body = heldBody(); await receiveAgentCall(OTHER, body, undefined, authority());
+    ready = true; readySignal?.('receiver');
+    await vi.waitFor(() => expect(store.get().inbox[0].state).toBe('delivered'));
+    const expiresAt = store.get().inbox[0].heldCall!.expiresAt; stop();
+    vi.useFakeTimers(); vi.setSystemTime(Date.parse(expiresAt) - 20);
+    const reopened = createAnnexDeliveryStore(); stop = startFixture(reopened, { heldRecipient: recipient });
+    try {
+      await vi.advanceTimersByTimeAsync(20);
+      await vi.waitFor(() => expect(reopened.get().inbox[0].heldCall).toBeUndefined());
+      expect(createAnnexDeliveryStore().get().inbox[0].heldCall).toBeUndefined();
+      expect(seen).toHaveLength(1);
+    } finally { stop(); stop = () => {}; vi.useRealTimers(); }
+  });
+
+  it('returns only the exact paired delivery state and cannot hold, cancel or run input through status reads', async () => {
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { heldRecipient: recipient });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const body = heldBody(); await receiveAgentCall(OTHER, body, undefined, authority());
+    const query = { callId: body.callId, callerId: body.from.agentId, targetId: body.to, epoch: body.epoch, payloadHash: agentCallPayloadHash(body) };
+    expect(heldMessageStatusForPeer(OTHER, query)).toMatchObject({ callId: body.callId, state: 'pending' });
+    expect(JSON.stringify(heldMessageStatusForPeer(OTHER, query))).not.toContain('held one'); expect(seen).toEqual([]);
+    expect(heldMessageStatusForPeer(THIRD, query)).toBeUndefined();
+    expect(heldMessageStatusForPeer(OTHER, { ...query, payloadHash: '0'.repeat(64) })).toBeUndefined();
+    await setConnectionLink(inbound.from, inbound.to, false);
+    expect(heldMessageStatusForPeer(OTHER, query)).toBeUndefined();
   });
 
   it('holds on the receiver, wakes normally, and accepts input once across retries and a service restart', async () => {
@@ -3254,6 +3288,115 @@ describe('held messages: pinned receiver queue and source recovery', () => {
       await vi.waitFor(() => expect(notices).toHaveLength(1));
       expect(JSON.stringify(createAnnexDeliveryStore().get())).not.toContain('PRIVATE_EXPIRED_REOPEN_PAYLOAD');
       expect(posts.filter(post => post.path === '/api/v1/network/agent-call')).toHaveLength(1);
+    });
+
+    describe('Ask receipts through the real source reauthorization seam', () => {
+      let store: AnnexDeliveryStore;
+      const args = { message: 'Exact approved task', hold_if_sleeping: true };
+      beforeEach(async () => {
+        await updateAgentGrantChanges('here', () => ({ changes: [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'ask' }] }));
+        stop(); store = createAnnexDeliveryStore(); stop = startFixture(store, { authorizeQueuedCall: authorizeQueuedAnnexCall });
+      });
+      afterEach(async () => { delete transport.readDeliveryReceipt; await updateAgentGrantChanges('here', () => undefined); });
+      const approvedSend = async () => {
+        const make = await heldMessageApprovalFactory({ approval: { requestId: 'existing-human-answer', scope: { context: 'original-context', asks: [{ action: 'agent.message', where: 'connected' }] } },
+          context: 'original-context', callerId: 'here', projectPath: root, targetId: `there@${OTHER}`, args, current: () => true,
+          policy: async () => ({ grants: await effectiveAgentGrants(root, 'here'), revision: getAgentGrantRevision('here'), connection: getConnectionDirection({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }) }) });
+        await forwardAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message', args, undefined, undefined, () => true, make);
+        const item = waitingFor(OTHER)[0];
+        const query = { callId: item.id, callerId: 'here', targetId: 'there', epoch: item.body.epoch!, payloadHash: agentCallPayloadHash(item.body) };
+        return { item, query };
+      };
+
+      it('mints once after serialized new admission and never on a concurrent duplicate join', async () => {
+        const keyedArgs = { ...args, idempotency_key: 'approved-key' };
+        const make = await heldMessageApprovalFactory({ approval: { requestId: 'existing-human-answer', scope: { context: 'original-context', asks: [{ action: 'agent.message', where: 'connected' }] } },
+          context: 'original-context', callerId: 'here', projectPath: root, targetId: `there@${OTHER}`, args: keyedArgs, current: () => true,
+          policy: async () => ({ grants: await effectiveAgentGrants(root, 'here'), revision: getAgentGrantRevision('here'), connection: getConnectionDirection({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }) }) });
+        const mint = vi.fn(make);
+        const send = () => forwardAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message', keyedArgs, undefined, undefined, () => true, mint);
+        const replies = await Promise.all([send(), send()]);
+        expect(mint).toHaveBeenCalledOnce(); expect(waitingFor(OTHER)).toHaveLength(1);
+        expect(new Set(replies.map(reply => JSON.parse(textOf(reply)).delivery_id)).size).toBe(1);
+        expect(waitingFor(OTHER)[0].heldApprovalReceipt).toBeDefined();
+      });
+
+      it('rolls back a throwing factory without a half-admission and releases the lock for later work', async () => {
+        const mint = vi.fn(() => { throw new Error('native-receipt-preparation-failed'); });
+        await expect(forwardAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message', args, undefined, undefined, () => true, mint)).rejects.toThrow('native-receipt-preparation-failed');
+        expect(store.get().outbox).toEqual([]); expect(store.get().deliveries).toEqual([]);
+        const { item } = await approvedSend();
+        expect(waitingFor(OTHER)).toHaveLength(1); expect(item.heldApprovalReceipt).toBeDefined();
+      });
+
+      it('holds without input, consumes exactly once concurrently, then polls state across restart without reposting', async () => {
+        const { item, query } = await approvedSend();
+        expect(item.heldApprovalReceipt).toBeDefined(); expect(seen).toEqual([]);
+        expect(await Promise.all([checkHeldMessageForPeer(OTHER, query, () => {}), checkHeldMessageForPeer(OTHER, query, () => {})])).toEqual([true, false]);
+        expect(waitingFor(OTHER)[0].heldApprovalReceipt).toBeUndefined(); expect(waitingFor(OTHER)[0].heldApprovalSpent).toBe(true);
+        expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(false);
+        stop(); stop = startFixture(createAnnexDeliveryStore(), { authorizeQueuedCall: authorizeQueuedAnnexCall });
+        posts.length = 0;
+        transport.readDeliveryReceipt = vi.fn(async (_machine, query) => ({ callId: query.callId, state: 'delivered', receiptAt: new Date().toISOString() }));
+        await flushOutbox(OTHER);
+        expect(posts.filter(post => post.path === '/api/v1/network/agent-call')).toEqual([]); expect(transport.readDeliveryReceipt).toHaveBeenCalledOnce();
+        delete transport.readDeliveryReceipt;
+        expect(getDelivery('here', item.id)?.state).toBe('delivered');
+        expect(createAnnexDeliveryStore().get().outbox).toEqual([]);
+      });
+
+      it.each(['grant', 'connection', 'pairing', 'saved policy'] as const)('deletes receipt and records a sender notice when %s changes before consumption', async change => {
+        const { item, query } = await approvedSend();
+        if (change === 'grant') await updateAgentGrantChanges('here', () => ({ changes: [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'off' }] }));
+        if (change === 'connection') await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, false);
+        if (change === 'pairing') state.peerPairing = 'new-pairing';
+        if (change === 'saved policy') { await setOrchestrationConfig(root, 'here', { orchestrate: true }); await flushAgentConfig(root); }
+        expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(false);
+        const saved = waitingFor(OTHER)[0];
+        expect(saved.heldApprovalReceipt).toBeUndefined(); expect(saved.heldCancellation).toBe(true);
+        expect(getDelivery('here', item.id)).toMatchObject({ state: 'indeterminate', reason: 'held_revocation_pending' });
+        expect(store.get().deliveries.find(record => record.callId === item.id)?.failureNotified).toBe(false);
+      });
+
+      it('deletes a receipt on offline cancellation immediately, before receiver cleanup', async () => {
+        const { item, query } = await approvedSend(); connected = false;
+        await cancelHeldDelivery('here', item.id, () => {});
+        expect(waitingFor(OTHER)[0].heldApprovalReceipt).toBeUndefined();
+        expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(false);
+        expect(createAnnexDeliveryStore().get().outbox[0].heldApprovalReceipt).toBeUndefined();
+      });
+
+      it('deletes an unused expired receipt even offline with an expired disposition at its TTL boundary', async () => {
+        const { item } = await approvedSend(); connected = false;
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(item.heldApprovalReceipt!.expiresAt));
+        await flushOutbox(OTHER);
+        expect(waitingFor(OTHER)).toEqual([]);
+        expect(getDelivery('here', item.id)).toMatchObject({ state: 'expired', reason: 'held_message_expired' });
+        expect(createAnnexDeliveryStore().get().outbox).toEqual([]);
+      });
+
+      it('expires on the scheduled deadline while offline without depending on connection synchronization', async () => {
+        const { item } = await approvedSend(); connected = false; stop();
+        vi.useFakeTimers(); vi.setSystemTime(Date.parse(item.heldApprovalReceipt!.expiresAt) - 20);
+        const reopened = createAnnexDeliveryStore(), notice = vi.fn(async () => false);
+        stop = startFixture(reopened, { authorizeQueuedCall: authorizeQueuedAnnexCall, onDeliveryFailure: notice });
+        try {
+          await vi.advanceTimersByTimeAsync(20);
+          await vi.waitFor(() => expect(reopened.get().outbox).toEqual([]));
+          expect(getDelivery('here', item.id)).toMatchObject({ state: 'expired', reason: 'held_message_expired' });
+          await vi.waitFor(() => expect(notice).toHaveBeenCalledWith(expect.objectContaining({ callId: item.id, state: 'expired', reason: 'held_message_expired' })));
+        } finally { stop(); stop = () => {}; vi.useRealTimers(); }
+      });
+
+      it('never reposts after a lost callback reply and resolves unknown at the TTL boundary', async () => {
+        const { item, query } = await approvedSend();
+        expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(true);
+        posts.length = 0; connected = false;
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(item.heldApprovalReceipt!.expiresAt));
+        await flushOutbox(OTHER);
+        expect(posts).toEqual([]);
+        expect(getDelivery('here', item.id)).toMatchObject({ state: 'indeterminate', reason: 'held_delivery_unconfirmed' });
+      });
     });
 
     it('admits several messages in one lane, with stable per-call IDs and exact-key conflicts', async () => {
