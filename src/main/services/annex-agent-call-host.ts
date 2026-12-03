@@ -28,6 +28,7 @@ import { ProjectReadApprovalStore, type ProjectReadApprovalHandle } from './anne
 import { getAgentGrantRevision } from './agent-grants-store';
 import { authorizeRemoteGrant } from './remote-grant-approval';
 import { readHeldAgentIdentity } from './held-agent-identity';
+import { heldMessageApprovalMatches } from './held-message-approval';
 import { canonical } from '../../shared/canonical';
 
 /** Recovered work uses saved grants too: a sleeping sender is not revoked. */
@@ -108,6 +109,10 @@ export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promis
     action: 'agent.message',
     target: { kind: 'agent', relations: config.parentAgentId === `${item.body.to}@${item.machine}` ? ['parent'] : ['connected'] },
   }, grants);
+  if (item.heldApprovalReceipt || item.heldApprovalSpent) {
+    return decision.outcome !== 'refuse' && heldMessageApprovalMatches(item, { grants, revision: getAgentGrantRevision(callerId), connection: direction })
+      ? { allowed: true } : refuse('The held-message approval or its original permission changed or was already used.');
+  }
   return decision.outcome === 'allow' ? { allowed: true } : refuse('The sender no longer has an Allow grant for agent.message on this connection.');
 }
 

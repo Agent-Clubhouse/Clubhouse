@@ -8640,7 +8640,7 @@ describe('annex-server', () => {
         expect(await call('GET', route, member)).toEqual({ status: 503, body: { error: 'delivery_store_unavailable' } });
         expect((await call('GET', route + '&sender=duplicate', member)).status).toBe(400);
         expect((await call('GET', route, device())).status).toBe(401);
-        expect(read).toHaveBeenCalledTimes(3);
+        expect(read).toHaveBeenCalledTimes(4); // A successful read is rechecked at final private publication.
         expect(dispatch).not.toHaveBeenCalled();
       } finally {
         read.mockRestore(); dispatch.mockRestore(); isMember.mockRestore();
@@ -15680,6 +15680,33 @@ describe('annex-server', () => {
         expect(result.status).toBe(200); expect(result.body.state).toBe('cancelled'); expect(result.headers?.['cache-control']).toBe('no-store');
         expect(await link.ask('POST', cancelRoute, query, cancelId)).toEqual({ error: 'replay_unavailable' });
         expect(cancel).toHaveBeenCalledOnce();
+      });
+      it('returns only exact delivery state from the protected status route without invoking approval, cancellation or input', async () => {
+        const status = vi.spyOn(agentCalls, 'heldMessageStatusForPeer').mockReturnValue({ callId: query.callId, state: 'pending', receiptAt: new Date().toISOString() });
+        vi.spyOn(agentCalls, 'receiveDirectCallReceipt').mockReturnValue(undefined);
+        const check = vi.spyOn(agentCalls, 'checkHeldMessageForPeer'), cancel = vi.spyOn(agentCalls, 'cancelHeldMessageFromPeer'), receive = vi.spyOn(agentCalls, 'receiveAgentCall');
+        await startAndPair(); const link = targetLink();
+        const result = await link.ask('GET', `/api/v1/network/agent-call-receipt?${params}`);
+        expect(result.status).toBe(200); expect(result.body).toEqual(status.mock.results[0].value);
+        expect(result.headers?.['cache-control']).toBe('no-store');
+        expect(check).not.toHaveBeenCalled(); expect(cancel).not.toHaveBeenCalled(); expect(receive).not.toHaveBeenCalled();
+      });
+      it('withholds status when delivery permission retires before final buffered publication', async () => {
+        let live = true, retire = true;
+        vi.spyOn(agentCalls, 'receiveDirectCallReceipt').mockReturnValue(undefined);
+        vi.spyOn(agentCalls, 'heldMessageStatusForPeer').mockImplementation(() => live ? { callId: query.callId, state: 'delivered', receiptAt: new Date().toISOString() } : undefined);
+        await startAndPair(); const link = targetLink();
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; live = false; } return 0; } });
+        expect(await link.ask('GET', `/api/v1/network/agent-call-receipt?${params}`)).toEqual({ error: 'authorization_revoked' });
+        expect(JSON.stringify(link.ws.sent)).not.toContain(query.callId);
+      });
+      it('withholds status when the original pairing changes before buffered publication', async () => {
+        let retire = true;
+        vi.spyOn(agentCalls, 'receiveDirectCallReceipt').mockReturnValue(undefined);
+        vi.spyOn(agentCalls, 'heldMessageStatusForPeer').mockReturnValue({ callId: query.callId, state: 'delivered', receiptAt: new Date().toISOString() });
+        await startAndPair(); const link = targetLink();
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; current = { ...MEMBER, pairedAt: 'replacement-same-pin' }; } return 0; } });
+        expect(await link.ask('GET', `/api/v1/network/agent-call-receipt?${params}`)).toEqual({ error: 'authorization_revoked' });
       });
       it('retains source authority through the final buffered GET publication', async () => {
         let live = true, retire = true;

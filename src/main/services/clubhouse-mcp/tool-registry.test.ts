@@ -67,6 +67,7 @@ import { setDispatcherAgent, setDispatcherIdLookup, _resetDispatcherGateForTesti
 import { agentRegistry } from '../agent-registry';
 import * as connectionGrants from '../connection-grants-store';
 import * as askFirstModule from './ask-first';
+import * as heldApprovalModule from '../held-message-approval';
 import { runForRemoteOrigin } from './ask-origin';
 import { listGrantRequests, _resetGrantRequestsForTesting, takeGrantRequest, finishGrantAnswer, dropCallApprovalsFor } from '../grant-requests';
 import { groupProjectRegistry } from '../group-project-registry';
@@ -158,7 +159,7 @@ describe('ToolRegistry', () => {
       original.nonce = 'replaced';
       expect(authorize()).toBe(false);
     });
-    it('refuses held-send Ask before opening a card, preserving ordinary send Ask and local schemas', async () => {
+    it('uses the existing held-send Ask card, preserving ordinary send Ask and local schemas', async () => {
       registerToolTemplate('agent', 'send_message', { description: 'Send', inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] } }, vi.fn(), { grant: { actions: ['agent.message'], target: 'bound' } });
       const name = buildToolName(binding, 'send_message');
       expect(getScopedToolList('agent-1').find(tool => tool.name === name)?.inputSchema.properties).toHaveProperty('hold_if_sleeping');
@@ -167,10 +168,37 @@ describe('ToolRegistry', () => {
       expect(getScopedToolList('agent-1').find(tool => tool.name === buildToolName(local, 'send_message'))?.inputSchema.properties).not.toHaveProperty('hold_if_sleeping');
       await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'ask' }] }));
       const asked = vi.spyOn(askFirstModule, 'askFirst').mockResolvedValue({ kind: 'asked', text: 'Waiting for the person.', created: true });
-      expect(refusalReasonOf(await callTool('agent-1', name, { message: 'Task', hold_if_sleeping: true }))).toBe('tool_denied');
-      expect(asked).not.toHaveBeenCalled(); expect(forwarded.calls).toEqual([]);
+      expect(refusalReasonOf(await callTool('agent-1', name, { message: 'Task', hold_if_sleeping: true }))).toBe('ask_first');
+      expect(asked).toHaveBeenCalledOnce(); expect(forwarded.calls).toEqual([]);
       expect(refusalReasonOf(await callTool('agent-1', name, { message: 'Task' }))).toBe('ask_first');
-      expect(asked).toHaveBeenCalledOnce();
+      expect(asked).toHaveBeenCalledTimes(2);
+      expect(refusalReasonOf(await callTool('agent-1', buildToolName(local, 'send_message'), { message: 'Task' }))).toBe('ask_first');
+      expect(asked).toHaveBeenCalledTimes(3);
+      expect(asked.mock.calls.map(call => call[3])).toEqual(Array(3).fill([{ action: 'agent.message', where: 'an agent you are connected to' }]));
+    });
+
+    it('transfers only an existing consumed human Ask to a main-owned held receipt factory', async () => {
+      const prepare = vi.spyOn(heldApprovalModule, 'heldMessageApprovalFactory').mockResolvedValue(vi.fn());
+      _resetGrantRequestsForTesting();
+      agentRegistry.register('agent-1', { projectPath: '/synthetic', orchestrator: 'claude-code', runtime: 'chat', nonce: 'original' });
+      registerToolTemplate('agent', 'send_message', { description: 'Send', inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] } }, vi.fn(), { grant: { actions: ['agent.message'], target: 'bound' } });
+      await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'ask' }] }));
+      const name = buildToolName(binding, 'send_message'), args = { message: 'Task', hold_if_sleeping: true };
+      expect(refusalReasonOf(await callTool('agent-1', name, args))).toBe('ask_first');
+      expect(forwarded.calls).toEqual([]);
+      const [request] = listGrantRequests();
+      // Existing human-answer fixture; the implementation never calls this path.
+      takeGrantRequest(request.requestId, true); finishGrantAnswer(request.requestId);
+      expect((await callTool('agent-1', name, args)).isError).not.toBe(true);
+      expect(forwarded.calls).toHaveLength(1);
+      const authorize = forwarded.calls[0][7] as () => boolean;
+      expect(authorize()).toBe(true);
+      expect(forwarded.calls[0][8]).toBeTypeOf('function');
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(prepare.mock.calls[0][0].approval.scope.context).toBe(prepare.mock.calls[0][0].context);
+      expect(refusalReasonOf(await callTool('agent-1', name, args))).toBe('ask_first');
+      expect(forwarded.calls).toHaveLength(1);
+      dropCallApprovalsFor('agent-1'); expect(authorize()).toBe(false);
     });
 
     it('places a caller Ask first request without invoking the remote transport', async () => {

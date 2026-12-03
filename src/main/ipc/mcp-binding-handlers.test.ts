@@ -289,6 +289,10 @@ describe('mcp-binding-handlers registration', () => {
     const query = { callerId: 'caller', epoch: { sender: 'source', receiver: 'recipient' } };
     await transport.readProjectCatalog!('selected-host', query, readOptions);
     expect(get).toHaveBeenCalledWith('selected-host', query, readOptions); expect(post).not.toHaveBeenCalled();
+    const receiptQuery = { callId: 'held-original', callerId: 'caller', targetId: 'recipient', epoch: query.epoch, payloadHash: 'a'.repeat(64) };
+    const receiptGet = vi.spyOn(annexClient, 'requestDirectCallReceipt').mockResolvedValue({ callId: receiptQuery.callId, state: 'pending', receiptAt: new Date().toISOString() });
+    await transport.readDeliveryReceipt!('selected-host', receiptQuery);
+    expect(receiptGet).toHaveBeenCalledWith('selected-host', receiptQuery); expect(post).not.toHaveBeenCalled();
     await transport.post('selected-host', '/api/v1/network/agent-call', { tool: 'get_status' });
     expect(post.mock.calls[0]).toEqual(['selected-host', '/api/v1/network/agent-call', { tool: 'get_status' }]);
     expect(authorizeQueuedCall).toBe(authorizeQueuedAnnexCall);

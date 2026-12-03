@@ -5590,10 +5590,21 @@ async function handleNetworkAgentReceiptRoute(ctx: AnnexRouteContext): Promise<v
   }
   const query = { callId: params.get('callId'), callerId: params.get('callerId'), targetId: params.get('targetId'),
     epoch: { sender: params.get('sender'), receiver: params.get('receiver') }, payloadHash: params.get('payloadHash') };
+  const principal = { ...ctx.principal }, pairing = humanPairings.capture(machine), server = tlsServer, generation = serverGeneration, prior = ctx.assertRecoveryCurrent;
+  const current = () => {
+    prior?.();
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
+      || agentCallPeer(ctx) !== machine || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed) throw new Error('delivery_receipt_request_retired');
+  };
+  ctx.assertRecoveryCurrent = current;
   try {
-    const receipt = agentCalls.receiveDirectCallReceipt(machine, query);
-    if (!receipt) { sendJson(ctx.res, 404, { error: 'receipt_unknown' }); return; }
-    sendJson(ctx.res, 200, receipt);
+    current();
+    const read = () => agentCalls.receiveDirectCallReceipt(machine, query) ?? agentCalls.heldMessageStatusForPeer(machine, query);
+    const receipt = read();
+    if (!receipt) { sendPrivateJson(ctx.res, 404, { error: 'receipt_unknown' }, current); return; }
+    const publication = () => { current(); if (!read()) throw new Error('delivery_receipt_authority_retired'); };
+    ctx.assertRecoveryCurrent = publication;
+    sendPrivateJson(ctx.res, 200, receipt, publication);
   } catch (error) {
     if (!(error instanceof agentCalls.DirectCallReceiptStoreError)) throw error;
     sendJson(ctx.res, 503, { error: error.code });
@@ -7518,7 +7529,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/capabilities$/, handler: handleMobileCapabilitiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/network$/, handler: handleMobileNetworkRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/network\/members$/, handler: handleMobileNetworkMembersRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-call-receipt(?:\?.*)?$/, handler: handleNetworkAgentReceiptRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-call-receipt(?:\?.*)?$/, handler: Object.assign(handleNetworkAgentReceiptRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/network\/held-message-check(?:\?.*)?$/, handler: Object.assign((ctx: AnnexRouteContext) => handleHeldMessageRoute(ctx), { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/held-message-cancel$/, handler: handleHeldMessageRoute, responseClass: 'guarded-group-write' },
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-project-catalog(?:\?.*)?$/, handler: handleAgentProjectCatalogRoute },

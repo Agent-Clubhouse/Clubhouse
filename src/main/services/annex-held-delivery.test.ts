@@ -51,6 +51,17 @@ describe('receiver-owned held messages', () => {
     if (process.platform !== 'win32') expect(fs.statSync(path.join(disk.base, 'annex-agent-outbox.json')).mode & 0o777).toBe(0o600);
   });
 
+  it('retains only bounded state identity after input and removes it at the original hold deadline', async () => {
+    const m = await enqueue('one'); ready = true; await queue.drain();
+    const saved = store.get().inbox[0];
+    expect(saved.heldMessage).toBeUndefined();
+    expect(saved.heldCall).toEqual({ callerId: 'sender', targetId: 'recipient', expiresAt: m.held.expiresAt });
+    expect(Object.keys(saved.heldCall!)).toEqual(['callerId', 'targetId', 'expiresAt']);
+    now += HELD_MESSAGE_TTL_MS;
+    await queue.drain();
+    expect(createAnnexDeliveryStore().get().inbox[0].heldCall).toBeUndefined();
+  });
+
   it('expires without waking or reading a grant, retaining an honest sender-visible disposition', async () => {
     await enqueue('expired'); now += HELD_MESSAGE_TTL_MS;
     await queue.drain();
@@ -58,6 +69,7 @@ describe('receiver-owned held messages', () => {
     expect(store.get().inbox[0]).toMatchObject({ state: 'refused', reason: 'held_message_expired', result: { isError: true } });
     expect(JSON.stringify(store.get().inbox[0].result)).toContain('Not delivered: expired.');
     expect(store.get().inbox[0].heldMessage).toBeUndefined();
+    expect(store.get().inbox[0].heldCall).toBeUndefined();
   });
 
   it.each(['refused', 'unavailable'] as const)('rechecks sender Allow at delivery (%s)', async mode => {
