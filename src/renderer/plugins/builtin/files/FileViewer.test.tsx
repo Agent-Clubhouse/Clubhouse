@@ -25,7 +25,7 @@ vi.mock('./MonacoEditor', () => ({
 }));
 
 vi.mock('../../../features/agents/chat/rich/FileChips', () => ({
-  PreviewBody: ({ preview }: { preview: { text?: string } }) => <div data-testid="readonly-preview">{preview.text}</div>,
+  PreviewBody: ({ preview, allowHtmlPreview }: { preview: { text?: string }; allowHtmlPreview?: boolean }) => <div data-testid="readonly-preview" data-allow-html={!!allowHtmlPreview}>{preview.text}</div>,
 }));
 
 vi.mock('./MarkdownPreview', () => ({
@@ -138,6 +138,7 @@ describe('FileViewer', () => {
     render(<FileViewer api={api} />);
     selectFile('link.ts');
     expect(await screen.findByTestId('readonly-preview')).toHaveTextContent('outside');
+    expect(screen.getByTestId('readonly-preview')).toHaveAttribute('data-allow-html', 'true');
     expect(window.clubhouse.file.preview).toHaveBeenCalledWith('/project/link.ts');
     expect(screen.queryByTestId('monaco-editor')).toBeNull();
     expect(lastOnSave).toBeNull();

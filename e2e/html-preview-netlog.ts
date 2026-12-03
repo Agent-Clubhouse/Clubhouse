@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 export const HTML_PREVIEW_RECORDING_CONTROL = 'recording-control.html-preview-test.invalid';
 /** Pure classifier for CI's private-session NetLog evidence; never used by the app. */
 interface NetEvent {
@@ -7,7 +8,7 @@ interface NetEvent {
   params?: Record<string, unknown>;
 }
 interface NetLog {
-  constants: { logEventTypes: Record<string, number> };
+  constants: { logEventTypes: Record<string, number>; logSourceType?: Record<string, number> };
   events: NetEvent[];
 }
 const resolver = (name: string) => /^(?:HOST_RESOLVER|DNS_TRANSACTION)/.test(name);
@@ -105,7 +106,15 @@ export function classifyHtmlPreviewNetlog(log: NetLog) {
       JSON.stringify(event.params || {}).includes('.html-preview-test.invalid')
     )
       sockets++;
+  const diagnosticEvents = log.events.filter((event) => /HOST_RESOLVER|DNS_TRANSACTION|PROXY|PAC_FILE/.test(names.get(event.type) || '')).slice(0, 512).map((event) => ({
+    event: names.get(event.type), source: key(event.source), phase: event.phase,
+    sourceType: Object.entries(log.constants.logSourceType || {}).find(([, id]) => id === event.source?.type)?.[0],
+    host: typeof event.params?.host === 'string' ? hostOf(event.params.host) : undefined,
+    parents: dependencies(event.params),
+    contexts: Object.fromEntries(Object.entries(event.params || {}).filter(([name]) => /context|anonymization|isolation/i.test(name)).map(([name, value]) => [name, createHash('sha256').update(JSON.stringify(value)).digest('hex')])),
+  }));
   return {
+    diagnosticEvents,
     byHost,
     eventCount: log.events.length,
     resolverEvents: events.length,

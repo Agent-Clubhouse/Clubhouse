@@ -13,7 +13,9 @@ vi.mock('electron', () => ({
   net: { request: vi.fn() },
   session: {
     fromPartition: vi.fn(() => {
+      const saved = new Map<string, string>();
       const ses = {
+        saved,
         protocol: { handle: vi.fn(), unhandle: vi.fn() },
         setPermissionRequestHandler: vi.fn(),
         setPermissionCheckHandler: vi.fn(),
@@ -22,7 +24,7 @@ vi.mock('electron', () => ({
         webRequest: { onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn(), onHeadersReceived: vi.fn() },
         closeAllConnections: vi.fn(async () => {}),
         clearStorageData: vi.fn(async () => {}),
-        clearData: vi.fn(async () => {}),
+        clearData: vi.fn(async () => { saved.clear(); }),
         clearCache: vi.fn(async () => {}),
         clearCodeCaches: vi.fn(async () => {}),
         clearHostResolverCache: vi.fn(async () => {}),
@@ -356,4 +358,48 @@ it('keeps a guest exclusive when the owner subtree includes that guest main fram
   expect(child.forcefullyCrashRenderer).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(htmlPreviewState(own, state.id).reason).toBeUndefined();
+});
+
+it('scrubs a DOM-destroyed guest before reusing its partition with fresh deny guards', async () => {
+  const own = owner(), state = await openHtmlPreview(own, input), view = t.views.get(state.id)!;
+  const ses = f.sessions[0], child = guest(ses);
+  prepareHtmlPreviewAttachment(own, {}, { partition: state.partition, src: state.url });
+  attachHtmlPreview(own, child);
+  ses.saved.set('first-file-storage', 'private');
+  await allowHtmlPreviewRemote(own, state.id);
+  child.isDestroyed = () => true;
+  child.emit('destroyed');
+  closeHtmlPreview(own, state.id);
+  await view.slot.clearing;
+  expect(view.slot.state).toBe('available');
+  expect(ses.saved.size).toBe(0);
+  for (const name of ['clearData', 'clearStorageData', 'clearCache', 'clearCodeCaches', 'clearHostResolverCache', 'clearAuthCache', 'closeAllConnections'])
+    expect(ses[name]).toHaveBeenCalledOnce();
+  const next = await openHtmlPreview(own, { ...input, target: { path: 'second.html' } });
+  expect(next.partition).toBe(state.partition);
+  expect(next.remote).toBe(false);
+  expect(ses.setProxy).toHaveBeenCalledTimes(2);
+  expect(ses.clearAuthCache.mock.invocationCallOrder[0]).toBeLessThan(ses.setProxy.mock.invocationCallOrder[1]);
+  expect(ses.setPermissionRequestHandler).toHaveBeenCalledTimes(2);
+  expect(ses.setPermissionCheckHandler).toHaveBeenCalledTimes(2);
+  expect(ses.setDevicePermissionHandler).toHaveBeenCalledTimes(2);
+  expect(ses.setPermissionCheckHandler.mock.lastCall[0]()).toBe(false);
+  const answer = vi.fn();
+  ses.setPermissionRequestHandler.mock.lastCall[0](null, 'camera', answer);
+  expect(answer).toHaveBeenCalledWith(false);
+  expect(ses.setCertificateVerifyProc).toHaveBeenCalledTimes(3);
+  expect(ses.setProxy.mock.lastCall[0]).toMatchObject({ mode: 'fixed_servers', proxyBypassRules: '<-loopback>' });
+});
+it('still retires a crashed guest whose destruction was never observed', async () => {
+  const own = owner(), state = await openHtmlPreview(own, input), view = t.views.get(state.id)!;
+  const child = guest(f.sessions[0]);
+  prepareHtmlPreviewAttachment(own, {}, { partition: state.partition, src: state.url });
+  attachHtmlPreview(own, child);
+  child.close = vi.fn();
+  child.emit('render-process-gone');
+  closeHtmlPreview(own, state.id);
+  await vi.advanceTimersByTimeAsync(6_000);
+  await view.slot.clearing;
+  expect(view.slot.state).toBe('retired');
+  expect(f.sessions[0].clearData).not.toHaveBeenCalled();
 });

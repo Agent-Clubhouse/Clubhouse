@@ -122,3 +122,13 @@ it('the shared hostile pages emit genuine live parser and DOM hint evidence afte
     rendered.window.close();
   }
 });
+
+it('retains bounded source/parent identity and hashes context fields without exporting raw constants', () => {
+  const row = classify([
+    { type: 1, source: source(1), phase: 1, params: { host: 'wpad', source_dependency: source(2), network_anonymization_key: 'private-context-fixture' } },
+  ]);
+  expect(row.diagnosticEvents[0]).toMatchObject({ event: 'HOST_RESOLVER_MANAGER_REQUEST', source: '10:1', phase: 1, parents: ['10:2'], host: 'wpad' });
+  expect(row.diagnosticEvents[0].contexts.network_anonymization_key).toMatch(/^[a-f0-9]{64}$/);
+  expect(JSON.stringify(row)).not.toContain('private-context-fixture');
+  expect(classify(Array.from({ length: 600 }, () => ({ type: 1, source: source(1) }))).diagnosticEvents).toHaveLength(512);
+});

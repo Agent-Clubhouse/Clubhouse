@@ -495,6 +495,7 @@ export function attachHtmlPreview(owner: WebContents, guest: WebContents): boole
   guest.on('unresponsive', () => retire(view, 'HTML Preview stopped responding and was closed.'));
   guest.on('render-process-gone', () => retire(view, 'HTML Preview stopped or exceeded its resource budget.'));
   guest.once('destroyed', () => {
+    view.terminated = Promise.resolve(true);
     if (view.state !== 'unavailable') retire(view, 'HTML Preview was closed.');
   });
   guest.once('did-finish-load', () => {

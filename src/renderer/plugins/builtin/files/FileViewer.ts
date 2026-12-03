@@ -668,6 +668,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
         loadedFile.preview ? React.createElement(PreviewBody, {
           preview: loadedFile.preview,
           htmlTarget: { path: activeTab.filePath, root: api.context.projectPath, projectId: api.context.projectId },
+          allowHtmlPreview: true,
           identity: keyOf(activeTab.filePath),
           allowLocalFiles: !isRemoteProjectId(api.context.projectId || ''),
           showOpenHint: false,
