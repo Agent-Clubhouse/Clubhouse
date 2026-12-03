@@ -296,6 +296,7 @@ describe('tool grant declarations (#2967)', () => {
       get_repository_import: project.read on all_projects
       cancel_repository_import: project.add on project_arg
       request_app_update: app.update on app
+      cancel_delivery: agent.read on self
       get_delivery: agent.read on self
       get_annex_network_settings: settings.app.read on app
       update_annex_network_settings: settings.app.write on app
