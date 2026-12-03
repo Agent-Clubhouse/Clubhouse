@@ -83,7 +83,7 @@ describe('the Dispatcher\'s chat', () => {
   it('is offered reading tools and start_work, and nothing that acts', () => {
     // update_agent and update_project name their target in the arguments, so a listing can't
     // check it; the call is refused (below: the chat holds no agent.display or project.display).
-    expect(names('chat')).toEqual(['get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'read_agent_config', 'read_helper_presets', 'read_memory', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project']);
+    expect(names('chat')).toEqual(['get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'read_agent_config', 'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project']);
     expect(names('chat')).not.toContain('fetch_annex_peer_report');
     expect(names('dispatcher')).toContain('fetch_annex_peer_report');
     expect(names('chat')).toContain('get_annex_peer_report_cached');
@@ -97,6 +97,20 @@ describe('the Dispatcher\'s chat', () => {
       const tool = listToolGrants().find((t) => t.kind === 'global' && t.name === name)!;
       const actions = toolGrantDeclarations(tool.grant!).flatMap((d) => d.actions);
       expect(actions.some((action) => callerGrants('chat').some((g) => g.action === action)), name).toBe(false);
+    }
+  });
+
+  it('lists the rule reader only, and cannot call any rule write even with a stale tool list', async () => {
+    const reader = listToolGrants().find((tool) => tool.name === 'read_helper_auto_rules')!;
+    expect(reader.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: true });
+    expect(toolGrantDeclarations(reader.grant!).flatMap((declaration) => declaration.actions)).toEqual(['settings.app.read']);
+    const offered = names('chat');
+    expect(offered).not.toContain('set_helper_presets');
+    for (const operation of ['create', 'update', 'delete']) {
+      expect(offered).not.toContain(`${operation}_helper_auto_rule`);
+      const result = await callTool('chat', 'set_helper_presets', { revision: 'r1', autoRule: { operation, id: 'r', provider: 'codex-cli', startMs: 1000, endMs: 2000, zone: 'UTC' } });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('settings.app.write');
     }
   });
 

@@ -1,3 +1,4 @@
+import { helperAutoRuleStatus, isHelperAutoRuleChange } from '../../../../shared/helper-auto-rules';
 /**
  * Helper presets over the Clubhouse MCP (#2785): read them, and change or
  * reset them, through the same service as Settings > Smart selection and the phone
@@ -19,7 +20,7 @@ import type { McpToolResult } from '../types';
 
 const json = (value: unknown, isError = false): McpToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError: true }) });
 
-/** Only the parts of an update this tool takes: cells and resets, never Auto (a separate setting). */
+/** Presets and provider-rule CRUD share this existing app-settings write tool. */
 function parseUpdate(args: Record<string, unknown>): HelperRoutingUpdate | string {
   if (typeof args.revision !== 'string' || !args.revision) return 'revision is required: send the revision read_helper_presets returned.';
   const update: HelperRoutingUpdate = { revision: args.revision };
@@ -31,11 +32,16 @@ function parseUpdate(args: Record<string, unknown>): HelperRoutingUpdate | strin
     if (typeof args.reset !== 'object' || args.reset === null || Array.isArray(args.reset)) return 'reset must be {}, { provider } or { provider, difficulty }.';
     update.reset = args.reset as HelperRoutingUpdate['reset'];
   }
-  if (!update.cells?.length && !update.reset) return 'Send cells to set, or reset.';
+  if (args.autoRule !== undefined) {
+    if (!isHelperAutoRuleChange(args.autoRule)) return 'autoRule needs a valid create, update or delete operation, with no model override or caller-owned creation metadata.';
+    update.autoRule = args.autoRule;
+  }
+  if (!update.cells?.length && !update.reset && !update.autoRule) return 'Send cells to set, reset, or autoRule.';
   return update;
 }
 
 export function registerHelperPresetTools(): void {
+  registerHelperAutoRuleTools();
   registerGlobalTool(
     'read_helper_presets',
     {
@@ -61,13 +67,22 @@ export function registerHelperPresetTools(): void {
         + `where provider is one of ${PRESET_PROVIDERS.join(', ')}, difficulty is any level`
         + ': minimum, easy, medium, hard or maximum, '
         + 'and effort is one of the model\'s efforts, or null when it lists none; '
-        + 'reset: {} for all, { provider } or { provider, difficulty }. A reset minimum or maximum uses easy or hard again.',
+        + 'reset: {} for all, { provider } or { provider, difficulty }. A reset minimum or maximum uses easy or hard again. '
+        + 'For helper Auto provider preferences, send autoRule: { operation: create, provider, startMs, endMs, zone }, '
+        + '{ operation: update, id, provider, startMs, endMs, zone }, or { operation: delete, id }. '
+        + 'Read IDs and revision from read_helper_auto_rules. UTC [startMs, endMs) bounds, IANA display zone only. '
+        + 'Server assigns ID/creation time; edits preserve them. No model override. All eligibility, quota, reserve and pressure guards and explicit choices still apply.',
       inputSchema: {
         type: 'object',
         properties: {
           revision: { type: 'string' },
           cells: { type: 'array', items: { type: 'object' } },
           reset: { type: 'object' },
+          autoRule: { type: 'object', description: 'Create: operation, provider, startMs, endMs, zone. Update: same plus id. Delete: operation and id only.',
+            properties: { operation: { type: 'string', enum: ['create', 'update', 'delete'] }, id: { type: 'string' },
+              provider: { type: 'string', enum: ['claude-code', 'codex-cli', 'copilot-cli'] },
+              startMs: { type: 'number' }, endMs: { type: 'number' }, zone: { type: 'string' } },
+            required: ['operation'], additionalProperties: false },
         },
         required: ['revision'],
       },
@@ -77,14 +92,27 @@ export function registerHelperPresetTools(): void {
       if (typeof update === 'string') return json({ ok: false, code: 'invalid_helper_routing', message: update }, true);
       try {
         const settings = await updateHelperPresets(update, { surface: 'mcp' });
-        return json({ ok: true, revision: settings.revision, providers: settings.providers });
+        return json({ ok: true, revision: settings.revision, providers: settings.providers, ...(update.autoRule && { rules: settings.autoRules?.rules ?? [] }) });
       } catch (err) {
         if (err instanceof HelperRoutingError) {
-          return json({ ok: false, code: err.code, message: err.message, ...(err.settings && { revision: err.settings.revision, providers: err.settings.providers }) }, true);
+          return json({ ok: false, code: err.code, message: err.message, ...(err.settings && { revision: err.settings.revision, providers: err.settings.providers, ...(update.autoRule && { rules: err.settings.autoRules?.rules ?? [] }) }) }, true);
         }
         throw err;
       }
     },
     { grant: { actions: ['settings.app.write'], target: 'app' } },
   );
+}
+
+/** Shares settings.app.read/write and the UI's revision-checked writer. */
+function registerHelperAutoRuleTools(): void {
+  registerGlobalTool('read_helper_auto_rules', {
+    description: 'Read helper Auto provider preference rules, revision, UTC windows, IANA display zones and Scheduled/Active/Expired status. Newest active creation wins, then greatest stable ID. An ineligible preferred provider is ignored. Does not change settings.',
+    inputSchema: { type: 'object', properties: {} },
+  }, async () => {
+    const settings = await readHelperRouting();
+    return json({ revision: settings.revision, serverTime: settings.serverTime,
+      rules: (settings.autoRules?.rules ?? []).map((rule) => ({ ...rule, status: helperAutoRuleStatus(rule, Date.parse(settings.serverTime)) })) });
+  }, { grant: { actions: ['settings.app.read'], target: 'app' } });
+
 }

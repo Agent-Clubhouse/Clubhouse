@@ -374,6 +374,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     run_action: INTERNAL_DESTRUCTIVE,
     action_history: INTERNAL_READ,
     subscribe: INTERNAL_WRITE,
+    read_helper_auto_rules: OPEN_READ,
     read_helper_presets: OPEN_READ,
     set_helper_presets: OPEN_WRITE,
     list_pending_approvals: INTERNAL_READ,

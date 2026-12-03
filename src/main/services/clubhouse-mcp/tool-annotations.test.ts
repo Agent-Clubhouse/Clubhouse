@@ -28,6 +28,14 @@ describe('MCP tool annotations (#3367)', () => {
     )).join('\n')).toMatchSnapshot();
   });
 
+  it('classifies the rule listing as read-only and keeps all writes in the existing settings tool', () => {
+    registerClubhouseMcpTools();
+    const tools = listToolGrants();
+    expect(tools.find((tool) => tool.name === 'read_helper_auto_rules')?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: true });
+    expect(tools.find((tool) => tool.name === 'set_helper_presets')?.annotations?.readOnlyHint).toBe(false);
+    for (const operation of ['create', 'update', 'delete']) expect(tools.some((tool) => tool.name === `${operation}_helper_auto_rule`)).toBe(false);
+  });
+
   it('has no catalog entry for a tool that is no longer registered', () => {
     // A stale entry would hand its hints to any later tool reusing the name.
     registerClubhouseMcpTools();

@@ -162,3 +162,48 @@ describe('set_helper_presets with the permission', () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 });
+
+describe('helper Auto rule CRUD uses the existing settings write tool', () => {
+  const fields = { provider: 'codex-cli', startMs: 1000, endMs: 2000, zone: 'UTC' };
+  it('offers only a read-only listing to ordinary callers and refuses stale write calls', async () => {
+    expect((await callTool('plain', 'read_helper_auto_rules', {})).isError).toBeFalsy();
+    const names = getScopedToolList('plain').map((tool) => tool.name);
+    expect(names).toContain('read_helper_auto_rules');
+    expect(names).not.toContain('set_helper_presets');
+    for (const operation of ['create', 'update', 'delete']) {
+      expect(names).not.toContain(`${operation}_helper_auto_rule`);
+      const autoRule = operation === 'delete' ? { operation, id: 'r' } : { operation, ...(operation === 'update' && { id: 'r' }), ...fields };
+      expect((await callTool('plain', 'set_helper_presets', { revision: 'r1', autoRule })).isError).toBe(true);
+    }
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it('asks the Dispatcher under unchanged settings.app.write and shows the concrete rule fields', async () => {
+    const args = { revision: 'r1', autoRule: { operation: 'create', ...fields } };
+    expect((await callTool('dispatcher', 'set_helper_presets', args)).isError).toBe(true);
+    const [request] = listGrantRequests();
+    expect(request.actions).toEqual(['settings.app.write']);
+    expect(JSON.parse(request.details ?? '{}')).toEqual(args);
+    takeGrantRequest(request.requestId, true);
+    expect((await callTool('dispatcher', 'set_helper_presets', args)).isError).toBeFalsy();
+    expect(mocks.update).toHaveBeenCalledWith(args, { surface: 'mcp' });
+  });
+  it('routes update and delete through the shared writer and rejects hidden model fields', async () => {
+    mocks.granted = true;
+    for (const autoRule of [{ operation: 'update', id: 'r', ...fields }, { operation: 'delete', id: 'r' }]) {
+      await callTool('dispatcher', 'set_helper_presets', { revision: 'r1', autoRule });
+      expect(mocks.update).toHaveBeenLastCalledWith({ revision: 'r1', autoRule }, { surface: 'mcp' });
+    }
+    mocks.update.mockClear();
+    expect((await callTool('dispatcher', 'set_helper_presets', { revision: 'r1', autoRule: { operation: 'create', ...fields, model: 'override' } })).isError).toBe(true);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+});
+
+it('rule reads report UTC status and stale edits return fresh rules', async () => {
+  const rule = { id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' };
+  mocks.read.mockResolvedValueOnce({ revision: 'r1', serverTime: new Date(1000).toISOString(), autoRules: { rules: [rule], editable: true } } as never);
+  expect(parse(await callTool('plain', 'read_helper_auto_rules', {}))).toMatchObject({ revision: 'r1', rules: [{ ...rule, status: 'Active' }] });
+  mocks.granted = true;
+  mocks.update.mockRejectedValueOnce(new HelperRoutingError('helper_routing_stale', 'Changed.', { revision: 'r3', autoRules: { rules: [rule] } } as never));
+  expect(parse(await callTool('dispatcher', 'set_helper_presets', { revision: 'r1', autoRule: { operation: 'delete', id: 'r1' } }))).toMatchObject({ ok: false, code: 'helper_routing_stale', revision: 'r3', rules: [rule] });
+});

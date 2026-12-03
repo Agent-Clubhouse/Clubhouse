@@ -71,6 +71,7 @@ vi.mock('./orchestration-settings', () => ({
   savePresets: async (presets: typeof W.saved) => { W.saved = presets; W.revision++; },
   getAutoBudgetSetting: () => W.budget,
   getHelperAutoRules: () => W.rules,
+  saveHelperAutoRules: async (rules: typeof W.rules) => { W.rules = rules; W.revision++; },
   getAutoBudgetRules: () => W.budget === 'invalid' ? { mode: 'invalid' } : W.budget?.enabled ? { mode: 'reset_aware', reserves: W.budget.reserves } : undefined,
   stageAutoBudgetRestriction: () => () => undefined,
   saveAutoBudgetPolicy: async (policy: NonNullable<typeof W.budget>) => { W.budget = policy; W.revision++; },
@@ -1543,4 +1544,31 @@ it('scheduled preferences never override an explicit provider or model', async (
   const model = await plan({ cli: 'claude-code', model: 'sonnet', difficulty: 'hard' });
   expect(model).toMatchObject({ provider: 'claude-code', model: 'sonnet' });
   expect(model!.routing.appliedRule).toBeUndefined();
+});
+
+describe('provider rule edits through the settings writer', () => {
+  const fields = { provider: 'codex-cli' as const, startMs: 1000, endMs: 2000, zone: 'UTC' };
+  it('creates, reads, edits and deletes with stable server identity and creation order', async () => {
+    const created = await updateHelperPresets({ revision: helperRoutingRevision(), autoRule: { operation: 'create', ...fields } }, { surface: 'ui' });
+    const rule = created.autoRules!.rules[0];
+    expect(rule).toMatchObject(fields);
+    expect(rule.id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(rule.createdAtMs).toBeTypeOf('number');
+    const edited = await updateHelperPresets({ revision: created.revision, autoRule: { operation: 'update', id: rule.id, ...fields, provider: 'claude-code' } }, { surface: 'mcp' });
+    expect(edited.autoRules!.rules).toEqual([{ ...rule, provider: 'claude-code' }]);
+    await expect(updateHelperPresets({ revision: created.revision, autoRule: { operation: 'delete', id: rule.id } }, { surface: 'mcp' })).rejects.toMatchObject({ code: 'helper_routing_stale' });
+    expect(W.rules).toHaveLength(1);
+    const removed = await updateHelperPresets({ revision: edited.revision, autoRule: { operation: 'delete', id: rule.id } }, { surface: 'ui' });
+    expect(removed.autoRules!.rules).toEqual([]);
+    expect(W.audit.filter((r) => r.key === 'helper_auto.rules')).toHaveLength(3);
+    expect(W.telemetry.length).toBeGreaterThan(0);
+  });
+  it('refuses project writes, nonexistent edits, model overrides and caller-owned creation time', async () => {
+    const change = { operation: 'create', ...fields };
+    for (const autoRule of [{ ...change, model: 'sonnet' }, { ...change, createdAtMs: 0 }, { operation: 'delete', id: 'missing' }, { ...change, endMs: 1000 }]) {
+      await expect(updateHelperPresets({ revision: helperRoutingRevision(), autoRule } as never, { surface: 'mcp' })).rejects.toMatchObject({ code: 'invalid_helper_routing' });
+    }
+    await expect(updateHelperPresets({ revision: helperRoutingRevision(), autoRule: change } as never, { surface: 'mobile', projectPath: '/p' })).rejects.toMatchObject({ code: 'invalid_helper_routing' });
+    expect(W.rules).toEqual([]);
+  });
 });

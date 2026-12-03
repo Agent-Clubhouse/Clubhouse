@@ -272,6 +272,7 @@ describe('tool grant declarations (#2967)', () => {
       run_action: action.run on action_arg; group_project.admin on action_group_project
       action_history: action.read on app
       subscribe: action.write on app; agent.watch on app if any-agent source
+      read_helper_auto_rules: settings.app.read on app
       read_helper_presets: settings.app.read on app
       set_helper_presets: settings.app.write on app
       request_grant: grant.request on self

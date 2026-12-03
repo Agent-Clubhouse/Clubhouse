@@ -39,6 +39,10 @@
               "invalid": false,
               "policy": null
             },
+            "autoRules": {
+              "editable": true,
+              "rules": []
+            },
             "copilotAuto": true,
             "labels": {
               "autoOff": {
@@ -566,6 +570,10 @@
               "editable": true,
               "invalid": false,
               "policy": null
+            },
+            "autoRules": {
+              "editable": true,
+              "rules": []
             },
             "copilotAuto": true,
             "labels": {
@@ -1262,6 +1270,10 @@
               "invalid": false,
               "policy": null
             },
+            "autoRules": {
+              "editable": true,
+              "rules": []
+            },
             "copilotAuto": true,
             "labels": {
               "autoOff": {
@@ -1788,6 +1800,10 @@
               "invalid": false,
               "policy": null
             },
+            "autoRules": {
+              "editable": true,
+              "rules": []
+            },
             "copilotAuto": true,
             "labels": {
               "autoOff": {
@@ -2309,6 +2325,10 @@
               "invalid": false,
               "policy": null
             },
+            "autoRules": {
+              "editable": true,
+              "rules": []
+            },
             "copilotAuto": true,
             "labels": {
               "autoOff": {
@@ -2825,6 +2845,10 @@
               "invalid": false,
               "policy": null
             },
+            "autoRules": {
+              "editable": true,
+              "rules": []
+            },
             "copilotAuto": true,
             "labels": {
               "autoOff": {
@@ -3337,6 +3361,10 @@
               "editable": true,
               "invalid": false,
               "policy": null
+            },
+            "autoRules": {
+              "editable": true,
+              "rules": []
             },
             "copilotAuto": true,
             "labels": {
@@ -3860,6 +3888,10 @@
               "invalid": false,
               "policy": null
             },
+            "autoRules": {
+              "editable": false,
+              "rules": []
+            },
             "copilotAuto": true,
             "labels": {
               "autoOff": {
@@ -4381,6 +4413,10 @@
               "editable": false,
               "invalid": false,
               "policy": null
+            },
+            "autoRules": {
+              "editable": false,
+              "rules": []
             },
             "copilotAuto": true,
             "labels": {
@@ -4977,6 +5013,10 @@
               "invalid": false,
               "policy": null
             },
+            "autoRules": {
+              "editable": true,
+              "rules": []
+            },
             "copilotAuto": true,
             "labels": {
               "autoOff": {
@@ -5504,6 +5544,10 @@
               "invalid": false,
               "policy": null
             },
+            "autoRules": {
+              "editable": false,
+              "rules": []
+            },
             "copilotAuto": true,
             "labels": {
               "autoOff": {
@@ -6016,6 +6060,10 @@
               "editable": true,
               "invalid": false,
               "policy": null
+            },
+            "autoRules": {
+              "editable": true,
+              "rules": []
             },
             "copilotAuto": false,
             "labels": {
@@ -6555,6 +6603,10 @@
               "editable": true,
               "invalid": false,
               "policy": null
+            },
+            "autoRules": {
+              "editable": true,
+              "rules": []
             },
             "copilotAuto": true,
             "labels": {

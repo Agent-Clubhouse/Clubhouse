@@ -1,3 +1,4 @@
+import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
 import { preparePressure } from './helper-burn-pressure';
 import { AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { forecastHistory } from '../telemetry/helper-decision-ledger';
@@ -1004,7 +1005,7 @@ export async function readHelperRouting(options: { projectPath?: string; autoCon
   }
   const auto = await readHelperAuto(options.autoContext ?? (options.projectPath ? { projectPath: options.projectPath } : {}));
   const budget = orchestrationSettings.getAutoBudgetSetting();
-  return { autoBudget: { policy: budget === 'invalid' ? null : budget ?? null, invalid: budget === 'invalid', editable: !options.projectPath },
+  return { autoRules: { rules: orchestrationSettings.getHelperAutoRules(), editable: !options.projectPath }, autoBudget: { policy: budget === 'invalid' ? null : budget ?? null, invalid: budget === 'invalid', editable: !options.projectPath },
     revision: helperRoutingRevision(), serverTime: new Date(Date.now()).toISOString(), labels: HELPER_ROUTING_LABELS, providers, auto, copilotAuto: orchestrationSettings.getCopilotAuto() };
 }
 
@@ -1045,9 +1046,10 @@ interface PresetWriteOrigin {
 function checkShape(update: HelperRoutingUpdate): void {
   const invalid = (message: string) => new HelperRoutingError('invalid_helper_routing', message);
   if (typeof update?.revision !== 'string' || savedPartOf(update.revision) === null) throw invalid('Send the revision this change was made from.');
-  if (!update.cells?.length && !update.reset && update.auto === undefined && update.copilotAuto === undefined && update.autoBudgetPolicy === undefined) throw invalid('Send cells to change, a reset, auto, copilotAuto, or autoBudgetPolicy.');
+  if (!update.cells?.length && !update.reset && update.auto === undefined && update.copilotAuto === undefined && update.autoBudgetPolicy === undefined && update.autoRule === undefined) throw invalid('Send cells to change, a reset, auto, copilotAuto, autoBudgetPolicy, or autoRule.');
   if (update.copilotAuto !== undefined && typeof update.copilotAuto !== 'boolean') throw invalid('copilotAuto must be true or false.');
   if (update.autoBudgetPolicy !== undefined && !isAutoBudgetPolicy(update.autoBudgetPolicy)) throw invalid('autoBudgetPolicy needs version 1, enabled, and whole retained percentages from 0 to 100 for Claude Code and Codex.');
+  if (update.autoRule !== undefined && !isHelperAutoRuleChange(update.autoRule)) throw invalid('autoRule needs an operation and valid provider, UTC window and IANA display zone; no model override is supported.');
   for (const cell of update.cells ?? []) {
     if (!isPresetProvider(cell?.provider)) throw invalid(`${String(cell?.provider)} has no presets.`);
     if (!isAutoLevel(cell.difficulty)) throw invalid(`difficulty must be one of ${AUTO_LEVELS.join(', ')}.`);
@@ -1117,7 +1119,7 @@ async function writePresets(update: HelperRoutingUpdate, { surface, projectPath 
     checkShape(update);
     const invalid = (message: string) => new HelperRoutingError('invalid_helper_routing', message);
     if (projectPath) {
-      if (update.cells?.length || update.reset || update.copilotAuto !== undefined || update.autoBudgetPolicy !== undefined) throw invalid('A project can only turn Auto off.');
+      if (update.cells?.length || update.reset || update.copilotAuto !== undefined || update.autoBudgetPolicy !== undefined || update.autoRule !== undefined) throw invalid('A project can only turn Auto off.');
       if (update.auto !== 'off' && update.auto !== null) throw invalid('A project can only set auto to off or null.');
     } else if (update.auto !== undefined && typeof update.auto !== 'boolean') {
       throw invalid('App-wide, auto is true or false.');
@@ -1141,6 +1143,18 @@ async function writePresets(update: HelperRoutingUpdate, { surface, projectPath 
     }
   }
 
+  if (update.autoRule !== undefined) {
+    const change = update.autoRule;
+    const before = orchestrationSettings.getHelperAutoRules();
+    const existing = 'id' in change ? before.find((r) => r.id === change.id) : undefined;
+    if (change.operation !== 'create' && !existing) return refuse(new HelperRoutingError('invalid_helper_routing', 'That provider rule no longer exists. Refresh before editing.'));
+    const next = before.filter((r) => r.id !== existing?.id);
+    if (change.operation !== 'delete') next.push({ id: existing?.id ?? randomUUID(), createdAtMs: existing?.createdAtMs ?? Date.now(),
+      provider: change.provider, startMs: change.startMs, endMs: change.endMs, zone: change.zone });
+    await orchestrationSettings.saveHelperAutoRules(next);
+    await appendSettingsAudit({ surface, scope: 'app', key: 'helper_auto.rules',
+      before: JSON.stringify(before), after: JSON.stringify(next), outcome: 'ok' });
+  }
   if (update.auto !== undefined) {
     if (projectPath) {
       let before: 'off' | null = null;

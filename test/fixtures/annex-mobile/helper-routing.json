@@ -41,6 +41,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": false,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -556,6 +560,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -1058,6 +1066,10 @@
           "editable": true,
           "invalid": false,
           "policy": null
+        },
+        "autoRules": {
+          "editable": true,
+          "rules": []
         },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
@@ -1572,6 +1584,10 @@
           "editable": true,
           "invalid": false,
           "policy": null
+        },
+        "autoRules": {
+          "editable": true,
+          "rules": []
         },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
@@ -2096,6 +2112,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": false,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -2606,6 +2626,10 @@
           "editable": false,
           "invalid": false,
           "policy": null
+        },
+        "autoRules": {
+          "editable": false,
+          "rules": []
         },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
@@ -3122,6 +3146,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -3632,6 +3660,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -4121,6 +4153,10 @@
           "editable": true,
           "invalid": false,
           "policy": null
+        },
+        "autoRules": {
+          "editable": true,
+          "rules": []
         },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
@@ -4631,6 +4667,10 @@
           "editable": true,
           "invalid": false,
           "policy": null
+        },
+        "autoRules": {
+          "editable": true,
+          "rules": []
         },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
