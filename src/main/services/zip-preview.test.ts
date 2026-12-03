@@ -41,6 +41,7 @@ it.each([
   ['multi-disk', (body: Buffer) => body.writeUInt16LE(1, body.length - 22 + 4), 'malformed'],
   ['directory size admission', (body: Buffer) => body.writeUInt32LE(ZIP_LISTING_CAPS.maxCentralDirectoryBytes + 1, body.length - 22 + 12), 'bounds_exceeded'],
   ['out-of-file directory', (body: Buffer) => body.writeUInt32LE(body.length, body.length - 22 + 16), 'malformed'],
+  ['ZIP64 end record with ordinary trailing counters', (body: Buffer) => body.writeUInt32LE(0x06064b50, 0), 'zip64_unsupported'],
   ['ZIP64 offset sentinel', (body: Buffer) => body.writeUInt32LE(0xffffffff, body.length - 22 + 16), 'zip64_unsupported'],
   ['record count mismatch', (body: Buffer) => body.writeUInt16LE(1, body.length - 22 + 10), 'malformed'],
   ['AES method without a trustworthy flag', (body: Buffer) => body.writeUInt16LE(99, body.readUInt32LE(body.length - 6) + 10), 'encrypted'],

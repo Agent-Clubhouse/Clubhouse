@@ -53,6 +53,7 @@ export async function readZipListing(source: ZipPreviewSource): Promise<ZipListi
     };
     const head = await read(0, 4);
     ensure(isZipHeader(head) && u32(head, 0) !== 0x08074b50);
+    if (u32(head, 0) === 0x06064b50) return refuse('zip64_unsupported');
     const tailStart = Math.max(0, source.size - 22 - 65535), tail = await read(tailStart, source.size - tailStart);
     let end = -1;
     for (let offset = tail.length - 22; offset >= 0; offset--) {

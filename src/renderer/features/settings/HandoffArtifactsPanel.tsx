@@ -129,7 +129,10 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
       if (result.ok === false) setMessage(result.error.cleanupFailed ? 'Preview could not finish; private temporary-file cleanup could not be confirmed.' : 'The received file could not be previewed. Refresh to check its status.');
       else { previewScope.current = scope; setPreview(result.value); }
       await refresh();
-    } catch { if (current(generation) && previewTicket.current === ticket) setMessage('The received file could not be previewed.'); }
+    } catch {
+      // telemetry-exempt: private preview failures are shown as bounded UI text; bytes, names and native errors must not enter telemetry.
+      if (current(generation) && previewTicket.current === ticket) setMessage('The received file could not be previewed.');
+    }
     finally { if (current(generation) && activePreview.current === id) { activePreview.current = undefined; setPreviewing(undefined); } }
   };
   const cancel = async (id: string, activeSave: boolean, previewOnly = false) => {
