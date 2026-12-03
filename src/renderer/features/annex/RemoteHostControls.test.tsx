@@ -64,6 +64,28 @@ describe('remote host controls', () => {
     await screen.findByText('Host day on Office: 2026-12-03. From the latest settings read.');
     await act(async () => { reads[0](dispatcher()); }); expect(screen.queryByText(/Host day on Office: 2026-12-02/)).not.toBeInTheDocument();
   });
+  it('projects quota from the existing helper GET without extra calls or writes, and withholds it after connection renewal', async () => {
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcher() : {
+      ...routing(), serverTime: '2026-12-02T12:00:00Z', providers: { 'codex-cli': { ...routing().providers['codex-cli'], quota: {
+        state: 'known', source: 'cli_query', asOf: '2026-12-02T11:59:00Z', weekly: { usedPercent: 42, resetsAt: null },
+      } } },
+    }) as never);
+    open();
+    expect(await screen.findByText('42% used')).toBeInTheDocument();
+    expect(remoteRead).toHaveBeenCalledTimes(2);
+    expect(remoteCommand).not.toHaveBeenCalled();
+    const original = useAnnexClientStore.getState().satellites;
+    act(() => useAnnexClientStore.setState({ satellites: original.map(satellite => ({ ...satellite, connectionGeneration: 2 })) }));
+    expect(screen.queryByRole('table', { name: 'Helper provider quota on Office' })).not.toBeInTheDocument();
+    act(() => useAnnexClientStore.setState({ satellites: original }));
+    expect(screen.queryByText('42% used')).not.toBeInTheDocument();
+    expect(remoteRead).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    expect(await screen.findByText('42% used')).toBeInTheDocument();
+    expect(remoteRead).toHaveBeenCalledTimes(4);
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
   it('opens only after a person chooses settings, reads the selected host, and retains a refused draft before a successful save', async () => {
     render(<RemoteHostControls satelliteId="host" />);
     expect(remoteRead).not.toHaveBeenCalled();
