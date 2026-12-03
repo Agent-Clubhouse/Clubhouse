@@ -37,6 +37,17 @@ function assertNoCopilotPackages(buildPath) {
 /** The exact native-package staging step used by Forge afterCopy. */
 function prepareNativeModules(projectRoot, buildPath) {
   copyNativeModule(projectRoot, buildPath, 'node-pty');
+  // Local file dependencies are symlinks in development; ship an owned regular tree.
+  const owned = path.join(projectRoot, 'node_modules', 'clubhouse-file-save-native');
+  if (fs.existsSync(owned)) {
+    const source = fs.realpathSync(owned), destination = path.join(buildPath, 'node_modules', 'clubhouse-file-save-native');
+    // Keep compiler caches/configuration/logs out of the application. Sources are needed by Forge's Electron rebuild.
+    for (const relative of ['package.json', 'index.js', 'binding.gyp', 'addon.cc', 'src', 'build/Release/clubhouse_file_save.node']) {
+      if (!fs.existsSync(path.join(source, relative))) continue;
+      fs.mkdirSync(path.dirname(path.join(destination, relative)), { recursive: true });
+      fs.cpSync(path.join(source, relative), path.join(destination, relative), { recursive: true, dereference: true });
+    }
+  }
   assertNoCopilotPackages(buildPath);
 }
 

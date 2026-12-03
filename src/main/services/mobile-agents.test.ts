@@ -379,7 +379,7 @@ describe('agent settings', () => {
     expect(result).toEqual({
       agentId: 'durable_1', projectId: 'p1', state: 'sleeping', sleeping: true,
       settings: {
-        name: { value: 'brave-otter', editable: 'sleeping' },
+        name: { value: 'brave-otter', editable: 'always' },
         color: { value: 'indigo', editable: 'sleeping' },
         emoji: { value: null, editable: 'sleeping' },
         hasImageIcon: false,
@@ -478,6 +478,44 @@ describe('agent.update', () => {
     expect(agentConfig.updateDurable).toHaveBeenCalledWith('/work/app', 'durable_1', { name: 'calm-otter', color: 'rose', emoji: '🦦' });
     expect(result.settings).toMatchObject({ name: { value: 'calm-otter' }, model: { value: 'opus' }, idleSleep: { value: 'never', minutes: 0 } });
   });
+  it.each([undefined, 'running', 'starting'] as const)('renames at live state %s through the existing identity writer without restarting or changing spawn/session fields', async live => {
+    const current = agent({ model: 'opus', branch: 'keep/standby', lastSessionId: 'keep-session' });
+    const saved = { ...current, name: 'calm-otter' };
+    vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce(saved);
+    const authorized = vi.fn();
+    const result = await updateMobileAgent(project, current, { agentId: current.id, name: ' calm-otter ' }, { live, assertAuthorized: authorized });
+    expect(authorized).toHaveBeenCalled();
+    expect(agentConfig.updateDurable).toHaveBeenCalledExactlyOnceWith(project.path, current.id, { name: 'calm-otter' });
+    expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled();
+    expect(result.settings.name).toEqual({ value: 'calm-otter', editable: 'always' });
+    expect(result.state).toBe(live ?? 'sleeping');
+    expect(saved).toMatchObject({ branch: 'keep/standby', lastSessionId: 'keep-session', worktreePath: current.worktreePath, model: 'opus' });
+    expect(current.name).toBe('brave-otter');
+  });
+  it.each(['running', 'starting'] as const)('keeps mixed spawn changes atomic and existing name validation while %s', async live => {
+    for (const command of [{ name: 'calm-otter', model: 'opus' }, { name: 'calm-otter', color: 'rose' }]) {
+      expect(await refusal(updateMobileAgent(project, agent(), { agentId: 'durable_1', ...command }, { live, assertAuthorized: allow }))).toMatchObject({ code: 'agent_running' });
+    }
+    expect(await refusal(updateMobileAgent(project, agent(), { agentId: 'durable_1', name: '  ' }, { live, assertAuthorized: allow }))).toMatchObject({ code: 'invalid_name' });
+    expect(agentConfig.updateDurable).not.toHaveBeenCalled(); expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled();
+  });
+  it('keeps the existing original-authority check after asynchronous provider resolution', async () => {
+    let authorized = true;
+    const { resolveOrchestrator } = await import('./agent-system');
+    vi.mocked(resolveOrchestrator).mockImplementationOnce(async () => { authorized = false; return { id: 'claude-code' } as never; });
+    await expect(updateMobileAgent(project, agent(), { agentId: 'durable_1', name: 'calm-otter' }, { live: 'running', assertAuthorized: () => { if (!authorized) throw new Error('revoked'); } })).rejects.toThrow('revoked');
+    expect(agentConfig.updateDurable).not.toHaveBeenCalled();
+  });
+  it('keeps rename independent of a concurrent transition to running', async () => {
+    let state: 'running' | undefined;
+    const { resolveOrchestrator } = await import('./agent-system');
+    vi.mocked(resolveOrchestrator).mockImplementationOnce(async () => { state = 'running'; return { id: 'claude-code' } as never; });
+    await updateMobileAgent(project, agent(), { agentId: 'durable_1', name: 'calm-otter' }, { live: undefined, liveState: () => state, assertAuthorized: allow });
+    expect(state).toBe('running');
+    expect(agentConfig.updateDurable).toHaveBeenCalledWith(project.path, 'durable_1', { name: 'calm-otter' });
+    expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled();
+  });
+
   it('refuses generic provider writes that bypass guided preview and stopped-capture checks', async () => {
     const original = agent({ orchestrator: 'claude-code', lastSessionId: 'keep', managed: { version: 1, blocks: [], skills: [], mcps: [] } });
     expect(await refusal(updateMobileAgent(project, original, { agentId: original.id, orchestrator: 'codex-cli' }, live)))
@@ -512,7 +550,7 @@ describe('agent.update', () => {
     const command = { version: 1, epoch: 'e', commandId: 'c', type: 'agent.update', agentId: 'durable_1', idleSleep: 30 } as const;
     await updateMobileAgent(project, agent(), command, running);
     expect(agentConfig.updateDurableConfig).toHaveBeenLastCalledWith('/work/app', 'durable_1', { idleSleep: 30 });
-    for (const change of [{ name: 'calm-otter' }, { model: 'opus' }, { color: 'rose' }, { idleSleep: 15 as const, model: 'opus' }]) {
+    for (const change of [{ model: 'opus' }, { color: 'rose' }, { idleSleep: 15 as const, model: 'opus' }]) {
       const err = await refusal(updateMobileAgent(project, agent(), { agentId: 'durable_1', ...change }, running));
       expect(err).toMatchObject({ code: 'agent_running', statusCode: 409, detail: 'Sleep the agent to change these' });
     }
