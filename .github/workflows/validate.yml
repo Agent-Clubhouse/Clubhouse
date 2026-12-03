@@ -272,6 +272,14 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       - run: npm ci
+      - name: Windows rename matrix probe
+        if: runner.os == 'Windows' && matrix.shard == 1
+        run: node native/large-file-save/test/rename-matrix/run.cjs
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Windows' && matrix.shard == 1
+        with:
+          name: rename-matrix-results
+          path: native/large-file-save/test/rename-matrix/results.json
       - run: npm test -- --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml
       - uses: actions/upload-artifact@v7
         if: always()
@@ -321,6 +329,14 @@ jobs:
             ~/.electron-gyp
           key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: npm ci
+      - name: Windows rename matrix probe (pinned build runner)
+        if: runner.os == 'Windows'
+        run: node native/large-file-save/test/rename-matrix/run.cjs
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Windows'
+        with:
+          name: rename-matrix-results-pinned
+          path: native/large-file-save/test/rename-matrix/results.json
       # E2E only needs webpack output, not distributable installers.
       # Packager still fetches Electron's SHASUMS256.txt from GitHub every run
       # (@electron/get never caches it), so one retry when that gets a 5xx.
