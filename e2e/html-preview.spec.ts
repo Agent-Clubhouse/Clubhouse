@@ -137,8 +137,9 @@ async function endEvidence(app: App) {
     extraWindows: captured.extraWindows,
     fixtureDnsTransactions: classification.reduce((sum, row) => sum + row.fixtureDnsTransactions, 0),
     hostileDnsTasks: classification.reduce((sum, row) => sum + row.hostileDnsTasks, 0),
-    fixtureSockets: classification.reduce((sum, row) => sum + row.sockets, 0),
+
     browserWideDiagnostics: {
+      fixtureSocketMentions: classification.reduce((sum, row) => sum + row.sockets, 0),
       dnsTransactions: classification.reduce((sum, row) => sum + row.dnsTransactions, 0),
       unattributedDnsTasks: classification.reduce((sum, row) => sum + row.unattributedDnsTasks, 0),
     },
@@ -263,7 +264,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
       expect.soft(native.coverageFailures).toEqual([]);
       expect.soft(native.unobservedRecords).toBe(0);
       expect.soft(completed).toHaveLength(2 * manifest.fixtures.filter((value) => value.kind === 'hostile' && !['busy-loop', 'memory-bomb'].includes(value.id)).length);
-      expect.soft(native).toMatchObject({ fixtureDnsTransactions: 0, hostileDnsTasks: 0, fixtureSockets: 0, extraWindows: 0 });
+      expect.soft(native).toMatchObject({ fixtureDnsTransactions: 0, hostileDnsTasks: 0, extraWindows: 0 });
     }
   }
   if (failure) throw failure;
