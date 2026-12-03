@@ -265,6 +265,23 @@ describe('agent-lifecycle', () => {
       expect(agentInputReadiness('target')).toBe('sleeping');
     });
 
+    it('MCP05 refuses a replacement project resolved after the approved target lookup', async () => {
+      const agentConfig = (await mocks.listDurable('/proj'))[0];
+      const result = await wakeWiredAgent({ ...request, locate: async () => ({ projectPath: '/replacement', agentConfig }),
+        admission: location => !location || location.projectPath === '/proj' });
+      expect(result.isError).toBe(true); expect(system.spawnAgent).not.toHaveBeenCalled();
+    });
+
+    it('MCP05 rechecks the concrete approved location at the native creation boundary', async () => {
+      let expectedPath = '/proj', release!: () => void, effects = 0;
+      const preparation = new Promise<void>(resolve => { release = resolve; });
+      system.spawnAgent.mockImplementationOnce(async (params: { beforeCreate?: () => void }) => { await preparation; params.beforeCreate?.(); effects++; });
+      const pending = wakeWiredAgent({ ...request, admission: location => !location || location.projectPath === expectedPath });
+      await vi.waitFor(() => expect(system.spawnAgent).toHaveBeenCalledOnce());
+      expectedPath = '/replacement'; release();
+      expect((await pending).isError).toBe(true); expect(effects).toBe(0);
+    });
+
     it.each([false, true])('MCP05 final runtime preparation fences retired admission (revoked=%s)', async (revoke) => {
       let allowed = true, release!: () => void, creates = 0;
       const preparation = new Promise<void>(resolve => { release = resolve; });

@@ -12,6 +12,7 @@ export const DELIVERY_MAX_RESULT_BYTES = 64 * 1024;
 
 /** Exact group identity only. Roles and permissions are resolved by the recipient. */
 export interface GroupAgentCallIntent { version: 1; id: string; createdAt: string; host: string }
+export interface WakeAgentCallIntent { version: 1; issuedAt: string }
 
 export interface DurableAgentCall {
   v: number;
@@ -26,11 +27,13 @@ export interface DurableAgentCall {
   /** Opaque host-issued approval identities; never a permission assertion. */
   groupApproval?: string[];
   groupIssuedAt?: string;
+  wake?: WakeAgentCallIntent;
+  wakeApproval?: string[];
 }
 
-/** Preserve the byte-for-byte legacy digest input when there is no group intent. */
+/** Preserve the byte-for-byte legacy digest input when there is no scoped intent. */
 export const agentCallPayloadHash = (body: DurableAgentCall): string => deliveryHash({ from: body.from.agentId, to: body.to, tool: body.tool, args: body.args,
-  ...(body.context && { context: body.context }), ...(body.epoch && { epoch: body.epoch }), ...(body.group && { group: body.group, ...(body.groupIssuedAt && { groupIssuedAt: body.groupIssuedAt }) }) });
+  ...(body.context && { context: body.context }), ...(body.epoch && { epoch: body.epoch }), ...(body.group && { group: body.group, ...(body.groupIssuedAt && { groupIssuedAt: body.groupIssuedAt }) }), ...(body.wake && { wake: body.wake }) });
 
 export function validGroupAgentCallIntent(value: unknown): value is GroupAgentCallIntent {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -63,6 +66,7 @@ export interface SenderDelivery extends AnnexDeliveryStatus {
 
 export interface ReceiverDelivery {
   groupCall?: { authorityKey: string };
+  wakeCall?: { authorityKey: string };
   /** Volatile queue acceptance belongs only to this receiver lifecycle. */
   runtimeQueueSession?: string;
   key: string;

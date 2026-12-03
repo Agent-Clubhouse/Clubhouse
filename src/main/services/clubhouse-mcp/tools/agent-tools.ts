@@ -726,7 +726,7 @@ export function registerAgentTools(): void {
         if (!admission()) throw new Error('The connection was revoked before the agent could be woken.');
       } : undefined;
       const wake = { taskId, callerId: agentId, targetId, targetName, mission: tagged?.text, missionRouted: tagged?.routed,
-        ...(admission && { admission, authorize }) };
+        ...(admission && { admission, authorize, ...(admission.locate && { locate: admission.locate }) }) };
       const result = isDispatcherTarget(targetId)
         ? await wakeDispatcher(wake)
         : await wakeWiredAgent(wake);

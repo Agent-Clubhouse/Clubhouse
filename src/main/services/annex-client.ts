@@ -3418,6 +3418,15 @@ export async function supportsGroupAgentCalls(machine: string): Promise<boolean>
   return !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted' && body.groupCallVersion === 1;
 }
 
+/** Ordinary wakes require the recipient's grant/Ask contract, not just input receipts. */
+export async function supportsAgentWakeGrants(machine: string): Promise<boolean> {
+  const response = await postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {}, { maxResponseBytes: 4096 });
+  if (response.status === 404) return false;
+  if (response.status !== 200) throw new Error('wake_grant_negotiation_unavailable');
+  const body = response.body as Record<string, unknown> | null;
+  return !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted' && body.wakeGrantVersion === 1;
+}
+
 /** Pinned, cancellable, non-retained MCP Actions read. Never uses the human catalog. */
 export async function requestAgentActionsCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
   options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {

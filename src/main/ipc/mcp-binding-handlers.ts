@@ -7,6 +7,7 @@ import type { ReplicaNetworkOptions } from '../services/replica-network';
 import { startFederatedRequests } from '../services/dispatcher-federation-runtime';
 import { federationReceiver, readForController } from '../services/dispatcher-federation-receiver';
 import { GROUP_AGENT_CALL_ACTIVATED, nativeGroupCallReceiver } from '../services/annex-group-agent-calls';
+import { nativeWakeGrantReceiver } from '../services/annex-agent-wake-grants';
 /**
  * IPC handlers for MCP binding management.
  */
@@ -591,6 +592,7 @@ export function restorePersistedBindings(): Promise<void> {
     });
     startAgentCalls({
       ...(GROUP_AGENT_CALL_ACTIVATED && { groupReceiver: nativeGroupCallReceiver }),
+      wakeReceiver: nativeWakeGrantReceiver,
       remoteDispatcher: federationReceiver,
       federation: {
         local: localFederationController, learn: learnFederationController,
@@ -612,6 +614,7 @@ export function restorePersistedBindings(): Promise<void> {
             && 'receiptBoundary' in response.body && response.body.receiptBoundary === 'runtime-accepted';
         },
         supportsGroupCalls: (machine) => annexClient.supportsGroupAgentCalls(machine),
+        supportsWakeGrants: (machine) => annexClient.supportsAgentWakeGrants(machine),
         connectionGeneration: (machine) => annexClient.getSatellite(machine)?.connectionGeneration,
         lastHeardAt: (machine) => annexClient.getSatellite(machine)?.snapshotAt,
         machineName: (machine) => annexClient.machineAlias(machine),

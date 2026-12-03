@@ -24,14 +24,14 @@ import { mcpCallAccess, mcpCallerKind } from './mcp-call-gate';
 import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
 import { callerGrants, checkToolGrant, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
 import { askFirst, type AskFirstRefusal } from './ask-first';
-import { callKey, type ConsumedCallApproval } from '../grant-requests';
+import { callKey, callApprovalVersion, type ConsumedCallApproval } from '../grant-requests';
 import { resolveArgTargets, resolveGroupProjectArgs, type ArgTargets } from './arg-targets';
 import { recordGrantDecision } from '../grant-telemetry';
 import { recordDispatcherControl } from '../../telemetry/dispatcher-telemetry';
 import { CONNECTION_TOOLS, WAKE_TOOL } from '../../../shared/connection-grants';
 import { getConnectionDirection, localConnectionWakeOn } from '../connection-grants-store';
 import { localizeAgentArgs } from './agent-addresses';
-import { forwardAgentCall, forwardDispatcherRead, forwardGroupAgentCall, groupCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
+import { forwardAgentCall, forwardDispatcherRead, forwardGroupAgentCall, groupCallFollowUpRefusal, forwardWakeAgentCall, wakeCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection } from '../dispatcher-federation-policy';
 import { getProvider } from '../../orchestrators';
 import { formatAgentAddress, parseAgentAddress } from '../../../shared/agent-address';
@@ -902,6 +902,12 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
       seenNames.add(name);
       tools.push({
         ...template.definition,
+        ...(binding.targetKind === 'agent' && remoteMachineOf(binding.targetId) && template.nameSuffix === WAKE_TOOL && !isRemoteDispatcherWire(binding) && {
+          inputSchema: { ...template.definition.inputSchema, properties: { ...template.definition.inputSchema.properties,
+            wake_call_id: { type: 'string', description: 'Only after a known needs_approval reply and a human answer on the recipient: its original opaque callId. Never resubmit unknown outcomes.' },
+            approval_request_ids: { type: 'array', items: { type: 'string' }, description: 'Exact requestIds from that reply. These identify the operation; they do not approve it.' },
+          } },
+        }),
         description,
         name,
       });
@@ -1135,6 +1141,15 @@ export async function callTool(
   // (#3360); a tool switched off on this wire was refused above (#3176).
 
   const groupLifecycle = binding.targetKind === 'group-project' && ['sleep_agent', 'wake_agent', 'compact_agent', 'clear_agent'].includes(parsed.suffix);
+  const remoteWake = binding.targetKind === 'agent' && parsed.suffix === WAKE_TOOL && !!remoteMachineOf(binding.targetId) && !isRemoteDispatcherWire(binding);
+  if (remoteWake && (args.wake_call_id !== undefined || args.approval_request_ids !== undefined)) {
+    const { wake_call_id: callId, approval_request_ids: requestIds, ...intentArgs } = args;
+    if (typeof callId !== 'string' || !Array.isArray(requestIds) || !requestIds.length || requestIds.length > 2 || requestIds.some(id => typeof id !== 'string')) return refuse('invalid_args', 'A wake follow-up needs its original wake_call_id and exact approval_request_ids.');
+    const denied = wakeCallFollowUpRefusal(agentId, binding.targetId, intentArgs, callId);
+    if (denied) return refuse('tool_denied', denied);
+    return forwardWakeAgentCall(agentId, binding.targetId, binding.targetName || binding.label, intentArgs, { callId, requestIds: requestIds as string[] });
+  }
+  if (!remoteWake && args.wake_call_id !== undefined) return refuse('invalid_args', 'wake_call_id belongs only to an ordinary remote wake continuation.');
   if (groupLifecycle && args.group_call_id !== undefined) {
     const refused = groupCallFollowUpRefusal(agentId, args.group_call_id);
     if (refused) return refuse('tool_denied', refused.message);
@@ -1150,6 +1165,18 @@ export async function callTool(
   const bindingBasis = () => canonical([binding.agentId, binding.targetId, binding.targetKind, binding.disabledTools, binding.enabledTools]);
   const originalBinding = remoteGroup && bindingBasis();
   let bindingRetired = false, transferredGroupLifetime = false;
+  let transferredWakeLifetime = false, wakeBindingRetired = false, wakeUsesApproval = false;
+  const wakePolicy = remoteWake ? canonical(callerGrants(agentId)) : undefined, wakeRevision = remoteWake ? getAgentGrantRevision(agentId) : undefined;
+  const wakeApprovalVersion = remoteWake ? callApprovalVersion(agentId) : undefined;
+  const wakeBindingBasis = remoteWake ? bindingBasis() : undefined;
+  const releaseWakeLifetime = remoteWake ? bindingManager.onChange(changed => {
+    if (changed === agentId && (!bindingManager.getBindingsForAgent(agentId).includes(binding) || bindingBasis() !== wakeBindingBasis)) wakeBindingRetired = true;
+  }) : () => {};
+  const currentWakeSource = () => !wakeBindingRetired && agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
+    && canonical([originalCaller?.projectPath, originalCaller?.orchestrator, originalCaller?.runtime, originalCaller?.launchAccess]) === callerBasis
+    && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed' && (!template.group || groupAllows(template.group, agentId))
+    && bindingManager.getBindingsForAgent(agentId).includes(binding) && bindingBasis() === wakeBindingBasis && wakeOffered(agentId, binding)
+    && canonical(callerGrants(agentId)) === wakePolicy && getAgentGrantRevision(agentId) === wakeRevision && (!wakeUsesApproval || callApprovalVersion(agentId) === wakeApprovalVersion);
   const releaseGroupLifetime = remoteGroup ? bindingManager.onChange(changed => {
     if (changed === agentId && (!bindingManager.getBindingsForAgent(agentId).includes(binding) || bindingBasis() !== originalBinding)) bindingRetired = true;
   }) : () => {};
@@ -1190,6 +1217,7 @@ export async function callTool(
       if ('refusal' in outcome) return outcome.refusal;
       wireApproval = outcome.approval;
     }
+    wakeUsesApproval = !!wireApproval;
 
     if (remoteGroup && originalGroup && template.grant) {
       const stableArgs = structuredClone(args), grant = template.grant;
@@ -1222,6 +1250,7 @@ export async function callTool(
       if (parsed.suffix === WAKE_TOOL) {
         const stableArgs = structuredClone(args);
         const authorize = () => {
+          if (remoteWake && !currentWakeSource()) return false;
           const current = bindingManager.getBindingsForAgent(agentId).find(b => b.targetKind === 'agent' && b.targetId === binding.targetId);
           if (current !== binding || agentRegistry.get(agentId) !== originalCaller || originalCaller?.nonce !== originalNonce
             || mcpCallAccess(agentId, originalCaller?.projectPath) === 'closed'
@@ -1232,13 +1261,20 @@ export async function callTool(
           return approvedCall.run({ key: callKey(agentId, toolName, stableArgs), approval: wireApproval },
             () => callGrantIsApproved(agentId, toolName, stableArgs, check, context));
         };
+        if (remoteWake) {
+          transferredWakeLifetime = true;
+          return forwardWakeAgentCall(agentId, binding.targetId, display, stableArgs, { authorize, current: currentWakeSource, dispose: releaseWakeLifetime });
+        }
         return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, stableArgs, undefined, undefined, authorize);
       }
       return forwardAgentCall(agentId, binding.targetId, display, parsed.suffix, args);
     }
 
     return withSettingsSurface('mcp', agentId, () => withLocalCausalCall(agentId, args, () => template.handler(binding.targetId, agentId, args)));
-  } finally { if (!transferredGroupLifetime) releaseGroupLifetime(); }
+  } finally {
+    if (!transferredGroupLifetime) releaseGroupLifetime();
+    if (!transferredWakeLifetime) releaseWakeLifetime();
+  }
 }
 
 /**
