@@ -8,6 +8,10 @@ vi.mock('fs', async (original) => {
   return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
 });
 vi.mock('electron', () => ({ app: { getPath: () => state.directory, isPackaged: false } }));
+vi.mock('./auto-update-service', () => ({
+  saveSettings: vi.fn(async (...args: Parameters<typeof import('./update-settings')['saveSettings']>) => (await import('./update-settings')).saveSettings(...args)),
+  startPeriodicChecks: vi.fn(), stopPeriodicChecks: vi.fn(),
+}));
 vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => state.preview }));
 vi.mock('../telemetry/settings', () => ({ getTelemetrySettings: () => ({ destinations: [], consentVersion: 0 }) }));
 vi.mock('../telemetry/control', () => ({ setEnabled: vi.fn() }));
@@ -22,10 +26,13 @@ import * as settingsStore from './settings-store';
 import { createAnnexSettingsWriteQueue } from './annex-settings-write-queue';
 import { setRemoteAnnexSettingsHost, setRemoteAppRestartHost } from './remote-app-settings-host';
 import { setEnabled } from '../telemetry/control';
+import * as updater from './auto-update-service';
+import * as updates from './update-settings';
+import { settingsChanged } from '../telemetry/feature-events';
 import type { RemoteAppSettingKey } from '../../shared/remote-app-settings';
 const file = () => path.join(state.directory, 'experimental-settings.json');
 const patch = (revision: string, enabled = false) => ({ version: 1, expectedRevision: revision, richChatContent: enabled });
-beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; state.preview = false; resetAllSettingsStoresForTests(); vi.mocked(setEnabled).mockReset(); });
+beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; state.preview = false; resetAllSettingsStoresForTests(); vi.clearAllMocks(); vi.mocked(setEnabled).mockReset(); });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(state.directory, { recursive: true, force: true }); });
 
 describe('human remote app settings, temporary settings only', () => {
@@ -233,7 +240,86 @@ describe('remote settings follow-ups (#4059)', () => {
     const primary = vi.spyOn(settingsStore, 'peekStoredSettingsSync');
     const read = vi.mocked(fs.readFileSync).mockClear();
     readRemoteAppSettings();
-    expect(primary.mock.calls.map(([name]) => name).sort()).toEqual(['annex-settings.json', 'experimental-settings.json', 'telemetry-settings.json']);
+    expect(primary.mock.calls.map(([name]) => name).sort()).toEqual(['annex-settings.json', 'experimental-settings.json', 'telemetry-settings.json', 'update-settings.json']);
     expect(read.mock.calls.filter(([name]) => String(name) === secret)).toHaveLength(1);
+  });
+});
+
+describe('reviewed update preference parity (#4269)', () => {
+  const file = () => path.join(state.directory, 'update-settings.json');
+  const row = (field: 'autoUpdate' | 'previewChannel') => readRemoteAppSettings().catalog!.find(r => r.key === `update.${field}`)!;
+  const edit = (field: 'autoUpdate' | 'previewChannel', value: boolean) => ({ version: 1, key: `update.${field}`, value, expectedRevision: row(field).revision });
+  it('projects explicit defaults without initializing/recovering updater settings or exposing bookkeeping', () => {
+    fs.writeFileSync(`${file()}.bak`, JSON.stringify({ autoUpdate: false, previewChannel: true, lastCheckError: 'PRIVATE_ERROR' }));
+    const get = vi.spyOn(updates, 'getSettings');
+    expect(row('autoUpdate')).toMatchObject({ stored: null, effective: true, source: 'default', writable: true });
+    expect(row('previewChannel')).toMatchObject({ stored: null, effective: false, source: 'default', writable: true });
+    expect(get).not.toHaveBeenCalled();
+    expect(fs.existsSync(file())).toBe(false);
+    expect(JSON.stringify(readRemoteAppSettings())).not.toContain('PRIVATE_ERROR');
+    expect(updater.startPeriodicChecks).not.toHaveBeenCalled();
+  });
+  it.each(['autoUpdate', 'previewChannel'] as const)('saves both boolean values for %s through local effects, preserving unrelated primary fields', async field => {
+    fs.writeFileSync(file(), JSON.stringify({ ...updates.DEFAULT_UPDATE_SETTINGS, privateFuture: 'PRIVATE_VALUE', lastCheck: 'preserved' }));
+    for (const value of [false, true]) {
+      const view = await patchRemoteAppSettings(edit(field, value), () => {});
+      expect(view.result?.status).toBe('completed');
+      expect(view.catalog!.find(r => r.key === `update.${field}`)).toMatchObject({ stored: value, effective: value, source: 'saved' });
+      const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
+      expect(raw[field]).toBe(value);
+      expect(raw.privateFuture).toBe('PRIVATE_VALUE'); expect(raw.lastCheck).toBe('preserved');
+      expect(settingsChanged).toHaveBeenCalledWith('update');
+      expect(raw.autoUpdate ? updater.startPeriodicChecks : updater.stopPeriodicChecks).toHaveBeenCalled();
+      expect(JSON.stringify(view)).not.toContain('PRIVATE_VALUE');
+    }
+  });
+  it('preserves fresh primary fields and deletions even when the local cache was warmed earlier', async () => {
+    fs.writeFileSync(file(), JSON.stringify({ autoUpdate: true, previewChannel: false, retained: 'old', removed: true }));
+    updates.getSettings();
+    fs.writeFileSync(file(), JSON.stringify({ autoUpdate: true, previewChannel: false, retained: 'new' }));
+    await patchRemoteAppSettings(edit('previewChannel', true), () => {});
+    const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
+    expect(raw).toMatchObject({ retained: 'new', previewChannel: true }); expect(raw).not.toHaveProperty('removed');
+  });
+  it.each(['{bad json', '{"autoUpdate":"false"}', '{"previewChannel":0}'])('refuses unreadable or malformed preferences without recovery or runtime effects: %s', raw => {
+    fs.writeFileSync(file(), raw);
+    fs.writeFileSync(`${file()}.bak`, '{"autoUpdate":true,"previewChannel":false}');
+    expect(row('autoUpdate')).toMatchObject({ source: 'unreadable', writable: false });
+    expect(row('previewChannel')).toMatchObject({ source: 'unreadable', writable: false });
+    return expect(patchRemoteAppSettings(edit('autoUpdate', true), () => {})).rejects.toMatchObject({ code: 'settings_unreadable' }).then(() => {
+      expect(fs.readFileSync(file(), 'utf8')).toBe(raw);
+      expect(updater.saveSettings).not.toHaveBeenCalled(); expect(updater.startPeriodicChecks).not.toHaveBeenCalled(); expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
+    });
+  });
+  it('rejects a source revision changed by the updater without applying runtime effects', async () => {
+    const request = edit('autoUpdate', false);
+    fs.writeFileSync(file(), JSON.stringify({ autoUpdate: true, previewChannel: false, lastCheck: 'new' }));
+    await expect(patchRemoteAppSettings(request, () => {})).rejects.toMatchObject({ code: 'settings_changed' });
+    expect(updater.saveSettings).not.toHaveBeenCalled();
+  });
+  it('rejects a queued write after a local update-settings save commits', async () => {
+    const request = edit('previewChannel', true);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const local = updates.saveSettings({ ...updates.DEFAULT_UPDATE_SETTINGS, lastCheck: 'local' }, { prepare: () => held, check: () => {} });
+    const remote = patchRemoteAppSettings(request, () => {});
+    const refused = expect(remote).rejects.toMatchObject({ code: 'settings_changed' });
+    release(); await local; await refused;
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toMatchObject({ lastCheck: 'local', previewChannel: false });
+    expect(updater.startPeriodicChecks).not.toHaveBeenCalled(); expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
+  });
+  it('rejects original-authority retirement at the final atomic replacement and rolls the cache back', async () => {
+    fs.writeFileSync(file(), JSON.stringify(updates.DEFAULT_UPDATE_SETTINGS));
+    const request = edit('autoUpdate', false);
+    let live = true;
+    const open = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await open(...args); const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); live = false; }); return handle;
+    });
+    await expect(patchRemoteAppSettings(request, () => { if (!live) throw new RemoteAppSettingsError('authorization_changed'); })).rejects.toMatchObject({ code: 'authorization_changed' });
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8')).autoUpdate).toBe(true);
+    expect(updates.getSettings().autoUpdate).toBe(true);
+    expect(updater.startPeriodicChecks).not.toHaveBeenCalled(); expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
   });
 });

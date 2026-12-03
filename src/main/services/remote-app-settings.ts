@@ -8,6 +8,7 @@ import { PREVIEW_ONLY_EXPERIMENTAL_FLAGS } from '../../shared/types';
 import { parseRemoteAppSettingsPatch, REMOTE_APP_SETTING_DEFINITIONS, validRemoteSettingValue, type RemoteAppSetting, type RemoteAppSettingKey, type RemoteAppSettings } from '../../shared/remote-app-settings';
 import * as experimental from './experimental-settings';
 import * as annex from './annex-settings';
+import { DEFAULT_UPDATE_SETTINGS } from './update-settings';
 import { summarizeAnnexNetworkSettings } from './annex-settings-status';
 import { peekStoredSettingsSync, type SettingsCommitPrecondition } from './settings-store';
 import { isSafeModeActive } from './safe-mode';
@@ -60,6 +61,7 @@ function readContext() {
 function sources(key: RemoteAppSettingKey, context = readContext()): unknown {
   if (key.startsWith('experimental.')) return [context.primary(), context.preview()];
   if (key.startsWith('annex.')) return context.primary('annex-settings.json');
+  if (key.startsWith('update.')) return context.primary('update-settings.json');
   if (key.startsWith('telemetry.')) return [context.primary('telemetry-settings.json'), context.primary(), context.secret()];
   return [instanceId, context.primary(), context.primary('annex-settings.json'), context.primary('telemetry-settings.json')];
 }
@@ -74,6 +76,14 @@ function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAp
     const effective = context.annex();
     return { key, revision, stored: unreadable || raw === 'missing' ? null : !!(primary.enableServer || primary.enableClient),
       effective: !!(effective.enableServer || effective.enableClient), source: unreadable ? 'unreadable' : raw === 'missing' ? 'default' : 'saved', writable: !unreadable };
+  }
+  if (key.startsWith('update.')) {
+    const raw = context.primary('update-settings.json');
+    const unreadable = raw === 'unreadable' || typeof raw === 'object' && ['autoUpdate', 'previewChannel'].some(k => k in raw && typeof raw[k] !== 'boolean');
+    const stored = !unreadable && typeof raw === 'object' && typeof raw[field] === 'boolean' ? raw[field] as boolean : null;
+    const fallback = DEFAULT_UPDATE_SETTINGS[field as 'autoUpdate' | 'previewChannel'];
+    return { key, revision, stored, effective: stored ?? fallback, source: unreadable ? 'unreadable' : stored === null ? 'default' : 'saved', writable: !unreadable,
+      reason: 'Saved update preference; running updater state is not observed.' };
   }
   if (key.startsWith('telemetry.')) {
     const settings = context.telemetry();
@@ -131,6 +141,12 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
   if (key.startsWith('experimental.')) {
     await experimental.setStoredFlag(key.split('.')[1], value as boolean, precondition);
     settingsChanged('experimental');
+  } else if (key.startsWith('update.')) {
+    const { saveUpdateSettings } = await import('./update-settings-control');
+    check();
+    const raw = persisted('update-settings.json');
+    if (raw === 'unreadable') throw new RemoteAppSettingsError('settings_unreadable');
+    await saveUpdateSettings({ ...DEFAULT_UPDATE_SETTINGS, ...(typeof raw === 'object' ? raw : {}), [key.split('.')[1]]: value }, precondition);
   } else if (key === 'annex.reset') {
     await getRemoteAnnexSettingsHost().reset(precondition);
   } else if (key.startsWith('annex.')) {
