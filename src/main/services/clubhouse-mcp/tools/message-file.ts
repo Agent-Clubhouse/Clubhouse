@@ -3,8 +3,8 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 
 /** Caller-controlled task ids and filename hints are metadata, never storage paths. */
-export async function createMessageFile(content: string, tempRoot: string): Promise<string> {
-  const directory = await fs.mkdtemp(path.join(tempRoot, 'clubhouse-a2a-'));
+export async function createMessageFile(content: string, storageRoot: string): Promise<string> {
+  const directory = await fs.mkdtemp(path.join(storageRoot, `clubhouse-a2a-${Date.now()}-`));
   const file = path.join(directory, `${randomUUID()}.md`);
   try {
     // Exclusive creation rejects existing files and symlinks atomically on every platform.

@@ -17,6 +17,7 @@ const mockRmdir = vi.fn().mockResolvedValue(undefined);
 const mockWriteFile = vi.fn().mockResolvedValue(undefined);
 const mockUnlink = vi.fn().mockResolvedValue(undefined);
 vi.mock('fs/promises', () => ({
+  readdir: vi.fn().mockResolvedValue([]),
   mkdir: (...args: unknown[]) => mockMkdir(...args),
   mkdtemp: (...args: [string]) => mockMkdtemp(...args),
   rmdir: (...args: unknown[]) => mockRmdir(...args),
@@ -1459,7 +1460,7 @@ describe('AgentTools', () => {
       const result = await promise;
 
       expect(result.isError).toBeFalsy();
-      expect(mockMkdtemp).toHaveBeenCalledWith(path.join(os.tmpdir(), 'clubhouse-test', 'clubhouse-a2a-'));
+      expect(mockMkdtemp).toHaveBeenCalledWith(expect.stringContaining(path.join(os.tmpdir(), 'clubhouse-test', 'message-deliveries', 'clubhouse-a2a-')));
       expect(mockWriteFile).toHaveBeenCalledWith(
         expect.stringMatching(/[a-f0-9-]{36}\.md$/),
         'multi\nline\ncontent',
@@ -1520,7 +1521,7 @@ describe('AgentTools', () => {
       const writtenPath = mockWriteFile.mock.calls[0][0] as string;
       expect(writtenPath).not.toContain('..');
       expect(writtenPath).not.toContain('sf_evil');
-      expect(path.dirname(writtenPath)).toBe(`${path.join(os.tmpdir(), 'clubhouse-test', 'clubhouse-a2a-')}test-isolated`);
+      expect(path.dirname(writtenPath)).toBe(`${mockMkdtemp.mock.calls.at(-1)![0]}test-isolated`);
     });
 
     it('keeps a custom filename as delivery metadata', async () => {

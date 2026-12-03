@@ -9,8 +9,7 @@ import { captureRecipientDispatcherControl } from '../../annex-recipient-control
  */
 
 import * as path from 'path';
-import { app } from 'electron';
-import { createMessageFile, removeMessageFile } from './message-file';
+import { storeMessageFile, startMessageFileCleanup } from './message-file-store';
 import { buildToolName, callTool, canCallWake, keepsFirstToolList, registerGlobalTool } from '../tool-registry';
 import { mcpAdapter } from '../mcp-adapter';
 import { bindingManager } from '../binding-manager';
@@ -154,17 +153,12 @@ function remoteInputReceipt(result: McpToolResult, sent?: RuntimeSendResult, que
 
 /** Write content privately. The task id is retained only for API compatibility. */
 export async function writeMessageFile(_taskId: string, content: string): Promise<string> {
-  return createMessageFile(content, app.getPath('temp'));
-}
-
-/** Schedule cleanup of this private file and its empty directory (default 5 min). */
-export function scheduleMessageCleanup(filePath: string, delayMs = 5 * 60 * 1000): void {
-  const timer = setTimeout(() => { void removeMessageFile(filePath); }, delayMs);
-  timer.unref?.();
+  return storeMessageFile(content);
 }
 
 /** Register all agent-to-agent tool templates. */
 export function registerAgentTools(): void {
+  startMessageFileCleanup();
   for (const change of [false, true]) {
     mcpAdapter.registerMcpCommand({
       id: change ? 'agent.changeProvider' : 'agent.previewProvider', category: 'agent',
@@ -510,15 +504,15 @@ export function registerAgentTools(): void {
     label: 'Send File',
     mcp: { targetKind: 'agent', nameSuffix: 'send_file', grant: { actions: ['agent.message'], target: 'bound' } },
     description:
-        'Send a message to the connected agent via a temp file.\n\n' +
-        'The message content is written to a temporary file on disk and the agent receives a ' +
+        'Send a message to the connected agent via a retained private file.\n\n' +
+        'The message content is written to a private file on disk and the agent receives a ' +
         'single-line notification with the file path. The target agent reads the file with its ' +
         'normal file-reading tool.\n\n' +
         'Use this instead of send_message when:\n' +
         '- The message is very long or has complex formatting\n' +
         '- send_message paste injection is unreliable for the target CLI\n' +
         '- You want to send structured data (JSON, code, etc.) without terminal mangling\n\n' +
-        'The temp file is automatically cleaned up after 5 minutes.',
+        'Deliveries are retained for 30 days within a 256 MiB budget; oldest files are removed first.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -573,7 +567,6 @@ export function registerAgentTools(): void {
 
       try {
         const filePath = await writeMessageFile(taskId, content);
-        scheduleMessageCleanup(filePath);
 
         if (isDispatcherTarget(targetId)) {
           const tagged = buildTaggedMessage(agentId, targetId, `File delivered: ${filePath}. Filename hint: ${JSON.stringify(filename)}. Read this file for content from ${senderLabel}.`, taskId);
