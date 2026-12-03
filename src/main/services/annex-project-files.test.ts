@@ -19,14 +19,14 @@ beforeEach(async () => {
 });
 afterEach(async () => { await fs.rm(base, { recursive: true, force: true }); });
 describe('remote project files on temporary fixtures', () => {
-  it.skipIf(process.platform === 'win32').each(['final', 'ancestor'])('preserves a Linux save %s symlink spelling for native refusal after sandbox authorization', async kind => {
+  it.skipIf(process.platform === 'win32').each([['linux', 'final'], ['linux', 'ancestor'], ['win32', 'final'], ['win32', 'ancestor']])('preserves a %s save %s symlink spelling for native refusal after sandbox authorization', async (platform, kind) => {
     await fs.writeFile(path.join(root, 'real'), 'preserve');
     const spelling = kind === 'final' ? 'link' : 'alias/real';
     await fs.symlink(kind === 'final' ? path.join(root, 'real') : root, path.join(root, kind === 'final' ? 'link' : 'alias'));
     const operation = vi.spyOn(stagedFileSaves, 'operation').mockResolvedValue({ supported: false, reason: 'fixture', maximumBytes: 0 });
     const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
     try {
-      Object.defineProperty(process, 'platform', { ...descriptor, value: 'linux' });
+      Object.defineProperty(process, 'platform', { ...descriptor, value: platform });
       await run(root, { op: 'saveCheck', path: spelling }, current);
       expect(operation).toHaveBeenCalledWith(`${root}${path.sep}${spelling}`, { op: 'saveCheck', path: spelling }, 'fixture', expect.any(Function));
       expect(await fs.readFile(path.join(root, 'real'), 'utf8')).toBe('preserve');
