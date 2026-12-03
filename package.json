@@ -107,6 +107,7 @@
     "@xterm/xterm": "^6.0.0",
     "adm-zip": "^0.6.1",
     "bonjour-service": "^1.4.4",
+    "clubhouse-file-save-native": "file:native/large-file-save",
     "dompurify": "^3.4.17",
     "electron-squirrel-startup": "^1.0.1",
     "elkjs": "^0.12.1",

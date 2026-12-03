@@ -1,3 +1,4 @@
+import { nativeFileSaveRuntime } from './services/native-file-save-binding';
 import { initializeDurableProjects } from './services/agent-config';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -378,6 +379,8 @@ app.on('ready', async () => {
       node: process.versions.node,
       chrome: process.versions.chrome,
       packaged: app.isPackaged,
+      modules: process.versions.modules,
+      nativeFileSave: nativeFileSaveRuntime(),
       // What's in force for this launch, not what's saved. scripts/ci/stable-candidate.mjs reads these.
       previewEligible: isPreviewEligible(),
       newChrome: newChromeEnabled(),
