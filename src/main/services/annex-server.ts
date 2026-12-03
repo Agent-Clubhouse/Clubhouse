@@ -3,6 +3,8 @@ import { GROUP_DELETE_PREFIX, GROUP_DELETE_LIMITS } from '../../shared/remote-gr
 import { createAnnexManagedParts } from './annex-managed-parts-host';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS } from '../../shared/remote-managed-parts';
 import { runMobileHandoff } from './mobile-handoffs';
+import { createAnnexAgentLaunchCatalog } from './annex-agent-launch-catalog-host';
+import { LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS } from '../../shared/remote-agent-launch-catalog';
 import { createAnnexCheckpoints } from './annex-checkpoint-host';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS } from '../../shared/remote-checkpoint-operation';
 import { AgentSessionResumeError, listAgentResumeSessions, resumeSelectedAgentSession, validSelectedSessionId } from './agent-session-resume';
@@ -3783,6 +3785,7 @@ const managedSetup = createAnnexManagedSetup();
 const managedParts = createAnnexManagedParts();
 const agentProviderMcp = createAnnexAgentProviderMcp();
 const agentPermissions = createAnnexAgentPermissions();
+const agentLaunchCatalog = createAnnexAgentLaunchCatalog();
 // The board's own windows poll; phones catch up from a refreshed snapshot.
 const groupBoard = createAnnexGroupBoard({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
 // Read-only: a scope preview has no admission, submit or status; those refuse if anything reaches them.
@@ -3794,7 +3797,7 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'agent-launch-catalog' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3840,6 +3843,12 @@ const HOST_OPERATION_FEATURES: Record<'managed-parts' | 'managed-setup' | 'agent
         : agentProviderSkills.read({ ...target, name: decodeURIComponent(match[3]) }, owner ?? '', current);
     },
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), name: decodeURIComponent(match[3]) } }),
+  },
+  'agent-launch-catalog': {
+    prefix: LAUNCH_CATALOG_PREFIX, reviewBytes: 0, responseBytes: LAUNCH_CATALOG_LIMITS.encodedBytes,
+    operations: { admit: groupScopeReadOnly, submit: groupScopeReadOnly, status: () => { throw new HostOperationError('not_supported'); } },
+    read: (match, current) => agentLaunchCatalog.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
+    review: () => { throw new HostOperationError('not_supported'); },
   },
   'agent-provider-mcp': {
     prefix: AGENT_PROVIDER_MCP_ERROR_PREFIX, reviewBytes: AGENT_PROVIDER_MCP_LIMITS.encodedBytes, responseBytes: AGENT_PROVIDER_MCP_LIMITS.encodedBytes,
@@ -7382,6 +7391,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills\/([^/?]+)\/reviews$/, handler: hostOperationRoute('agent-provider-skills', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/agent-provider-skills\/operations$/, handler: hostOperationRoute('agent-provider-skills', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/agent-provider-skills\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-skills', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/launch-catalog$/, handler: hostOperationRoute('agent-launch-catalog', 'view', { privateRead: true }) },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-config$/, handler: hostOperationRoute('agent-provider-mcp', 'view', { privateRead: true }) },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/permission-rules$/, handler: hostOperationRoute('agent-permissions', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-config\/reviews$/, handler: hostOperationRoute('agent-provider-mcp', 'review', { privateRead: true }) },

@@ -10,6 +10,8 @@ const appDefaultsReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-agent-app-defaults-host', () => ({ createAnnexAgentAppDefaultsRead: () => appDefaultsReadFixture.read }));
 import { runMobileHandoff } from './mobile-handoffs';
 vi.mock('./mobile-handoffs', () => ({ runMobileHandoff: vi.fn() }));
+const launchCatalogFixture = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('./annex-agent-launch-catalog-host', () => ({ createAnnexAgentLaunchCatalog: () => launchCatalogFixture }));
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { runtimeSwitchErrorDetails } from './agent-runtime-switch-errors';
 import { operationIntentHash } from './operation-receipts';
@@ -4122,6 +4124,25 @@ describe('annex-server', () => {
       await vi.waitFor(() => expect(release).toBeTypeOf('function'));
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: 'same-pin-replacement' }); release();
       const retired = await pending; expect(retired.status).toBe(403); expect(retired.body).not.toContain('PRIVATE_OLD_PAIRING');
+    });
+  });
+  describe('launch catalog passive private GET', () => {
+    const route = '/api/v1/projects/project/agents/agent/launch-catalog';
+    it('uses the selected target and exposes no review or mutation route', async () => {
+      const { port } = await startAndPair();
+      launchCatalogFixture.read.mockImplementationOnce(async (target, current) => { current(); return { data: { target, editable: false }, assertRecoveryCurrent: current }; });
+      expect((await request(port, 'GET', route)).status).toBe(200);
+      expect(launchCatalogFixture.read).toHaveBeenLastCalledWith({ projectId: 'project', agentId: 'agent' }, expect.any(Function));
+      expect(annexServer.resolveAnnexHttpRoute('GET', route)?.handler.privateRead).toBe(true);
+      expect(annexServer.resolveAnnexHttpRoute('POST', route + '/reviews')).toBeUndefined();
+      expect(annexServer.resolveAnnexHttpRoute('POST', '/api/v1/agent-launch-catalog/operations')).toBeUndefined();
+    });
+    it('withholds private catalog bytes if its original source retires during serialization', async () => {
+      const { port } = await startAndPair(); let live = true;
+      launchCatalogFixture.read.mockImplementationOnce(async () => ({ data: { toJSON() { live = false; return { catalog: 'PRIVATE_RETIRED_CATALOG' }; } },
+        assertRecoveryCurrent: () => { if (!live) throw new Error('private source error'); } }));
+      const result = await request(port, 'GET', route);
+      expect(result.status).toBe(403); expect(result.body).not.toContain('PRIVATE_RETIRED_CATALOG');
     });
   });
   describe('provider MCP host operation routes and direct publication', () => {
@@ -14971,6 +14992,16 @@ describe('annex-server', () => {
     describe('provider MCP private publication through the actual reverse dispatcher', () => {
       const route = '/api/v1/projects/project/agents/agent/mcp-config', proposal = { revision: 'a'.repeat(64), content: 'Human proposal' };
       beforeEach(setupHostPickFixture);
+      it('reads the launch catalog privately through the reverse dispatcher and checks the final source fence', async () => {
+        await startAndPair(); const link = targetLink(); let live = true, retire = true;
+        launchCatalogFixture.read.mockImplementationOnce(async (_target, current) => {
+          current(); return { data: { catalog: 'PRIVATE_LAUNCH_CATALOG' }, assertRecoveryCurrent: () => { if (!live) throw new Error('source retired'); } };
+        });
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; live = false; } return 0; } });
+        const reply = await link.ask('GET', '/api/v1/projects/project/agents/agent/launch-catalog');
+        expect(reply).toEqual({ error: 'authorization_revoked' }); expect(JSON.stringify(reply)).not.toContain('PRIVATE_LAUNCH_CATALOG');
+        expect(link.ws.sent.filter(frame => frame.type === 'bulk')).toEqual([]);
+      });
       it('uses registered private view/review metadata, fresh GETs and spent review history without changing unrelated reads', async () => {
         await startAndPair(); const link = targetLink(MEMBER.tlsCertificateFingerprint, MEMBER.fingerprint, ['request', 'bulk']);
         const first = await link.ask('GET', route, undefined, 'instructions-read-' + ++nextId);

@@ -121,6 +121,8 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "surfaceSources": [
     {"file":"src/renderer/features/agents/CodexMcpSection.tsx","sha256":"03f899b2c14a782f0fa8a57fd7ca9c25f783ad0dfc73ea7700a3d242806fdff2"},
     {"file":"src/renderer/features/settings/HelperAutoRules.tsx","sha256":"fc86a21f0adc50bf929e58af86d69f890ed2cbdbb37aa502430b93dcf7f44bff"},
+    {"file":"src/renderer/features/agents/RemoteAgentLaunchCatalog.tsx","sha256":"97ad06d79a748819092673fa7492ce7ca38c91b81918f18f1f9912e60fe8040c"},
+    {"file":"src/renderer/features/agents/RemoteAgentSettingsView.tsx","sha256":"c9f3b978cd1217719e92879e5a3ac763775406124ae8da8aa17bf1009c4ed8d8"},
     {"file":"src/renderer/features/agents/AgentGrantsSettings.tsx","sha256":"8485d77f5b234694014bbc851ccf52dae3958872ed1239aa94ea09fa3fe0aa5f"},
     {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"49dc03757aca71904cdbeca87ca499220b043802cc4b44344c44018b3b6baf03"},
     {"file":"src/main/services/cli-config-scopes.ts","sha256":"e2214e8670e6e5ca9dc14a5e4d0138a3c21747bb05019930336118bc04c86979"},
@@ -245,7 +247,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "contractSources": [
     {"file":"src/main/services/experimental-settings.ts","sha256":"a78be911faef2a877792f75ae8f41cd029bfe5a78475f0870f4c393ee578923f"},
     {"file":"src/main/services/orchestration-settings.ts","sha256":"40fa22eda22b5995191682e95cc2e0a80e26927dda3b9804fccc5f2cadc91463"},
-    {"file":"src/main/services/agent-settings-service.ts","sha256":"38ab0c5364c661564358ce5665204c3474c3ca7688afcb3c08ee4f1049671419"},
+    {"file":"src/main/services/agent-settings-service.ts","sha256":"790c380a6798f494be1063e9e30ac3cb997bcec3523100eb2366578828e1328f"},
     {"file":"src/main/services/mobile-agents.ts","sha256":"350ad75fe9c5a14106e7fdb2a472244ee8a544ce56d8d98376114e77f35b9d6d"},
     {"file":"src/main/services/chat-idle-settings.ts","sha256":"e05a867304f3df326369de729201d93da55f46770bc41db2c3cfe7f377637f36"},
     {"file":"src/shared/settings-read-contract.ts","sha256":"a9ea7b17a05ca0453e6e255e6398d5283d60a0c6bb52b0421ff9be762fd52ab7"},

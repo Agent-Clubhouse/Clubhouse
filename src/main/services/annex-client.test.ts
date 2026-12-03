@@ -6555,6 +6555,17 @@ describe('annex-client', () => {
         const free = 256 * 1024 - Buffer.byteLength(JSON.stringify({ revision: view.revision, content: base }));
         return JSON.stringify({ mcpServers: { fixture: { command: 'PRIVATE_MCP_PROPOSAL' + 'x'.repeat(free) } } });
       };
+      it('reads only the selected launch catalog through the pinned document transport', async () => {
+        const doc = document();
+        const metadata = { version: 1, target, editable: false, wrapperConfigured: true, catalog: [], defaultMcpIds: [], agentMcpIds: null, nextStartMcpIds: [] };
+        answers.push({ status: 200, body: metadata });
+        expect(await annexClient.requestAgentLaunchCatalog(FP, target, doc.scope)).toEqual(metadata);
+        expect(requests).toHaveLength(1); expect(requests[0]).toMatchObject({ method: 'GET', url: expect.stringContaining('/api/v1/projects/project/agents/agent/launch-catalog') });
+        answers.push({ status: 200, body: { ...metadata, target: { ...target, agentId: 'other' } } });
+        await expect(annexClient.requestAgentLaunchCatalog(FP, target, doc.scope)).rejects.toThrow('agent_launch_catalog_invalid_response');
+        doc.retire(); await expect(annexClient.requestAgentLaunchCatalog(FP, target, doc.scope)).rejects.toThrow();
+        expect(requests).toHaveLength(2);
+      });
       it.each(['raw', 'escaped', 'metadata'] as const)('classifies %s encoded oversize before any private review POST and emits only its bounded code', async kind => {
         const doc = document(), source = await read(doc.scope);
         const text = kind === 'metadata' ? maximumBody() + ' ' : JSON.stringify({ mcpServers: { fixture: { command: 'PRIVATE_MCP_PROPOSAL' + (kind === 'raw' ? 'x'.repeat(256 * 1024) : '"'.repeat(90 * 1024)) } } });
