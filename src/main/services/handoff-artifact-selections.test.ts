@@ -79,7 +79,7 @@ it('limits a document to two live selections, including consumed source leases, 
   await expect(selections.pick(owner, native)).rejects.toMatchObject({ code: 'busy' }); expect(native).not.toHaveBeenCalled();
   await held.release(); const third = await pick(); await selections.cancel(owner, second.reference); await selections.cancel(owner, third.reference);
 });
-it('models aggregate 1 GiB admission before freeze copies or transfer calls', async () => {
+it('models aggregate 16 GiB admission before freeze copies or transfer calls', async () => {
   const artifacts: FrozenHandoffArtifact[] = [];
   const freeze: typeof freezeHandoffArtifact = vi.fn(async options => {
     options.admit?.(HANDOFF_ARTIFACT_LIMITS.perFileBytes);
@@ -87,11 +87,11 @@ it('models aggregate 1 GiB admission before freeze copies or transfer calls', as
     artifacts.push(artifact); return artifact;
   });
   const bounded = new HandoffArtifactSelections({ stagingRoot, freeze, now: () => now }), picked: Array<{ owner: ArtifactHumanDocument; reference: string }> = [];
-  for (let index = 0; index < 4; index++) {
+  for (let index = 0; index < 2; index++) {
     const document = { current() {} }; const result = await bounded.pick(document, async () => source); picked.push({ owner: document, reference: result.reference });
   }
   await expect(bounded.pick({ current() {} }, async () => source)).rejects.toMatchObject({ code: 'bounds_exceeded' });
-  expect(artifacts).toHaveLength(4);
+  expect(artifacts).toHaveLength(2);
   for (const item of picked) await bounded.cancel(item.owner, item.reference);
 });
 it('keeps unsafe partial cleanup reserved instead of allowing capacity bypass', async () => {
@@ -104,4 +104,13 @@ it('keeps unsafe partial cleanup reserved instead of allowing capacity bypass', 
   }
   const native = vi.fn(async () => source);
   await expect(bounded.pick({ current() {} }, native)).rejects.toMatchObject({ code: 'busy' }); expect(native).not.toHaveBeenCalled();
+});
+
+it('counts received reservations in the same staging budget without reading a large file', async () => {
+  const freeze: typeof freezeHandoffArtifact = vi.fn(async options => {
+    options.admit?.(1); throw new HandoffArtifactError('cancelled');
+  });
+  const bounded = new HandoffArtifactSelections({ stagingRoot, freeze, externalResources: () => ({ count: 0, bytes: HANDOFF_ARTIFACT_LIMITS.totalBytes }) });
+  await expect(bounded.pick(owner, async () => source)).rejects.toMatchObject({ code: 'bounds_exceeded' });
+  expect(bounded.reservedBytes()).toBe(0);
 });

@@ -2,10 +2,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { HANDOFF_TRANSFER_DEFAULTS, isSafeHandoffPath, validateHandoffBounds, type HandoffTransferBounds } from '../../shared/handoff-manifest';
-import { HANDOFF_CHUNK_BYTES } from '../../shared/handoff-transfer';
+import { isSafeHandoffPath, validateHandoffBounds, type HandoffTransferBounds } from '../../shared/handoff-manifest';
 import { HANDOFF_SECRET_CONTENT_MAX_BYTES, scanHandoffSecrets } from '../../shared/handoff-secrets';
-import { canonicalHandoffArtifactManifest, isArtifactId, isArtifactName, parseHandoffArtifactManifest, type HandoffArtifactManifest, type ArtifactDetectedType } from '../../shared/handoff-artifacts';
+import { HANDOFF_ARTIFACT_BOUNDS, HANDOFF_ARTIFACT_CHUNK_BYTES, canonicalHandoffArtifactManifest, isArtifactId, isArtifactName, parseHandoffArtifactManifest, type HandoffArtifactManifest, type ArtifactDetectedType } from '../../shared/handoff-artifacts';
 import { Staging } from './handoff-transfer-receiver';
 import { HandoffArtifactError, artifactFailure, type ArtifactFailure } from './handoff-artifact-errors';
 export { HandoffArtifactError, artifactFailure, type ArtifactFailure } from './handoff-artifact-errors';
@@ -32,11 +31,11 @@ export function inspectArtifactSecrets(name: string, bytes: Uint8Array): void {
   const findings = [...scanHandoffSecrets(name, bytes), ...scanHandoffSecrets('artifact-metadata.json', Buffer.from(name))];
   if (findings.length) throw new HandoffArtifactError('secret_blocked', findings);
 }
-export function sealArtifactManifest(value: Omit<HandoffArtifactManifest, 'manifest_sha256'>, bounds: HandoffTransferBounds = HANDOFF_TRANSFER_DEFAULTS): HandoffArtifactManifest {
+export function sealArtifactManifest(value: Omit<HandoffArtifactManifest, 'manifest_sha256'>, bounds: HandoffTransferBounds = HANDOFF_ARTIFACT_BOUNDS): HandoffArtifactManifest {
   const draft = { ...value, manifest_sha256: '0'.repeat(64) };
   return parseHandoffArtifactManifest({ ...draft, manifest_sha256: createHash('sha256').update(canonicalHandoffArtifactManifest(draft, bounds)).digest('hex') }, bounds);
 }
-export function verifyArtifactManifest(raw: unknown, bounds: HandoffTransferBounds = HANDOFF_TRANSFER_DEFAULTS): HandoffArtifactManifest {
+export function verifyArtifactManifest(raw: unknown, bounds: HandoffTransferBounds = HANDOFF_ARTIFACT_BOUNDS): HandoffArtifactManifest {
   let manifest: HandoffArtifactManifest;
   try { manifest = parseHandoffArtifactManifest(raw, bounds); } catch { return fail('invalid'); }
   if (createHash('sha256').update(canonicalHandoffArtifactManifest(manifest, bounds)).digest('hex') !== manifest.manifest_sha256) return fail('hash_mismatch');
@@ -65,7 +64,7 @@ export class FrozenHandoffArtifact {
       current(); this.assertCurrent();
       if (stamp(await file.stat({ bigint: true })) !== this.expected) return fail('changed');
       current(); this.assertCurrent();
-      const bytes = Buffer.alloc(Math.min(HANDOFF_CHUNK_BYTES, this.manifest.file.size - offset));
+      const bytes = Buffer.alloc(Math.min(HANDOFF_ARTIFACT_CHUNK_BYTES, this.manifest.file.size - offset));
       let size = 0;
       while (size < bytes.length) { const result = await file.read(bytes, size, bytes.length - size, offset + size); current(); this.assertCurrent(); if (!result.bytesRead) return fail('changed'); size += result.bytesRead; }
       current(); this.assertCurrent(); return bytes;
@@ -85,7 +84,7 @@ export class FrozenHandoffArtifact {
   async verify(authorize: () => Promise<void>, current: () => void): Promise<void> {
     verifyArtifactManifest(this.manifest);
     const hash = createHash('sha256'), sample = Buffer.alloc(Math.min(this.manifest.file.size, HANDOFF_SECRET_CONTENT_MAX_BYTES + 1));
-    for (let offset = 0; offset < this.manifest.file.size; offset += HANDOFF_CHUNK_BYTES) {
+    for (let offset = 0; offset < this.manifest.file.size; offset += HANDOFF_ARTIFACT_CHUNK_BYTES) {
       await authorize(); current();
       const bytes = await this.read(offset, current); hash.update(bytes);
       if (offset < sample.length) bytes.copy(sample, offset, 0, Math.min(bytes.length, sample.length - offset));
@@ -111,14 +110,14 @@ export async function openFrozenHandoffArtifact(root: string, raw: unknown, auth
 /** Size/type admission happens before any staging, source content read or transfer request. */
 export async function freezeHandoffArtifact(options: { source: string; stagingRoot: string; id: string; authorize(source: string): Promise<void>; current(): void; bounds?: HandoffTransferBounds; admit?(size: number): void }): Promise<FrozenHandoffArtifact> {
   if (!isArtifactId(options.id) || !path.isAbsolute(options.source)) return fail('invalid');
-  const bounds = validateHandoffBounds(options.bounds ?? HANDOFF_TRANSFER_DEFAULTS), name = path.basename(options.source);
+  const bounds = validateHandoffBounds(options.bounds ?? HANDOFF_ARTIFACT_BOUNDS), name = path.basename(options.source);
   if (!isArtifactName(name)) return fail('unsafe_entry');
   options.current();
   const parent = fs.realpathSync(path.dirname(options.source)), source = path.join(parent, name), parentBefore = fs.lstatSync(parent, { bigint: true });
   await options.authorize(source); options.current();
   const before = fs.lstatSync(source, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) return fail('unsafe_entry');
-  if (before.size > BigInt(Math.min(bounds.perFileBytes, bounds.totalBytes, HANDOFF_TRANSFER_DEFAULTS.perFileBytes))) return fail('bounds_exceeded');
+  if (before.size > BigInt(Math.min(bounds.perFileBytes, bounds.totalBytes, HANDOFF_ARTIFACT_BOUNDS.perFileBytes))) return fail('bounds_exceeded');
   const policyPath = sourcePolicyPath(source);
   inspectArtifactSecrets(policyPath, new Uint8Array());
   options.admit?.(Number(before.size)); // main-only aggregate reservation, before content reads or staging
@@ -140,7 +139,7 @@ export async function freezeHandoffArtifact(options: { source: string; stagingRo
       const output = await stage.open(path.join(stage.root, 'payload'));
       try {
         const hash = createHash('sha256'), sample = Buffer.alloc(Math.min(Number(before.size), HANDOFF_SECRET_CONTENT_MAX_BYTES + 1));
-        const chunk = Buffer.alloc(HANDOFF_CHUNK_BYTES); let offset = 0;
+        const chunk = Buffer.alloc(HANDOFF_ARTIFACT_CHUNK_BYTES); let offset = 0;
         while (offset < Number(before.size)) {
           await options.authorize(source); sourceCurrent(); await stage.check(); sourceCurrent();
           const read = await input.read(chunk, 0, Math.min(chunk.length, Number(before.size) - offset), offset);
