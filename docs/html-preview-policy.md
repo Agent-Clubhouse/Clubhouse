@@ -1,40 +1,62 @@
-# HTML Source / Preview policy
+# HTML Source / Preview policy — v2
 
-Desktop #3634 (Part of #4086), coordinated with Clubhouse-Go #764.
+User-approved policy v2, including the “pages render correctly” amendments, 2026-12-03. Desktop #3634 (Part of #4086), coordinated with Clubhouse-Go #764. This replaces v1’s formatting-only, script-disabled preview and inline-style toggle.
 
 ## Views and source
 
-Files, Canvas File Viewer, and the shared chat/read-only preview body recognize `.html` and `.htm` case-insensitively. They use the existing **Preview / Source** labels. Source is the exact loaded text, displayed as text in the existing editor with its existing edit/read-only rules. A line/column target starts in Source. Preview represents the loaded/saved snapshot, not an unsaved editor buffer; switching modes does not save or run it. Markdown behavior is unchanged. Received-artifact previews are excluded (#4303).
+Files, Canvas File Viewer, and shared chat/read-only previews recognize `.html` / `.htm` in any case and use **Preview / Source**. Source is the exact loaded text, never interpreted as app markup, and keeps existing editing, read-only and line/column behavior. Line targets start in Source. Preview identifies the loaded/saved snapshot; switching modes does not save an unsaved editor buffer. Markdown and received-artifact previews (#4303) are unchanged.
 
-## Default boundary
+## Isolation before execution
 
-HTML is never inserted into the privileged app document, evaluated, or passed to a Browser webview. Parse/filter it as data without browser DOM parsing, then place only the filtered result in an `iframe` `srcdoc` document with an empty `sandbox` attribute. Never include `allow-scripts`, `allow-same-origin`, forms, popups, downloads, or navigation allowances. The frame has an opaque origin, no app preload/bridge, and no cookies/storage access.
+Preview runs in a dedicated sandboxed renderer process, outside the app renderer and bridge. A same-process `srcdoc` frame is not sufficient. Desktop explicitly registers each guest to its owning app window and unique in-memory session; no general Browser webview allowance is added. The guest has no preload, Node integration or app/IPC API, uses context isolation, and has no opener or parent access. An inert bootstrap verifies a different OS process from the app renderer before releasing active HTML. An implementation that cannot establish isolation and enforce its budgets must show unavailable and retain Source.
 
-The document begins with a trusted CSP before any file content: `default-src 'none'; script-src 'none'; style-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`. No external stylesheet, image, font, media, fetch, websocket, worker, embedded document, or local companion resource is loaded. Referrer policy is `no-referrer`. No network or file base is assigned.
+The HTML document is sandboxed with **allow-scripts only**, without `allow-same-origin`. For a top-level dedicated guest, enforce the equivalent with the response-header CSP `sandbox allow-scripts`; a meta sandbox directive is insufficient. The origin is opaque. Cookies, local/session storage, IndexedDB, service workers and app filesystem access are unavailable. Cookies/auth/referrer headers and response cookie storage are disabled in the preview session. No capabilities or messages from the guest are accepted as app commands.
 
-Filtering preserves a small HTML formatting allowlist and plain text. Remove scripts, event handlers, forms/controls, links' navigation attributes, refresh/base metadata, embedded documents/plugins, SVG/MathML, resource URLs (including CSS companion resources), and custom elements. Remove untrusted CSP/metadata. Defense is cumulative: filtering, sandbox, CSP, and app-window subframe navigation blocking. No navigation is handed to the system browser from this preview.
+Inline scripts and inline styles run by default. Never insert file markup into the privileged app document. The source is parsed as data, preserving document scripts/styles while removing file-supplied base URLs, refresh directives, hostile policy overrides and resource hints. Script-created attempts are subject to the same host/CSP/network enforcement. No unsafe-eval allowance is promised; pages needing unsupported features can use the explicit full-view fallback.
 
-## Person-controlled relaxation
+## Default resource and interaction policy
 
-The sole relaxation is **Allow inline styles**, clicked by the person in the current preview. Default is off. It permits only inline style attributes and inline `<style>` content via `style-src 'unsafe-inline'`. This makes saved self-contained page layout useful while every resource directive remains `'none'`; CSS `@import` and `url(...)` cannot load anything. Scripts, network, embedded images (including data images), forms, navigation, downloads, storage and companion resources stay blocked. Web images and script execution are not offered in this first implementation.
+The trusted policy precedes the document and is enforced as a response header: `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts`. Implementations may further restrict data/blob resource types for safety. There is no HTTP(S) resource source by default.
 
-The control is identical for local and Annex files; there is no remote-only gate. It is never persisted to settings or metadata. Reset when the file/view identity changes or the preview is closed/reopened; changing Source/Preview may reset it too. No Browser read/act grants, Browser settings changes, or relaxation of the local-file webview guard.
+Default mode makes no external network/DNS requests: no remote images/fonts/styles/CDN scripts, fetch, beacon, WebSocket, WebRTC/STUN/TURN escape, prefetch, DNS-prefetch, preconnect or speculative/prerender fetch. Use session-level enforcement in addition to CSP; default-off must cover transports that are not ordinary URL fetches. No local/relative companion resources resolve against the app, a host project or the receiving desktop. Only the exact host-owned in-memory document is served by the preview protocol; other app/custom/file URLs are denied.
 
-## Unavailable and limits
+Host guards deny every guest/subframe navigation and redirect, including script location changes, meta refresh, nested srcdoc, `data:` / `blob:` navigation and attempts to reload a host document without an app-issued load. Forms, popups, downloads, external application protocols, window.open, and top navigation remain denied. These denials never open a system browser implicitly. No Browser read/act grant or Browser settings change is created, and the existing local-file webview guard stays in force.
 
-If isolation support is missing, parsing fails, a bounded rendering limit is exceeded, or the frame cannot load, show the reason and keep Source available. Never fall back to unsandboxed or app-document HTML. Preview may omit unsupported elements and resources; say so visibly. Files remain under their existing authorization, read and size policies. Preview's own parsing/tree bounds are additional rendering limits and never modify Source.
+## Remote content consent
 
-## Proof fixtures
+A visible banner explains that remote content is blocked and offers **Load remote content**. One explicit tap permits public HTTP(S) images, fonts, styles, CDN scripts and page data needed by the loaded page. It does not grant local files, companion resources, app access, cookies/storage, forms, popups, downloads, top/navigation privileges, workers or nested frames. WebSocket/WebRTC and speculative DNS/prefetch transports remain denied in this first implementation. Remote subresources may execute script within the same locked guest; the person’s permission can expose page data to allowed remote servers and the banner says so.
 
-- Case variants `.html`, `.HTML`, `.htm`, `.HtM` on every surface; exact Source with Unicode, entities, CRLF, comments and script text; line/column targets; edit/read-only behavior; saved snapshot wording.
-- Safe headings, paragraphs, tables and lists render in the child frame. The app document receives no file markup.
-- Inline/external/module scripts, event handlers, `javascript:` URLs, SVG/MathML and custom elements never survive filtering or gain execution; `sandbox` is empty in every mode.
-- `<form>`, input/button/image submit, `action`/`formaction`; anchors/areas with `_self`, `_top`, `_blank`, `ping`, `download`; meta refresh and base; iframe/object/embed. No submit, navigation, popup or download is possible. App-window subframe navigation is blocked without opening an external browser.
-- Images/srcset/picture/source, CSS imports and URLs, fonts, audio/video, fetch/WebSocket/worker and companion references across `https:`, `http:`, loopback, `file:`, relative, protocol-relative, `data:` and `blob:`: denied by filtering and/or CSP. Nothing resolves against the host or receiving desktop.
-- Cookies/localStorage/IndexedDB and parent/bridge access: opaque origin plus script denial, no same-origin or script sandbox token, no preload in subframes. No message listener grants frame content app capabilities.
-- The inline-style opt-in changes only the style policy and retained inline styling. Every other blocked capability remains blocked. New file identity, tab/view recreation, and close/reopen reset the toggle.
-- Unsupported sandbox/srcdoc, parser failure and rendering bounds show an unavailable reason with usable Source.
+Per-view consent is the default, is never persisted automatically, and resets on a new file/view or close/reopen. The identical control and policy apply to local and Annex files, with no remote-only gate. Inline styles are always on; the v1 style opt-in is removed.
 
-Component/unit tests lock the document builder, permissions, per-view state and source behavior. Browser-engine enforcement belongs in an existing CI E2E job; no local E2E run is required or claimed. One independent security review is required before merge.
+A person may additionally select **Remember for this file** or **Remember for this project**. Only a human-facing app control records this choice; there is no guest, agent-tool or Annex mutation endpoint. Use the existing settings/audit machinery. Bind file choices to an admitted canonical file identity and owning project; project choices bind the stable admitted project identity. Remote identities include their authenticated host/pairing scope and project, never the receiving machine’s coincident local path. Never key a grant by filename alone or trust a document-provided identity.
 
-References: [HTML sandbox/srcdoc](https://html.spec.whatwg.org/multipage/iframe-embed-object.html), [CSP Level 3](https://www.w3.org/TR/CSP/), [Electron navigation events](https://www.electronjs.org/docs/latest/api/web-contents/), [parse5 parser/serializer](https://parse5.js.org/).
+Remembered choices are listed visibly in Settings and can be revoked there. Revocation stops affected remembered remote access and returns live previews to blocked mode; it does not merely hide a setting. Settings/audit/telemetry must not export HTML, raw private paths, URLs, credentials or peer identifiers. Revocation and view lifecycle cleanup preserve Source.
+
+## Budgets and lifecycle
+
+Limit active guests and source size before parsing/loading. Monitor each isolated guest from main, independently of its event loop. A hang watchdog retires an unresponsive guest; CPU/time and memory budgets retire abusive guests without killing or freezing the app renderer. Initial desktop targets: at most four active guests; source at most 4 MiB; a 5-second responsiveness deadline; 10 CPU seconds per rolling minute per guest; 256 MiB resident memory per guest and 768 MiB across guests; 30-second initial-load deadline. Sampling is bounded and the guest is stopped/destroyed on budget violation, crash or owner/view retirement. These are explicit failure reasons, not a silent downgrade to an unsafe surface. Platform implementations may use stricter measured budgets while preserving the same feature/security policy.
+
+Proof includes distinct app/guest PIDs and an executable busy-loop fixture: app controls and IPC remain responsive while the guest is killed. A bounded memory-bomb fixture crosses the guest budget without exhausting the host; cleanup returns process/session/lease counts to baseline. Worker/subframe escapes cannot evade the guest budgets. No local E2E is run; CI supplies the engine/process proof.
+
+## Full view fallback
+
+Keep Source and offer **Open in browser / full view**, clearly labeled **leaves the preview sandbox**. Never auto-open it. A desktop click opens an authorized local saved file, or an app-owned temporary HTML copy, using correct `file:` URL handling and the system HTML/browser handler; it does not relax the in-app Browser’s file guard. Remote content is never interpreted as a receiving-host local path. A copy contains only the loaded HTML snapshot and no local companion files; warn when the loaded snapshot is partial or differs from the saved file.
+
+Temporary copies use a private app-owned location, exclusive UUID names and restrictive permissions. Keep them long enough for the external browser to read, then expire/sweep only verified owned, unchanged regular files without following symlinks or deleting user edits. Describe cleanup failures locally without leaking file/content data. Opening full view is outside the sandbox policy and requires an explicit person click every time; remembering remote-content consent never remembers this action.
+
+## Shared fixtures and acceptance
+
+Fixtures live under `test/html-preview/` for desktop CI and reuse by Go #764. Include an index of expected behavior in default and remote-enabled modes and record actual CI observations alongside screenshot artifacts.
+
+Real-world cases, each captured in both modes:
+
+1. A chart page using Chart.js or Plotly from a CDN: its clear fallback/default shell when blocked, rendered chart after remote consent.
+2. A page with web fonts and remote images: content stays readable by default; font/image appear after consent.
+3. A self-contained report with inline data and scripts: renders in default mode with no remote request.
+4. An agent-generated dashboard: inline layout/data work by default; declared remote enhancements work after consent.
+
+Hostile fixtures cover inline/event scripts and origin/bridge escape; parent/opener/IPC/files; cookies and every storage API; base href and meta refresh; nested srcdoc; location/top changes and data/blob navigation; forms/form-action; window.open/popups/downloads; DNS/prefetch/preconnect/beacon/WebSocket/WebRTC; local/relative/custom-protocol resources; redirects; consent reset and remembered scope/revocation; busy loops and memory bombs. The same restrictions hold after remote content is enabled, apart from the documented HTTP(S) resource/data access.
+
+Component/unit tests cover Source fidelity/edit/read-only/line targets, consent state and reset, identity binding/revocation, request/navigation guards, budget accounting/termination, temp-copy ownership/cleanup and unavailable reasons. An E2E spec is added to an existing CI job and uploads screenshots plus expected-versus-actual notes for all four real-world cases, as well as sandbox/process/resource proofs. Do not claim no-network, isolation or responsiveness from DOM-only tests. One independent security review is required before merge. Security findings are reported privately to Clubhouse-Orchestrator for Tael routing.
+
+References: [HTML sandbox](https://html.spec.whatwg.org/multipage/iframe-embed-object.html), [CSP Level 3](https://www.w3.org/TR/CSP/), [Electron webContents](https://www.electronjs.org/docs/latest/api/web-contents/), [Electron webview isolation](https://www.electronjs.org/docs/latest/api/webview-tag/).
