@@ -225,11 +225,12 @@ describe('createDurable worktree options (#2226)', () => {
   it('refuses a base git cannot resolve, before any branch is made', async () => {
     gitImpl = (args, opts, cb) => (isResolve(args) ? cb(new Error('exit 1'), '') : defaultGit(args, opts, cb));
     await expect(createDurable(PROJECT_PATH, 'based', 'indigo', undefined, true, undefined, undefined, undefined, undefined, { branchFrom: 'nope' }))
-      .rejects.toThrow(/Could not find "nope" to start the branch from/);
+      .rejects.toThrow(/Could not find "nope" in the local repository\. Fetch/);
     await flushAgentConfig(PROJECT_PATH);
     expect(diskAgents()).toEqual([]);
     expect(gitArgv().some(isBranchCreate)).toBe(false);
     expect(gitArgv().some(isWorktreeAdd)).toBe(false);
+    expect(gitArgv().some(args => args[0] === 'fetch')).toBe(false);
   });
 
   it('refuses a named branch that already exists, and never deletes it', async () => {
@@ -623,6 +624,27 @@ describe('helpers (#2224) created asynchronously', () => {
     await expect(startDurableCreation(PROJECT_PATH, { name: 'orphan', color: 'indigo', parentAgentId: 'durable_9_nope' }))
       .rejects.toThrow(/Parent agent not found/);
     expect(gitArgvBesidesExcludeLookup()).toEqual([]);
+  });
+
+  it('disposes a failed creation and lets a new helper reuse the name after the base becomes available', async () => {
+    const orch = await createDurable(PROJECT_PATH, 'orch', 'indigo', undefined, false);
+    const base = 'd'.repeat(40);
+    gitImpl = (args, opts, cb) => isResolve(args) && args.at(-1) === `${base}^{commit}`
+      ? cb(new Error('not available locally'), '') : defaultGit(args, opts, cb);
+    const params = { name: 'reusable', color: 'indigo', parentAgentId: orch.id, disposable: true, branchFrom: base };
+    const failed = await startDurableCreation(PROJECT_PATH, params);
+    expect(await failed.done).toBe('failed');
+    expect(await getDurableConfig(PROJECT_PATH, failed.agentId)).toMatchObject({
+      creation: { state: 'failed', reason: expect.stringContaining('local repository') },
+    });
+    expect((await disposeHelper(PROJECT_PATH, failed.agentId, { expectedParentId: orch.id })).ok).toBe(true);
+    gitImpl = defaultGit; // Explicit fixture acquisition; wake never performs it.
+    const replacement = await startDurableCreation(PROJECT_PATH, params);
+    expect(await replacement.done).toBe('ready');
+    expect(replacement.agentId).not.toBe(failed.agentId);
+    expect(await getDurableConfig(PROJECT_PATH, replacement.agentId)).toMatchObject({ name: params.name, parentAgentId: orch.id });
+    expect((await getDurableConfig(PROJECT_PATH, replacement.agentId))?.creation).toBeUndefined();
+    expect(gitArgv().some(args => args[0] === 'fetch')).toBe(false);
   });
 
   it('disposing a helper mid-create cancels the creation and settles it first', async () => {

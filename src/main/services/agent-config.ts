@@ -3421,7 +3421,7 @@ async function runDurableCreation(
         }
         if (!/^[0-9a-f]{40,64}$/i.test(sha)) {
           throw tagError(new Error(branchFrom !== undefined
-            ? `Could not find "${branchFrom}" to start the branch from.`
+            ? `Could not find "${branchFrom}" in the local repository. Fetch the branch or commit from the remote, then start again.`
             : 'Could not find the current commit to start the branch from.'), branchFrom !== undefined ? 'validation' : 'worktree_failed');
         }
 
