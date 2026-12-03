@@ -224,6 +224,9 @@ jobs:
     # Track this pin in #1652 and revisit when the upstream fix lands or
     # GitHub announces windows-2022 deprecation, whichever comes first.
     runs-on: windows-2022
+    # A normal Windows build takes 7–11 minutes. Without a limit a hung
+    # signing call holds the release for GitHub's 360-minute default.
+    timeout-minutes: 45
     environment: release
     strategy:
       fail-fast: false
@@ -266,7 +269,9 @@ jobs:
           # service instead of a local certificate store).
           $nugetPath = Join-Path $toolsDir "nuget.exe"
           Invoke-WebRequest -Uri "https://dist.nuget.org/win-x86-commandline/latest/nuget.exe" -OutFile $nugetPath
-          & $nugetPath install Microsoft.ArtifactSigning.Client -OutputDirectory $toolsDir -NonInteractive -NoCache
+          # Pinned so a new client release can't change signing mid-release.
+          # Bump deliberately, after a release run proves the new version.
+          & $nugetPath install Microsoft.ArtifactSigning.Client -Version 1.0.151 -OutputDirectory $toolsDir -NonInteractive -NoCache
 
           $dlib = Get-ChildItem -Path $toolsDir -Recurse -Filter "Azure.CodeSigning.Dlib.dll" |
             Where-Object { $_.FullName -match "\\x64\\" } |
@@ -319,6 +324,9 @@ jobs:
       # run, and what SmartScreen evaluates on first run — is the fix that
       # matters most and carries the least risk. Tracked as a follow-up.
       - name: Sign the Windows installer (Setup.exe) directly
+        # Signing normally takes seconds. A hang in the signing service call
+        # fails the job here instead of holding the release.
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $setupExe = Get-ChildItem -Path out/make -Recurse -Filter "*Setup*.exe" | Select-Object -First 1
