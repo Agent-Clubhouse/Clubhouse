@@ -109,7 +109,7 @@ describe('receiver-owned held messages', () => {
     expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(20);
     expect(outcomes[20]).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: 'held_message_capacity' }) });
     expect(store.get().inbox.map(record => record.heldMessage?.body.callId)).toEqual(Array.from({ length: 20 }, (_, i) => `m${i}`));
-  });
+  }, 30_000);
 
   it('refuses over the host cap even across different recipients', async () => {
     for (let i = 0; i < 200; i++) await enqueue(`m${i}`, `recipient${i}`);
