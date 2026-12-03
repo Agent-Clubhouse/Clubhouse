@@ -181,7 +181,7 @@
       "kind": "image",
       "mimeType": "image/png",
       "name": "claimed.zip",
-      "reportedType": "zip",
+      "reportedType": "binary",
       "size": 68,
       "typeMismatch": true
     },
