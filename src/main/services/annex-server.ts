@@ -6447,7 +6447,7 @@ function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, 
       if (!isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG)) { sendJson(ctx.res, 404, { error: 'content_unavailable' }); return; }
       if (err instanceof ZipPreviewError) { sendPrivateJson(ctx.res, 422, { error: 'zip_preview_unavailable', reason: err.reason }, current); return; }
       if (err instanceof ZipPreviewBusyError) { sendPrivateJson(ctx.res, 429, { error: 'preview_busy' }, current); return; }
-      if (err instanceof ChatFileAccessError) { sendPrivateJson(ctx.res, 404, { error: err.code === 'not_allowed' ? 'content_unavailable' : err.code }, current); return; }
+      if (err instanceof ChatFileAccessError) { sendPrivateJson(ctx.res, 404, { error: 'content_unavailable', ...(err.code !== 'not_allowed' && { code: err.code }) }, current); return; }
       if (err instanceof MobileLinkQueryError) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
       sendJson(ctx.res, 404, { error: 'content_unavailable' });
     }

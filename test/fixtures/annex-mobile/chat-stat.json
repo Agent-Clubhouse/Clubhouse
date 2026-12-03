@@ -30,7 +30,8 @@
     },
     "response": {
       "body": {
-        "error": "not_found"
+        "code": "not_found",
+        "error": "content_unavailable"
       },
       "status": 404
     }

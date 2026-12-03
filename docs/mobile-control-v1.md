@@ -589,7 +589,7 @@ Events over 16 MiB that carry a fact that can't be left out (a `user_message`, `
 
 ## Chat links
 
-Capabilities `chatLinks: {version:1, path, maxEntries:500, cursorParam:"cursor"}` (#3208, #3718). A link in an agent's message can name a file, a folder, or nothing. `/content` only reads files, so a folder comes back `content_unavailable` there; a missing file returns 404 `not_found`. This route says which it is, and lists a folder:
+Capabilities `chatLinks: {version:1, path, maxEntries:500, cursorParam:"cursor"}` (#3208, #3718). A link in an agent's message can name a file, a folder, or nothing. `/content` only reads files, so a folder comes back `content_unavailable` there; a missing file returns 404 `{error:"content_unavailable",code:"not_found"}`. This route says which it is, and lists a folder:
 
 `GET /api/v1/mobile/agents/{agentId}/link?href={href}`, with pinned mTLS like `/content`.
 
@@ -632,10 +632,10 @@ Extensions start with a letter. Bare names require a letter/underscore-led stem 
 two characters and an extension of 2–10 alphanumeric characters; numeric version suffixes
 are not extensions. The desktop runs its detector against this fixture.
 
-A subsequently missing `/content` target returns 404 `{error:"not_found"}`;
-refused paths retain `content_unavailable`. Missing `/link` targets retain
+A subsequently missing `/content` target returns 404 `{error:"content_unavailable",code:"not_found"}`;
+refused paths retain `content_unavailable` without a code. The legacy error stays unchanged for existing phones; newer phones branch on the additive code. Missing `/link` targets retain
 200 `type:"missing"` and add `error:"not_found"` for compatibility.
-The reserved 404 `{error:"expired"}` identifies retained deliveries removed by cleanup;
+The reserved 404 `{error:"content_unavailable",code:"expired"}` identifies retained deliveries removed by cleanup;
 retention integration is deferred to #4317. Generic refusals never claim a file is missing.
 `chat-stat.json` captures stat and missing/refused content responses.
 

@@ -2909,7 +2909,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(Object.keys(found.response.body.paths[0]).sort()).toEqual(['exists', 'kind', 'path']);
     const contentMissing = await exchange('GET', '/api/v1/mobile/agents/durable_chat/content?path=docs%2Fold.md');
     const contentRefused = await exchange('GET', '/api/v1/mobile/agents/durable_chat/content?path=%2F%2Fserver%2Fsecret');
-    expect(contentMissing.response).toEqual({ status: 404, body: { error: 'not_found' } });
+    expect(contentMissing.response).toEqual({ status: 404, body: { error: 'content_unavailable', code: 'not_found' } });
     expect(contentRefused.response).toEqual({ status: 404, body: { error: 'content_unavailable' } });
     richContent.enabled = false;
     let disabled;
