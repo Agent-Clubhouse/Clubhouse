@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 /** Main-only regular-file writer. Caller owns path selection and original-read fences. */
 import { constants, openSync, closeSync, fstatSync, fchmodSync, lstatSync } from 'fs';
 import * as fsp from 'fs/promises';
@@ -30,6 +31,7 @@ export async function replaceInstructionFileIfUnchanged(filePath: string, expect
     if (!parentsCurrent || parentsCurrent()) await fsp.rm(temp, { force: true });
   };
   const authorize = (stage: 'temporary-write' | 'replace') => {
+    assertRemoteManagementAuthority();
     if (!precondition) return;
     if (sourceCurrent && !sourceCurrent()) throw new Error('instructions_changed');
     precondition.check(stage);
@@ -62,6 +64,7 @@ export async function replaceInstructionFileIfUnchanged(filePath: string, expect
         fchmodSync(fd, before.mode & 0o777);
       } finally { closeSync(fd); }
     }
+    assertRemoteManagementAuthority();
     await fsp.rename(temp, filePath);
     return true;
   } catch (err) {

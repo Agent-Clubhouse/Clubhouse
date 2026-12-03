@@ -2652,7 +2652,7 @@ describe('saveAgentIcon', () => {
     await saveAgentIcon(PROJECT_PATH, AGENT_ID, dataUrl);
 
     const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const iconWrite = writeCalls.find((c) => String(c[0]).endsWith(`${AGENT_ID}.png`));
+    const iconWrite = writeCalls.find((c) => path.basename(String(c[0])).startsWith(`${AGENT_ID}.`) && String(c[0]).endsWith('.png'));
     expect(iconWrite).toBeDefined();
     // The written buffer should be the decoded base64, not still contain the prefix
     expect(Buffer.isBuffer(iconWrite![1])).toBe(true);
@@ -2666,7 +2666,7 @@ describe('saveAgentIcon', () => {
     await saveAgentIcon(PROJECT_PATH, AGENT_ID, dataUrl);
 
     const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const iconWrite = writeCalls.find((c) => String(c[0]).endsWith(`${AGENT_ID}.png`));
+    const iconWrite = writeCalls.find((c) => path.basename(String(c[0])).startsWith(`${AGENT_ID}.`) && String(c[0]).endsWith('.png'));
     expect(iconWrite).toBeDefined();
     expect(iconWrite![1]).toEqual(Buffer.from(base64Content, 'base64'));
   });
@@ -2678,7 +2678,7 @@ describe('saveAgentIcon', () => {
     await saveAgentIcon(PROJECT_PATH, AGENT_ID, dataUrl);
 
     const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const iconWrite = writeCalls.find((c) => String(c[0]).endsWith(`${AGENT_ID}.png`));
+    const iconWrite = writeCalls.find((c) => path.basename(String(c[0])).startsWith(`${AGENT_ID}.`) && String(c[0]).endsWith('.png'));
     expect(iconWrite).toBeDefined();
     expect(iconWrite![1]).toEqual(Buffer.from(base64Content, 'base64'));
   });
@@ -2690,7 +2690,7 @@ describe('saveAgentIcon', () => {
     await saveAgentIcon(PROJECT_PATH, AGENT_ID, dataUrl);
 
     const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const iconWrite = writeCalls.find((c) => String(c[0]).endsWith(`${AGENT_ID}.png`));
+    const iconWrite = writeCalls.find((c) => path.basename(String(c[0])).startsWith(`${AGENT_ID}.`) && String(c[0]).endsWith('.png'));
     expect(iconWrite).toBeDefined();
     expect(iconWrite![1]).toEqual(Buffer.from(base64Content, 'base64'));
   });
@@ -2698,7 +2698,7 @@ describe('saveAgentIcon', () => {
   it('updates agent icon field in agents.json', async () => {
     const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
 
-    await saveAgentIcon(PROJECT_PATH, AGENT_ID, dataUrl);
+    const filename = await saveAgentIcon(PROJECT_PATH, AGENT_ID, dataUrl);
     await flushAgentConfig(PROJECT_PATH);
 
     // Atomic write goes to a temp file — find the agents.json temp write
@@ -2706,7 +2706,7 @@ describe('saveAgentIcon', () => {
     const agentsWrite = writeCalls.find((c) => String(c[0]).includes('agents.json.tmp.'));
     expect(agentsWrite).toBeDefined();
     const agents = JSON.parse(String(agentsWrite![1]));
-    expect(agents[0].icon).toBe(`${AGENT_ID}.png`);
+    expect(agents[0].icon).toBe(filename);
   });
 });
 
@@ -3310,14 +3310,14 @@ describe('writeAgentIconFile (#2597)', () => {
     vi.mocked(fsp.unlink).mockClear();
   });
 
-  it('writes a name that follows the content and removes the older icons of that agent only', async () => {
+  it('stages a unique content-tagged image without deleting earlier images', async () => {
     vi.mocked(fsp.readdir).mockResolvedValue(['a1.png', 'a1.abc.svg', 'a11.png'] as never);
     const bytes = new Uint8Array([1, 2, 3]);
     const name = await writeAgentIconFile('a1', bytes, 'webp');
-    expect(name).toMatch(/^a1\.[0-9a-f]{12}\.webp$/);
-    expect(fsp.writeFile).toHaveBeenCalledWith(expect.stringContaining(name), bytes);
+    expect(name).toMatch(/^a1\.[0-9a-f]{12}\.[0-9a-f-]{36}\.webp$/);
+    expect(fsp.writeFile).toHaveBeenCalledWith(expect.stringContaining(name), bytes, { flag: 'wx' });
     const removed = vi.mocked(fsp.unlink).mock.calls.map(([file]) => path.basename(String(file)));
-    expect(removed.sort()).toEqual(['a1.abc.svg', 'a1.png']);
+    expect(removed).toEqual([]);
   });
 
   it('reads an icon back with the type its name says', async () => {

@@ -451,7 +451,7 @@ describe('remove', () => {
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
   });
 
-  it('filters by id and cleans up icon when project has no icon', async () => {
+  it('filters by id without claiming an unreferenced staged image', async () => {
     const store = {
       version: 1,
       projects: [
@@ -474,7 +474,7 @@ describe('remove', () => {
     const result = JSON.parse(writtenData);
     expect(result.projects).toHaveLength(1);
     expect(result.projects[0].id).toBe('proj_keep');
-    expect(vi.mocked(fsp.unlink)).toHaveBeenCalled();
+    expect(vi.mocked(fsp.unlink)).not.toHaveBeenCalled();
   });
 
   it('serializes concurrent removals to avoid resurrecting a project', async () => {
@@ -529,14 +529,13 @@ describe('remove', () => {
     await remove('proj_del');
     const result = JSON.parse(writtenData);
     expect(result.projects).toHaveLength(0);
-    // Icon file should be renamed (preserved), not deleted
-    // Note: with atomic writes, rename is called twice - once for icon preservation, once for writeStore
-    expect(vi.mocked(fsp.rename)).toHaveBeenCalled();
-    expect(vi.mocked(fsp.unlink)).not.toHaveBeenCalled();
-    // Preserved filename should use _preserved_ prefix with path hash (first rename call)
-    const renameCall = vi.mocked(fsp.rename).mock.calls[0];
-    expect(String(renameCall[0])).toContain('proj_del.png');
-    expect(String(renameCall[1])).toMatch(/_preserved_[0-9a-f]+\.png/);
+    // Preserve an independent copy; the primary may still reference the source.
+    expect(fsp.copyFile).toHaveBeenCalledWith(
+      path.join(BASE_DIR, 'project-icons', 'proj_del.png'),
+      expect.stringMatching(/_preserved_[0-9a-f]+\.[0-9a-f-]+\.png$/),
+      expect.any(Number),
+    );
+    expect(fsp.unlink).not.toHaveBeenCalled();
   });
 });
 
@@ -565,14 +564,12 @@ describe('icon preservation across close/reopen (#209)', () => {
     expect(project.icon).toContain(project.id);
     expect(project.icon).toMatch(/\.png$/);
 
-    // The preserved file should be renamed to the new project ID (first rename call)
-    expect(vi.mocked(fsp.rename)).toHaveBeenCalled();
-    // Find the rename call that restores the icon (not the atomic write rename)
-    const iconRenameCall = vi.mocked(fsp.rename).mock.calls.find((call) =>
-      String(call[0]).includes(preservedFile),
+    // Copying restoration leaves the preserved bytes for a refused registration.
+    expect(fsp.copyFile).toHaveBeenCalledWith(
+      path.join(BASE_DIR, 'project-icons', preservedFile),
+      path.join(BASE_DIR, 'project-icons', project.icon!), expect.any(Number),
     );
-    expect(iconRenameCall).toBeDefined();
-    expect(String(iconRenameCall![1])).toContain(project.id);
+    expect(fsp.unlink).not.toHaveBeenCalled();
   });
 
   it('add without preserved icon returns no icon', async () => {
@@ -687,7 +684,7 @@ describe('settings preservation across close/reopen', () => {
 
     expect(project.displayName).toBe('Workshop');
     expect(project.color).toBe('emerald');
-    expect(vi.mocked(fsp.unlink)).toHaveBeenCalledWith(sidecarPath);
+    expect(vi.mocked(fsp.unlink)).not.toHaveBeenCalledWith(sidecarPath);
   });
 
   it('re-adding different path does not pick up another path settings', async () => {
@@ -1163,7 +1160,7 @@ describe('filesystem error handling', () => {
     await expect(setIcon('proj_icon', '/missing/image.png')).rejects.toThrow('ENOENT');
   });
 
-  it('rename failure during icon preservation is silently caught', async () => {
+  it('copy failure during icon preservation is silently caught', async () => {
     const store = {
       version: 1,
       projects: [
@@ -1173,24 +1170,18 @@ describe('filesystem error handling', () => {
     mockStoreFile(store);
     vi.mocked(fsp.readdir).mockResolvedValue(['proj_rename.png'] as any);
     
-    // Mock rename to fail for icon preservation but succeed for atomic write
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dst: any) => {
-      // Atomic write rename (temp -> projects.json) should succeed
-      if (String(dst) === STORE_PATH) {
-        return Promise.resolve(undefined);
-      }
-      // Icon preservation rename should fail
-      throw new Error('EXDEV: cross-device link not permitted');
-    });
+    vi.mocked(fsp.rename).mockResolvedValue(undefined);
 
     let writtenData = '';
     vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
       // Capture JSON string writes (projects.json writes)
       if (typeof data === 'string' && data.includes('version')) writtenData = String(data);
     });
-    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
+    vi.mocked(fsp.copyFile).mockImplementation(async (source) => {
+      if (path.basename(String(source)) === 'proj_rename.png') throw new Error('EXDEV');
+    });
 
-    // remove() preserves icon via rename — failure is caught
+    // remove() preserves icon by copy — failure is caught
     await expect(remove('proj_rename')).resolves.not.toThrow();
     const result = JSON.parse(writtenData);
     expect(result.projects).toHaveLength(0);
@@ -1247,14 +1238,14 @@ describe('setIcon', () => {
     vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
 
     const filename = await setIcon('proj_si', '/tmp/icon.png');
-    expect(filename).toBe('proj_si.png');
+    expect(filename).toMatch(/^proj_si\.[0-9a-f.-]+\.png$/);
     expect(vi.mocked(fsp.copyFile)).toHaveBeenCalled();
 
     const result = JSON.parse(writtenData);
-    expect(result.projects[0].icon).toBe('proj_si.png');
+    expect(result.projects[0].icon).toBe(filename);
   });
 
-  it('removes old icon file before setting new one', async () => {
+  it('keeps the old image while staging the new one', async () => {
     const store = {
       version: 1,
       projects: [{ id: 'proj_replace', name: 'Test', path: '/test', icon: 'proj_replace.jpg' }],
@@ -1263,7 +1254,7 @@ describe('setIcon', () => {
     vi.mocked(fsp.readdir).mockResolvedValue(['proj_replace.jpg'] as any);
 
     await setIcon('proj_replace', '/tmp/new-icon.png');
-    expect(vi.mocked(fsp.unlink)).toHaveBeenCalled();
+    expect(vi.mocked(fsp.unlink)).not.toHaveBeenCalled();
     expect(vi.mocked(fsp.copyFile)).toHaveBeenCalled();
   });
 
@@ -1275,7 +1266,7 @@ describe('setIcon', () => {
     mockStoreFile(store);
 
     const filename = await setIcon('proj_ext', '/tmp/icon.webp');
-    expect(filename).toBe('proj_ext.webp');
+    expect(filename).toMatch(/^proj_ext\.[0-9a-f.-]+\.webp$/);
   });
 
   it('defaults to .png when source has no extension', async () => {
@@ -1286,7 +1277,7 @@ describe('setIcon', () => {
     mockStoreFile(store);
 
     const filename = await setIcon('proj_noext', '/tmp/icon');
-    expect(filename).toBe('proj_noext.png');
+    expect(filename).toMatch(/^proj_noext\.[0-9a-f.-]+\.png$/);
   });
 });
 
@@ -1315,7 +1306,7 @@ describe('saveCroppedIcon', () => {
     const base64Data = Buffer.from('fake-png-data').toString('base64');
     const filename = await saveCroppedIcon('proj_crop', `data:image/png;base64,${base64Data}`);
 
-    expect(filename).toBe('proj_crop.png');
+    expect(filename).toMatch(/^proj_crop\.[0-9a-f.-]+\.png$/);
     // Find the icon file write (not the JSON store write)
     const iconPath = Object.keys(writtenBuffers).find(k => k.endsWith('.png'));
     expect(iconPath).toBeDefined();
@@ -1333,7 +1324,7 @@ describe('saveCroppedIcon', () => {
     const filename = await saveCroppedIcon('proj_webp', `data:image/webp;base64,${base64Data}`);
 
     // Always saves as .png regardless of source format
-    expect(filename).toBe('proj_webp.png');
+    expect(filename).toMatch(/^proj_webp\.[0-9a-f.-]+\.png$/);
   });
 
   it('updates project icon field in store', async () => {
@@ -1352,10 +1343,10 @@ describe('saveCroppedIcon', () => {
     vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
 
     const base64Data = Buffer.from('data').toString('base64');
-    await saveCroppedIcon('proj_cropup', `data:image/png;base64,${base64Data}`);
+    const filename = await saveCroppedIcon('proj_cropup', `data:image/png;base64,${base64Data}`);
 
     const result = JSON.parse(writtenData);
-    expect(result.projects[0].icon).toBe('proj_cropup.png');
+    expect(result.projects[0].icon).toBe(filename);
   });
 });
 
@@ -1417,7 +1408,7 @@ describe('update — additional edge cases', () => {
     expect(result.projects[0].orchestrator).toBe('claude-code');
   });
 
-  it('setting icon to empty string removes it and triggers file cleanup', async () => {
+  it('setting icon to empty string clears metadata without speculative file cleanup', async () => {
     const store = {
       version: 1,
       projects: [{ id: 'proj_icon_rm', name: 'Test', path: '/test', icon: 'proj_icon_rm.png' }],
@@ -1436,7 +1427,7 @@ describe('update — additional edge cases', () => {
     await update('proj_icon_rm', { icon: '' });
     const result = JSON.parse(writtenData);
     expect(result.projects[0].icon).toBeUndefined();
-    expect(vi.mocked(fsp.unlink)).toHaveBeenCalled();
+    expect(vi.mocked(fsp.unlink)).not.toHaveBeenCalled();
   });
 
   it('setting icon to a value updates it without file cleanup', async () => {
@@ -1755,7 +1746,7 @@ describe('LB-SP-007: icon-before-JSON atomicity in remove()', () => {
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
   });
 
-  it('unlinks icon file before writing projects.json (no icon field)', async () => {
+  it('does not glob-delete unreferenced staged images when closing a project', async () => {
     const store = {
       version: 1,
       projects: [{ id: 'proj_del', name: 'Del', path: '/del' }],
@@ -1781,12 +1772,11 @@ describe('LB-SP-007: icon-before-JSON atomicity in remove()', () => {
 
     const unlinkIdx = callOrder.findIndex((s) => s.startsWith('unlink:'));
     const writeIdx = callOrder.findIndex((s) => s === 'writeFile:projects.json');
-    expect(unlinkIdx).toBeGreaterThanOrEqual(0);
+    expect(unlinkIdx).toBe(-1);
     expect(writeIdx).toBeGreaterThanOrEqual(0);
-    expect(unlinkIdx).toBeLessThan(writeIdx);
   });
 
-  it('renames (preserves) icon before writing projects.json (project has icon field)', async () => {
+  it('copies the referenced icon before closing, preserving its original bytes', async () => {
     const store = {
       version: 1,
       projects: [{ id: 'proj_del', name: 'Del', path: '/del', icon: 'proj_del.png' }],
@@ -1795,8 +1785,8 @@ describe('LB-SP-007: icon-before-JSON atomicity in remove()', () => {
     vi.mocked(fsp.readdir).mockResolvedValue(['proj_del.png'] as any);
 
     const callOrder: string[] = [];
-    vi.mocked(fsp.rename).mockImplementation(async (_src: any, _dst: any) => {
-      callOrder.push('rename');
+    vi.mocked(fsp.copyFile).mockImplementation(async (src: any) => {
+      if (path.basename(String(src)) === 'proj_del.png') callOrder.push('copy-icon');
     });
     vi.mocked(fsp.writeFile).mockImplementation(async (p: any) => {
       const basename = path.basename(String(p));
@@ -1810,7 +1800,7 @@ describe('LB-SP-007: icon-before-JSON atomicity in remove()', () => {
 
     await remove('proj_del');
 
-    const renameIdx = callOrder.findIndex((s) => s === 'rename');
+    const renameIdx = callOrder.findIndex((s) => s === 'copy-icon');
     const writeIdx = callOrder.findIndex((s) => s === 'writeFile:projects.json');
     expect(renameIdx).toBeGreaterThanOrEqual(0);
     expect(writeIdx).toBeGreaterThanOrEqual(0);
@@ -1818,13 +1808,13 @@ describe('LB-SP-007: icon-before-JSON atomicity in remove()', () => {
   });
 });
 
-describe('LB-SP-007: icon-before-JSON atomicity in update()', () => {
+describe('icon publication before safe cleanup in update()', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
   });
 
-  it('unlinks icon before writing projects.json when icon is cleared', async () => {
+  it('retains old image bytes while clearing metadata', async () => {
     const store = {
       version: 1,
       projects: [{ id: 'proj_up', name: 'Up', path: '/up', icon: 'proj_up.png' }],
@@ -1852,12 +1842,11 @@ describe('LB-SP-007: icon-before-JSON atomicity in update()', () => {
 
     const unlinkIdx = callOrder.findIndex((s) => s.startsWith('unlink:'));
     const writeIdx = callOrder.findIndex((s) => s === 'writeFile:projects.json');
-    expect(unlinkIdx).toBeGreaterThanOrEqual(0);
+    expect(unlinkIdx).toBe(-1);
     expect(writeIdx).toBeGreaterThanOrEqual(0);
-    expect(unlinkIdx).toBeLessThan(writeIdx);
   });
 
-  it('unlinks icon before writing projects.json when emoji is set', async () => {
+  it('retains old image bytes while setting an emoji', async () => {
     const store = {
       version: 1,
       projects: [{ id: 'proj_emoji', name: 'Emoji', path: '/emoji', icon: 'proj_emoji.png' }],
@@ -1885,9 +1874,8 @@ describe('LB-SP-007: icon-before-JSON atomicity in update()', () => {
 
     const unlinkIdx = callOrder.findIndex((s) => s.startsWith('unlink:'));
     const writeIdx = callOrder.findIndex((s) => s === 'writeFile:projects.json');
-    expect(unlinkIdx).toBeGreaterThanOrEqual(0);
+    expect(unlinkIdx).toBe(-1);
     expect(writeIdx).toBeGreaterThanOrEqual(0);
-    expect(unlinkIdx).toBeLessThan(writeIdx);
   });
 
   it('does not unlink icon when icon is not being cleared', async () => {
@@ -2185,19 +2173,18 @@ describe('registry shape validation (invalid data must not become an empty regis
 });
 
 describe('writeIconFile', () => {
-  it('writes a name that follows the content and removes every older icon of that project only', async () => {
+  it('stages unique content-tagged images without deleting any earlier image', async () => {
     vi.mocked(fsp.readdir).mockResolvedValue(['proj_a.png', 'proj_a.old.svg', 'proj_ab.png', '_preserved_x.png'] as never);
     const bytes = new Uint8Array([1, 2, 3]);
 
     const first = await writeIconFile('proj_a', bytes, 'jpg');
     const second = await writeIconFile('proj_a', new Uint8Array([4]), 'jpg');
 
-    expect(first).toMatch(/^proj_a\.[0-9a-f]{12}\.jpg$/);
+    expect(first).toMatch(/^proj_a\.[0-9a-f]{12}\.[0-9a-f-]{36}\.jpg$/);
     expect(second).not.toBe(first);
-    expect(fsp.writeFile).toHaveBeenCalledWith(expect.stringContaining(first), bytes);
+    expect(fsp.writeFile).toHaveBeenCalledWith(expect.stringContaining(first), bytes, { flag: 'wx' });
     const removed = vi.mocked(fsp.unlink).mock.calls.map(([file]) => path.basename(String(file)));
-    expect(removed).toContain('proj_a.png');
-    expect(removed).toContain('proj_a.old.svg');
+    expect(removed).toEqual([]);
     expect(removed).not.toContain('proj_ab.png');
     expect(removed).not.toContain('_preserved_x.png');
   });
@@ -2352,5 +2339,37 @@ describe('peekProjectsChecked (D99)', () => {
     expect(await peekProjectsChecked()).toEqual({ projects: [], readable: false });
     files({ [STORE_PATH]: errorWith('EACCES') });
     expect(await peekProjectsChecked()).toEqual({ projects: [], readable: false });
+  });
+});
+
+import { withRemoteManagementAuthority } from './remote-management-authority';
+describe('remote management registry commits', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockStoreFile({ version: 1, projects: [{ id: 'proj_remote', name: 'Original', path: path.join(os.tmpdir(), 'remote-project') }] });
+    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
+    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
+    vi.mocked(fsp.rename).mockResolvedValue(undefined);
+  });
+  it('refuses after staging and leaves an ordinary caller able to write', async () => {
+    let live = true;
+    vi.mocked(fsp.writeFile).mockImplementationOnce(async () => { live = false; });
+    await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+      () => update('proj_remote', { displayName: 'Remote' }))).rejects.toThrow('remote revoked');
+    expect(fsp.rename).not.toHaveBeenCalled();
+    await update('proj_remote', { displayName: 'Local' });
+    expect(fsp.rename).toHaveBeenCalledTimes(1);
+  });
+  it('rechecks after a Windows rename retry wait', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    let live = true;
+    vi.mocked(fsp.rename).mockImplementationOnce(async () => { live = false; throw Object.assign(new Error('sharing violation'), { code: 'EPERM' }); });
+    try {
+      await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+        () => update('proj_remote', { displayName: 'Remote' }))).rejects.toThrow('remote revoked');
+      expect(fsp.rename).toHaveBeenCalledTimes(1);
+    } finally { Object.defineProperty(process, 'platform', platform); }
   });
 });

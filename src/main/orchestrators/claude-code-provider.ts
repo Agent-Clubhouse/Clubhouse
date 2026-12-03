@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import { PassiveSessionLookup } from './passive-session-lookup';
 import type { ListModelsOptions } from './types';
 import type { SDKAssistantMessageError } from '@anthropic-ai/claude-agent-sdk';
@@ -260,6 +261,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
     const settingsPath = path.join(claudeDir, 'settings.local.json');
 
     try {
+      assertRemoteManagementAuthority();
       await fsp.mkdir(claudeDir, { recursive: true });
       await writeTerminalHooksConfig(settingsPath, hooks, isClubhouseHookEntry);
     } catch (err) {

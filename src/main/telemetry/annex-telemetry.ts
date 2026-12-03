@@ -54,6 +54,9 @@ export function routeTemplate(method: string, pattern: RegExp): Parameters<typeo
     // A single-literal group only names the handler's branch: `(details)` is the path segment `details`.
     .replace(/\(([a-z-]+)\)/g, '$1')
     .replace(/\\\//g, '/')
+    // Collapse grouped new/existing part routes after their identities have been templated.
+    .replace('managed-skills/(?:new|parts/:id)', 'managed-skills/:part')
+    .replace(/(\/managed-skills\/:part\/stages\/:id\/chunks)\\\?offset=\(\[0-9\]\+\)$/, '$1')
     .replace(/\/git\/\([^)]*\)/g, '/git/:op');
   return `${method} ${path}` as Parameters<typeof ATTR.annexRoute>[0];
 }

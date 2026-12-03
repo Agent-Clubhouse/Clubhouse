@@ -684,3 +684,82 @@ it('does not rule out the tip after a newer accepted cache replaces the uncertai
     vi.unstubAllGlobals();
   }
 });
+
+
+import { withRemoteManagementAuthority } from './remote-management-authority';
+describe('remote management native agent commits', () => {
+  it.each(['other-record', 'same-value-local-save'] as const)('retires only the refused writer and preserves %s', async local => {
+    files.set(CONFIG_PATH, JSON.stringify([AGENT_A, AGENT_B]));
+    await listDurable(PROJECT_PATH);
+    let live = true;
+    const gate = gateNextWrite();
+    const remote = withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+      () => renameDurable(PROJECT_PATH, AGENT_A.id, 'remote-name'));
+    const observed = remote.catch(error => error as Error);
+    await gate.inFlight;
+    if (local === 'other-record') await renameDurable(PROJECT_PATH, AGENT_B.id, 'local-name');
+    else await renameDurable(PROJECT_PATH, AGENT_A.id, 'remote-name');
+    live = false;
+    gate.release();
+    expect(await observed).toMatchObject({ message: 'remote revoked' });
+    await flushAgentConfig(PROJECT_PATH);
+    const saved = JSON.parse(files.get(CONFIG_PATH)!);
+    expect(saved.find((row: { id: string }) => row.id === AGENT_A.id).name).toBe(local === 'other-record' ? 'alpha' : 'remote-name');
+    expect(saved.find((row: { id: string }) => row.id === AGENT_B.id).name).toBe(local === 'other-record' ? 'local-name' : 'bravo');
+  });
+  it('does not leak a refused new record through a later unscoped flush', async () => {
+    files.set(CONFIG_PATH, JSON.stringify([AGENT_A]));
+    await listDurable(PROJECT_PATH);
+    let live = true;
+    const gate = gateNextWrite();
+    const remote = withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+      () => createDurable(PROJECT_PATH, 'remote-new', 'green', undefined, false)).catch(error => error as Error);
+    await gate.inFlight;
+    live = false;
+    gate.release();
+    expect(await remote).toMatchObject({ message: 'remote revoked' });
+    await renameDurable(PROJECT_PATH, AGENT_A.id, 'local-name');
+    await flushAgentConfig(PROJECT_PATH);
+    expect(diskIds()).toEqual([AGENT_A.id]);
+    expect((await passiveListDurable(PROJECT_PATH)).map(row => row.id)).toEqual([AGENT_A.id]);
+  });
+});
+
+
+it('restores a refused remote unregister while retaining an unrelated local edit', async () => {
+  files.set(CONFIG_PATH, JSON.stringify([AGENT_A, AGENT_B]));
+  await listDurable(PROJECT_PATH);
+  let live = true;
+  const gate = gateNextWrite();
+  const remote = withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+    () => deleteUnregister(PROJECT_PATH, AGENT_A.id)).catch(error => error as Error);
+  await gate.inFlight;
+  await renameDurable(PROJECT_PATH, AGENT_B.id, 'local-name');
+  live = false; gate.release();
+  expect(await remote).toMatchObject({ message: 'remote revoked' });
+  await flushAgentConfig(PROJECT_PATH);
+  const rows = JSON.parse(files.get(CONFIG_PATH)!);
+  expect(rows).toEqual([AGENT_A, { ...AGENT_B, name: 'local-name' }]);
+});
+
+it('preserves a local edit to an uncommitted revoked creation without silently publishing or adopting it', async () => {
+  files.set(CONFIG_PATH, JSON.stringify([AGENT_A]));
+  await listDurable(PROJECT_PATH);
+  let live = true;
+  const gate = gateNextWrite();
+  const remote = withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+    () => createDurable(PROJECT_PATH, 'remote-new', 'green', undefined, false)).catch(error => error as Error);
+  await gate.inFlight;
+  const created = (await passiveListDurable(PROJECT_PATH)).find(row => row.id !== AGENT_A.id)!;
+  await renameDurable(PROJECT_PATH, created.id, 'local-draft');
+  live = false; gate.release();
+  expect(await remote).toMatchObject({ message: 'remote revoked' });
+  expect(peekCachedDurableConfig(PROJECT_PATH, created.id)?.name).toBe('local-draft');
+  await expect(flushAgentConfig(PROJECT_PATH)).rejects.toThrow('local edits remain pending');
+  expect(diskIds()).toEqual([AGENT_A.id]);
+  // Only explicit local disposal resolves this conflict; an unrelated save cannot adopt it.
+  await deleteUnregister(PROJECT_PATH, created.id);
+  await renameDurable(PROJECT_PATH, AGENT_A.id, 'local-name');
+  await flushAgentConfig(PROJECT_PATH);
+  expect(diskIds()).toEqual([AGENT_A.id]);
+});

@@ -1314,3 +1314,21 @@ describe('isSameFolder', () => {
     expect(await isSameFolder(a, b, 'linux')).toBe(false);
   });
 });
+
+
+import { withRemoteManagementAuthority } from '../remote-management-authority';
+it('refuses later skill and MCP writes when remote restart authority ends after instructions', async () => {
+  const { setup } = await user(() => service.setupFromTemplate('builtin-template-developer-no-merge'));
+  agent.managed = setup;
+  const selected = provider();
+  const writeInstructions = selected.writeInstructions;
+  let live = true;
+  selected.writeInstructions = async (...args) => { await writeInstructions(...args); live = false; };
+  const skills = path.join(agent.worktreePath!, '.claude', 'skills');
+  fs.mkdirSync(path.join(skills, 'build'), { recursive: true });
+  fs.writeFileSync(path.join(skills, 'build', 'SKILL.md'), 'local original');
+  await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+    () => deliverManagedSetup({ service, projectPath: project, agent, provider: selected }))).rejects.toThrow('remote revoked');
+  expect(fs.readFileSync(path.join(skills, 'build', 'SKILL.md'), 'utf8')).toBe('local original');
+  expect(fs.existsSync(path.join(agent.worktreePath!, '.mcp.json'))).toBe(false);
+});

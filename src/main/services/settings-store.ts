@@ -2,6 +2,7 @@ import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { persist } from '../telemetry/persist';
+import { remoteManagementPrecondition } from './remote-management-authority';
 
 export interface LoadedSettingsSnapshot<T> {
   readonly value: Readonly<T>;
@@ -597,6 +598,7 @@ export function createSettingsStore<T>(
       return Object.freeze(cachedSettings!) as T;
     },
     save(settings: T, precondition?: SettingsCommitPrecondition) {
+      precondition = remoteManagementPrecondition(precondition);
       precondition?.check();
       // Even save-before-get must preserve an unreadable existing file.
       if (!cacheLoaded) loadSettings();
@@ -620,6 +622,7 @@ export function createSettingsStore<T>(
       return written;
     },
     update(fn: (current: T) => T, precondition?: SettingsCommitPrecondition): Promise<T> {
+      precondition = remoteManagementPrecondition(precondition);
       const result = updateLock.catch(() => {}).then(async (): Promise<T> => {
         if (precondition) { await precondition.prepare(); precondition.check(); }
         const current = store.get();

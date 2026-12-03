@@ -8,7 +8,8 @@
     "index.js",
     "binding.gyp",
     "addon.cc",
-    "build/Release/clubhouse_file_save.node"
+    "build/Release/clubhouse_file_save.node",
+    "src"
   ],
   "license": "MIT"
 }

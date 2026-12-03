@@ -1,3 +1,6 @@
+import { constants as fsConstants } from 'fs';
+import { captureIconCleanup } from './icon-cleanup';
+import { assertRemoteManagementAuthority, captureRemoteManagementAuthority } from './remote-management-authority';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -33,6 +36,7 @@ interface RepositoryImportMembership {
 
 async function getBaseDir(): Promise<string> {
   const dir = getBaseDirPath();
+  assertRemoteManagementAuthority();
   await fsp.mkdir(dir, { recursive: true });
   return dir;
 }
@@ -52,6 +56,7 @@ async function getQuarantinePath(): Promise<string> {
 
 async function getIconsDir(): Promise<string> {
   const dir = path.join(await getBaseDir(), 'project-icons');
+  assertRemoteManagementAuthority();
   await fsp.mkdir(dir, { recursive: true });
   return dir;
 }
@@ -62,25 +67,20 @@ function pathHash(dirPath: string): string {
 }
 
 /**
- * Rename a project's icon file to a path-based preserved name so it can be
+ * Copy a project's referenced icon to a unique path-based name so it can be
  * restored when the same directory is re-added as a project.
  */
-async function preserveIcon(project: Project): Promise<void> {
+async function preserveIcon(project: Project): Promise<string | undefined> {
+  if (!project.icon || path.basename(project.icon) !== project.icon) return undefined;
   const iconsDir = await getIconsDir();
+  const name = `_preserved_${pathHash(project.path)}.${randomUUID()}${path.extname(project.icon)}`;
   try {
-    const files = await fsp.readdir(iconsDir);
-    const hash = pathHash(project.path);
-    for (const file of files) {
-      if (file.startsWith(project.id + '.')) {
-        const ext = path.extname(file);
-        await fsp.rename(
-          path.join(iconsDir, file),
-          path.join(iconsDir, `_preserved_${hash}${ext}`),
-        );
-      }
-    }
+    assertRemoteManagementAuthority();
+    await fsp.copyFile(path.join(iconsDir, project.icon), path.join(iconsDir, name), fsConstants.COPYFILE_EXCL);
+    return name;
   } catch {
-    // icons dir may not exist yet
+    assertRemoteManagementAuthority();
+    return undefined;
   }
 }
 
@@ -90,27 +90,30 @@ async function preserveIcon(project: Project): Promise<void> {
  * cycle at the same path. The old ID is needed to migrate ID-keyed overrides
  * in external settings files (badge-settings, sound-settings).
  */
-async function preserveSettings(project: Project): Promise<void> {
+async function preserveSettings(project: Project, icon?: string): Promise<void> {
   const settings: Record<string, string> = {};
   // Always save the project ID so we can migrate ID-keyed overrides on restore
   settings._previousId = project.id;
+  settings._icon = icon ?? '';
   if (project.displayName) settings.displayName = project.displayName;
   if (project.color) settings.color = project.color;
   if (project.orchestrator) settings.orchestrator = project.orchestrator;
 
   const hash = pathHash(project.path);
   const filePath = path.join(await getBaseDir(), `_preserved_${hash}.json`);
+  assertRemoteManagementAuthority();
   await fsp.writeFile(filePath, JSON.stringify(settings), 'utf-8');
 }
 
 interface PreservedSettings extends Partial<Pick<Project, 'displayName' | 'color' | 'orchestrator'>> {
   _previousId?: string;
+  _icon?: string;
 }
 
 /**
  * Restore preserved settings for a project path. Returns partial project
- * fields (plus _previousId for override migration) and removes the stash
- * file. Returns empty object if none found.
+ * fields plus their exact preserved-image association. Keep the stash until
+ * later removal replaces it; a refused add must not consume earlier settings.
  */
 async function restorePreservedSettings(project: Project): Promise<PreservedSettings> {
   const hash = pathHash(project.path);
@@ -118,7 +121,6 @@ async function restorePreservedSettings(project: Project): Promise<PreservedSett
   try {
     if (!await pathExists(filePath)) return {};
     const data = JSON.parse(await fsp.readFile(filePath, 'utf-8'));
-    await fsp.unlink(filePath);
     return data;
   } catch {
     return {};
@@ -157,28 +159,26 @@ async function migrateProjectOverrides(oldId: string, newId: string, opts: { kee
 
 /**
  * Check for a preserved icon for the given project path and, if found,
- * rename it to use the new project ID. Returns the new filename or null.
+ * copy it under the new project ID. A refused add keeps the original copy.
  */
-async function restorePreservedIcon(project: Project): Promise<string | null> {
+async function restorePreservedIcon(project: Project, selected?: string): Promise<string | null> {
+  if (selected === '') return null;
   const iconsDir = await getIconsDir();
   const hash = pathHash(project.path);
   try {
-    const files = await fsp.readdir(iconsDir);
-    for (const file of files) {
-      if (file.startsWith(`_preserved_${hash}.`)) {
-        const ext = path.extname(file);
-        const newName = `${project.id}${ext}`;
-        await fsp.rename(
-          path.join(iconsDir, file),
-          path.join(iconsDir, newName),
-        );
-        return newName;
-      }
-    }
+    const files = (await fsp.readdir(iconsDir)).filter(file => file.startsWith(`_preserved_${hash}.`));
+    // New stashes name their exact copy. Legacy stashes restore only an
+    // unambiguous single image; never guess between earlier saved images.
+    const file = selected ?? (files.length === 1 ? files[0] : undefined);
+    if (!file || path.basename(file) !== file || !files.includes(file)) return null;
+    const newName = `${project.id}.${randomUUID()}${path.extname(file)}`;
+    assertRemoteManagementAuthority();
+    await fsp.copyFile(path.join(iconsDir, file), path.join(iconsDir, newName), fsConstants.COPYFILE_EXCL);
+    return newName;
   } catch {
-    // icons dir may not exist yet
+    assertRemoteManagementAuthority();
+    return null;
   }
-  return null;
 }
 
 /** Thrown when a parsed registry does not have a shape we can safely accept. */
@@ -562,6 +562,11 @@ async function writeStore(store: ProjectStoreV1, beforeCommit?: () => void): Pro
   return registryMutation(() => writeStoreInner(store, beforeCommit));
 }
 async function writeStoreInner(store: ProjectStoreV1, beforeCommit?: () => void): Promise<void> {
+  const remote = captureRemoteManagementAuthority();
+  const retirement = !!beforeCommit;
+  const original = beforeCommit;
+  if (remote) beforeCommit = () => { original?.(); remote(); };
+  beforeCommit?.();
   const storePath = await getStorePath();
   const backupPath = await getBackupPath();
 
@@ -571,6 +576,7 @@ async function writeStoreInner(store: ProjectStoreV1, beforeCommit?: () => void)
   // rotated, so invalid data can never clobber a healthy backup.
   if (await pathExists(storePath) && await isRotatableStore(storePath)) {
     try {
+      beforeCommit?.();
       await fsp.copyFile(storePath, backupPath);
     } catch {
       // Non-fatal — best-effort backup
@@ -582,12 +588,13 @@ async function writeStoreInner(store: ProjectStoreV1, beforeCommit?: () => void)
   const tmpPath = storePath + '.tmp.' + randomUUID().slice(0, 8);
   await persist.timed('projects', async () => {
     const body = JSON.stringify(store, null, 2);
-    if (beforeCommit) await fsp.writeFile(tmpPath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    beforeCommit?.();
+    if (retirement) await fsp.writeFile(tmpPath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     else await fsp.writeFile(tmpPath, body, 'utf-8');
-    // Only retirement adds these fences; ordinary registry callers retain their existing behavior.
-    const staged = beforeCommit ? retirementFileWitness(tmpPath, RETIREMENT_REGISTRY_MAX_BYTES) : undefined;
+    // Guarded callers retain their exact evidence through every native rename attempt.
+    const staged = retirement ? retirementFileWitness(tmpPath, RETIREMENT_REGISTRY_MAX_BYTES) : undefined;
     if (staged && !staged.bytes.equals(Buffer.from(body, 'utf8'))) throw new Error('Retirement registry staging changed.');
-    await renameStore(tmpPath, storePath, beforeCommit && (() => { staged!.check(); beforeCommit(); }));
+    await renameStore(tmpPath, storePath, beforeCommit && (() => { staged?.check(); beforeCommit(); }));
   });
 
   appLog('core:project-store', 'info', `Wrote ${store.projects.length} project(s) to disk`, {
@@ -899,30 +906,40 @@ async function newProject(dirPath: string): Promise<Project> {
   }
 
   // Restore a preserved icon from a previous session at this path
-  const restoredIcon = await restorePreservedIcon(project);
+  const restoredIcon = await restorePreservedIcon(project, restoredSettings._icon);
   if (restoredIcon) {
     project.icon = restoredIcon;
   }
   return project;
 }
 
+function projectIconCleanup(id: string): (() => Promise<void>) | undefined {
+  const rows = (value: unknown) => {
+    const store = value as Partial<ProjectStoreV1> | null;
+    return store?.version === 1 && Array.isArray(store.projects) && store.projects.every(isValidProject) ? store.projects : undefined;
+  };
+  return captureIconCleanup(path.join(getBaseDirPath(), 'project-icons'), id, [
+    { file: path.join(getBaseDirPath(), 'projects.json'), rows },
+    { file: path.join(getBaseDirPath(), 'projects.json.bak'), optional: true, rows },
+  ], () => !projectRegistryMutationState().pending);
+}
+
 export async function remove(id: string): Promise<void> {
   let removed: Project | undefined;
+  let cleanupIcon: (() => Promise<void>) | undefined;
   await updateProjects(async (projects: Project[]): Promise<Project[]> => {
     const removedProject = projects.find((p) => p.id === id);
     removed = removedProject;
 
     if (removedProject) {
-      await preserveSettings(removedProject);
-      if (removedProject.icon) {
-        await preserveIcon(removedProject);
-      } else {
-        await removeIconFile(id);
-      }
+      cleanupIcon = projectIconCleanup(id);
+      const preserved = removedProject.icon ? await preserveIcon(removedProject) : undefined;
+      await preserveSettings(removedProject, preserved);
     }
 
     return projects.filter((p) => p.id !== id);
   });
+  await cleanupIcon?.();
   if (removed) publishAppEvent({ type: 'project.removed', projectId: removed.id, projectPath: removed.path });
 }
 
@@ -930,20 +947,14 @@ export async function remove(id: string): Promise<void> {
 const PROJECT_AUDIT_CATALOG: Readonly<Record<string, AuditKeyFormat>> = { color: 'value', orchestrator: 'value', name: 'changed', displayName: 'changed', emoji: 'changed', icon: 'changed' };
 
 export async function update(id: string, updates: Partial<Pick<Project, 'color' | 'icon' | 'emoji' | 'name' | 'displayName' | 'orchestrator'>>): Promise<Project[]> {
-  // Determine whether the icon file should be deleted before touching projects.json.
-  // Deleting first avoids orphaned files if the process crashes between the JSON
-  // write and the filesystem unlink (icon cleared from JSON but file never removed).
-  const willClearIcon = updates.icon === '' || (updates.emoji !== undefined && updates.emoji !== '');
-  if (willClearIcon) {
-    await removeIconFile(id);
-  }
-
+  let cleanupIcon: (() => Promise<void>) | undefined;
   let auditBefore: Project | undefined;
   let auditAfter: Project | undefined;
   const updated = await updateProjects((projects) => {
     return projects.map((p) => {
       if (p.id !== id) return p;
       auditBefore = p;
+      if (updates.icon !== undefined || updates.emoji !== undefined) cleanupIcon = projectIconCleanup(id);
 
       const next = { ...p };
 
@@ -993,6 +1004,7 @@ export async function update(id: string, updates: Partial<Pick<Project, 'color' 
       return next;
     });
   });
+  await cleanupIcon?.();
   if (auditBefore && auditAfter) {
     await auditChanges('project', 'project', id, auditBefore as unknown as Record<string, unknown>, auditAfter as unknown as Record<string, unknown>, PROJECT_AUDIT_CATALOG);
   }
@@ -1000,20 +1012,12 @@ export async function update(id: string, updates: Partial<Pick<Project, 'color' 
 }
 
 export async function setIcon(projectId: string, sourcePath: string): Promise<string> {
-  await removeIconFile(projectId);
-
   const ext = path.extname(sourcePath).toLowerCase() || '.png';
-  const filename = `${projectId}${ext}`;
+  const filename = `${projectId}.${randomUUID()}${ext}`;
   const dest = path.join(await getIconsDir(), filename);
-  await fsp.copyFile(sourcePath, dest);
-
-  await updateProjects((projects) => {
-    return projects.map((p) => {
-      if (p.id !== projectId) return p;
-      return { ...p, icon: filename };
-    });
-  });
-
+  assertRemoteManagementAuthority();
+  await fsp.copyFile(sourcePath, dest, fsConstants.COPYFILE_EXCL);
+  await update(projectId, { icon: filename });
   return filename;
 }
 
@@ -1023,10 +1027,12 @@ export async function removeIconFile(projectId: string, keep?: string): Promise<
     const files = await fsp.readdir(iconsDir);
     for (const file of files) {
       if (file.startsWith(projectId + '.') && file !== keep) {
+        assertRemoteManagementAuthority();
         await fsp.unlink(path.join(iconsDir, file));
       }
     }
   } catch {
+    assertRemoteManagementAuthority();
     // icons dir may not exist yet
   }
 }
@@ -1058,36 +1064,25 @@ export async function readIconData(filename: string): Promise<string | null> {
 }
 
 /**
- * Store an image as the project's icon file and drop its old one. Returns the
- * filename for `update` to record. The name follows the content, so a window
- * can tell a new image from the old without reading it.
+ * Stage an exclusively named image for `update` to record. Referenced old
+ * images stay intact until the metadata commit and backup rotation finish.
  */
 export async function writeIconFile(projectId: string, bytes: Uint8Array, extension: string): Promise<string> {
   const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 12);
-  const filename = `${projectId}.${hash}.${extension}`;
+  const filename = `${projectId}.${hash}.${randomUUID()}.${extension}`;
   const iconsDir = await getIconsDir();
-  await fsp.writeFile(path.join(iconsDir, filename), bytes);
-  await removeIconFile(projectId, filename);
+  assertRemoteManagementAuthority();
+  await fsp.writeFile(path.join(iconsDir, filename), bytes, { flag: 'wx' });
+  // Old images remain until the referencing metadata has committed.
+
   return filename;
 }
 
 /** Save a cropped PNG data URL as the project icon. Returns the filename. */
 export async function saveCroppedIcon(projectId: string, dataUrl: string): Promise<string> {
-  await removeIconFile(projectId);
-
-  const filename = `${projectId}.png`;
-  const dest = path.join(await getIconsDir(), filename);
-
   const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, '');
-  await fsp.writeFile(dest, Buffer.from(base64, 'base64'));
-
-  await updateProjects((projects) => {
-    return projects.map((p) => {
-      if (p.id !== projectId) return p;
-      return { ...p, icon: filename };
-    });
-  });
-
+  const filename = await writeIconFile(projectId, Buffer.from(base64, 'base64'), 'png');
+  await update(projectId, { icon: filename });
   return filename;
 }
 

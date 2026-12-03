@@ -17,6 +17,7 @@ import type { HumanGroupRolesView } from '../../src/shared/human-group-roles';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../src/shared/annex-binary-limits';
 import { ControlBulkLane } from '../../src/main/services/annex-control-bulk';
 import type { RemoteFileRequest, RemoteFileChunk, RemoteSaveDisposition, RemoteFileResults } from '../../src/shared/annex-files';
+import { nativeLinuxSyscalls } from '../../src/main/services/linux-staged-file-io';
 
 type Status = ReturnType<InventoryPeer['status']>;
 
@@ -278,9 +279,13 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(rest.data, 'base64')]).toString('utf8')).toBe('original é\n');
       expect(rest.eof).toBe(true); expect(rest.version).toBe(first.version);
       const eligibility = await call<RemoteFileResults['saveCheck']>({ op: 'saveCheck', path: file });
-      if (process.platform !== 'darwin') {
+      const linuxNative = process.platform === 'linux' && !!nativeLinuxSyscalls();
+      // Unit shards install without building the owned add-on. A required-native job must
+      // fail if it is missing; a complete Linux backend exercises the save transport below.
+      if (process.env.CLUBHOUSE_REQUIRE_LINUX_NATIVE_SAVE === '1') expect(linuxNative).toBe(true);
+      if (process.platform !== 'darwin' && !linuxNative) {
         const reason = process.platform === 'win32' ? 'unsupported_windows_native_save_guarantees'
-          : process.platform === 'linux' ? 'unsupported_linux_metadata_visibility' : 'unsupported_metadata_inspection_on_this_platform';
+          : process.platform === 'linux' ? 'unsupported_linux_native_save_backend' : 'unsupported_metadata_inspection_on_this_platform';
         expect(eligibility).toMatchObject({ supported: false, reason });
         const unchanged = await call<RemoteFileChunk>({ op: 'read', path: file });
         expect(Buffer.from(unchanged.data, 'base64').toString('utf8')).toBe('original é\n');

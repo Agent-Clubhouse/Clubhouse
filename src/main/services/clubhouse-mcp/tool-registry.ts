@@ -6,6 +6,7 @@ import { withLocalCausalCall } from '../dispatcher-federation-local-work';
 
 import { randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { assertRemoteManagementAuthority } from '../remote-management-authority';
 import { withSettingsSurface } from '../settings-audit';
 import type { McpToolAnnotations, McpToolDefinition, McpToolResult, McpBinding, BindingTargetKind, ConnectionToolCatalog } from './types';
 import { isToolGrantPassThrough, toolGrantDeclarations, type ToolGrant } from './tool-grants';
@@ -1040,6 +1041,7 @@ export async function callTool(
       if ('refusal' in outcome) return outcome.refusal;
       approval = outcome.approval;
     }
+    assertRemoteManagementAuthority();
     return approvedCall.run({
       key: callKey(agentId, toolName, args),
       approval,

@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from '../remote-management-authority';
 import { hasExecutionPolicy } from '../../../shared/execution-policy';
 /**
  * Delivery for Clubhouse-managed agents (#2896). At each session start the
@@ -212,8 +213,11 @@ function insideDir(dir: string, rel: string): string {
 async function moveAside(dir: string, backupRoot: string | undefined): Promise<void> {
   if (!backupRoot) throw new Error(`a folder Clubhouse didn't write is in the way: ${path.basename(dir)}`);
   const target = path.join(backupRoot, `${path.basename(dir)}-${Date.now()}`);
+  assertRemoteManagementAuthority();
   await fsp.mkdir(backupRoot, { recursive: true });
+  assertRemoteManagementAuthority();
   await fsp.cp(dir, target, { recursive: true });
+  assertRemoteManagementAuthority();
   await fsp.rm(dir, { recursive: true, force: true });
   appLog('core:managed', 'info', 'Moved a skill folder Clubhouse did not write out of the way', { meta: { folder: path.basename(dir) } });
 }
@@ -342,8 +346,10 @@ async function removePreviousManagedSkills(worktree: string, provider: Orchestra
       // Only a plain folder name in the manifest: never the folder itself or anything outside it.
       if (!name || name !== path.basename(name) || name === '.' || name === '..') continue;
       if (committed.has(name.toLowerCase())) continue;
+      assertRemoteManagementAuthority();
       await fsp.rm(insideDir(root, name), { recursive: true, force: true });
     }
+    assertRemoteManagementAuthority();
     await fsp.rm(path.join(root, SKILLS_MANIFEST), { force: true });
   }
 }
@@ -434,6 +440,7 @@ async function writeSkills(worktree: string, provider: OrchestratorProvider, ski
   await removePreviousManagedSkills(worktree, provider);
   const conv = provider.conventions;
   const root = path.join(worktree, skillsFolderOf(conv));
+  assertRemoteManagementAuthority();
   await fsp.mkdir(root, { recursive: true });
   // A linked skills folder (or .claude) leads outside the agent's folder: nothing is moved out of it (D48).
   const safeToMove = await insideWithoutLinks(worktree, root);
@@ -447,6 +454,7 @@ async function writeSkills(worktree: string, provider: OrchestratorProvider, ski
     if (current.includes(name) || projectOwn.has(name)) continue;
     // One Clubhouse wrote that the project has since committed is the project's now; when git can't say, it stays.
     if (tracked.ok === false || tracked.names.has(name.toLowerCase())) continue;
+    assertRemoteManagementAuthority();
     await fsp.rm(insideDir(root, name), { recursive: true, force: true });
   }
   for (const skill of delivered) {
@@ -458,16 +466,21 @@ async function writeSkills(worktree: string, provider: OrchestratorProvider, ski
       await moveAside(dir, backupRoot);
     }
     // Replace the folder whole, so a file removed from the skill doesn't linger.
+    assertRemoteManagementAuthority();
     await fsp.rm(dir, { recursive: true, force: true });
+    assertRemoteManagementAuthority();
     await fsp.mkdir(dir, { recursive: true });
     for (const file of skill.content.files) {
       const target = insideDir(dir, file.path);
+      assertRemoteManagementAuthority();
       await fsp.mkdir(path.dirname(target), { recursive: true });
       const data = file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : file.content;
+      assertRemoteManagementAuthority();
       await fsp.writeFile(target, data);
-      if (file.executable && process.platform !== 'win32') await fsp.chmod(target, 0o755);
+      if (file.executable && process.platform !== 'win32') { assertRemoteManagementAuthority(); await fsp.chmod(target, 0o755); }
     }
   }
+  assertRemoteManagementAuthority();
   await fsp.writeFile(path.join(root, SKILLS_MANIFEST), JSON.stringify({ skills: current }, null, 2), 'utf-8');
   // Exactly its skills: anything else here would load too, so it moves to app data (D48).
   if (backupRoot) {
@@ -640,17 +653,22 @@ async function replaceClubhouseExcludes(worktree: string, settingsFile: string, 
     if (next.length > 0) settings.claudeMdExcludes = next;
     else delete settings.claudeMdExcludes;
     if (Object.keys(settings).length === 0 && createdFile) {
+      assertRemoteManagementAuthority();
       await fsp.rm(file, { force: true });
     } else {
+      assertRemoteManagementAuthority();
       await fsp.mkdir(path.dirname(file), { recursive: true });
+      assertRemoteManagementAuthority();
       await fsp.writeFile(file, JSON.stringify(settings, null, 2), 'utf-8');
     }
   }
   const manifestFile = path.join(worktree, EXCLUDES_MANIFEST);
   if (added.length > 0) {
     const record: ExcludesManifest = { settingsFile, entries: added, ...(createdFile && { createdFile: true }) };
+    assertRemoteManagementAuthority();
     await fsp.writeFile(manifestFile, JSON.stringify(record, null, 2), 'utf-8');
   } else {
+    assertRemoteManagementAuthority();
     await fsp.rm(manifestFile, { force: true });
   }
   return true;
@@ -664,6 +682,7 @@ async function replaceClubhouseExcludes(worktree: string, settingsFile: string, 
 export async function removeManagedClaudeExcludes(worktree: string): Promise<void> {
   const manifest = await readExcludesManifest(worktree);
   if (!manifest) {
+    assertRemoteManagementAuthority();
     await fsp.rm(path.join(worktree, EXCLUDES_MANIFEST), { force: true });
     return;
   }
@@ -754,8 +773,10 @@ async function writeMcpFile(worktree: string, provider: OrchestratorProvider, se
   const conv = provider.conventions;
   if (conv.settingsFormat === 'toml') return;
   const file = path.join(worktree, conv.mcpConfigFile);
+  assertRemoteManagementAuthority();
   await fsp.mkdir(path.dirname(file), { recursive: true });
   // The live Clubhouse bridge is injected after this, into the same file.
+  assertRemoteManagementAuthority();
   await fsp.writeFile(file, JSON.stringify({ mcpServers: servers }, null, 2), 'utf-8');
 }
 
@@ -859,6 +880,7 @@ export async function deliverManagedSetup(params: {
     else {
       // Codex writes AGENTS.md whole, as it always has. An AGENTS.md from an Antigravity start is checked first (#3792).
       if (provider.id === CODEX_ID) await keepTextBesideAntigravityBlock(agent.id, worktree);
+      assertRemoteManagementAuthority();
       await provider.writeInstructions(worktree, instructions);
     }
     projectOwn = await writeSkills(worktree, provider, resolved.skills, params.backupRoot);

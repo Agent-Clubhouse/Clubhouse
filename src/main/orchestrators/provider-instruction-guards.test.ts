@@ -131,3 +131,25 @@ it('keeps guarded successful replacements at the original mode', async () => {
   expect(await provider.replaceInstructionsIfUnchanged(root, 'old', 'new', guard())).toBe(true);
   expect((await actual.stat(path.join(root, 'CLAUDE.md'))).mode & 0o777).toBe(0o640);
 });
+
+import { withRemoteManagementAuthority } from '../services/remote-management-authority';
+it('refuses an ordinary instruction write after directory preparation if remote authority ends', async () => {
+  const selected = path.join(root, 'CLAUDE.md');
+  await actual.writeFile(selected, 'original');
+  let live = true;
+  vi.mocked(fs.mkdir).mockImplementationOnce(async (...args) => { const result = await actual.mkdir(...args); live = false; return result; });
+  await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+    () => provider.writeInstructions(root, 'remote'))).rejects.toThrow('remote revoked');
+  expect(await actual.readFile(selected, 'utf8')).toBe('original');
+  expect(fs.writeFile).not.toHaveBeenCalled();
+});
+it('refuses instruction replacement after staging without changing the existing content checks', async () => {
+  const selected = path.join(root, 'CLAUDE.md');
+  await actual.writeFile(selected, 'original');
+  let live = true;
+  vi.mocked(fs.writeFile).mockImplementationOnce(async (...args) => { await actual.writeFile(...args); live = false; });
+  await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+    () => provider.replaceInstructionsIfUnchanged(root, 'original', 'remote'))).rejects.toThrow('remote revoked');
+  expect(await actual.readFile(selected, 'utf8')).toBe('original');
+  expect(fs.rename).not.toHaveBeenCalled();
+});

@@ -1,3 +1,4 @@
+import { captureRemoteManagementAuthority, RemoteManagementAuthorityError, withRemoteManagementAuthority } from '../remote-management-authority';
 import * as providerRecoveryState from '../provider-recovery';
 import { getProviderRecovery } from '../provider-recovery';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -154,6 +155,41 @@ describe('chat spawn', () => {
     expect(observed).not.toHaveBeenCalled();
     expect(getAgentRuntime(params.agentId)).toBeUndefined();
   });
+  it('retains the remote creation fence across preparation, even though the accepted runtime is independent', async () => {
+    const driver = new FakeChatDriver(); registerChatDriver(driver);
+    mode.value = { mode: 'chat', driver: driver.id };
+    let live = true;
+    vi.spyOn(driver, 'probe').mockImplementationOnce(async () => { await Promise.resolve(); live = false; return { handshakeOk: true, capabilities: driver.capabilities }; });
+    const started = vi.spyOn(driver, 'start');
+    await expect(withRemoteManagementAuthority(() => { if (!live) throw new RemoteManagementAuthorityError(); },
+      () => tryStartChatAgent(params, provider, undefined, null))).rejects.toThrow('No further management effect');
+    expect(started).not.toHaveBeenCalled();
+  });
+  it('independent review: remote chat preparation does not reach MCP injection after revocation', async () => {
+    const driver = new FakeChatDriver(); registerChatDriver(driver);
+    mode.value = { mode: 'chat', driver: driver.id };
+    let live = true;
+    vi.spyOn(driver, 'probe').mockImplementationOnce(async () => { await Promise.resolve(); live = false; return { handshakeOk: true, capabilities: driver.capabilities }; });
+    await expect(withRemoteManagementAuthority(() => { if (!live) throw new RemoteManagementAuthorityError(); }, () => tryStartChatAgent(params, provider, undefined, null))).rejects.toThrow('No further management effect');
+    expect(injectClubhouseMcp).not.toHaveBeenCalled();
+  });
+
+  it('lets an accepted chat own its events and later clear without inheriting the old remote scope', async () => {
+    const driver = new FakeChatDriver(); registerChatDriver(driver);
+    mode.value = { mode: 'chat', driver: driver.id };
+    const start = driver.start.bind(driver);
+    let release!: () => void, later: Promise<unknown> | undefined;
+    const event = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(driver, 'start').mockImplementationOnce(async (...args) => {
+      later = event.then(() => captureRemoteManagementAuthority());
+      return start(...args);
+    });
+    await withRemoteManagementAuthority(() => {}, () => tryStartChatAgent({ ...params, mission: undefined }, provider, undefined, null));
+    release(); expect(await later).toBeUndefined();
+    await getAgentRuntime(params.agentId)!.clearContext();
+    expect(driver.sessions).toHaveLength(2);
+  });
+
   it.each(['probe', 'mcp', 'transcript', 'bridge'] as const)('refuses driver and CLI fallback when strict authority changes during %s preparation', async (stage) => {
     const driver = new FakeChatDriver();
     const fallback = new FakeChatDriver('claude_agent_sdk');

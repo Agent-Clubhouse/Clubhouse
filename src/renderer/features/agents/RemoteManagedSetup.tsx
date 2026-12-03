@@ -1,4 +1,5 @@
 import { ManagedPartField } from './RemoteManagedParts';
+import { ManagedSkillField } from './RemoteManagedSkillParts';
 import type { ManagedPartAction } from '../../../shared/remote-managed-parts';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '../../components/Button';
@@ -11,8 +12,8 @@ import { useRemoteHumanLifetime, remoteHumanLifetime } from '../actions/remoteHu
 import { describeReceipt, describeRefusal, ReviewedOperationError, runReviewedOperation } from '../remote/reviewed-operation';
 
 /** Local draft only. Choices and names come exclusively from the selected host library. */
-export function ManagedSetupDraft({ source, scopeId, active, busy, onDirty, onSave, onEditBlock }: {
-  source: ManagedSetupView; scopeId: string; active: boolean; busy: boolean; onDirty(value: boolean): void; onSave(setup: ManagedSetupSelection, revision: string): void; onEditBlock?(id?: string): void;
+export function ManagedSetupDraft({ source, scopeId, active, busy, onDirty, onSave, onEditBlock, onEditSkill }: {
+  source: ManagedSetupView; scopeId: string; active: boolean; busy: boolean; onDirty(value: boolean): void; onSave(setup: ManagedSetupSelection, revision: string): void; onEditBlock?(id?: string): void; onEditSkill?(id?: string): void;
 }) {
   const identity = JSON.stringify([scopeId, active, source.revision]);
   const owner = useRef({ identity, token: Symbol() });
@@ -35,6 +36,7 @@ export function ManagedSetupDraft({ source, scopeId, active, busy, onDirty, onSa
       return <fieldset key={key} disabled={disabled}><legend>{({ blocks: 'Instruction blocks', skills: 'Managed skills', mcps: 'Managed MCP servers' })[key]}</legend>
         <ol>{ids.map((id, position) => <li key={`${id}:${position}`} className="flex items-center gap-2">
           {key === 'blocks' && onEditBlock && <Button kind="quiet" disabled={disabled || dirty} onClick={() => onEditBlock(id)}>Edit block</Button>}
+          {key === 'skills' && onEditSkill && <Button kind="quiet" disabled={disabled || dirty} onClick={() => onEditSkill(id)}>Edit skill</Button>}
           <span>{candidates.find(p => p.id === id)?.name ?? `Unavailable part (${id})`}</span>
           {key === 'blocks' && <><Button kind="quiet" disabled={disabled || position === 0} aria-label={`Move block ${position + 1} up`} onClick={() => { const next = [...ids]; [next[position - 1], next[position]] = [next[position], next[position - 1]]; update({ ...value, [key]: next }); }}>Up</Button>
             <Button kind="quiet" disabled={disabled || position === ids.length - 1} aria-label={`Move block ${position + 1} down`} onClick={() => { const next = [...ids]; [next[position + 1], next[position]] = [next[position], next[position + 1]]; update({ ...value, [key]: next }); }}>Down</Button></>}
@@ -43,10 +45,12 @@ export function ManagedSetupDraft({ source, scopeId, active, busy, onDirty, onSa
         {candidates.filter(p => !ids.includes(p.id)).map(p => <span key={p.id} className="inline-flex gap-2">
           <Button kind="quiet" disabled={disabled} onClick={() => update({ ...value, [key]: [...ids, p.id] })}>Add {p.name}</Button>
           {key === 'blocks' && onEditBlock && <Button kind="quiet" disabled={disabled || dirty} onClick={() => onEditBlock(p.id)}>Inspect {p.name}</Button>}
+          {key === 'skills' && onEditSkill && <Button kind="quiet" disabled={disabled || dirty} onClick={() => onEditSkill(p.id)}>Inspect {p.name}</Button>}
         </span>)}
       </fieldset>;
     })}
     {onEditBlock && <Button kind="quiet" disabled={disabled || dirty} onClick={() => onEditBlock()}>Write a new block</Button>}
+    {onEditSkill && <Button kind="quiet" disabled={disabled || dirty} onClick={() => onEditSkill()}>Write a new skill</Button>}
     <Button disabled={disabled || !dirty} onClick={() => { if (active && !busy && owner.current.token === token) onSave(value, source.revision); }}>Save managed setup</Button>
     <Button kind="quiet" disabled={disabled || !dirty} onClick={() => { setDraft(undefined); onDirty(false); }}>Discard managed setup</Button>
   </div>;
@@ -83,7 +87,7 @@ export function ManagedSetupField({ host, target, generation, connected, disable
   const [blockedToken, setBlockedToken] = useState<symbol>();
   const [failedToken, setFailedToken] = useState<symbol>();
   const [dirty, setDirty] = useState(false);
-  const [partDirty, setPartDirty] = useState(false), [partBusy, setPartBusy] = useState(false), [editingPart, setEditingPart] = useState<Owned<{ partId?: string }>>();
+  const [partDirty, setPartDirty] = useState(false), [partBusy, setPartBusy] = useState(false), [editingPart, setEditingPart] = useState<Owned<{ partId?: string; kind?: 'skill' }>>();
   const [error, setError] = useState<Owned<string>>(), [notice, setNotice] = useState<Owned<string>>();
   const [intent, setIntent] = useState<Owned<ManagedSetupIntent>>();
   const selected = source?.token === token ? source.value : undefined, original = intent?.token === token ? intent.value : undefined;
@@ -148,12 +152,14 @@ export function ManagedSetupField({ host, target, generation, connected, disable
       if (live(t)) setError({ token: t, value: 'The original setup outcome is unavailable. Nothing was sent again.' });
     } finally { if (live(t)) { setBusyToken(undefined); } }
   };
+  const PartEditor = editingPart?.value.kind === 'skill' ? ManagedSkillField : ManagedPartField;
   return <section aria-label="Host setup" className="space-y-3 mt-5">
     <h3 className="text-sm font-medium">Managed setup on the host</h3>
     {!connected ? <p className="text-xs text-ctp-subtext0">Reconnect and read setup from the selected host.</p>
       : !selected ? <p className="text-xs text-ctp-subtext0">{failedToken === token ? 'Managed setup is unavailable for this host or agent. This Builder is available for existing managed agents on hosts that offer it.' : 'Reading complete setup from the host…'}</p> : null}
     {selected && connected && <ManagedSetupDraft key={selected.serial} source={selected.data}
-      scopeId={identity} active={live(token)} busy={busy || disabled || pending || partBusy || partDirty || blockedToken === token} onDirty={setDirty} onSave={(setup, revision) => { void apply(setup, revision); }} onEditBlock={id => { if (!dirty && !partBusy && !partDirty && live(token)) setEditingPart({ token, value: id ? { partId: id } : {} }); }} />}
+      scopeId={identity} active={live(token)} busy={busy || disabled || pending || partBusy || partDirty || blockedToken === token} onDirty={setDirty} onSave={(setup, revision) => { void apply(setup, revision); }} onEditBlock={id => { if (!dirty && !partBusy && !partDirty && live(token)) setEditingPart({ token, value: id ? { partId: id } : {} }); }}
+      onEditSkill={id => { if (!dirty && !partBusy && !partDirty && live(token)) setEditingPart({ token, value: { kind: 'skill', ...(id && { partId: id }) } }); }} />}
     {selected && blockedToken === token && !pending && !busy && <p className="text-xs text-ctp-subtext0">Read current setup before choosing another change.</p>}
     <div className="flex gap-2">
       <Button kind="quiet" disabled={!connected || busy || partBusy || partDirty} onClick={() => {
@@ -163,15 +169,15 @@ export function ManagedSetupField({ host, target, generation, connected, disable
       {pending && <Button kind="quiet" disabled={!connected || busy} onClick={() => { void checkOriginal(); }}>Check original setup outcome</Button>}
     </div>
     {editingPart?.token === token && selected && connected && <>
-      <ManagedPartField host={host} target={{ ...target, ...editingPart.value }} generation={generation} connected={connected} current={() => live(token)}
+      <PartEditor host={host} target={{ ...target, ...(editingPart.value.partId && { partId: editingPart.value.partId }) }} generation={generation} connected={connected} current={() => live(token)}
         disabled={disabled || busy || pending || dirty} onDirty={setPartDirty} onBusy={setPartBusy} onSaved={(action: ManagedPartAction, id: string) => {
           if (!live(token)) return;
-          if (action === 'create' || action === 'fork') setEditingPart({ token, value: { partId: id } });
+          if (action === 'create' || action === 'fork') setEditingPart({ token, value: { ...(editingPart.value.kind && { kind: editingPart.value.kind }), partId: id } });
           else if (action === 'back_to_shared') setEditingPart(undefined);
           const t = token; setBusyToken(t);
           void load(t).finally(() => { if (live(t)) setBusyToken(undefined); });
         }} />
-      <Button kind="quiet" disabled={partBusy || partDirty} onClick={() => { setEditingPart(undefined); }}>Close block editor</Button>
+      <Button kind="quiet" disabled={partBusy || partDirty} onClick={() => { setEditingPart(undefined); }}>{editingPart.value.kind === 'skill' ? 'Close skill editor' : 'Close block editor'}</Button>
     </>}
     {error?.token === token && <p role="alert" className="text-xs text-ctp-error">{error.value}</p>}
     {notice?.token === token && <p role="status" className="text-xs text-ctp-subtext0">{notice.value}</p>}

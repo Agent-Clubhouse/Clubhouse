@@ -72,6 +72,16 @@ export interface RemoteFileResults {
 
 /** Bounded platform diagnostics for editor notices and save refusals. Unknown host reasons keep legacy wording. */
 export function remoteLargeSaveUnavailableReason(reason: string | undefined): string {
+  if (reason === 'unsupported_linux_native_save_backend') return 'This Linux host has no compatible native large-save backend';
+  if (reason === 'unsupported_linux_no_follow_path') return 'A Linux file path component cannot be safely opened without following links';
+  if (reason === 'unsupported_linux_inode_identity') return 'This Linux filesystem cannot provide a stable native file identity';
+  if (reason === 'unsupported_linux_metadata_capture_failed') return 'The Linux host could not read all visible file permissions and attributes';
+  if (reason === 'unsupported_linux_metadata_restore_failed' || reason === 'unsupported_linux_metadata_restore_mismatch') return 'The Linux host could not preserve every visible permission and attribute';
+  if (reason === 'unsupported_linux_file_flags') return 'The Linux host could not verify or preserve the native flags and inode policy for this file';
+  if (reason === 'unsupported_linux_native_filesystem') return 'This Linux filesystem cannot provide the required native save guarantees';
+  if (reason === 'unsupported_linux_access_denied') return 'The Linux host was denied the access needed to preserve this file';
+  if (reason === 'linux_staging_disk_full') return 'The Linux host has no available staging space';
+  if (reason === 'linux_native_io_failed') return 'The Linux host could not safely complete native file I/O';
   if (reason === 'unsupported_linux_metadata_visibility') return 'This Linux host cannot verify all file permissions and attributes needed for a safe large save';
   if (reason === 'unsupported_windows_native_save_guarantees') return 'This Windows host cannot yet verify file identity, preserve security metadata, and confirm durable large-save publication';
   return reason ?? 'host capability unavailable';

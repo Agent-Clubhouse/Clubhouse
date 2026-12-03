@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
@@ -564,6 +565,7 @@ export async function writeTerminalHooksConfig(
   });
   const merged = { ...settings, hooks: mergedHooks };
   if (!isDeepStrictEqual(settings, merged)) {
+    assertRemoteManagementAuthority();
     await fsp.writeFile(filePath, JSON.stringify(merged, null, 2), 'utf-8');
   }
 }

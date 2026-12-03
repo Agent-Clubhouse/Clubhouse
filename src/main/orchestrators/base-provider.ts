@@ -1,3 +1,4 @@
+import { assertRemoteManagementAuthority, captureRemoteManagementAuthority } from '../services/remote-management-authority';
 import { constants } from 'fs';
 import { replaceInstructionFileIfUnchanged } from './instruction-file-replace';
 import { createInstructionsExclusively, captureInstructionParents } from './instruction-file-create';
@@ -203,9 +204,17 @@ export abstract class BaseProvider implements OrchestratorProvider {
   /** Write project instructions to the conventional file location */
   async writeInstructions(worktreePath: string, content: string, precondition?: InstructionCreationPrecondition): Promise<void> {
     const filePath = this.getInstructionsPath(worktreePath);
-    if (precondition) return createInstructionsExclusively(worktreePath, filePath, content, precondition);
+    const remote = captureRemoteManagementAuthority();
+    remote?.();
+    if (precondition) {
+      const original = precondition;
+      const guarded = remote ? { prepare: async () => { await original.prepare(); remote(); }, check: (stage: 'directory' | 'create') => { original.check(stage); remote(); } } : original;
+      return createInstructionsExclusively(worktreePath, filePath, content, guarded);
+    }
     const dir = path.dirname(filePath);
+    assertRemoteManagementAuthority();
     await fsp.mkdir(dir, { recursive: true });
+    assertRemoteManagementAuthority();
     await fsp.writeFile(filePath, content, 'utf-8');
   }
 

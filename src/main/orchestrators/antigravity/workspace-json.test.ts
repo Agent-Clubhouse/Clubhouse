@@ -344,3 +344,41 @@ describe('receipt store (QA B1)', () => {
     expect(await read()).toBe(USER_HOOKS);
   });
 });
+
+import { withRemoteManagementAuthority } from '../../services/remote-management-authority';
+it('restores the original moved bytes after remote revocation before publishing replacement bytes', async () => {
+  await write(USER_HOOKS);
+  store = fileReceiptStore(() => path.join(home, 'remote-receipts.json'));
+  setAntigravityReceiptStore(store);
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  let live = true, moved = false;
+  vi.mocked(fsp.open).mockImplementation(async (...args) => {
+    const handle = await actual.open(...args);
+    if (path.basename(String(args[0])).startsWith(`.${path.basename(file)}.prev.`)) { moved = true; live = false; }
+    return handle;
+  });
+  await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+    () => insertOwnedMember(worktree, path.join('.agents', 'hooks.json'), { ...HOOK, valueJsonText: VALUE }, opts())))
+    .rejects.toMatchObject({ code: 'write_failed', message: expect.stringContaining('earlier contents are back in place') });
+  expect(moved).toBe(true);
+  expect(await read()).toBe(USER_HOOKS);
+  expect(await store.get(file)).toBeUndefined();
+  expect(await fsp.readdir(path.dirname(file))).toEqual([path.basename(file)]);
+  expect(await fileReceiptStore(() => path.join(home, 'remote-receipts.json')).get(file)).toBeUndefined();
+}, 30_000);
+
+it('records a completed provider-file publication durably even if the remote link retires just after it', async () => {
+  await write(USER_HOOKS);
+  store = fileReceiptStore(() => path.join(home, 'remote-receipts.json'));
+  setAntigravityReceiptStore(store);
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  let live = true;
+  vi.mocked(fsp.link).mockImplementationOnce(async (...args) => { await actual.link(...args); live = false; });
+  await withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+    () => insertOwnedMember(worktree, path.join('.agents', 'hooks.json'), { ...HOOK, valueJsonText: VALUE }, opts()));
+  expect(live).toBe(false);
+  expect(await read()).toContain(`"clubhouse-status": ${VALUE}`);
+  const committed = await fileReceiptStore(() => path.join(home, 'remote-receipts.json')).get(file);
+  expect(committed?.pending).toBeUndefined();
+  expect(committed?.committed.members[slotOf(HOOK.container, HOOK.key)]).toBeDefined();
+}, 30_000);

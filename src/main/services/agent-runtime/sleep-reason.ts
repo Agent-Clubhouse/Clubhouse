@@ -1,3 +1,4 @@
+import { outsideRemoteManagementCall } from '../remote-management-authority';
 /**
  * Why a durable agent went to sleep (#2104): an idle timeout, a Stop, another
  * agent's sleep_agent, or the CLI exiting on its own. Saved on the agent's
@@ -45,7 +46,7 @@ export async function recordSleep(projectPath: string, agentId: string, info: Ag
   appLog('core:agent', 'info', 'Agent went to sleep', { meta: { agentId, ...info } });
   broadcastToAllWindows(IPC.AGENT.AGENT_SLEEP_REASON, agentId, info);
   try {
-    await updateDurableConfig(projectPath, agentId, { lastSleep: info });
+    await outsideRemoteManagementCall(() => updateDurableConfig(projectPath, agentId, { lastSleep: info }));
   } catch (err) {
     // telemetry-exempt: bookkeeping; the renderer already has the reason for this session.
     appLog('core:agent', 'warn', 'Failed to save sleep reason', {

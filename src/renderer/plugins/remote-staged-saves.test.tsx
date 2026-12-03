@@ -158,16 +158,17 @@ it('keeps an unsupported-ownership large draft dirty without upload or publicati
 });
 
 it.each([
-  ['linux', 'This Linux host cannot verify all file permissions and attributes'],
-  ['win32', 'This Windows host cannot yet verify file identity, preserve security metadata'],
-] as const)('keeps a refused %s large-save draft dirty and sends no mutation', async (platform, message) => {
+  ['linux', 'unsupported_linux_native_save_backend', 'This Linux host has no compatible native large-save backend'],
+  ['win32', 'unsupported_windows_native_save_guarantees', 'This Windows host cannot yet verify file identity, preserve security metadata'],
+] as const)('keeps a refused %s large-save draft dirty and sends no mutation', async (platform, reason, message) => {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal') });
+  saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), linuxBackend: null });
   try {
     Object.defineProperty(process, 'platform', { ...descriptor, value: platform });
+    expect(await saves.operation(target, { op: 'saveCheck' }, 'paired-host-target', async () => {})).toMatchObject({ supported: false, reason });
     const api = mount();
     await waitFor(() => expect(onSave).toBeTypeOf('function'));
-    expect(screen.getByRole('note')).toHaveTextContent(message);
+    await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent(message));
     const tab = fileState.getTabByPath('draft.txt')!;
     act(() => { setDraft!(draft); fileState.setTabDirty(tab.id, true); });
     let outcome: boolean | undefined;

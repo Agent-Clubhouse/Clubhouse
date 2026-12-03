@@ -4,18 +4,20 @@ import { getAgentRuntime } from './agent-runtime';
 import { federationTurnOpen, withFederationInput } from './dispatcher-federation-context';
 import { countFederatedDuplicate, federatedRequests, receiveFederatedNewsCause, receiveFederatedRequest } from './dispatcher-federation-runtime';
 import { captureControllerPublication, isNetworkComputer, remoteMachineOf, validDispatcherReadArgs, type AgentCallRefusal, type AgentToolRunResult, type AuthorizedProjectCatalog, type DispatcherAgentCallReceiver, type DispatcherReadRequest } from './annex-agent-calls';
-import { remoteFederationController } from './dispatcher-federation';
+import { onFederationControllersChanged, remoteFederationController } from './dispatcher-federation';
+import { onDevicePresenceChanged } from './annex-device-signal';
 import * as annexPeers from './annex-peers';
-import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
+import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection, onFederationStatusChanged } from './dispatcher-federation-policy';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
-import { getDispatcherAgentId, isDispatcherEnabled } from './dispatcher/dispatcher-service';
+import { getDispatcherAgentId, isDispatcherEnabled, onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { buildToolName, callTool, refusalReasonOf, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { observeAskOutcomes } from './clubhouse-mcp/ask-outcome-observer';
 import { runOwnDispatcherControl, type OwnControlTool } from './federation-own-control';
 import { agentRegistry } from './agent-registry';
 import { runForRemoteOrigin } from './clubhouse-mcp/ask-origin';
+import { assertRemoteManagementAuthority, RemoteManagementAuthorityError, withRemoteManagementAuthority } from './remote-management-authority';
 
 /** A remote-supplied name on a card a person reads: one short line, no control characters (#4169 review). */
 // eslint-disable-next-line no-control-regex
@@ -60,7 +62,7 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
       content: [{ type: 'text', text: 'That controller is not connected through this computer’s Annex Network membership.' }],
       isError: true, annexDelivery: { state: 'refused', reason: 'not_connected' },
     };
-    if ((['send_message', 'send_file', 'hand_off_request'].includes(request.tool) || FEDERATION_MANAGEMENT_TOOLS.has(request.tool)) && federatedRequests()?.allowed(caller.machineId!, request.args, request.tool) === false) return {
+    if ((['send_message', 'send_file', 'hand_off_request'].includes(request.tool) || FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)) && federatedRequests()?.allowed(caller.machineId!, request.args, request.tool) === false) return {
       content: [{ type: 'text', text: 'This controller connection is paused after a fixed limit was reached.' }],
       isError: true, annexDelivery: { state: 'refused', reason: 'controller_link_paused' },
     };
@@ -74,11 +76,9 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
       try { input = await receiveFederatedNewsCause(request); }
       catch (err) { return { content: [{ type: 'text', text: err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err) }], isError: true, annexDelivery: { state: 'refused', reason: err instanceof FederationRefusal ? err.code : 'controller_limit' } }; }
     }
-    if (FEDERATION_MANAGEMENT_TOOLS.has(request.tool)) return runManagement(request.targetId, request.tool, request.args, caller as { agentId: string; machineId: string });
+    if (FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)) return runManagement(request.targetId, request.tool, request.args, caller as { agentId: string; machineId: string });
     const run = (args: Record<string, unknown>) => {
-      const deliver = () => FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)
-        ? callTool(request.targetId, request.tool, Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'machine')))
-        : runAgentToolForRemoteCaller(request.tool, request.targetId, `${caller.agentId}@${caller.machineId}`, args);
+      const deliver = () => runAgentToolForRemoteCaller(request.tool, request.targetId, `${caller.agentId}@${caller.machineId}`, args);
       return input ? withFederationInput(input, deliver) : deliver();
     };
     // A follower's news (#3352): checked, named by the authenticated machine only, and told to this controller.
@@ -129,7 +129,7 @@ export async function readForController(request: DispatcherReadRequest, assertAu
  * the registry, so an approval here covers exactly what the same local call would ask.
  */
 async function runManagement(targetId: string, tool: string, args: Record<string, unknown>, caller: { agentId: string; machineId: string }): Promise<AgentToolRunResult> {
-  if (!FEDERATION_MANAGEMENT_TOOLS.has(tool) || targetId !== getDispatcherAgentId()) return {
+  if (!FEDERATION_DISPATCHER_RUN_TOOLS.has(tool) || targetId !== getDispatcherAgentId()) return {
     content: [{ type: 'text', text: 'That is not available on this computer\'s Dispatcher.' }], isError: true, annexDelivery: { state: 'refused', reason: 'not_dispatcher' },
   };
   const notReady = dispatcherNotReady(targetId);
@@ -141,9 +141,33 @@ async function runManagement(targetId: string, tool: string, args: Record<string
   };
   const { machine: _machine, idempotency_key: _key, ...local } = args;
   const origin = originOf(caller.agentId, caller.machineId);
+  const publication = captureControllerPublication(caller.machineId);
+  const dispatcher = agentRegistry.get(targetId);
+  const nonce = dispatcher?.nonce;
+  const router = federatedRequests();
+  let revoked = false;
+  const current = () => {
+    if (revoked || getDispatcherAgentId() !== targetId || !isDispatcherEnabled()
+      || !dispatcher || agentRegistry.get(targetId) !== dispatcher || dispatcher.nonce !== nonce
+      || !publication.current() || remoteFederationController(caller.machineId)?.agentId !== caller.agentId
+      || !federationDirection(caller, { agentId: targetId })
+      || federatedRequests() !== router || router?.allowed(caller.machineId, args, tool) === false) {
+      revoked = true;
+      throw new RemoteManagementAuthorityError();
+    }
+  };
+  try { current(); }
+  catch { return { content: [{ type: 'text', text: 'The calling Dispatcher or its connection changed before this call ran. Nothing ran.' }], isError: true, annexDelivery: { state: 'refused', reason: 'authorization_revoked' } }; }
+  // Observe every transition while any owned continuation lives. A revoke or
+  // pause followed by reconnect/resume never re-authorizes the original call.
+  const changed = () => { try { current(); } catch { /* refusal is latched for the next effect */ } };
+  const stop = [onDevicePresenceChanged(changed), onFederationControllersChanged(changed),
+    onFederationStatusChanged(changed), onDispatcherChanged(changed),
+    agentRegistry.onAuthChange(id => { if (id === targetId) changed(); })];
+  const dispose = () => { for (const unsubscribe of stop) unsubscribe(); };
   const own = OWN_CONTROLS[tool];
-  if (own) return runForRemoteOrigin(origin, () => runOwnControl(targetId, own, local, caller));
-  const { value: result, outcomes } = await observeAskOutcomes(() => runForRemoteOrigin(origin, () => callTool(targetId, tool, local)));
+  if (own) return withRemoteManagementAuthority(current, () => runForRemoteOrigin(origin, () => runOwnControl(targetId, own, local, caller)), dispose);
+  const { value: result, outcomes } = await observeAskOutcomes(() => withRemoteManagementAuthority(current, () => runForRemoteOrigin(origin, () => callTool(targetId, tool, local)), dispose));
   // Refused by the registry before any handler ran: nothing changed, so say refused, not unknown.
   const refused = refusalReasonOf(result);
   if (refused === 'caller_unknown') return { content: [{ type: 'text', text: DISPATCHER_ASLEEP_TEXT }], isError: true, annexDelivery: { state: 'refused', reason: 'dispatcher_asleep' } };
@@ -206,6 +230,7 @@ async function runOwnControl(dispatcherId: string, own: (typeof OWN_CONTROLS)[st
   const wire = () => bindingManager.getBindingsForAgent(dispatcherId).filter((b) => b.targetKind === 'agent' && b.targetId === targetId);
   const current = () => {
     const live = wire();
+    try { assertRemoteManagementAuthority(); } catch { return false; }
     return getDispatcherAgentId() === dispatcherId && isDispatcherEnabled()
       && live.length === 1 && !live[0].disabledTools?.some((tool) => denied.includes(tool))
       && getAgentGrantRevision(dispatcherId) === grantRevision
