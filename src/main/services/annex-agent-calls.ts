@@ -42,7 +42,7 @@ import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
 import { createSettingsStore } from './settings-store';
 import {
-  boundedDeliveryResult, createAnnexDeliveryStore, deliveryFailure, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS,
+  boundedDeliveryResult, createAnnexDeliveryStore, DeliveryStoreError, deliveryFailure, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS,
   agentCallPayloadHash, validGroupAgentCallIntent, type GroupAgentCallIntent,
   type AnnexDeliveryStore, type DeliveryOutboxItem, type DurableAgentCall, type ReceiverDelivery, type SenderDelivery,
 } from './annex-delivery-store';
@@ -57,6 +57,14 @@ import { onOrchestrationGateChange } from './clubhouse-mcp/orchestration-gate';
 import { agentRegistry } from './agent-registry';
 import type { DurableAgentLocation } from './clubhouse-mcp/tools/agent-lifecycle';
 import { withSettingsSurface } from './settings-audit';
+import { HeldAgentDeliveryQueue, HELD_MESSAGE_TTL_MS } from './annex-held-delivery';
+import type { HeldMessageRecipient } from './annex-held-recipient';
+import { outsideRemoteManagementCall } from './remote-management-authority';
+import { getAgentRuntime } from './agent-runtime';
+import { getAgentGrantRevision } from './agent-grants-store';
+import { readHeldAgentIdentity, heldAgentIdentityKey, type HeldAgentIdentity } from './held-agent-identity';
+import { peekCachedDurableConfig } from './agent-config';
+import * as heldPtyManager from './pty-manager';
 
 export const AGENT_CALL_VERSION = 1;
 
@@ -108,6 +116,7 @@ export interface RemoteCaller {
 }
 
 interface RemoteCallAdmission {
+  heldMessage?: true;
   targetId: string;
   tool: string;
   argsHash: string;
@@ -120,6 +129,13 @@ const remoteCallers = new AsyncLocalStorage<RemoteCaller & { admission?: RemoteC
 /** The other machine's agent this call is for, if the call came from one. */
 export function currentRemoteCaller(): RemoteCaller | undefined {
   return remoteCallers.getStore();
+}
+
+/** Only a receiver-owned held attempt may add the input fence to send_message. */
+export function captureHeldMessageInput(targetId: string, args: Record<string, unknown>): (() => void) | undefined {
+  if (!remoteCallers.getStore()?.admission?.heldMessage) return undefined;
+  const check = captureRemoteCallAdmission(targetId, 'send_message', args);
+  return () => { if (!check?.()) throw new Error('held_message_authority_retired'); };
 }
 
 /** Main-only recipient authority captured by receiveAgentCall before its first await. */
@@ -172,6 +188,8 @@ export interface AgentCallTransport {
   /** A distinct pinned receiver contract; absence never falls back to an agent connection. */
   supportsGroupCalls?(machine: string): Promise<boolean>;
   supportsWakeGrants?(machine: string): Promise<boolean>;
+  supportsHeldMessages?(machine: string): Promise<boolean>;
+  checkHeldMessage?(machine: string, query: DirectCallReceiptQuery): Promise<{ status: number; body: unknown }>;
   /** The name this machine knows `machine` by. */
   machineName(machine: string): string | undefined;
   /** Called each time a connection to a machine opens. */
@@ -192,6 +210,22 @@ let transport: AgentCallTransport | null = null;
 let runTool: AgentToolRunner | null = null;
 let groupReceiver: GroupCallReceiver | undefined;
 let wakeReceiver: WakeGrantReceiver | undefined;
+let heldRecipient: HeldMessageRecipient | undefined;
+let heldQueue: HeldAgentDeliveryQueue | undefined;
+let heldTimer: ReturnType<typeof setTimeout> | undefined;
+function kickHeldMessages(): void {
+  if (!heldQueue) return;
+  const owner = heldQueue;
+  if (heldTimer) clearTimeout(heldTimer);
+  heldTimer = undefined;
+  void outsideRemoteManagementCall(() => remoteCallers.exit(() => owner.drain())).catch(logFlushError).finally(() => {
+    if (owner !== heldQueue || heldTimer) return;
+    try {
+      const pending = deliveries.get().inbox.some(record => !!record.heldMessage);
+      if (pending) { heldTimer = setTimeout(kickHeldMessages, READINESS_RETRY_MS); heldTimer.unref?.(); }
+    } catch { /* telemetry-exempt: fixed diagnostic, with pending payloads left untouched. */ logFlushError(new Error('The held delivery store is unavailable.')); }
+  });
+}
 interface SourceWakeCall {
   callId: string; callerId: string; targetId: string; argsHash: string; issuedAt: string;
   current(): boolean; authorize(): boolean; dispose?(): void;
@@ -324,10 +358,12 @@ const queuedResult = (callId: string, message: string): McpToolResult => {
   if (delivery && ['delivered', 'refused', 'expired', 'indeterminate'].includes(delivery.state)) {
     return text(JSON.stringify({ status: delivery.state, delivery_id: callId, message: `${message} The retained tool result is unavailable. Check the recipient before sending new work.` }), delivery.state !== 'delivered');
   }
-  const expiresAt = delivery ? new Date(Date.parse(delivery.queuedAt) + DELIVERY_MAX_AGE_MS).toISOString() : undefined;
+  const expiresAt = delivery ? new Date(Date.parse(delivery.heldMessage?.issuedAt ?? delivery.queuedAt) + (delivery.heldMessage ? HELD_MESSAGE_TTL_MS : DELIVERY_MAX_AGE_MS)).toISOString() : undefined;
   return text(JSON.stringify({
     status: 'queued', delivery_id: callId, expires_at: expiresAt,
-    message: `${message} Retained for up to 7 days from the original queue time. Delivery is retried when the computer is reachable and the recipient can accept input, with authorization checked again. A sleeping recipient must be running before delivery; this queue does not wake it. If the receiver confirms the recipient is sleeping, this attempt is refused: wake it first, then send new work. This confirms stored work, not delivery or model execution.`,
+    message: delivery?.heldMessage
+      ? `${message} Held for up to 24 hours from the original send, with authorization checked again before delivery. It waits for an ordinary wake and never wakes the recipient. Use cancel_delivery with this delivery_id to cancel before input acceptance. This confirms stored work, not delivery or model execution.`
+      : `${message} Retained for up to 7 days from the original queue time. Delivery is retried when the computer is reachable and the recipient can accept input, with authorization checked again. A sleeping recipient must be running before delivery; this queue does not wake it. If the receiver confirms the recipient is sleeping, this attempt is refused: wake it first, then send new work. This confirms stored work, not delivery or model execution.`,
   }));
 };
 const deliveryLane = (body: AgentCallBody) => JSON.stringify([body.from.agentId, body.to]);
@@ -340,9 +376,9 @@ function outgoingEpoch(machine: string): AnnexDeliveryEpoch {
 }
 
 /** Version 1 is the atomic claim/receipt protocol, not an assertion by the calling agent. */
-export function agentDeliveryCapabilities(): { deliveryVersion: 1; receiptBoundary: 'runtime-accepted'; groupCallVersion?: 1; wakeGrantVersion?: 1 } {
+export function agentDeliveryCapabilities(): { deliveryVersion: 1; receiptBoundary: 'runtime-accepted'; groupCallVersion?: 1; wakeGrantVersion?: 1; heldMessageVersion?: 1 } {
   deliveries.get();
-  return { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', ...(groupReceiver && { groupCallVersion: 1 as const }), ...(wakeReceiver && { wakeGrantVersion: 1 as const }) };
+  return { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', ...(groupReceiver && { groupCallVersion: 1 as const }), ...(wakeReceiver && { wakeGrantVersion: 1 as const }), ...(heldRecipient && { heldMessageVersion: 1 as const }) };
 }
 
 /** Status-only reconciliation. Delivered describes the tool boundary, never model execution. */
@@ -359,6 +395,146 @@ export interface DirectCallReceiptQuery {
   targetId: string;
   epoch: AnnexDeliveryEpoch;
   payloadHash: string;
+}
+
+export function parseHeldMessageQuery(raw: unknown): DirectCallReceiptQuery | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const query = raw as DirectCallReceiptQuery;
+  if (Object.keys(query).some(key => !['callId', 'callerId', 'targetId', 'epoch', 'payloadHash'].includes(key))
+    || [query.callId, query.callerId, query.targetId].some(value => typeof value !== 'string' || !value || value.length > 200 || value.includes('@'))
+    || typeof query.payloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(query.payloadHash) || !directEpoch(query.epoch)
+    || Object.keys(query.epoch).some(key => !['sender', 'receiver'].includes(key))) return null;
+  return structuredClone(query);
+}
+
+/** Read-only source reauthorization for the original peer's exact retained outbox item. */
+export async function checkHeldMessageForPeer(machine: string, raw: unknown, current: () => void, bindPublication?: (check: () => void) => void): Promise<boolean> {
+  current();
+  const query = parseHeldMessageQuery(raw), store = deliveries, owner = authorizeQueuedCall, generation = lifecycle;
+  if (!query || !directMember(machine) || !owner) return false;
+  const item = store.get().outbox.find(item => item.id === query.callId && item.machine === machine && item.body.heldMessage
+    && item.body.from.agentId === query.callerId && item.body.to === query.targetId && payloadHash(item.body) === query.payloadHash
+    && deliveryHash(item.body.epoch) === deliveryHash(query.epoch));
+  if (!item || item.heldCancellation || deliveryHash(query.epoch) !== deliveryHash(outgoingEpoch(machine))) return false;
+  if (Date.parse(item.body.heldMessage!.issuedAt) + HELD_MESSAGE_TTL_MS <= Date.now()) return false;
+  const revision = getAgentGrantRevision(query.callerId);
+  const allowed = await owner(item);
+  current();
+  const original = store.get().outbox.find(value => value.id === item.id);
+  const senderCurrent = (saved: DeliveryOutboxItem | undefined) => {
+    try { return !!saved?.heldSender && deliveryHash(readHeldAgentIdentity(saved.heldSender.projectPath, query.callerId)) === deliveryHash(saved.heldSender); }
+    catch { /* telemetry-exempt: unreadable saved identity cannot authorize delivery. */ return false; }
+  };
+  const permitted = generation === lifecycle && store === deliveries && owner === authorizeQueuedCall && revision === getAgentGrantRevision(query.callerId)
+    && directMember(machine) && deliveryHash(query.epoch) === deliveryHash(outgoingEpoch(machine)) && allowed.allowed
+    && !!original && !original.heldCancellation && payloadHash(original.body) === query.payloadHash && senderCurrent(original);
+  if (permitted) bindPublication?.(() => {
+    current(); const saved = store.get().outbox.find(value => value.id === item.id);
+    if (generation !== lifecycle || store !== deliveries || owner !== authorizeQueuedCall || revision !== getAgentGrantRevision(query.callerId)
+      || !directMember(machine) || deliveryHash(query.epoch) !== deliveryHash(outgoingEpoch(machine)) || !saved || saved.heldCancellation || payloadHash(saved.body) !== query.payloadHash
+      || !senderCurrent(saved)) throw new Error('held_message_authority_retired');
+  });
+  return permitted;
+}
+
+export async function cancelHeldMessageFromPeer(machine: string, raw: unknown, current: () => void): Promise<string> {
+  current(); const query = parseHeldMessageQuery(raw), queue = heldQueue;
+  if (!query || !queue || !directMember(machine)) throw new Error('held_message_unavailable');
+  const epoch = outgoingEpoch(machine);
+  if (query.epoch.sender !== epoch.receiver || query.epoch.receiver !== epoch.sender) throw new Error('held_message_unavailable');
+  const key = `${machine}/${deliveryHash(epoch)}/${query.callId}`;
+  const record = deliveries.get().inbox.find(record => record.key === key);
+  if (record?.heldMessage && (record.heldMessage.body.from.agentId !== query.callerId || record.heldMessage.body.to !== query.targetId)) return 'unknown';
+  return queue.cancel(machine, key, query.payloadHash, current);
+}
+
+export function heldMessageReceiptForPeer(machine: string, raw: unknown): AnnexDeliveryReceipt | undefined {
+  const query = parseHeldMessageQuery(raw), epoch = outgoingEpoch(machine);
+  if (!query || !directMember(machine) || query.epoch.sender !== epoch.receiver || query.epoch.receiver !== epoch.sender) return undefined;
+  const record = deliveries.get().inbox.find(value => value.key === `${machine}/${deliveryHash(epoch)}/${query.callId}` && value.payloadHash === query.payloadHash);
+  return record ? replayReceipt({ v: 1, callId: query.callId, from: { agentId: query.callerId, name: '' }, to: query.targetId, tool: 'send_message', args: {} }, record).delivery : undefined;
+}
+
+/** Main-only sender cancellation. Ownership comes from the authenticated MCP caller. */
+export async function cancelHeldDelivery(callerId: string, callId: string, assertCaller: () => void): Promise<McpToolResult> {
+  assertCaller();
+  const store = deliveries, generation = lifecycle;
+  const owned = store.get().outbox.find(item => item.id === callId && item.body.from.agentId === callerId && item.body.heldMessage);
+  if (!owned) {
+    const completed = store.get().deliveries.find(record => record.callId === callId && record.callerId === callerId && record.heldMessage);
+    if (completed) return heldCancellationStatus(completed);
+    return text('No waiting held message with that id belongs to you. It may already have reached the runtime.', true);
+  }
+  const current = () => { assertCaller(); if (store !== deliveries || generation !== lifecycle) throw new Error('held_cancellation_retired'); };
+  await store.update(file => {
+    const item = file.outbox.find(value => value.id === callId && value.body.from.agentId === callerId);
+    if (item && item.body.heldMessage) { item.heldCancellation = true; item.heldCancellationReason = 'sender_cancelled'; }
+  }, Date.now(), { prepare: async () => { current(); }, check: current });
+  current();
+  if (transport?.connected(owned.machine)) await flushOutbox(owned.machine);
+  else retryLater(owned.machine);
+  const status = store.get().deliveries.find(value => value.callId === callId && value.callerId === callerId);
+  return status ? heldCancellationStatus(status) : text('Cancellation is not confirmed. Read get_delivery before issuing new work.', true);
+}
+
+function heldCancellationStatus(status: SenderDelivery): McpToolResult {
+  const state = status.reason === 'sender_cancelled' ? 'cancelled' : status.state === 'delivered' ? 'too_late' : status.state === 'expired' ? 'expired'
+    : status.state === 'refused' ? 'not_delivered' : status.state === 'indeterminate' ? 'unknown' : 'cancelling';
+  const messages = { cancelled: 'Cancelled before delivery.', too_late: 'The receiving runtime accepted the message before cancellation.', expired: 'Not delivered: expired.',
+    not_delivered: 'The receiving host refused this message before input.', unknown: 'Prior input acceptance is unknown. Do not automatically resubmit this message.',
+    cancelling: 'Cancellation is saved. No new delivery attempt will be authorized; a prior in-flight acceptance may already be too late to cancel.' };
+  return text(JSON.stringify({ delivery_id: status.callId, status: state, message: messages[state] }));
+}
+
+function createHeldQueue(recipient: HeldMessageRecipient): HeldAgentDeliveryQueue {
+  const store = deliveries, generation = lifecycle, owner = transport, run = runTool;
+  const scopes = new WeakMap<ReceiverDelivery, { check(): void; bound: boolean; connection?: number }>();
+  return new HeldAgentDeliveryQueue(store, {
+    runtimeQueueSession,
+    ready: recipient.ready,
+    capture(record) {
+      const held = record.heldMessage, pairing = wakePairings.capture(held.machine), runtime = getAgentRuntime(held.body.to), registration = agentRegistry.get(held.body.to), nonce = registration?.nonce;
+      const process = runtime?.kind === 'pty' ? heldPtyManager.processIdentity(held.body.to) : undefined;
+      const inputReady = recipient.ready(held.body.to);
+      const scope = { bound: false, connection: undefined as number | undefined, check: () => {
+        const epoch = outgoingEpoch(held.machine), direction = getConnectionDirection({ agentId: held.body.from.agentId, machineId: held.machine }, { agentId: held.body.to });
+        if (generation !== lifecycle || owner !== transport || store !== deliveries || recipient !== heldRecipient || !pairing.current() || !directMember(held.machine)
+          || !recipient.current(held.body.to, held.target, inputReady)
+          || held.body.epoch?.sender !== epoch.receiver || held.body.epoch?.receiver !== epoch.sender || deliveryHash(direction) !== held.authorityHash
+          || !directPermission(held.machine, held.body.from.agentId, held.body.to, 'send_message', true)
+          || scope.bound && (!owner?.connected(held.machine) || owner.connectionGeneration?.(held.machine) !== scope.connection)
+          || inputReady && (!recipient.ready(held.body.to) || getAgentRuntime(held.body.to) !== runtime && runtime?.kind === 'chat'
+            || runtime?.kind === 'pty' && (!process || heldPtyManager.processIdentity(held.body.to) !== process)
+            || agentRegistry.get(held.body.to) !== registration || registration?.nonce !== nonce)) throw new Error('held_message_authority_retired');
+      } };
+      scopes.set(record, scope); return scope.check;
+    },
+    async authorize(record) {
+      const held = record.heldMessage, scope = scopes.get(record)!;
+      const target = await recipient.inspect(held.body.to); scope.check();
+      if (!target || deliveryHash(target) !== deliveryHash(held.target)) return 'refused';
+      if (!owner?.connected(held.machine) || !owner.checkHeldMessage) return 'unavailable';
+      scope.connection = owner.connectionGeneration?.(held.machine); scope.bound = true;
+      const query: DirectCallReceiptQuery = { callId: held.body.callId, callerId: held.body.from.agentId, targetId: held.body.to, epoch: held.body.epoch!, payloadHash: record.payloadHash };
+      const response = await owner.checkHeldMessage(held.machine, query); scope.check();
+      if (response.status === 403) return 'refused';
+      const value = response.body as Record<string, unknown> | null;
+      return response.status === 200 && value?.version === 1 && value.callId === query.callId && value.payloadHash === query.payloadHash && value.allowed === true ? 'allow' : 'unavailable';
+    },
+    async run(record, check) {
+      if (!run) throw new Error('held_message_unavailable');
+      const held = record.heldMessage, body = held.body;
+      const target = await describe(body.to); check();
+      let active = true;
+      try {
+        return await remoteCallers.run({ name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === held.machine)?.alias ?? 'another computer',
+          machineId: held.machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
+          ...(body.from.projectName && { projectName: body.from.projectName }), ...(target?.name && { targetName: target.name }),
+          admission: { heldMessage: true, targetId: body.to, tool: body.tool, argsHash: deliveryHash(body.args), current: () => { try { if (!active) return false; check(); return true; } catch { /* telemetry-exempt: retired authority refuses native input. */ return false; } } },
+        }, () => run('send_message', body.to, formatAgentAddress({ agentId: body.from.agentId, machine: held.machine }), body.args));
+      } finally { active = false; }
+    },
+  });
 }
 
 interface DirectCallProvenance {
@@ -834,6 +1010,17 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   direct?: { authorization: { policyHash: string }; current(): boolean }, resolveCause?: () => AnnexCallContext | undefined, authorize?: () => boolean, wake?: SourceWakeCall): Promise<McpToolResult> {
   const { agentId: to } = parseAgentAddress(targetId);
   const machine = remoteMachineOf(targetId);
+  const heldOwner = transport, heldStore = deliveries, heldLifecycle = lifecycle;
+  let heldSender: HeldAgentIdentity | undefined;
+  if (args.hold_if_sleeping === true) {
+    const projectPath = agentRegistry.get(callerId)?.projectPath;
+    if (!projectPath) return text('Held delivery needs the sender’s existing saved identity.', true);
+    try {
+      const saved = readHeldAgentIdentity(projectPath, callerId), cached = peekCachedDurableConfig(projectPath, callerId);
+      if (!saved || cached && heldAgentIdentityKey(cached) !== saved.identity) return text('The saved sender changed; no held message was admitted.', true);
+      heldSender = saved;
+    } catch { /* telemetry-exempt: a saved identity refusal never queues input. */ return text('The saved sender is unavailable; no held message was admitted.', true); }
+  }
   const self = selfFingerprint();
   if (!machine || !self || !transport) return text('That agent is on another machine, which this one is not connected to.', true);
   const machineName = transport.machineName(machine) ?? 'the other computer';
@@ -861,12 +1048,18 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   // The caller's key identifies admission before a new causal root is created.
   // Keep the legacy empty root slot so existing ordinary-agent keys retain their IDs.
   // Keep the first context in the ledger even after its outbox entry is removed.
-  const callId = wake?.callId ?? (QUEUED_TOOLS.has(tool) && (args.idempotency_key !== undefined || args.task_id !== undefined)
+  let callId = wake?.callId ?? (QUEUED_TOOLS.has(tool) && (args.idempotency_key !== undefined || args.task_id !== undefined)
     ? deliveryHash([self, callerId, machine, to, tool, args.idempotency_key ?? args.task_id, undefined, epoch])
     // A keyed management call (#4011): scoped to sender, target, tool and epoch; never queued or replayed from an outbox.
     : FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined
       ? deliveryHash(['federation-management', self, callerId, machine, to, tool, args.idempotency_key, epoch])
       : randomUUID());
+  const sourceKey = QUEUED_TOOLS.has(tool) && (args.idempotency_key !== undefined || args.task_id !== undefined)
+    ? deliveryHash([self, callerId, machine, to, tool, args.idempotency_key ?? args.task_id, undefined, epoch]) : undefined;
+  const keyed = sourceKey && deliveries.get().deliveries.find(record => record.idempotencyKeyHash === sourceKey || record.callId === sourceKey);
+  const heldIssuedAt = new Date().toISOString();
+  if (keyed) callId = keyed.callId;
+  else if (args.hold_if_sleeping === true) callId = `held_${Date.parse(heldIssuedAt).toString(36)}_${randomUUID()}`;
   const previous = QUEUED_TOOLS.has(tool) ? deliveries.get().deliveries.find((r) => r.callId === callId) : undefined;
   const retainedContext = wake?.body?.context ?? previous?.context ?? deliveries.get().outbox.find((item) => item.id === callId)?.body.context
     ?? (previous ? { rootId: callId, depth: 0 } : undefined);
@@ -889,6 +1082,11 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     epoch,
   };
   body.context = context ?? { rootId: body.callId, depth: 0 };
+  if (args.hold_if_sleeping === true) {
+    if (tool !== 'send_message' || controllerLink || !directEpoch(epoch)) return text('Held delivery is available only for an ordinary remote agent message.', true);
+    body.heldMessage = previous?.heldMessage ?? { version: 1, issuedAt: heldIssuedAt };
+  }
+
   if (wake) {
     body.wake = { version: 1, issuedAt: wake.issuedAt };
     if (wake.requestIds) body.wakeApproval = [...wake.requestIds];
@@ -912,13 +1110,18 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     // Keep FIFO within this sender-to-receiver lane; unrelated targets can proceed.
     const online = transport.connected(machine);
     const behind = waitingFor(machine).some((item) => deliveryLane(item.body) === deliveryLane(body));
-    await queue(machine, body, targetId, direct);
+    const heldCurrent = body.heldMessage ? () => heldOwner === transport && heldStore === deliveries && heldLifecycle === lifecycle
+      && directMember(machine) && deliveryHash(epoch) === deliveryHash(outgoingEpoch(machine)) && !!authorize?.()
+      && !!heldSender && deliveryHash(readHeldAgentIdentity(heldSender.projectPath, callerId)) === deliveryHash(heldSender) : undefined;
+    await queue(machine, body, targetId, direct, heldCurrent, heldSender);
     // A prepared id is useful only after durable admission actually exists.
     prepared?.(body.callId);
-    if (online && !behind) {
+    if (online && (!behind || body.heldMessage)) {
       await flushOutbox(machine);
       const finished = deliveries.get().deliveries.find((r) => r.callId === body.callId);
       if (finished?.result) return finished.result;
+      if (finished?.reason === 'sleeping_held') return queuedResult(body.callId, `Held on ${machineName} until ${targetName} next wakes normally. It will not wake the agent and expires after 24 hours.`);
+
     } else if (online) void flushOutbox(machine).catch(logFlushError);
     const taskId = typeof args.task_id === 'string' ? ` task_id=${args.task_id}.` : '';
     return online
@@ -1113,7 +1316,8 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
   }), true);
 }
 
-async function queue(machine: string, body: AgentCallBody, targetId: string, direct?: { authorization: { policyHash: string }; current(): boolean }): Promise<void> {
+async function queue(machine: string, body: AgentCallBody, targetId: string, direct?: { authorization: { policyHash: string }; current(): boolean }, heldCurrent?: () => boolean, heldSender?: HeldAgentIdentity): Promise<void> {
+  const current = () => { if (direct && !direct.current() || body.heldMessage && !heldCurrent?.()) throw new Error('The original sender authority changed before admission.'); };
   await deliveries.update((file) => {
     const existing = file.deliveries.find((r) => r.callId === body.callId);
     if (existing) {
@@ -1122,12 +1326,13 @@ async function queue(machine: string, body: AgentCallBody, targetId: string, dir
     }
     if (file.outbox.length >= OUTBOX_MAX_TOTAL || file.outbox.filter((i) => i.machine === machine).length >= OUTBOX_MAX_PER_MACHINE) throw new Error('Too many messages are already waiting. Retry after earlier deliveries finish.');
     const queuedAt = new Date().toISOString();
-    file.outbox.push({ id: body.callId, machine, body, queuedAt, ...(direct && { remoteDispatcherAuthorization: direct.authorization }) });
+    file.outbox.push({ id: body.callId, machine, body, queuedAt, ...(direct && { remoteDispatcherAuthorization: direct.authorization }), ...(heldSender && { heldSender }) });
     file.deliveries.push({
       callId: body.callId, callerId: body.from.agentId, targetId, tool: body.tool,
-      state: 'queued', queuedAt, updatedAt: queuedAt, attempts: 0, payloadHash: payloadHash(body), context: body.context,
+      state: 'queued', queuedAt, updatedAt: queuedAt, attempts: 0, payloadHash: payloadHash(body), context: body.context, ...(body.heldMessage && { heldMessage: body.heldMessage }),
+      ...((body.args.idempotency_key !== undefined || body.args.task_id !== undefined) && { idempotencyKeyHash: deliveryHash([selfFingerprint(), body.from.agentId, machine, body.to, body.tool, body.args.idempotency_key ?? body.args.task_id, undefined, body.epoch]) }),
     });
-  }, Date.now(), direct && { prepare: async () => {}, check: () => { if (!direct.current()) throw new Error('The remote Dispatcher or sender permission changed before durable admission.'); } });
+  }, Date.now(), direct || body.heldMessage ? { prepare: async () => { current(); }, check: current } : undefined);
 }
 
 /** Messages waiting for `machine`, in the order they were sent. */
@@ -1242,6 +1447,18 @@ async function finishDelivery(item: OutboxItem, state: 'delivered' | 'refused' |
   }
 }
 
+async function revokeHeldSender(item: OutboxItem, reason: 'authorization_revoked' | 'held_message_expired' = 'authorization_revoked'): Promise<void> {
+  await deliveries.update(file => {
+    const waiting = file.outbox.find(value => value.id === item.id);
+    if (!waiting) return;
+    waiting.heldCancellation = true; waiting.heldCancellationReason = reason;
+    const status = file.deliveries.find(value => value.callId === item.id)!;
+    Object.assign(status, { state: 'indeterminate', reason: 'held_revocation_pending', failureNotified: false, updatedAt: new Date().toISOString(),
+      result: text('Authorization was withdrawn. Cancellation is pending; prior input acceptance is not yet confirmed. No new input will be sent.', true) });
+  });
+  await notifyFailures();
+}
+
 function receiptOf(raw: unknown, callId: string): AnnexDeliveryReceipt | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const receipt = (raw as { delivery?: AnnexDeliveryReceipt }).delivery;
@@ -1312,14 +1529,52 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
   // One deferred head per lane per pass. An all-busy machine waits for its
   // earliest retry timer instead of immediately selecting the same item again.
   const deferred = new Set<string>();
+  const heldDeferred = new Set<string>();
   {
     for (;;) {
       if (generation !== lifecycle) return;
-      const item = waitingFor(machine).find((pending) => !deferred.has(deliveryLane(pending.body)));
+      const waiting = waitingFor(machine);
+      const item = waiting.find((pending, index) => !heldDeferred.has(pending.id) && !deferred.has(deliveryLane(pending.body))
+        && (pending.body.heldMessage || !waiting.slice(0, index).some(earlier => heldDeferred.has(earlier.id) && deliveryLane(earlier.body) === deliveryLane(pending.body))));
       if (!item) return;
+      if (item.heldCancellation) {
+        const expired = Date.now() >= Date.parse(item.body.heldMessage!.issuedAt) + HELD_MESSAGE_TTL_MS;
+        if (!session.connected(machine)) {
+          if (expired) { await finishDelivery(item, 'indeterminate', text('Cancellation cleanup expired while offline; prior acceptance is unknown. No new input will be sent.', true), 'cancellation_unconfirmed'); continue; }
+          return;
+        }
+        const query: DirectCallReceiptQuery = { callId: item.id, callerId: item.body.from.agentId, targetId: item.body.to, epoch: item.body.epoch!, payloadHash: payloadHash(item.body) };
+        try {
+          const response = await session.post(machine, '/api/v1/network/held-message-cancel', query as unknown as Record<string, unknown>);
+          if (generation !== lifecycle) return;
+          const state = (response.body as { state?: string } | null)?.state;
+          const receipt = receiptOf(response.body, item.id);
+          if (response.status === 200 && receipt?.state === 'delivered') {
+            await finishDelivery(item, 'delivered', text('The receiving runtime accepted the message before cancellation.')); continue;
+          }
+          if (response.status === 200 && state === 'cancelled') {
+            const reason = item.heldCancellationReason ?? 'sender_cancelled';
+            await finishDelivery(item, reason === 'held_message_expired' ? 'expired' : 'refused', text(reason === 'authorization_revoked' ? 'Not delivered: the sender permission was revoked.' : reason === 'held_message_expired' ? 'Not delivered: expired after 24 hours.' : 'Cancelled before delivery.'), reason); continue;
+          }
+          if (response.status === 200 && receipt?.state === 'refused') {
+            await finishDelivery(item, receipt.reason === 'held_message_expired' ? 'expired' : 'refused', text(receipt.reason === 'held_message_expired' ? 'Not delivered: expired after 24 hours.' : 'The receiving host refused this message before input.', true), receipt.reason); continue;
+          }
+          if (response.status === 200 && ['too_late', 'unknown'].includes(state ?? '')) {
+            await finishDelivery(item, 'indeterminate', text('Cancellation could not confirm that input was prevented. This message will not be resubmitted.', true), 'cancellation_unconfirmed'); continue;
+          }
+        } catch { /* telemetry-exempt: persist cancellation and retry cleanup, never input. */ }
+        if (expired) {
+          await finishDelivery(item, 'indeterminate', text('Cancellation cleanup expired; prior input acceptance is unknown. No new input will be sent.', true), 'cancellation_unconfirmed'); continue;
+        }
+        deferred.add(deliveryLane(item.body)); retryLater(machine); continue;
+      }
       if (item.body.group) {
         await finishDelivery(item, 'indeterminate', text('Group lifecycle calls are never automatically dispatched or resumed.', true), 'group_call_not_replayed');
         continue;
+      }
+      if (item.body.heldMessage && Date.now() >= Date.parse(item.body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS) {
+        if (deliveries.get().deliveries.find(record => record.callId === item.id)!.attempts > 0) { await revokeHeldSender(item, 'held_message_expired'); continue; }
+        await finishDelivery(item, 'expired', text('Not delivered: expired after 24 hours.', true), 'held_message_expired'); continue;
       }
       if (Date.now() - Date.parse(item.queuedAt) >= DELIVERY_MAX_AGE_MS) {
         await finishDelivery(item, 'expired', text('Delivery expired after seven days without a receiving receipt.', true), 'expired');
@@ -1346,6 +1601,9 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       if (generation !== lifecycle) return;
       if (authorization.allowed === false) {
         if (authorization.notReady) { await deferNotReady(item, machine, authorization.reason); deferred.add(deliveryLane(item.body)); continue; }
+        if (item.body.heldMessage && deliveries.get().deliveries.find(record => record.callId === item.id)!.attempts > 0) {
+          await revokeHeldSender(item); continue;
+        }
         await finishDelivery(item, 'refused', text(authorization.reason, true), 'authorization_revoked');
         continue;
       }
@@ -1356,10 +1614,13 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       // unmarked records keep their stored deadline because provenance is unknown.
       const deadline = status.readinessRetry === true ? Math.min(savedDeadline, Date.parse(status.updatedAt) + readinessBackoff(item.queuedAt, Date.parse(status.updatedAt))) : savedDeadline;
       const delay = deadline - Date.now();
-      if (delay > 0) { deferred.add(deliveryLane(item.body)); retryLater(machine, delay); continue; }
+      if (delay > 0) {
+        if (item.body.heldMessage && status.heldAdmitted) heldDeferred.add(item.id); else deferred.add(deliveryLane(item.body));
+        retryLater(machine, delay); continue;
+      }
       let supported: boolean;
       const negotiatedOn = session.connectionGeneration?.(machine);
-      try { supported = await session.supportsDurableDelivery(machine); }
+      try { supported = await session.supportsDurableDelivery(machine); if (supported && item.body.heldMessage) supported = await session.supportsHeldMessages?.(machine) === true; }
       catch (err) {
         tel.exception(Object.assign(new Error('annex_delivery_capability_failed'), { stack: undefined }), { origin: 'main', handled: true });
         if (generation !== lifecycle) return;
@@ -1387,6 +1648,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       if (generation !== lifecycle) return;
       if (currentAuthorization.allowed === false) {
         if (currentAuthorization.notReady) { await deferNotReady(item, machine, currentAuthorization.reason); deferred.add(deliveryLane(item.body)); continue; }
+        if (item.body.heldMessage && status.attempts > 0) { await revokeHeldSender(item); continue; }
         await finishDelivery(item, 'refused', text(currentAuthorization.reason, true), 'authorization_revoked');
         continue;
       }
@@ -1407,6 +1669,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       }
       let reason = 'transport_unavailable';
       let targetNotReady = false;
+      let heldAdmitted = false;
       let response: { status: number; body: unknown } | undefined;
       try {
         response = await session.post(machine, '/api/v1/network/agent-call', item.body as unknown as Record<string, unknown>);
@@ -1415,9 +1678,14 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         appLog('core:annex', 'warn', 'A durable agent delivery attempt failed', { meta: { callId: item.id, error: err instanceof Error ? err.message : String(err) } });
       }
       if (generation !== lifecycle) return;
+      const stillWaiting = deliveries.get().outbox.find(value => value.id === item.id);
+      if (!stillWaiting || stillWaiting.heldCancellation) continue;
       if (response) {
         const receipt = receiptOf(response.body, item.id);
         const answer = (response.body as { result?: McpToolResult } | null)?.result;
+        if (item.body.heldMessage && response.status === 429 && (response.body as { error?: string } | null)?.error === 'held_message_capacity') {
+          await finishDelivery(item, 'refused', text('The recipient held-message queue is full, or its bounded storage has no room (20 per recipient, 200 per host). No older message was dropped.', true), 'held_message_capacity'); continue;
+        }
         if (receipt?.state === 'delivered' && response.status === 200 && answer && !answer.isError && Array.isArray(answer.content)) {
           await finishDelivery(item, 'delivered', answer);
           continue;
@@ -1436,15 +1704,17 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
           continue;
         }
         reason = receipt?.reason ?? (answer?.isError ? 'tool_retry_later' : `http_${response.status}`);
-        targetNotReady = receipt?.state === 'retry_later' && receipt.reason === 'target_not_ready';
+        targetNotReady = receipt?.state === 'retry_later' && ['target_not_ready', 'sleeping_held'].includes(receipt.reason ?? '');
+        heldAdmitted = !!item.body.heldMessage && receipt?.state === 'retry_later' && receipt.reason === 'sleeping_held';
       }
       const retry = targetNotReady ? readinessBackoff(item.queuedAt) : Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** Math.min(status.attempts, 6));
       await deliveries.update((file) => {
         const saved = file.deliveries.find((r) => r.callId === item.id)!;
         Object.assign(saved, { state: 'retry_later', reason, readinessRetry: targetNotReady, nextAttemptAt: new Date(Date.now() + retry).toISOString(), updatedAt: new Date().toISOString() });
+        if (heldAdmitted) saved.heldAdmitted = true;
       });
       if (generation !== lifecycle) return;
-      deferred.add(deliveryLane(item.body));
+      if (heldAdmitted || item.body.heldMessage && status.heldAdmitted) heldDeferred.add(item.id); else deferred.add(deliveryLane(item.body));
       retryLater(machine, retry);
       continue;
     }
@@ -1777,6 +2047,43 @@ async function receiveWakeAgentCall(machine: string, body: AgentCallBody, author
   try { return await running; } finally { seenCalls.delete(key); }
 }
 
+async function receiveHeldMessage(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
+  const queue = heldQueue, recipient = heldRecipient, store = deliveries, generation = lifecycle;
+  const refuse = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This held message is unavailable or no longer authorized. Nothing was delivered.' });
+  if (!queue || !recipient || !authority?.key || !body.heldMessage || !directEpoch(body.epoch)) return refuse('held_message_unavailable');
+  const epoch = outgoingEpoch(machine), direction = getConnectionDirection({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to });
+  const originalDirection = deliveryHash(direction), key = `${machine}/${deliveryHash(epoch)}/${body.callId}`;
+  let admittedTarget: import('./annex-held-recipient').HeldMessageTarget | undefined;
+  const current = () => {
+    authority.assertRequest();
+    if (generation !== lifecycle || queue !== heldQueue || recipient !== heldRecipient || store !== deliveries || !directMember(machine)
+      || deliveryHash(epoch) !== deliveryHash(outgoingEpoch(machine))
+      || admittedTarget && !recipient.current(body.to, admittedTarget)
+      || originalDirection !== deliveryHash(getConnectionDirection({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to }))) throw new Error('held_message_authority_retired');
+  };
+  try {
+    current();
+    const saved = store.get().inbox.find(record => record.key === key);
+    if (saved) {
+      if (saved.payloadHash !== payloadHash(body)) return { status: 400, error: 'idempotency_conflict', message: 'This delivery id names different content.' };
+      if (saved.state === 'claimed' && queue.isInFlight(key)) return { result: text(JSON.stringify({ status: 'held', delivery_id: body.callId, message: 'A single delivery attempt is in progress. It will not be submitted twice.' })),
+        delivery: { callId: body.callId, state: 'retry_later', reason: 'held_delivery_in_flight', receiptAt: saved.updatedAt } };
+      return replayReceipt(body, saved);
+    }
+    const expiresAt = Date.parse(body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS;
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || Date.parse(body.heldMessage.issuedAt) > Date.now() + CLOCK_SKEW_MS) return refuse('held_message_expired');
+    const target = await recipient.inspect(body.to); current();
+    if (!target) return refuse('held_target_unavailable');
+    admittedTarget = target; current();
+    const record = await queue.enqueue(key, body, { version: 1, machine, body, target, authorityHash: originalDirection,
+      expiresAt: new Date(Math.min(expiresAt, Date.now() + HELD_MESSAGE_TTL_MS)).toISOString() }, current);
+    kickHeldMessages(); current(); return replayReceipt(body, record);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'held_message_capacity' || error instanceof DeliveryStoreError && error.code === 'delivery_store_full') return { status: 429, error: 'held_message_capacity', message: 'The held-message queue or its bounded storage is full (20 per recipient, 200 per host). No older message was dropped.' };
+    return refuse('held_message_unavailable');
+  }
+}
+
 function parseBody(raw: unknown): AgentCallBody | null {
   if (!raw || typeof raw !== 'object') return null;
   const b = raw as Record<string, unknown>;
@@ -1800,6 +2107,17 @@ function parseBody(raw: unknown): AgentCallBody | null {
     if (Object.keys(b).some(key => !['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', 'wake', 'wakeApproval'].includes(key))) return null;
   }
   if (b.wakeApproval !== undefined && (!b.wake || !Array.isArray(b.wakeApproval) || !b.wakeApproval.length || b.wakeApproval.length > 2 || b.wakeApproval.some(id => !str(id)))) return null;
+  if (b.heldMessage !== undefined) {
+    const held = b.heldMessage as Record<string, unknown>;
+    if (!held || typeof held !== 'object' || Array.isArray(held) || held.version !== 1 || !str(held.issuedAt, 100) || !Number.isFinite(Date.parse(held.issuedAt as string))
+      || Object.keys(held).some(key => !['version', 'issuedAt'].includes(key)) || b.group || b.wake || b.tool !== 'send_message' || !directEpoch(b.epoch as AnnexDeliveryEpoch | undefined)
+      || (b.args as Record<string, unknown>).hold_if_sleeping !== true) return null;
+    const identifier = (b.callId as string).match(/^held_([0-9a-z]+)_[0-9a-f-]{36}$/);
+    if (!identifier || parseInt(identifier[1], 36) !== Date.parse(held.issuedAt as string)) return null;
+    if (Object.keys(b).some(key => !['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', 'heldMessage'].includes(key))) return null;
+    if (Object.keys(from).some(key => !['agentId', 'name', 'projectName'].includes(key))) return null;
+  }
+  if ((b.args as Record<string, unknown>).hold_if_sleeping === true && !b.heldMessage) return null;
   if (b.context !== undefined && !validContext(b.context)) return null;
   if (b.epoch !== undefined && (!b.epoch || typeof b.epoch !== 'object'
     || !str((b.epoch as AnnexDeliveryEpoch).sender) || !str((b.epoch as AnnexDeliveryEpoch).receiver)
@@ -1814,6 +2132,7 @@ function parseBody(raw: unknown): AgentCallBody | null {
     ...(b.groupIssuedAt !== undefined && { groupIssuedAt: b.groupIssuedAt as string }),
     ...(b.wake !== undefined && { wake: structuredClone(b.wake) as NonNullable<AgentCallBody['wake']> }),
     ...(b.wakeApproval !== undefined && { wakeApproval: [...b.wakeApproval as string[]] }),
+    ...(b.heldMessage !== undefined && { heldMessage: structuredClone(b.heldMessage) as NonNullable<AgentCallBody['heldMessage']> }),
   };
 }
 
@@ -1822,7 +2141,7 @@ export function guardedGroupAgentCallEnvelope(body: string | undefined): boolean
   if (typeof body !== 'string' || Buffer.byteLength(body) > AGENT_CALL_MAX_BYTES) return true;
   try {
     const value = JSON.parse(body);
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.prototype.hasOwnProperty.call(value, 'group') || value.tool === WAKE_TOOL) return true;
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.prototype.hasOwnProperty.call(value, 'group') || Object.prototype.hasOwnProperty.call(value, 'heldMessage') || value.tool === WAKE_TOOL) return true;
     return parseBody(value) === null;
   } catch { return true; }
 }
@@ -2017,6 +2336,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   if (saved && saved.payloadHash !== hash) return { status: 400, error: 'idempotency_conflict', message: 'This call id already names different content.' };
   const seen = seenCalls.get(key);
   if (seen) return seen.hash === hash ? seen.outcome : { status: 400, error: 'idempotency_conflict', message: 'This call id is already running with different content.' };
+  if (saved?.heldMessage && body.heldMessage) return receiveHeldMessage(machine, body, groupAuthority);
   if (saved && saved.state !== 'retry_later') {
     if (dispatcher?.duplicate) await dispatcher.duplicate({ machineId: machine, agentId: body.from.agentId }, body.args, body.tool);
     return replayReceipt(body, saved);
@@ -2028,6 +2348,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
     return { status: 429, error: 'loop_limited', message: LOOP_MESSAGE };
   }
   if (!dispatcher && body.tool === WAKE_TOOL) return receiveWakeAgentCall(machine, body, groupAuthority);
+  if (body.heldMessage) return dispatcher ? { status: 403, error: 'held_target_unavailable', message: 'Held messages never wake a Dispatcher.' } : receiveHeldMessage(machine, body, groupAuthority);
   const run = runTool;
   if (!run && !dispatcher) return { status: 404, error: 'unavailable', message: 'Agents on this computer can’t be reached yet.' };
   const callerId = formatAgentAddress({ agentId: body.from.agentId, machine });
@@ -2419,6 +2740,7 @@ export interface StartAgentCallsOptions {
     read(machine: string, agentId: string, targetId: string, tool?: 'read_agent_config' | 'list_settings' | 'read_settings', args?: Record<string, unknown>): Promise<McpToolResult>;
   };
   transport: AgentCallTransport;
+  heldRecipient?: HeldMessageRecipient;
   runTool: AgentToolRunner;
   describeLocalAgent: DescribeAgent;
   /** Outgoing display name only; never used to establish a local connection endpoint. */
@@ -2441,7 +2763,7 @@ export interface StartAgentCallsOptions {
 }
 
 export function startAgentCalls(options: StartAgentCallsOptions): () => void {
-  const offGroupPairings = onDevicePresenceChanged(() => { groupPairings.observe(); wakePairings.observe(); sweepWakeCalls(); });
+  const offGroupPairings = onDevicePresenceChanged(() => { groupPairings.observe(); wakePairings.observe(); sweepWakeCalls(); kickHeldMessages(); });
   const offWakeGrants = onOrchestrationGateChange(() => sweepWakeCalls());
   projectReadHandles.clear(); sweepProjectReadHandles();
   actionsReadHandles.clear(); sweepActionsReadHandles();
@@ -2462,6 +2784,10 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   describeLocalAgent = options.describeLocalAgent;
   nameOfLocalSender = options.nameOfLocalSender;
   if (options.deliveryStore) deliveries = options.deliveryStore;
+  heldQueue?.dispose();
+  heldRecipient = options.heldRecipient;
+  heldQueue = heldRecipient ? createHeldQueue(heldRecipient) : undefined;
+  const offHeldReady = heldRecipient?.onReady(() => kickHeldMessages()) ?? (() => {});
   authorizeQueuedCall = options.authorizeQueuedCall;
   onDeliveryFailure = options.onDeliveryFailure;
   remoteDispatcher = options.remoteDispatcher;
@@ -2474,11 +2800,13 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   // A change here to a direction with another machine is sent to it at once, when connected.
   const offChanged = onConnectionGrantsChanged((from, to) => {
     sweepWakeCalls();
+    kickHeldMessages();
     const self = selfFingerprint();
     const direction = getConnectionDirection(from, to);
     if (self && direction) for (const machine of peersFor(direction, self)) void syncDirectionsWith(machine);
   });
   void (async () => {
+    kickHeldMessages();
     await notifyFailures();
     const members = federation ? annexPeers.listPeers().filter((p) => p.role === 'member' && p.kind !== 'phone').map((p) => p.fingerprint.toLowerCase()) : [];
     for (const machine of new Set([...members, ...deliveries.get().outbox.map((i) => i.machine)])) await syncThenFlush(machine);
@@ -2488,6 +2816,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     offWakeGrants();
     offWakeAuth();
     offWakeChanges();
+    offHeldReady();
     if (generation !== lifecycle) return;
     lifecycle++;
     projectReadHandles.clear(); sweepProjectReadHandles();
@@ -2501,6 +2830,8 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     runTool = null;
     groupReceiver = undefined;
     wakeReceiver = undefined;
+    heldRecipient = undefined; heldQueue?.dispose(); heldQueue = undefined;
+    if (heldTimer) clearTimeout(heldTimer); heldTimer = undefined;
     sweepWakeCalls(true);
     pendingGroupCalls.clear();
     for (const held of sourceGroupCalls.values()) held.dispose?.(); sourceGroupCalls.clear();

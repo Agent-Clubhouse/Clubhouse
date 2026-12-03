@@ -1047,6 +1047,8 @@ export const ATTR = {
     'POST /api/v1/mobile/network/members',
     'POST /api/v1/network/agent-call',
     'GET /api/v1/network/agent-call-receipt',
+    'GET /api/v1/network/held-message-check',
+    'POST /api/v1/network/held-message-cancel',
     'GET /api/v1/network/agent-project-catalog',
     'GET /api/v1/network/agent-actions-catalog',
     'GET /api/v1/network/dispatcher-read',

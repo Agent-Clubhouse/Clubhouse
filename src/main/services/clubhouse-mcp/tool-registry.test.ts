@@ -158,6 +158,21 @@ describe('ToolRegistry', () => {
       original.nonce = 'replaced';
       expect(authorize()).toBe(false);
     });
+    it('refuses held-send Ask before opening a card, preserving ordinary send Ask and local schemas', async () => {
+      registerToolTemplate('agent', 'send_message', { description: 'Send', inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] } }, vi.fn(), { grant: { actions: ['agent.message'], target: 'bound' } });
+      const name = buildToolName(binding, 'send_message');
+      expect(getScopedToolList('agent-1').find(tool => tool.name === name)?.inputSchema.properties).toHaveProperty('hold_if_sleeping');
+      bindingManager.bind('agent-1', { targetId: 'local', targetKind: 'agent', label: 'Local' });
+      const local = bindingManager.getBindingsForAgent('agent-1').find(value => value.targetId === 'local')!;
+      expect(getScopedToolList('agent-1').find(tool => tool.name === buildToolName(local, 'send_message'))?.inputSchema.properties).not.toHaveProperty('hold_if_sleeping');
+      await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'ask' }] }));
+      const asked = vi.spyOn(askFirstModule, 'askFirst').mockResolvedValue({ kind: 'asked', text: 'Waiting for the person.', created: true });
+      expect(refusalReasonOf(await callTool('agent-1', name, { message: 'Task', hold_if_sleeping: true }))).toBe('tool_denied');
+      expect(asked).not.toHaveBeenCalled(); expect(forwarded.calls).toEqual([]);
+      expect(refusalReasonOf(await callTool('agent-1', name, { message: 'Task' }))).toBe('ask_first');
+      expect(asked).toHaveBeenCalledOnce();
+    });
+
     it('places a caller Ask first request without invoking the remote transport', async () => {
       const asked = vi.spyOn(askFirstModule, 'askFirst').mockResolvedValue({ kind: 'asked', text: 'Waiting for the person.', created: true });
       await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.wake', target: { kind: 'connected', wakeOn: true }, mode: 'ask' }] }));

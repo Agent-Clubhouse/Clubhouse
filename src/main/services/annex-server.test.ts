@@ -15496,16 +15496,61 @@ describe('annex-server', () => {
       });
     });
 
+    describe('held delivery private host routes', () => {
+      beforeEach(() => { vi.mocked(annexPeers.listPeers).mockImplementation(() => { const peer = annexPeers.getPeer(MEMBER.fingerprint); return peer ? [peer] : []; }); });
+      const query = { callId: 'held-test', callerId: 'sender', targetId: 'recipient', epoch: { sender: 's', receiver: 'r' }, payloadHash: 'a'.repeat(64) };
+      const params = new URLSearchParams({ callId: query.callId, callerId: query.callerId, targetId: query.targetId, sender: 's', receiver: 'r', payloadHash: query.payloadHash });
+      const readRoute = `/api/v1/network/held-message-check?${params}`;
+      const cancelRoute = '/api/v1/network/held-message-cancel';
+      it('uses fresh GET outcomes and a private one-use cancellation reply', async () => {
+        const check = vi.spyOn(agentCalls, 'checkHeldMessageForPeer').mockResolvedValue(true);
+        const cancel = vi.spyOn(agentCalls, 'cancelHeldMessageFromPeer').mockResolvedValue('cancelled');
+        vi.spyOn(agentCalls, 'heldMessageReceiptForPeer').mockReturnValue({ callId: query.callId, state: 'refused', reason: 'sender_cancelled', receiptAt: new Date().toISOString() });
+        await startAndPair(); const link = targetLink(); const id = 'held-read-' + ++nextId;
+        expect((await link.ask('GET', readRoute, undefined, id)).body.allowed).toBe(true);
+        expect((await link.ask('GET', readRoute, undefined, id)).body.allowed).toBe(true);
+        expect(check).toHaveBeenCalledTimes(2);
+        const cancelId = 'held-cancel-' + ++nextId;
+        const result = await link.ask('POST', cancelRoute, query, cancelId);
+        expect(result.status).toBe(200); expect(result.body.state).toBe('cancelled'); expect(result.headers?.['cache-control']).toBe('no-store');
+        expect(await link.ask('POST', cancelRoute, query, cancelId)).toEqual({ error: 'replay_unavailable' });
+        expect(cancel).toHaveBeenCalledOnce();
+      });
+      it('retains source authority through the final buffered GET publication', async () => {
+        let live = true, retire = true;
+        vi.spyOn(agentCalls, 'checkHeldMessageForPeer').mockImplementation(async (_machine, _query, current, bind) => {
+          current(); bind?.(() => { if (!live) throw new Error('private source scope retired'); }); return true;
+        });
+        await startAndPair(); const link = targetLink();
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; live = false; } return 0; } });
+        expect(await link.ask('GET', readRoute)).toEqual({ error: 'authorization_revoked' });
+        expect(JSON.stringify(link.ws.sent)).not.toContain(query.payloadHash);
+      });
+      it('refuses cancellation after replacement of the original human pairing across an await', async () => {
+        let release!: () => void, mutations = 0;
+        vi.spyOn(agentCalls, 'cancelHeldMessageFromPeer').mockImplementation(async (_machine, _query, current) => {
+          await new Promise<void>(resolve => { release = resolve; }); current(); mutations++; return 'cancelled';
+        });
+        await startAndPair(); const link = targetLink(); const pending = link.ask('POST', cancelRoute, query);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        current = { ...MEMBER, pairedAt: 'replacement-same-pin' }; release();
+        expect(await pending).toEqual({ error: 'authorization_revoked' }); expect(mutations).toBe(0);
+      });
+    });
+
     describe('guarded group/wake call route publication', () => {
       beforeEach(() => { vi.mocked(annexPeers.listPeers).mockImplementation(() => { const peer = annexPeers.getPeer(MEMBER.fingerprint); return peer ? [peer] : []; }); });
       const route = '/api/v1/network/agent-call';
       const legacy = { v: 1, callId: 'native-original', from: { agentId: 'sender', name: 'Sender' }, to: 'target', tool: 'sleep_agent', args: {} };
       const group = { ...legacy, group: { version: 1, id: 'group', createdAt: 'original', host: MEMBER.fingerprint.toLowerCase() }, groupIssuedAt: '2026-01-01' };
       const wake = { ...legacy, tool: 'wake_agent', args: {}, wake: { version: 1, issuedAt: new Date().toISOString() }, epoch: { sender: 'peer', receiver: 'host' } };
-      it.each(['group', 'wake', 'malformed', 'legacy'] as const)('classifies the resolved %s envelope without changing legacy replay bytes', async kind => {
+      const heldAt = new Date().toISOString();
+      const held = { ...legacy, callId: `held_${Date.parse(heldAt).toString(36)}_00000000-0000-4000-8000-000000000001`, tool: 'send_message', args: { message: 'Inert held message', hold_if_sleeping: true }, heldMessage: { version: 1, issuedAt: heldAt }, epoch: { sender: 'peer', receiver: 'host' } };
+
+      it.each(['group', 'wake', 'held', 'malformed', 'legacy'] as const)('classifies the resolved %s envelope without changing legacy replay bytes', async kind => {
         const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockResolvedValue({ result: { content: [{ type: 'text', text: 'PRIVATE_GROUP_CALL_RESULT' }] } });
         await startAndPair(); const link = targetLink();
-        const input = kind === 'group' ? group : kind === 'wake' ? wake : kind === 'legacy' ? legacy : { invalid: true };
+        const input = kind === 'group' ? group : kind === 'wake' ? wake : kind === 'held' ? held : kind === 'legacy' ? legacy : { invalid: true };
         const id = 'group-classifier-' + ++nextId;
         const first = await link.ask('POST', route, input, id); expect(first.status).toBe(200);
         const second = await link.ask('POST', route, input, id);
@@ -15513,7 +15558,7 @@ describe('annex-server', () => {
         expect(receive).toHaveBeenCalledOnce();
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
       });
-      it.each(['group', 'wake'] as const)('refuses direct late %s publication before a private body byte without rewriting a prior modeled effect', async intent => {
+      it.each(['group', 'wake', 'held'] as const)('refuses direct late %s publication before a private body byte without rewriting a prior modeled effect', async intent => {
         let live = true, effects = 0;
         vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
           effects++; authority?.bindPublication?.(() => { if (!live) throw new Error('private authority retired'); });
@@ -15528,13 +15573,13 @@ describe('annex-server', () => {
           await original(ctx, match);
         });
         try {
-          const result = await request(port, 'POST', route, intent === 'group' ? group : wake);
+          const result = await request(port, 'POST', route, intent === 'group' ? group : intent === 'wake' ? wake : held);
           expect(result.status).toBe(403); expect(bodies).toEqual(['{"error":"authorization_revoked"}']); expect(effects).toBe(1);
           expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_GROUP_CALL_RESULT');
         } finally { selected.handler = original; }
       });
 
-      it.each((['pairing', 'same-scalar-pin', 'grant'] as const).flatMap(kind => (['group', 'wake'] as const).map(intent => ({ kind, intent }))))('withholds the original buffered $intent answer after $kind retirement', async ({ kind, intent }) => {
+      it.each((['pairing', 'same-scalar-pin', 'grant'] as const).flatMap(kind => (['group', 'wake', 'held'] as const).map(intent => ({ kind, intent }))))('withholds the original buffered $intent answer after $kind retirement', async ({ kind, intent }) => {
         let live = true;
         const receive = vi.spyOn(agentCalls, 'receiveAgentCall').mockImplementation(async (_machine, _body, _time, authority) => {
           authority?.bindPublication?.(() => { if (!live) throw new Error('PRIVATE_GROUP_CALL_GRANT'); });
@@ -15546,7 +15591,7 @@ describe('annex-server', () => {
         vi.spyOn(selected, 'handler').mockImplementation(async (...args) => { await original(...args); completed = true; await new Promise<void>(resolve => { release = resolve; }); });
         try {
           const id = 'group-final-' + ++nextId;
-          link.send('POST', route, intent === 'group' ? group : wake, id); await vi.waitFor(() => expect(completed).toBe(true));
+          link.send('POST', route, intent === 'group' ? group : intent === 'wake' ? wake : held, id); await vi.waitFor(() => expect(completed).toBe(true));
           expect(receive).toHaveBeenCalledOnce();
           if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' };
           if (kind === 'grant') live = false;

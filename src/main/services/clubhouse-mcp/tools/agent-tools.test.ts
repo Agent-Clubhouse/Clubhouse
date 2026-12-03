@@ -69,9 +69,10 @@ const dispatcherDelivery = vi.hoisted(() => ({
   sleepingDispatcherHint: vi.fn((_senderId: string) => 'Agent is sleeping. send_message wakes it and delivers the message.'),
 }));
 vi.mock('./dispatcher-delivery', () => dispatcherDelivery);
+const remoteHeldInput = vi.hoisted(() => ({ capture: vi.fn<() => (() => void) | undefined>(() => undefined) }));
 const remoteWakeAdmission = vi.hoisted(() => ({ capture: vi.fn<() => (() => boolean) | undefined>(() => undefined) }));
 const remoteCaller = vi.hoisted(() => ({ value: undefined as undefined | { name: string; machineName: string; projectName?: string; targetName?: string } }));
-vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(), currentRemoteCaller: () => remoteCaller.value, captureRemoteCallAdmission: remoteWakeAdmission.capture }));
+vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(), currentRemoteCaller: () => remoteCaller.value, captureRemoteCallAdmission: remoteWakeAdmission.capture, captureHeldMessageInput: remoteHeldInput.capture }));
 
 import { registerAgentTools, writeChunkedBracketedPaste, waitForBufferQuiescence } from './agent-tools';
 import { getScopedToolList, callTool, refusalReasonOf, buildToolName, invalidateToolListCache, runAgentToolForRemoteCaller, _resetForTesting as resetTools } from '../tool-registry';
@@ -281,6 +282,27 @@ describe('AgentTools', () => {
         try {
           expect(await runAgentToolForRemoteCaller('send_message', 'agent-2', 'sender@peer', { message: 'hi' })).toMatchObject({ isError: true, annexDelivery: { state: 'retry_later', reason: 'target_not_ready' } });
           expect(target.sendMessage).not.toHaveBeenCalled();
+        } finally { lookup.mockRestore(); remoteCaller.value = undefined; }
+      });
+
+      it('retains a held attempt fence through the actual send handler without installing it on local sends', async () => {
+        const target = runtime('idle');
+        const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(target);
+        let live = true, accepted = 0;
+        const fence = () => { if (!live) throw new Error('held scope retired'); };
+        remoteHeldInput.capture.mockReturnValue(fence);
+        remoteCaller.value = { name: 'Scout', machineName: 'Studio' };
+        vi.mocked(target.sendMessage).mockImplementationOnce(async (_text, opts) => { await Promise.resolve(); live = false; opts.beforeInput?.(); accepted++; return { delivery: 'prompt' }; });
+        try {
+          const args = { message: 'hi', hold_if_sleeping: true };
+          expect((await runAgentToolForRemoteCaller('send_message', 'agent-2', 'sender@peer', args)).isError).toBe(true);
+          expect(remoteHeldInput.capture).toHaveBeenCalledWith('agent-2', args); expect(accepted).toBe(0);
+          expect(target.respondPermission).not.toHaveBeenCalled(); expect(target.answerQuestion).not.toHaveBeenCalled();
+          remoteCaller.value = undefined; remoteHeldInput.capture.mockClear();
+          remoteHeldInput.capture.mockImplementation(() => { throw new Error('Local input must not use a remote fence'); });
+          expect((await callTool('agent-1', sendToolName, { message: 'local' })).isError).toBeFalsy();
+          expect(remoteHeldInput.capture).not.toHaveBeenCalled();
+          expect(vi.mocked(target.sendMessage).mock.calls.at(-1)![1]).not.toHaveProperty('beforeInput');
         } finally { lookup.mockRestore(); remoteCaller.value = undefined; }
       });
 

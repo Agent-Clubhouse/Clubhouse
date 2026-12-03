@@ -26,13 +26,15 @@ import {
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
   forwardGroupAgentCall, forwardWakeAgentCall, wakeCallFollowUpRefusal, forwardDispatcherRead, receiveDispatcherRead,
   groupCallFollowUpRefusal,
-  guardedGroupAgentCallEnvelope,
+  guardedGroupAgentCallEnvelope, cancelHeldMessageFromPeer, checkHeldMessageForPeer, cancelHeldDelivery,
 } from './annex-agent-calls';
 const receiveAgentCall: typeof receiveAgentCallNative = (machine, raw, at, authority) => {
   const ordinaryWake = raw && typeof raw === 'object' && 'tool' in raw && raw.tool === 'wake_agent' && !('group' in raw);
   return receiveAgentCallNative(machine, raw, at, authority ?? (ordinaryWake ? { key: 'test-original-pairing', assertOperation: () => {}, assertRequest: () => {} } : undefined));
 };
-import { createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile } from './annex-delivery-store';
+import { agentRegistry } from './agent-registry';
+import { updateDurableConfig, flushAgentConfig, clearAgentConfigCache } from './agent-config';
+import { createAnnexDeliveryStore, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile, type DurableAgentCall } from './annex-delivery-store';
 import {
   getConnectionDirection, listAllConnectionDirections, putConnectionDirection, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, clearUserRemovedAgentNetworkSources, removeConnectionDirections, setConnectionLink, setConnectionTools, updateAgentNetworkLinks,
 } from './connection-grants-store';
@@ -3006,5 +3008,152 @@ describe('offline answers with the last-heard age (#4011)', () => {
       expect(JSON.parse(textOf(await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'list_agents', {}, () => true))).last_heard).toEqual({ as_of: null, age_seconds: null });
       expect(read).not.toHaveBeenCalled(); expect(posts).toEqual([]); expect(waitingFor(OTHER)).toEqual([]);
     } finally { clear(); delete transport.readDispatcher; delete transport.lastHeardAt; }
+  });
+});
+
+describe('held messages: pinned receiver queue and source recovery', () => {
+  let ready = false;
+  let readySignal: ((id: string) => void) | undefined;
+  const target = { projectPath: '/saved/recipient', identity: 'original-recipient', namespace: 'original-project' };
+  const recipient = { inspect: async () => target, current: () => true, ready: () => ready,
+    onReady: (listener: (id: string) => void) => { readySignal = listener; return () => { readySignal = undefined; }; } };
+  const heldBody = (message = 'held one', id?: string): DurableAgentCall => {
+    const issuedAt = new Date().toISOString();
+    return call({ callId: id ?? `held_${Date.parse(issuedAt).toString(36)}_00000000-0000-4000-8000-${Math.random().toString(16).slice(2).padEnd(12, '0').slice(0, 12)}`,
+      args: { message, hold_if_sleeping: true }, heldMessage: { version: 1, issuedAt }, epoch: { sender: state.peerPairing, receiver: state.pairing } });
+  };
+  const authority = () => ({ key: 'original-pairing', assertOperation: () => {}, assertRequest: () => {} });
+  beforeEach(() => {
+    ready = false;
+    transport.supportsHeldMessages = async () => true;
+    transport.checkHeldMessage = async (_machine, query) => ({ status: 200, body: { version: 1, allowed: true, callId: query.callId, payloadHash: query.payloadHash } });
+  });
+  afterEach(() => { delete transport.supportsHeldMessages; delete transport.checkHeldMessage; });
+
+  it('holds on the receiver, wakes normally, and accepts input once across retries and a service restart', async () => {
+    stop(); const store = createAnnexDeliveryStore(); stop = startFixture(store, { heldRecipient: recipient });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const body = heldBody();
+    const held = await receiveAgentCall(OTHER, body, undefined, authority());
+    expect(held).toMatchObject({ delivery: { state: 'retry_later', reason: 'sleeping_held' } });
+    expect(seen).toEqual([]);
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { heldRecipient: recipient });
+    expect((await receiveAgentCall(OTHER, body, undefined, authority()))).toMatchObject({ delivery: { reason: 'sleeping_held' } });
+    ready = true; readySignal?.('receiver');
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    await vi.waitFor(() => expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('delivered'));
+    expect(seen[0]).toMatchObject({ tool: 'send_message', targetId: 'receiver', callerId: `sender@${OTHER}`, caller: { machineId: OTHER, agentId: 'sender' } });
+    expect(await receiveAgentCall(OTHER, body, undefined, authority())).toMatchObject({ delivery: { state: 'delivered' } });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('refuses a sender whose source no longer has the admitted Allow, with a sender-visible receipt', async () => {
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { heldRecipient: recipient });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const body = heldBody(); await receiveAgentCall(OTHER, body, undefined, authority());
+    transport.checkHeldMessage = async () => ({ status: 403, body: { error: 'held_message_unavailable' } });
+    ready = true; readySignal?.('receiver');
+    await vi.waitFor(() => expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('refused'));
+    expect(seen).toEqual([]);
+    expect(await receiveAgentCall(OTHER, body, undefined, authority())).toMatchObject({ delivery: { state: 'refused', reason: 'authorization_revoked' } });
+  });
+
+  it('retires removed receiver connections without input', async () => {
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { heldRecipient: recipient });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const body = heldBody(); await receiveAgentCall(OTHER, body, undefined, authority());
+    await setConnectionLink(inbound.from, inbound.to, false); ready = true; readySignal?.('receiver');
+    await vi.waitFor(() => expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('refused'));
+    expect(seen).toEqual([]);
+  });
+
+  it('cancels an exact original peer message before an ordinary wake', async () => {
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { heldRecipient: recipient });
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const body = heldBody(); await receiveAgentCall(OTHER, body, undefined, authority());
+    const { agentCallPayloadHash } = await import('./annex-delivery-store');
+    const query = { callId: body.callId, callerId: body.from.agentId, targetId: body.to, epoch: body.epoch, payloadHash: agentCallPayloadHash(body) };
+    expect(await cancelHeldMessageFromPeer(OTHER, query, () => {})).toBe('cancelled');
+    ready = true; readySignal?.('receiver'); await new Promise(resolve => setTimeout(resolve, 20));
+    expect(seen).toEqual([]);
+    expect(await receiveAgentCall(OTHER, body, undefined, authority())).toMatchObject({ delivery: { state: 'refused', reason: 'sender_cancelled' } });
+  });
+
+  describe('source-owned durable admission', () => {
+    let root: string;
+    beforeEach(async () => {
+      root = fs.mkdtempSync(path.join(state.base, 'held-sender-'));
+      fs.mkdirSync(path.join(root, '.clubhouse'));
+      fs.writeFileSync(path.join(root, '.clubhouse', 'agents.json'), JSON.stringify([{ id: 'here', name: 'Helper', color: 'blue', createdAt: 'original-sender', worktreePath: root }]));
+      await updateDurableConfig(root, 'here', { mission: 'Native fixture only' }); await flushAgentConfig(root);
+      agentRegistry.register('here', { projectPath: root, orchestrator: 'claude-code', runtime: 'chat', nonce: 'original' });
+      await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+      respond = (_path, body) => ({ status: 200, body: { result: ok('held'), delivery: { callId: body.callId, state: 'retry_later', reason: 'sleeping_held', receiptAt: new Date().toISOString() } } });
+    });
+    afterEach(async () => {
+      agentRegistry.untrack('here'); clearAgentConfigCache(); fs.rmSync(root, { recursive: true, force: true });
+    });
+    const send = (key: string, message = key) => forwardAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message', { message, idempotency_key: key, hold_if_sleeping: true }, undefined, undefined, () => true);
+
+    it('admits several messages in one lane, with stable per-call IDs and exact-key conflicts', async () => {
+      const ids: string[] = [];
+      for (const key of ['one', 'two', 'three']) ids.push(JSON.parse(textOf(await send(key))).delivery_id);
+      expect(new Set(ids).size).toBe(3);
+      expect(posts.filter(post => post.path === '/api/v1/network/agent-call').map(post => post.body.callId)).toEqual(ids);
+      expect(JSON.parse(textOf(await send('one'))).delivery_id).toBe(ids[0]);
+      expect(textOf(await send('one', 'changed'))).toContain('idempotency_conflict');
+      expect(textOf(await forwardAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message', { message: 'one', idempotency_key: 'one' }))).toContain('idempotency_conflict');
+    });
+
+    it('turns a receiver queue-cap refusal into a final visible refusal', async () => {
+      respond = () => ({ status: 429, body: { error: 'held_message_capacity' } });
+      const result = await send('capacity'); expect(result.isError).toBe(true); expect(textOf(result)).toContain('queue is full');
+      expect(waitingFor(OTHER)).toEqual([]);
+    });
+
+    it('reports the held lifetime honestly and preserves exact origin fields', async () => {
+      const result = await send('held-lifetime');
+      expect(textOf(result)).toContain('24 hours'); expect(textOf(result)).not.toContain('7 days');
+      const item = waitingFor(OTHER)[0];
+      const { agentCallPayloadHash } = await import('./annex-delivery-store');
+      const query = { callId: item.id, callerId: 'here', targetId: 'there', epoch: item.body.epoch!, payloadHash: agentCallPayloadHash(item.body) };
+      expect(await checkHeldMessageForPeer(OTHER, { ...query, payloadHash: agentCallPayloadHash({ ...item.body, from: { ...item.body.from, name: 'Changed sender' } }) }, () => {})).toBe(false);
+      fs.writeFileSync(path.join(root, '.clubhouse', 'agents.json'), JSON.stringify([{ id: 'here', name: 'Helper', color: 'blue', createdAt: 'replacement', worktreePath: root }]));
+      expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(false);
+    });
+
+    it('reports cancellation as too late when a receiving runtime already accepted input', async () => {
+      await send('accepted'); const item = waitingFor(OTHER)[0];
+      respond = () => ({ status: 200, body: { version: 1, state: 'too_late', delivery: { callId: item.id, state: 'delivered', receiptAt: new Date().toISOString() } } });
+      expect(textOf(await cancelHeldDelivery('here', item.id, () => {}))).toContain('too_late');
+      expect(getDelivery('here', item.id)).toMatchObject({ state: 'delivered' });
+      expect(waitingFor(OTHER)).toEqual([]);
+    });
+
+    it('binds reauthorization to the original paired peer, payload, sender and saved identity', async () => {
+      await send('one'); const item = waitingFor(OTHER)[0];
+      const { agentCallPayloadHash } = await import('./annex-delivery-store');
+      const query = { callId: item.id, callerId: 'here', targetId: 'there', epoch: item.body.epoch!, payloadHash: agentCallPayloadHash(item.body) };
+      expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(true);
+      expect(await checkHeldMessageForPeer(THIRD, query, () => {})).toBe(false);
+      expect(await checkHeldMessageForPeer(OTHER, { ...query, callerId: 'other' }, () => {})).toBe(false);
+      expect(await checkHeldMessageForPeer(OTHER, { ...query, payloadHash: deliveryHash('other') }, () => {})).toBe(false);
+      state.peerPairing = 'new-pairing';
+      expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(false);
+    });
+
+    it('persists sender cancellation before contacting the receiver and never retries it as input', async () => {
+      await send('one'); const item = waitingFor(OTHER)[0];
+      const { agentCallPayloadHash } = await import('./annex-delivery-store');
+      connected = false;
+      expect(textOf(await cancelHeldDelivery('here', item.id, () => {}))).toContain('cancelling');
+      const query = { callId: item.id, callerId: 'here', targetId: 'there', epoch: item.body.epoch!, payloadHash: agentCallPayloadHash(item.body) };
+      expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(false);
+      posts.length = 0; connected = true; respond = () => ({ status: 200, body: { version: 1, state: 'cancelled' } });
+      await flushOutbox(OTHER);
+      expect(posts.filter(post => post.path === '/api/v1/network/agent-call')).toEqual([]);
+      expect(posts.filter(post => post.path === '/api/v1/network/held-message-cancel')).toHaveLength(1);
+      expect(getDelivery('here', item.id)).toMatchObject({ state: 'refused', reason: 'sender_cancelled' });
+    });
   });
 });
