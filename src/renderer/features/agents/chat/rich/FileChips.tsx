@@ -1,3 +1,4 @@
+import type { PreviewUnavailableReason } from '../../../../../shared/received-artifact-previews';
 import type { HtmlPreviewTarget } from '../../../../../shared/html-preview';
 /**
  * File chips in chat (experimental rich chat content, #2350). Paths in agent
@@ -201,10 +202,11 @@ const POPOVER_W = 560;
 const POPOVER_H = 420;
 
 interface PreviewBodyProps {
-  preview: ChatFilePreview;
+  preview: ChatFilePreview & { previewUnavailableReason?: PreviewUnavailableReason };
   target: Pick<Target, 'path' | 'line' | 'col'>;
   showOpenHint?: boolean;
   allowLocalFiles?: boolean;
+  allowHtmlPreview?: boolean;
   identity?: string;
   htmlTarget?: HtmlPreviewTarget;
 }
@@ -214,7 +216,7 @@ export function PreviewBody(props: PreviewBodyProps) {
   return <PreviewBodyContent key={`${agentId ?? ''}:${props.identity ?? props.target.path}`} {...props} />;
 }
 
-function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFiles = false, identity, htmlTarget }: PreviewBodyProps) {
+function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFiles = false, allowHtmlPreview = false, identity, htmlTarget }: PreviewBodyProps) {
   const agentId = useFileChips();
   const [mode, setMode] = useState<'preview' | 'source'>(target.line !== undefined ? 'source' : 'preview');
   const [src, setSrc] = useState<string | null>(null);
@@ -229,7 +231,7 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
   if (preview.kind === 'zip') return <ZipListingPreview preview={preview} />;
   if (preview.kind === 'text' && preview.text !== undefined) {
     const markdown = preview.mimeType ? preview.mimeType === 'text/markdown' : languageFromPath(target.path) === 'markdown';
-    const html = isHtmlFile(target.path);
+    const html = allowHtmlPreview && preview.previewUnavailableReason !== 'html_preview_unavailable' && isHtmlFile(target.path);
     const rendered = markdown || html;
     const lines = preview.text.split('\n').length;
     // Past the end of what's shown: the editor stops at its last line, and this says why.
@@ -353,7 +355,7 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
       </div>
       {preview === undefined && <div className="p-4 text-[12.5px] text-ctp-overlay1 flex-1">Loading…</div>}
       {preview === null && <div className="p-4 text-[12.5px] text-ctp-subtext0 flex-1">This file is no longer available.</div>}
-      {preview && <PreviewBody preview={preview} target={target} allowLocalFiles={allowLocalFiles} />}
+      {preview && <PreviewBody preview={preview} target={target} allowLocalFiles={allowLocalFiles} allowHtmlPreview />}
       <div className="flex items-center gap-2 px-3 py-2 border-t border-surface-0">
         {error && <span className="mr-auto text-[12px] text-ctp-error" role="alert">{error}</span>}
         <span className="ml-auto" />

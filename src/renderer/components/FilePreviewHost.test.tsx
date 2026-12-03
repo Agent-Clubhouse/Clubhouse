@@ -53,3 +53,12 @@ it('shows the actual preview failure and does not open an empty editor', async (
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('That file is not available'));
   expect(screen.queryByTestId('readonly-editor')).toBeNull();
 });
+
+it('opts a local HTML file into the isolated rendered preview', async () => {
+  preview.mockResolvedValue({ path: '/scratch/report.html', preview: { kind: 'text', size: 15, name: 'report.html', text: '<h1>Report</h1>' } });
+  render(<FilePreviewHost />);
+  act(() => useFilePreviewStore.getState().open('/scratch/report.html'));
+  expect(await screen.findByTestId('html-preview')).toBeInTheDocument();
+  expect(screen.getByRole('group', { name: 'HTML view' })).toBeInTheDocument();
+  expect(screen.queryByTestId('readonly-editor')).toBeNull();
+});

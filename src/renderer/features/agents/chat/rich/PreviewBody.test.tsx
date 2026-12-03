@@ -85,7 +85,7 @@ it.each([true, false])('blocks local images and safely handles links with allowL
 
 it.each(['report.html', 'REPORT.HTM', 'Report.HtMl'])('preserves exact HTML Source and line targets for %s without executing it', path => {
   const source = '<!doctype html>\r\n<script>globalThis.htmlAttack = true</script>\n<p>é &amp; 漢  </p>\r\n';
-  render(<PreviewBody preview={{ ...preview, name: path, text: source }} target={{ path, line: 2, col: 3 }} />);
+  render(<PreviewBody allowHtmlPreview preview={{ ...preview, name: path, text: source }} target={{ path, line: 2, col: 3 }} />);
   expect(screen.getByRole('group', { name: 'HTML view' })).toBeInTheDocument();
   expect(screen.getByTestId('source').textContent).toBe(source); expect(screen.getByTestId('source')).toHaveAttribute('data-line', '2');
   expect(screen.getByTestId('source')).toHaveAttribute('data-save', 'false');
@@ -93,4 +93,18 @@ it.each(['report.html', 'REPORT.HTM', 'Report.HtMl'])('preserves exact HTML Sour
   fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
   expect(screen.getByTestId('html-preview')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Source' })); expect(screen.getByTestId('source').textContent).toBe(source);
+});
+
+it('keeps HTML Source-only unless its caller opts into rendered previews', () => {
+  const file = { ...preview, name: 'local.html', text: '<script>globalThis.attack=true</script><h1>Report</h1>' };
+  const { rerender } = render(<PreviewBody preview={file} target={{ path: file.name }} />);
+  expect(screen.getByTestId('source')).toHaveTextContent(file.text);
+  expect(screen.queryByTestId('html-preview')).toBeNull();
+  rerender(<PreviewBody allowHtmlPreview preview={file} target={{ path: file.name }} />);
+  expect(screen.getByTestId('html-preview')).toBeInTheDocument();
+  expect(screen.getByRole('group', { name: 'HTML view' })).toBeInTheDocument();
+  rerender(<PreviewBody allowHtmlPreview preview={{ ...file, previewUnavailableReason: 'html_preview_unavailable' }} target={{ path: file.name }} />);
+  expect(screen.queryByTestId('html-preview')).toBeNull();
+  expect(screen.queryByRole('group', { name: 'HTML view' })).toBeNull();
+  expect(screen.getByTestId('source')).toHaveTextContent(file.text);
 });

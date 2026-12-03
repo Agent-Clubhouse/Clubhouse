@@ -298,7 +298,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
 
         <div className="flex-1 min-w-0 flex flex-col">
           {filePath && currentFile?.preview ? (
-            <PreviewBody preview={currentFile.preview} htmlTarget={{ path: filePath!, root: rootPath, projectId }} identity={fileKey!} target={{ path: filePath }} showOpenHint={false} allowLocalFiles={!remote.isRemote} />
+            <PreviewBody allowHtmlPreview preview={currentFile.preview} htmlTarget={{ path: filePath!, root: rootPath, projectId }} identity={fileKey!} target={{ path: filePath }} showOpenHint={false} allowLocalFiles={!remote.isRemote} />
           ) : filePath && fileContent !== null && isHtmlFile(filePath) && previewMode === 'preview' ? (
             <HtmlPreview content={fileContent} identity={fileKey!} target={{ path: filePath!, root: rootPath, projectId }} />
           ) : filePath && fileContent !== null && isMarkdownFile(filePath) && previewMode === 'preview' ? (
