@@ -1,3 +1,4 @@
+import { RemoteManagedTemplates } from './RemoteManagedTemplates';
 import { RemoteNotificationSettings } from './RemoteNotificationSettings';
 import { RemoteManagedLibrary } from './RemoteManagedLibrary';
 import { RemoteAgentAppDefaults } from './RemoteAgentAppDefaults';
@@ -31,7 +32,8 @@ export function RemoteAppSettingsPanel() {
 function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: string; name: string; onBusy: (busy: boolean) => void }) {
   const [settings, setSettings] = useState<RemoteAppSettings | null>(null);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false), [templatesBusy, setTemplatesBusy] = useState(false);
+  useEffect(() => { onBusy(busy || templatesBusy); }, [busy, templatesBusy, onBusy]);
   const [refresh, reload] = useState(0);
   const [reset, confirmReset] = useState(false);
   const [confirmation, setConfirmation] = useState<{ patch: RemoteAppSettingsPatch; result: NonNullable<RemoteAppSettings['result']> } | null>(null);
@@ -50,7 +52,7 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
   const change = async (patch: RemoteAppSettingsPatch) => {
     if (!settings || pending.current) return;
     pending.current = true;
-    setBusy(true); onBusy(true); setError(''); setConfirmation(null); confirmReset(false);
+    setBusy(true); setError(''); setConfirmation(null); confirmReset(false);
     try {
       const value = await window.clubhouse.annexClient.patchAppSettings(fingerprint, patch);
       if (!active.current) return;
@@ -73,7 +75,7 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
         // telemetry-exempt: the read-back failure stays visible; another write requires a successful GET.
         if (active.current) setError(committed ? `The change was saved on ${name}, then its connection changed. Current settings could not be read; reload to inspect them.` : `The change on ${name} was not confirmed and its current settings could not be read. Reload before trying again.`);
       }
-    } finally { pending.current = false; if (active.current) { setBusy(false); onBusy(false); } }
+    } finally { pending.current = false; if (active.current) { setBusy(false); } }
   };
   const write = (row: RemoteAppSetting, value: RemoteSettingValue) => change({ version: 1, expectedRevision: row.revision, key: row.key, value });
   return <>
@@ -116,6 +118,7 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
     </>}
     <RemoteNotificationSettings host={fingerprint} name={name} />
     <RemoteManagedLibrary host={fingerprint} name={name} />
+    <RemoteManagedTemplates host={fingerprint} name={name} onBusy={setTemplatesBusy} />
     <RemoteAgentAppDefaults host={fingerprint} name={name} />
     <RemoteOtherAppPreferences host={fingerprint} name={name} />
     <TelemetryConfirmDialog confirm={confirmation ? { ...confirmation.result, needs: confirmation.result.needs ?? [] } : null} computerName={name} busy={busy}

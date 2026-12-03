@@ -6433,6 +6433,127 @@ describe('annex-client', () => {
       });
     });
 
+    describe('document-bound managed template transport', () => {
+      const target = { templateId: 'template' };
+      const draft = { name: 'Host template', description: 'Description', setup: { blocks: [], skills: [], mcps: ['builtin-mcp-clubhouse'] }, settings: { access: 'ask' as const } };
+      const view = { version: 1, target, revision: 'a'.repeat(64), template: { ...draft, id: 'template', builtin: false }, templateRevision: 'c'.repeat(64), templates: [], parts: [], consumers: [] };
+      const proposal = { ...draft, name: 'Human template' };
+      const ticket = () => ({ operation: crypto.randomUUID(), admission: 'b'.repeat(64), summary: { action: 'save', draft: proposal, consumers: [], changes: [], requiredAccess: [] } });
+      const receipt = (operation: string) => ({ operation, subject: target, state: 'settled', applied: true, result: { templateId: 'template', templateRevision: 'c'.repeat(64), template: 'saved', complete: true, consumers: [] } });
+      const document = (nonce = '1'.repeat(32)) => {
+        const controller = new AbortController();
+        const scope: annexClient.InstructionDocumentScope = { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('managed_templates_human_window_required'); } };
+        return { scope, retire: () => controller.abort() };
+      };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      const read = async (scope: annexClient.InstructionDocumentScope) => {
+        answers.push({ status: 200, body: view }); return annexClient.requestManagedTemplates(FP, target, scope);
+      };
+      it('uses the same document for read/review/one submit/status and strips all local proof material from the wire', async () => {
+        const doc = document(), source = await read(doc.scope), admission = ticket(), outcome = receipt(admission.operation);
+        expect(source.readProof).toMatch(/^[a-f0-9]{64}$/); expect(source.readProof).not.toBe(source.revision);
+        answers.push({ status: 200, body: admission }, { status: 202, body: outcome }, { status: 200, body: outcome });
+        const change = { target, revision: source.revision, readProof: source.readProof, action: 'save' as const, draft: proposal };
+        expect(await annexClient.reviewManagedTemplates(FP, change, doc.scope)).toEqual(admission);
+        expect(await annexClient.submitManagedTemplates(FP, target, admission, doc.scope)).toEqual(outcome);
+        await expect(annexClient.submitManagedTemplates(FP, target, admission, doc.scope)).rejects.toThrow('managed_templates_transport_retired');
+        expect(await annexClient.requestManagedTemplatesOutcome(FP, target, admission.operation, doc.scope)).toEqual(outcome);
+        expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+          ['GET', '/api/v1/app/managed-templates/templates/template'], ['POST', '/api/v1/app/managed-templates/templates/template/reviews'],
+          ['POST', '/api/v1/managed-templates/operations'], ['GET', `/api/v1/managed-templates/operations/${admission.operation}`],
+        ]);
+        expect(requests[1].body).toEqual({ revision: source.revision, action: 'save' as const, draft: proposal });
+        expect(requests[2].body).toEqual({ operation: admission.operation, admission: admission.admission });
+        expect(JSON.stringify(requests)).not.toContain(source.readProof); expect(JSON.stringify(requests)).not.toContain(doc.scope.nonce);
+        const { appLog } = await import('./log-service');
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(source.readProof);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(doc.scope.nonce);
+      });
+      it('keeps a qualified-consumer receipt larger than the generic 64 KiB bound within the template transport budget', async () => {
+        const doc = document(), source = await read(doc.scope), choices = Array.from({ length: 800 }, (_, i) => ({ projectId: 'project', agentId: 'agent-' + i }));
+        const admission = { ...ticket(), summary: { ...ticket().summary, action: 'push', consumers: choices.map(c => ({ ...c, name: c.agentId, project: 'Project' })) } };
+        answers.push({ status: 200, body: admission });
+        await annexClient.reviewManagedTemplates(FP, { target, revision: source.revision, readProof: source.readProof, action: 'push', draft: proposal, consumers: choices }, doc.scope);
+        const outcome = { ...receipt(admission.operation), result: { ...receipt(admission.operation).result, consumers: choices.map(c => ({ ...c, setup: 'saved', settings: 'saved', persistence: 'observed' })) } };
+        expect(JSON.stringify(outcome).length).toBeGreaterThan(64 * 1024);
+        answers.push({ status: 202, body: outcome }, { status: 200, body: outcome });
+        expect(await annexClient.submitManagedTemplates(FP, target, admission, doc.scope)).toEqual(outcome);
+        expect(await annexClient.requestManagedTemplatesOutcome(FP, target, admission.operation, doc.scope)).toEqual(outcome);
+      });
+      it('uses the template-specific retired-read code before any copied-window review POST', async () => {
+        const doc = document(), source = await read(doc.scope), other = document('2'.repeat(32));
+        await expect(annexClient.reviewManagedTemplates(FP, { target, revision: source.revision, readProof: source.readProof, action: 'save' as const, draft: proposal }, other.scope))
+          .rejects.toThrow('managed_templates_read_retired');
+        expect(requests.map(request => request.method)).toEqual(['GET']);
+      });
+      it.each(['other-window', 'navigation', 'reconnect', 'same-id-transport', 'same-pin-renewal', 'other-target', 'other-host'] as const)('refuses a copied or retired %s view before any review POST', async kind => {
+        const doc = document(), source = await read(doc.scope);
+        let scope = doc.scope, selection = target, host = FP;
+        if (kind === 'other-window') scope = document('2'.repeat(32)).scope;
+        if (kind === 'navigation') { doc.retire(); scope = document('3'.repeat(32)).scope; }
+        if (kind === 'reconnect') { annexClient._receiveSatelliteDisconnectForTesting(FP); annexClient._addConnectedSatelliteForTesting(FP); }
+        if (kind === 'same-id-transport') annexClient._addConnectedSatelliteForTesting(FP);
+        if (kind === 'same-pin-renewal') vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'renewed' } as never);
+        if (kind === 'other-target') selection = { ...target, templateId: 'replacement' };
+        if (kind === 'other-host') { host = 'dd:05:dd:05'; annexClient._addConnectedSatelliteForTesting(host); }
+        await expect(annexClient.reviewManagedTemplates(host, { target: selection, revision: source.revision, readProof: source.readProof, action: 'save' as const, draft: proposal }, scope)).rejects.toThrow();
+        expect(requests).toHaveLength(1); expect(requests.filter(request => request.method === 'POST')).toHaveLength(0);
+      });
+      it.each(['document', 'transport'] as const)('withholds a deferred private read after original %s retirement', async kind => {
+        const doc = document(); let release!: () => void;
+        answers.push({ status: 200, body: view, hold: done => { release = done; } });
+        const pending = annexClient.requestManagedTemplates(FP, target, doc.scope), rejected = expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        if (kind === 'document') doc.retire(); else annexClient._addConnectedSatelliteForTesting(FP);
+        release(); await rejected; expect(requests.map(request => request.method)).toEqual(['GET']);
+      });
+      it('binds the admission and status to the original document and sends no second POST after uncertainty', async () => {
+        const doc = document(), source = await read(doc.scope), admission = ticket(), foreign = document('2'.repeat(32));
+        answers.push({ status: 200, body: admission });
+        await annexClient.reviewManagedTemplates(FP, { target, revision: source.revision, readProof: source.readProof, action: 'save' as const, draft: proposal }, doc.scope);
+        await expect(annexClient.submitManagedTemplates(FP, target, admission, foreign.scope)).rejects.toThrow('managed_templates_transport_retired');
+        expect(requests).toHaveLength(2);
+        answers.push({ status: 202, body: { invalid: 'uncertain original reply' } });
+        await expect(annexClient.submitManagedTemplates(FP, target, admission, doc.scope)).rejects.toThrow('managed_templates_invalid_response');
+        await expect(annexClient.submitManagedTemplates(FP, target, admission, doc.scope)).rejects.toThrow('managed_templates_transport_retired');
+        await expect(annexClient.requestManagedTemplatesOutcome(FP, target, admission.operation, foreign.scope)).rejects.toThrow('managed_templates_transport_retired');
+        answers.push({ status: 200, body: receipt(admission.operation) });
+        expect(await annexClient.requestManagedTemplatesOutcome(FP, target, admission.operation, doc.scope)).toMatchObject({ applied: true });
+        doc.retire(); await expect(annexClient.requestManagedTemplatesOutcome(FP, target, admission.operation, doc.scope)).rejects.toThrow();
+        expect(requests.map(request => request.method)).toEqual(['GET', 'POST', 'POST', 'GET']);
+      });
+      it('does not accept a malformed host view or leak arbitrary host error text', async () => {
+        const doc = document(); answers.push({ status: 200, body: { ...view, readProof: 'host supplied proof' } }, { status: 404, body: { error: 'PRIVATE_HOST_INSTRUCTION_ERROR' } });
+        await expect(annexClient.requestManagedTemplates(FP, target, doc.scope)).rejects.toThrow('managed_templates_invalid_response');
+        await expect(annexClient.requestManagedTemplates(FP, target, doc.scope)).rejects.toThrow('managed_templates_not_supported_or_outcome_unknown');
+        expect(requests).toHaveLength(2);
+      });
+      it('charges managed template annotations to the existing shared admission cap before any further POST', async () => {
+        const { HOST_OPERATION_LIMITS } = await import('../../shared/remote-host-operation');
+        const doc = document(), source = await read(doc.scope), change = { target, revision: source.revision, readProof: source.readProof, action: 'save' as const, draft: proposal };
+        let accepted = 0, rejected = false;
+        for (let index = 0; index <= HOST_OPERATION_LIMITS.records; index++) {
+          answers.push({ status: 200, body: ticket() });
+          const before = requests.length;
+          try { await annexClient.reviewManagedTemplates(FP, change, doc.scope); accepted++; }
+          catch (error) { expect(error).toMatchObject({ message: 'managed_templates_busy' }); expect(requests).toHaveLength(before); rejected = true; break; }
+        }
+        expect(rejected).toBe(true); expect(accepted).toBeGreaterThan(0); expect(accepted).toBeLessThanOrEqual(HOST_OPERATION_LIMITS.records);
+        const before = requests.length;
+        await expect(annexClient.reviewAgentIcon(FP, { target: { projectId: 'p', agentId: 'a' }, revision: view.revision, action: 'remove' })).rejects.toThrow('agent_icon_busy');
+        expect(requests).toHaveLength(before);
+      });
+      it('separates template proof subjects from agent subjects and from the new-template target', async () => {
+        const doc = document(), source = await read(doc.scope);
+        await expect(annexClient.reviewManagedTemplates(FP, { target: {}, revision: source.revision, readProof: source.readProof, action: 'create', draft: proposal }, doc.scope)).rejects.toThrow('managed_templates_read_retired');
+        const agent = { projectId: 'project', agentId: 'agent' };
+        answers.push({ status: 200, body: { version: 1, target: agent, revision: view.revision, setup: { blocks: [], skills: [], mcps: [] }, parts: [] } });
+        const foreign = await annexClient.requestManagedSetup(FP, agent, doc.scope);
+        await expect(annexClient.reviewManagedTemplates(FP, { target, revision: view.revision, readProof: foreign.readProof, action: 'save', draft: proposal }, doc.scope)).rejects.toThrow('managed_templates_read_retired');
+        expect(requests.filter(r => r.method === 'POST')).toHaveLength(0);
+      });
+    });
+
     describe('document-bound managed block transport', () => {
       const target = { projectId: 'project', agentId: 'agent', partId: 'block' };
       const draft = { name: 'Block', description: 'Description', content: 'Host full literal block' };

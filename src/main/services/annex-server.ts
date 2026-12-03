@@ -1,3 +1,5 @@
+import { createAnnexManagedTemplates } from './annex-managed-templates-host';
+import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES } from '../../shared/remote-managed-templates';
 import { createAnnexGroupDelete } from './annex-group-delete-host';
 import { GROUP_DELETE_PREFIX, GROUP_DELETE_LIMITS } from '../../shared/remote-group-delete';
 import { createAnnexManagedParts } from './annex-managed-parts-host';
@@ -3783,6 +3785,7 @@ const agentInstructions = createAnnexAgentInstructions();
 const agentProviderSkills = createAnnexAgentProviderSkills();
 const managedSetup = createAnnexManagedSetup();
 const managedParts = createAnnexManagedParts();
+const managedTemplates = createAnnexManagedTemplates();
 const agentProviderMcp = createAnnexAgentProviderMcp();
 const agentPermissions = createAnnexAgentPermissions();
 const agentLaunchCatalog = createAnnexAgentLaunchCatalog();
@@ -3797,7 +3800,7 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-const HOST_OPERATION_FEATURES: Record<'agent-launch-catalog' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
@@ -3827,6 +3830,12 @@ const HOST_OPERATION_FEATURES: Record<'agent-launch-catalog' | 'managed-parts' |
     operations: managedParts.operations,
     read: (match, current, owner) => managedParts.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
+  },
+  'managed-templates': {
+    prefix: MANAGED_TEMPLATES_PREFIX, reviewBytes: MANAGED_TEMPLATES_BYTES, responseBytes: MANAGED_TEMPLATES_BYTES,
+    operations: managedTemplates.operations,
+    read: (match, current, owner) => managedTemplates.read(match[1] ? { templateId: decodeURIComponent(match[1]) } : {}, owner ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft', 'consumers']), target: match[1] ? { templateId: decodeURIComponent(match[1]) } : {} }),
   },
   'managed-setup': {
     prefix: MANAGED_SETUP_PREFIX, reviewBytes: MANAGED_SETUP_LIMITS.encodedBytes, responseBytes: MANAGED_SETUP_LIMITS.encodedBytes,
@@ -7382,6 +7391,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/parts\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-parts', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/managed-parts\/operations$/, handler: hostOperationRoute('managed-parts', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/managed-parts\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-parts', 'status') },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/new$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/new\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
+  { method: 'POST', pattern: /^\/api\/v1\/managed-templates\/operations$/, handler: hostOperationRoute('managed-templates', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/managed-templates\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup$/, handler: hostOperationRoute('managed-setup', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup\/reviews$/, handler: hostOperationRoute('managed-setup', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/managed-setup\/operations$/, handler: hostOperationRoute('managed-setup', 'submit') },

@@ -1,4 +1,5 @@
 import { finishHumanGroupRoleChange, isHumanGroupRolesView, isHumanGroupRoleChange, HUMAN_GROUP_ROLES_LIMITS, type HumanGroupRolesView, type HumanGroupRoleChange } from '../../shared/human-group-roles';
+import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES, isTemplateTarget, isTemplateView, isTemplateChange, isTemplateAdmission, isTemplateReceipt, sameTemplateTarget, type TemplateTarget, type LocalTemplateView, type LocalTemplateChange } from '../../shared/remote-managed-templates';
 import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget, type LocalManagedPartView, type LocalManagedPartChange } from '../../shared/remote-managed-parts';
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange } from '../../shared/remote-managed-setup';
@@ -4863,7 +4864,7 @@ function instructionTransport(host: string): SatelliteRequestLease {
   if (!satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
   return lease;
 }
-function instructionReadProof(lease: SatelliteRequestLease, document: InstructionDocumentScope, target: AgentInstructionsTarget, revision: string): string {
+function instructionReadProof(lease: SatelliteRequestLease, document: InstructionDocumentScope, target: AgentInstructionsTarget | TemplateTarget, revision: string): string {
   document.current();
   if (document.signal.aborted || !satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
   let identity: string | undefined;
@@ -4872,7 +4873,7 @@ function instructionReadProof(lease: SatelliteRequestLease, document: Instructio
     if (!identity) { identity = randomBytes(16).toString('hex'); instructionTransportIdentities.set(lease.satellite, identity); }
   }
   return createHmac('sha256', instructionProofKey).update(JSON.stringify([lease.fingerprint, lease.via, lease.trust, identity,
-    lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0, document.nonce, target.projectId, target.agentId, 'name' in target ? target.name : null, revision])).digest('hex');
+    lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0, document.nonce, ...('projectId' in target ? [target.projectId, target.agentId, 'name' in target ? target.name : null] : [{ feature: MANAGED_TEMPLATES_PREFIX, templateId: target.templateId ?? null }, null, null]), revision])).digest('hex');
 }
 function instructionDocumentCurrent(document: InstructionDocumentScope): boolean {
   try { document.current(); return !document.signal.aborted; }
@@ -4883,7 +4884,7 @@ function instructionDocumentCurrent(document: InstructionDocumentScope): boolean
 }
 let hostOperationsPending = 0;
 async function reviewHostOperation(host: string, prefix: string, route: string, subject: unknown, body: unknown, maxResponseBytes: number, valid: (v: unknown) => v is { operation: string; admission: string },
-  instruction?: { document: InstructionDocumentScope; readProof: string; target: AgentInstructionsTarget; revision: string }) {
+  instruction?: { document: InstructionDocumentScope; readProof: string; target: AgentInstructionsTarget | TemplateTarget; revision: string }) {
   for (const [id, record] of hostOperationLeases) if ((record.instructions && record.used ? record.instructions.statusExpires : record.expires) <= performance.now()) hostOperationLeases.delete(id);
   if (hostOperationLeases.size + hostOperationsPending >= HOST_OPERATION_LIMITS.records) throw new Error(`${prefix}_busy`);
   const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
@@ -4893,7 +4894,7 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   if (instruction) {
     const proof = instruction.readProof;
-    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX, MANAGED_PARTS_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
+    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX, MANAGED_PARTS_PREFIX, MANAGED_TEMPLATES_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
       || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
   const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
@@ -4908,14 +4909,14 @@ async function reviewHostOperation(host: string, prefix: string, route: string, 
     return result;
   } finally { hostOperationsPending--; }
 }
-async function submitHostOperation(host: string, prefix: string, route: string, subject: unknown, same: (a: never, b: never) => boolean, commit: { operation: string; admission: string }, document?: InstructionDocumentScope) {
+async function submitHostOperation(host: string, prefix: string, route: string, subject: unknown, same: (a: never, b: never) => boolean, commit: { operation: string; admission: string }, document?: InstructionDocumentScope, maxResponseBytes: number = HOST_OPERATION_LIMITS.responseBytes) {
   const lease = hostOperationLeases.get(commit.operation);
   if (!lease || lease.used || lease.host !== host.toLowerCase() || lease.prefix !== prefix || lease.token !== commit.admission
     || !(same as (a: unknown, b: unknown) => boolean)(lease.subject, subject) || lease.expires <= performance.now() || !lease.current()
     || lease.instructions && (!document || document.nonce !== lease.instructions.document || !instructionDocumentCurrent(document))) throw new Error(`${prefix}_transport_retired`);
   lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
   if (lease.instructions) lease.instructions.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
-  return hostOperationRequest(host, prefix, route, HOST_OPERATION_LIMITS.responseBytes, { operation: commit.operation, admission: commit.admission }, document);
+  return hostOperationRequest(host, prefix, route, maxResponseBytes, { operation: commit.operation, admission: commit.admission }, document);
 }
 
 /** Read-only, original window/pair/transport-bound; never grants review or submit authority. */
@@ -4986,6 +4987,35 @@ export async function requestAgentInstructionsOutcome(host: string, target: Agen
   if (!lease.current() || !isAgentInstructionsReceipt(result, target, operation)) throw new Error('agent_instructions_invalid_response');
   return result;
 }
+const templatesRoute = (target: TemplateTarget) => `app/managed-templates/${target.templateId ? `templates/${encodeURIComponent(target.templateId)}` : 'new'}`;
+export async function requestManagedTemplates(host: string, target: TemplateTarget, document: InstructionDocumentScope): Promise<LocalTemplateView> {
+  if (!isTemplateTarget(target)) throw new Error('managed_templates_invalid');
+  const lease = instructionTransport(host); document.current();
+  const result = await hostOperationRequest(host, MANAGED_TEMPLATES_PREFIX, templatesRoute(target), MANAGED_TEMPLATES_BYTES, undefined, document);
+  if (!isTemplateView(result, target)) throw new Error('managed_templates_invalid_response');
+  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
+}
+export async function reviewManagedTemplates(host: string, change: LocalTemplateChange, document: InstructionDocumentScope) {
+  const { readProof, ...raw } = change;
+  if (!isTemplateChange(raw) || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('managed_templates_invalid');
+  const { target, ...body } = raw;
+  const result = await reviewHostOperation(host, MANAGED_TEMPLATES_PREFIX, templatesRoute(target) + '/reviews', target, body, MANAGED_TEMPLATES_BYTES,
+    (v): v is { operation: string; admission: string } => isTemplateAdmission(v, raw), { document, readProof, target, revision: raw.revision });
+  if (!isTemplateAdmission(result, raw)) throw new Error('managed_templates_invalid_response'); return result;
+}
+export async function submitManagedTemplates(host: string, target: TemplateTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
+  const result = await submitHostOperation(host, MANAGED_TEMPLATES_PREFIX, 'managed-templates/operations', target, sameTemplateTarget, commit, document, MANAGED_TEMPLATES_BYTES);
+  if (!isTemplateReceipt(result, target, commit.operation)) throw new Error('managed_templates_invalid_response'); return result;
+}
+export async function requestManagedTemplatesOutcome(host: string, target: TemplateTarget, operation: string, document: InstructionDocumentScope) {
+  const lease = hostOperationLeases.get(operation);
+  if (!lease || lease.prefix !== MANAGED_TEMPLATES_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
+    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
+    || !sameTemplateTarget(lease.subject as TemplateTarget, target)) throw new Error('managed_templates_transport_retired');
+  const result = await hostOperationRequest(host, MANAGED_TEMPLATES_PREFIX, `managed-templates/operations/${encodeURIComponent(operation)}`, MANAGED_TEMPLATES_BYTES, undefined, document);
+  if (!lease.current() || !isTemplateReceipt(result, target, operation)) throw new Error('managed_templates_invalid_response'); return result;
+}
+
 export async function requestManagedSetup(host: string, target: ManagedSetupTarget, document: InstructionDocumentScope): Promise<LocalManagedSetupView> {
   if (!isManagedSetupTarget(target)) throw new Error('managed_setup_invalid');
   const lease = instructionTransport(host); document.current();

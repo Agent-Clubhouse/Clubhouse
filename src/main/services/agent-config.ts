@@ -1,4 +1,5 @@
 import { assertHandoffControlAuthority } from './handoff-control-authority';
+import type { SettingsCommitPrecondition } from './settings-store';
 import { validateExecutionPolicy, validateStoredExecutionPolicy } from '../../shared/execution-policy';
 import { noteProviderSelection, withAgentActivity } from './agent-transition';
 import { execFile } from 'child_process';
@@ -248,6 +249,16 @@ export async function ensureGitignore(projectPath: string, assertSafe?: () => vo
 
 // --- Write-back cache with dirty tracking and debounced flush ---
 
+interface AgentFieldWriter {
+  revision: number; before: unknown; previous?: AgentFieldWriter; committed: boolean; retired: boolean;
+}
+interface PendingAgentPersistence {
+  revision: number; precondition: SettingsCommitPrecondition; agentId: string; createdAt?: string;
+  fields: Map<string, AgentFieldWriter>; refused?: Error;
+}
+interface AgentPersistenceMutation { precondition: SettingsCommitPrecondition; before: DurableAgentConfig; after: DurableAgentConfig }
+interface AgentFieldOwnership { snapshot: Map<string, DurableAgentConfig>; fields: Map<string, Map<string, AgentFieldWriter>> }
+
 interface CacheEntry {
   agents: DurableAgentConfig[];
   baselineAgents: DurableAgentConfig[];
@@ -260,8 +271,84 @@ interface CacheEntry {
   pendingFlush: { promise: Promise<void>; creation: boolean } | null;
   flushFailures: number;
   flushBarriers: number;
+  /** Commit fences travel with accepted dirty revisions, including unscoped debounce/shutdown drains. */
+  persistence?: PendingAgentPersistence[];
+  /** Allocated only while guarded mutations need per-field writer provenance. */
+  fieldOwnership?: AgentFieldOwnership;
   /** Filesystem identity of the project directory (see projectIdentity). */
   identity?: string;
+}
+
+/** Track acceptance, including explicit same-value local saves. Retirement never infers ownership from values. */
+function recordAgentFieldWriters(entry: CacheEntry, mutation?: AgentPersistenceMutation, written?: { agentId: string; fields: readonly string[] }): void {
+  if (!entry.fieldOwnership && !mutation) return;
+  if (!entry.fieldOwnership) {
+    const snapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
+    snapshot.set(mutation!.before.id, structuredClone(mutation!.before));
+    entry.fieldOwnership = { snapshot, fields: new Map() };
+  }
+  const state = entry.fieldOwnership;
+  const owned = new Map<string, AgentFieldWriter>();
+  for (const agent of entry.agents) {
+    const before = state.snapshot.get(agent.id);
+    const identityChanged = !before || before.createdAt !== agent.createdAt;
+    const names = new Set([...Object.keys(before ?? {}), ...Object.keys(agent), ...(written?.agentId === agent.id ? written.fields : [])]);
+    const named = new Set(written?.agentId === agent.id ? written.fields : []);
+    let fields = state.fields.get(agent.id);
+    if (!fields) { fields = new Map(); state.fields.set(agent.id, fields); }
+    for (const name of names) {
+      const key = name as keyof DurableAgentConfig;
+      if (!identityChanged && !named.has(name) && JSON.stringify(before?.[key]) === JSON.stringify(agent[key])) continue;
+      const guarded = mutation?.after.id === agent.id && (named.has(name)
+        || JSON.stringify(mutation.before[key]) !== JSON.stringify(mutation.after[key]));
+      const writer: AgentFieldWriter = { revision: entry.revision,
+        before: structuredClone(before?.[key]), previous: guarded && !identityChanged ? fields.get(name) : undefined, committed: false, retired: false };
+      fields.set(name, writer);
+      if (guarded) owned.set(name, writer);
+    }
+  }
+  state.snapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
+  if (mutation) (entry.persistence ??= []).push({ revision: entry.revision, precondition: mutation.precondition,
+    agentId: mutation.after.id, createdAt: mutation.after.createdAt, fields: owned });
+}
+
+/** Discard only fields whose last-writer receipt is still this refused operation's. */
+function retireRefusedAgentChanges(projectPath: string, entry: CacheEntry): void {
+  const refused = (entry.persistence ?? []).filter(row => row.refused), state = entry.fieldOwnership;
+  if (!refused.length || !state) return;
+  entry.persistence = entry.persistence!.filter(row => !row.refused);
+  for (const row of refused) for (const writer of row.fields.values()) if (!writer.committed) writer.retired = true;
+  let changed = false;
+  for (const row of refused.reverse()) {
+    const agent = entry.agentsById.get(row.agentId), fields = state.fields.get(row.agentId);
+    if (!agent || agent.createdAt !== row.createdAt || !fields) continue;
+    for (const [name, writer] of row.fields) {
+      if (writer.committed || fields.get(name) !== writer) continue;
+      let value = writer.before, previous = writer.previous;
+      // An overwritten, refused ancestor must not resurrect when its later guarded writer retires.
+      while (previous?.retired) { value = previous.before; previous = previous.previous; }
+      if (previous) fields.set(name, previous); else fields.delete(name);
+      const key = name as keyof DurableAgentConfig;
+      if (JSON.stringify(agent[key]) !== JSON.stringify(value)) changed = true;
+      if (value === undefined) Reflect.deleteProperty(agent, name);
+      else Reflect.set(agent, name, structuredClone(value));
+    }
+  }
+  state.snapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
+  if (!entry.persistence.length) delete entry.fieldOwnership;
+  entry.dirty = JSON.stringify(entry.agents) !== entry.diskSnapshot;
+  if (changed) { entry.revision++; notifyAgentConfigChanged(projectPath); }
+}
+/** Main-only explicit disposal. Already committed revisions have no pending rows and are untouched. */
+export function retireUnpersistedAgentConfig(precondition: SettingsCommitPrecondition, reason = new Error('Agent config persistence authority retired')): void {
+  for (const [projectPath, entry] of configCache) {
+    for (const row of entry.persistence ?? []) if (row.precondition === precondition) {
+      row.refused = reason;
+      for (const writer of row.fields.values()) if (!writer.committed) writer.retired = true;
+    }
+    // An in-flight atomic write must first report whether it committed. Its own failure handler retires only pre-commit rows.
+    if (!entry.pendingFlush) retireRefusedAgentChanges(projectPath, entry);
+  }
 }
 
 function buildAgentsById(agents: DurableAgentConfig[]): Map<string, DurableAgentConfig> {
@@ -801,8 +888,8 @@ export function normalizeHelperFields(agents: DurableAgentConfig[]): number {
   return changed.size;
 }
 
-async function writeAgentsToDisk(projectPath: string, agents: DurableAgentConfig[]): Promise<void> {
-  await writeAgentsToDiskWithOptions(projectPath, agents, { skipBackup: false });
+async function writeAgentsToDisk(projectPath: string, agents: DurableAgentConfig[], precondition?: SettingsCommitPrecondition, committed?: () => void): Promise<void> {
+  await writeAgentsToDiskWithOptions(projectPath, agents, { skipBackup: false, precondition, committed });
 }
 
 async function writeAgentsToDiskSkippingBackup(projectPath: string, agents: DurableAgentConfig[]): Promise<void> {
@@ -814,10 +901,11 @@ async function writeAgentsToDiskSkippingBackup(projectPath: string, agents: Dura
 // after waiting. Match project-store's bounded Windows sharing-error policy.
 const AGENTS_RENAME_DELAYS_MS = [50, 100, 200, 400];
 const AGENTS_RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-async function renameAgentsFile(from: string, to: string, beforeRename: () => void | Promise<void>): Promise<void> {
+async function renameAgentsFile(from: string, to: string, beforeRename: () => void | Promise<void>, commitCheck?: () => void): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     await beforeRename();
     assertHandoffControlAuthority();
+    commitCheck?.();
     try {
       await fsp.rename(from, to);
       return;
@@ -830,7 +918,11 @@ async function renameAgentsFile(from: string, to: string, beforeRename: () => vo
   }
 }
 
-class ImportedBackupGuardError extends Error {
+class AgentConfigBackupGuardError extends Error {
+  constructor(message = 'Primary agent records were committed, but backup refresh was refused after its authority retired.') { super(message); }
+}
+
+class ImportedBackupGuardError extends AgentConfigBackupGuardError {
   constructor() {
     super('Imported main agent records were committed, but backup storage changed or the creation scope ended, so backup refresh was refused. The committed main record and existing backup were preserved; inspect storage before any further imported writes.');
     this.name = 'ImportedBackupGuardError';
@@ -840,7 +932,7 @@ class ImportedBackupGuardError extends Error {
 async function writeAgentsToDiskWithOptions(
   projectPath: string,
   agents: DurableAgentConfig[],
-  options: { skipBackup?: boolean },
+  options: { skipBackup?: boolean; precondition?: SettingsCommitPrecondition; committed?(): void },
 ): Promise<void> {
   const scope = currentCreationGit();
   const assertPrimaryStorage = async () => {
@@ -848,7 +940,9 @@ async function writeAgentsToDiskWithOptions(
     await scope?.assertCurrent();
     scope?.assertConsent();
     scope?.assertFilesystem();
+    options.precondition?.check();
   };
+  if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
   const dir = clubhouseDir(projectPath);
   await ensureCreationDirectory(dir);
   ensureConfigWatcher(projectPath);
@@ -873,8 +967,14 @@ async function writeAgentsToDiskWithOptions(
   const tmpPath = configPath + '.tmp.' + randomUUID().slice(0, 8);
   await trackOperation('agents.json write', () => persist.timed('agents', async () => {
     await assertPrimaryStorage();
-    await fsp.writeFile(tmpPath, JSON.stringify(agents, null, 2), 'utf-8');
-    await renameAgentsFile(tmpPath, configPath, assertPrimaryStorage);
+    try {
+      await fsp.writeFile(tmpPath, JSON.stringify(agents, null, 2), 'utf-8');
+      await renameAgentsFile(tmpPath, configPath, assertPrimaryStorage, options.precondition?.check);
+      options.committed?.();
+    } catch (error) {
+      if (options.precondition) { try { await fsp.unlink(tmpPath); } catch { /* telemetry-exempt: cleanup of this guarded write's own staging file cannot reinterpret its failure. */ } }
+      throw error;
+    }
   }));
   // The watcher reports this write, so the backstop check needn't report it again.
   const watched = configWatchers.get(projectPath);
@@ -886,15 +986,16 @@ async function writeAgentsToDiskWithOptions(
       try {
         if (scope?.active === false) throw new Error('Durable creation is no longer active');
         scope?.assertFilesystem(true);
+        options.precondition?.check();
       }
-      catch { throw new ImportedBackupGuardError(); }
+      catch { throw options.precondition ? new AgentConfigBackupGuardError() : new ImportedBackupGuardError(); }
     };
     assertBackupStorage();
     try {
       await fsp.writeFile(backupTmpPath, previousConfig, 'utf-8');
-      await renameAgentsFile(backupTmpPath, backupPath, assertBackupStorage);
+      await renameAgentsFile(backupTmpPath, backupPath, assertBackupStorage, options.precondition ? assertBackupStorage : undefined);
     } catch (error) {
-      if (error instanceof ImportedBackupGuardError) throw error;
+      if (error instanceof AgentConfigBackupGuardError) throw error;
       assertBackupStorage();
       // Non-fatal — best-effort backup refresh. The main file is already written.
     }
@@ -1130,13 +1231,32 @@ async function flushEntry(
 
 function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEntry['pendingFlush']> {
   const creationScope = currentCreationGit();
+  let primaryCommitted = false;
+  const refuse = (row: PendingAgentPersistence, error: unknown): never => {
+    if (!primaryCommitted) {
+      retireUnpersistedAgentConfig(row.precondition, error instanceof Error ? error : new Error('Agent config persistence refused'));
+      retireRefusedAgentChanges(projectPath, entry);
+    }
+    throw error;
+  };
+  const checkGuard = (row: PendingAgentPersistence) => {
+    try { if (row.refused) throw row.refused; row.precondition.check(); }
+    catch (error) { return refuse(row, error); }
+  };
   const flushPromise = (async () => {
+    for (const row of [...entry.persistence ?? []]) checkGuard(row);
     // Share a queued flush with other mutations/barriers in this event-loop turn.
     // pendingFlush is installed before yielding; every waiter still awaits disk.
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Callers mutate agents in place, so only this immutable revision is acknowledged.
     const revision = entry.revision;
     const snapshot = cloneAgents(entry.agents);
+    const guards = (entry.persistence ?? []).filter(row => row.revision <= revision);
+    const precondition: SettingsCommitPrecondition | undefined = guards.length ? {
+      prepare: async () => { for (const row of guards) { try { if (row.refused) throw row.refused; await row.precondition.prepare(); } catch (error) { refuse(row, error); } } },
+      check: () => { for (const row of guards) checkGuard(row); },
+    } : undefined;
+    if (precondition) { await precondition.prepare(); precondition.check(); }
     const baseline = entry.baselineAgents;
     let agentsToWrite = snapshot;
     let externalAgents: DurableAgentConfig[] | null = null;
@@ -1160,15 +1280,23 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
         agentsToWrite = mergeExternalAgents(baseline, snapshot, currentAgents);
       }
     }
-    let backupFailure: ImportedBackupGuardError | undefined;
+    let backupFailure: AgentConfigBackupGuardError | undefined;
     try {
-      await writeAgentsToDisk(projectPath, agentsToWrite);
+      await writeAgentsToDisk(projectPath, agentsToWrite, precondition, () => {
+        primaryCommitted = true;
+        for (const row of guards) for (const writer of row.fields.values()) { writer.committed = true; writer.retired = false; }
+      });
     } catch (error) {
-      if (!(error instanceof ImportedBackupGuardError)) throw error;
+      if (!(error instanceof AgentConfigBackupGuardError)) throw error;
       backupFailure = error;
     }
+    // These fences covered an observed primary commit; newer dirty revisions retain theirs.
+    if (entry.persistence) entry.persistence = entry.persistence.filter(row => row.revision > revision);
     entry.baselineAgents = cloneAgents(agentsToWrite);
     entry.diskSnapshot = JSON.stringify(agentsToWrite);
+    // A concurrently retired newer revision was not in this committed snapshot. Retire only those remaining rows.
+    retireRefusedAgentChanges(projectPath, entry);
+    if (!entry.persistence?.length) delete entry.fieldOwnership;
     entry.flushFailures = 0;
     flushErrorLogs.delete(entry);
     if (entry.revision === revision) {
@@ -1186,6 +1314,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     if (backupFailure) throw backupFailure;
   })()
     .catch((err) => {
+      if (!primaryCommitted) retireRefusedAgentChanges(projectPath, entry);
       if (shouldLogFlushError(entry, 'write')) {
         appLog('core:agent-config', 'error', 'Failed to write agents.json', {
           meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
@@ -1282,7 +1411,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
   return entry.agents;
 }
 
-async function writeAgents(projectPath: string, agents: DurableAgentConfig[], deferFlush = false): Promise<void> {
+async function writeAgents(projectPath: string, agents: DurableAgentConfig[], deferFlush = false, accepted?: () => void, persistence?: AgentPersistenceMutation, written?: { agentId: string; fields: readonly string[] }): Promise<void> {
   assertHandoffControlAuthority();
   let entry = configCache.get(projectPath);
   if (!entry) {
@@ -1319,6 +1448,8 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
   if (entry.identity) syncAgentIdClaims(entry.identity, agents);
   entry.revision++;
   entry.dirty = true;
+  recordAgentFieldWriters(entry, persistence, written);
+  try { accepted?.(); } catch { /* telemetry-exempt: a private observer cannot reinterpret accepted native cache state. */ }
   if (!deferFlush) scheduleFlush(projectPath, entry);
   notifyAgentConfigChanged(projectPath);
 }
@@ -2199,15 +2330,18 @@ async function updateDurableConfigInner(
       || !/^[a-f0-9]{64}$/.test(marker.composition) || !/^[a-f0-9]{64}$/.test(marker.nativeFingerprint)) throw new Error('Invalid provider transition');
   }
   const importedBefore = currentCreationGit() ? cloneAgent(agent) : undefined;
+  const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
   const rollbackProvider = beforeCommit && updates.orchestrator !== undefined ? structuredClone(agent) : undefined;
   const auditBefore = pickAudited(agent, AGENT_AUDIT_CATALOG);
   const identityAuditBefore = identity && pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG);
+  const writtenFields = new Set([...Object.keys(updates).filter(key => updates[key as keyof DurableConfigUpdates] !== undefined),
+    ...Object.keys(identity ?? {}).filter(key => identity![key as keyof DurableSettingsIdentityPatch] !== undefined), ...(orchestration ? ['orchestration'] : [])]);
   // Same synchronous acceptance as the config axes, after the original-record check.
   if (identity?.name !== undefined) agent.name = identity.name;
   if (identity?.color !== undefined) agent.color = identity.color;
   if (identity?.emoji !== undefined) {
     if (identity.emoji === null || identity.emoji === '') delete agent.emoji;
-    else { agent.emoji = identity.emoji; delete agent.icon; }
+    else { agent.emoji = identity.emoji; delete agent.icon; writtenFields.add('icon'); }
   }
   if (updates.quickAgentDefaults !== undefined) {
     agent.quickAgentDefaults = updates.quickAgentDefaults;
@@ -2216,6 +2350,8 @@ async function updateDurableConfigInner(
     // No CLI of its own means the project's, which is what its sessions came from.
     const previous = agent.orchestrator || preflight.projectCli;
     if (updates.orchestrator !== previous) {
+      for (const key of ['lastSessionId', 'providerTransition', 'effort', 'routing']) writtenFields.add(key);
+      if (updates.model === undefined) writtenFields.add('model');
       // The new CLI can't resume the old one's session or run its model (#2593).
       // Every setting path comes through here: full settings, the card, the phone.
       delete agent.lastSessionId;
@@ -2223,6 +2359,7 @@ async function updateDurableConfigInner(
       if (updates.model === undefined) delete agent.model;
       // A value only means something to the CLI it was chosen for.
       if (agent.contextWindow && updates.contextWindow === undefined) {
+        writtenFields.add('contextWindow'); writtenFields.add('contextWindowNotice');
         agent.contextWindowNotice = 'Cleared the saved context choice, because it was for another CLI.';
         delete agent.contextWindow;
       }
@@ -2247,6 +2384,7 @@ async function updateDurableConfigInner(
     }
     // A level was checked against the old model (#2671).
     if (agent.model !== modelBefore) {
+      writtenFields.add('effort'); writtenFields.add('routing');
       delete agent.effort;
       delete agent.routing;
     }
@@ -2263,12 +2401,15 @@ async function updateDurableConfigInner(
     agent.helperTemplateId = updates.helperTemplateId;
   }
   if (updates.contextWindow === null) {
+    writtenFields.add('contextWindowNotice');
     delete agent.contextWindow;
     delete agent.contextWindowNotice;
   } else if (updates.contextWindow !== undefined) {
+    writtenFields.add('contextWindowNotice');
     agent.contextWindow = updates.contextWindow;
     delete agent.contextWindowNotice;
   } else if (preflight.refused && agent.contextWindow === preflight.refused.value) {
+    writtenFields.add('contextWindow'); writtenFields.add('contextWindowNotice');
     delete agent.contextWindow;
     agent.contextWindowNotice = preflight.refused.message;
   }
@@ -2282,6 +2423,7 @@ async function updateDurableConfigInner(
     // A legacy on/off that changes nothing leaves an agent saved before #2761 as it was,
     // so its setup fingerprint and its launch stay exactly as before.
     if (isAccessLevel(updates.access) || agent.access !== undefined || level !== current) {
+      writtenFields.add('access'); writtenFields.add('freeAgentMode');
       agent.access = level;
       if (legacyFreeAgentMode(level)) agent.freeAgentMode = true;
       else delete agent.freeAgentMode;
@@ -2377,7 +2519,7 @@ async function updateDurableConfigInner(
     else delete agent.orchestration;
   }
   try {
-    await writeCreationMutation(projectPath, agents, agent, importedBefore);
+    await writeCreationMutation(projectPath, agents, agent, importedBefore, false, precondition?.accepted, precondition?.persistence, persistenceBefore, [...writtenFields]);
     // Guided Save acknowledges durable persistence, not just the debounced cache.
     if (rollbackProvider) await flushAgentConfig(projectPath);
   } catch (err) {
@@ -2752,16 +2894,16 @@ function cloneAgent(agent: DurableAgentConfig): DurableAgentConfig {
 
 async function writeCreationMutation(
   projectPath: string, agents: DurableAgentConfig[], agent: DurableAgentConfig,
-  before: DurableAgentConfig | undefined, deferFlush = false,
+  before: DurableAgentConfig | undefined, deferFlush = false, accepted?: (snapshot: Readonly<DurableAgentConfig>) => void, persistence?: SettingsCommitPrecondition, persistenceBefore?: DurableAgentConfig, writtenFields?: readonly string[],
 ): Promise<void> {
   const attempted = before && cloneAgent(agent);
   try {
     currentCreationGit()?.assertConsent();
     currentCreationGit()?.assertFilesystem();
-    await writeAgents(projectPath, agents, deferFlush);
+    await writeAgents(projectPath, agents, deferFlush, accepted ? () => accepted(cloneAgent(agent)) : undefined, persistence && persistenceBefore ? { precondition: persistence, before: persistenceBefore, after: cloneAgent(agent) } : undefined, writtenFields ? { agentId: agent.id, fields: writtenFields } : undefined);
     if (before) await flushAgentConfig(projectPath);
   } catch (error) {
-    if (before && attempted && !(error instanceof ImportedBackupGuardError)) {
+    if (before && attempted && !(error instanceof AgentConfigBackupGuardError)) {
       for (const key of new Set([...Object.keys(before), ...Object.keys(attempted)])) {
         const field = key as keyof DurableAgentConfig;
         if (JSON.stringify(before[field]) !== JSON.stringify(attempted[field])
@@ -4384,9 +4526,10 @@ async function setOrchestrationConfigInner(
   scope?.assertConsent();
   scope?.assertFilesystem();
   const before = scope ? cloneAgent(agent) : undefined;
+  const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
   if (config && Object.keys(config).length > 0) agent.orchestration = { ...config };
   else delete agent.orchestration;
-  await writeCreationMutation(projectPath, agents, agent, before);
+  await writeCreationMutation(projectPath, agents, agent, before, false, precondition?.accepted, precondition?.persistence, persistenceBefore, ['orchestration']);
 }
 
 /**
@@ -4397,6 +4540,10 @@ async function setOrchestrationConfigInner(
 export interface ManagedSetupCommitPrecondition {
   prepare(): Promise<void>;
   check(agent: DurableAgentConfig): void;
+  /** Private detached receipt, before synchronous listeners; never authority or a persistence claim. */
+  accepted?(snapshot: Readonly<DurableAgentConfig>): void;
+  /** Retained until this accepted dirty revision reaches the atomic primary rename. */
+  persistence?: SettingsCommitPrecondition;
 }
 
 async function setManagedSetupInner(projectPath: string, agentId: string, setup: ManagedAgentSetup | null, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
@@ -4412,6 +4559,7 @@ async function setManagedSetupInner(projectPath: string, agentId: string, setup:
   scope?.assertConsent();
   scope?.assertFilesystem();
   const before = scope ? cloneAgent(agent) : undefined;
+  const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
   const managedBefore = managedAuditFields(agent);
   if (setup) {
     // Switched once, by hand or on its own: never switched automatically again, even after Stop managing (D59).
@@ -4433,7 +4581,7 @@ async function setManagedSetupInner(projectPath: string, agentId: string, setup:
   } else {
     delete agent.managed;
   }
-  await writeCreationMutation(projectPath, agents, agent, before, activeCreations.get(agentId)?.deferWritesUntilReady);
+  await writeCreationMutation(projectPath, agents, agent, before, activeCreations.get(agentId)?.deferWritesUntilReady, precondition?.accepted, precondition?.persistence, persistenceBefore, ['managed', 'switchedToManagedAt', 'managedMigrationFailure']);
   await auditChanges('agent', 'agent', agentId, managedBefore, managedAuditFields(agent), MANAGED_AUDIT_CATALOG);
 }
 

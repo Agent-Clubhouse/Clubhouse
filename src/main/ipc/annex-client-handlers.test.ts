@@ -27,6 +27,7 @@ vi.mock('../services/annex-client', () => ({
   requestAgentProviderMcp: vi.fn(async () => ({})), reviewAgentProviderMcp: vi.fn(async () => ({})), submitAgentProviderMcp: vi.fn(async () => ({})), requestAgentProviderMcpOutcome: vi.fn(async () => ({})),
   requestAgentPermissions: vi.fn(async () => ({})), reviewAgentPermissions: vi.fn(async () => ({})), submitAgentPermissions: vi.fn(async () => ({})), requestAgentPermissionsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
+  requestManagedTemplates: vi.fn(async () => ({})), reviewManagedTemplates: vi.fn(async () => ({})), submitManagedTemplates: vi.fn(async () => ({})), requestManagedTemplatesOutcome: vi.fn(async () => ({})),
   requestManagedSetup: vi.fn(async () => ({})), reviewManagedSetup: vi.fn(async () => ({})), submitManagedSetup: vi.fn(async () => ({})), requestManagedSetupOutcome: vi.fn(async () => ({})),
   requestAgentProviderSkillsInventory: vi.fn(async () => ({})), requestAgentProviderSkills: vi.fn(async () => ({})), reviewAgentProviderSkills: vi.fn(async () => ({})), submitAgentProviderSkills: vi.fn(async () => ({})), requestAgentProviderSkillsOutcome: vi.fn(async () => ({})),
   requestCheckpoint: vi.fn(async () => ({})), reviewCheckpoint: vi.fn(async () => ({})), submitCheckpoint: vi.fn(async () => ({})), requestCheckpointOutcome: vi.fn(async () => ({})),
@@ -1027,6 +1028,35 @@ describe('annex-client-handlers', () => {
       const otherSender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
       await handler({ sender: otherSender, senderFrame: otherSender.mainFrame }, 'host', 'read', target);
       expect(vi.mocked(annexClient.requestManagedSetup).mock.calls[1][2].nonce).not.toBe(scope.nonce);
+      otherSender.emit('destroyed'); sender.emit('destroyed');
+      expect(scope.signal.aborted).toBe(true); expect(() => scope.current()).toThrow('agent_instructions_human_window_required');
+      expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);
+    } finally {
+      sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!);
+    }
+  });
+  it('managed template IPC captures a main-owned document witness across all four operations without accepting a caller nonce', async () => {
+    const previous = vi.mocked(BrowserWindow.fromWebContents).getMockImplementation();
+    const window = { isDestroyed: () => false }, sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(window as never);
+    const event = { sender, senderFrame: sender.mainFrame }, target = { templateId: 'template' };
+    const change = { target, revision: 'a'.repeat(64), action: 'save', draft: { name: 'T', description: '', setup: { blocks: [], skills: [], mcps: [] }, settings: {} }, readProof: 'b'.repeat(64) };
+    const admission = { operation: 'a'.repeat(36), admission: 'c'.repeat(64) };
+    const handler = handlers.get(IPC.ANNEX_CLIENT.MANAGED_TEMPLATES)!;
+    try {
+      for (const [action, raw] of [['read', target], ['review', change], ['submit', { target, ...admission }], ['status', { target, operation: admission.operation }]] as const) await handler(event, 'host', action, raw);
+      const scope = vi.mocked(annexClient.requestManagedTemplates).mock.calls[0][2];
+      expect(scope.nonce).toMatch(/^[a-f0-9]{32}$/); expect(() => scope.current()).not.toThrow();
+      expect(annexClient.reviewManagedTemplates).toHaveBeenCalledExactlyOnceWith('host', change, scope);
+      expect(annexClient.submitManagedTemplates).toHaveBeenCalledExactlyOnceWith('host', target, admission, scope);
+      expect(annexClient.requestManagedTemplatesOutcome).toHaveBeenCalledExactlyOnceWith('host', target, admission.operation, scope);
+      await expect(handler({ ...event, senderFrame: {} }, 'host', 'read', target)).rejects.toThrow('agent_instructions_human_window_required');
+      await expect(handler(event, 'host', 'review', { ...change, nonce: scope.nonce })).rejects.toThrow();
+      await expect(handler(event, 'host', 'review', { ...change, target: { templateId: '../invalid' } })).rejects.toThrow();
+      expect(annexClient.reviewManagedTemplates).toHaveBeenCalledTimes(1);
+      const otherSender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+      await handler({ sender: otherSender, senderFrame: otherSender.mainFrame }, 'host', 'read', target);
+      expect(vi.mocked(annexClient.requestManagedTemplates).mock.calls[1][2].nonce).not.toBe(scope.nonce);
       otherSender.emit('destroyed'); sender.emit('destroyed');
       expect(scope.signal.aborted).toBe(true); expect(() => scope.current()).toThrow('agent_instructions_human_window_required');
       expect(sender.listenerCount('destroyed')).toBe(0); expect(sender.listenerCount('did-start-navigation')).toBe(0);

@@ -25,6 +25,8 @@ export interface SettingsStore<T> {
 export interface SettingsCommitPrecondition {
   prepare(): Promise<void>;
   check(): void;
+  /** Private exact candidate after atomic rename, never a grant or a retry instruction. */
+  atomicCommitted?(body: string): void;
 }
 
 const settingsStoreResetters = new Set<() => void>();
@@ -347,6 +349,7 @@ function* replacementSteps(
     // temporary files. Other stores retain the previous permission-bit behavior.
     if (keep != null && keep !== 0o600 && process.platform !== 'win32') yield io.chmod(tmp, keep);
     yield io.rename(tmp, filePath, precondition);
+    try { precondition?.atomicCommitted?.(body); } catch { /* telemetry-exempt: a private observer cannot reinterpret an accepted atomic write. */ }
     options.onRenamed?.();
     if (options.syncDirectory) syncRecoveryDirectory(path.dirname(filePath));
   } catch (err) {
