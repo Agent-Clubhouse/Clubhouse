@@ -69,7 +69,7 @@ function validPlan(value: unknown): value is ImportPlan {
 }
 
 function validReceipt(value: unknown): value is ImportReceipt {
-  return object(value) && keys(value, ['id', 'plan', 'phase', 'updatedAt', 'directoryIdentity', 'cloneCompleted', 'projectId', 'gitignore', 'reason', 'failedAt', 'progress', 'agentCreated', 'agentStarted', 'agentCreation'])
+  return object(value) && keys(value, ['id', 'plan', 'phase', 'updatedAt', 'directoryIdentity', 'cloneCompleted', 'projectId', 'gitignore', 'reason', 'failedAt', 'progress', 'agentCreated', 'agentStarted', 'agentCreation', 'retirement'])
     && typeof value.id === 'string' && ID.test(value.id) && validPlan(value.plan)
     && typeof value.phase === 'string' && PHASES.has(value.phase)
     && typeof value.updatedAt === 'number' && Number.isSafeInteger(value.updatedAt)
@@ -87,6 +87,22 @@ function validReceipt(value: unknown): value is ImportReceipt {
       && (value.agentCreation.agentId === undefined || boundedString(value.agentCreation.agentId, 200))
       && (value.agentCreation.receiptSaved === undefined || (value.agentCreation.receiptSaved === false && value.agentCreation.phase === 'completed'))
       && (value.agentCreation.phase !== 'completed' || boundedString(value.agentCreation.agentId, 200))))
+    && (value.retirement === undefined || (object(value.retirement)
+      && keys(value.retirement, ['id', 'importId', 'agentId', 'destination', 'directoryIdentity', 'project', 'outcome', 'reviewedAt', 'phase'])
+      && typeof value.retirement.id === 'string' && ID.test(value.retirement.id)
+      && value.retirement.importId === value.id && value.retirement.agentId === value.plan.agentId
+      && value.retirement.destination === value.plan.destination
+      && (value.retirement.directoryIdentity === undefined || boundedString(value.retirement.directoryIdentity, 100))
+      && (value.retirement.project === undefined || (object(value.retirement.project)
+        && keys(value.retirement.project, ['id', 'path']) && boundedString(value.retirement.project.id, 200)
+        && value.retirement.project.path === value.plan.destination))
+      && object(value.retirement.outcome) && keys(value.retirement.outcome, ['phase', 'reason', 'failedAt'])
+      && ['failed', 'cancelled', 'interrupted'].includes(String(value.retirement.outcome.phase))
+      && (value.retirement.outcome.reason === undefined || (typeof value.retirement.outcome.reason === 'string' && /^[a-z_]{1,100}$/.test(value.retirement.outcome.reason)))
+      && (value.retirement.outcome.failedAt === undefined || ['reserved', 'initializing'].includes(String(value.retirement.outcome.failedAt)))
+      && Number.isSafeInteger(value.retirement.reviewedAt) && Number(value.retirement.reviewedAt) >= 0
+      && ['pending', 'completed'].includes(String(value.retirement.phase))
+      && !value.cloneCompleted && !value.projectId && !value.agentCreation))
     && (value.progress === undefined || (typeof value.progress === 'number' && Number.isInteger(value.progress) && value.progress >= 0 && value.progress <= 100));
 }
 

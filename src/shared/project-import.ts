@@ -51,6 +51,8 @@ export interface ImportReceipt {
   agentCreated: false;
   agentStarted: false;
   agentCreation?: ImportAgentCreation;
+  /** Original receipt fields remain intact; this records a separate user-reviewed release. */
+  retirement?: ImportRetirement;
 }
 
 export interface ImportStatus extends ImportReceipt {
@@ -72,4 +74,19 @@ export interface ImportedAgentReview {
   setup?: Omit<import('./managed-agents-types').ManagedAgentSetup, 'version'>;
   connectToDispatcher: boolean;
   effects: readonly string[];
+}
+
+export interface ImportRetirementReview {
+  id: string;
+  importId: string;
+  agentId: string;
+  destination: string;
+  directoryIdentity?: string;
+  project?: { id: string; path: string };
+  outcome: { phase: ImportPhase; reason?: string; failedAt?: ImportPhase };
+}
+
+export interface ImportRetirement extends ImportRetirementReview {
+  reviewedAt: number;
+  phase: 'pending' | 'completed';
 }
