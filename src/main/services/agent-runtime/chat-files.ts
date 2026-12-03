@@ -22,6 +22,7 @@ import { agentRegistry } from '../agent-registry';
 import { lookUpLocalPath, resolveLocalPath, storeMedia } from './chat-media';
 import { agentMediaDir } from './chat-transcript';
 import { agentSessionOutputRoots } from './session-output';
+import { isZipHeader, readZipListing } from '../zip-preview';
 
 /** More candidates than this in one request are ignored. */
 export const MAX_STAT_PATHS = 200;
@@ -133,10 +134,11 @@ export function isPdfHeader(head: Uint8Array): boolean {
  * extension (video, audio). PDF comes before text: one whose first 4 KB has
  * no NUL byte would otherwise show as `%PDF-…` text.
  */
-export function chatFileKind(real: string, head: Uint8Array): { kind: ChatFileKind; mimeType?: string } {
+export function chatFileKind(real: string, head: Uint8Array, includeZip = false): { kind: ChatFileKind; mimeType?: string } {
   const image = sniffMediaType(head);
   if (image) return { kind: 'image', mimeType: image };
   if (isPdfHeader(head)) return { kind: 'pdf', mimeType: 'application/pdf' };
+  if (includeZip && isZipHeader(head)) return { kind: 'zip', mimeType: 'application/zip' };
   const ext = path.extname(real).toLowerCase();
   if (VIDEO_TYPES[ext]) return { kind: 'video', mimeType: VIDEO_TYPES[ext] };
   if (AUDIO_TYPES[ext]) return { kind: 'audio', mimeType: AUDIO_TYPES[ext] };
@@ -200,7 +202,7 @@ export async function statChatPaths(agentId: string, candidates: readonly string
     const opened = await openChatPath(agentId, candidate);
     if ('reason' in opened) { out.push({ path: candidate, exists: false, reason: opened.reason }); continue; }
     try {
-      const { kind } = chatFileKind(opened.real, await readHead(opened.handle, opened.size));
+      const { kind } = chatFileKind(opened.real, await readHead(opened.handle, opened.size), true);
       out.push({ path: candidate, exists: true, kind, size: opened.size, name: path.basename(opened.real), ...(overPreviewCap(kind, opened.size) && { tooLarge: true }) });
     } finally {
       await opened.handle.close();
@@ -217,7 +219,21 @@ export async function readChatFilePreview(agentId: string, candidate: string): P
   const { handle, size, real } = opened;
   try {
     const name = path.basename(real);
-    const { kind, mimeType } = chatFileKind(real, await readHead(handle, size));
+    const { kind, mimeType } = chatFileKind(real, await readHead(handle, size), true);
+    if (kind === 'zip') {
+      const initial = fs.fstatSync(handle.fd, { bigint: true });
+      const stamp = (value: fs.BigIntStats) => [value.dev, value.ino, value.size, value.mtimeNs, value.ctimeNs, value.mode, value.uid, value.gid, value.nlink].join(':');
+      if (initial.size !== BigInt(size)) throw new Error('Content changed');
+      const current = () => { if (stamp(fs.fstatSync(handle.fd, { bigint: true })) !== stamp(initial)) throw new Error('Content changed'); };
+      return await readZipListing({ name, size, current, read: async (offset, length) => {
+        current(); const bytes = Buffer.alloc(length); let read = 0;
+        while (read < length) {
+          const result = await handle.read(bytes, read, length - read, offset + read); current();
+          if (!result.bytesRead) throw new Error('Content changed'); read += result.bytesRead;
+        }
+        return bytes;
+      } });
+    }
     const readUpTo = async (cap: number) => {
       const buf = Buffer.alloc(Math.min(size, cap));
       const { bytesRead } = await handle.read(buf, 0, buf.length, 0);

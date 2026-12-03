@@ -56,15 +56,16 @@ export class FrozenHandoffArtifact {
     const stat = fs.lstatSync(path.join(this.root, 'payload'), { bigint: true });
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || stamp(stat) !== this.expected) return fail('changed');
   }
-  async read(offset: number, current: () => void): Promise<Buffer> {
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > this.manifest.file.size) return fail('invalid');
+  async read(offset: number, current: () => void, maximumBytes = HANDOFF_ARTIFACT_CHUNK_BYTES): Promise<Buffer> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > this.manifest.file.size
+      || !Number.isSafeInteger(maximumBytes) || maximumBytes <= 0 || maximumBytes > HANDOFF_ARTIFACT_CHUNK_BYTES) return fail('invalid');
     current(); this.assertCurrent();
     const file = await fs.promises.open(path.join(this.root, 'payload'), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     try {
       current(); this.assertCurrent();
       if (stamp(await file.stat({ bigint: true })) !== this.expected) return fail('changed');
       current(); this.assertCurrent();
-      const bytes = Buffer.alloc(Math.min(HANDOFF_ARTIFACT_CHUNK_BYTES, this.manifest.file.size - offset));
+      const bytes = Buffer.alloc(Math.min(maximumBytes, this.manifest.file.size - offset));
       let size = 0;
       while (size < bytes.length) { const result = await file.read(bytes, size, bytes.length - size, offset + size); current(); this.assertCurrent(); if (!result.bytesRead) return fail('changed'); size += result.bytesRead; }
       current(); this.assertCurrent(); return bytes;

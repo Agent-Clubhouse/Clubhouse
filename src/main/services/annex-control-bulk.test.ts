@@ -109,3 +109,40 @@ it('checks actual send authority after yielding to control traffic', async () =>
   await new Promise((r) => setImmediate(r));
   expect(f.hooks.binary).not.toHaveBeenCalled();
 });
+
+it.each(['start', 'chunk', 'finish'] as const)('retires an opt-in private transfer at the actual %s send without publishing its body', async stage => {
+  const sent: Frame[] = [], bodies: Buffer[] = []; let live = true;
+  const hooks: BulkHooks = { allowed: () => true, accept: () => true, complete: vi.fn(), fail: vi.fn(),
+    send(frame, written, current) {
+      if (frame.op === stage) live = false;
+      if (current && !current()) { written?.(); return false; }
+      sent.push(frame); written?.(); return true;
+    },
+    binary(bytes, written, current) {
+      if (stage === 'chunk') live = false;
+      if (!current()) { written(); return false; }
+      bodies.push(bytes); written(); return true;
+    } };
+  const lane = new ControlBulkLane(hooks); lanes.push(lane); const done = vi.fn();
+  lane.send('response', 'private', {}, Buffer.from('PRIVATE_BODY'), done, () => live);
+  const start = sent.find(f => f.op === 'start');
+  if (start) { lane.receive({ ...start, op: 'credit' }); await new Promise(r => setImmediate(r));
+    lane.receive({ ...start, op: 'credit' }); await new Promise(r => setImmediate(r)); }
+  expect(sent.some(f => f.op === 'finish')).toBe(false);
+  if (stage !== 'finish') expect(bodies).toEqual([]);
+  expect(done).toHaveBeenCalledOnce(); expect(hooks.complete).not.toHaveBeenCalled();
+});
+
+it('keeps an existing unguarded caller on the same start, binary and digest-finish protocol', async () => {
+  const frames: Frame[] = [], bytes: Buffer[] = [], guards: unknown[] = [];
+  const hooks: BulkHooks = { allowed: () => true, accept: () => true, complete: vi.fn(), fail: vi.fn(),
+    send(frame, written, guard) { guards.push(guard); frames.push(frame); written?.(); return true; },
+    binary(body, written, owned) { expect(owned()).toBe(true); bytes.push(body); written(); return true; } };
+  const lane = new ControlBulkLane(hooks); lanes.push(lane); const done = vi.fn(); const body = Buffer.from('legacy');
+  expect(lane.send('request', 'legacy', { method: 'POST' }, body, done)).toBe(true);
+  const start = frames[0]; lane.receive({ ...start, op: 'credit' }); await new Promise(r => setImmediate(r));
+  lane.receive({ ...start, op: 'credit' }); await new Promise(r => setImmediate(r));
+  expect(frames.map(f => f.op)).toEqual(['start', 'finish']); expect(bytes[0].subarray(40)).toEqual(body);
+  expect(frames[1].digest).toBe(createHash('sha256').update(body).digest('hex'));
+  expect(guards).toEqual([undefined, undefined]); expect(done).toHaveBeenCalledOnce();
+});

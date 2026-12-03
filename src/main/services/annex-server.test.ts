@@ -40,7 +40,7 @@ const terminalDropHostFixture = vi.hoisted(() => ({
   operations: { begin: vi.fn(), chunk: vi.fn(), commit: vi.fn(), status: vi.fn(), abandon: vi.fn(async () => {}) }, startExisting: vi.fn(async () => {}), dispose: vi.fn(),
 }));
 vi.mock('./annex-terminal-file-drops', () => ({ createTerminalDropHost: () => terminalDropHostFixture }));
-const humanArtifactFixture = vi.hoisted(() => ({ network: vi.fn(), transfer: vi.fn(), owner: vi.fn() }));
+const humanArtifactFixture = vi.hoisted(() => ({ network: vi.fn(), transfer: vi.fn(), owner: vi.fn(), readPreview: vi.fn(), listPreviews: vi.fn(), previewPublicationCurrent: vi.fn(), inboxPublicationCurrent: vi.fn() }));
 vi.mock('./handoff-artifact-host', () => ({ artifactHost: () => humanArtifactFixture, artifactPeerOwner: humanArtifactFixture.owner }));
 
 import * as annexStatusModel from './annex-status';
@@ -94,6 +94,10 @@ import path from 'path';
 import * as nodeCrypto from 'crypto';
 import { createHash } from 'crypto';
 import * as tlsLib from 'tls';
+import { ArtifactPreviewNotReadyError } from './artifact-preview-content';
+import { ZipPreviewError, ZipPreviewBusyError } from './zip-preview';
+import { HandoffArtifactError } from './handoff-artifact-files';
+import { ZIP_LISTING_CAPS, RECEIVED_ARTIFACT_PREVIEW_LIMITS } from '../../shared/received-artifact-previews';
 import { readMobileChatContent } from './annex-chat-content';
 import { readSentFile } from './agent-runtime/chat-sent-files';
 vi.mock('./agent-runtime/chat-sent-files', async original => ({ ...await original<typeof import('./agent-runtime/chat-sent-files')>(), readSentFile: vi.fn() }));
@@ -626,6 +630,16 @@ vi.mock('./annex-group-board-host', () => ({ createAnnexGroupBoard: () => hostPi
 vi.mock('./annex-group-scope-host', () => ({ createAnnexGroupScope: () => hostPickFixture.scope }));
 vi.mock('./annex-group-delete-host', () => ({ createAnnexGroupDelete: () => hostPickFixture.groupDelete }));
 vi.mock('./annex-group-scope-apply-host', () => ({ createAnnexGroupScopeApply: () => hostPickFixture.scopeApply }));
+const artifactPreviewId = '12345678-1234-4000-8000-123456789abc';
+const artifactPreviewRoute = `/api/v1/mobile/artifacts/${artifactPreviewId}/content`;
+function setupArtifactPreviewFixture() {
+  vi.mocked(annexSettings.getSettings).mockReturnValue({ ...annexSettings.getSettings(), enableServer: true, networkEnabled: true, acceptHandoffs: true });
+  humanArtifactFixture.readPreview.mockReset().mockImplementation(async (_id, current) => { current(); return { kind: 'text', name: 'preview.txt', size: 7, mimeType: 'text/plain', text: 'PRIVATE', reportedType: 'text' }; });
+  humanArtifactFixture.listPreviews.mockReset().mockImplementation(async current => { current(); return { version: 1, artifacts: [] }; });
+  humanArtifactFixture.previewPublicationCurrent.mockReset().mockImplementation((_id, current) => current);
+  humanArtifactFixture.inboxPublicationCurrent.mockReset().mockImplementation((_view, current) => current);
+}
+
 function setupHostPickFixture() {
   for (const f of [hostPickFixture.managedSkills, hostPickFixture.managedMcps, hostPickFixture.managedTemplates, hostPickFixture.managedParts, hostPickFixture.managedSetup, hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint, hostPickFixture.instructions, hostPickFixture.providerSkills, hostPickFixture.providerMcp, hostPickFixture.permissions, hostPickFixture.board, hostPickFixture.scopeApply, hostPickFixture.groupDelete]) {
     f.read.mockReset(); f.operations.admit.mockReset(); f.operations.submit.mockReset(); f.operations.status.mockReset();
@@ -4528,6 +4542,72 @@ describe('annex-server', () => {
       const response = await request(port, 'GET', `${route}/stages/${session}/chunks?offset=0`);
       expect(response.status).toBe(403); expect(response.body).not.toContain('PRIVATE_RETIRED_SKILL_CHUNK');
       expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_SOURCE');
+    });
+  });
+
+  describe('received artifact phone previews', () => {
+    beforeEach(setupArtifactPreviewFixture);
+    function get(port: number, path = artifactPreviewRoute): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }> {
+      return new Promise((resolve, reject) => {
+        https.get({ hostname: '127.0.0.1', port, path, ...suiteCredentials(), rejectUnauthorized: false, agent: false }, res => {
+          let body = ''; res.on('data', chunk => { body += chunk; });
+          res.on('end', () => resolve({ status: res.statusCode!, body, headers: res.headers }));
+        }).on('error', reject);
+      });
+    }
+    it('advertises bounded ZIP and received previews and reads only an existing private stage, with no-store', async () => {
+      const { port } = await startAndPair();
+      const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
+      expect(caps.richContent.zipListing).toEqual({ version: 1, caps: ZIP_LISTING_CAPS });
+      expect(caps.receivedArtifacts).toEqual({ version: 1, enabled: true, listPath: '/api/v1/mobile/artifacts', contentPath: '/api/v1/mobile/artifacts/{id}/content', previewStagingMaxBytes: RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes });
+      const result = await get(port); expect(result.status).toBe(200); expect(JSON.parse(result.body).text).toBe('PRIVATE');
+      expect(result.headers['cache-control']).toBe('no-store');
+      expect(humanArtifactFixture.readPreview).toHaveBeenCalledExactlyOnceWith(artifactPreviewId, expect.any(Function), 'phone');
+      expect(JSON.parse((await get(port, '/api/v1/mobile/artifacts')).body)).toEqual({ version: 1, artifacts: [] });
+      expect(humanArtifactFixture.transfer).not.toHaveBeenCalled();
+      expect((await request(port, 'POST', `/api/v1/mobile/artifacts/${artifactPreviewId}/preview`, {})).status).toBe(404);
+      expect(annexServer.resolveAnnexHttpRoute('GET', artifactPreviewRoute)?.handler.privateRead).toBe(true);
+    });
+    it('requires a pinned certificate and refuses caller-selected paths, identities and queries before any stage read', async () => {
+      const { port } = await startAndPair(); asUnpaired(); const refused = await get(port);
+      expect(refused.status).toBe(403); expect(refused.headers['cache-control']).toBe('no-store');
+      for (const query of ['path=/private', 'actor=other', 'id=other', 'offset=0']) expect((await get(port, artifactPreviewRoute + '?' + query)).status).toBe(400);
+      expect((await get(port, '/api/v1/mobile/artifacts/not-an-id/content')).status).toBe(400);
+      expect(humanArtifactFixture.readPreview).not.toHaveBeenCalled();
+    });
+    it.each([
+      [new ArtifactPreviewNotReadyError(), 409, { error: 'artifact_not_ready' }],
+      [new ZipPreviewError('encrypted'), 422, { error: 'zip_preview_unavailable', reason: 'encrypted' }],
+      [new ZipPreviewBusyError(), 429, { error: 'preview_busy' }],
+      [new HandoffArtifactError('refused'), 404, { error: 'artifact_unavailable' }],
+      [new Error('PRIVATE_NATIVE_PATH'), 503, { error: 'content_unavailable' }],
+    ])('bounds native refusal details (%s)', async (error, status, body) => {
+      const { port } = await startAndPair(); humanArtifactFixture.readPreview.mockRejectedValueOnce(error);
+      const result = await get(port); expect(result.status).toBe(status); expect(JSON.parse(result.body)).toEqual(body);
+      expect(result.headers['cache-control']).toBe('no-store'); expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_NATIVE_PATH');
+    });
+    it('withholds bytes if the original peer retires during IO', async () => {
+      const { port } = await startAndPair();
+      humanArtifactFixture.readPreview.mockImplementationOnce(async () => { vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); return { text: 'PRIVATE_RETIRED_CONTENT' }; });
+      const result = await get(port); expect(result.status).toBe(403); expect(result.body).not.toContain('PRIVATE_RETIRED_CONTENT');
+    });
+    it('checks the original source again after serialization and never publishes a retired stage', async () => {
+      const { port } = await startAndPair(); let live = true;
+      humanArtifactFixture.previewPublicationCurrent.mockImplementationOnce((_id, current) => () => { current(); if (!live) throw new Error('PRIVATE_SOURCE'); });
+      humanArtifactFixture.readPreview.mockResolvedValueOnce({ kind: 'text', text: { toJSON() { live = false; return 'PRIVATE_RETIRED_CONTENT'; } } });
+      const result = await get(port); expect(result.status).toBe(403); expect(result.body).not.toContain('PRIVATE_RETIRED_CONTENT');
+    });
+    it('withholds even a bounded refusal if its original offer authority retires during IO', async () => {
+      const { port } = await startAndPair(); let live = true;
+      humanArtifactFixture.previewPublicationCurrent.mockImplementation((_id, current) => () => { current(); if (!live) throw new Error('PRIVATE_SOURCE'); });
+      humanArtifactFixture.readPreview.mockImplementationOnce(async () => { live = false; throw new ArtifactPreviewNotReadyError(); });
+      const result = await get(port); expect(result.status).toBe(403); expect(result.body).not.toContain('artifact_not_ready');
+    });
+    it('base64 encodes whole bounded binary content without serializing native byte arrays', async () => {
+      const { port } = await startAndPair(); humanArtifactFixture.readPreview.mockResolvedValueOnce({ kind: 'pdf', name: 'a.pdf', size: 3, data: new Uint8Array([1, 2, 3]), reportedType: 'pdf' });
+      const result = JSON.parse((await get(port)).body); expect(result.base64).toBe('AQID'); expect(result).not.toHaveProperty('data');
+      humanArtifactFixture.readPreview.mockResolvedValueOnce({ kind: 'pdf', size: 8 * 1024 * 1024 + 1, data: new Uint8Array(8 * 1024 * 1024 + 1) });
+      expect(JSON.parse((await get(port)).body)).toEqual({ kind: 'pdf', size: 8 * 1024 * 1024 + 1, tooLarge: true });
     });
   });
 
@@ -15205,6 +15285,51 @@ describe('annex-server', () => {
         Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { if (retire) { retire = false; if (kind === 'pairing') current = { ...MEMBER, pairedAt: 'replacement-same-pin' }; else live = false; } return 0; } });
         expect(await link.ask('GET', `${route}/stages/${session}/chunks?offset=0`)).toEqual({ error: 'authorization_revoked' });
         expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_SKILL_BEFORE_FINAL_SEND'); expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_SKILL_SOURCE');
+      });
+    });
+    describe('received artifact previews through the actual reverse dispatcher', () => {
+      beforeEach(setupArtifactPreviewFixture);
+      it('keeps GETs fresh and private and carries the original source through final inline publication', async () => {
+        await startAndPair(); const link = targetLink(); const id = 'artifact-' + ++nextId;
+        expect((await link.ask('GET', '/api/v1/mobile/artifacts', undefined, id)).status).toBe(200);
+        expect((await link.ask('GET', '/api/v1/mobile/artifacts', undefined, id)).status).toBe(200);
+        expect(humanArtifactFixture.listPreviews).toHaveBeenCalledTimes(2);
+        let live = true;
+        humanArtifactFixture.inboxPublicationCurrent.mockImplementationOnce((_view, current) => () => { current(); if (!live) throw new Error('PRIVATE_SOURCE'); });
+        humanArtifactFixture.listPreviews.mockResolvedValueOnce({ artifacts: ['PRIVATE_INBOX'] });
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { live = false; return 0; } });
+        expect(await link.ask('GET', '/api/v1/mobile/artifacts')).toEqual({ error: 'authorization_revoked' });
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE_INBOX');
+      });
+      it('carries the full 8 MiB binary cap over negotiated bulk without an inline envelope regression', async () => {
+        await startAndPair(); const link = await bulkLink(); const data = Buffer.alloc(8 * 1024 * 1024, 7);
+        humanArtifactFixture.readPreview.mockResolvedValueOnce({ kind: 'pdf', name: 'full.pdf', size: data.length, data, reportedType: 'binary' });
+        const reply = await annexControl.request(MEMBER.fingerprint, { method: 'GET', path: artifactPreviewRoute });
+        const view = JSON.parse(reply.body.toString()); expect(reply.status).toBe(200);
+        expect(Buffer.from(view.base64, 'base64')).toEqual(data); expect(view).not.toHaveProperty('data');
+        expect(link.outgoing.sent.some(frame => frame.type === 'bulk' && frame.op === 'finish')).toBe(true);
+      });
+      it.each(['chunk', 'finish'] as const)('never delivers a partial private preview when source retirement races bulk %s', async stage => {
+        await startAndPair(); const link = await bulkLink(); let live = true;
+        humanArtifactFixture.previewPublicationCurrent.mockImplementationOnce((_id, current) => () => { current(); if (!live) throw new Error('PRIVATE_SOURCE'); });
+        humanArtifactFixture.readPreview.mockResolvedValueOnce({ kind: 'text', name: 'secret.txt', text: 'PRIVATE_PREVIEW', size: 15, reportedType: 'text' });
+        const send = link.outgoing.send.bind(link.outgoing);
+        link.outgoing.send = (data: string | Buffer, cb?: () => void) => {
+          send(data, cb);
+          if (stage === 'chunk' && !Buffer.isBuffer(data) && JSON.parse(data).op === 'start' || stage === 'finish' && Buffer.isBuffer(data)) live = false;
+        };
+        await expect(annexControl.request(MEMBER.fingerprint, { method: 'GET', path: artifactPreviewRoute })).rejects.toMatchObject({ code: 'authorization_revoked' });
+        expect(link.outgoing.sent.some(frame => frame.type === 'bulk' && frame.op === 'finish')).toBe(false);
+        if (stage === 'chunk') expect(link.outgoing.sent.some(frame => frame.binary)).toBe(false);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_SOURCE');
+      });
+      it('checks source authority immediately before a negotiated bulk start', async () => {
+        await startAndPair(); const link = targetLink(MEMBER.tlsCertificateFingerprint, MEMBER.fingerprint, ['request', 'bulk']); let live = true;
+        humanArtifactFixture.previewPublicationCurrent.mockImplementationOnce((_id, current) => () => { current(); if (!live) throw new Error('PRIVATE_SOURCE'); });
+        Object.defineProperty(link.ws, 'bufferedAmount', { get: () => { live = false; return 0; } });
+        expect(await link.ask('GET', artifactPreviewRoute)).toEqual({ error: 'authorization_revoked' });
+        expect(link.ws.sent.filter(frame => frame.type === 'bulk')).toEqual([]);
+        expect(JSON.stringify(link.ws.sent)).not.toContain('PRIVATE');
       });
     });
     describe('managed MCP chunks through the actual reverse dispatcher', () => {

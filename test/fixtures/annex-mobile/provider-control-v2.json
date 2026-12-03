@@ -9113,10 +9113,28 @@
           ],
           "version": 2
         },
+        "receivedArtifacts": {
+          "contentPath": "/api/v1/mobile/artifacts/{id}/content",
+          "enabled": false,
+          "listPath": "/api/v1/mobile/artifacts",
+          "previewStagingMaxBytes": 67108864,
+          "version": 1
+        },
         "richContent": {
           "enabled": true,
           "maximumBytes": 8388608,
-          "version": 1
+          "version": 1,
+          "zipListing": {
+            "caps": {
+              "maxCentralDirectoryBytes": 4194304,
+              "maxCompressionRatio": 1000,
+              "maxDirectoryEntries": 10000,
+              "maxEntries": 1000,
+              "maxNameBytes": 1024,
+              "maxTotalUncompressedBytes": 1073741824
+            },
+            "version": 1
+          }
         },
         "routes": {
           "hosts": [

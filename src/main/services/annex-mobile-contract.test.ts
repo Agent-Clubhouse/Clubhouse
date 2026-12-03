@@ -1,4 +1,5 @@
 import fileAttachmentsContract from '../../../test/fixtures/annex-mobile/file-attachments-v1.json';
+import receivedArtifactPreviewsContract from '../../../test/fixtures/annex-mobile/received-artifact-previews-v1.json';
 import projectFilesContract from '../../../test/fixtures/annex-mobile/project-files-v1.json';
 import helperFollowUpContract from '../../../test/fixtures/annex-mobile/helper-follow-ups.json';
 import { reviewApprovalView } from '../../shared/approval-routing';
@@ -854,7 +855,7 @@ const ROUTING_FILES = new Set(['capabilities.json', 'commands/_fields.json', 'co
   'helper-routing.json', 'helper-routing-changed.json', 'helper-routing-quota.json', 'helper-routing-helper.json', 'helper-routing-auto.json']);
 const NOW = 1_800_000_000_000; // 2027-01-15T08:00:00.000Z
 // The independently tested contract fixtures are read from disk and rendered like the rest (their tests: annex-project-files-contract.test.ts, file-attachments.test.ts).
-const fixtures = new Map<string, unknown>([['file-attachments-v1.json', fileAttachmentsContract], ['project-files-v1.json', projectFilesContract], ['helper-follow-ups.json', helperFollowUpContract], ['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
+const fixtures = new Map<string, unknown>([['file-attachments-v1.json', fileAttachmentsContract], ['received-artifact-previews-v1.json', receivedArtifactPreviewsContract], ['project-files-v1.json', projectFilesContract], ['helper-follow-ups.json', helperFollowUpContract], ['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
 
 /** Recursively sorted keys, two-space indent, trailing newline. */
 function stable(value: unknown): unknown {
@@ -948,7 +949,7 @@ function render(): Map<string, string> {
     const raw = normalizePolicyTokens(name === 'provider-control-v2.json' ? normalizeProviderTokens(fixtures.get(name)) : fixtures.get(name));
     const value = ROUTING_FILES.has(name) ? routingExample(raw) : raw;
     const text = `${JSON.stringify(stable(DISPATCHER_OFF_FIXTURES.has(name) ? value : withoutDispatcherOffFields(value)), null, 2)}\n`.replace(UUID, (id) => {
-      if (name === 'file-attachments-v1.json') return id; // Its independently tested opaque examples must not renumber older fixtures.
+      if (name === 'file-attachments-v1.json' || name === 'received-artifact-previews-v1.json') return id; // Its independently tested opaque examples must not renumber older fixtures.
       const key = id.toLowerCase();
       if (!ids.has(key)) ids.set(key, `00000000-0000-4000-8000-${String(ids.size + 1).padStart(12, '0')}`);
       if (ROUTING_FILES.has(name)) {

@@ -1,7 +1,7 @@
 /** Actual IPC registration/native prompt adapter, with inert Electron and service callbacks. */
 import { EventEmitter } from 'events';
 import { beforeEach, expect, it, vi } from 'vitest';
-const fixture = vi.hoisted(() => ({ identity: 'local-original', window: undefined as any, host: { pick: vi.fn(), offer: vi.fn(), cancel: vi.fn(), list: vi.fn(), save: vi.fn(), decline: vi.fn(), cancelSave: vi.fn(), retire: vi.fn() } }));
+const fixture = vi.hoisted(() => ({ identity: 'local-original', window: undefined as any, host: { pick: vi.fn(), offer: vi.fn(), cancel: vi.fn(), list: vi.fn(), save: vi.fn(), decline: vi.fn(), cancelSave: vi.fn(), retire: vi.fn(), preview: vi.fn(), previewPublicationCurrent: vi.fn(() => () => {}) } }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: vi.fn(() => fixture.window) }, ipcMain: { handle: vi.fn() }, dialog: { showOpenDialog: vi.fn(), showMessageBox: vi.fn() } }));
 vi.mock('../services/handoff-artifact-host', () => ({ artifactHost: () => fixture.host }));
 vi.mock('../services/annex-identity', () => ({ getIdentity: () => ({ fingerprint: fixture.identity }) }));
@@ -15,12 +15,13 @@ beforeEach(() => {
   fixture.identity = 'local-original'; sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: vi.fn(() => false) });
   fixture.window = { isDestroyed: vi.fn(() => false) }; event = { sender, senderFrame: sender.mainFrame }; handlers = new Map();
   vi.mocked(ipcMain.handle).mockImplementation((channel, callback) => { handlers.set(channel, callback); }); registerHandoffArtifactHandlers();
+  fixture.host.previewPublicationCurrent.mockImplementation(() => () => {});
   fixture.host.retire.mockResolvedValue(undefined); fixture.host.list.mockResolvedValue([]); fixture.host.cancel.mockResolvedValue(undefined);
 });
 const invoke = (channel: string, raw?: unknown, source = event) => handlers.get(channel)!(source, raw);
 const pick = (raw: unknown = { action: 'pick' }) => invoke(IPC.PROJECT.PICK_HANDOFF_ARTIFACT, raw);
-it('registers exactly the three human channels and opens a single-file native picker for the actual window', async () => {
-  expect([...handlers.keys()]).toEqual([IPC.PROJECT.PICK_HANDOFF_ARTIFACT, IPC.PROJECT.LIST_HANDOFF_ARTIFACT_OFFERS, IPC.PROJECT.SAVE_HANDOFF_ARTIFACT]);
+it('registers only the human channels and opens a single-file native picker for the actual window', async () => {
+  expect([...handlers.keys()]).toEqual([IPC.PROJECT.PICK_HANDOFF_ARTIFACT, IPC.PROJECT.LIST_HANDOFF_ARTIFACT_OFFERS, IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT]);
   vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: ['/native/private/source.zip'] });
   fixture.host.pick.mockImplementationOnce(async (document, choose) => { document.current(); expect(await choose()).toBe('/native/private/source.zip'); return { reference: 'b'.repeat(64), expiresAt: 1000, manifest: { file: { name: 'source.zip' } } }; });
   expect(await pick()).toMatchObject({ ok: true, value: { kind: 'selection', selection: { reference: 'b'.repeat(64) } } });
@@ -88,4 +89,16 @@ it('refuses a foreign-frame decline before service access', async () => {
   event.senderFrame = {};
   expect(await invoke(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, { action: 'decline', id })).toMatchObject({ ok: false, error: { code: 'refused' } });
   expect(fixture.host.decline).not.toHaveBeenCalled();
+});
+
+it('prepares a preview only through an actual human main frame and rejects caller paths or actors', async () => {
+  fixture.host.preview.mockResolvedValue({ kind: 'preview', offer: { id }, preview: { kind: 'text', name: 'sample.txt', size: 5, text: 'Hello' } });
+  expect(await invoke(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, { id })).toMatchObject({ ok: true, value: { kind: 'preview' } });
+  for (const extra of [{ path: '/private' }, { actor: 'human' }, { maximumBytes: 999999999 }]) {
+    expect(await invoke(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, { id, ...extra })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  }
+  expect(fixture.host.preview).toHaveBeenCalledTimes(1);
+  event.senderFrame = {} as never;
+  expect(await invoke(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, { id })).toMatchObject({ ok: false, error: { code: 'refused' } });
+  expect(fixture.host.preview).toHaveBeenCalledTimes(1);
 });

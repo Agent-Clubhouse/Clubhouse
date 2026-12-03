@@ -96,6 +96,9 @@ import { readChatTranscript, listChatSessions } from './agent-runtime/chat-trans
 import { isGraduatedFeatureOn } from './experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { readMobileChatContent } from './annex-chat-content';
+import { ZipPreviewError, ZipPreviewBusyError } from './zip-preview';
+import { ZIP_LISTING_CAPS, RECEIVED_ARTIFACT_PREVIEW_LIMITS, RECEIVED_ARTIFACT_PREVIEW_ROUTES } from '../../shared/received-artifact-previews';
+import { ArtifactPreviewNotReadyError } from './artifact-preview-content';
 import { readSentFile } from './agent-runtime/chat-sent-files';
 import { FILE_ATTACHMENTS_CAPABILITY } from '../../shared/chat';
 import { MOBILE_LINK_MAX_ENTRIES, MobileLinkQueryError, readMobileChatLink } from './annex-chat-links';
@@ -322,7 +325,7 @@ import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
 import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
 import { fileWatchTarget } from './annex-file-watch-target';
 import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, isRemoteWatchUuid, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
-import { HANDOFF_ARTIFACT_LIMITS } from '../../shared/handoff-artifacts';
+import { HANDOFF_ARTIFACT_LIMITS, isArtifactId } from '../../shared/handoff-artifacts';
 import { artifactHost, artifactPeerOwner } from './handoff-artifact-host';
 import { artifactFailure } from './handoff-artifact-errors';
 
@@ -5955,7 +5958,10 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
       selfRevoke: { version: 1, reviewPath: '/api/v1/mobile/pairing', method: 'DELETE', reviewTtlMs: 60_000 },
       recovery: { version: 1, path: '/api/v1/annex/pairing/recovery', method: 'POST', actions: ['show-code', 'allow-pairing'] },
     },
-    richContent: { version: 1, enabled: isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG), maximumBytes: 8 * 1024 * 1024 },
+    richContent: { version: 1, enabled: isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG), maximumBytes: 8 * 1024 * 1024,
+      zipListing: { version: 1, caps: ZIP_LISTING_CAPS } },
+    receivedArtifacts: { version: 1, enabled: receivedArtifactPreviewsEnabled(), listPath: RECEIVED_ARTIFACT_PREVIEW_ROUTES.list,
+      contentPath: RECEIVED_ARTIFACT_PREVIEW_ROUTES.content, previewStagingMaxBytes: RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes },
     // Where a chat link points, and a folder's listing (#3208). Behind richContent.enabled like /content.
     chatLinks: { version: 1, path: '/api/v1/mobile/agents/{agentId}/link?href={href}', maxEntries: MOBILE_LINK_MAX_ENTRIES, cursorParam: 'cursor' },
     // Browsing and reading a project or an agent's worktree a page or a chunk at a time (#3718): the read half of the Files route.
@@ -6398,11 +6404,18 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
  * Recheck authorization after filesystem IO; revocation may race a preview read.
  * `/content` reads a file or stored image; `/link` resolves a chat link (#3208). */
 function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, enabled: () => boolean) => Promise<unknown>) {
-  return async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
     const principal = ctx.mobilePrincipal;
     if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
     const epoch = mobileCommands.epoch;
-    const authorized = () => mobileCommands.epoch === epoch && stillAuthorized(ctx.principal, authorizerDeps);
+    const server = tlsServer, generation = serverGeneration;
+    const authorized = () => mobileCommands.epoch === epoch && stillAuthorized(ctx.principal, authorizerDeps)
+      && tlsServer === server && serverGeneration === generation && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized() || !isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG)) throw new Error('content_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
     try {
       const agentId = decodeURIComponent(match[1]);
       const info = await findMobileAgent(agentId);
@@ -6413,16 +6426,76 @@ function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, 
       const result = await read(query, agentId, () => isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG));
       if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
       ctx.res.setHeader('Cache-Control', 'no-store');
-      sendJson(ctx.res, 200, result);
+      sendPrivateJson(ctx.res, 200, result, current);
     } catch (err) {
       // telemetry-exempt: paths, bytes and credentials must never enter telemetry.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG)) { sendJson(ctx.res, 404, { error: 'content_unavailable' }); return; }
+      if (err instanceof ZipPreviewError) { sendPrivateJson(ctx.res, 422, { error: 'zip_preview_unavailable', reason: err.reason }, current); return; }
+      if (err instanceof ZipPreviewBusyError) { sendPrivateJson(ctx.res, 429, { error: 'preview_busy' }, current); return; }
       if (err instanceof MobileLinkQueryError) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
       sendJson(ctx.res, 404, { error: 'content_unavailable' });
     }
-  };
+  }, { privateRead: true as const });
 }
 const handleMobileContentRoute = mobileRichContentRoute(readMobileChatContent);
 const handleMobileLinkRoute = mobileRichContentRoute(readMobileChatLink);
+
+function receivedArtifactPreviewsEnabled(): boolean {
+  const settings = annexSettings.getSettings();
+  return isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG) && settings.enableServer && annexSettings.networkEnabled(settings) && settings.acceptHandoffs !== false;
+}
+/** Paired phone reads only. No preparation/download, destination, Save, decline or actor input. */
+const mobileArtifactPreviewRoute = (content: boolean) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const authorized = () => !!server && tlsServer === server && serverGeneration === generation && mobileCommands.epoch === epoch
+    && pairing.current() && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok && reverseRequestLive(ctx.req)
+    && !ctx.req.aborted && !ctx.res.destroyed && !ctx.req.socket?.destroyed;
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+    if (!authorized() || !receivedArtifactPreviewsEnabled()) throw new Error('artifact_preview_authorization_revoked');
+  });
+  ctx.assertRecoveryCurrent = current;
+  let contentCurrent = current;
+  try {
+    current(); const query = new URL(ctx.url, 'http://localhost').searchParams;
+    if ([...query.keys()].length) { sendPrivateJson(ctx.res, 400, { error: 'invalid_query' }, current); return; }
+    let id: string | undefined;
+    if (content) {
+      try { id = decodeURIComponent(match[1]); } catch { /* telemetry-exempt: caller strings never enter errors. */ }
+      if (!isArtifactId(id)) { sendPrivateJson(ctx.res, 400, { error: 'invalid_query' }, current); return; }
+    }
+    const host = artifactHost();
+    if (content) {
+      contentCurrent = combinePrivateReadAssertions(current, host.previewPublicationCurrent(id!, current, false));
+      ctx.assertRecoveryCurrent = contentCurrent; contentCurrent();
+      const publication = host.previewPublicationCurrent(id!, contentCurrent);
+      const { data, ...metadata } = await host.readPreview(id!, contentCurrent, 'phone'); contentCurrent();
+      const result = data && data.byteLength > RECEIVED_ARTIFACT_PREVIEW_LIMITS.binaryBytes ? { ...metadata, tooLarge: true }
+        : { ...metadata, ...(data && { base64: Buffer.from(data).toString('base64') }) };
+      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(contentCurrent, publication);
+      sendPrivateJson(ctx.res, 200, result, ctx.assertRecoveryCurrent);
+    } else {
+      const view = await host.listPreviews(current); current();
+      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, host.inboxPublicationCurrent(view, current));
+      sendPrivateJson(ctx.res, 200, view, ctx.assertRecoveryCurrent);
+    }
+  } catch (error) {
+    // telemetry-exempt: no offer name, path, bytes or native error enters diagnostics or refusal bodies.
+    ctx.assertRecoveryCurrent = contentCurrent;
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!receivedArtifactPreviewsEnabled()) { sendJson(ctx.res, 404, { error: 'artifact_unavailable' }); return; }
+    if (error instanceof ZipPreviewError) { sendPrivateJson(ctx.res, 422, { error: 'zip_preview_unavailable', reason: error.reason }, contentCurrent); return; }
+    if (error instanceof ZipPreviewBusyError) { sendPrivateJson(ctx.res, 429, { error: 'preview_busy' }, contentCurrent); return; }
+    if (error instanceof ArtifactPreviewNotReadyError) { sendPrivateJson(ctx.res, 409, { error: 'artifact_not_ready' }, contentCurrent); return; }
+    const failure = artifactFailure(error);
+    sendPrivateJson(ctx.res, failure.code === 'refused' ? 404 : 503, { error: failure.code === 'refused' ? 'artifact_unavailable' : 'content_unavailable' }, contentCurrent);
+  }
+}, { privateRead: true as const });
+const handleMobileArtifactInboxRoute = mobileArtifactPreviewRoute(false);
+const handleMobileArtifactContentRoute = mobileArtifactPreviewRoute(true);
 
 /** A sent-file reference is host/agent/session scoped, never an agent-relative basename. */
 async function handleSentFileRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -7437,6 +7510,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/attachments\/([^/?]+)(\?.*)?$/, handler: handleSentFileRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/artifacts(\?.*)?$/, handler: handleMobileArtifactInboxRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/artifacts\/([^/?]+)\/content(\?.*)?$/, handler: handleMobileArtifactContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
   { method: 'GET', pattern: /^\/api\/v1\/operations\/capabilities$/, handler: handleOperationCapabilitiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/operations\/receipt(?:\?.*)?$/, handler: handleOperationReceiptRoute },
@@ -7695,6 +7770,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     await handleTlsPair(req, res);
     return;
   }
+
+  if (url.startsWith('/api/v1/mobile/')) res.setHeader('Cache-Control', 'no-store');
 
   // Every endpoint on the main server needs a paired controller's pinned certificate.
   const auth = authenticatePeer(req.socket);
