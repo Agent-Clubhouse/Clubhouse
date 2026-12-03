@@ -21,6 +21,9 @@
             "cflags_cc": [
               "-fexceptions",
               "-std=c++17"
+            ],
+            "cflags!": [
+              "-fno-exceptions"
             ]
           }
         ]
