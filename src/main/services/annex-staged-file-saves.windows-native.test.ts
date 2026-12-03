@@ -1,5 +1,6 @@
 /** Real Windows proof. The package job sets a required flag, so missing functions fail collection. */
 import * as fs from 'fs/promises';
+import { constants } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
@@ -30,6 +31,21 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
     await fs.writeFile(target, original); io = new WindowsStagedFileIO(api); saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io });
   });
   afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+  it('creates and replaces an exclusive journal without masking the first native failure', async () => {
+    const directory = path.join(root, 'journal'); await io.async.mkdir(directory, { mode: 0o700 });
+    const primary = path.join(directory, `${randomUUID()}.json`), next = `${primary}.next`;
+    const write = async (name: string, text: string) => {
+      const handle = await io.async.open(name, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); }
+    };
+    await write(primary, '{"state":"receiving"}');
+    await expect(write(primary, 'collision')).rejects.toMatchObject({ code: 'EEXIST' });
+    await write(next, '{"state":"failed"}');
+    await io.async.rename(next, primary);
+    expect(await fs.readFile(primary, 'utf8')).toBe('{"state":"failed"}');
+    expect(await fs.readdir(directory)).toEqual([path.basename(primary)]);
+    io.checkDirectorySync(directory);
+  });
   it('saves with an ordinary token, preserving visible metadata without requesting a SACL write', async () => {
     const source = withFile(target, h => api.security(h, 256 * 1024));
     // This is ordinary-token evidence only when the OS actually denies SACL access. Never enable a privilege.
