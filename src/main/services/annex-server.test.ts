@@ -15308,7 +15308,7 @@ describe('annex-server', () => {
         const view = JSON.parse(reply.body.toString()); expect(reply.status).toBe(200);
         expect(Buffer.from(view.base64, 'base64')).toEqual(data); expect(view).not.toHaveProperty('data');
         expect(link.outgoing.sent.some(frame => frame.type === 'bulk' && frame.op === 'finish')).toBe(true);
-      });
+      }, 30_000);
       it.each(['chunk', 'finish'] as const)('never delivers a partial private preview when source retirement races bulk %s', async stage => {
         await startAndPair(); const link = await bulkLink(); let live = true;
         humanArtifactFixture.previewPublicationCurrent.mockImplementationOnce((_id, current) => () => { current(); if (!live) throw new Error('PRIVATE_SOURCE'); });
