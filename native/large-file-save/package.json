@@ -1,0 +1,14 @@
+{
+  "name": "clubhouse-file-save-native",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "gypfile": false,
+  "files": [
+    "index.js",
+    "binding.gyp",
+    "addon.cc",
+    "build/Release/clubhouse_file_save.node"
+  ],
+  "license": "MIT"
+}

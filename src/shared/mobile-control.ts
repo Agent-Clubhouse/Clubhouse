@@ -6,7 +6,7 @@ import type { ContextWindowApplies, ContextWindowChoice, ContextWindowKind } fro
 import type { OrchestrationPolicy, OrchestrationPolicyPatch } from './orchestration-policy';
 import type { AccessLevel } from './agent-access';
 export const MOBILE_PROTOCOL_VERSION = 1;
-export const MOBILE_COMMAND_TYPES = ['chat.send', 'chat.interrupt', 'chat.permission', 'chat.question', 'chat.queue.remove', 'agent.start', 'agent.stop', 'agent.restart', 'dispatcher.restart', 'agent.deleteWithPatch', 'agent.spawn', 'agent.create', 'agent.update', 'project.setPinned', 'project.setInactive', 'helper.approve', 'helper.decline', 'chat.setModel', 'chat.setLevel', 'quick.dismiss', 'quick.clear', 'dispatcher.setEnabled', 'helperRouting.update', 'agent.providerPreview', 'agent.providerChange', 'grant.answer', 'dispatcher.update', 'dispatcher.setModels', 'dispatcher.clearChat', 'dispatcher.forgetEverything', 'app.update.check', 'app.update.request', 'app.update.cancel', 'handoff.offer', 'handoff.respond', 'handoff.cancel'] as const;
+export const MOBILE_COMMAND_TYPES = ['chat.send', 'chat.interrupt', 'chat.permission', 'chat.question', 'chat.queue.remove', 'agent.start', 'agent.stop', 'agent.restart', 'dispatcher.restart', 'agent.deleteWithPatch', 'agent.spawn', 'agent.create', 'agent.update', 'project.setPinned', 'project.setInactive', 'helper.approve', 'helper.decline', 'chat.setModel', 'chat.setLevel', 'quick.dismiss', 'quick.clear', 'dispatcher.setEnabled', 'helperRouting.update', 'agent.providerPreview', 'agent.providerChange', 'grant.answer', 'dispatcher.update', 'dispatcher.setModels', 'dispatcher.clearChat', 'dispatcher.forgetEverything', 'app.update.check', 'app.update.request', 'app.update.cancel', 'handoff.offer', 'handoff.respond', 'handoff.cancel', 'group.create'] as const;
 interface CommandBase { version: 1; commandId: string; epoch: string }
 interface ChatTarget { agentId: string; sessionId: string }
 /** Provider control v2; the mobile command envelope remains version 1. Omitted
@@ -67,6 +67,7 @@ export type MobileCommand = CommandBase & (
   | { type: 'agent.spawn'; projectId: string; prompt: string; model?: string; orchestrator?: string; contractVersion?: 2; access?: AccessLevel; parentAgentId?: string }
   | ({ type: 'agent.create' } & MobileAgentCreate)
   | ({ type: 'agent.update' } & MobileAgentUpdate)
+  | ({ type: 'group.create' } & import('./mobile-group-create').MobileGroupCreateInput)
   | { type: 'project.setPinned'; projectId: string; pinned: boolean }
   | { type: 'project.setInactive'; projectId: string; inactive: boolean }
   // A helper start or dispose waiting on the user (#159). `force` approves a dispose that would lose work ("Dispose anyway").

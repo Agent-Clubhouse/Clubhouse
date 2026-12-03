@@ -583,6 +583,7 @@ vi.mock('./annex-event-bus', () => ({
   emitGroupProjectChanged: () => {},
   emitBulletinMessage: () => {},
 }));
+vi.mock('./mobile-group-create', () => ({ runMobileGroupCreate: vi.fn(async (input, current) => { current(); return { version: 1, groupProjectId: 'gp_phone_fixture', name: input.name, scope: input.scope }; }) }));
 vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { list: async () => [], get: async () => null, update: async () => null, onChange: () => () => {} } }));
 vi.mock('./group-project-bulletin', () => ({ getBulletinBoard: () => ({ getDigest: async () => [], getTopicMessages: async () => [], getAllMessages: async () => [] }) }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getAllBindings: () => [] } }));
@@ -1686,6 +1687,24 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await command('level_not_live', { type: 'chat.setLevel', ...chat, level: 'auto' });
     await command('level_switch_not_supported', { type: 'chat.setLevel', agentId: 'durable_basic', sessionId: 'sess_basic', level: 'plan' });
     await command('invalid_command (unknown level)', { type: 'chat.setLevel', ...chat, level: 'yolo' });
+  });
+
+  it('human group.create acknowledgement and original GET-only result', async () => {
+    const privateReply = (reply: Reply): Reply => {
+      expect(reply.headers?.['cache-control']).toBe('no-store');
+      return { status: reply.status, body: reply.body, headers: { 'cache-control': 'no-store' } };
+    };
+    const body = { version: 1, epoch, commandId: 'phone-group-create', type: 'group.create', name: 'Phone planning', scope: { level: 'project', projectId: 'proj_app', reach: 'local' }, membership: { autoJoin: true, includeLinkedComputers: false } };
+    const submit = { method: 'POST', path: '/api/v1/mobile/commands?receiptVersion=1', body };
+    const accepted = privateReply(await send('POST', submit.path, body));
+    commandFixtures.set('group.create', [{ name: 'POST acknowledgement only; original GET outcome is in group-create-v1.json', request: body, response: accepted }]);
+    expect(accepted.status).toBe(202); expect(accepted.body).not.toHaveProperty('result');
+    const path = `/api/v1/mobile/command-receipt?epoch=${epoch}&commandId=${body.commandId}`;
+    let outcome: Reply;
+    await vi.waitFor(async () => { outcome = privateReply(await send('GET', path)); expect(outcome.body).toMatchObject({ status: 'completed', result: { version: 1, groupProjectId: 'gp_phone_fixture', scope: body.scope } }); });
+    const duplicate = privateReply(await send('POST', submit.path, body));
+    expect(duplicate.body).not.toHaveProperty('result');
+    fixtures.set('group-create-v1.json', { note: 'Synthetic managed-create leaf; only a human command on the paired host. The host derives scope from registered ids. No host/path/agent fields. POST only acknowledges: a lost reply is recovered by this original GET, never a new create. Partial native failures are group_create_outcome_unknown and do not prove rollback. Receipt ownership includes the original human pairing nonce and host epoch.', submit, accepted, duplicate, recovery: { method: 'GET', path, response: outcome! } });
   });
 
   it('managed agent.create contract', async () => {
@@ -4476,6 +4495,10 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       if (type === 'agent.deleteWithPatch') {
         expect(list).toHaveLength(1);
         expect(list[0].response).toMatchObject({ status: 400, body: { status: 'rejected', error: { code: 'invalid_command' } } });
+      } else if (type === 'group.create') {
+        expect(list).toHaveLength(1); expect(list[0].response).toMatchObject({ status: 202, body: { status: 'pending' } });
+        expect(list[0].response.body).not.toHaveProperty('result');
+        expect(fixtures.get('group-create-v1.json')).toMatchObject({ recovery: { response: { status: 200, body: { status: 'completed', result: { version: 1 } } } } });
       } else expect(list.some((c) => c.response.body?.status === 'completed'), type).toBe(true);
       fixtures.set(`commands/${type}.json`, { type, cases: list });
     }

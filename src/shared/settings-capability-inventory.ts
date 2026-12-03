@@ -249,7 +249,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/experimental-settings.ts","sha256":"a78be911faef2a877792f75ae8f41cd029bfe5a78475f0870f4c393ee578923f"},
     {"file":"src/main/services/orchestration-settings.ts","sha256":"40fa22eda22b5995191682e95cc2e0a80e26927dda3b9804fccc5f2cadc91463"},
     {"file":"src/main/services/agent-settings-service.ts","sha256":"790c380a6798f494be1063e9e30ac3cb997bcec3523100eb2366578828e1328f"},
-    {"file":"src/main/services/mobile-agents.ts","sha256":"350ad75fe9c5a14106e7fdb2a472244ee8a544ce56d8d98376114e77f35b9d6d"},
+    {"file":"src/main/services/mobile-agents.ts","sha256":"186298a9d685ba43856d582c266566fda0c9d29a170dfc39de43f85d9bb1dce2"},
     {"file":"src/main/services/chat-idle-settings.ts","sha256":"e05a867304f3df326369de729201d93da55f46770bc41db2c3cfe7f377637f36"},
     {"file":"src/shared/settings-read-contract.ts","sha256":"a9ea7b17a05ca0453e6e255e6398d5283d60a0c6bb52b0421ff9be762fd52ab7"},
     {"file":"src/shared/settings-discovery.ts","sha256":"3d9aeebcf2a069f533df28c1dc3aa9aa038336b10b214aad6d9633b973818520"},
@@ -263,6 +263,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/types.ts","sha256":"87f98018a395fe24c6562194b5062e002e359ec1d2f8cb350b6d62ae14434abc"},
     {"file":"src/shared/managed-agents-types.ts","sha256":"c11cce9e345d962e6f87991cdf8479e45ecf746a6d31892fa83cf1fb42af0d89"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"7e407815c9b56d74d6dd4f8f65671ae106efe3d68b81e6101f4a8508c4d4b427"},
+    {"file":"src/main/services/managed-template-source.ts","sha256":"bda9cdb76700f1744259caf6c20f5699a39afbb66f80c4f19e211da50fbb0634"},
     {"file":"src/main/services/managed-settings.ts","sha256":"8018d4a89efd8e5d4eaad5b3311ce2aa85995c2d0c25e6da4cc8b602be37d286"},
     {"file":"src/main/ipc/settings-handlers.ts","sha256":"35210b78552ea701582d14573dfcae94849a434b9ae875c4c596ee584538d50d"}
   ],

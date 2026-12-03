@@ -26,7 +26,7 @@ import { parseAgentAddress } from '../../shared/agent-address';
 import { groupProjectRegistry } from './group-project-registry';
 import {
   PROJECT_CHANNELS, destroyBulletinBoard, ensureInboxChannel, ensureProjectChannels, flushAllBulletinBoards,
-  getBulletinBoard, normalizeChannelName, resolveInboxChannel,
+  getBulletinBoard, normalizeChannelName, resolveInboxChannel, retireGroupCreationBoard,
 } from './group-project-bulletin';
 import { emptyMembership, readMembershipFile, validateMembership, writeMembershipFile, membershipRevisionWitness } from './group-project-membership-file';
 import * as fs from 'fs';
@@ -57,7 +57,7 @@ import { formatAgentAddress } from '../../shared/agent-address';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { ControlRequestError } from './annex-control';
-import { assertGroupWriteCurrent, beforeGroupWriteEffect, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, withoutGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
+import { deferGroupCreationNotification, assertGroupWriteCurrent, beforeGroupWriteEffect, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, withoutGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
 import { projectLinksStore } from './project-links-store';
 import type { GroupScopeMemberOutcome } from '../../shared/remote-group-scope-apply';
 import type { ScopeRecordTransition } from './group-project-registry';
@@ -446,6 +446,7 @@ class GroupProjectHostService {
   }
 
   private emit(change: GroupProjectChange): void {
+    if (deferGroupCreationNotification(change.groupProjectId, () => this.emit(change))) return;
     for (const listener of this.listeners) {
       try {
         withoutGroupWriteScope(() => listener(change));
@@ -600,6 +601,26 @@ class GroupProjectHostService {
       }
     });
     return this.view(created);
+  }
+
+  /** Finish one main-owned private creation after managed membership initialization. */
+  async publishCreation(id: string): Promise<void> {
+    const scope = currentGroupWriteScope(id);
+    if (!scope?.creation) throw new Error('The original group creation is unavailable.');
+    assertGroupWriteCurrent(id);
+    await getBulletinBoard(id).flush();
+    assertGroupWriteCurrent(id);
+    await groupProjectRegistry.publishCreation(id);
+    assertGroupWriteCurrent(id);
+    for (const notify of scope.creation.notifications.splice(0)) withoutGroupWriteScope(notify);
+  }
+
+  /** Retire only this unpublished creation's private caches, including after authority loss. */
+  discardCreation(id: string): void {
+    const scope = currentGroupWriteScope(id);
+    if (!scope?.creation || scope.creation.published) throw new Error('The private group creation is unavailable.');
+    groupProjectRegistry.discardCreation(id);
+    retireGroupCreationBoard(id);
   }
 
   async update(

@@ -308,7 +308,7 @@
           "value": "default"
         },
         "name": {
-          "editable": "sleeping",
+          "editable": "always",
           "value": "Docs"
         },
         "orchestrator": {

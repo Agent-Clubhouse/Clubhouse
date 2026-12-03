@@ -19,6 +19,13 @@ export interface GroupWriteScope {
   effects: Set<string>;
   active: boolean;
   targetPrepared?: boolean;
+  /** Main-only, one newly allocated native group; never a wire-supplied identity. */
+  creation?: {
+    published: boolean;
+    notifications: Array<() => void>;
+    /** Main-owned receipts for this new group's membership source, recorded before claim observers. */
+    provisionalMembershipClaims?: Set<string>;
+  };
   bindMembership?(membership: GroupProjectMembership, address: string): void;
   membershipChanged?(membership: GroupProjectMembership): void;
   confirmDepartures?(addresses: readonly string[], membership: GroupProjectMembership): void;
@@ -39,6 +46,7 @@ export function currentGroupWriteScope(id: string): GroupWriteScope | undefined 
   const scope = writes.getStore();
   if (!scope) return undefined;
   if (!scope.active) throw new Error('The original group write scope is retired.');
+  if (scope.creation && !scope.groupProjectId) return undefined;
   if (scope.groupProjectId !== id) throw new Error('The original group write does not authorize another target.');
   return scope;
 }
@@ -56,8 +64,30 @@ export function beforeGroupWriteEffect(id: string, effect: string): void {
 }
 
 export function groupWritePrecondition(id: string, effect: string): SettingsCommitPrecondition | undefined {
-  if (!currentGroupWriteScope(id)) return undefined;
-  return { prepare: async () => { assertGroupWriteCurrent(id); }, check: () => beforeGroupWriteEffect(id, effect) };
+  const scope = currentGroupWriteScope(id);
+  if (!scope) return undefined;
+  const check = () => {
+    if (!scope.active || scope.groupProjectId !== id) throw new Error('The original group write scope is retired.');
+    scope.check(); scope.effects.add(effect);
+  };
+  return { prepare: async () => { if (!scope.active) throw new Error('The original group write scope is retired.'); scope.check(); }, check };
+}
+
+/** Bind creation authority exactly once to the host-generated id. */
+export function bindGroupCreation(id: string): GroupWriteScope | undefined {
+  const scope = writes.getStore();
+  if (!scope) return undefined;
+  if (!scope.active || !scope.creation || scope.groupProjectId) throw new Error('The original group creation scope is unavailable.');
+  scope.check(); scope.groupProjectId = id; return scope;
+}
+export function ownsGroupCreation(id: string): boolean {
+  const scope = writes.getStore();
+  return !!scope?.active && !!scope.creation && scope.groupProjectId === id;
+}
+export function deferGroupCreationNotification(id: string, notify: () => void): boolean {
+  const scope = writes.getStore();
+  if (!scope?.creation || scope.groupProjectId !== id || scope.creation.published) return false;
+  scope.check(); scope.creation.notifications.push(notify); return true;
 }
 
 /** Only Off on an actually departed address can use the independent identity fence. */

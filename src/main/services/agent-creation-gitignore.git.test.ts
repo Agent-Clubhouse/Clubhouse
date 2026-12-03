@@ -70,6 +70,27 @@ afterEach(async () => {
 });
 
 describe('agent creation in an existing project (#3623)', () => {
+  it('names the explicit fetch needed for a commit that exists only in a bare remote, without fetching it', async () => {
+    const remote = path.join(root, 'remote.git');
+    const producer = path.join(root, 'producer');
+    git(['clone', '--bare', '--', project, remote], root);
+    git(['remote', 'add', 'origin', remote]);
+    git(['clone', '--', remote, producer], root);
+    fs.writeFileSync(path.join(producer, 'remote-only.txt'), 'Remote-only change\n');
+    git(['add', '--', 'remote-only.txt'], producer);
+    git(['commit', '-q', '-m', 'remote-only change'], producer);
+    const remoteCommit = git(['rev-parse', 'HEAD'], producer).trim();
+    git(['push', '-q', 'origin', 'HEAD:refs/heads/main'], producer);
+    expect(() => git(['cat-file', '-e', `${remoteCommit}^{commit}`])).toThrow();
+    await expect(createDurable(project, 'based', 'indigo', undefined, true, undefined, undefined, undefined, undefined, { branchFrom: remoteCommit }))
+      .rejects.toThrow(`Could not find "${remoteCommit}" in the local repository. Fetch`);
+    expect(() => git(['cat-file', '-e', `${remoteCommit}^{commit}`])).toThrow();
+    git(['fetch', '-q', 'origin', remoteCommit]); // Explicit fixture/user action, outside creation.
+    const created = await createDurable(project, 'based', 'indigo', undefined, true, undefined, undefined, undefined, undefined, { branchFrom: remoteCommit });
+    expect(git(['rev-parse', 'HEAD'], created.worktreePath!).trim()).toBe(remoteCommit);
+    expect(fs.readFileSync(path.join(created.worktreePath!, 'remote-only.txt'), 'utf8')).toMatch(/Remote-only change/);
+  });
+
   it('leaves a tracked .gitignore byte-for-byte alone and the checkout clean', async () => {
     const before = fs.readFileSync(path.join(project, '.gitignore'));
     const config = await createDurable(project, 'first', 'indigo');

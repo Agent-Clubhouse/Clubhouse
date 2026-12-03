@@ -70,6 +70,15 @@ describe('remote parity inventory ratchet', () => {
     const remaining = Object.values(REMOTE_PARITY_INVENTORY).filter(row => row.kind === 'legacy-unclassified').length;
     expect(remaining).toBeLessThanOrEqual(baseline.unclassified.length);
   });
+  it('records local human retirement as deferred remote work, without claiming host-only or remote parity', () => {
+    for (const channel of [IPC.PROJECT.IMPORT_RETIRE_REVIEW, IPC.PROJECT.IMPORT_RETIRE]) {
+      const row = REMOTE_PARITY_INVENTORY[channel];
+      expect(row.kind).toBe('legacy-unclassified');
+      expect(row.reason).toContain('Local human');
+      expect(row.reason).toContain('deferred');
+      expect(baseline.unclassified).toContain(channel);
+    }
+  });
   it('rejects replacement debt even when the total count stays flat, and accepts a backfill', () => {
     const legacy: ParityEntry = { kind: 'legacy-unclassified', reason: 'test' };
     const classified: ParityEntry = { kind: 'n/a', reason: 'test' };

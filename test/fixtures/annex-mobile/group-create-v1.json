@@ -1,0 +1,73 @@
+{
+  "accepted": {
+    "body": {
+      "commandId": "phone-group-create",
+      "epoch": "00000000-0000-4000-8000-000000000001",
+      "status": "pending",
+      "version": 1
+    },
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "status": 202
+  },
+  "duplicate": {
+    "body": {
+      "commandId": "phone-group-create",
+      "epoch": "00000000-0000-4000-8000-000000000001",
+      "status": "pending",
+      "version": 1
+    },
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "status": 202
+  },
+  "note": "Synthetic managed-create leaf; only a human command on the paired host. The host derives scope from registered ids. No host/path/agent fields. POST only acknowledges: a lost reply is recovered by this original GET, never a new create. Partial native failures are group_create_outcome_unknown and do not prove rollback. Receipt ownership includes the original human pairing nonce and host epoch.",
+  "recovery": {
+    "method": "GET",
+    "path": "/api/v1/mobile/command-receipt?epoch=00000000-0000-4000-8000-000000000001&commandId=phone-group-create",
+    "response": {
+      "body": {
+        "commandId": "phone-group-create",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "result": {
+          "groupProjectId": "gp_phone_fixture",
+          "name": "Phone planning",
+          "scope": {
+            "level": "project",
+            "projectId": "proj_app",
+            "reach": "local"
+          },
+          "version": 1
+        },
+        "status": "completed",
+        "version": 1
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 200
+    }
+  },
+  "submit": {
+    "body": {
+      "commandId": "phone-group-create",
+      "epoch": "00000000-0000-4000-8000-000000000001",
+      "membership": {
+        "autoJoin": true,
+        "includeLinkedComputers": false
+      },
+      "name": "Phone planning",
+      "scope": {
+        "level": "project",
+        "projectId": "proj_app",
+        "reach": "local"
+      },
+      "type": "group.create",
+      "version": 1
+    },
+    "method": "POST",
+    "path": "/api/v1/mobile/commands?receiptVersion=1"
+  }
+}
