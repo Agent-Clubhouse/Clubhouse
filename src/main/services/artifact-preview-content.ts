@@ -12,17 +12,13 @@ export interface ArtifactPreviewSource {
 export class ArtifactPreviewNotReadyError extends Error {
   constructor() { super('artifact_not_ready'); }
 }
-const expectedNameKind = (name: string) => /\.(?:png|jpe?g|gif|webp|svg)$/i.test(name) ? 'image'
-  : /\.zip$/i.test(name) ? 'zip' : /\.pdf$/i.test(name) ? 'pdf' : /\.(?:txt|md|markdown|html?|json|csv)$/i.test(name) ? 'text' : undefined;
-const textMime = (text: string): string => {
-  const prefix = text.slice(0, 16 * 1024); let offset = 0;
-  for (;;) {
-    while (offset < prefix.length && /\s/.test(prefix[offset])) offset++;
-    if (!prefix.startsWith('<!--', offset)) break;
-    const end = prefix.indexOf('-->', offset + 4); if (end < 0) return 'text/plain'; offset = end + 3;
-  }
-  if (/^<(?:!doctype\s+html\b|html\b|head\b|body\b|div\b|p\b|h[1-6]\b|section\b|main\b|script\b|style\b)/i.test(prefix.slice(offset))) return 'text/html';
-  return /^(?:#{1,6}[ \t]+\S|```|~~~|[-*+][ \t]+\S)/m.test(prefix) ? 'text/markdown' : 'text/plain';
+const htmlName = (name: string) => /\.(?:html?|xhtml|xht|svg)$/i.test(name);
+const expectedNameKind = (name: string) => /\.(?:png|jpe?g|gif|webp)$/i.test(name) ? 'image'
+  : /\.zip$/i.test(name) ? 'zip' : /\.pdf$/i.test(name) ? 'pdf' : /\.(?:txt|md|markdown|html?|xhtml|xht|svg|json|csv)$/i.test(name) ? 'text' : undefined;
+const textMime = (name: string, text: string): string => {
+  // Inspect the entire already-bounded shown text, including markup after a Markdown heading or code fence.
+  if (htmlName(name) || /<(?:!--|[!?][a-z]|\/?[a-z][a-z0-9:-]*(?:[\s/>]|$))/i.test(text)) return 'text/html';
+  return /\.(?:md|markdown)$/i.test(name) ? 'text/markdown' : 'text/plain';
 };
 let active = 0;
 export const unstagedPreviewMetadata = (source: Pick<ArtifactPreviewSource, 'name' | 'size' | 'reportedType'>): NativeReceivedArtifactPreview => ({
@@ -44,8 +40,10 @@ export async function readArtifactPreviewContent(source: ArtifactPreviewSource, 
       if (value.length !== length) throw new Error('content_unavailable'); return value;
     };
     const head = await read(0, Math.min(source.size, 4096));
-    const image = sniffMediaType(head), pdf = head.length >= 5 && new TextDecoder().decode(head.subarray(0, 5)) === '%PDF-';
-    const zip = isZipHeader(head), kind = image ? 'image' : pdf ? 'pdf' : zip ? 'zip' : head.includes(0) ? 'other' : 'text';
+    const sniffedImage = sniffMediaType(head), sourceOnly = htmlName(source.name) || sniffedImage === 'image/svg+xml';
+    const image = sourceOnly ? undefined : sniffedImage;
+    const pdf = !sourceOnly && head.length >= 5 && new TextDecoder().decode(head.subarray(0, 5)) === '%PDF-';
+    const zip = !sourceOnly && isZipHeader(head), kind = image ? 'image' : pdf ? 'pdf' : zip ? 'zip' : head.includes(0) ? 'other' : 'text';
     const expected = expectedNameKind(source.name);
     const metadata = (actualKind = kind) => ({ name: source.name, size: source.size, reportedType: source.reportedType,
       typeMismatch: !!expected && expected !== actualKind || source.reportedType === 'text' && actualKind !== 'text' || source.reportedType === 'zip' && actualKind !== 'zip' });
@@ -67,9 +65,9 @@ export async function readArtifactPreviewContent(source: ArtifactPreviewSource, 
       try { if (!data.includes(0)) text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data, { stream: truncated }); }
       catch { /* telemetry-exempt: undecodable private bytes become metadata, never an error message. */ }
       if (text !== undefined) {
-        const mimeType = textMime(text); source.current();
+        const mimeType = textMime(source.name, text); source.current();
         return { kind: 'text', ...metadata(), text, mimeType, truncated,
-          ...(mode === 'desktop' && mimeType === 'text/html' && { previewUnavailableReason: 'html_preview_unavailable' as const }) };
+          ...(mimeType === 'text/html' && { previewUnavailableReason: 'html_preview_unavailable' as const }) };
       }
     }
     source.current(); return { kind: 'other', ...metadata('other') };

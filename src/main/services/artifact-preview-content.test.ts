@@ -61,3 +61,35 @@ it('discards a completed read after the original authority retires', async () =>
     read: async () => { active = false; return Buffer.from('secret'); } };
   await expect(readArtifactPreviewContent(input, 'phone')).rejects.toThrow('authority_retired');
 });
+
+it.each(['report.html', 'REPORT.HTM', 'report.xhtml', 'report.xht', 'report.svg'])('keeps %s Source-only even without a leading HTML tag', async name => {
+  const data = Buffer.from('# Report\nPlain text');
+  for (const mode of ['desktop', 'phone'] as const) {
+    const preview = await readArtifactPreviewContent(source(data, name, 'text'), mode);
+    expect(preview).toMatchObject({ kind: 'text', text: data.toString(), mimeType: 'text/html' });
+    expect(preview.previewUnavailableReason).toBe('html_preview_unavailable');
+  }
+});
+
+it.each(['report.html', 'report.md', 'report.txt', 'report.bin'])('keeps HTML-like text in %s out of Markdown on desktop and phone', async name => {
+  const text = '<table><tr><td>X</td></tr></table>\n\n# Report\n';
+  for (const mode of ['desktop', 'phone'] as const) expect(await readArtifactPreviewContent(source(Buffer.from(text), name, 'text'), mode))
+    .toMatchObject({ kind: 'text', mimeType: 'text/html', text });
+});
+
+it.each(['report.md', 'report.markdown'])('recognizes markup anywhere in the shown bounded %s text', async name => {
+  const text = '# Report\n' + 'Plain text\n'.repeat(2000) + '<img src="https://example.com/private.png">';
+  const preview = await readArtifactPreviewContent(source(Buffer.from(text), name, 'text'), 'desktop');
+  expect(preview).toMatchObject({ kind: 'text', mimeType: 'text/html', previewUnavailableReason: 'html_preview_unavailable', text });
+});
+
+it.each(['image.svg', 'image.md', 'image.txt'])('keeps sniffed SVG in %s as Source rather than an image', async name => {
+  const text = '<svg xmlns="http://www.w3.org/2000/svg"><text>Source</text></svg>';
+  expect(await readArtifactPreviewContent(source(Buffer.from(text), name, 'text'), 'desktop'))
+    .toMatchObject({ kind: 'text', mimeType: 'text/html', previewUnavailableReason: 'html_preview_unavailable', text });
+});
+
+it.each(['report.txt', 'report.mdx', 'report.bin'])('keeps ordinary text in %s as Source despite Markdown-like syntax', async name => {
+  const text = '# Report\n';
+  expect(await readArtifactPreviewContent(source(Buffer.from(text), name, 'text'), 'phone')).toMatchObject({ kind: 'text', mimeType: 'text/plain', text });
+});

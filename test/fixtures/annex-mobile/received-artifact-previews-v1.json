@@ -127,6 +127,7 @@
       "kind": "text",
       "mimeType": "text/html",
       "name": "sample.html",
+      "previewUnavailableReason": "html_preview_unavailable",
       "reportedType": "text",
       "size": 62,
       "text": "<!doctype html><html><body><h1>Inert sample</h1></body></html>",

@@ -482,3 +482,13 @@ it('binds a pending publication to its original verified stage even after an exp
   await service.cancelSave(document, offer.id); await service.preview(document, offer.id);
   expect(() => publication()).toThrow(); expect(() => inbox()).toThrow();
 });
+
+it('keeps HTML-like received text Source-only in the actual staged desktop and phone reads', async () => {
+  const text = '<table><tr><td>X</td></tr></table>\n\n# Report\n';
+  const { offer, authority } = receiver(Buffer.from(text), 'report.html');
+  await service.network(authority, { op: 'offer', offer });
+  expect(await service.preview(document, offer.id)).toMatchObject({ kind: 'preview', preview: { kind: 'text', mimeType: 'text/html', text, previewUnavailableReason: 'html_preview_unavailable' } });
+  const before = calls.length;
+  expect(await service.readPreview(offer.id, () => document.current(), 'phone')).toMatchObject({ kind: 'text', mimeType: 'text/html', text });
+  expect(calls).toHaveLength(before);
+});
