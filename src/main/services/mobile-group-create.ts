@@ -5,11 +5,9 @@ import { resolveGroupProjectScope } from '../../shared/group-project-scope';
 import { currentSettingsOrigin } from './settings-audit';
 import * as projectStore from './project-store';
 import { groupProjectHost } from './group-project-host';
-import { groupProjectRegistry } from './group-project-registry';
-import { retireGroupCreationBoard } from './group-project-bulletin';
-import { releaseMembershipBindings } from './group-project-membership';
+import { releaseCreationMembershipBindings } from './group-project-membership';
 import { createManagedGroupProject } from './group-project-management';
-import { withGroupWriteScope, withoutGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
+import { withGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
 import { MobileControlError } from './mobile-control';
 
 export async function runMobileGroupCreate(input: MobileGroupCreateInput, current: () => void): Promise<MobileGroupCreateResult> {
@@ -38,14 +36,13 @@ export async function runMobileGroupCreate(input: MobileGroupCreateInput, curren
         return { version: 1, groupProjectId: created.id, name: created.name, scope: resolved };
       } catch (error) {
         if (!scope.creation!.published && scope.groupProjectId) {
-          groupProjectRegistry.discardCreation(scope.groupProjectId);
-          retireGroupCreationBoard(scope.groupProjectId);
-          withoutGroupWriteScope(() => releaseMembershipBindings(scope.groupProjectId));
+          groupProjectHost.discardCreation(scope.groupProjectId);
+          releaseCreationMembershipBindings(scope.groupProjectId);
         }
         if (scope.effects.size) throw new MobileControlError('group_create_outcome_unknown', 409, 'failed');
         if (error instanceof MobileControlError) throw error;
         throw new MobileControlError('group_create_refused');
       }
     });
-  } finally { scope.active = false; scope.creation!.notifications.length = 0; }
+  } finally { scope.active = false; scope.creation!.notifications.length = 0; scope.creation!.provisionalMembershipClaims?.clear(); }
 }

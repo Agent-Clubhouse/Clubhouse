@@ -506,7 +506,11 @@ export async function reconcileMembership(onlyId?: string): Promise<void> {
       assertGroupWriteCurrent(s.gp.id);
       const binding = memberBinding(s.gp, s.membership, member);
       beforeGroupWriteEffect(s.gp.id, 'binding');
-      const outcome = currentGroupWriteScope(s.gp.id)?.creation
+      const creation = currentGroupWriteScope(s.gp.id)?.creation;
+      // A synchronous observer can revoke authority during the claim, before
+      // reconciliation updates `listed`. Retain its exact source/target receipt first.
+      if (creation) (creation.provisionalMembershipClaims ??= new Set()).add(member.agentId);
+      const outcome = creation
         ? withoutGroupWriteScope(() => claimSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, binding))
         : claimSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, binding);
       if (outcome === 'created' && binding.disabledTools) {
@@ -973,6 +977,19 @@ export function releaseMembershipBindings(groupProjectId: string): void {
   for (const agentId of held ?? []) releaseSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, agentId, groupProjectId);
   listed?.delete(groupProjectId);
   notify(groupProjectId);
+}
+
+/** Retire this unpublished creation's claims even if reconciliation never reached `listed`. */
+export function releaseCreationMembershipBindings(groupProjectId: string): void {
+  const scope = currentGroupWriteScope(groupProjectId);
+  if (!scope?.creation || scope.creation.published) throw new Error('The private group creation is unavailable.');
+  const provisional = [...(scope.creation.provisionalMembershipClaims ?? [])];
+  scope.creation.provisionalMembershipClaims?.clear();
+  withoutGroupWriteScope(() => {
+    // Source ownership decides removal: never unbind a claim another source holds.
+    for (const agentId of provisional) releaseSourceBinding(GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, agentId, groupProjectId);
+    releaseMembershipBindings(groupProjectId);
+  });
 }
 
 

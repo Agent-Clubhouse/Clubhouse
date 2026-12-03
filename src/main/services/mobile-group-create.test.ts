@@ -13,7 +13,7 @@ vi.mock('./project-store', () => ({
   list: async () => [{ id: 'project', name: 'Project', path: path.join(fx.dir, 'project') }],
   projectRegistryMutationState: () => ({ generation: fx.generation, pending: fx.pending }),
 }));
-vi.mock('./group-project-membership', () => ({ beginAutoJoin: fx.join, releaseMembershipBindings: fx.release }));
+vi.mock('./group-project-membership', () => ({ beginAutoJoin: fx.join, releaseMembershipBindings: fx.release, releaseCreationMembershipBindings: fx.release }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getAllBindings: () => [] } }));
 vi.mock('./annex-event-bus', async original => ({ ...await original<typeof import('./annex-event-bus')>(), emitGroupProjectChanged: vi.fn() }));
 vi.mock('../telemetry/persist', () => ({ persist: { timed: async (_kind: string, run: () => Promise<unknown>) => run() } }));
@@ -57,6 +57,34 @@ describe('human paired-desktop group creation native boundary', () => {
     const result = await human(() => runMobileGroupCreate(input, () => {}));
     expect((await groupProjectRegistry.list()).map(p => p.id)).toEqual([result.groupProjectId]);
   });
+  it('durably publishes both concurrent creates before reporting either as successful', async () => {
+    const publish = groupProjectRegistry.publishCreation.bind(groupProjectRegistry);
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    const publication = vi.spyOn(groupProjectRegistry, 'publishCreation').mockImplementation(async id => {
+      await ready;
+      return publish(id);
+    });
+    const creates = [input.name, 'Another human group'].map(name => human(() => runMobileGroupCreate({ ...input, name }, () => {})));
+    try {
+      await vi.waitFor(() => expect(publication).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+      release();
+      const results = await Promise.all(creates);
+      const ids = results.map(result => result.groupProjectId).sort();
+      expect(new Set(ids).size).toBe(2);
+      expect((await groupProjectRegistry.list()).map(project => project.id).sort()).toEqual(ids);
+      const readIds = () => JSON.parse(fs.readFileSync(path.join(fx.dir, '.clubhouse-dev/group-projects/registry.json'), 'utf8'))
+        .map((project: { id: string }) => project.id).sort();
+      expect(readIds()).toEqual(ids);
+      await groupProjectRegistry.flush();
+      expect(readIds()).toEqual(ids);
+      groupProjectRegistry._resetForTesting();
+      expect((await groupProjectRegistry.list()).map(project => project.id).sort()).toEqual(ids);
+    } finally {
+      release();
+      await Promise.allSettled(creates);
+    }
+  }, 30_000);
   it.each(['mcp', 'dispatcher', 'system', 'ui'] as const)('refuses %s without a paired human authority', async surface => {
     await expect(withSettingsSurface(surface, surface === 'ui' ? undefined : 'agent', () => runMobileGroupCreate(input, () => {}))).rejects.toThrow('human_required');
     expect(await groupProjectRegistry.list()).toEqual([]); expect(fx.join).not.toHaveBeenCalled();
@@ -94,23 +122,23 @@ describe('human paired-desktop group creation native boundary', () => {
     let release!: () => void, live = true;
     const held = new Promise<void>(resolve => { release = resolve; });
     const rename = vi.spyOn(fs.promises, 'rename').mockImplementation(async (...args) => {
-      if (String(args[1]).endsWith('/registry.json')) await held;
+      if (path.basename(String(args[1])) === 'registry.json') await held;
       return originalRename(...args);
     });
     const publish = vi.spyOn(groupProjectRegistry, 'publishCreation');
     const blocker = groupProjectRegistry.flush();
     let create: Promise<unknown> | undefined;
     try {
-      await vi.waitFor(() => expect(rename.mock.calls.some(([, to]) => String(to).endsWith('/registry.json'))).toBe(true));
+      await vi.waitFor(() => expect(rename.mock.calls.some(([, to]) => path.basename(String(to)) === 'registry.json')).toBe(true), { timeout: 10_000 });
       create = human(() => runMobileGroupCreate(input, () => { if (!live) throw new Error('revoked'); }));
-      await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce(), { timeout: 10_000 });
       const rejected = expect(create).rejects.toThrow('outcome_unknown'); live = false; release();
       await blocker; await rejected;
       expect((await groupProjectRegistry.list()).map(p => p.id)).toEqual([other.id]);
       const disk = JSON.parse(fs.readFileSync(path.join(fx.dir, '.clubhouse-dev/group-projects/registry.json'), 'utf8'));
       expect(disk.map((p: { id: string }) => p.id)).toEqual([other.id]);
     } finally { release(); await blocker; await create?.catch(() => {}); }
-  });
+  }, 30_000);
   it.each(['authority', 'registration'] as const)('rechecks original %s after native temp fsync, before final registry rename', async kind => {
     let live = true, injected = false;
     const originalOpen = fs.promises.open;
@@ -126,7 +154,7 @@ describe('human paired-desktop group creation native boundary', () => {
     });
     const renamed = vi.spyOn(fs.promises, 'rename');
     await expect(human(() => runMobileGroupCreate(input, () => { if (!live) throw new Error('revoked'); }))).rejects.toThrow('outcome_unknown');
-    expect(injected).toBe(true); expect(renamed.mock.calls.some(([, to]) => String(to).endsWith('/registry.json'))).toBe(false);
+    expect(injected).toBe(true); expect(renamed.mock.calls.some(([, to]) => path.basename(String(to)) === 'registry.json')).toBe(false);
     expect(await groupProjectRegistry.list()).toEqual([]);
     await groupProjectRegistry.flush(); await flushAllBulletinBoards();
     expect(fs.existsSync(path.join(fx.dir, '.clubhouse-dev/group-projects/registry.json'))).toBe(false);

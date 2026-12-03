@@ -20,7 +20,12 @@ export interface GroupWriteScope {
   active: boolean;
   targetPrepared?: boolean;
   /** Main-only, one newly allocated native group; never a wire-supplied identity. */
-  creation?: { published: boolean; notifications: Array<() => void> };
+  creation?: {
+    published: boolean;
+    notifications: Array<() => void>;
+    /** Main-owned receipts for this new group's membership source, recorded before claim observers. */
+    provisionalMembershipClaims?: Set<string>;
+  };
   bindMembership?(membership: GroupProjectMembership, address: string): void;
   membershipChanged?(membership: GroupProjectMembership): void;
   confirmDepartures?(addresses: readonly string[], membership: GroupProjectMembership): void;

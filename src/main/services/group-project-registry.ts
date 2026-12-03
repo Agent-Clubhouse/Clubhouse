@@ -98,6 +98,7 @@ class GroupProjectRegistry {
   private revision = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingFlush: Promise<void> | null = null;
+  private pendingPublication: Promise<void> | null = null;
   private listeners = new Set<ChangeListener>();
 
   /** Load from disk if not already loaded. */
@@ -295,6 +296,16 @@ class GroupProjectRegistry {
   async publishCreation(id: string): Promise<void> {
     const entry = this.creating.get(id);
     if (!entry || !ownsGroupCreation(id)) throw new Error('The original group creation is unavailable.');
+    // Reserve the publication queue before yielding, including the initial flush.
+    // Each snapshot must include every earlier admitted private publication.
+    const publication = Promise.resolve(this.pendingPublication).catch(() => {}).then(() => this.commitCreation(id, entry));
+    this.pendingPublication = publication;
+    try { await publication; }
+    finally { if (this.pendingPublication === publication) this.pendingPublication = null; }
+  }
+
+  private async commitCreation(id: string, entry: { project: GroupProject; scope: GroupWriteScope }): Promise<void> {
+    entry.scope.check();
     await this.flush();
     entry.scope.check();
     const revision = this.revision;
@@ -514,6 +525,7 @@ class GroupProjectRegistry {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     this.pendingFlush = null;
+    this.pendingPublication = null;
     this.projects.clear();
     this.creating.clear();
     this.hidden.clear();

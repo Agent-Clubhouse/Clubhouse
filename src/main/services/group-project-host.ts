@@ -26,7 +26,7 @@ import { parseAgentAddress } from '../../shared/agent-address';
 import { groupProjectRegistry } from './group-project-registry';
 import {
   PROJECT_CHANNELS, destroyBulletinBoard, ensureInboxChannel, ensureProjectChannels, flushAllBulletinBoards,
-  getBulletinBoard, normalizeChannelName, resolveInboxChannel,
+  getBulletinBoard, normalizeChannelName, resolveInboxChannel, retireGroupCreationBoard,
 } from './group-project-bulletin';
 import { emptyMembership, readMembershipFile, validateMembership, writeMembershipFile, membershipRevisionWitness } from './group-project-membership-file';
 import * as fs from 'fs';
@@ -601,6 +601,26 @@ class GroupProjectHostService {
       }
     });
     return this.view(created);
+  }
+
+  /** Finish one main-owned private creation after managed membership initialization. */
+  async publishCreation(id: string): Promise<void> {
+    const scope = currentGroupWriteScope(id);
+    if (!scope?.creation) throw new Error('The original group creation is unavailable.');
+    assertGroupWriteCurrent(id);
+    await getBulletinBoard(id).flush();
+    assertGroupWriteCurrent(id);
+    await groupProjectRegistry.publishCreation(id);
+    assertGroupWriteCurrent(id);
+    for (const notify of scope.creation.notifications.splice(0)) withoutGroupWriteScope(notify);
+  }
+
+  /** Retire only this unpublished creation's private caches, including after authority loss. */
+  discardCreation(id: string): void {
+    const scope = currentGroupWriteScope(id);
+    if (!scope?.creation || scope.creation.published) throw new Error('The private group creation is unavailable.');
+    groupProjectRegistry.discardCreation(id);
+    retireGroupCreationBoard(id);
   }
 
   async update(
