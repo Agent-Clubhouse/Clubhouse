@@ -141,8 +141,8 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
       async apply(change: TemplateChange, fence: () => void, authority: (level: AccessLevel) => void) {
         const svc = deps.service(), records: TemplateResult['consumers'] = [], rows = change.action === 'push' ? selectedRows(change) : [];
         let phase: 'setup' | 'settings' = 'setup';
-        let attempted = false, committed = false, templateSaved = false, templateId = change.action === 'create' || change.action === 'copy' ? undefined : target.templateId;
-        const check = () => { fence(); assertLive(); };
+        let attempted = false, committed = false, templateSaved = false, drainFailed = false, templateId = change.action === 'create' || change.action === 'copy' ? undefined : target.templateId;
+        const check = () => { fence(); assertLive(); if (drainFailed) return fail('stale'); };
         const receive = (which: 'state' | 'grants', body: string) => {
           committed = true;
           try {
@@ -156,14 +156,32 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
             } else grants = observed;
           } catch { /* telemetry-exempt: possible native effects remain acknowledged; no adoption of a competing primary. */ healthy = false; }
         };
-        const metadataGuard: SettingsCommitPrecondition = { prepare: async () => { check(); attempted = true; }, check, atomicCommitted: body => receive('state', body) };
-        const grantGuard: SettingsCommitPrecondition = { prepare: async () => { check(); attempted = true; }, check, atomicCommitted: body => receive('grants', body) };
+        const drainProject = async (project: ProjectSource) => {
+          check();
+          if (project.accepted) {
+            try { await deps.flush(project.project.path); }
+            // The push service catches individual consumers; do not redrain after a failure.
+            catch (error) { drainFailed = true; throw error; }
+            check();
+          }
+        };
+        const prepareSharedWrite = async () => {
+          check();
+          // No owned consumer flush may observe a shared file between its rename
+          // and atomic receipt. Drain each accepted project before that write.
+          for (const project of projectSources) if (project.accepted) await drainProject(project);
+          attempted = true;
+        };
+        const metadataGuard: SettingsCommitPrecondition = { prepare: prepareSharedWrite, check, atomicCommitted: body => receive('state', body) };
+        const grantGuard: SettingsCommitPrecondition = { prepare: prepareSharedWrite, check, atomicCommitted: body => receive('grants', body) };
+        // Native config persistence checks only; it never re-enters mutation drains.
         const consumerPersistence: SettingsCommitPrecondition = { prepare: async () => check(), check };
         const guard = (projectPath: string, agentId: string, patch: ManagedTemplateSettings): config.ManagedSetupCommitPrecondition => {
           const project = projectSources.find(p => p.project.path === projectPath), row = records.find(r => r.projectId === project?.project.id && r.agentId === agentId);
           if (!project || !row) return fail('invalid');
           let checked = false; const stage = phase;
-          return { persistence: consumerPersistence, prepare: async () => check(), check: agent => { check(); const expected = project.expected.find(a => a.id === agentId); if (!expected || hash(agent) !== hash(expected)) return fail('stale'); authorizePolicy(agent, patch, projectPath, authority); checked = true; attempted = true; },
+          // Finish the prior accepted snapshot before advancing this cache receipt.
+          return { persistence: consumerPersistence, prepare: () => drainProject(project), check: agent => { check(); const expected = project.expected.find(a => a.id === agentId); if (!expected || hash(agent) !== hash(expected)) return fail('stale'); authorizePolicy(agent, patch, projectPath, authority); checked = true; attempted = true; },
             accepted: snapshot => {
               if (!checked || snapshot.id !== agentId) { healthy = false; return; }
               committed = true; project.accepted = true; if (stage === 'setup') row.setup = 'saved'; row.persistence = 'unknown'; project.expected = project.expected.map(a => a.id === agentId ? structuredClone(snapshot) : a);
