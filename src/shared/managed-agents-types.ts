@@ -620,3 +620,22 @@ export interface ProjectTemplateReview {
   /** For `changed` and `kept`: the push the update would make, as the template push dialog shows it. */
   push?: { changes: ManagedTemplateChange[]; targets: ManagedTemplatePushTarget[] };
 }
+
+/** Closed, content-free lifecycle evidence for human restart inspection (#4260). */
+export interface ManagedRestartStatus {
+  version: 1;
+  observation: 'current' | 'changed' | 'unavailable';
+  managed: boolean | null;
+  running: boolean | null;
+  saved: boolean | null;
+  materialized: 'matches' | 'different' | 'failed' | 'not_confirmed';
+  runningMatchesDesired: boolean | null;
+  provider: {
+    skills: 'confirmed' | 'not_in_report' | 'none_assigned' | 'not_confirmed';
+    mcpTools: 'confirmed' | 'not_in_report' | 'none_assigned' | 'not_confirmed';
+    instructions: 'not_confirmed';
+  };
+  waiting: { access: boolean | null; context: boolean | null; model: boolean | null; other: boolean | null };
+  receiptAvailable: boolean;
+  receipt: null | { outcome: 'requested' | 'completed' | 'failed'; requestedAt: string; finishedAt?: string };
+}

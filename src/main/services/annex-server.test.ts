@@ -17066,6 +17066,34 @@ describe('annex-server', () => {
     });
   });
 
+  describe('read-only restart status over the existing managed host transport', () => {
+    it('returns only the shared selected-host projection and no lifecycle action', async () => {
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
+      const reader = vi.spyOn(await import('./managed-agents/restart-status'), 'readRestartStatus').mockResolvedValue({ version: 1, observation: 'current' } as never);
+      try {
+        const { port } = await startAndPair();
+        const response = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'restart-status' });
+        expect(JSON.parse(response.body)).toEqual({ ok: true, value: { version: 1, observation: 'current' } });
+        expect(reader).toHaveBeenCalledWith('/test/project', 'a');
+        reader.mockClear(); asUnpaired();
+        expect((await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'restart-status' })).status).toBe(401);
+        expect(reader).not.toHaveBeenCalled();
+      } finally { reader.mockRestore(); }
+    });
+    it('never returns private dependency/provider errors from restart inspection', async () => {
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
+      const reader = vi.spyOn(await import('./managed-agents/restart-status'), 'readRestartStatus').mockRejectedValue(new Error('/private/REVIEW_SECRET'));
+      try {
+        const { port } = await startAndPair();
+        const response = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'restart-status' });
+        expect(JSON.parse(response.body)).toEqual({ ok: false, code: 'failed', message: 'Restart status is unavailable. No lifecycle action was taken.' });
+        expect(response.body).not.toContain('REVIEW_SECRET');
+      } finally { reader.mockRestore(); }
+    });
+  });
+
   describe('security gate coverage: requireMtls and checkBruteForce', () => {
     it('checks the peer again once the body has arrived, so a removal while the body is held back is refused (git operation)', async () => {
       vi.mocked(projectStore.list).mockReturnValue([

@@ -31,6 +31,8 @@ type SetupInput = Omit<ManagedAgentSetup, 'version'>;
 const call = <T>(channel: string, ...args: unknown[]): Promise<ManagedResult<T>> => ipcRenderer.invoke(channel, ...args);
 
 const managed = {
+  /** Content-free, read-only lifecycle inspection (#4260). */
+  restartStatus: (projectPath: string, agentId: string) => call<import('../shared/managed-agents-types').ManagedRestartStatus>(IPC.MANAGED.RESTART_STATUS, projectPath, agentId),
   listParts: (kind: ManagedPartKind) => call<ManagedPartSummary[]>(IPC.MANAGED.LIST_PARTS, kind),
   getPart: (id: string) => call<ManagedPart>(IPC.MANAGED.GET_PART, id),
   createPart: (input: { name: string; description?: string; content: ManagedPartContent }) => call<ManagedPartSummary>(IPC.MANAGED.CREATE_PART, input),

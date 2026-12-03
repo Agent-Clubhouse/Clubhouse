@@ -10,7 +10,7 @@ import { useAgentRowActions } from '../agents/useAgentRowActions';
 import { SettingsCard } from '../agents/details/SettingsCard';
 import { useAgentDetailsStore } from '../agents/details/detailsStore';
 import { CLI_CHANGED_NOTE, RESUME_NOTE, resetSetupBarDismissals, SetupChangedBar, setupChangedText } from './SetupChangedBar';
-import { ALREADY_PENDING, ManagedRestartHost, PENDING_RESTART_NOTE, requestManagedRestart, resetPendingRestarts, useManagedRestartRequests } from './restart';
+import { ALREADY_PENDING, RESTART_FAILURE_NOTICE, ManagedRestartHost, PENDING_RESTART_NOTE, requestManagedRestart, resetPendingRestarts, useManagedRestartRequests, useManagedRestart } from './restart';
 
 const agent: Agent = {
   id: 'a1', projectId: 'p1', name: 'release-lead', kind: 'durable', status: 'running', color: 'teal',
@@ -155,7 +155,7 @@ describe('SetupChangedBar', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Restart when this turn ends' }));
     await waitFor(() => expect(screen.getByTestId('setup-changed-note')).toHaveTextContent(PENDING_RESTART_NOTE));
     await act(async () => { held.answer({ ok: false, code: 'failed', message: 'The agent stopped before its turn ended.' }); });
-    expect(screen.getByTestId('setup-changed-error')).toHaveTextContent('The agent stopped before its turn ended.');
+    expect(screen.getByTestId('setup-changed-error')).toHaveTextContent(RESTART_FAILURE_NOTICE);
   });
 
   it('"Restart now" from the confirm restarts without waiting, and Cancel does nothing', async () => {
@@ -178,7 +178,7 @@ describe('SetupChangedBar', () => {
     vi.spyOn(m(), 'restart').mockResolvedValue({ ok: false, code: 'failed', message: 'The CLI did not stop.' } as never);
     render(<SetupChangedBar agent={agent} variant="dock" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Restart' }));
-    expect(await screen.findByTestId('setup-changed-error')).toHaveTextContent('The CLI did not stop.');
+    expect(await screen.findByTestId('setup-changed-error')).toHaveTextContent(RESTART_FAILURE_NOTICE);
   });
 
   it('dismiss hides it until the next change', async () => {
@@ -278,7 +278,7 @@ describe('⋯ menu restart while one is waiting', () => {
     expect(screen.queryByTestId('managed-restart-confirm')).toBeNull();
     expect(held.restart).toHaveBeenCalledTimes(1);
     await act(async () => { held.answer({ ok: false, code: 'failed', message: 'Still working.' }); });
-    expect(toasts()).toContain("error: Couldn't restart release-lead. Still working.");
+    expect(toasts()).toContain(`error: Couldn't restart release-lead. ${RESTART_FAILURE_NOTICE}`);
   });
 });
 
@@ -383,4 +383,30 @@ describe('Managed Settings card', () => {
     expect(screen.getByRole('region', { name: 'Settings' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Setup' })).toBeNull();
   });
+});
+
+
+it('does not retarget a delayed restart eligibility answer to another agent (#4260)', async () => {
+  let finish!: (value: unknown) => void;
+  vi.spyOn(m(), 'isWorking').mockImplementation(() => new Promise(resolve => { finish = resolve; }) as never);
+  const restart = vi.spyOn(m(), 'restart').mockResolvedValue({ ok: true, value: { resumed: true } });
+  const first = { projectPath: '/first', agentId: 'a', agentName: 'First' };
+  const second = { projectPath: '/second', agentId: 'b', agentName: 'Second' };
+  const ui = renderHook(({ target }) => useManagedRestart(target), { initialProps: { target: first } });
+  act(() => ui.result.current.restart());
+  ui.rerender({ target: second });
+  await act(async () => finish({ ok: true, value: false }));
+  expect(restart).not.toHaveBeenCalled();
+});
+
+
+it('opens inspection on a failed restart without disclosing a raw backend message', async () => {
+  mockStatus(status()); mockWorking(false);
+  vi.spyOn(m(), 'restart').mockResolvedValue({ ok: false, code: 'failed', message: '/private/REVIEW_SECRET' });
+  window.clubhouse.managed.restartStatus = vi.fn().mockResolvedValue({ ok: false, code: 'failed', message: '/private/REVIEW_SECRET' });
+  render(<><SetupChangedBar agent={agent} variant="dock" /><ManagedRestartHost /></>);
+  fireEvent.click(await screen.findByTestId('setup-changed-restart'));
+  await screen.findByTestId('managed-restart-status');
+  expect(document.body.textContent).not.toContain('REVIEW_SECRET');
+  expect(screen.getByTestId('setup-changed-error')).toHaveTextContent(RESTART_FAILURE_NOTICE);
 });

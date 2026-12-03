@@ -314,4 +314,18 @@ export function registerManagedAgentsHandlers(): void {
       // Every open settings page and card shows the switch: tell them, as the service does for its writes.
       broadcastToAllWindows(IPC.MANAGED.CHANGED);
     })));
+
+  // On-demand lifecycle evidence only. Existing lifecycle handlers and authority are unchanged.
+  ipcMain.handle(IPC.MANAGED.RESTART_STATUS, withValidatedArgs([stringArg(), remoteIdArg()],
+    (_e, projectPath, agentId) => result(async () => {
+      try {
+        const remote = await remoteManaged<import('../../shared/managed-agents-types').ManagedRestartStatus>(agentId, 'restart-status');
+        if (remote) return remoteValue(remote);
+        return await (await import('../services/managed-agents/restart-status')).readRestartStatus(projectPath, agentId);
+      } catch {
+        // telemetry-exempt: inspection exposes only a fixed refusal, never dependency/provider errors.
+        throw new ManagedError('failed', 'Restart status is unavailable. No lifecycle action was taken.');
+      }
+    })));
+
 }

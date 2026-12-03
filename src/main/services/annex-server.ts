@@ -6934,20 +6934,24 @@ async function handleManagedRemoteRoute(ctx: AnnexRouteContext): Promise<void> {
   const assertAuthorized = () => {
     if (!pairing || commandPairing(ctx) !== pairing || !ctx.reauthorize().ok) throw new Error('Authorization changed.');
   };
+  let restartInspection = false;
   try {
     const input = JSON.parse((await readCappedBody(ctx.req, 4096)).toString());
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some((k) => !['operation'].includes(k))
-      || !['status', 'working'].includes(input.operation)) throw new Error('Invalid managed request.');
+      || !['status', 'working', 'restart-status'].includes(input.operation)) throw new Error('Invalid managed request.');
+    restartInspection = input.operation === 'restart-status';
     assertAuthorized();
     const id = decodeURIComponent(new URL(ctx.url, 'https://localhost').pathname.split('/')[4]);
     const info = await findMobileAgent(id);
     if (!info || isDisposedAgent(info.config)) throw new Error('Agent no longer exists.');
     const managed = await import('./managed-agents');
-    const value = input.operation === 'status' ? await managed.statusFor(info.project.path, id) : await managed.isAgentWorking(id);
+    const value = input.operation === 'restart-status'
+      ? await (await import('./managed-agents/restart-status')).readRestartStatus(info.project.path, id)
+      : input.operation === 'status' ? await managed.statusFor(info.project.path, id) : await managed.isAgentWorking(id);
     assertAuthorized();
     sendJson(ctx.res, 200, { ok: true, value });
   } catch (error) {
-    sendJson(ctx.res, 200, { ok: false, code: 'failed', message: error instanceof Error ? error.message : 'Managed operation failed.' });
+    sendJson(ctx.res, 200, { ok: false, code: 'failed', message: restartInspection ? 'Restart status is unavailable. No lifecycle action was taken.' : error instanceof Error ? error.message : 'Managed operation failed.' });
   }
 }
 
