@@ -8,6 +8,7 @@ import { decodeImportState, encodeImportState, ImportStore, IMPORT_HISTORY_MAX, 
 import { IMPORT_EFFECTS, type ImportPlan, type ImportState } from './types';
 import { appLog } from '../log-service';
 
+vi.mock('fs', async (original) => ({ ...await original<typeof import('fs')>() }));
 vi.mock('fs/promises', async (original) => ({ ...await original<typeof import('fs/promises')>() }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
