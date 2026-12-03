@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false }));
+const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false as boolean | undefined }));
 vi.mock('fs', async (original) => {
   const actual = await original<typeof import('fs')>();
   return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
@@ -12,7 +12,7 @@ vi.mock('./auto-update-service', () => ({
   saveSettings: vi.fn(async (...args: Parameters<typeof import('./update-settings')['saveSettings']>) => (await import('./update-settings')).saveSettings(...args)),
   startPeriodicChecks: vi.fn(), stopPeriodicChecks: vi.fn(),
 }));
-vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => state.preview }));
+vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => state.preview, readPreviewEligibility: () => state.preview }));
 vi.mock('../telemetry/settings', () => ({ getTelemetrySettings: () => ({ destinations: [], consentVersion: 0 }) }));
 vi.mock('../telemetry/control', () => ({ setEnabled: vi.fn() }));
 vi.mock('./safe-mode', () => ({ isSafeModeActive: () => state.safeMode }));
@@ -36,6 +36,16 @@ beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remo
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(state.directory, { recursive: true, force: true }); });
 
 describe('human remote app settings, temporary settings only', () => {
+  it('reports unavailable eligibility without enabling saved preview flags or blocking graduated flags', () => {
+    state.preview = undefined;
+    fs.writeFileSync(file(), '{"goobers":true,"richChatContent":true}');
+    const before = fs.readFileSync(file(), 'utf8'), view = readRemoteAppSettings();
+    expect(view.catalog!.find(row => row.key === 'experimental.goobers')).toMatchObject({
+      stored: true, effective: false, writable: false, source: 'unreadable', reason: 'Preview eligibility evidence is unavailable on this host.',
+    });
+    expect(view.richChatContent).toEqual({ stored: true, effective: true, source: 'saved' });
+    expect(fs.readFileSync(file(), 'utf8')).toBe(before);
+  });
   it('projects only the allowed flag with saved/effective values and reports active safe mode', () => {
     fs.writeFileSync(file(), JSON.stringify({ richChatContent: false, privateFutureFlag: true }));
     state.safeMode = true;

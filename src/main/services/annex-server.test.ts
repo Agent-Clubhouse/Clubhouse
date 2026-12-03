@@ -412,7 +412,8 @@ vi.mock('./theme-service', () => ({
 }));
 
 // Mock annex-settings
-vi.mock('./annex-settings', () => ({
+vi.mock('./annex-settings', async original => ({
+  settingsFromPrimary: (await original<typeof import('./annex-settings')>()).settingsFromPrimary,
   peekStatusSettings: () => null,
   networkEnabled: (s?: { networkEnabled?: boolean }) => s?.networkEnabled !== false,
   getSettings: vi.fn().mockReturnValue({ enableServer: false, enableClient: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false }),
@@ -8821,6 +8822,39 @@ describe('annex-server', () => {
   // -------------------------------------------------------------------------
 
   describe('route dispatch (declarative table)', () => {
+    it.each(['corrupt', 'missing', 'backup-only'] as const)('4277: packaged-stable cold app-settings GET leaves %s update evidence untouched', async kind => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cold-app-settings-'));
+      const snapshot = () => Object.fromEntries(fs.readdirSync(root).sort().map(name => {
+        const file = path.join(root, name), stat = fs.statSync(file, { bigint: true });
+        return [name, { inode: String(stat.ino), modified: String(stat.mtimeNs), bytes: fs.readFileSync(file).toString('base64') }];
+      }));
+      vi.spyOn(app, 'getPath').mockReturnValue(root); vi.spyOn(app, 'getVersion').mockReturnValue('1.0.0');
+      const packaged = Object.getOwnPropertyDescriptor(app, 'isPackaged')!;
+      Object.defineProperty(app, 'isPackaged', { ...packaged, value: true });
+      try {
+        const { port, token } = await startAndPair();
+        // This server fixture stubs experimental getters; real migration gates have separate coverage.
+        const telemetry = await import('../telemetry/settings');
+        vi.spyOn(telemetry, 'getTelemetrySettings').mockReturnValue(structuredClone(telemetry.DEFAULT_TELEMETRY_SETTINGS));
+        const file = path.join(root, 'update-settings.json');
+        if (kind === 'corrupt') fs.writeFileSync(file, '{broken');
+        if (kind === 'backup-only') fs.writeFileSync(file + '.bak', '{"previewChannel":true}');
+        const temp = path.join(root, `.update-settings.json.tmp-${process.pid + 100000}-1`);
+        fs.writeFileSync(temp, 'keep'); const old = new Date(Date.now() - 3 * 86400000); fs.utimesSync(temp, old, old);
+        resetAllSettingsStoresForTests();
+        const updates = await import('./update-settings'), get = vi.spyOn(updates, 'getSettings'), before = snapshot();
+        const res = await request(port, 'GET', '/api/v1/app/settings', undefined, authHeaders(token));
+        expect(vi.mocked(appLog).mock.calls.filter(call => call[2] === 'Annex route handler failed')).toEqual([]);
+        expect(res.status).toBe(200);
+        const view = JSON.parse(res.body);
+        expect(view.catalog.find((row: { key: string }) => row.key === 'experimental.goobers')).toMatchObject({
+          effective: false, writable: false, source: 'unreadable', reason: 'Preview eligibility evidence is unavailable on this host.',
+        });
+        expect(get).not.toHaveBeenCalled(); expect(snapshot()).toEqual(before);
+        expect(fs.existsSync(file + '.unreadable')).toBe(false);
+      } finally { annexServer.stop(); Object.defineProperty(app, 'isPackaged', packaged); vi.restoreAllMocks(); resetAllSettingsStoresForTests(); fs.rmSync(root, { recursive: true, force: true }); }
+    });
+
     it('GET /api/v1/status dispatches to the status handler', async () => {
       const { port, token } = await startAndPair();
       const res = await request(port, 'GET', '/api/v1/status', undefined, authHeaders(token));
