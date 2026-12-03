@@ -9,6 +9,14 @@ const legacy: ParityEntry = { kind: 'legacy-unclassified', reason: 'Existing cha
  * Route paths are concrete matching examples; IDs stand in for a host-resolved target.
  * Remote means an equivalent exists, not proof of device/runtime acceptance. */
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
+  "html-preview:open": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
+  "html-preview:status": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
+  "html-preview:allow-remote": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
+  "html-preview:close": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
+  "html-preview:full-view": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
+  "html-preview:permissions": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
+  "html-preview:revoke": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
+
   "agent:read-cli-config-scopes": { kind: 'legacy-unclassified', reason: 'Read-only CLI file snapshots; remote integration and parity classification remain pending.' },
   "managed:restart-status": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agents/agent/managed' } }, reason: 'The authenticated managed host transport reads the same closed restart-status projection with operation restart-status; no lifecycle action is added.' },
   // MANAGED

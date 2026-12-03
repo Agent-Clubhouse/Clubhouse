@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, act, waitFor } from '@testing-library/react';
+import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import { createMockAPI } from '../../testing';
 import type { PluginAPI } from '../../../../shared/plugin-types';
 
@@ -118,4 +118,19 @@ describe('FileViewerCanvasWidget — stale reads', () => {
     await act(async () => { await editorProps.current!.onSave!('A edited'); });
     expect(showError).toHaveBeenCalledWith(expect.stringContaining('EACCES'));
   });
+});
+
+
+it.each(['report.html', 'REPORT.HTM'])('keeps Canvas HTML source read-only and preserves its original text for %s', async name => {
+  const { reads, props } = setup();
+  const source = '<script>globalThis.attack=true</script>\r\n<p>é &amp; 漢</p>';
+  render(<FileViewerCanvasWidget {...props(name)} />);
+  await waitFor(() => expect(reads.has(name)).toBe(true));
+  await act(async () => reads.get(name)!.resolve(source));
+  expect(screen.getByTestId('html-preview')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+  expect(editorProps.current!.value).toBe(source);
+  expect(document.querySelector('script')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(screen.getByTestId('html-preview')).toBeInTheDocument();
 });

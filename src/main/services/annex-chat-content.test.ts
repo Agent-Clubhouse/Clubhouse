@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./agent-runtime/chat-media', () => ({ readMedia: vi.fn() }));
-vi.mock('./agent-runtime/chat-files', () => ({ readChatFilePreview: vi.fn() }));
+vi.mock('./agent-runtime/chat-files', async (importOriginal) => ({ ...await importOriginal<typeof import('./agent-runtime/chat-files')>(), readChatFilePreview: vi.fn() }));
 import { readMedia } from './agent-runtime/chat-media';
 import { readChatFilePreview } from './agent-runtime/chat-files';
 import { readMobileChatContent, MOBILE_CONTENT_MAX_BYTES } from './annex-chat-content';
@@ -36,4 +36,9 @@ describe('mobile experimental content boundary', () => {
     vi.mocked(readMedia).mockImplementation(async () => { enabled = false; return { mimeType: 'image/png', data: new Uint8Array([1]) }; });
     await expect(readMobileChatContent(query('mediaRef=' + ref), 'agent', () => enabled)).rejects.toThrow();
   });
+});
+
+it('maps missing media to a structured not_found error', async () => {
+  vi.mocked(readMedia).mockRejectedValue(Object.assign(new Error('private path'), { code: 'ENOENT' }));
+  await expect(readMobileChatContent(query('mediaRef=' + ref), 'agent', () => true)).rejects.toMatchObject({ code: 'not_found' });
 });

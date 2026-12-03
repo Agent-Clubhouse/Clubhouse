@@ -3,6 +3,7 @@ import { registerContentContextMenu } from './content-context-menu-handlers';
 import { enableSettingsAudit } from '../services/settings-audit';
 import { registerPtyHandlers } from './pty-handlers';
 import { registerProjectHandlers } from './project-handlers';
+import { registerHtmlPreviewHandlers } from './html-preview-handlers';
 import { registerFileHandlers } from './file-handlers';
 import { registerGitHandlers } from './git-handlers';
 import { registerAgentHandlers } from './agent-handlers';
@@ -77,6 +78,7 @@ export function registerAllHandlers(): void {
   registerPtyHandlers();
   registerProjectHandlers();
   registerFileHandlers();
+  registerHtmlPreviewHandlers();
   registerGitHandlers();
   registerAgentHandlers();
   registerDeletePatchHandlers();

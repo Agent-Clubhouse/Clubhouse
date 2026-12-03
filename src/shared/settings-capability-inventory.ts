@@ -119,6 +119,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     "src/renderer/features/managed"
   ],
   "surfaceSources": [
+    {"file":"src/renderer/features/settings/HtmlPreviewPermissions.tsx","sha256":"eef436ccdfc6ff26dfbe6e5f123f236a4fae19196901a3dc1ab8cc2346bf7486"},
     {"file":"src/renderer/features/managed/RestartStatus.tsx","sha256":"ca2f520d56f2678b4b174b82fcf2f38e05e5891bdf0447b8cd5c7c861cb3e56b"},
     {"file":"src/renderer/features/agents/CodexMcpSection.tsx","sha256":"03f899b2c14a782f0fa8a57fd7ca9c25f783ad0dfc73ea7700a3d242806fdff2"},
     {"file":"src/renderer/features/settings/HelperAutoRules.tsx","sha256":"fc86a21f0adc50bf929e58af86d69f890ed2cbdbb37aa502430b93dcf7f44bff"},
@@ -177,7 +178,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/DispatcherLeadSection.tsx","sha256":"b7da9faf2493a8a44a4d9ebc1d53746a629f3dbc85489afbd036820eafb51f88"},
     {"file":"src/renderer/features/settings/DispatcherSettingsView.tsx","sha256":"c9a634b62dbe05efc5e06568ea4209e692fdfb10264de93ef1d4ac2f3cf8295e"},
     {"file":"src/renderer/features/settings/DisplaySettingsView.tsx","sha256":"0110984023c1d417d6fe15d5dfba33d41b331ff5a677efd5ad2ec0be0dd81188"},
-    {"file":"src/renderer/features/settings/EditorSettingsView.tsx","sha256":"34fc516b17e76e9d58fe06d6f99be8f74cd12e38f6e735c25502df41145f1822"},
+    {"file":"src/renderer/features/settings/EditorSettingsView.tsx","sha256":"b1d4581e9ad0f1ddf9bcfeadb1907124ff5923cae14af49d39ebbff7983f77e8"},
     {"file":"src/renderer/features/settings/ExperimentalSettingsView.tsx","sha256":"7f565edb1f7550dab3fd384b6c84f49084cc95170c8b2a4b170b53f21180d73c"},
     {"file":"src/renderer/features/settings/FeedbackHeldReports.tsx","sha256":"17cf017c2f6ae5f5cfdad47d83414b4228a7fb608ed8d376652c7d68fbc955cc"},
     {"file":"src/renderer/features/settings/FeedbackSettingsView.tsx","sha256":"1d1d7b5aa68a022b2a2109064e07cad485bc840babb0941991cb919d802a27da"},

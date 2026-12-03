@@ -16,6 +16,8 @@ import { MonacoEditor, disposeModel, disposeCleanModels, updateSavedContent, get
 import { useFilesScope } from './filesScope';
 import { PopupMenu, type MenuEntry } from '../../../components/PopupMenu';
 import { MarkdownPreview } from './MarkdownPreview';
+import { HtmlPreview } from '../../../components/HtmlPreview';
+import { isHtmlFile } from '../../../utils/html-preview';
 import { BINARY_EXTENSIONS, IMAGE_EXTENSIONS, EXT_TO_LANG } from './file-icons';
 import { tel } from '../../../telemetry';
 
@@ -37,10 +39,11 @@ function getLanguage(ext: string): string {
 const MAX_TEXT_SIZE = 1_000_000; // 1 MB
 const MAX_IMAGE_SIZE = 10_000_000; // 10 MB
 
-type FileType = 'text' | 'binary' | 'image' | 'svg' | 'markdown' | 'none' | 'too-large' | 'read-only';
+type FileType = 'text' | 'binary' | 'image' | 'svg' | 'markdown' | 'html' | 'none' | 'too-large' | 'read-only';
 
 // Per-tab loaded file data (cached to avoid reloading on tab switch)
 interface LoadedFile {
+  identity: string;
   filePath: string;
   content: string;
   binaryData: string;
@@ -240,6 +243,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
     const ext = getExtension(relativePath);
     const result: LoadedFile = {
+      identity: keyOf(relativePath),
       filePath: relativePath,
       content: '',
       binaryData: '',
@@ -272,7 +276,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
           result.fileType = 'too-large';
         } else {
           result.content = await api.files.readFile(relativePath);
-          result.fileType = 'text';
+          result.fileType = isHtmlFile(relativePath) ? 'html' : 'text';
         }
       }
     } catch (err) {
@@ -312,7 +316,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
       if (!cancelled) {
         setLoadedFile(result);
         // Reset preview mode for markdown/svg, unless a line in it was asked for
-        if (result.fileType === 'markdown' || result.fileType === 'svg') {
+        if (result.fileType === 'markdown' || result.fileType === 'svg' || result.fileType === 'html') {
           setPreviewMode(scrollTargetRef.current?.filePath === result.filePath ? 'source' : 'preview');
         }
         setLoading(false);
@@ -431,6 +435,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     if (tab) {
       fileState.setTabDirty(tab.id, false);
     }
+    if (isHtmlFile(filePath)) { const cached = _fileCache.get(keyOf(filePath)); if (cached) cached.content = content; }
     fileState.triggerRefresh();
     return true;
   }, [api, recordSavedMtime, keyOf]);
@@ -505,7 +510,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
           // External change: reload content and update Monaco's saved baseline
           const cached = _fileCache.get(keyOf(evt.path));
-          if (!cached || (cached.fileType !== 'text' && cached.fileType !== 'markdown')) continue;
+          if (!cached || (cached.fileType !== 'text' && cached.fileType !== 'markdown' && cached.fileType !== 'html')) continue;
 
           // Unsaved edits now sit on top of a file that changed on disk.
           if (tab.isDirty) tel.event('clubhouse.editor.save_conflict');
@@ -564,7 +569,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   // ── Render ──────────────────────────────────────────────────────────
 
   // No tabs open — empty state
-  if (!activeTab || !loadedFile) {
+  if (!activeTab || !loadedFile || loadedFile.identity !== keyOf(activeTab.filePath)) {
     return React.createElement('div', {
       className: 'flex flex-col h-full bg-ctp-base',
     },
@@ -608,7 +613,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
   // True when the Monaco editor is the active view (drives the cursor position)
   const isEditorVisible = loadedFile.fileType === 'text' ||
-    ((loadedFile.fileType === 'markdown' || loadedFile.fileType === 'svg') && previewMode === 'source');
+    ((loadedFile.fileType === 'markdown' || loadedFile.fileType === 'svg' || loadedFile.fileType === 'html') && previewMode === 'source');
 
   // The path below the tree's root: a worktree's files without its folder prefix.
   const displayPath = scopeRoot && scopeRoot !== '.' && activeTab.filePath.startsWith(`${scopeRoot}/`)
@@ -626,7 +631,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
   // Right side of the tab strip: what the breadcrumb can't show
   const trailing = React.createElement(React.Fragment, null,
-    (loadedFile.fileType === 'markdown' || loadedFile.fileType === 'svg')
+    (loadedFile.fileType === 'markdown' || loadedFile.fileType === 'svg' || loadedFile.fileType === 'html')
       ? React.createElement('div', { className: 'flex items-center gap-0.5 p-0.5 rounded-md bg-surface-0 flex-shrink-0' },
           segment('preview', 'Preview'),
           segment('source', 'Source'),
@@ -662,6 +667,9 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
         React.createElement('div', { className: 'px-3 py-1 text-xs text-ctp-overlay1' }, 'Read-only preview'),
         loadedFile.preview ? React.createElement(PreviewBody, {
           preview: loadedFile.preview,
+          htmlTarget: { path: activeTab.filePath, root: api.context.projectPath, projectId: api.context.projectId },
+          allowHtmlPreview: true,
+          identity: keyOf(activeTab.filePath),
           allowLocalFiles: !isRemoteProjectId(api.context.projectId || ''),
           showOpenHint: false,
           target: { path: activeTab.filePath, line: scrollTarget?.filePath === activeTab.filePath ? scrollTarget.line : undefined, col: scrollTarget?.column },
@@ -729,17 +737,20 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
       }
       break;
 
+    case 'html':
     case 'markdown':
       if (previewMode === 'preview') {
         body = React.createElement('div', { className: 'flex-1 min-h-0 overflow-auto' },
-          React.createElement(MarkdownPreview, { content: loadedFile.content, allowLocalFiles: !isRemoteProjectId(api.context.projectId || '') }),
+          loadedFile.fileType === 'html'
+            ? React.createElement(HtmlPreview, { content: loadedFile.content, identity: keyOf(activeTab.filePath), target: { path: activeTab.filePath, root: api.context.projectPath, projectId: api.context.projectId } })
+            : React.createElement(MarkdownPreview, { content: loadedFile.content, allowLocalFiles: !isRemoteProjectId(api.context.projectId || '') }),
         );
       } else {
         body = React.createElement('div', { className: 'flex-1 min-h-0' },
           React.createElement(MonacoEditor, {
             key: keyOf(activeTab.filePath),
             value: loadedFile.content,
-            language: 'markdown',
+            language: loadedFile.fileType === 'html' ? 'html' : 'markdown',
             onSave: handleSave,
             onDirtyChange: handleDirtyChange,
             filePath: keyOf(activeTab.filePath),

@@ -86,6 +86,11 @@
         "path": "/api/v1/mobile/agents/{agentId}/link?href={href}",
         "version": 1
       },
+      "chatStat": {
+        "maxPaths": 200,
+        "path": "/api/v1/mobile/agents/{agentId}/stat",
+        "version": 1
+      },
       "client": {
         "app": "clubhouse-desktop",
         "build": "6d4f447c75fe82911bb4e0544eb008e66df5c785",

@@ -1042,6 +1042,7 @@ export const ATTR = {
     'GET /api/v1/mobile/artifacts/:id/content',
     'GET /api/v1/mobile/agents/:id/attachments/:id',
     'GET /api/v1/mobile/agents/:id/link',
+    'GET /api/v1/mobile/agents/:id/stat',
     'GET /api/v1/operations/capabilities',
     'GET /api/v1/operations/receipt',
     'GET /api/v1/mobile/capabilities',

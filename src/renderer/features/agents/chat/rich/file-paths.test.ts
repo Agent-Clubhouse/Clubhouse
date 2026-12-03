@@ -1,3 +1,4 @@
+import detectionFixture from '../../../../../../test/fixtures/annex-mobile/chat-file-detection.json';
 import { describe, expect, it } from 'vitest';
 import { findFilePaths, wholeFilePath } from './file-paths';
 
@@ -124,4 +125,10 @@ describe('paths with spaces (#2423)', () => {
   it('still takes encoded file URLs as one token', () => {
     expect(paths('file:///tmp/CH%20media%20probe/image.png:3')).toEqual([['file:///tmp/CH%20media%20probe/image.png', 3, undefined]]);
   });
+});
+
+describe('shared mobile detection fixture', () => {
+  for (const { input, chips } of detectionFixture.cases) {
+    it(input, () => expect(findFilePaths(input).map((match) => match.path)).toEqual(chips));
+  }
 });

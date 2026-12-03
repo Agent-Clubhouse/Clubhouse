@@ -11,10 +11,10 @@ let lastOnScrolledTo: (() => void) | null = null;
 
 // Mock MonacoEditor and MarkdownPreview to avoid themes/require issues in jsdom
 vi.mock('./MonacoEditor', () => ({
-  MonacoEditor: ({ value: _value, language, onSave, scrollTo, onScrolledTo }: { value: string; language: string; onSave?: (content: string) => unknown; onCursorChange?: (line: number, column: number) => void; scrollTo?: { line: number; column?: number } | null; onScrolledTo?: () => void }) => {
+  MonacoEditor: ({ value, language, onSave, scrollTo, onScrolledTo }: { value: string; language: string; onSave?: (content: string) => unknown; onCursorChange?: (line: number, column: number) => void; scrollTo?: { line: number; column?: number } | null; onScrolledTo?: () => void }) => {
     lastOnSave = onSave || null;
     lastOnScrolledTo = onScrolledTo || null;
-    return React.createElement('div', { 'data-testid': 'monaco-editor', 'data-scroll-to': scrollTo ? `${scrollTo.line}:${scrollTo.column ?? ''}` : undefined }, `Monaco: ${language}`);
+    return React.createElement('div', { 'data-testid': 'monaco-editor', 'data-source': value, 'data-scroll-to': scrollTo ? `${scrollTo.line}:${scrollTo.column ?? ''}` : undefined }, `Monaco: ${language}`);
   },
   disposeModel: vi.fn(),
   disposeAllModels: vi.fn(),
@@ -25,7 +25,7 @@ vi.mock('./MonacoEditor', () => ({
 }));
 
 vi.mock('../../../features/agents/chat/rich/FileChips', () => ({
-  PreviewBody: ({ preview }: { preview: { text?: string } }) => <div data-testid="readonly-preview">{preview.text}</div>,
+  PreviewBody: ({ preview, allowHtmlPreview }: { preview: { text?: string }; allowHtmlPreview?: boolean }) => <div data-testid="readonly-preview" data-allow-html={!!allowHtmlPreview}>{preview.text}</div>,
 }));
 
 vi.mock('./MarkdownPreview', () => ({
@@ -138,6 +138,7 @@ describe('FileViewer', () => {
     render(<FileViewer api={api} />);
     selectFile('link.ts');
     expect(await screen.findByTestId('readonly-preview')).toHaveTextContent('outside');
+    expect(screen.getByTestId('readonly-preview')).toHaveAttribute('data-allow-html', 'true');
     expect(window.clubhouse.file.preview).toHaveBeenCalledWith('/project/link.ts');
     expect(screen.queryByTestId('monaco-editor')).toBeNull();
     expect(lastOnSave).toBeNull();
@@ -440,4 +441,23 @@ describe('FileViewer tab menu shortcuts', () => {
     expect(close).toHaveTextContent(formatShortcut('Meta+Alt+W'));
     expect(api.commands.getBinding).toHaveBeenCalledWith('close-tab');
   });
+});
+
+
+it.each(['report.html', 'REPORT.HTM'])('keeps editable HTML source and the saved preview snapshot for %s', async name => {
+  const api = createViewerAPI();
+  const source = '<script>globalThis.attack=true</script>\r\n<p>é &amp; 漢</p>';
+  vi.mocked(api.files.readFile).mockResolvedValue(source);
+  fileState.reset(); clearFileCache();
+  selectFile(name);
+  render(React.createElement(FileViewer, { api }));
+  await screen.findByTestId('html-preview');
+  fireEvent.click(screen.getByText('Source'));
+  expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', source);
+  expect(lastOnSave).toBeTypeOf('function');
+  await act(async () => { await lastOnSave!('<p>saved</p>'); });
+  expect(api.files.writeFile).toHaveBeenCalledWith(name, '<p>saved</p>');
+  fireEvent.click(screen.getByText('Preview'));
+  expect(screen.getByTestId('html-preview')).toBeInTheDocument();
+  expect(document.querySelector('script')).toBeNull();
 });

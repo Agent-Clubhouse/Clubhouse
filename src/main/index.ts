@@ -215,6 +215,7 @@ const createWindow = (): void => {
       preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
       contextIsolation: true,
       nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
       webviewTag: true,
       // The chrome layout and pty backend are fixed per session; preload reads
       // them synchronously.

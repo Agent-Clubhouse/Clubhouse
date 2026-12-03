@@ -61,6 +61,7 @@ const NOT_SETTINGS = new Set([
 
 /** Per-project policy stores audit their person-facing writer, without exposing the policy map. */
 const MANUALLY_AUDITED = new Map([
+  [path.join('services', 'html-preview-permissions.ts'), "auditChanged('app', 'html_preview')"],
   ['network-project-links.json', "auditChanged('app', 'annex.project_links')"],
   ['handoff-project-links.json', "auditChanged('app', 'handoff.project_links')"],
   ['handoff-transfer-settings.json', "auditChanged('project', 'handoff.transfer_bounds', projectId)"],

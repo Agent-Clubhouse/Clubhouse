@@ -24,6 +24,20 @@ import { agentMediaDir } from './chat-transcript';
 import { agentSessionOutputRoots } from './session-output';
 import { isZipHeader, readZipListing } from '../zip-preview';
 
+export class ChatFileAccessError extends Error {
+  constructor(public readonly code: 'not_found' | 'not_allowed' | 'expired') {
+    super(code === 'expired'
+      ? 'This file has expired (30 days, subject to a 256 MiB delivery storage budget)'
+      : 'That file is not available');
+  }
+}
+
+/** Retention integration is supplied by the delivery store when available. */
+let isExpiredChatFile: (candidate: string) => boolean = () => false;
+export function setChatFileExpiryCheck(check: (candidate: string) => boolean): void {
+  isExpiredChatFile = check;
+}
+
 /** More candidates than this in one request are ignored. */
 export const MAX_STAT_PATHS = 200;
 const MAX_PATH_LENGTH = 1024;
@@ -185,8 +199,9 @@ async function openFile(real: string): Promise<Opened | { reason: ChatFileUnavai
 async function openChatPath(agentId: string, candidate: string): Promise<(Opened & { real: string }) | { reason: ChatFileUnavailable }> {
   if (typeof candidate !== 'string' || !candidate || candidate.length > MAX_PATH_LENGTH) return { reason: 'missing' };
   const cleaned = cleanCandidate(candidate);
-  const real = cleaned ? await resolveLocalPath(cleaned, path.isAbsolute(cleaned) ? undefined : await agentBase(agentId)) : undefined;
-  if (!real) return { reason: 'missing' };
+  const found = cleaned ? await lookUpLocalPath(cleaned, path.isAbsolute(cleaned) ? undefined : await agentBase(agentId)) : { refused: true };
+  if (!('real' in found)) return { reason: found.refused ? 'unreadable' : 'missing' };
+  const real = found.real;
   const opened = await openFile(real);
   return 'reason' in opened ? opened : { ...opened, real };
 }
@@ -215,7 +230,7 @@ export async function statChatPaths(agentId: string, candidates: readonly string
 export async function readChatFilePreview(agentId: string, candidate: string): Promise<ChatFilePreview> {
   if (!candidate || candidate.length > MAX_PATH_LENGTH) throw new Error('Not a file path');
   const opened = await openChatPath(agentId, candidate);
-  if ('reason' in opened) throw new Error('That file is not available');
+  if ('reason' in opened) throw new ChatFileAccessError(opened.reason === 'missing' ? (isExpiredChatFile(candidate) ? 'expired' : 'not_found') : 'not_allowed');
   const { handle, size, real } = opened;
   try {
     const name = path.basename(real);
@@ -286,7 +301,7 @@ export async function resolveChatLink(agentId: string, href: string): Promise<{ 
   const target = await inspectChatLink(agentId, href);
   if (target.type === 'directory') return { kind: 'folder', path: target.path };
   if (target.type === 'file') return { kind: target.kind === 'other' ? 'unviewable' : 'file', path: target.path };
-  throw new Error('That file is not available');
+  throw new ChatFileAccessError(target.type === 'missing' ? 'not_found' : 'not_allowed');
 }
 
 /**
@@ -341,6 +356,7 @@ export async function inspectChatLink(agentId: string, href: string): Promise<Ch
       await opened.handle.close();
     }
   }
+  if (!refused && isExpiredChatFile(href)) throw new ChatFileAccessError('expired');
   return refused ? { type: 'not_allowed' } : { type: 'missing' };
 }
 

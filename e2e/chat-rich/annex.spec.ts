@@ -120,7 +120,7 @@ test('claude: a controller previews text outside the project and a relative path
 
 test('claude: a missing file, and a controller without a pinned certificate, get no content', async () => {
   const missing = await content(path.join(session.outsideDir, 'missing.pdf'));
-  expect(missing).toEqual({ status: 404, body: { error: 'content_unavailable' } });
+  expect(missing).toEqual({ status: 404, body: { error: 'content_unavailable', code: 'not_found' } });
 
   // The plain pairing port no longer pairs, so this identity never gets a pinned certificate.
   const status = await getAnnexStatus(session.window);

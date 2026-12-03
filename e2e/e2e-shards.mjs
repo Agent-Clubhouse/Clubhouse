@@ -25,6 +25,7 @@ export const E2E_SHARDS = {
     'group-project-app-row.spec.ts',
     'command-palette.spec.ts',
     'connection-view.spec.ts',
+    'html-preview.spec.ts',
     'group-project-notices.spec.ts',
     'mcp-fresh-default.spec.ts',
     'plugin-system.spec.ts',
