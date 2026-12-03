@@ -99,6 +99,7 @@ import {
   connectFailed,
   connectStarted,
   connectSucceeded,
+  resetConnectLoop,
   disconnectReasonFor,
   connectErrorFor,
   pairFlow,
@@ -1345,6 +1346,7 @@ async function identifyService(service: RemoteService, signal: AbortSignal): Pro
 }
 
 async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<void> {
+  if (sat.reconnectTimer) { clearTimeout(sat.reconnectTimer); sat.reconnectTimer = null; }
   const attempt = Symbol('satellite connection');
   sat.connectionAttempt = attempt;
   sat.snapshotUnavailable = false;
@@ -1416,7 +1418,6 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
       statusConnectedAt.set(ws, { connectedAt: new Date().toISOString(), epoch: ++nextStatusConnection });
       connectAuthMode(sat.fingerprint, 'mtls');
       setState(sat, 'connected');
-      sat.reconnectAttempt = 0;
       sat.mismatches = 0;
       sat.ownListenerHits = 0;
       // Remembered, so it's found again after a restart without waiting for discovery (#3058).
@@ -1540,6 +1541,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         return;
       }
       connectSucceeded(sat.fingerprint);
+      sat.reconnectAttempt = 0;
       // A socket's first snapshot always stands. Seq only orders frames on one connection,
       // and restarts from zero when the satellite does, so a stale check would refuse it for good.
       if (!sat.snapshot || !streamsWithSnapshot.has(stream) || incoming.lastSeq >= sat.snapshot.lastSeq) {
@@ -1931,6 +1933,13 @@ function stopHeartbeat(sat: SatelliteConnectionInternal): void {
   }
 }
 
+/** Explicit connection actions start a fresh retry and telemetry loop. */
+function resetReconnect(sat: SatelliteConnectionInternal): void {
+  if (sat.reconnectTimer) { clearTimeout(sat.reconnectTimer); sat.reconnectTimer = null; }
+  sat.reconnectAttempt = 0;
+  resetConnectLoop(sat.fingerprint);
+}
+
 function scheduleReconnect(sat: SatelliteConnectionInternal): void {
   if (sat.reconnectTimer) {
     clearTimeout(sat.reconnectTimer);
@@ -1963,7 +1972,7 @@ function scheduleReconnect(sat: SatelliteConnectionInternal): void {
     // Exponential backoff with jitter: 1s, 2s, 4s, 8s, 30s cap
     // Jitter (0.5–1.5x) prevents thundering herd when multiple satellites reconnect
     const baseDelay = Math.min(1000 * Math.pow(2, sat.reconnectAttempt), 30_000);
-    delay = Math.round(baseDelay * (0.5 + Math.random()));
+    delay = Math.min(30_000, Math.round(baseDelay * (0.5 + Math.random())));
     sat.reconnectAttempt++;
   }
   recordReconnectScheduled(sat.reconnectAttempt, delay);
@@ -2153,7 +2162,8 @@ function startDiscovery(): void {
           const halted = sat.halt || sat.needsPairing;
           // A satellite waiting to be found (Retry before discovery saw it) connects now too.
           const waiting = sat.state === 'disconnected' || sat.state === 'discovering';
-          if (waiting && (!halted || (sat.halt === 'mismatch' && hostChanged)) && sat.host && sat.mainPort) {
+          // Repeated announcements of the same endpoint must honor its pending backoff.
+          if (waiting && (!sat.reconnectTimer || hostChanged) && (!halted || (sat.halt === 'mismatch' && hostChanged)) && sat.host && sat.mainPort) {
             connectToSatellite(sat);
           }
           return;
@@ -2295,6 +2305,7 @@ export function connect(fingerprint: string): void {
     return;
   }
 
+  resetReconnect(sat);
   // A remembered or typed address, if it has one (#3058).
   if (!sat.host || !sat.mainPort) useCandidate(sat, candidatesFor(sat));
   if (sat.host && sat.mainPort) {
@@ -2404,8 +2415,7 @@ export async function setSatelliteHost(fingerprint: string, input: string): Prom
     const candidates = candidatesFor(current);
     const index = candidates.findIndex((a) => a.source === 'typed');
     current.candidateIndex = index === -1 ? 0 : index;
-    current.reconnectAttempt = 0;
-    if (current.reconnectTimer) { clearTimeout(current.reconnectTimer); current.reconnectTimer = null; }
+    resetReconnect(current);
     useCandidate(current, candidates);
     if (current.host && current.mainPort) connectToSatellite(current);
   }
@@ -2459,7 +2469,7 @@ export function retry(fingerprint: string): void {
   // A paired satellite not seen since startup has no connection yet: start one.
   if (!sat) { connect(fingerprint); return; }
   if (sat.state === 'disconnected') {
-    sat.reconnectAttempt = 0;
+    resetReconnect(sat);
     sat.needsPairing = false;
     sat.halt = null;
     if (sat.host && sat.mainPort) connectToSatellite(sat);
@@ -4521,7 +4531,7 @@ export function resumeAllConnections(): void {
       // A pre-sleep socket (including an unfinished upgrade) is not proof of
       // reachability on the network we woke onto. Retire it before dialing.
       disconnectSatellite(sat);
-      sat.reconnectAttempt = 0; // Reset backoff on resume
+      resetReconnect(sat);
       sat.candidateIndex = 0;
       annexLinkHealth.record(sat.fingerprint, 'events', 'out', 'reconnect');
       useCandidate(sat, candidatesFor(sat));
