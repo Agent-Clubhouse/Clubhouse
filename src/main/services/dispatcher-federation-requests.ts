@@ -163,6 +163,8 @@ export interface FederationRequestDependencies {
   recordLimit(): void;
   record(request: FederatedRequest, event: 'crossing' | 'duplicate' | 'triage'): void;
 }
+const EXPIRY_REASON = 'Expired without a final report.';
+const FINAL_REPORT_GRACE_MS = 24 * 60 * 60_000;
 const terminal = (o: FederationOutcome) => ['answered', 'declined', 'failed'].includes(o);
 const nextCause = (r: FederatedRequest): AnnexCallContext => ({ rootId: r.cause.rootId, depth: nextFederationDepth(r.cause.depth), parentId: r.id });
 const textValid = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 8000;
@@ -271,18 +273,19 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
           || deliveryHash(previous.epoch) !== deliveryHash(r.epoch)) throw new Error('Review the latest retained refusal or final failure before starting a new intent on its original pairing.');
       }
       const now = d.now();
+      // Retain ids beyond transport retries; pin current work and retryable outcomes, not closed claims.
+      file.requests = file.requests.filter((q) => q.id === r.retryOf || now < q.expiresAt + FINAL_REPORT_GRACE_MS
+        || current(q) && (q.noticePending
+          || !terminal(q.outcome) && (q.promptState === 'pending' || q.promptState === 'claimed')
+          || q.replyPrompts?.some((p) => p.state === 'pending' || !terminal(q.outcome) && p.state === 'claimed')
+          || q.replies?.some((p) => !p.delivery || p.delivery === 'accepted')
+          || !terminal(q.outcome) && q.delivery === 'delivered'));
       const recent = (file.crossings[r.machineId] ?? []).filter((at) => now - at < 60_000);
       if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) pressure = new FederationBackpressure('rate_limited', LEGACY_RATE_PAUSE, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-      else if (file.requests.filter((q) => q.machineId === r.machineId && (q.delivery === 'accepted' || (q.direction === 'incoming' && !terminal(q.outcome)))).length >= FEDERATED_REQUEST_LIMITS.queued) pressure = new FederationBackpressure('queue_full', LEGACY_QUEUE_PAUSE, 1000);
+      else if (file.requests.filter((q) => q.machineId === r.machineId && now < q.expiresAt && current(q) && (q.delivery === 'accepted' || (q.direction === 'incoming' && !terminal(q.outcome)))).length >= FEDERATED_REQUEST_LIMITS.queued) pressure = new FederationBackpressure('queue_full', LEGACY_QUEUE_PAUSE, 1000);
       if (pressure) return;
       file.crossings[r.machineId] = [...recent, now];
       if (r.retryOf) file.requests.find(q => q.id === r.retryOf)!.successorId = r.id;
-      // Retain ids longer than the transport's retry window; never evict live work.
-      file.requests = file.requests.filter((q) => now < q.expiresAt + 24 * 60 * 60_000
-        || q.noticePending || q.promptState === 'pending' || q.promptState === 'claimed'
-        || q.replyPrompts?.some((p) => p.state === 'pending' || p.state === 'claimed')
-        || q.replies?.some((p) => !p.delivery || p.delivery === 'accepted')
-        || (!terminal(q.outcome) && q.delivery === 'delivered' && current(q)));
       file.requests.push(r);
     }, () => current(r));
     if (pressure) { d.record({ ...r, delivery: 'refused' }, 'crossing'); d.recordLimit(); throw pressure; }
@@ -357,6 +360,34 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       const admitted = sent.deliveryId && d.delivery(d.self().agentId, sent.deliveryId);
       await replace(r.id, (q) => { const saved = q.replies?.find((x) => x.revision === reply.revision); if (saved) { if (admitted) { saved.deliveryId = sent.deliveryId; saved.delivery = 'accepted'; } saved.error = sent.error ?? (!admitted ? 'The reply has not been admitted to durable delivery; retry pending.' : undefined); } });
     }
+  }
+  async function reportOutcome(callerId: string, id: string, outcome: FederationOutcome, text: string, triage?: FederationTriage, expiry = false) {
+    const found = read(id);
+    if (callerId !== d.self().agentId || !found || found.direction !== 'incoming' || !current(found)) throw new Error('Only this receiving controller can report this request.');
+    if (!textValid(text)) throw new Error('Give a short explicit outcome or reason.');
+    if (terminal(found.outcome)) throw new Error('This request already has a final outcome.');
+    // Main expiry must close local work even when legacy tracing cannot extend; sendPending still refuses that reply.
+    if (!expiry) nextCause(found);
+    let updated: FederatedRequest;
+    try {
+      updated = await replace(id, (r, file) => {
+        if (terminal(r.outcome)) throw new Error('This request already has a final outcome.');
+        if ((r.replies?.length ?? 0) >= (expiry ? 65 : 64)) throw new Error('This request has reached its report limit.');
+        const recent = (file.crossings[r.machineId] ?? []).filter((at) => d.now() - at < 60_000);
+        if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) throw new FederationBackpressure('rate_limited', LEGACY_RATE_PAUSE, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
+        file.crossings[r.machineId] = [...recent, d.now()];
+        if (triage) { r.triage = triage; if (triage === 'needs_user') r.noticePending = 'needs_user'; }
+        r.outcome = outcome; r.reason = text; r.revision++;
+        if (expiry) r.noticePending = 'failure';
+        (r.replies ??= []).push({ rateAdmitted: true, revision: r.revision, outcome, text, expiresAt: d.now() + FEDERATED_REQUEST_LIMITS.ttl });
+      }, () => current(found));
+    } catch (err) { if (err instanceof FederationBackpressure) d.recordLimit(); throw err; }
+    if (triage) { d.record(updated, 'triage'); if (triage === 'needs_user') await showNotice(updated); }
+    d.settleLocal?.(updated);
+    try { await sendPending(updated); } catch { d.fault?.(); } // telemetry-exempt: the admitted report is retained for durable retry
+    if (expiry) await showNotice(read(id)!);
+    d.record(updated, 'crossing');
+    return updated;
   }
   return {
     readPauseForDisplay: ((machine, options) => displayPause ? displayPause(machine, options) : {
@@ -533,7 +564,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
           if (envelope.revision <= r.receivedRevision) { r.duplicates++; replay = true; return; }
           if (terminal(r.outcome)) throw new Error('The receiver already reported a final outcome.');
           r.outcome = envelope.outcome; r.receivedRevision = envelope.revision; r.reason = envelope.text; r.noticePending = 'reply';
-          if ((r.replyPrompts?.length ?? 0) >= 64) throw new Error('This request has reached its report limit.');
+          // Only main expiry can produce the 65th report; ordinary agent reports remain capped at 64.
+          if ((r.replyPrompts?.length ?? 0) >= (envelope.outcome === 'failed' && envelope.text === EXPIRY_REASON && envelope.revision === 65 ? 65 : 64)) throw new Error('This request has reached its report limit.');
           (r.replyPrompts ??= []).push({ revision: envelope.revision, outcome: envelope.outcome, text: envelope.text, cause, state: 'pending' });
           (file.news ??= {})[origin.machineId] = { ...r, direction: 'incoming', origin, targetId, cause, localRequestId: '', outcome: 'under_way', text: '' };
         }, () => current(original));
@@ -561,29 +593,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       return read(request.id)!;
     },
     async report(callerId: string, id: string, outcome: FederationOutcome, text: string, triage?: FederationTriage) {
-      const found = read(id);
-      if (callerId !== d.self().agentId || !found || found.direction !== 'incoming' || !current(found)) throw new Error('Only this receiving controller can report this request.');
-      if (!textValid(text)) throw new Error('Give a short explicit outcome or reason.');
-      if (terminal(found.outcome)) throw new Error('This request already has a final outcome.');
-      nextCause(found); // Checked before any report, triage, notice or rate mutation.
-      let updated: FederatedRequest;
-      try {
-        updated = await replace(id, (r, file) => {
-          if (terminal(r.outcome)) throw new Error('This request already has a final outcome.');
-          if ((r.replies?.length ?? 0) >= 64) throw new Error('This request has reached its report limit.');
-          const recent = (file.crossings[r.machineId] ?? []).filter((at) => d.now() - at < 60_000);
-          if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) throw new FederationBackpressure('rate_limited', LEGACY_RATE_PAUSE, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-          file.crossings[r.machineId] = [...recent, d.now()];
-          if (triage) { r.triage = triage; if (triage === 'needs_user') r.noticePending = 'needs_user'; }
-          r.outcome = outcome; r.reason = text; r.revision++;
-          (r.replies ??= []).push({ rateAdmitted: true, revision: r.revision, outcome, text, expiresAt: d.now() + FEDERATED_REQUEST_LIMITS.ttl });
-        }, () => current(found));
-      } catch (err) { if (err instanceof FederationBackpressure) d.recordLimit(); throw err; }
-      if (triage) { d.record(updated, 'triage'); if (triage === 'needs_user') await showNotice(updated); }
-      d.settleLocal?.(updated);
-      try { await sendPending(updated); } catch { d.fault?.(); } // telemetry-exempt: the admitted report is retained for durable retry
-      d.record(updated, 'crossing');
-      return updated;
+      return reportOutcome(callerId, id, outcome, text, triage);
     },
     async triage(callerId: string, id: string, choice: FederationTriage, reason: string) {
       if (!['now', 'check_in', 'needs_user', 'decline'].includes(choice)) throw new Error('Choose now, check_in, needs_user or decline.');
@@ -597,7 +607,25 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       const file = d.store.get();
       for (const machine of Object.keys(file.pauseNotices ?? {})) await finishPause(machine);
       for (const machine of new Set([...file.requests.map((r) => r.machineId), ...Object.keys(file.news ?? {})])) await d.flush?.(machine);
+      const rateLimitedExpiries = new Set<string>();
       for (const request of d.store.get().requests) {
+        if (request.direction === 'incoming' && !terminal(request.outcome) && d.now() >= request.expiresAt && current(request)) {
+          if (rateLimitedExpiries.has(request.machineId)) {
+            if (request.replies?.length) await sendPending(request);
+            continue;
+          }
+          try { await reportOutcome(d.self().agentId, request.id, 'failed', EXPIRY_REASON, undefined, true); }
+          catch (err) {
+            // telemetry-exempt: reportOutcome counts typed backpressure; a concurrent final report needs no retry.
+            // Keep a rate-limited expiry intact for the next pass; another pass may already have closed it.
+            const latest = read(request.id);
+            if (err instanceof FederationBackpressure) {
+              rateLimitedExpiries.add(request.machineId);
+              if (latest?.replies?.length) await sendPending(latest);
+            } else if (latest && !terminal(latest.outcome)) throw err;
+          }
+          continue;
+        }
         await sendPending(request);
         await showNotice(request);
         if (request.direction === 'incoming' && request.promptState === 'pending' && this.allowed(request.machineId, {})) await presentIncoming(request);
@@ -617,10 +645,25 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
           : !authorizedNow ? 'refused' : status && status.state === 'delivered' ? 'delivered' : expired ? 'expired'
           : status && ['refused', 'expired', 'indeterminate'].includes(status.state) ? status.state === 'expired' ? 'expired' : 'refused'
           : request.delivery;
-        if (state === request.delivery) continue;
-        const updated = await replace(request.id, (r) => { r.delivery = state; if (status && status.state === 'indeterminate') r.deliveryUncertain = true; if (state === 'refused' || state === 'expired') r.noticePending = 'failure'; r.reason = !authorizedNow && !waiting ? 'The network member or controller connection was removed.' : status && (!waiting || finalStatus) ? status.reason : 'The request expired while waiting for the other machine.'; });
+        const noReport = request.direction === 'outgoing' && state === 'delivered' && !terminal(request.outcome)
+          && d.now() >= request.expiresAt + FINAL_REPORT_GRACE_MS;
+        if (state === request.delivery && !noReport) continue;
+        const updated = await replace(request.id, (r) => {
+          r.delivery = state;
+          if (status && status.state === 'indeterminate') r.deliveryUncertain = true;
+          if (noReport) {
+            r.outcome = 'failed'; r.reason = 'No final report arrived from the other computer.'; r.noticePending = 'failure';
+          } else {
+            if (state === 'refused' || state === 'expired') r.noticePending = 'failure';
+            // Confirming transport delivery must not erase the final report's explanation.
+            if (!(state === 'delivered' && terminal(r.outcome))) {
+              r.reason = !authorizedNow && !waiting ? 'The network member or controller connection was removed.'
+                : status && (!waiting || finalStatus) ? status.reason : 'The request expired while waiting for the other machine.';
+            }
+          }
+        });
         d.record(updated, 'crossing');
-        if (state === 'refused' || state === 'expired') await showNotice(updated);
+        if (state === 'refused' || state === 'expired' || noReport) await showNotice(updated);
       }
     },
   };

@@ -20,7 +20,7 @@ export function nextFederationDepth(depth: number): number {
   return depth + 1;
 }
 
-/** Delivery is a transport fact. Only an explicit receiver report changes outcome. */
+/** Delivery is a transport fact. Reports set outcomes; main can also fail work whose final report expires. */
 export type FederationDelivery = 'accepted' | 'delivered' | 'refused' | 'expired';
 export type FederationOutcome = 'under_way' | 'waiting_user' | 'answered' | 'declined' | 'failed';
 export type FederationTriage = 'now' | 'check_in' | 'needs_user' | 'decline';
