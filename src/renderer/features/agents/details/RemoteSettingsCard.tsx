@@ -1,3 +1,4 @@
+import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
@@ -66,7 +67,7 @@ export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, run
   const liveCli = admittedProviderLabel(session?.provider, currentProvider, value ? { id: value.providerId, label: value.provider } : undefined);
   const separateNextCli = !!value && hasSeparateNextProvider(session?.provider, value.providerId);
   const liveModel = session?.model ? session.models.find((m) => m.id === session.model)?.label ?? session.model : null;
-  const model = value ? liveModel && session?.model !== value.model ? `${liveModel} now, next start: ${value.model}` : liveModel ?? value.model : liveModel;
+  const model = value ? liveModel && session?.model !== value.model ? `${liveModel} now, next start ${value.model}` : liveModel ?? value.model : liveModel;
   const liveAccess = session?.level ? accessLabel(session.level) : null;
   const access = liveAccess && value && liveAccess !== value.access ? `${liveAccess} now, starts at ${value.access}` : liveAccess ?? value?.access;
   const liveRuntime = session || agent.executionMode === 'chat' ? 'Chat' : agent.executionMode ? 'Terminal' : null;
@@ -89,16 +90,19 @@ export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, run
       {value && <>
         {row('execution-policy', 'Sandbox and approvals', value.executionPolicy)}
         {row('auto-sleep', 'Auto-sleep', value.autoSleep)}
-        {row('context', 'Context', [session ? contextSummary(session.contextLimits, session.usage.context?.size) : null, value.context ? `Next start: ${value.context}` : null].filter(Boolean).join(' · ') || null)}
+        {row('context', 'Context', [session ? contextSummary(session.contextLimits, session.usage.context?.size) : null, value.context ? `Next start ${value.context}` : null].filter(Boolean).join(' · ') || null)}
         {setup?.state === 'ok' ? <>
           {setup.managed && row('managed', 'Managed', 'By Clubhouse')}
           {setup.managed && row('template', 'Template', setup.template ?? 'None')}
           {row('instructions', 'Instructions', setup.instructions)}
           {row('skills', 'Skills', names(setup.skills))}
           {row('mcp', 'MCP servers', names(setup.mcps))}
-          {setup.updatedAt && <CardNote>{changedLine(setup.updatedAt, setup.updatedBy)}</CardNote>}
+
           {setup.waiting && <CardNote>Setup changed. Applies when it restarts or next wakes.</CardNote>}
+          <EvidenceDisclosure>
+          {setup.updatedAt && <CardNote>{changedLine(setup.updatedAt, setup.updatedBy)}</CardNote>}
           <CardNote>{setup.managed ? 'Desired setup on the host. ' : 'Configured on the host. '}This does not confirm CLI loading or use. Live skills and MCP status are shown separately when reported.</CardNote>
+          </EvidenceDisclosure>
         </> : <CardNote>Couldn’t read the host’s configured instructions, skills and MCP summary.</CardNote>}
       </>}
       {message(result) && <CardNote><span role="status">{message(result)}</span></CardNote>}

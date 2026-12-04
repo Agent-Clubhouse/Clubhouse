@@ -1,3 +1,4 @@
+import { resolvedMobileExecutionPolicy } from './mobile-policy-evidence';
 /**
  * Durable agents from a phone (#2451, #2452): what the New agent page and the
  * Details → Settings card offer, and the agent.create / agent.update mobile
@@ -321,6 +322,13 @@ async function assertContextWindow(project: MobileAgentProject, orchestrator: st
  * runtime, Access and auto-sleep, at any time (they apply the next time it
  * starts); its name, colour, emoji and orchestration never.
  */
+/** Read the same desktop runtime preference without initializing or repairing settings. */
+function mobileResolvedPolicy(config: DurableAgentConfig, projectPath: string, provider: string) {
+  const read = readRuntimeModeForDisplay(provider, config.runtimeMode);
+  const runtime = read.state === 'ok' ? read.value.mode === 'chat' && resolveChatDriver(provider, read.value.driver) ? 'chat' : 'terminal' : undefined;
+  return resolvedMobileExecutionPolicy(config, projectPath, runtime);
+}
+
 /** Passive current-runtime evidence only. Never probes or guesses the installed CLI. */
 export function mobileExecutionPolicyFacts(config: DurableAgentConfig, provider: string) {
   const runtime = getAgentRuntime(config.id);
@@ -334,7 +342,7 @@ export async function buildAgentSettings(
   project: MobileAgentProject,
   config: DurableAgentConfig,
   live: 'running' | 'starting' | undefined,
-  { dispatcher = false, policyRead = false, passiveIdle }: { dispatcher?: boolean; policyRead?: boolean; passiveIdle?: { minutes: number | null } } = {},
+  { dispatcher = false, policyRead = false, passiveIdle, passiveContext = false }: { dispatcher?: boolean; policyRead?: boolean; passiveIdle?: { minutes: number | null }; passiveContext?: boolean } = {},
 ) {
   if (policyRead) validateStoredExecutionPolicy(config);
   const state = stateOf(config, live);
@@ -359,7 +367,7 @@ export async function buildAgentSettings(
   const routing = mobileHelperRoutingDetail(config.routing);
   return {
     ...(routing && { routing }),
-    ...(!dispatcher && policyRead && providerVerified && orchestrator === 'codex-cli' && { executionPolicy: mobileExecutionPolicyFacts(config, orchestrator) }),
+    ...(!dispatcher && policyRead && providerVerified && orchestrator === 'codex-cli' && { executionPolicy: { ...mobileExecutionPolicyFacts(config, orchestrator), resolved: mobileResolvedPolicy(config, project.path, orchestrator) } }),
     agentId: config.id,
     projectId: project.id,
     ...(dispatcher && { isDispatcher: true as const }),
@@ -390,7 +398,10 @@ export async function buildAgentSettings(
       access: mobileAccess(config, project.path, orchestrator, runtime, spawn),
       // Only chat agents idle-sleep; the value is kept either way.
       idleSleep: { ...field(idle, 'always'), minutes: resolved.minutes, source: resolved.source, applies: runtime === 'chat' },
-      contextWindow: mobileContextWindow(config, await contextWindowOptionsFor(project.path, orchestrator, config.model), spawn),
+      // Generic settings reads project selected context facts separately and must never query a catalog.
+      contextWindow: mobileContextWindow(config, passiveContext
+        ? { configurable: false, state: 'unavailable', label: 'Context', reason: 'Catalog not queried by passive settings reads.' }
+        : await contextWindowOptionsFor(project.path, orchestrator, config.model), spawn),
     },
     /** Changes at any time, as on the Orchestration card; agent.update's `orchestration`. Null for the Dispatcher. */
     orchestration,

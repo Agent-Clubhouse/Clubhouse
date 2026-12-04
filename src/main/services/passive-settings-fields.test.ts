@@ -1,3 +1,5 @@
+import { resolvedMobileExecutionPolicy } from './mobile-policy-evidence';
+import type { DurableAgentConfig } from '../../shared/types';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -19,7 +21,7 @@ afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); fs.rmS
 it.each(['missing', 'empty'])('projects verified %s defaults without cold initialization or recovery', (mode) => {
   if (mode === 'empty') for (const name of files) write(name, {}); temps(); const before = disk();
   expect(readRuntimeModeForDisplay('claude-code')).toMatchObject({ state: 'ok', value: { mode: 'chat' } });
-  expect(readAgentAccessForDisplay({ freeAgentMode: true }, '/selected')).toMatchObject({ state: 'ok', value: 'full_access' });
+  expect(readAgentAccessForDisplay({ freeAgentMode: true }, '/selected')).toMatchObject({ state: 'ok', value: 'full_access', policySource: 'app_default' });
   expect(readIdleSleepForDisplay(undefined)).toMatchObject({ state: 'ok', value: { minutes: 30, source: 'app' } });
   expect(disk()).toEqual(before);
 });
@@ -50,7 +52,7 @@ it.each([null, false, 'wrong'])('refuses malformed relevant saved fields %s rath
 });
 it('validates only the selected project access setting and never returns unrelated defaults or raw values', () => {
   write('free-agent-settings.json', { defaultMode: 'skip-all', projectOverrides: { '/selected': 'auto', '/PRIVATE_OTHER_PROJECT': 'PRIVATE_INVALID_OTHER_SETTING' } });
-  const result = readAgentAccessForDisplay({ freeAgentMode: true }, '/selected'); expect(result).toMatchObject({ state: 'ok', value: 'auto' }); expect(JSON.stringify(result)).not.toMatch(/PRIVATE_|projectOverrides|skip-all/);
+  const result = readAgentAccessForDisplay({ freeAgentMode: true }, '/selected'); expect(result).toMatchObject({ state: 'ok', value: 'auto', policySource: 'project_default' }); expect(JSON.stringify(result)).not.toMatch(/PRIVATE_|projectOverrides|skip-all/);
   write('free-agent-settings.json', { defaultMode: 'skip-all', projectOverrides: { '/selected': null } }); expect(readAgentAccessForDisplay({ freeAgentMode: true }, '/selected').state).toBe('unavailable');
 });
 it('retains Copilot SDK compatibility while refusing unclassified drivers for a selected Chat preference', () => {
@@ -97,4 +99,15 @@ it.each(['chat-runtime-settings.json', 'free-agent-settings.json', 'chat-idle-se
   expect.soft(runtime.state).toBe(bad === 'chat-runtime-settings.json' ? 'unavailable' : 'ok');
   expect.soft(access.state).toBe(bad === 'free-agent-settings.json' ? 'unavailable' : 'ok');
   expect.soft(idle.state).toBe(bad === 'chat-idle-settings.json' ? 'unavailable' : 'ok'); expect.soft(disk()).toEqual(before);
+});
+
+it('reads resolved policy evidence without creating, repairing or writing host settings', () => {
+  write('free-agent-settings.json', { defaultMode: 'auto', projectOverrides: { '/selected': 'skip-all' } });
+  temps();
+  const before = disk();
+  const config = { id: 'selected', freeAgentMode: true } as DurableAgentConfig;
+  expect(resolvedMobileExecutionPolicy(config, '/selected', 'chat')).toMatchObject({ sandbox: { value: 'danger-full-access', source: 'project_default' }, approvalPolicy: { value: 'never', source: 'project_default' } });
+  expect(resolvedMobileExecutionPolicy(config, '/elsewhere', 'terminal').sandbox).toMatchObject({ value: 'workspace-write', source: 'app_default' });
+  expect(resolvedMobileExecutionPolicy(config, '/selected', undefined).sandbox).toMatchObject({ state: 'unavailable', value: null });
+  expect(disk()).toEqual(before);
 });

@@ -21,7 +21,10 @@
 import { isSettingsReadV1, type SettingsReadSemantics } from '../../shared/settings-read-contract';
 import { isSettingsDiscoveryV1, type SettingsDiscoveryV1, type SettingsList } from '../../shared/settings-discovery';
 import { fiveLevelOf } from '../../shared/orchestration-policy';
-import { isDisposedAgent } from '../../shared/agent-helpers';
+import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
+import { hasAsciiControl } from '../../shared/ascii-control';
+import { contextRequestState } from '../../shared/chat/context-request';
+import { isChatDetailsEvidence, type ChatDetailsEvidence } from '../../shared/chat/details-evidence';
 import { COPILOT_SDK_FLAG } from '../../shared/chat';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { CHAT_IDLE_SETTINGS } from '../../shared/settings-definitions';
@@ -47,6 +50,9 @@ import { buildAgentSettings } from './mobile-agents';
 import * as orchestrationSettings from './orchestration-settings';
 import * as orchestratorSettings from './orchestrator-settings';
 import * as projectStore from './project-store';
+import { getAgentRuntime } from './agent-runtime';
+import { captureDisplayProvider } from './display-provider';
+import { captureReadOnlyConfigTargetWitness } from './read-only-config-target';
 
 /** `uncertain`: the app's settings file couldn't be read, so nothing proves whether the value is saved. */
 export type SettingSource = 'agent' | 'project' | 'app' | 'default' | 'uncertain';
@@ -144,6 +150,65 @@ interface AgentContext extends AppContext {
   defaults: ProjectAgentDefaults;
   defaultMcps: string[];
   projectOrchestrator: string | undefined;
+  cliChoices?: CliChoiceReads;
+}
+
+type CliChoiceRead = { value: SettingValue; semantics: SettingsReadSemantics };
+type CliChoiceReads = { context_window: CliChoiceRead; effort: CliChoiceRead };
+
+/** Selected saved choices plus already recorded session facts. Never a catalog query or resolver. */
+function readCliChoiceSettings(project: Located['project'], config: DurableAgentConfig): CliChoiceReads {
+  const unknown = (): CliChoiceRead => ({ value: { stored: null, effective: null, source: 'uncertain' }, semantics: { kind: 'uncertain', provider_facts: 'not-reported' } });
+  try {
+    const target = { project: { name: '', ...project }, agent: config };
+    const witness = captureReadOnlyConfigTargetWitness(target), provider = captureDisplayProvider(target);
+    const registration = agentRegistry.get(config.id), runtime = getAgentRuntime(config.id);
+    const registered = registration && JSON.stringify([registration.projectPath, registration.orchestrator, registration.runtime]);
+    const session = runtime?.getSessionId?.(), run = runtime?.getDisplayRunId?.(), native = runtime?.getNativeSessionId?.() ?? null;
+    const wasRunning = runtime?.isRunning() ?? false;
+    let evidence: ChatDetailsEvidence | undefined;
+    let state: 'not-running' | 'unavailable' | 'uncertain' = wasRunning || registration ? 'unavailable' : 'not-running';
+    if (runtime?.kind === 'chat' && wasRunning) {
+      try {
+        const read = runtime.getDetailsEvidence?.();
+        if (isChatDetailsEvidence(read) && read.agentId === config.id && read.sessionId === session && read.runId === run && read.nativeSessionId === native
+          && registration?.projectPath === project.path && read.providerId === registration.orchestrator && registration.runtime === 'chat') evidence = read;
+        else if (read) state = 'uncertain';
+      } catch { /* telemetry-exempt: missing display evidence is unavailable, never a provider query. */ }
+    }
+    const current = agentRegistry.get(config.id);
+    if (!witness.current() || !provider.receipt.current() || current !== registration
+      || registered !== (current && JSON.stringify([current.projectPath, current.orchestrator, current.runtime]))
+      || runtime?.kind === 'chat' && (getAgentRuntime(config.id) !== runtime || runtime.getSessionId?.() !== session
+        || runtime.getDisplayRunId?.() !== run || (runtime.getNativeSessionId?.() ?? null) !== native || runtime.isRunning() !== wasRunning)) return { context_window: unknown(), effort: unknown() };
+    const projectValue = (raw: unknown, valid: boolean, running: Record<string, unknown>, reported: boolean): CliChoiceRead => {
+      const present = raw !== undefined && raw !== null;
+      if (present && !valid) return { value: { stored: null, effective: null, source: 'agent' }, semantics: { kind: 'unavailable', provider_facts: 'not-reported' } };
+      return { value: { stored: present ? raw : null, source: present ? 'agent' : 'default', effective: {
+        next_start: { value: present ? raw : null, state: present ? 'configured-choice' : 'provider-default-unresolved' }, running,
+      } }, semantics: { kind: 'configured-choice', provider_facts: reported ? 'reported' : 'not-reported' } };
+    };
+    const request = evidence?.values.contextRequest;
+    const tokens = evidence?.values.contextLimits?.effectiveTokens ?? evidence?.values.context?.size ?? null;
+    const contextReported = tokens !== null;
+    const contextRunning: Record<string, unknown> = request || contextReported ? { state: contextReported ? 'provider-reported' : 'recorded-request', provider: evidence!.providerId,
+      requested: request ? { value: request.tier, operation: request.operation } : null, reported_tokens: tokens,
+      // No passive tier mapping is available. Numeric size alone never proves activation.
+      activation: provider.selection.state === 'ok' && provider.selection.value === evidence!.providerId
+        ? contextRequestState(typeof config.contextWindow === 'string' ? config.contextWindow : null, config.model ?? null,
+          evidence!.values.model ?? null, request ?? null, null, tokens) : 'not confirmed',
+    } : { state, requested: null, reported_tokens: null, activation: 'not confirmed' };
+    const effort = evidence?.values.effort;
+    const effortReported = !!effort && (effort.value === null || isEffortValue(effort.value));
+    return {
+      context_window: projectValue(config.contextWindow, typeof config.contextWindow === 'string' && config.contextWindow.length > 0
+        && config.contextWindow.length <= 512 && !hasAsciiControl(config.contextWindow), contextRunning, contextReported),
+      // Offered effort levels remain list_models.models[].efforts; this read never refreshes or resolves that catalog.
+      effort: projectValue(config.effort, isEffortValue(config.effort), effortReported
+        ? { state: 'provider-reported', provider: evidence!.providerId, value: effort!.value, is_default: effort!.isDefault }
+        : { state }, effortReported),
+    };
+  } catch { return { context_window: unknown(), effort: unknown() }; /* telemetry-exempt: changed/unreadable selected metadata is explicitly uncertain. */ }
 }
 
 interface ProjectContext extends AppContext {
@@ -248,6 +313,8 @@ const AGENT_SECTIONS: ReadonlyArray<Section<AgentContext>> = [
         source: config.model && config.model !== 'default' ? 'agent' : 'default',
       })],
       ['runtime', (ctx) => ({ stored: ctx.config.runtimeMode ?? null, effective: ctx.view.settings.runtime.resolved, source: runtimeSource(ctx) })],
+      ['context_window', (ctx) => ctx.cliChoices!.context_window.value],
+      ['effort', (ctx) => ctx.cliChoices!.effort.value],
     ],
   },
   {
@@ -551,9 +618,15 @@ export interface ReadSettingsRequest {
   detail?: boolean;
 }
 
-interface Located { project: { id: string; path: string }; config: DurableAgentConfig }
+interface Located { project: { id: string; path: string; name?: string; orchestrator?: string }; config: DurableAgentConfig }
 
 async function readAgentTarget({ project, config }: Located, fields: ReturnType<typeof pick<AgentContext>>, files: AppFiles, detail: boolean | undefined, schemaVersion?: number) {
+  const choiceKey = (key: string) => key === 'agent.cli.context_window' ? 'context_window' : key === 'agent.cli.effort' ? 'effort' : undefined;
+  if (fields.every(field => choiceKey(field.key))) {
+    const cliChoices = readCliChoiceSettings(project, config);
+    return { target: 'agent' as const, id: config.id, ...(detail && { name: config.name, project_id: project.id }),
+      ...readFields(fields, { files, cliChoices } as AgentContext, detail, schemaVersion, key => cliChoices[choiceKey(key)!].semantics) };
+  }
   if (schemaVersion === 1 && fields.every(field => field.key === 'agent.mcp.mcp_ids')) {
     const mcpRead = readAgentMcpIdsForSettings(config.mcpIds, await readProjectMcpIdsForSettings(project.path));
     return { target: 'agent' as const, id: config.id, ...(detail && { name: config.name, project_id: project.id }),
@@ -565,7 +638,7 @@ async function readAgentTarget({ project, config }: Located, fields: ReturnType<
   const registration = schemaVersion === 1 ? agentRegistry.get(config.id) : undefined;
   const recordedRuntime = registration?.runtime;
   const [view, defaults, defaultMcps, projectOrchestrator] = await Promise.all([
-    buildAgentSettings(project, config, agentRegistry.get(config.id) ? 'running' : undefined, { dispatcher, ...(appIdle && { passiveIdle: { minutes: appIdle.effective } }) }),
+    buildAgentSettings(project, config, agentRegistry.get(config.id) ? 'running' : undefined, { dispatcher, passiveContext: true, ...(appIdle && { passiveIdle: { minutes: appIdle.effective } }) }),
     readProjectAgentDefaults(project.path),
     schemaVersion === 1 ? Promise.resolve([]) : readDefaultMcps(project.path),
     readProjectOrchestrator(project.path),
@@ -574,9 +647,12 @@ async function readAgentTarget({ project, config }: Located, fields: ReturnType<
     idleRead = { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
   }
   const mcpRead = schemaVersion === 1 && fields.some(field => field.key === 'agent.mcp.mcp_ids') ? readAgentMcpIdsForSettings(config.mcpIds, await readProjectMcpIdsForSettings(project.path)) : undefined;
+  const cliChoices = fields.some(field => choiceKey(field.key)) ? readCliChoiceSettings(project, config) : undefined;
   const semanticsFor = (requestedKey: string, value: SettingValue): SettingsReadSemantics => {
     const key = KEY_ALIASES[requestedKey] ?? requestedKey;
     const provider_facts = 'not-reported' as const;
+    const choice = choiceKey(key);
+    if (choice && cliChoices) return cliChoices[choice].semantics;
     if (key === 'agent.cli.provider' || key === 'agent.cli.model') return {
       kind: 'configured-choice', provider_facts,
       ...(key === 'agent.cli.model' && value.effective === 'default' && { resolution: 'provider-default-unresolved' as const }),
@@ -594,7 +670,7 @@ async function readAgentTarget({ project, config }: Located, fields: ReturnType<
   return {
     target: 'agent' as const, id: config.id,
     ...(detail && { name: config.name, project_id: project.id }),
-    ...readFields(fields, { files, idleRead, mcpRead, path: project.path, config, view, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion, semanticsFor),
+    ...readFields(fields, { files, idleRead, mcpRead, cliChoices, path: project.path, config, view, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion, semanticsFor),
   };
 }
 

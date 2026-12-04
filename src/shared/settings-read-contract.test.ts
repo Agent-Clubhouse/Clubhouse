@@ -6,6 +6,20 @@ const response = (): SettingsReadV1 => ({ schema_version: 1, total: 1, targets: 
 } }] });
 
 describe('versioned Settings read contract', () => {
+  it('labels recorded Context/Effort facts as reported without claiming enforcement or resolving defaults', () => {
+    expect(isSettingsReadV1({ schema_version: 1, total: 1, targets: [{ target: 'agent', id: 'a', settings: {
+      'agent.cli.context_window': { source: 'default', effective: {
+        next_start: { value: null, state: 'provider-default-unresolved' },
+        running: { state: 'provider-reported', reported_tokens: 200000, requested: null, activation: 'not confirmed' },
+      }, semantics: { kind: 'configured-choice', provider_facts: 'reported' } },
+    } }] })).toBe(true);
+    for (const kind of ['unavailable', 'uncertain', 'recorded-registration', 'unclassified']) {
+      expect(isSettingsReadSemantics({ kind, provider_facts: 'reported' })).toBe(false);
+    }
+    const unrelated = response();
+    unrelated.targets[0].settings!['agent.cli.model'].semantics.provider_facts = 'reported';
+    expect(isSettingsReadV1(unrelated)).toBe(false);
+  });
   it('accepts truthful annotations, including unavailable/unclassified facts, and target errors', () => {
     expect(isSettingsReadV1(response())).toBe(true);
     for (const kind of ['configured-choice', 'recorded-registration', 'next-start-resolution', 'uncertain', 'unavailable', 'inapplicable', 'unclassified']) expect(isSettingsReadSemantics({ kind, provider_facts: 'not-reported' })).toBe(true);

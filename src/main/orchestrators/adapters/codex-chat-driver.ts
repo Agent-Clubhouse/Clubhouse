@@ -1,4 +1,5 @@
-import { assertExecutionPolicy, hasExecutionPolicy, supportsIndependentCodexPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
+import { codexLevelSettings } from '../../../shared/codex-policy-settings';
+import { assertExecutionPolicy, hasExecutionPolicy, supportsIndependentCodexPolicy } from '../../../shared/execution-policy';
 import { LogRedactor, redactSpawnArgs } from '../../../shared/log-redaction';
 // Codex chat driver: `codex app-server` (v2 over stdio) behind the shared
 // ChatDriver seam (src/shared/chat/runtime.ts). One CLI process and one
@@ -19,7 +20,6 @@ import { AsyncQueue } from './async-queue';
 import { CodexAppServerClient } from './codex-app-server-client';
 import { CodexChatEventMapper, toCodexInput, toCodexMcpServers } from './codex-chat-events';
 import {
-  type AskForApproval,
   type JsonValue,
   type Model,
   type SandboxMode,
@@ -125,25 +125,7 @@ const PROBE_TIMEOUT_MS = 15_000;
  * Clubhouse's permission ladder on Codex's approval policy and sandbox.
  * Codex has no stable plan mode, so `plan` is a read-only sandbox.
  */
-export function codexLevelSettings(level: PermissionLevel, overrides: ExecutionPolicy = {}): { approvalPolicy: AskForApproval; sandbox: SandboxMode } {
-  if (hasExecutionPolicy(overrides)) return {
-    ...codexLevelSettings(level),
-    ...(overrides.sandbox !== undefined && { sandbox: overrides.sandbox }),
-    ...(overrides.approvalPolicy !== undefined && { approvalPolicy: overrides.approvalPolicy }),
-  };
-  switch (level) {
-    case 'plan':
-      return { approvalPolicy: 'on-request', sandbox: 'read-only' };
-    case 'ask':
-      return { approvalPolicy: 'untrusted', sandbox: 'workspace-write' };
-    case 'auto_edit':
-      return { approvalPolicy: 'on-request', sandbox: 'workspace-write' };
-    case 'auto':
-      return { approvalPolicy: 'never', sandbox: 'workspace-write' };
-    case 'full_access':
-      return { approvalPolicy: 'never', sandbox: 'danger-full-access' };
-  }
-}
+export { codexLevelSettings } from '../../../shared/codex-policy-settings';
 
 /**
  * turn/start takes a full SandboxPolicy rather than a mode. When the thread's

@@ -6,7 +6,7 @@ Part of #4140. This is static repository evidence, not a discovery API or an aut
 
 ## Coverage and limits
 
-The foundation records all 42 generic settings keys, their reader expressions, the five retained aliases, both registered generic tool schemas, the seven SettingsDefinition domains, and bounded plugin/managed-asset generator contracts. The full pinned catalog source covers resolver helpers and retirement decisions as well as individual expressions. Definition types, defaults and ranges remain owned by their source definitions; this inventory does not duplicate default values or infer support from a default.
+The foundation records all 44 generic settings keys, their reader expressions, the five retained aliases, both registered generic tool schemas, the seven SettingsDefinition domains, and bounded plugin/managed-asset generator contracts. The full pinned catalog source covers resolver helpers and retirement decisions as well as individual expressions. Definition types, defaults and ranges remain owned by their source definitions; this inventory does not duplicate default values or infer support from a default.
 
 The 41 app/project/agent page families reuse the current locations in `AccessoryPanel.tsx` and `agentSettingsPages.ts`. This is the current UI map underlying #2750/#3925, not an implementation of proposed regrouping. The 113 Settings UI, managed UI, navigation and built-in manifest source files are pinned for review. New files within the declared review roots and new built-in manifests fail the test; changes to pinned files also require review. These deliberately conservative pins catch changes to controls and generators, but are not a semantic proof of per-control completeness.
 
@@ -40,3 +40,18 @@ When rebasing, regenerate the baseline from the rebased inventory. Do not restor
 ## HTML preview remote-content choices (#3634)
 
 `External editor → HTML previews` (`HtmlPreviewPermissions`) lists and revokes human-remembered file/project network choices from `html-preview-settings.json` (`version: 1`, at most 256 choices). Per-view consent is the default and is never saved. File and project identities are derived in main and hashed with their local/paired-host scope; UI readback exposes only an opaque choice ID, scope, display label and timestamp. `html-preview:allow-remote` is the explicit app-window human action that may remember a choice; `html-preview:revoke` removes it and immediately disables affected live guests. These channels are not agent/tool or remote-host mutation authority. A desktop viewing Annex content uses the same local viewer controls; phone implements its own platform mapping. The canonical service is `html-preview-permissions.ts`, with serialized settings-store writes, static `auditChanged('app', 'html_preview')` records and passive, fail-closed readback. External edits and unreadable settings must never imply a new grant. Runtime/device acceptance is separate from this source inventory.
+
+
+## Context and Effort generic reads (#4142)
+
+The generic catalog now includes `agent.cli.context_window` and `agent.cli.effort`.
+Their entries pin the selected-field projections and document next-start saved
+choice versus unresolved CLI default separately from passive current-session
+facts. Context reuses `contextRequestState`; no cache accessor or tier resolver is
+added, so numeric provider facts cannot confirm activation. Effort choices remain
+owned by `list_models` per-model `efforts`. The catalog service, MCP schema, mobile
+builder's passive Context branch and versioned read validator have reviewed source
+pins, along with the reused Context and bounded display-evidence contracts.
+
+This classifies read support only. It establishes no new write, preview, creation,
+template, grant or approval capability. Runtime/device acceptance remains separate.
