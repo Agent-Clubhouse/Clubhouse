@@ -210,6 +210,15 @@ Reset times are provider-reported ISO times or null. Unknown, unsupported, stale
 unreadable and unlogged values stay explicit; absent usage is never zero use.
 Local log counts are incomplete evidence, separate from provider plan utilization.
 
+When the existing classifier marks a window incomplete, its missing or unusable
+figures use reason `incomplete`, not `not_reported`. This preserves that the
+window existed without guessing a stale, expired or invalid cause. The bounded
+`quota.incompleteWindows` list contains only the four categories `weekly`,
+`fiveHour`, `model` and `other`, never provider model labels. It also preserves
+model/other omissions when fresh sibling windows remain. Fresh other-duration
+figures are retained because the classifier does not identify which duration
+the `other` marker describes.
+
 Only selected numeric fields, closed enums and normalized dates are returned.
 There are no credentials, account names/IDs, arbitrary provider labels, raw
 responses, paths, role records, unknown-provider records or raw error messages.

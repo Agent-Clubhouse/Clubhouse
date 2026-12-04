@@ -7,7 +7,7 @@ const failure = (): McpToolResult => ({ content: [{ type: 'text', text: '{"error
 
 export function registerProviderUsageTools(): void {
   registerGlobalTool('read_provider_usage', {
-    description: 'Read provider plan usage, remaining percentages and reset times, including weekly all-model and reported Claude model limits. Also returns local logged token counts for 1 or 7 UTC days (default 7). Same cached quota read as Usage settings and Smart routing; no forced refresh. Unknowns stay explicit. Read-only, local only; at most 64 KiB, 20 model and 8 other windows per provider, with truncation marked.',
+    description: 'Read provider plan usage, remaining percentages and reset times, including weekly all-model and reported Claude model limits. Also returns local logged token counts for 1 or 7 UTC days (default 7). Same cached quota read as Usage settings and Smart routing; no forced refresh. Unknowns stay explicit; incomplete windows are marked without guessing why. Read-only, local only; at most 64 KiB, 20 model and 8 other windows per provider, with truncation marked.',
     inputSchema: { type: 'object', properties: { days: { type: 'number', enum: [1, 7], description: 'UTC usage period; default 7 days.' } }, additionalProperties: false },
   }, async (_agentId, args) => {
     if (Object.keys(args).some((key) => key !== 'days') || args.days !== undefined && args.days !== 1 && args.days !== 7) {

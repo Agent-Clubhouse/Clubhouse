@@ -63,7 +63,8 @@ It joins the Dispatcher/Dispatcher chat groups and existing `settings.app.read`
 app grant to the bounded `ProviderUsageReport` projection and the Usage summary's
 normal quota cache/backoff reader. Weekly all-model and reported model limits
 remain separate from numeric local logged usage. Unknown states and timestamps
-retain their provenance. The contract pins the DTO, tool, registry and reused
+retain their provenance, including a closed, four-category incomplete-window
+indication that does not infer why a previously reported window is unusable. The contract pins the DTO, tool, registry and reused
 services. It creates no generic settings key, write, remote-host access, polling,
 credential reader or routing behavior. Live provider acceptance and independent
 credentials-adjacent review remain separate.

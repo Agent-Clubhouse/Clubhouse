@@ -6,10 +6,11 @@ import type { UsageSummaryDays } from './usage-summary';
 export const PROVIDER_USAGE_MAX_BYTES = 64 * 1024;
 export const PROVIDER_USAGE_MAX_MODEL_WINDOWS = 20;
 export const PROVIDER_USAGE_MAX_OTHER_WINDOWS = 8;
+export const PROVIDER_USAGE_INCOMPLETE_KINDS = ['weekly', 'fiveHour', 'model', 'other'] as const;
 export const PROVIDER_USAGE_FIGURES = ['input', 'cachedInput', 'cacheWrite', 'uncachedInput', 'output', 'reasoning'] as const;
 export type ProviderUsageFigure = (typeof PROVIDER_USAGE_FIGURES)[number];
 export type ProviderUsageModel = 'Fable' | 'Opus' | 'Sonnet' | 'Haiku';
-export type ProviderUsageUnknown = QuotaUnknownReason | 'not_reported' | 'invalid_reading';
+export type ProviderUsageUnknown = QuotaUnknownReason | 'not_reported' | 'invalid_reading' | 'incomplete';
 
 export interface ProviderUsageWindow {
   state: 'reported' | 'unknown';
@@ -36,11 +37,13 @@ export interface ProviderUsageReport {
       reason: ProviderUsageUnknown | null;
       source: QuotaSource;
       asOf: string | null;
+      /** Existing but unusable window evidence; at most four categories, no provider labels. */
+      incompleteWindows: Array<(typeof PROVIDER_USAGE_INCOMPLETE_KINDS)[number]>;
       weekly: ProviderUsageWindow;
       fiveHour: ProviderUsageWindow;
       modelWindows: {
         state: 'reported' | 'unknown';
-        reason: 'not_reported' | null;
+        reason: 'not_reported' | 'incomplete' | null;
         /** Only recognized public model-family labels are exposed. Unknown labels stay null. */
         items: Array<ProviderUsageWindow & { model: ProviderUsageModel | null; modelNameReason: 'unrecognized_public_family' | null }>;
       };

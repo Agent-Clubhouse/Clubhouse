@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { UsageSummary } from '../../shared/usage-summary';
 import { BUILTIN_PROVIDER_IDS } from '../../shared/providers/descriptors';
+import { classifyQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
 import { PROVIDER_USAGE_MAX_BYTES, PROVIDER_USAGE_MAX_MODEL_WINDOWS, PROVIDER_USAGE_MAX_OTHER_WINDOWS } from '../../shared/provider-usage';
 const state = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./usage-summary', () => ({ readUsageSummary: state.read }));
@@ -86,4 +87,70 @@ it('caps provider windows, marks omissions, and never guesses missing or malform
   expect(result.providers[0].quota.otherWindows[0].remainingPercent).toBeNull();
   expect(result.providers[0].usage.figures.input).toBeNull();
   expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(PROVIDER_USAGE_MAX_BYTES);
+});
+
+it('review #4353 covers secret injection in every additional nested window', async () => {
+  const data = summary();
+  const poisoned = { usedPercent: SECRET, resetsAt: FILE, limitReached: EMAIL, raw: { token: SECRET }, accountId: ACCOUNT };
+  Object.assign(data.providers[0].quota!.fiveHour!, poisoned);
+  data.providers[0].quota!.otherWindows = [poisoned as never];
+  state.read.mockResolvedValue(data);
+  const text = JSON.stringify(await readProviderUsage(7));
+  for (const secret of [SECRET, FILE, EMAIL, ACCOUNT]) expect(text).not.toContain(secret);
+});
+
+it('review #4353 preserves evidence that a reported weekly window is incomplete', async () => {
+  const now = Date.now();
+  const data = summary();
+  data.providers[0].quota = {
+    ...classifyQuota([
+      { name: 'week', usedPercent: 42, asOf: now - QUOTA_STALE_MS - 1 },
+      { name: '5h', usedPercent: 10, asOf: now },
+    ], now), source: 'cli_query',
+  };
+  expect(data.providers[0].quota.incompleteWindows).toEqual(['weekly']);
+  state.read.mockResolvedValue(data);
+  const result = await readProviderUsage(7);
+  expect(result.providers[0].quota.weekly.reason).not.toBe('not_reported');
+  expect(result.providers[0].quota.weekly).toMatchObject({ state: 'unknown', reason: 'incomplete', usedPercent: null, remainingPercent: null });
+  expect(result.providers[0].quota.fiveHour).toMatchObject({ state: 'reported', usedPercent: 10, remainingPercent: 90 });
+});
+
+it.each(['expired', 'invalid'] as const)('marks %s weekly evidence incomplete without guessing a cause', async (kind) => {
+  const now = Date.now();
+  const data = summary();
+  data.providers[0].quota = { ...classifyQuota([
+    { name: 'week', usedPercent: kind === 'invalid' ? 101 : 42, asOf: now, ...(kind === 'expired' && { resetsAt: now - 1 }) },
+    { name: '5h', usedPercent: 10, asOf: now },
+  ], now), source: 'cli_query' };
+  state.read.mockResolvedValue(data);
+  const quota = (await readProviderUsage(7)).providers[0].quota;
+  expect(quota.incompleteWindows).toEqual(['weekly']);
+  expect(quota.weekly).toMatchObject({ state: 'unknown', reason: 'incomplete', usedPercent: null, remainingPercent: null });
+});
+
+it('keeps bounded incomplete categories for five-hour, model and other windows without exporting their labels', async () => {
+  const now = Date.now();
+  const data = summary();
+  data.providers[0].quota = { ...classifyQuota([
+    { name: 'week', usedPercent: 10, asOf: now },
+    { name: '5h', usedPercent: 42, asOf: now - QUOTA_STALE_MS - 1 },
+    { name: `week:${SECRET}`, usedPercent: 42, asOf: now - QUOTA_STALE_MS - 1 },
+    { name: 'week:Fable', usedPercent: 13, asOf: now },
+    { name: '1d', usedPercent: 42, asOf: now, resetsAt: now - 1 },
+    { name: '2d', usedPercent: 30, asOf: now },
+  ], now), source: 'cli_query' };
+  state.read.mockResolvedValue(data);
+  const result = await readProviderUsage(7);
+  const quota = result.providers[0].quota;
+  expect(quota.incompleteWindows).toEqual(['fiveHour', 'other']);
+  // classifyQuota counts model incompleteness only when the model was selected.
+  // Preserve that existing service contract; do not derive extra classifications.
+  data.providers[0].quota.incompleteWindows!.push(`model:${SECRET}`);
+  const withModel = (await readProviderUsage(7)).providers[0].quota;
+  expect(withModel.incompleteWindows).toEqual(['fiveHour', 'model', 'other']);
+  expect(withModel.fiveHour).toMatchObject({ state: 'unknown', reason: 'incomplete', usedPercent: null });
+  expect(withModel.modelWindows).toMatchObject({ state: 'reported', reason: 'incomplete', items: [{ model: 'Fable', usedPercent: 13 }] });
+  expect(withModel.otherWindows).toMatchObject([{ usedPercent: 30, remainingPercent: 70 }]);
+  expect(JSON.stringify(withModel)).not.toContain(SECRET);
 });

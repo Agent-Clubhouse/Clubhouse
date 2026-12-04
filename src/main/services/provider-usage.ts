@@ -2,7 +2,7 @@
 import { PROVIDER_DESCRIPTORS } from '../../shared/providers/descriptors';
 import { QUOTA_SOURCES, QUOTA_STATES, QUOTA_UNKNOWN_REASONS, type QuotaView, type QuotaWindowView } from '../../shared/helper-routing';
 import {
-  PROVIDER_USAGE_FIGURES, PROVIDER_USAGE_MAX_MODEL_WINDOWS, PROVIDER_USAGE_MAX_OTHER_WINDOWS,
+  PROVIDER_USAGE_FIGURES, PROVIDER_USAGE_INCOMPLETE_KINDS, PROVIDER_USAGE_MAX_MODEL_WINDOWS, PROVIDER_USAGE_MAX_OTHER_WINDOWS,
   type ProviderUsageModel, type ProviderUsageReport, type ProviderUsageUnknown, type ProviderUsageWindow,
 } from '../../shared/provider-usage';
 import type { UsageSummaryDays } from '../../shared/usage-summary';
@@ -28,6 +28,8 @@ function modelLabel(value: unknown): ProviderUsageModel | null {
 }
 
 function windowView(value: QuotaWindowView | null | undefined, missing: ProviderUsageUnknown): ProviderUsageWindow {
+  // The classifier already established unusable evidence, without a specific cause.
+  if (missing === 'incomplete') value = undefined;
   const percent = value?.usedPercent;
   const usedPercent = typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100 ? percent : null;
   return {
@@ -46,21 +48,27 @@ function quotaView(quota: QuotaView | undefined, supported: boolean): ProviderUs
   const reason: ProviderUsageUnknown | null = !supported ? 'not_supported' : state !== 'unknown' ? null
     : quota?.unknownReason && QUOTA_UNKNOWN_REASONS.includes(quota.unknownReason) ? quota.unknownReason : 'read_failed';
   const missing = reason ?? 'not_reported';
+  const incomplete = Array.isArray(quota?.incompleteWindows) ? quota.incompleteWindows : [];
+  const incompleteWindows = PROVIDER_USAGE_INCOMPLETE_KINDS.filter((kind) => kind === 'model'
+    ? incomplete.some((name) => typeof name === 'string' && name.startsWith('model:')) : incomplete.includes(kind));
   const models = Array.isArray(quota?.modelWindows) ? quota.modelWindows : [];
   const others = Array.isArray(quota?.otherWindows) ? quota.otherWindows : [];
   return {
     state: supported ? state : 'unknown', reason,
     source: quota && QUOTA_SOURCES.includes(quota.source) ? quota.source : 'none',
     asOf: timestamp(quota?.asOf),
-    weekly: windowView(quota?.weekly, missing),
-    fiveHour: windowView(quota?.fiveHour, missing),
+    incompleteWindows,
+    weekly: windowView(quota?.weekly, incompleteWindows.includes('weekly') ? 'incomplete' : missing),
+    fiveHour: windowView(quota?.fiveHour, incompleteWindows.includes('fiveHour') ? 'incomplete' : missing),
     modelWindows: {
-      state: models.length ? 'reported' : 'unknown', reason: models.length ? null : 'not_reported',
+      state: models.length ? 'reported' : 'unknown', reason: incompleteWindows.includes('model') ? 'incomplete' : models.length ? null : 'not_reported',
       items: models.slice(0, PROVIDER_USAGE_MAX_MODEL_WINDOWS).map((item) => {
         const model = modelLabel(item?.name);
-        return { ...windowView(item, missing), model, modelNameReason: model === null ? 'unrecognized_public_family' as const : null };
+        return { ...windowView(item, incomplete.includes(`model:${item?.name}`) ? 'incomplete' : missing), model, modelNameReason: model === null ? 'unrecognized_public_family' as const : null };
       }),
     },
+    // "other" collapses several durations; keep current windows without claiming
+    // which duration the separate incomplete-category marker belongs to.
     otherWindows: others.slice(0, PROVIDER_USAGE_MAX_OTHER_WINDOWS).map((item) => windowView(item, missing)),
     truncated: models.length > PROVIDER_USAGE_MAX_MODEL_WINDOWS || others.length > PROVIDER_USAGE_MAX_OTHER_WINDOWS,
   };
