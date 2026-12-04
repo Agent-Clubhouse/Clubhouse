@@ -202,6 +202,9 @@ vi.mock('./mobile-agents', () => ({
 const membershipMock = vi.hoisted(() => ({ onChange: null as null | (() => void) }));
 vi.mock('./annex-network-membership', () => ({
   unknownPeerReason: vi.fn(() => 'unknown'),
+  reportedSelfRemoval: vi.fn(() => null),
+  leaveAfterReportedRemoval: vi.fn(() => false),
+  keepAfterReportedRemoval: vi.fn(() => false),
   initNetworkMembership: vi.fn(),
   noteLocalJoin: vi.fn(),
   // Pairing ids (#3107): fixed, so answers and fixtures don't change from run to run.

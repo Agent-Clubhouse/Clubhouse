@@ -67,6 +67,10 @@ vi.mock('./annex-network-membership', () => ({
   initNetworkMembership: vi.fn(),
   noteLocalJoin: vi.fn(),
   noteLocalRemoval: vi.fn(),
+  reportedSelfRemoval: vi.fn(() => null),
+  onMembershipChanged: vi.fn(() => () => {}),
+  leaveAfterReportedRemoval: vi.fn(() => false),
+  keepAfterReportedRemoval: vi.fn(() => false),
   // Pairing ids (#3107): fixed, so answers and fixtures don't change from run to run.
   ownPairing: vi.fn(() => undefined),
   readPairing: (v: { id?: unknown; joinedAt?: unknown } | null | undefined) => (v && typeof v.id === 'string' && typeof v.joinedAt === 'string' ? { id: v.id, joinedAt: v.joinedAt } : undefined),

@@ -114,6 +114,8 @@ vi.stubGlobal('window', {
       onAgentUpdated: vi.fn(() => mockRemovers.onAgentUpdated),
       onStatusChanged: vi.fn(() => mockRemovers.onStatusChanged),
       onLockStateChanged: vi.fn(() => mockRemovers.onLockStateChanged),
+      getReportedRemoval: vi.fn(async () => null),
+      onReportedRemovalChanged: vi.fn(() => () => undefined),
     },
     annexClient: {
       onSatellitesChanged: vi.fn(() => mockRemovers.onSatellitesChanged),

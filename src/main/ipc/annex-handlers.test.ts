@@ -58,6 +58,10 @@ const membershipInit = vi.hoisted(() => ({ hooks: null as null | { connect: (fp:
 vi.mock('../services/annex-network-membership', () => ({
   initNetworkMembership: vi.fn((h: { connect: (fp: string) => void; endDevice: (fp: string) => void }) => { membershipInit.hooks = h; }),
   renameMember: vi.fn(() => true),
+  reportedSelfRemoval: vi.fn(() => null),
+  onMembershipChanged: vi.fn(() => () => {}),
+  leaveAfterReportedRemoval: vi.fn(() => false),
+  keepAfterReportedRemoval: vi.fn(() => false),
 }));
 
 vi.mock('../services/annex-devices', () => ({
