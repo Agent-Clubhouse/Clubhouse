@@ -75,7 +75,8 @@ import { bindingManager } from './binding-manager';
 import { groupProjectRegistry } from '../group-project-registry';
 import { registerBuiltinProviders } from '../../orchestrators';
 import type { McpBinding } from './types';
-import { registerToolTemplate, registerGlobalTool, buildToolName, _resetForTesting as resetTools } from './tool-registry';
+import { registerToolTemplate, registerGlobalTool, buildToolName, getScopedToolList, _resetForTesting as resetTools } from './tool-registry';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { setOrchestrationEnabled, _resetOrchestrationGateForTesting } from './orchestration-gate';
 import { IPC } from '../../../shared/ipc-channels';
 
@@ -268,6 +269,32 @@ describe('BridgeServer', () => {
     }, 'test-nonce');
 
     expect(body.result.tools).toEqual([]);
+  });
+
+  it.each(['claude-code', 'codex-cli', 'copilot-cli', undefined, ANTIGRAVITY_PROVIDER_ID])('adapts only Antigravity tools/list, without changing validation or cached schemas (%s)', async (orchestrator) => {
+    mockAgentRegistryGet.mockReturnValue({ projectPath: '/test', runtime: 'chat', orchestrator });
+    const schema = { type: 'object' as const, additionalProperties: false, properties: {
+      days: { type: 'number', enum: [1, 7] }, mode: { type: 'string', enum: ['', 'none'] },
+    } };
+    const handler = vi.fn(async () => ({ content: [] }));
+    registerGlobalTool('schema_probe', { description: 'Third-party schema', inputSchema: schema }, handler);
+    registerToolTemplate('plugin', 'schema_probe', { description: 'Contributed schema', inputSchema: schema }, handler);
+    bindingManager.bind('agent-1', { targetId: 'plugin-probe', targetKind: 'plugin', label: 'Plugin' });
+    const original = JSON.stringify(getScopedToolList('agent-1'));
+    expect(JSON.parse(original)).toHaveLength(2);
+    const { body } = await makeRequest(port, 'POST', '/mcp/agent-1', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'test-nonce');
+    if (orchestrator === ANTIGRAVITY_PROVIDER_ID) {
+      for (const tool of body.result.tools) {
+        expect(tool.inputSchema).not.toHaveProperty('additionalProperties');
+        expect(tool.inputSchema.properties.days).toMatchObject({ type: 'number' });
+        expect(tool.inputSchema.properties.days).not.toHaveProperty('enum');
+        expect(tool.inputSchema.properties.mode.enum).toEqual(['none']);
+      }
+    } else expect(JSON.stringify(body.result.tools)).toBe(original);
+    expect(JSON.stringify(getScopedToolList('agent-1'))).toBe(original);
+    const call = await makeRequest(port, 'POST', '/mcp/agent-1', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'schema_probe', arguments: { days: '7' } } }, 'test-nonce');
+    expect(call.body.result.isError).toBe(true);
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('handles tools/list with bindings', async () => {
