@@ -33,13 +33,11 @@ vi.mock('./config-pipeline', () => ({
 // Mock pty-manager
 const mockPtySpawn = vi.fn();
 const mockPtyGracefulKill = vi.fn();
-const mockStopCreatedProcess = vi.fn(() => false);
 const mockPtyIsRunning = vi.fn(() => false);
 const mockPtyProcessIdentity = vi.fn((): string | undefined => undefined);
 vi.mock('./pty-manager', () => ({
   spawn: (...args: unknown[]) => mockPtySpawn(...args),
   gracefulKill: (...args: unknown[]) => mockPtyGracefulKill(...args),
-  stopCreatedProcessIfCurrent: (...args: unknown[]) => mockStopCreatedProcess(...args),
   isRunning: (...args: unknown[]) => mockPtyIsRunning(...args),
   processIdentity: (...args: unknown[]) => mockPtyProcessIdentity(...args),
 }));
@@ -656,6 +654,25 @@ describe('agent-system', () => {
       expect(registered).not.toHaveBeenCalled(); expect(agentRegistry.get('agent-1')).toBe(original); expect(mockPtySpawn).not.toHaveBeenCalled();
     });
 
+    it('holds an activity reservation for the whole start, so a transition cannot overlap it (#4361)', async () => {
+      const { withAgentTransition } = await import('./agent-transition');
+      let entered!: () => void;
+      let release!: () => void;
+      const atProcessCreate = new Promise<void>((resolve) => { entered = resolve; });
+      const holdProcessCreate = new Promise<void>((resolve) => { release = resolve; });
+      mockPtySpawn.mockImplementationOnce(async () => { entered(); await holdProcessCreate; });
+      const spawn = spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' });
+      try {
+        await expect(withAgentTransition('agent-1', async () => undefined)).rejects.toMatchObject({ code: 'agent_transition_busy' });
+        await Promise.race([atProcessCreate, spawn.then(() => { throw new Error('Spawn returned before process creation'); })]);
+        await expect(withAgentTransition('agent-1', async () => undefined)).rejects.toMatchObject({ code: 'agent_transition_busy' });
+      } finally {
+        release();
+        await spawn;
+      }
+      await expect(withAgentTransition('agent-1', async () => 'released')).resolves.toBe('released');
+    }, 2000);
+
     it('starts under its own transition reservation while refusing a competing activity', async () => {
       const { withAgentActivity, withAgentTransition } = await import('./agent-transition');
       let entered!: () => void;
@@ -738,7 +755,7 @@ describe('agent-system', () => {
       const { whenSpawnsSettled } = await import('./agent-system');
       const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
       Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-      const activation = vi.spyOn(managedActivation, 'withManagedActivationLaunch');
+      const activity = vi.spyOn(await import('./agent-transition'), 'withAgentActivity');
       let release!: () => void; let entered!: () => void; let settled = false;
       const gate = new Promise<void>((resolve) => { release = resolve; });
       const readEntered = new Promise<void>((resolve) => { entered = resolve; });
@@ -753,15 +770,15 @@ describe('agent-system', () => {
       void spawn.catch(() => {});
       try {
         await readEntered; await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(settled).toBe(false); expect(activation).not.toHaveBeenCalled();
+        expect(settled).toBe(false); expect(activity).not.toHaveBeenCalled();
         release(); await expect(spawn).rejects.toBeInstanceOf(LaunchesClosedError); await drained;
-        expect(settled).toBe(true); expect(activation).not.toHaveBeenCalled();
+        expect(settled).toBe(true); expect(activity).not.toHaveBeenCalled();
         expect(mockGetDurableConfig).toHaveBeenCalledTimes(1);
         expect((await import('./agent-config')).initializeDurableProject).not.toHaveBeenCalled();
         expect(mockCleanupStaleJsonInTomlConfigs).not.toHaveBeenCalled(); expect(mockDeliverForSpawn).not.toHaveBeenCalled();
         expect(mockPtySpawn).not.toHaveBeenCalled(); expect(mockTryStartChatAgent).not.toHaveBeenCalled();
       } finally {
-        release(); await spawn.catch(() => {}); await drained; activation.mockRestore();
+        release(); await spawn.catch(() => {}); await drained; activity.mockRestore();
         Object.defineProperty(process, 'platform', platform); reopenLaunches();
       }
     });
@@ -4636,74 +4653,6 @@ describe('the MCP call gate is set before anything can call a tool', () => {
   });
 });
 
-
-import * as managedActivation from './managed-activation';
-import type { ManagedLaunchLease } from './managed-activation/service';
-import { ProcessStartedReceiptError } from './managed-activation/types';
-import { withAgentActivity } from './agent-transition';
-
-describe('managed instructions in the real terminal launch seam', () => {
-  let lease: ManagedLaunchLease;
-  beforeEach(() => {
-    mockPtyIsRunning.mockReturnValue(false);
-    mockGetDurableConfig.mockResolvedValue({ id: 'managed-launch', name: 'managed', worktreePath: '/workspace', orchestrator: 'claude-code', model: 'opus', runtimeMode: 'terminal' } as never);
-    lease = { attemptId: 'attempt-fixture', instructionFile: '/private/generation/instructions.txt', pluginDir: '/private/generation/plugin', binary: '/usr/local/bin/claude',
-      assertCanCreate: vi.fn(), beforeStart: vi.fn(async () => undefined), started: vi.fn(async () => undefined), notCreated: vi.fn(async () => undefined), cleanup: vi.fn(async () => undefined), exited: vi.fn(async () => undefined) };
-    vi.spyOn(managedActivation, 'withManagedActivationLaunch').mockImplementation((params, _isRunning, run) => withAgentActivity(params.agentId, () => run(lease)));
-    mockPtySpawn.mockImplementation(async (...args: unknown[]) => {
-      (args[7] as { onCreated(id: string): void }).onCreated('pty:fixture:123');
-    });
-  });
-  afterEach(() => { untrackAgent('managed-launch'); });
-  const start = () => spawnAgent({ agentId: 'managed-launch', projectPath: '/project', cwd: '/workspace', kind: 'durable', orchestrator: 'claude-code' });
-  it('passes only private file paths, preserves launch settings and skips legacy writes/restoration/chat', async () => {
-    await start();
-    expect(mockPtySpawn).toHaveBeenCalledWith('managed-launch', '/workspace', '/usr/local/bin/claude',
-      ['--model', 'opus', '--append-system-prompt-file', lease.instructionFile, '--plugin-dir', lease.pluginDir], expect.any(Object), expect.any(Function), undefined, expect.any(Object));
-    expect(lease.beforeStart).toHaveBeenCalledWith('/usr/local/bin/claude');
-    expect(lease.started).toHaveBeenCalledWith('pty:fixture:123');
-    expect(mockSnapshotFile).not.toHaveBeenCalled();
-    expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled(); expect(mockTryStartChatAgent).not.toHaveBeenCalled();
-    const args = mockPtySpawn.mock.calls[0];
-    args[7].onObservedExit(); args[5]('managed-launch', 0, '', false);
-    expect(lease.exited).toHaveBeenCalled(); expect(mockRestoreForAgent).not.toHaveBeenCalled();
-  });
-  it('refuses before runtime when final capability/file validation fails', async () => {
-    vi.mocked(lease.beforeStart).mockRejectedValue(new Error('stale capability'));
-    await expect(start()).rejects.toThrow('stale capability');
-    expect(mockPtySpawn).not.toHaveBeenCalled(); expect(agentRegistry.get('managed-launch')).toBeUndefined();
-  });
-  it('keeps live registry through the legacy catches when receipt fails and cleanup refuses another identity', async () => {
-    const error = new ProcessStartedReceiptError('attempt-fixture', 'pty:fixture:123');
-    vi.mocked(lease.started).mockRejectedValue(error); mockStopCreatedProcess.mockReturnValue(false);
-    await expect(start()).rejects.toBe(error);
-    expect(error).toMatchObject({ cleanupRequested: false, cleanupConfirmed: false, cleanupFailure: 'identity_changed' });
-    expect(agentRegistry.get('managed-launch')?.runtime).toBe('pty');
-    expect(mockStopCreatedProcess).toHaveBeenCalledWith('managed-launch', 'pty:fixture:123');
-  });
-  it('keeps the identity-bearing error and registry when requesting cleanup throws', async () => {
-    const error = new ProcessStartedReceiptError('attempt-fixture', 'pty:fixture:123');
-    vi.mocked(lease.started).mockRejectedValue(error); mockStopCreatedProcess.mockImplementation(() => { throw new Error('signal dispatch failed'); });
-    await expect(start()).rejects.toBe(error);
-    expect(error.cleanupFailure).toBe('request_failed'); expect(agentRegistry.get('managed-launch')).toBeDefined();
-  });
-  it('marks no process created after a pre-creation spawn error and retains materialized snapshot ownership', async () => {
-    mockPtySpawn.mockRejectedValue(new Error('spawn failed'));
-    await expect(start()).rejects.toThrow('spawn failed');
-    expect(lease.notCreated).toHaveBeenCalled(); expect(lease.started).not.toHaveBeenCalled();
-  });
-  it.each([false, true])('records known shutdown rejection after intent, preserving original error when notCreated fails=%s', async (failReceipt) => {
-    const { closeLaunches, reopenLaunches } = await import('./launch-gate');
-    vi.mocked(lease.beforeStart).mockImplementation(async () => { closeLaunches('quitting'); });
-    if (failReceipt) vi.mocked(lease.notCreated).mockRejectedValue(new Error('secondary receipt failure'));
-    try {
-      await expect(start()).rejects.toMatchObject({ name: 'LaunchesClosedError' });
-      expect(lease.notCreated).toHaveBeenCalledOnce(); expect(mockPtySpawn).not.toHaveBeenCalled();
-      expect(agentRegistry.get('managed-launch')).toBeUndefined();
-    } finally { reopenLaunches(); }
-  });
-
-});
 
 describe('withDispatcherStartModel (#3045, #3191)', () => {
   const base = { agentId: 'd', projectPath: '/dispatcher-folder', cwd: '/dispatcher-folder', kind: 'durable' as const, model: 'old', orchestrator: 'claude-code' as const, resume: true, sessionId: 's1' };
