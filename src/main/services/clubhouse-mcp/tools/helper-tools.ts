@@ -60,6 +60,7 @@ import { getAgentRuntime } from '../../agent-runtime';
 import { findGitCommonDir, getDefaultBranch, getGitInfo } from '../../git-service';
 import { withoutClubhouseOwnedChanges } from '../../clubhouse-owned-files';
 import { findParent, listAllHelpers, listHelpersEverywhere, type HelperEntry } from '../../helper-index';
+import { clearHelperSpawning, isHelperSpawning, markHelperSpawning, resetHelperSpawning } from '../../helper-activity';
 import * as projectStore from '../../project-store';
 import {
   checkHelperLimitFor,
@@ -284,12 +285,12 @@ function notifyOrchestrator(orchestratorId: string, text: string): void {
 
 /**
  * Helpers a start or wake is spawning (from start_helper's record write, or
- * wake's check, until the spawn settles), and the reason for a spawn that
- * failed (the creation records its own failures). Both live only for this
- * run; list_helpers reads them, and a helper in `spawning` is never spawned
+ * wake's check, until the spawn settles) are recorded in helper-activity,
+ * which also keeps their parent awake (#4356). Below: the reason for a spawn
+ * that failed (the creation records its own failures). Both live only for
+ * this run; list_helpers reads them, and a spawning helper is never spawned
  * twice.
  */
-const spawning = new Set<string>();
 const spawnFailures = new Map<string, string>();
 /** Background starts still running, for tests. */
 const inflight = new Set<Promise<void>>();
@@ -507,7 +508,7 @@ async function finishHelperStart(
     });
     taskTaken = false;
     result = 'started';
-    spawning.delete(helperId);
+    clearHelperSpawning(helperId);
     appLog('core:mcp', 'info', 'start_helper: helper started', {
       meta: { orchestratorId: orchestrator.id, helperId, access: finalLaunch.level },
     });
@@ -537,7 +538,7 @@ async function finishHelperStart(
     notifyOrchestrator(orchestrator.id,
       `Helper "${helperName}" (${helperId}) was created but failed to start: ${reason} Its task is saved: wake_helper delivers it.`);
   } finally {
-    spawning.delete(helperId);
+    clearHelperSpawning(helperId);
     if (decisionId) {
       // A started helper stays reserved until a count sees it live: see helper-auto-state.
       settleAutoDecision(decisionId, result);
@@ -893,7 +894,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     }
 
     const { agentId: helperId, config, done } = started;
-    spawning.add(helperId);
+    markHelperSpawning(helperId, orchestratorId);
     // Keep the pending task beside its main-only lineage even if Clubhouse
     // restarts while worktree creation is still running. start_helper is acknowledged before the spawn
     // checkpoint, so its record is written now: a crash in between must not turn the helper into a root.
@@ -903,7 +904,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       helperInputs = await bindLocalCausalInputs(orchestratorId, helperId, helperId, helperMission(orchestrator.name, task), causalInputs, true);
     } catch (err) {
       // telemetry-exempt: leave the helper asleep when its task provenance cannot be saved
-      spawning.delete(helperId); abandonDecision();
+      clearHelperSpawning(helperId); abandonDecision();
       return refused(`Could not save ${name}'s task: ${errorText(err)}`);
     }
     // The helper's row now counts it, and an Auto reservation names it, so it is counted once.
@@ -1150,7 +1151,7 @@ export type HelperStatus = 'creating' | 'starting' | 'failed' | 'stopping' | 'sl
 export function helperStatus(helper: DurableAgentConfig): { status: HelperStatus; reason?: string } {
   if (helper.creation?.state === 'creating') return { status: 'creating' };
   if (helper.creation?.state === 'failed') return { status: 'failed', reason: helper.creation.reason };
-  if (spawning.has(helper.id)) return { status: 'starting' };
+  if (isHelperSpawning(helper.id)) return { status: 'starting' };
   // Told to sleep and not exited yet: neither running nor asleep.
   if (agentSystem.isAgentStopping(helper.id)) return { status: 'stopping' };
   if (agentSystem.isAgentRunning(helper.id)) {
@@ -1192,7 +1193,7 @@ export async function describeHelper({ projectPath, config: helper }: HelperEntr
     branch: helper.branch ?? null,
     worktreePath: helper.worktreePath ?? null,
     lastActivity: lastActivity(helper) ?? null,
-    ...(helper.pendingTask && !spawning.has(helper.id) && {
+    ...(helper.pendingTask && !isHelperSpawning(helper.id) && {
       taskPending: true,
       note: 'It never received its task (Clubhouse restarted or the start was stopped). wake_helper delivers it.',
     }),
@@ -1289,7 +1290,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       ? `${helper.name} is still being created. You will get a message when it has started.`
       : `${helper.name} failed to create earlier (${helper.creation.reason ?? 'unknown reason'}). Nothing was retried. Dispose this helper with dispose_helper, then call start_helper again.`);
   }
-  if (spawning.has(helper.id)) {
+  if (isHelperSpawning(helper.id)) {
     return jsonResult({
       helperId: helper.id, name: helper.name, status: 'starting',
       ...(message && { messageDelivered: false, note: 'It is still starting; send the message once it is running.' }),
@@ -1306,7 +1307,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
   }
 
   // Claimed before anything is awaited, so a parallel wake (or a start) can't spawn it too.
-  spawning.add(helper.id);
+  markHelperSpawning(helper.id, helper.parentAgentId ?? agentId);
   spawnFailures.delete(helper.id);
   const fromCaller = message ? `[FROM:${caller.config.name}] ${message}` : undefined;
   // A task start_helper never got to deliver goes first (#2227 restart recovery).
@@ -1355,7 +1356,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, helper.id, reason);
     throw new HelperToolError(`Could not wake ${helper.name}: ${reason}`);
   } finally {
-    spawning.delete(helper.id);
+    clearHelperSpawning(helper.id);
   }
   // A wake reuses the helper's earlier decision, if it had one: it is never a new one.
   recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
@@ -1625,7 +1626,7 @@ export async function _settleHelperStartsForTesting(): Promise<void> {
 
 export function _resetHelperToolsForTesting(): void {
   unwatchStartRequests?.();
-  spawning.clear();
+  resetHelperSpawning();
   spawnFailures.clear();
   inflight.clear();
   startChain = Promise.resolve();

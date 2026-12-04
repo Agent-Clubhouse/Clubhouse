@@ -10,7 +10,7 @@ import type { AccessLevel } from '../../shared/agent-access';
 import { resolveOrchestrationPolicy, type OrchestrationControl } from '../../shared/orchestration-policy';
 import { agentAccess } from './free-agent-settings';
 import type { DurableAgentConfig } from '../../shared/types';
-import { listDurable, onAgentConfigChanged } from './agent-config';
+import { listDurableChecked, onAgentConfigChanged } from './agent-config';
 import { onAgentExit } from './agent-exit-broadcast';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { forgetHookTurn, onAppEvent, publishAppEvent, publishFromChatEvent } from './app-event-bus';
@@ -37,6 +37,10 @@ export interface KnownAgent {
 const projectAgents = new Map<string, Map<string, KnownAgent>>();
 /** Every known agent by id, for helper lookups. */
 const agents = new Map<string, KnownAgent>();
+/** Projects known only from an incomplete read; their first complete one is the baseline. */
+const provisional = new Set<string>();
+/** Projects already logged as not completely readable, until they are again. */
+const unreadable = new Set<string>();
 
 function exists(config: DurableAgentConfig): boolean {
   const state = config.creation?.state;
@@ -69,11 +73,15 @@ function remember(projectPath: string, next: Map<string, KnownAgent>): void {
   projectAgents.set(projectPath, next);
 }
 
-/** Compare a project's agents with the last read and publish created and deleted. */
+/**
+ * Compare a project's agents with the last read and publish created and deleted.
+ * Only a complete read can say an agent is gone (#4350): a folder or agents.json
+ * that can't be read right now keeps the last known agents until a later change.
+ */
 export async function diffProjectAgents(projectPath: string): Promise<void> {
-  let configs: DurableAgentConfig[];
+  let read: Awaited<ReturnType<typeof listDurableChecked>>;
   try {
-    configs = await listDurable(projectPath);
+    read = await listDurableChecked(projectPath);
   } catch (err) {
     // telemetry-exempt: logged; the next change reads again
     appLog('core:app-events', 'warn', 'Could not read agents for created and deleted events', {
@@ -82,10 +90,27 @@ export async function diffProjectAgents(projectPath: string): Promise<void> {
     return;
   }
   const prev = projectAgents.get(projectPath);
-  const next = snapshot(projectPath, configs);
+  // No agents file at all is an empty project only if no agents were known.
+  const complete = read.source === 'cache' || read.source === 'primary' || (read.source === 'none' && !prev?.size);
+  if (!complete) {
+    if (!unreadable.has(projectPath)) {
+      unreadable.add(projectPath);
+      appLog('core:app-events', 'warn', 'Could not read all of a project’s agents; keeping the last known ones', {
+        meta: { projectPath, source: read.source },
+      });
+    }
+    // With nothing known yet, what could be read (the backup) still names agents.
+    if (!prev && read.agents.length > 0) {
+      remember(projectPath, snapshot(projectPath, [...read.agents]));
+      provisional.add(projectPath);
+    }
+    return;
+  }
+  unreadable.delete(projectPath);
+  const next = snapshot(projectPath, [...read.agents]);
   remember(projectPath, next);
-  // The first read of a project is the baseline, not a burst of creations.
-  if (!prev) return;
+  // The first complete read of a project is the baseline, not a burst of changes.
+  if (provisional.delete(projectPath) || !prev) return;
   const fields = (a: KnownAgent) => ({ ...(a.name && { name: a.name }), ...(a.parentAgentId && { parentAgentId: a.parentAgentId }) });
   for (const [id, a] of next) {
     if (!prev.has(id)) publishAppEvent({ type: 'agent.created', agentId: id, projectPath, ...fields(a) });
@@ -100,6 +125,8 @@ function forgetProject(projectPath: string): void {
   const prev = projectAgents.get(projectPath);
   if (prev) for (const id of prev.keys()) agents.delete(id);
   projectAgents.delete(projectPath);
+  provisional.delete(projectPath);
+  unreadable.delete(projectPath);
 }
 
 /** Display lookup from existing maps only, without quick-run expiry side effects. */
@@ -187,5 +214,7 @@ export function stopAppEventSources(): void {
   stop = null;
   projectAgents.clear();
   agents.clear();
+  provisional.clear();
+  unreadable.clear();
   clearQuickAgentRuns();
 }
