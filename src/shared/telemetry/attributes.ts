@@ -1109,6 +1109,7 @@ export const ATTR = {
     'GET /api/v1/identity',
     'GET /api/v1/annex/status',
     'GET /api/v1/annex/update-recovery',
+    'GET /api/v1/status',
     'GET /api/v1/projects',
     'GET /api/v1/projects/:id/agents',
     'GET /api/v1/agents/:id/buffer',

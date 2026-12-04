@@ -2435,7 +2435,6 @@ v2.0.0-beta.1 through v2.0.0-beta.4. None calls the following routes.
 The desktop no longer serves them. Phone commands continue through the
 advertised mobile command surface.
 
-- `GET /api/v1/status`
 - `POST /api/v1/projects/{id}/agents/quick`
 - `POST /api/v1/agents/{id}/agents/quick`
 - `POST /api/v1/agents/{id}/wake`
@@ -2447,3 +2446,8 @@ The legacy `/ws` `replay` handler remains supported. Its compatibility
 removal waits until Clubhouse-Go #804 ships in a supported build, since
 supported phones can still send legacy replay before capabilities load. The audit fixture is
 `test/fixtures/annex-mobile/retired-http-routes.json`.
+
+`GET /api/v1/status` remains served. Clubhouse-Go `AnnexTransport.read(.status)`
+constructs this URL from `["api", "v1", "status"]`, and its
+`TransportFailureModeTests` calls that read. This builder exists on Go main
+and v2.0.0-beta.1 through v2.0.0-beta.4, so it is retained for supported callers.

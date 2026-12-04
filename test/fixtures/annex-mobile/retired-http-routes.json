@@ -17,11 +17,6 @@
   "removedRoutes": [
     {
       "callerAudit": "no match",
-      "method": "GET",
-      "path": "/api/v1/status"
-    },
-    {
-      "callerAudit": "no match",
       "method": "POST",
       "path": "/api/v1/projects/example/agents/quick"
     },
@@ -49,6 +44,20 @@
       "callerAudit": "no match",
       "method": "GET",
       "path": "/api/v1/group-projects/example/members"
+    }
+  ],
+  "retainedRoutes": [
+    {
+      "caller": "Clubhouse-Go AnnexTransport.read(.status), constructed from path components; TransportFailureModeTests also calls it",
+      "method": "GET",
+      "path": "/api/v1/status",
+      "refs": [
+        "main",
+        "v2.0.0-beta.1",
+        "v2.0.0-beta.2",
+        "v2.0.0-beta.3",
+        "v2.0.0-beta.4"
+      ]
     }
   ],
   "version": 1

@@ -9045,6 +9045,13 @@ describe('annex-server', () => {
   // -------------------------------------------------------------------------
 
   describe('route dispatch (declarative table)', () => {
+    it('keeps the status route used by Go path-component requests', async () => {
+      const { port, token } = await startAndPair();
+      const response = await request(port, 'GET', '/api/v1/status', undefined, authHeaders(token));
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.body)).toMatchObject({ version: '1', deviceName: 'Test Machine' });
+    });
+
     it.each(JSON.parse(fs.readFileSync(path.resolve('test/fixtures/annex-mobile/retired-http-routes.json'), 'utf8')).removedRoutes as Array<{ method: string; path: string }>)('does not register retired $method $path', ({ method, path: route }) => {
       expect(annexServer.resolveAnnexHttpRoute(method, route)).toBeUndefined();
     });

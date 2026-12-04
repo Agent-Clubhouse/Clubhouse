@@ -896,15 +896,15 @@ const NOW = 1_800_000_000_000; // 2027-01-15T08:00:00.000Z
 // The independently tested contract fixtures are read from disk and rendered like the rest (their tests: annex-project-files-contract.test.ts, file-attachments.test.ts).
 const fixtures = new Map<string, unknown>([['file-attachments-v1.json', fileAttachmentsContract], ['received-artifact-previews-v1.json', receivedArtifactPreviewsContract], ['project-files-v1.json', projectFilesContract], ['helper-follow-ups.json', helperFollowUpContract], ['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
 fixtures.set('retired-http-routes.json', {
-  "version": 1,
-  "desktopFloor": "v0.42.0",
   "desktopChecked": [
     "v0.42.0",
     "v0.43.0-beta.10",
     "main"
   ],
-  "phoneRepo": "Agent-Clubhouse/Clubhouse-Go",
+  "desktopFloor": "v0.42.0",
+  "legacyReplay": "retained; compatibility decision deferred",
   "phoneMain": "ceff0789cc843a1ce97be75ee3d41c182ddf16ff",
+  "phoneRepo": "Agent-Clubhouse/Clubhouse-Go",
   "phoneTags": [
     "v2.0.0-beta.1",
     "v2.0.0-beta.2",
@@ -913,42 +913,51 @@ fixtures.set('retired-http-routes.json', {
   ],
   "removedRoutes": [
     {
+      "callerAudit": "no match",
+      "method": "POST",
+      "path": "/api/v1/projects/example/agents/quick"
+    },
+    {
+      "callerAudit": "no match",
+      "method": "POST",
+      "path": "/api/v1/agents/example/agents/quick"
+    },
+    {
+      "callerAudit": "no match",
+      "method": "POST",
+      "path": "/api/v1/agents/example/wake"
+    },
+    {
+      "callerAudit": "no match",
+      "method": "POST",
+      "path": "/api/v1/agents/example/message"
+    },
+    {
+      "callerAudit": "no match",
       "method": "GET",
-      "path": "/api/v1/status",
-      "callerAudit": "no match"
+      "path": "/api/v1/group-projects"
     },
     {
-      "method": "POST",
-      "path": "/api/v1/projects/example/agents/quick",
-      "callerAudit": "no match"
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/agents/example/agents/quick",
-      "callerAudit": "no match"
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/agents/example/wake",
-      "callerAudit": "no match"
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/agents/example/message",
-      "callerAudit": "no match"
-    },
-    {
+      "callerAudit": "no match",
       "method": "GET",
-      "path": "/api/v1/group-projects",
-      "callerAudit": "no match"
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/group-projects/example/members",
-      "callerAudit": "no match"
+      "path": "/api/v1/group-projects/example/members"
     }
   ],
-  "legacyReplay": "retained; compatibility decision deferred"
+  "retainedRoutes": [
+    {
+      "caller": "Clubhouse-Go AnnexTransport.read(.status), constructed from path components; TransportFailureModeTests also calls it",
+      "method": "GET",
+      "path": "/api/v1/status",
+      "refs": [
+        "main",
+        "v2.0.0-beta.1",
+        "v2.0.0-beta.2",
+        "v2.0.0-beta.3",
+        "v2.0.0-beta.4"
+      ]
+    }
+  ],
+  "version": 1
 });
 
 

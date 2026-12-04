@@ -3272,6 +3272,25 @@ async function handleAnnexStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   sendJson(ctx.res, 200, getAnnexStatus({ debug: query.get('debug') === '1' }));
 }
 
+
+
+async function handleStatusRoute(ctx: AnnexRouteContext): Promise<void> {
+  const { res } = ctx;
+  const settings = annexSettings.getSettings();
+  const projects = await projectStore.list();
+  let agentCount = 0;
+  for (const p of projects) {
+    const durables = await agentConfig.listDurable(p.path);
+    agentCount += durables.filter((d) => !isDisposedAgent(d)).length;
+  }
+  sendJson(res, 200, {
+    version: '1',
+    deviceName: settings.deviceName,
+    agentCount,
+    orchestratorCount: getAvailableOrchestrators().length,
+  });
+}
+
 async function handleProjectsRoute(ctx: AnnexRouteContext): Promise<void> {
   sendJson(ctx.res, 200, await projectStore.list());
 }
@@ -7468,6 +7487,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/marketplace\/operations$/, handler: handleMarketplaceRoute },
   { method: 'GET', pattern: /^\/api\/v1\/identity$/, handler: handleIdentityRoute },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/status(\?.*)?$/, handler: handleAnnexStatusRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/status$/, handler: handleStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects$/, handler: handleProjectsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents$/, handler: handleProjectAgentsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/runtime$/, handler: handleAgentRuntimeRoute },
