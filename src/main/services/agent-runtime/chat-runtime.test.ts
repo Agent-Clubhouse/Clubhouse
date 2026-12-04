@@ -699,8 +699,11 @@ describe('held message diagnostics (#3297)', () => {
     const { runtime, driver } = await running();
     const replaced = vi.fn();
     await runtime.sendMessage('old', { source: 'action', actionQueue: { actionId: 'a', onSettled: replaced } });
+    // Codex reports the thread idle before turn/completed. The turn is still
+    // open, so the runtime stays running until the turn ends (#4357).
     driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
     await flush();
+    expect(runtime.getState()).toBe('running');
     const latest = await runtime.sendMessage('latest', { source: 'action', actionQueue: { actionId: 'a', latestOnly: true } });
     expect(latest.delivery).toBe('queued');
     expect(replaced).toHaveBeenCalledExactlyOnceWith('replaced');
@@ -1577,6 +1580,47 @@ describe('ChatAgentRuntime', () => {
     await flush();
     expect(plain.last.closed).toBe(true);
     expect(b.onEnded).toHaveBeenCalledWith('stopped', 0);
+  });
+
+  it('routes a driver session_state through setState, telling listeners and writing it once (#4357)', async () => {
+    const driver = new FakeChatDriver('codex_app_server', 'codex');
+    const { runtime } = makeRuntime(driver);
+    const states: string[] = [];
+    runtime.onStateChange((state) => states.push(state));
+    await runtime.start();
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+    driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });
+    await flush();
+    expect(runtime.getState()).toBe('waiting_input');
+    expect(states.at(-1)).toBe('waiting_input');
+    expect(transcript.filter((e) => e.type === 'session_state' && e.data.state === 'waiting_input')).toHaveLength(1);
+    // An early idle while the turn is open is not applied; the turn's end sets it.
+    driver.last.emit({ type: 'session_state', data: { state: 'running' } });
+    driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+    await flush();
+    expect(runtime.getState()).toBe('running');
+    driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
+    await flush();
+    expect(runtime.getState()).toBe('idle');
+    expect(states.slice(-3)).toEqual(['waiting_input', 'running', 'idle']);
+    await runtime.stop();
+  });
+
+  it('idle-sleeps after a driver error state clears to idle outside a turn (#4357)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const driver = new FakeChatDriver('codex_app_server', 'codex');
+    const { runtime, onEnded } = makeRuntime(driver, { idleTimeoutMs: 60_000 });
+    await runtime.start();
+    driver.last.emit({ type: 'session_state', data: { state: 'error' } });
+    await flush();
+    expect(runtime.getState()).toBe('error');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onEnded).not.toHaveBeenCalled();
+    driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flush();
+    expect(onEnded).toHaveBeenCalledWith('idle_timeout', 0);
   });
 
   it('ends a crash as one, with the CLI exit code the driver reported (#4357)', async () => {

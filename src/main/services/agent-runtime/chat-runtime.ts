@@ -443,6 +443,10 @@ export class ChatAgentRuntime implements AgentRuntime {
           reported = draft.data;
           continue;
         }
+        if (draft.type === 'session_state') {
+          await this.applyDriverState(draft.data.state);
+          continue;
+        }
         if (this.isEchoedAnswer(draft)) continue;
         await this.observe(draft);
         if (this.session !== session) break;
@@ -564,9 +568,6 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (draft.data.status === 'completed' || draft.data.status === 'failed' || draft.data.status === 'cancelled') {
           this.inFlightTools.delete(draft.data.toolCallId);
         }
-        break;
-      case 'session_state':
-        this.state = draft.data.state;
         break;
       case 'mode_changed':
         // The ceiling for this agent's helpers follows its live level (#2228).
@@ -1512,6 +1513,22 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.detailsRecorder?.replaceNativeSession(id, this.displayRunId);
     this.nativeSessionId = id;
     this.opts.onNativeSessionId?.(id);
+  }
+
+  /**
+   * A driver's own report of the session state (Codex thread status). It goes
+   * through setState, so listeners hear it and the runtime writes the one
+   * session_state (#4357). An 'idle' while a turn is open is early: Codex
+   * reports the thread idle before turn/completed, and the turn's end is what
+   * sets idle, drains the queue and arms the idle timer. Until then the state
+   * stays as it is, so input still queues behind the turn.
+   */
+  private async applyDriverState(state: ChatSessionState): Promise<void> {
+    if (state === 'idle' && this.turnId !== undefined) return;
+    const changed = this.state !== state;
+    await this.setState(state);
+    // Idle outside a turn (recovered from an error, say): count from now.
+    if (changed && this.state === 'idle') this.armIdleTimer();
   }
 
   private async setState(state: ChatSessionState): Promise<void> {
