@@ -74,7 +74,7 @@ export function sessionModelLine(
  * doesn't look like a change is waiting.
  */
 export function pendingContextChoice(saved: string | undefined, limits: ContextLimits | null | undefined): string | null {
-  if (!saved) return null;
+  if (!saved || !/^\d+$/.test(saved)) return null;
   const tokens = Number(saved);
   if (tokens > 0 && limits?.effectiveTokens === tokens) return null;
   return formatContextChoice(saved);
@@ -89,4 +89,12 @@ export function contextSummary(limits: ContextLimits | null | undefined, usageSi
     limits?.compactAtTokens ? `compacts at ${formatContextTokens(limits.compactAtTokens)}` : null,
     limits?.reservedTokens ? `${formatContextTokens(limits.reservedTokens)} in reserve` : null,
   ].filter(Boolean).join(', ');
+}
+
+/** Named tiers need provider evidence; a numeric runtime limit alone is insufficient. */
+export function contextStatusLine(now: string | null, saved: string | undefined, limits?: ContextLimits | null): string | null {
+  if (saved && !/^\d+$/.test(saved)) {
+    return [now, `Saved: ${formatContextChoice(saved)} (activation unknown)`].filter(Boolean).join('. ');
+  }
+  return nowAndNextStart(now, pendingContextChoice(saved, limits));
 }

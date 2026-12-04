@@ -476,6 +476,38 @@ describe('remote full Details host evidence', () => {
     fireEvent.click(screen.getByTestId('details-card-skills-mcp-toggle'));
     expect(screen.getByText('host-skill')).toBeInTheDocument();
   });
+  it('loads initially, retains values and disclosure focus across coalesced refreshes, and ignores turn churn', async () => {
+    let finish!: (value: unknown) => void;
+    const value = fixture();
+    value.cards.find((c) => c.id === 'settings')!.notes = ['Host metadata observed at the field observation time.'];
+    read.mockResolvedValue({ status: 'ok', value });
+    const chat = createChatViewState(agent.id);
+    const view = render(<AgentDetails agent={agent} chat={chat} />);
+    expect(screen.getByTestId('remote-details-freshness')).toHaveTextContent('Loading details');
+    await waitFor(() => expect(screen.getByTestId('details-setting-cli')).toHaveTextContent('Host CLI'));
+    const count = read.mock.calls.length;
+    view.rerender(<AgentDetails agent={agent} chat={{ ...chat, turnId: 'new-turn' }} />);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(read).toHaveBeenCalledTimes(count);
+    read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    act(() => { satellite(); satellite(); satellite(); });
+    expect(screen.getByTestId('details-setting-cli')).toHaveTextContent('Host CLI');
+    expect(screen.getByTestId('remote-details-freshness')).not.toHaveTextContent('Loading');
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(count + 1));
+    expect(screen.getByTestId('details-setting-cli')).toHaveTextContent('Host CLI');
+    await act(async () => finish({ status: 'ok', value }));
+    const settings = screen.getByTestId('details-card-settings');
+    const buttons = within(settings).getAllByRole('button', { name: 'Details', expanded: false });
+    const button = buttons[buttons.length - 1];
+    button.focus();
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Host metadata observed at the field observation time.')).toBeVisible();
+    act(() => satellite());
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(count + 2));
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+  });
   it('invalidates results on snapshot loss/offline and ignores a late previous-host result', async () => {
     let finish!: (value: unknown) => void;
     read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
@@ -655,7 +687,11 @@ describe('selected host outgoing Connections consumer', () => {
     await screen.findByText('Recorded connection to SELECTED_HOST_WIRE');
     if (mode === 'offline') act(() => satellite({ state: 'disconnected' }));
     if (mode === 'snapshot-unavailable') act(() => satellite({ snapshotUnavailable: true }));
-    if (mode === 'denied') { read.mockResolvedValue({ status: 'forbidden' }); act(() => satellite()); }
+    if (mode === 'denied') {
+      read.mockResolvedValue({ status: 'forbidden' }); act(() => satellite());
+      // An ordinary snapshot refresh retains values until the host returns its refusal.
+      await waitFor(() => expect(screen.queryByText(/SELECTED_HOST_WIRE/)).not.toBeInTheDocument());
+    }
     if (mode === 'dispatcher-role') act(() => satellite({ snapshot: { dispatcher: { agent: { id: 'a1' } } } }));
     if (mode === 'quick-role') view.rerender(<AgentDetails agent={{ ...agent, kind: 'quick' }} />);
     expect(screen.queryByText(/SELECTED_HOST_WIRE/)).not.toBeInTheDocument();

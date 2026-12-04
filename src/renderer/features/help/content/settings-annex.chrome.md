@@ -41,6 +41,12 @@ Once another computer is paired, **Show** at the top of the sidebar narrows it t
 
 Projects on another computer are named with that computer, such as "api on studio-mac". In **Needs you**, an item from another computer says which one. Permission prompts from its agents are answered where you are.
 
+## Files on another computer
+
+You can browse and edit a remote project's files in Clubhouse. Ordinary remote writes are limited to 512 KiB. Larger saves use a separate path with an 8 MiB maximum. File review and preview are limited to 64 MiB. Opening a file from another computer in your local external editor is not supported.
+
+Large saves over 512 KiB work for eligible files on macOS, Linux and Windows. Clubhouse refuses a large save if the target is not a regular file, the file or path is linked or unusual, the filesystem lacks the native support needed, access is denied, or the required native component is missing. Other file permissions and metadata can also prevent a save. If a large save is refused, the host file stays unchanged and your draft remains open.
+
 ## Linking projects
 
 When the same repository is open on two of your computers, the sidebar suggests linking them, with **Link** or **Keep separate**. Linked projects show as one project, and pinning or marking one inactive applies to every copy. Manage links under **Linked projects** in the project's settings, with **Link**, **Unlink** and **Link with another project**.

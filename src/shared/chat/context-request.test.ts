@@ -18,3 +18,12 @@ describe('Context request evidence', () => {
     expect(isContextRequest({ ...request, configuredModel: undefined })).toBe(false);
   });
 });
+
+it('confirms a tier only from a unique catalog token mapping and matching launch request', () => {
+  const options = { configurable: true, kind: 'tier', choices: [{ id: 'long_context', tokens: 200000 }] } as import('../context-window').ContextWindowOptions;
+  expect(contextRequestState('long_context', 'm', 'm', request, options, 200000)).toBe('active');
+  expect(contextRequestState('long_context', 'm', 'm', request, options, 100000)).toBe('not confirmed');
+  expect(contextRequestState('long_context', 'm', 'm', request, null, 200000)).toBe('not confirmed');
+  const ambiguous = { ...options, choices: [{ id: 'long_context', tokens: 200000 }, { id: 'standard', tokens: 200000 }] } as import('../context-window').ContextWindowOptions;
+  expect(contextRequestState('long_context', 'm', 'm', request, ambiguous, 200000)).toBe('not confirmed');
+});
