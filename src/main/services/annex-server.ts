@@ -8246,11 +8246,12 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       const mutation = payload.mutation as Record<string, unknown>;
       if (!canvasId || !mutation) break;
 
-      // Forward to renderer for in-memory sync (best-effort)
-      broadcastToAllWindows(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
-
-      // Server-side: read → apply → write → broadcast
-      applyCanvasMutationServerSide(projectId, canvasId, mutation).then(() => {
+      // Server-side: read → apply → write → broadcast. The local renderer is synced only once the
+      // mutation is accepted: committed here, or (nothing written here, e.g. an app canvas) still
+      // allowed now, after the awaits. A refused mutation never reaches the renderer.
+      applyCanvasMutationServerSide(projectId, canvasId, mutation, controlFence(ws)).then((outcome) => {
+        if (outcome === 'not_written' && !controlStillAllowed(ws)) throw new Error('authorization_revoked');
+        broadcastToAllWindows(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
         broadcastSnapshotRefresh();
       }).catch((err) => {
         const message = err instanceof Error ? err.message : 'canvas_mutation_failed';
@@ -8274,11 +8275,14 @@ function handleWsMessage(ws: WebSocket, data: string): void {
           safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'project_not_found' } }));
           return;
         }
-        agentConfig.reorderDurable(project.path, orderedIds).then(() => {
+        // Access is checked again inside the reorder, after its read and right before the new
+        // order is accepted: nothing is reordered for a controller that lost its access meanwhile.
+        agentConfig.reorderDurable(project.path, orderedIds, controlFence(ws)).then(() => {
           broadcastSnapshotRefresh();
           safeSend(ws, JSON.stringify({ type: 'agent:reorder:ack', payload: { projectId } }));
-        }).catch(() => {
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'reorder_failed' } }));
+        }).catch((err) => {
+          const revoked = err instanceof Error && err.message === 'authorization_revoked';
+          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: revoked ? 'authorization_revoked' : 'reorder_failed' } }));
         });
       }).catch((err) => {
         appLog('core:annex', 'error', 'agent:reorder lookup failed', {
@@ -9644,9 +9648,10 @@ async function applyCanvasMutationServerSide(
   projectId: string,
   canvasId: string,
   mutation: Record<string, unknown>,
-): Promise<void> {
+  beforeCommit?: () => void,
+): Promise<'committed' | 'not_written'> {
   const project = await findProjectById(projectId);
-  if (!project) return;
+  if (!project) return 'not_written';
 
   // Read current canvas state
   const raw = await readPluginStorageKey({
@@ -9700,7 +9705,7 @@ async function applyCanvasMutationServerSide(
     default: {
       // View-level mutations — find the target canvas
       const canvas = canvases.find((c) => c.id === canvasId);
-      if (!canvas) return;
+      if (!canvas) return 'not_written';
 
       switch (type) {
         case 'addView': {
@@ -9805,14 +9810,17 @@ async function applyCanvasMutationServerSide(
     }
   }
 
-  // Write updated state back to plugin storage
+  // One commit point: access is checked inside the storage write, after its queue and preparation,
+  // right before the first byte. Nothing is written for a controller that lost access meanwhile.
+  // Once the canvas list is written the mutation is accepted, so the active-canvas write that
+  // follows completes it rather than leaving the two keys torn.
   await writePluginStorageKey({
     pluginId: 'canvas',
     scope: 'project-local',
     key: 'canvas-instances',
     value: canvases,
     projectPath: project.path,
-  });
+  }, { beforeCommit });
   await writePluginStorageKey({
     pluginId: 'canvas',
     scope: 'project-local',
@@ -9836,6 +9844,7 @@ async function applyCanvasMutationServerSide(
       activeCanvasId,
     });
   }
+  return 'committed';
 }
 
 /** Broadcast canvas state update to all connected controller clients. */

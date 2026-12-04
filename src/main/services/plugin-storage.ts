@@ -182,15 +182,18 @@ export async function readKey(req: PluginStorageReadRequest): Promise<unknown> {
   return undefined;
 }
 
-export async function writeKey(req: PluginStorageWriteRequest): Promise<void> {
+/** `beforeCommit` runs after every queue and preparation step, right before the first byte is written; throwing writes nothing. */
+export interface PluginStorageWriteOptions { beforeCommit?: () => void }
+
+export async function writeKey(req: PluginStorageWriteRequest, options?: PluginStorageWriteOptions): Promise<void> {
   if (req.pluginId === 'canvas' && isGroupProjectCanvasKey(req.key)) {
-    return withCanvasWriteBarrier(() => writeKeyWithinCanvasBarrier(req));
+    return withCanvasWriteBarrier(() => writeKeyWithinCanvasBarrier(req, options));
   }
-  await writeKeyWithinCanvasBarrier(req);
+  await writeKeyWithinCanvasBarrier(req, options);
 }
 
 /** For a deletion cascade that already holds the canvas write barrier. */
-export async function writeKeyWithinCanvasBarrier(req: PluginStorageWriteRequest): Promise<void> {
+export async function writeKeyWithinCanvasBarrier(req: PluginStorageWriteRequest, options?: PluginStorageWriteOptions): Promise<void> {
   if (req.pluginId === 'canvas' && isGroupProjectCanvasKey(req.key)) {
     const { groupProjectHost } = await import('./group-project-host');
     // Deleted here, or a dropped copy of another computer's (#3363): a stale save can't bring its card back.
@@ -208,6 +211,7 @@ export async function writeKeyWithinCanvasBarrier(req: PluginStorageWriteRequest
   // Backup first, then primary. A crash between the two leaves one intact,
   // complete copy on disk for readKey to recover from either way.
   await persist.timed('plugin_kv', async () => {
+    options?.beforeCommit?.();
     await fs.writeFile(getBackupPath(file), json, 'utf-8');
     await fs.writeFile(file, json, 'utf-8');
   });

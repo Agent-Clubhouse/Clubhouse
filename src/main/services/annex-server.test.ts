@@ -252,6 +252,7 @@ vi.mock('./agent-config', () => {
   const listDurable = vi.fn().mockReturnValue([]);
   return {
   listDurable,
+  reorderDurable: vi.fn(async () => []),
   updateDurableConfig: vi.fn(),
   peekDurableConfigsChecked: vi.fn(),
   onAgentConfigChanged: vi.fn(() => () => {}),
@@ -514,6 +515,7 @@ import * as _eventReplay from './annex-event-replay';
 import { agentRegistry } from './agent-registry';
 import * as permissionQueue from './annex-permission-queue';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
+import { IPC } from '../../shared/ipc-channels';
 import * as pluginStorage from './plugin-storage';
 import * as fileServiceModule from './file-service';
 import { generateQuickName } from '../../shared/name-generator';
@@ -5476,6 +5478,99 @@ describe('annex-server', () => {
           await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'spawn_failed' } }));
           expect(services.acted).toEqual([]);
           agentRegistry.untrack('quick-fenced-direct');
+        });
+
+        /**
+         * Models the reorder and the canvas storage write with their own awaits (the read, the
+         * write barrier and its preparation), running the caller's commit check where they do:
+         * after those awaits, right before anything is accepted.
+         */
+        function heldCommits() {
+          const committed: string[] = [];
+          let releaseReorder!: () => void;
+          let releaseStorage!: () => void;
+          const reorderHeld = new Promise<void>((resolve) => { releaseReorder = resolve; });
+          const storageHeld = new Promise<void>((resolve) => { releaseStorage = resolve; });
+          vi.mocked(agentConfigModule.reorderDurable).mockImplementation((async (_path: string, ids: string[], beforeCommit?: () => void) => {
+            await reorderHeld;
+            beforeCommit?.();
+            committed.push(`reorder:${ids.join(',')}`);
+            return [];
+          }) as never);
+          vi.mocked(pluginStorage.writeKey).mockImplementation((async (req: { key: string }, options?: { beforeCommit?: () => void }) => {
+            await storageHeld;
+            options?.beforeCommit?.();
+            committed.push(`write:${req.key}`);
+          }) as never);
+          return { committed, releaseReorder, releaseStorage };
+        }
+        afterEach(() => {
+          vi.mocked(pluginStorage.writeKey).mockReset().mockResolvedValue(undefined);
+          vi.mocked(agentConfigModule.reorderDurable).mockReset().mockResolvedValue([] as never);
+        });
+        const rendererSyncs = () => mockBroadcastToAllWindows.mock.calls.filter(([channel]) => channel === IPC.WINDOW.REQUEST_CANVAS_MUTATION);
+        const removeCanvas = { type: 'canvas:mutation', payload: { projectId: 'p', canvasId: 'c1', mutation: { type: 'removeCanvas', canvasId: 'c1' } } };
+
+        it('a controller removed while the reorder reads its agents: nothing is reordered', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const held = heldCommits();
+          ws.emit('message', JSON.stringify({ type: 'agent:reorder', payload: { projectId: 'p', orderedIds: ['b', 'a'] } }));
+          await vi.waitFor(() => expect(agentConfigModule.reorderDurable).toHaveBeenCalled());
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          held.releaseReorder();
+          await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'authorization_revoked' } }));
+          expect(held.committed).toEqual([]);
+        });
+
+        it('a controller removed while the canvas write waits for storage: nothing is written and the renderer is not synced', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const held = heldCommits();
+          mockBroadcastToAllWindows.mockClear();
+          ws.emit('message', JSON.stringify(removeCanvas));
+          await vi.waitFor(() => expect(pluginStorage.writeKey).toHaveBeenCalled());
+          expect(rendererSyncs()).toEqual([]);
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          held.releaseStorage();
+          await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'canvas:mutation:error', payload: { message: 'authorization_revoked' } }));
+          expect(held.committed).toEqual([]);
+          expect(rendererSyncs()).toEqual([]);
+        });
+
+        it('a canvas mutation whose canvas list was written completes its active canvas too, and then syncs the renderer', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const committed: string[] = [];
+          let releaseSecond!: () => void;
+          const secondHeld = new Promise<void>((resolve) => { releaseSecond = resolve; });
+          vi.mocked(pluginStorage.writeKey).mockImplementation((async (req: { key: string }, options?: { beforeCommit?: () => void }) => {
+            if (req.key === 'canvas-active-id') await secondHeld;
+            options?.beforeCommit?.();
+            committed.push(req.key);
+          }) as never);
+          mockBroadcastToAllWindows.mockClear();
+          ws.emit('message', JSON.stringify(removeCanvas));
+          await vi.waitFor(() => expect(committed).toEqual(['canvas-instances']));
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          releaseSecond();
+          await vi.waitFor(() => expect(committed).toEqual(['canvas-instances', 'canvas-active-id']));
+          await vi.waitFor(() => expect(rendererSyncs()).toHaveLength(1));
+        });
+
+        it('a direct controller that only disconnected: the reorder and the canvas write still complete, as before', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const held = heldCommits();
+          mockBroadcastToAllWindows.mockClear();
+          ws.emit('message', JSON.stringify({ type: 'agent:reorder', payload: { projectId: 'p', orderedIds: ['b', 'a'] } }));
+          ws.emit('message', JSON.stringify(removeCanvas));
+          await vi.waitFor(() => expect(pluginStorage.writeKey).toHaveBeenCalled());
+          ws.readyState = 3;
+          held.releaseReorder();
+          held.releaseStorage();
+          await vi.waitFor(() => expect(held.committed).toEqual(expect.arrayContaining(['reorder:b,a', 'write:canvas-instances', 'write:canvas-active-id'])));
+          await vi.waitFor(() => expect(rendererSyncs()).toHaveLength(1));
         });
 
         it('a direct controller that only disconnected: the stop and the spawn still complete, as before', async () => {
@@ -13661,7 +13756,7 @@ describe('annex-server', () => {
       // agent:reorder is the last case before the closing brace
       const block = source.slice(
         source.indexOf("case 'agent:reorder':"),
-        source.indexOf("case 'agent:reorder':") + 1000,
+        source.indexOf("case 'agent:reorder':") + 1500,
       );
       expect(block).toContain('findProjectById');
       expect(block).toContain('.catch(');
