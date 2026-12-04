@@ -116,15 +116,15 @@ export function registerGroupProjectHandlers(): void {
     const window = humanRoleWindow(event);
     return humanGroupRoles.read(`local:${window.nonce}`, id as string, window.current);
   }));
-  ipcMain.handle(IPC.GROUP_PROJECT.GET_ROLE_OUTCOME, withValidatedArgs([stringArg(), stringArg()], (event, id, operation) => {
-    const window = humanRoleWindow(event);
-    return humanGroupRoles.outcome(`local:${window.nonce}`, id as string, operation as string, window.current);
-  }));
   ipcMain.handle(IPC.GROUP_PROJECT.SET_ROLE, async (event, raw: unknown) => {
     const window = humanRoleWindow(event);
     if (!isHumanGroupRoleChange(raw)) throw new Error('group_roles_invalid');
     return withSettingsSurface('ui', undefined, () => humanGroupRoles.submit(`local:${window.nonce}`, raw, window.current));
   });
+  ipcMain.handle(IPC.GROUP_PROJECT.GET_ROLE_OUTCOME, withValidatedArgs([stringArg(), stringArg()], (event, id, operation) => {
+    const window = humanRoleWindow(event);
+    return humanGroupRoles.outcome(`local:${window.nonce}`, id as string, operation as string, window.current);
+  }));
   ipcMain.handle(IPC.GROUP_PROJECT.SET_OWN_GRANT, withValidatedArgs(
     [stringArg(), stringArg(), stringArg()],
     async (_event, id, grant, mode) => {
