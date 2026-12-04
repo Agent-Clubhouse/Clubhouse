@@ -307,6 +307,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     message_parent: INTERNAL_WRITE,
     // Live model/limit reads may contact a provider, even if a cached call does not.
     list_models: OPEN_READ,
+    read_provider_usage: OPEN_READ,
     list_agents: INTERNAL_READ,
     inspect_helper: INTERNAL_READ,
     start_work: INTERNAL_DESTRUCTIVE,

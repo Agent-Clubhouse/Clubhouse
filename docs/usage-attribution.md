@@ -184,3 +184,34 @@ node scripts/codex-usage-summary.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [
 - **Cross-check.** The positive differences of each file's `token_count`
   running totals come out slightly under the records, about 0.8% on
   2026-11-17..23.
+
+### Asking the Dispatcher about quota (#4344)
+
+`read_provider_usage` is a local read for the enabled Dispatcher and its chat,
+using the existing `settings.app.read` app grant. `days` is 1 or 7 (default 7),
+the same UTC periods as Usage settings. No remote-machine argument is added.
+
+The tool calls `readUsageSummary` once. That service uses `readProviderQuota`,
+including Smart routing's shared five-minute cache, one in-flight read per
+provider, failure backoff and normal read budget. It does not force refresh,
+call the model catalog, change routing, add credential reads, or add polling.
+A normal cache miss may perform the same token-free quota read as Usage settings.
+
+The version 1 DTO exposes descriptor provider IDs, numeric local logged usage
+counts, and quota states, reasons, source and evidence `asOf`. `readAt` is the
+local summary snapshot time; it does not make old provider evidence fresh.
+The weekly window is the all-models limit. Separate model windows include Fable,
+Opus, Sonnet and Haiku when reported; unknown public model-family labels are null,
+with their numeric windows retained. No model window is invented when absent.
+Used and remaining percentages are explicit: remaining is the complement of a
+reported used percentage, not an absolute token/credit allowance or a prediction.
+A missing percent stays null even if the provider reports the limit reached.
+Reset times are provider-reported ISO times or null. Unknown, unsupported, stale,
+unreadable and unlogged values stay explicit; absent usage is never zero use.
+Local log counts are incomplete evidence, separate from provider plan utilization.
+
+Only selected numeric fields, closed enums and normalized dates are returned.
+There are no credentials, account names/IDs, arbitrary provider labels, raw
+responses, paths, role records, unknown-provider records or raw error messages.
+Output is capped at 64 KiB, with at most 20 model and 8 other windows per provider;
+`truncated` marks omitted windows. Unexpected errors return a fixed refusal.

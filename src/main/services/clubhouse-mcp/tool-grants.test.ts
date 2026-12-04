@@ -164,6 +164,7 @@ describe('tool grant declarations (#2967)', () => {
       group-project compact_agent: group_project.lead on bound; agent.reset on group_members
       group-project delete_messages: group_project.lead on bound
       group-project set_project_info: group_project.admin on bound
+      read_provider_usage: settings.app.read on app
       set_agent_context_window: agent.configure on agent_arg
       probe_capacity: device.read on app
       check_handoff: agent.read on self
