@@ -311,9 +311,13 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   const removeAgentIcon = useAgentStore((s) => s.removeAgentIcon);
   const iconDataUrl = useAgentStore((s) => s.agentIcons[agent.id]);
 
+  const renameInputFor = useRef(agent.id);
   useEffect(() => {
+    // While its rename saves, the input keeps the latest choice; the save sets it when done.
+    if (renameInputFor.current === agent.id && saves.isSaving('name')) return;
+    renameInputFor.current = agent.id;
     setRenameValue(agent.name);
-  }, [agent.name]);
+  }, [agent.id, agent.name]);
 
   const handleRenameConfirm = () => {
     const trimmed = renameValue.trim();
@@ -321,16 +325,15 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       setRenameValue(agent.name);
       return;
     }
-    if (!projectPath || (trimmed === agent.name && !saves.isSaving('name'))) return;
+    if (trimmed === agent.name && !saves.isSaving('name')) return;
     saves.save<string>('name', {
       value: trimmed,
       previous: agent.name,
       queue: true,
-      write: (name) => updateAgent(agent.id, { name }, projectPath),
+      write: (name) => updateAgent(agent.id, { name }, projectPath as string),
       isSaved: (config, name) => config.name === name,
       settle: (name, { failed, current }) => {
-        if (!failed) return;
-        patchAgent({ name });
+        if (failed) patchAgent({ name });
         if (current) setRenameValue(name);
       },
     });
@@ -351,12 +354,12 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   };
 
   const handleColorChange = (colorId: string) => {
-    if (!projectPath || (colorId === agent.color && !saves.isSaving('color'))) return;
+    if (colorId === agent.color && !saves.isSaving('color')) return;
     saves.save<string>('color', {
       value: colorId,
       previous: agent.color,
       queue: true,
-      write: (color) => updateAgent(agent.id, { color }, projectPath),
+      write: (color) => updateAgent(agent.id, { color }, projectPath as string),
       isSaved: (config, color) => config.color === color,
       settle: (color, { failed }) => { if (failed) patchAgent({ color }); },
     });
@@ -394,9 +397,8 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   const handleCropConfirm = (croppedDataUrl: string) => {
     setCropImageDataUrl(null);
-    if (!projectPath) return;
     saveIconField(
-      () => saveAgentIcon(agent.id, projectPath, croppedDataUrl),
+      () => saveAgentIcon(agent.id, projectPath as string, croppedDataUrl),
       // Every upload gets a file name of its own.
       (config) => !!config.icon && config.icon !== agent.icon,
     );
@@ -407,17 +409,15 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   };
 
   const handleRemoveIcon = () => {
-    if (!projectPath) return;
-    saveIconField(() => removeAgentIcon(agent.id, projectPath), (config) => !config.icon);
+    saveIconField(() => removeAgentIcon(agent.id, projectPath as string), (config) => !config.icon);
   };
 
   const handleEmojiSelect = (emoji: string) => {
-    if (!projectPath) return;
     saveIconField(async () => {
-      await updateAgent(agent.id, { emoji }, projectPath);
+      await updateAgent(agent.id, { emoji }, projectPath as string);
       // Clear image icon since emoji takes precedence
       if (agent.icon) {
-        await removeAgentIcon(agent.id, projectPath).catch(() => {
+        await removeAgentIcon(agent.id, projectPath as string).catch(() => {
           // telemetry-exempt: main cleared the image with the emoji, and the read-back checks both.
         });
       }
@@ -425,8 +425,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   };
 
   const handleRemoveEmoji = () => {
-    if (!projectPath) return;
-    saveIconField(() => updateAgent(agent.id, { emoji: null }, projectPath), (config) => !config.emoji);
+    saveIconField(() => updateAgent(agent.id, { emoji: null }, projectPath as string), (config) => !config.emoji);
   };
 
   /** Access and the context window say how a save went, and treat a refusal as unconfirmed (#4285). */
@@ -760,6 +759,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   // Load MCP catalog and agent's current MCP state
   useEffect(() => {
     if (!projectPath) return;
+    let alive = true;
     const fresh = saves.watch();
     (async () => {
       try {
@@ -767,14 +767,16 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           window.clubhouse.project.readMcpCatalog(projectPath),
           readConfig(projectPath, agent.id),
         ]);
+        if (!alive) return;
         setMcpCatalog(catalog || []);
         if (fresh('mcpIds')) setAgentMcpIds(config?.mcpIds || []);
         if (fresh('mcpConfigs')) setAgentMcpConfigs(config?.mcpConfigs || {});
         setMcpLoaded(true);
       } catch {
-        setMcpLoaded(true);
+        if (alive) setMcpLoaded(true);
       }
     })();
+    return () => { alive = false; };
   }, [projectPath, agent.id, refreshKey]);
 
   const handleToggleMcp = (id: string) => {

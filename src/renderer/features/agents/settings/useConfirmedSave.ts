@@ -85,8 +85,13 @@ export function useConfirmedSave(projectPath: string | undefined, agentId: strin
   };
 
   const save = <T,>(field: string, request: SettingSave<T>): void => {
-    if (!projectPath) return;
     const key = keyFor(field);
+    if (!projectPath) {
+      // Nowhere to save it: the control goes back, and the row says so.
+      request.settle(request.previous, { failed: true, saved: false, current: true });
+      setStatus(key, { pending: false, failed: true, text: SAVE_REFUSED });
+      return;
+    }
     const running = writes.current.get(key);
     if (running) {
       if (request.queue) { running.next = request; request.show?.(); }
@@ -120,14 +125,14 @@ export function useConfirmedSave(projectPath: string | undefined, agentId: strin
   /**
    * Call before a read. The returned check says whether the answer may still be
    * applied to a field: not while it's being written, nor if a write started or
-   * ended since.
+   * ended since, nor once the view moved to another agent.
    */
   const watch = () => {
     const readOwner = ownerRef.current;
     const at = new Map(versions.current);
     return (field: string) => {
       const key = `${readOwner}\n${field}`;
-      return !writes.current.has(key) && versions.current.get(key) === at.get(key);
+      return ownerRef.current === readOwner && !writes.current.has(key) && versions.current.get(key) === at.get(key);
     };
   };
 

@@ -241,6 +241,20 @@ describe('a settings save that goes through (#4352)', () => {
   });
 });
 
+describe('an agent whose project isn’t in the store (#4352)', () => {
+  const unplaced = rows.filter((row) => ['model', 'custom model', 'access', 'name', 'color'].includes(row.row));
+
+  it.each(unplaced)('$row: says the choice wasn’t saved', async ({ choose, confirmed }) => {
+    useProjectStore.setState({ projects: [{ id: 'proj-2', name: 'other', path: '/other' }], activeProjectId: 'proj-2' });
+    await open({}, { access: 'ask' });
+    await choose();
+    await settle();
+    confirmed();
+    expect(screen.getByText(SAVE_REFUSED)).toBeInTheDocument();
+    expect(Object.values(writes()).every((write) => write.mock.calls.length === 0)).toBe(true);
+  });
+});
+
 describe('choices made while one is saving (#4352)', () => {
   /** Holds the next write until it's let through or refused. */
   function holdNextWrite() {
@@ -317,6 +331,46 @@ describe('choices made while one is saving (#4352)', () => {
     await act(async () => answer());
     await settle();
     expect(access()).toHaveValue('auto');
+  });
+
+  it('keeps the latest name in the input while an earlier one lands', async () => {
+    await open();
+    const held: Array<() => void> = [];
+    vi.mocked(window.clubhouse.agent.updateDurable).mockImplementation((_path, _id, updates) => new Promise<void>((resolve) => {
+      held.push(() => { apply(updates); resolve(); });
+    }));
+    const input = screen.getByLabelText('Name');
+    for (const name of ['second-name', 'third-name']) { change(input, name); fireEvent.blur(input); }
+    await act(async () => held[0]());
+    await settle();
+    expect(held).toHaveLength(2);
+    expect(stored().name).toBe('second-name');
+    expect(input).toHaveValue('third-name');
+    await act(async () => held[1]());
+    await settle();
+    expect(stored().name).toBe('third-name');
+    expect(input).toHaveValue('third-name');
+  });
+
+  it('doesn’t let a slow read for one agent land in another’s MCP servers', async () => {
+    const other = { ...agent, id: 'agent-2', name: 'quiet-otter' };
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => { answer = resolve; });
+    window.clubhouse.agent.getDurableConfig = vi.fn(async (_path: string, id: string) => {
+      if (id === other.id) return { id, mcpIds: ['db'] } as never;
+      await slow;
+      return { ...initial, mcpIds: ['fs'] } as never;
+    });
+    useAgentStore.setState({ agents: { [agent.id]: agent }, agentSettingsOpenFor: agent.id, agentIcons: {} });
+    render(<Panel />);
+    await settle();
+    act(() => useAgentStore.setState({ agents: { [agent.id]: other as Agent } }));
+    await settle();
+    expect(checkbox('Database')).toBeChecked();
+    await act(async () => answer());
+    await settle();
+    expect(checkbox('Database')).toBeChecked();
+    expect(checkbox('Filesystem')).not.toBeChecked();
   });
 
   it('shows the saved choice after leaving for another agent and coming back mid-save', async () => {
