@@ -136,6 +136,8 @@ export interface CanvasState {
    * this, so the two paths can't differ. Returns what Undo needs to put it back.
    */
   removeCanvasAndConnections: (canvasId: string) => DeletedCanvas | undefined;
+  /** What removeCanvasAndConnections would take away, without changing anything: the copy saved before a deletion. */
+  snapshotDeletedCanvas: (canvasId: string) => DeletedCanvas | undefined;
   /** Put a deleted canvas back with its id, views, viewport and connection definitions. */
   restoreDeletedCanvas: (deleted: DeletedCanvas) => boolean;
   renameCanvas: (canvasId: string, name: string) => void;
@@ -1159,27 +1161,37 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       set({ canvases: filtered, activeCanvasId: newActive, ...syncDerivedState(filtered, newActive) });
     },
 
-    removeCanvasAndConnections: (canvasId) => {
+    snapshotDeletedCanvas: (canvasId) => {
       const state = get();
       const index = state.canvases.findIndex((c) => c.id === canvasId);
       if (index < 0) return undefined;
       const canvas = state.canvases[index];
+      // Saved definitions of these cards, bound or not (a sleeping agent has none bound).
+      const keys = connectionKeysForViews(canvas.views, state.wireDefinitions);
+      const wireDefinitions = state.wireDefinitions.filter((w) => keys.has(connectionKey(w)));
+      return { canvas: { ...structuredClone(canvas), selectedViewId: null }, index, wireDefinitions: structuredClone(wireDefinitions) };
+    },
+
+    removeCanvasAndConnections: (canvasId) => {
+      const deleted = get().snapshotDeletedCanvas(canvasId);
+      if (!deleted) return undefined;
       const { bindings, unbind } = useMcpBindingStore.getState();
-      const removed = new Set<string>();
-      for (const view of canvas.views) {
+      const unbound = new Set<string>();
+      for (const view of get().canvases[deleted.index].views) {
         for (const b of findBindingsForView(view, bindings)) {
-          if (removed.has(connectionKey(b))) continue;
-          removed.add(connectionKey(b));
+          if (unbound.has(connectionKey(b))) continue;
+          unbound.add(connectionKey(b));
           // Cleanup, not a wire deletion: main keeps helper wires (#2225).
           void unbind(b.agentId, b.targetId, MCP_UNBIND_CANVAS_CLEANUP);
         }
       }
-      // Saved definitions of these cards go too, bound or not (a sleeping agent has none bound).
-      for (const k of connectionKeysForViews(canvas.views, state.wireDefinitions)) removed.add(k);
-      const wireDefinitions = state.wireDefinitions.filter((w) => removed.has(connectionKey(w)));
-      if (wireDefinitions.length) set({ wireDefinitions: state.wireDefinitions.filter((w) => !removed.has(connectionKey(w))) });
+      const removed = new Set([...unbound, ...deleted.wireDefinitions.map(connectionKey)]);
+      const state = get();
+      if (state.wireDefinitions.some((w) => removed.has(connectionKey(w)))) {
+        set({ wireDefinitions: state.wireDefinitions.filter((w) => !removed.has(connectionKey(w))) });
+      }
       get().removeCanvas(canvasId);
-      return { canvas: { ...structuredClone(canvas), selectedViewId: null }, index, wireDefinitions: structuredClone(wireDefinitions) };
+      return deleted;
     },
 
     restoreDeletedCanvas: (deleted) => {

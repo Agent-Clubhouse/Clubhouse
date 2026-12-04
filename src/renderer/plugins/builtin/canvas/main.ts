@@ -2,7 +2,7 @@ import React, { useEffect, useCallback, useRef, useState } from 'react';
 import type { PluginContext, PluginAPI, PluginModule, CanvasWidgetFilter } from '../../../../shared/plugin-types';
 import type { CanvasMutation } from '../../../../shared/types';
 import type { CanvasView, CanvasViewType, AgentCanvasView } from './canvas-types';
-import { createCanvasStore, type CanvasSaveToken } from './canvas-store';
+import { createCanvasStore, type CanvasSaveToken, type DeletedCanvas } from './canvas-store';
 import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { canPlaceAgentCard, queueAgentCard, takeAgentCards, subscribeAgentCards, placeAgentCard, canvasOfView, type PendingAgentCard } from './agent-card-queue';
 import { findAgentCard } from './canvas-operations';
@@ -10,7 +10,7 @@ import { connectionKeysForViews, findBindingsForView } from './canvas-bindings';
 import { discardDeletedCanvasCopy, saveDeletedCanvasCopy } from './canvas-deleted-copies';
 import { useToastStore } from '../../../stores/toastStore';
 import { isDispatcherAgent } from '../../../features/dispatcher/dispatcherStore';
-import { CanvasTabBar } from './CanvasTabBar';
+import { CanvasTabBar, type RemoveCanvasResult } from './CanvasTabBar';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { setCanvasQueryProvider } from '../../plugin-api-canvas';
 import { broadcastCanvasState, sendRemoteCanvasMutation } from './canvas-sync';
@@ -521,37 +521,69 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     store.getState().addCanvas();
   }, [store, remoteForward]);
 
-  const handleRemoveCanvas = useCallback((canvasId: string) => {
+  /** Save the board and its definitions now instead of in 500 ms. Rejects when either write fails. */
+  const saveNow = useCallback((): Promise<unknown> => {
+    scheduleSave();
+    flushSave();
+    return flushResults.get(store) ?? Promise.resolve();
+  }, [store, scheduleSave, flushSave]);
+
+  /** This computer owns the board and has read it from disk, so what the store holds is all there is. */
+  const ownsLoadedBoard = useCallback(() => {
+    const state = store.getState();
+    return !isRemote && !isRemoteApp && state.loaded && state.dataOrigin === 'local';
+  }, [store, isRemote, isRemoteApp]);
+
+  const undoCanvasDeletion = useCallback(async (deleted: DeletedCanvas) => {
+    if (!store.getState().restoreDeletedCanvas(deleted)) return;
+    // The copy stays until the restored board and definitions are on disk.
+    try {
+      await saveNow();
+      await discardDeletedCanvasCopy(storage, deleted.canvas.id);
+    } catch (error) {
+      rendererLog('canvas', 'warn', 'Restored canvas not saved yet; its deleted copy is kept', {
+        meta: { error: error instanceof Error ? error.message : String(error) },
+      });
+    }
+  }, [store, storage, saveNow]);
+
+  const handleRemoveCanvas = useCallback(async (canvasId: string, options?: { withoutCopy?: boolean }): Promise<RemoveCanvasResult> => {
+    const snapshot = store.getState().snapshotDeletedCanvas(canvasId);
+    if (!snapshot) return 'deleted';
+    // A copy and Undo only where this computer owns the canvas, and only when there is something on it.
+    const keepCopy = ownsLoadedBoard() && snapshot.canvas.views.length > 0 && !options?.withoutCopy;
+    if (keepCopy) {
+      // The copy is on disk before anything is unbound, closed or removed. If it can't be written, nothing is deleted.
+      try {
+        await saveDeletedCanvasCopy(storage, snapshot);
+      } catch (error) {
+        rendererLog('canvas', 'error', 'Deleted canvas copy not saved; the canvas was kept', {
+          meta: { error: error instanceof Error ? error.message : String(error) },
+        });
+        return 'copy_failed';
+      }
+    }
     remoteForward({ type: 'removeCanvas', canvasId });
     // One store action unbinds and removes this canvas's connections and drops it,
     // the same one a forwarded removeCanvas runs on the owning computer.
     const deleted = store.getState().removeCanvasAndConnections(canvasId);
-    // A copy and Undo only where this computer owns the canvas, and only when there was something on it.
-    if (!deleted || isRemote || isRemoteApp || deleted.canvas.views.length === 0) return;
-    const saved = saveDeletedCanvasCopy(storage, deleted).then(() => true, (error: unknown) => {
-      rendererLog('canvas', 'error', 'Deleted canvas copy not saved', {
-        meta: { error: error instanceof Error ? error.message : String(error) },
-      });
-      return false;
-    });
+    if (!deleted || !keepCopy) return 'deleted';
     useToastStore.getState().addToast(`Deleted ${deleted.canvas.name}`, 'info', {
       label: 'Undo',
-      onClick: () => {
-        if (!store.getState().restoreDeletedCanvas(deleted)) return;
-        void saved.then((written) => written && discardDeletedCanvasCopy(storage, deleted.canvas.id)).catch(() => {
-          rendererLog('canvas', 'warn', 'Restored canvas copy not removed');
-        });
-      },
+      onClick: () => { void undoCanvasDeletion(deleted); },
     }, `canvas-deleted:${deleted.canvas.id}`);
-  }, [store, storage, remoteForward, isRemote, isRemoteApp]);
+    return 'deleted';
+  }, [store, storage, remoteForward, ownsLoadedBoard, undoCanvasDeletion]);
 
   const describeDeletion = useCallback((canvasId: string) => {
     const state = store.getState();
     const canvas = state.canvases.find((c) => c.id === canvasId);
     const keys = canvas ? connectionKeysForViews(canvas.views, bindingsRef.current) : new Set<string>();
     if (canvas) for (const key of connectionKeysForViews(canvas.views, state.wireDefinitions)) keys.add(key);
-    return { connectionCount: keys.size, canUndo: !isRemote && !isRemoteApp };
-  }, [store, isRemote, isRemoteApp]);
+    // A controller's other tabs are stubs with no cards until visited, so only an owned, loaded board can say it's empty.
+    const contentsKnown = ownsLoadedBoard();
+    return { connectionCount: keys.size, canUndo: !isRemote && !isRemoteApp, contentsKnown };
+  }, [store, isRemote, isRemoteApp, ownsLoadedBoard]);
 
   const handleRenameCanvas = useCallback((canvasId: string, name: string) => {
     remoteForward({ type: 'renameCanvas', canvasId, name });

@@ -7,17 +7,23 @@ import { PopOutIcon } from '../../../features/agents/useAgentRowActions';
 import { CanvasDeleteDialog } from './CanvasDeleteDialog';
 import { isShellTerminalView } from './canvas-bindings';
 
+/** 'copy_failed': the Undo copy couldn't be saved, so nothing was deleted. */
+export type RemoveCanvasResult = 'deleted' | 'copy_failed';
+
 interface CanvasTabBarProps {
   canvases: CanvasInstance[];
   activeCanvasId: string;
   onSelectCanvas: (canvasId: string) => void;
   onAddCanvas: () => void;
-  /** Deletes the canvas. Called at once for an empty canvas, otherwise after the user confirms. */
-  onRemoveCanvas: (canvasId: string) => void;
+  /**
+   * Deletes the canvas. Called at once for a canvas known to be empty, otherwise after the user confirms.
+   * `withoutCopy` deletes with no Undo copy, after saving one failed.
+   */
+  onRemoveCanvas: (canvasId: string, options?: { withoutCopy?: boolean }) => void | Promise<RemoveCanvasResult>;
   onRenameCanvas: (canvasId: string, name: string) => void;
   onPopOutCanvas?: (canvasId: string, canvasName: string) => void;
   /** What deleting this canvas also removes, and whether it can be undone here. */
-  describeDeletion?: (canvasId: string) => { connectionCount: number; canUndo: boolean };
+  describeDeletion?: (canvasId: string) => { connectionCount: number; canUndo: boolean; contentsKnown?: boolean };
 }
 
 const PlusIcon = (
@@ -43,11 +49,20 @@ export function CanvasTabBar({
 }: CanvasTabBarProps) {
   const activeCanvas = canvases.find((c) => c.id === activeCanvasId);
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<'saving' | 'copy_failed' | null>(null);
   const confirmingCanvas = confirming ? canvases.find((c) => c.id === confirming) : undefined;
   // An empty canvas has nothing to lose, so it goes in one click; anything else asks first.
+  // Only a board this computer owns and has loaded can say it's empty: a controller's other tabs are stubs with no cards.
   const requestDelete = (canvas: CanvasInstance) => {
-    if (canvas.views.length === 0) onRemoveCanvas(canvas.id);
-    else setConfirming(canvas.id);
+    if (canvas.views.length === 0 && describeDeletion?.(canvas.id).contentsKnown === true) void onRemoveCanvas(canvas.id);
+    else { setDeleting(null); setConfirming(canvas.id); }
+  };
+  const closeDialog = () => { setConfirming(null); setDeleting(null); };
+  const confirmDelete = async (canvasId: string, options?: { withoutCopy?: boolean }) => {
+    setDeleting('saving');
+    const result = await (options ? onRemoveCanvas(canvasId, options) : onRemoveCanvas(canvasId));
+    if (result === 'copy_failed') setDeleting('copy_failed');
+    else closeDialog();
   };
 
   return (
@@ -98,8 +113,12 @@ export function CanvasTabBar({
           terminalCount={confirmingCanvas.views.filter(isShellTerminalView).length}
           connectionCount={describeDeletion?.(confirmingCanvas.id).connectionCount ?? 0}
           canUndo={describeDeletion?.(confirmingCanvas.id).canUndo ?? false}
-          onCancel={() => setConfirming(null)}
-          onConfirm={() => { setConfirming(null); onRemoveCanvas(confirmingCanvas.id); }}
+          contentsKnown={describeDeletion?.(confirmingCanvas.id).contentsKnown === true}
+          busy={deleting === 'saving'}
+          copyFailed={deleting === 'copy_failed'}
+          onCancel={closeDialog}
+          onConfirm={() => { void confirmDelete(confirmingCanvas.id); }}
+          onDeleteWithoutUndo={() => { void confirmDelete(confirmingCanvas.id, { withoutCopy: true }); }}
         />
       )}
     </div>
