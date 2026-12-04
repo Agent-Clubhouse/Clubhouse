@@ -170,6 +170,56 @@ describe('the lead outbox (#3353)', () => {
     expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [{ id: 'old-id', uncertain: true }] });
   });
 
+  it.each(['attempted', 'pre-upgrade'])('makes expired %s entries uncertain and dismissable without resending them', async kind => {
+    files.set('dispatcher-lead-outbox.json', { items: Array.from({ length: LEAD_OUTBOX_MAX }, (_, i) => ({
+      id: `expired-${i}`, machine: 'laptop', text: `check this original message ${i}`,
+      queuedAt: new Date(NOW - LEAD_OUTBOX_EXPIRY_MS - 1).toISOString(),
+      ...(kind === 'attempted' ? { unsent: false, attemptEpoch: 'original-epoch' } : {}),
+    })), expired: 0, failed: null });
+    // Even while offline, expiry runs when another message is queued.
+    await expect(queueForLead('laptop', 'new message', NOW)).rejects.toThrow('20 messages');
+    expect(leadOutboxState('laptop', NOW)).toMatchObject({ waiting: 0, expired: 0, failed: expect.stringContaining('check this original message 0') });
+    expect((files.get('dispatcher-lead-outbox.json') as { items: Array<{ uncertain: boolean }> }).items.every(item => item.uncertain)).toBe(true);
+    expect(sent).toEqual([]); expect(woken).toEqual([]);
+    await dismissLeadOutboxNotice();
+    const kept = (files.get('dispatcher-lead-outbox.json') as { items: Array<{ id: string }> }).items;
+    expect(kept).toHaveLength(19);
+    expect(kept.some(item => item.id === 'expired-0')).toBe(false);
+    expect(leadOutboxState('laptop', NOW).failed).toContain('check this original message 1');
+    await queueForLead('laptop', 'new message', NOW);
+    expect(sent).toEqual([]); expect(woken).toEqual([]);
+  });
+
+  it.each(['failed', 'rejected'])('shows a saved %s outcome before uncertainty and only dismisses what was shown', async status => {
+    await queueForLead('laptop', 'uncertain first', NOW);
+    await queueForLead('laptop', 'refused instruction', NOW);
+    await queueForLead('laptop', 'uncertain second', NOW);
+    reply = command => command.text === 'refused instruction'
+      ? { status, error: { code: 'not_allowed', message: 'The lead refused this instruction.' } } : null;
+    connected = true;
+    await flushLeadOutbox('laptop', NOW);
+    expect(leadOutboxState('laptop').failed).toBe('The lead refused this instruction.');
+    await dismissLeadOutboxNotice();
+    expect(leadOutboxState('laptop').failed).toContain('“uncertain first” may have been delivered');
+    expect((files.get('dispatcher-lead-outbox.json') as { items: unknown[] }).items).toHaveLength(2);
+    await dismissLeadOutboxNotice();
+    expect(leadOutboxState('laptop').failed).toContain('“uncertain second” may have been delivered');
+    expect((files.get('dispatcher-lead-outbox.json') as { items: unknown[] }).items).toHaveLength(1);
+    await dismissLeadOutboxNotice();
+    expect(leadOutboxState('laptop').failed).toBeNull();
+  });
+
+  it('bounds and normalizes the uncertain message preview', async () => {
+    await queueForLead('laptop', `first\n  words ${'x'.repeat(200)}`, NOW);
+    connected = true; loseReply = true;
+    await flushLeadOutbox('laptop', NOW);
+    const notice = leadOutboxState('laptop').failed!;
+    expect(notice).toContain('“first words ');
+    expect(notice).toContain('…” may have been delivered');
+    expect(notice).not.toContain('\n');
+    expect(notice.length).toBeLessThan(210);
+  });
+
   it('waits while the lead’s Dispatcher is off there', async () => {
     await queueForLead('laptop', 'hello', NOW);
     connected = true; agentId = undefined;

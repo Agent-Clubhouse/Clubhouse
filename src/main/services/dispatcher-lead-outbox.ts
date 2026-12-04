@@ -82,22 +82,50 @@ async function save(next: OutboxFile): Promise<void> {
   }
 }
 
-/** Drops what has waited too long, counting it. */
+/** Only unsent messages expire away. An attempted or legacy message needs a dismissable notice. */
 async function expire(now: number): Promise<OutboxFile> {
   const file = read();
-  const kept = file.items.filter((item) => item.failure || item.uncertain || item.attemptEpoch || item.unsent !== true || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
-  if (kept.length === file.items.length) return file;
-  const next = { ...file, items: kept, expired: file.expired + file.items.length - kept.length };
+  let changed = false;
+  const kept = file.items.flatMap(item => {
+    if (item.failure || item.uncertain || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS) return [item];
+    changed = true;
+    return item.attemptEpoch || item.unsent !== true ? [{ ...item, uncertain: true }] : [];
+  });
+  if (!changed) return file;
+  const dropped = file.items.length - kept.length;
+  const next = { ...file, items: kept, expired: file.expired + dropped };
   await save(next);
-  appLog('core:dispatcher', 'info', 'Messages for the lead Dispatcher expired', { meta: { count: file.items.length - kept.length } });
+  if (dropped) appLog('core:dispatcher', 'info', 'Messages for the lead Dispatcher expired', { meta: { count: dropped } });
   return next;
+}
+
+function isUncertain(item: Waiting, now: number): boolean {
+  return !item.failure && (item.uncertain === true || (now - Date.parse(item.queuedAt) >= LEAD_OUTBOX_EXPIRY_MS && (!!item.attemptEpoch || item.unsent !== true)));
+}
+
+/** Saved refusals and failures come first; uncertainty is a separate dismissal. */
+function savedFailure(file: OutboxFile): string | null {
+  const messages = new Set<string>();
+  if (file.failed && file.failed !== UNCERTAIN) messages.add(file.failed);
+  for (const item of file.items) {
+    if (item.failure) messages.add(item.failure.error?.message || 'The lead’s Dispatcher could not deliver a waiting message.');
+  }
+  return [...messages].join(' ') || null;
+}
+
+function uncertainNotice(item: Waiting): string {
+  const text = item.text.replace(/\s+/g, ' ').trim();
+  const preview = text.length > 80 ? `${text.slice(0, 80)}…` : text;
+  return `The waiting message “${preview}” may have been delivered. Check the lead’s conversation before sending it again.`;
 }
 
 export function leadOutboxState(machine: string | null, now = Date.now()): LeadOutboxState {
   const file = read();
-  const live = file.items.filter((item) => !item.failure && !item.uncertain && (item.attemptEpoch || item.unsent !== true || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS));
-  const mine = machine ? live.filter((item) => item.machine === machine) : live;
-  return { waiting: mine.length, oldestAt: mine[0]?.queuedAt ?? null, expired: file.expired, failed: file.items.some(item => item.uncertain) ? UNCERTAIN : file.failed === UNCERTAIN ? null : file.failed };
+  const live = file.items.filter(item => !item.failure && !isUncertain(item, now) && now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
+  const mine = machine ? live.filter(item => item.machine === machine) : live;
+  const uncertain = file.items.find(item => isUncertain(item, now));
+  return { waiting: mine.length, oldestAt: mine[0]?.queuedAt ?? null, expired: file.expired,
+    failed: savedFailure(file) ?? (uncertain ? uncertainNotice(uncertain) : null) };
 }
 
 /** A message for the lead's chat on `machine`, kept until that computer is back. */
@@ -115,11 +143,17 @@ export async function queueForLead(machine: string, text: string, now = Date.now
   return { id: item.id };
 }
 
-/** Clears the expired and refused notices once the person has seen them. */
+/** Clears the shown outcome category, leaving the next unseen notice for another dismissal. */
 export async function dismissLeadOutboxNotice(): Promise<void> {
   const file = read();
-  if (file.expired === 0 && !file.failed) return;
-  await save({ ...file, items: file.items.filter(item => !item.failure && !item.uncertain), expired: 0, failed: null });
+  if (savedFailure(file)) {
+    await save({ ...file, items: file.items.filter(item => !item.failure), expired: 0, failed: null });
+    return;
+  }
+  const uncertain = file.items.find(item => isUncertain(item, Date.now()));
+  if (uncertain || file.expired || file.failed) {
+    await save({ ...file, items: file.items.filter(item => item.id !== uncertain?.id), expired: 0, failed: null });
+  }
 }
 
 const UNCERTAIN = 'A waiting message may have been delivered. Check the lead’s conversation before sending it again.';
@@ -208,15 +242,10 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
       }
       if (receipt?.status === 'pending') { retrySoon(fp); return; }
       clearRetry(fp);
-      await save({ ...file, items: file.items.map(i => i.id === item.id ? { ...i, uncertain: true } : i), failed: UNCERTAIN });
+      await save({ ...file, items: file.items.map(i => i.id === item.id ? { ...i, uncertain: true } : i) });
       continue;
     }
   } catch (err) {
-    const file = read();
-    if (file.items.some(i => i.machine === fp && i.attemptEpoch && !i.failure && !i.uncertain)) {
-      await save({ ...file, failed: UNCERTAIN });
-      retrySoon(fp);
-    }
     // telemetry-exempt: logged; a persisted attempt is reconciled by receipt GET on the next connect.
     appLog('core:dispatcher', 'warn', 'Could not send waiting messages to the lead Dispatcher', { meta: { error: err instanceof Error ? err.message : String(err) } });
   } finally {
