@@ -2,7 +2,7 @@
  * Every settings row that saves on its own writes, reads the config back and,
  * when that doesn't confirm it, shows the last confirmed value and a line (#4352).
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent, DurableConfigUpdates } from '../../../shared/types';
 import { claudeContextWindowOptions } from '../../../shared/context-window';
@@ -77,7 +77,7 @@ async function settle() {
 async function open(config: Saved = {}, shown: Partial<Agent> = {}) {
   saved = { ...initial, ...config };
   useAgentStore.setState({ agents: { [agent.id]: { ...agent, ...shown } }, agentSettingsOpenFor: agent.id, agentIcons: shown.icon ? { [agent.id]: 'data:old' } : {} });
-  const view = render(<Panel />);
+  const view = await renderSettled(<Panel />);
   await settle();
   return view;
 }
@@ -88,9 +88,15 @@ const access = () => screen.getByLabelText('Access', { selector: '#agent-setting
 const context = () => screen.getByRole('combobox', { name: 'Working context' });
 const checkbox = (name: string) => screen.getByRole('checkbox', { name });
 const parameter = () => screen.getByPlaceholderText('Root folder');
-const openParameters = () => fireEvent.click(screen.getByRole('button', { name: 'Parameters for Filesystem' }));
-const change = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
-const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const openParameters = async () => {
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Parameters for Filesystem' })); });
+};
+const change = async (element: HTMLElement, value: string) => {
+  await act(async () => { fireEvent.change(element, { target: { value } }); });
+};
+const click = async (name: string) => {
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -131,6 +137,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+
+  cleanup();
   vi.restoreAllMocks();
   useChromeFlagStore.setState({ enabled: true });
 });
@@ -147,45 +155,49 @@ interface Row {
 }
 
 const rows: Row[] = [
-  { row: 'model', choose: () => change(model(), 'opus'), confirmed: () => { expect(model()).toHaveValue('sonnet'); expect(stored().model).toBe('sonnet'); } },
+  { row: 'model', choose: async () => (await change(model(), 'opus')), confirmed: () => { expect(model()).toHaveValue('sonnet'); expect(stored().model).toBe('sonnet'); } },
   {
     row: 'custom model',
-    choose: () => { change(model(), 'custom'); const text = screen.getByLabelText('Custom model'); change(text, 'my-model'); fireEvent.blur(text); },
+    choose: async () => { (await change(model(), 'custom')); const text = screen.getByLabelText('Custom model'); (await change(text, 'my-model')); await act(async () => { fireEvent.blur(text); }); },
     confirmed: () => { expect(model()).toHaveValue('sonnet'); expect(screen.queryByLabelText('Custom model')).not.toBeInTheDocument(); },
   },
-  { row: 'MCP toggle', choose: () => fireEvent.click(checkbox('Database')), confirmed: () => { expect(checkbox('Database')).not.toBeChecked(); expect(checkbox('Filesystem')).toBeChecked(); } },
-  { row: 'MCP parameter', choose: () => { openParameters(); change(parameter(), '/b'); }, confirmed: () => expect(parameter()).toHaveValue('/a') },
-  { row: 'view', choose: () => change(screen.getByLabelText('View'), 'chat'), confirmed: () => expect(screen.getByLabelText('View')).toHaveValue('terminal') },
-  { row: 'execution policy', choose: () => change(screen.getByLabelText('Approval policy'), ''), confirmed: () => expect(screen.getByLabelText('Approval policy')).toHaveValue('never'), refused: 'synthetic refusal' },
-  { row: 'access', choose: () => change(access(), 'auto'), confirmed: () => expect(access()).toHaveValue('ask'), refused: SAVE_UNCONFIRMED },
-  { row: 'context', choose: () => change(context(), '300000'), confirmed: () => expect(context()).toHaveValue('500000'), refused: SAVE_UNCONFIRMED },
+  { row: 'MCP toggle', choose: async () => { await act(async () => { fireEvent.click(checkbox('Database')); }); }, confirmed: () => { expect(checkbox('Database')).not.toBeChecked(); expect(checkbox('Filesystem')).toBeChecked(); } },
+  { row: 'MCP parameter', choose: async () => { (await openParameters()); (await change(parameter(), '/b')); }, confirmed: () => expect(parameter()).toHaveValue('/a') },
+  { row: 'view', choose: async () => (await change(screen.getByLabelText('View'), 'chat')), confirmed: () => expect(screen.getByLabelText('View')).toHaveValue('terminal') },
+  { row: 'execution policy', choose: async () => (await change(screen.getByLabelText('Approval policy'), '')), confirmed: () => expect(screen.getByLabelText('Approval policy')).toHaveValue('never'), refused: 'synthetic refusal' },
+  { row: 'access', choose: async () => (await change(access(), 'auto')), confirmed: () => expect(access()).toHaveValue('ask'), refused: SAVE_UNCONFIRMED },
+  { row: 'context', choose: async () => (await change(context(), '300000')), confirmed: () => expect(context()).toHaveValue('500000'), refused: SAVE_UNCONFIRMED },
   {
     row: 'name',
-    choose: () => { const name = screen.getByLabelText('Name'); change(name, 'quiet-otter'); fireEvent.blur(name); },
+    choose: async () => { const name = screen.getByLabelText('Name'); (await change(name, 'quiet-otter')); await act(async () => { fireEvent.blur(name); }); },
     confirmed: () => { expect(screen.getByLabelText('Name')).toHaveValue('bold-falcon'); expect(stored().name).toBe('bold-falcon'); },
   },
   {
     row: 'color',
-    choose: () => fireEvent.click(screen.getByRole('radio', { name: 'Emerald' })),
+    choose: async () => { await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Emerald' })); }); },
     confirmed: () => { expect(screen.getByRole('radio', { name: 'Indigo' })).toBeChecked(); expect(stored().color).toBe('indigo'); },
   },
   {
     row: 'emoji',
     config: { icon: 'old.png' }, shown: { icon: 'old.png' },
-    choose: () => { click('Emoji…'); click('Fox'); },
+    choose: async () => { (await click('Emoji…')); (await click('Fox')); },
     confirmed: () => { expect(stored().emoji).toBeUndefined(); expect(stored().icon).toBe('old.png'); expect(useAgentStore.getState().agentIcons[agent.id]).toBe('data:old'); },
   },
-  { row: 'emoji removal', config: { emoji: '🦉' }, shown: { emoji: '🦉' }, choose: () => click('Remove'), confirmed: () => expect(stored().emoji).toBe('🦉') },
+  { row: 'emoji removal', config: { emoji: '🦉' }, shown: { emoji: '🦉' }, choose: async () => (await click('Remove')), confirmed: () => expect(stored().emoji).toBe('🦉') },
   {
     row: 'image',
     config: { icon: 'old.png' }, shown: { icon: 'old.png' },
-    choose: async () => { click('Choose image…'); fireEvent.click(await screen.findByRole('button', { name: 'Use crop' })); },
+    choose: async () => {
+      await click('Choose image…');
+      const crop = await screen.findByRole('button', { name: 'Use crop' });
+      await act(async () => { fireEvent.click(crop); });
+    },
     confirmed: () => { expect(stored().icon).toBe('old.png'); expect(useAgentStore.getState().agentIcons[agent.id]).toBe('data:old'); },
   },
   {
     row: 'image removal',
     config: { icon: 'old.png' }, shown: { icon: 'old.png' },
-    choose: () => click('Remove'),
+    choose: async () => (await click('Remove')),
     confirmed: () => { expect(stored().icon).toBe('old.png'); expect(useAgentStore.getState().agentIcons[agent.id]).toBe('data:old'); },
   },
 ];
@@ -212,7 +224,7 @@ describe('a settings save that doesn’t go through (#4352)', () => {
   it('says so when the read-back itself fails', async () => {
     await open();
     window.clubhouse.agent.getDurableConfig = vi.fn().mockRejectedValue(new Error('read failed'));
-    fireEvent.click(checkbox('Database'));
+    await act(async () => { fireEvent.click(checkbox('Database')); });
     await settle();
     expect(checkbox('Database')).not.toBeChecked();
     expect(screen.getByText(SAVE_UNCONFIRMED)).toBeInTheDocument();
@@ -232,9 +244,9 @@ describe('a settings save that goes through (#4352)', () => {
   it('clears the line when a retry is confirmed', async () => {
     await open();
     vi.mocked(window.clubhouse.agent.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic refusal'));
-    change(model(), 'opus');
+    (await change(model(), 'opus'));
     await screen.findByText(SAVE_REFUSED);
-    change(model(), 'opus');
+    (await change(model(), 'opus'));
     await waitFor(() => expect(stored().model).toBe('opus'));
     expect(model()).toHaveValue('opus');
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
@@ -245,7 +257,7 @@ describe('an agent whose project isn’t in the store (#4352)', () => {
   const unplaced = rows.filter((row) => ['model', 'custom model', 'access', 'name', 'color'].includes(row.row));
 
   it.each(unplaced)('$row: says the choice wasn’t saved', async ({ choose, confirmed }) => {
-    useProjectStore.setState({ projects: [{ id: 'proj-2', name: 'other', path: '/other' }], activeProjectId: 'proj-2' });
+    await act(async () => { useProjectStore.setState({ projects: [{ id: 'proj-2', name: 'other', path: '/other' }], activeProjectId: 'proj-2' }); });
     await open({}, { access: 'ask' });
     await choose();
     await settle();
@@ -268,9 +280,9 @@ describe('choices made while one is saving (#4352)', () => {
 
   it('keeps every keystroke of a parameter and writes the latest next', async () => {
     await open();
-    openParameters();
+    (await openParameters());
     const held = holdNextWrite();
-    for (const text of ['/b', '/bc', '/bcd']) change(parameter(), text);
+    for (const text of ['/b', '/bc', '/bcd']) (await change(parameter(), text));
     expect(parameter()).toHaveValue('/bcd');
     expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1);
     await act(async () => held.resolve());
@@ -284,8 +296,8 @@ describe('choices made while one is saving (#4352)', () => {
   it('reports only the latest choice when an earlier one is refused', async () => {
     await open();
     const held = holdNextWrite();
-    fireEvent.click(checkbox('Database'));
-    fireEvent.click(checkbox('Filesystem'));
+    await act(async () => { fireEvent.click(checkbox('Database')); });
+    await act(async () => { fireEvent.click(checkbox('Filesystem')); });
     await act(async () => held.reject());
     await settle();
     expect(saved.mcpIds).toEqual(['db']);
@@ -296,8 +308,8 @@ describe('choices made while one is saving (#4352)', () => {
   it('goes back to the last confirmed choice, not the one before the first', async () => {
     await open();
     const held = holdNextWrite();
-    change(model(), 'opus');
-    change(model(), 'default');
+    (await change(model(), 'opus'));
+    (await change(model(), 'default'));
     vi.mocked(window.clubhouse.agent.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic refusal'));
     await act(async () => held.resolve());
     await settle();
@@ -309,8 +321,8 @@ describe('choices made while one is saving (#4352)', () => {
   it('ignores a Reload’s read of a field that is still saving', async () => {
     await open();
     const held = holdNextWrite();
-    fireEvent.click(checkbox('Database'));
-    fireEvent.click(screen.getByTestId('agent-settings-reload'));
+    await act(async () => { fireEvent.click(checkbox('Database')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-settings-reload')); });
     await settle();
     expect(checkbox('Database')).toBeChecked();
     await act(async () => held.resolve());
@@ -321,7 +333,7 @@ describe('choices made while one is saving (#4352)', () => {
   it('ignores a read that started during a save and answers after it', async () => {
     await open();
     const held = holdNextWrite();
-    change(access(), 'auto');
+    (await change(access(), 'auto'));
     let answer!: () => void;
     const before = { ...saved };
     vi.mocked(window.clubhouse.agent.getDurableConfig).mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(before as never); }));
@@ -340,7 +352,7 @@ describe('choices made while one is saving (#4352)', () => {
       held.push(() => { apply(updates); resolve(); });
     }));
     const input = screen.getByLabelText('Name');
-    for (const name of ['second-name', 'third-name']) { change(input, name); fireEvent.blur(input); }
+    for (const name of ['second-name', 'third-name']) { (await change(input, name)); await act(async () => { fireEvent.blur(input); }); }
     await act(async () => held[0]());
     await settle();
     expect(held).toHaveLength(2);
@@ -361,8 +373,8 @@ describe('choices made while one is saving (#4352)', () => {
       await slow;
       return { ...initial, mcpIds: ['fs'] } as never;
     });
-    useAgentStore.setState({ agents: { [agent.id]: agent }, agentSettingsOpenFor: agent.id, agentIcons: {} });
-    render(<Panel />);
+    await act(async () => { useAgentStore.setState({ agents: { [agent.id]: agent }, agentSettingsOpenFor: agent.id, agentIcons: {} }); });
+    await renderSettled(<Panel />);
     await settle();
     act(() => useAgentStore.setState({ agents: { [agent.id]: other as Agent } }));
     await settle();
@@ -376,7 +388,7 @@ describe('choices made while one is saving (#4352)', () => {
   it('shows the saved choice after leaving for another agent and coming back mid-save', async () => {
     await open();
     const held = holdNextWrite();
-    change(screen.getByLabelText('View'), 'chat');
+    (await change(screen.getByLabelText('View'), 'chat'));
     const other = { ...agent, id: 'agent-2', name: 'quiet-otter' };
     const read = window.clubhouse.agent.getDurableConfig;
     window.clubhouse.agent.getDurableConfig = vi.fn(async (path: string, id: string) => (id === other.id ? { id, runtimeMode: undefined } as never : read(path, id)));
@@ -390,3 +402,10 @@ describe('choices made while one is saving (#4352)', () => {
     expect(screen.getByLabelText('View')).toHaveValue('chat');
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

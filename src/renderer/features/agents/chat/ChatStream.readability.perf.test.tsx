@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, act } from '@testing-library/react';
 import { performance } from 'node:perf_hooks';
 import { foldChatEvents, type ChatViewState } from '../../../stores/chatStore';
 import { ChatStream } from './ChatStream';
@@ -35,12 +35,12 @@ function median(values: number[]): number {
 }
 
 describe('ChatStream on a busy transcript', () => {
-  it('keeps collapsed detail out of the mounted tree', () => {
+  it('keeps collapsed detail out of the mounted tree', async () => {
     const state = busyTranscript(400);
     const mounts: number[] = [];
     for (let run = 0; run < 3; run++) {
       const started = performance.now();
-      render(<ChatStream state={state} />);
+      await renderSettled(<ChatStream state={state} />);
       mounts.push(performance.now() - started);
       if (run < 2) cleanup();
     }
@@ -57,3 +57,10 @@ describe('ChatStream on a busy transcript', () => {
     expect(elements / turnsShown).toBeLessThan(35);
   }, 120_000);
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
