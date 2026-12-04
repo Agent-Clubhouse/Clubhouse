@@ -3864,7 +3864,12 @@ export async function createDurable(
   return handle.done;
 }
 
-export async function reorderDurable(projectPath: string, orderedIds: string[]): Promise<DurableAgentConfig[]> {
+/**
+ * `beforeCommit` runs after the read, right before the new order is accepted
+ * (the cache update in writeAgents happens synchronously after it); throwing
+ * there leaves the order unchanged.
+ */
+export async function reorderDurable(projectPath: string, orderedIds: string[], beforeCommit?: () => void): Promise<DurableAgentConfig[]> {
   const agents = await readAgents(projectPath);
   const byId = new Map(agents.map((a) => [a.id, a]));
   const result: DurableAgentConfig[] = [];
@@ -3879,6 +3884,7 @@ export async function reorderDurable(projectPath: string, orderedIds: string[]):
   for (const agent of byId.values()) {
     result.push(agent);
   }
+  beforeCommit?.();
   await writeAgents(projectPath, result);
   return result;
 }
