@@ -141,24 +141,29 @@ describe('isolated retained delete-patch artifacts (no executor or Save dialog)'
     await expect(s.read(owner, a.id, -1, 1, current)).rejects.toMatchObject({ code: 'invalid_artifact_range' });
     await expect(s.read(owner, a.id, patch.length + 1, 1, current)).rejects.toMatchObject({ code: 'invalid_artifact_range' });
   });
-  // Capacity fixtures publish and flush real artifacts; Windows can exceed the default 5 s.
+  // Capacity fixtures publish and flush real artifacts. They inject smaller caps so
+  // the same capacity logic runs on a few small artifacts instead of 16 or 256 MiB.
   it('bounds records across active-process expiry and restart without worktree lookup', async () => {
-    let s = store();
-    for (let i = 0; i < LIMIT.artifacts; i++) await s.publish(owner, { ...binding, intentId: `intent-${i}` }, patch, current);
-    await s.close(); s = store();
+    const limits = { artifacts: 4 };
+    let s = store({ limits });
+    for (let i = 0; i < limits.artifacts; i++) await s.publish(owner, { ...binding, intentId: `intent-${i}` }, patch, current);
+    await s.close(); s = store({ limits });
     await expect(s.publish(owner, binding, patch, current)).rejects.toMatchObject({ code: 'artifact_capacity' });
     clock += LIMIT.ttlMs;
     const a = await s.publish(owner, binding, patch, current);
     expect(await fs.readdir(root)).toEqual([a.id]);
   }, 30_000);
   it('enforces the total retained payload budget with cap-sized temp artifacts', async () => {
-    const s = store();
-    const bytes = Buffer.alloc(LIMIT.artifactBytes, 65);
-    for (let i = 0; i < LIMIT.diskBytes / LIMIT.artifactBytes; i++) {
+    // Same artifact-to-disk ratio as production (4 cap-sized artifacts fill the budget), at 1/1024 scale.
+    const limits = { artifactBytes: LIMIT.artifactBytes / 1024, diskBytes: LIMIT.diskBytes / 1024 };
+    const s = store({ limits });
+    const bytes = Buffer.alloc(limits.artifactBytes, 65);
+    await expect(s.publish(owner, binding, Buffer.alloc(limits.artifactBytes + 1), current)).rejects.toMatchObject({ code: 'patch_too_large_or_empty' });
+    for (let i = 0; i < limits.diskBytes / limits.artifactBytes; i++) {
       await s.publish(owner, { ...binding, intentId: `cap-${i}` }, bytes, current);
     }
     await expect(s.publish(owner, binding, patch, current)).rejects.toMatchObject({ code: 'artifact_capacity' });
-    expect((await fs.readdir(root)).length).toBe(LIMIT.diskBytes / LIMIT.artifactBytes);
+    expect((await fs.readdir(root)).length).toBe(limits.diskBytes / limits.artifactBytes);
   }, 30_000);
   it('cleans expired storage from its active timer without a status or read request', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
