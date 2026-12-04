@@ -186,6 +186,27 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     expect(settle).not.toHaveBeenCalled();
   });
 
+  it('keeps a real final report that arrives while outgoing expiry is committing', async () => {
+    const f = fixture(); const r = await f.offer(); await f.pump();
+    f.advance(FEDERATED_REQUEST_LIMITS.ttl + 24 * 60 * 60_000);
+    const update = f.a.deps.store.update;
+    let release!: () => void, entered!: () => void, held = false;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const admission = new Promise<void>(resolve => { entered = resolve; });
+    f.a.deps.store.update = async (change, current) => {
+      if (!held) { held = true; entered(); await hold; }
+      return update(change, current);
+    };
+    const expiry = f.a.api.reconcile();
+    try {
+      await admission;
+      await f.b.api.report(f.b.self.agentId, r.id, 'answered', 'Final report arrived'); await f.pump();
+      release(); await expiry;
+      expect(f.a.file().requests[0]).toMatchObject({ outcome: 'answered', reason: 'Final report arrived' });
+      expect(f.a.deps.present).not.toHaveBeenCalledWith(expect.anything(), 'failure');
+    } finally { release(); await expiry; }
+  });
+
   it('closes expired legacy work without relaxing an unrepresentable reply trace', async () => {
     const f = fixture(); const r = await f.offer(); await f.pump();
     await f.b.deps.store.update(file => { file.requests[0].cause.depth = Number.MAX_SAFE_INTEGER; });

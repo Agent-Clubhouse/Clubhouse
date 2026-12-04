@@ -648,10 +648,12 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         const noReport = request.direction === 'outgoing' && state === 'delivered' && !terminal(request.outcome)
           && d.now() >= request.expiresAt + FINAL_REPORT_GRACE_MS;
         if (state === request.delivery && !noReport) continue;
+        let expiredWithoutReport = false;
         const updated = await replace(request.id, (r) => {
           r.delivery = state;
           if (status && status.state === 'indeterminate') r.deliveryUncertain = true;
-          if (noReport) {
+          if (noReport && !terminal(r.outcome)) {
+            expiredWithoutReport = true;
             r.outcome = 'failed'; r.reason = 'No final report arrived from the other computer.'; r.noticePending = 'failure';
           } else {
             if (state === 'refused' || state === 'expired') r.noticePending = 'failure';
@@ -663,7 +665,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
           }
         });
         d.record(updated, 'crossing');
-        if (state === 'refused' || state === 'expired' || noReport) await showNotice(updated);
+        if (state === 'refused' || state === 'expired' || expiredWithoutReport) await showNotice(updated);
       }
     },
   };
