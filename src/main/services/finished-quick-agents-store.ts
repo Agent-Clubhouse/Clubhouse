@@ -44,7 +44,8 @@ function keptWhole(version: unknown, projects: unknown): boolean {
 }
 
 const store = createSettingsStore<StoredFinishedQuickAgents>(
-  FILE,
+  // Spelled out: the settings audit inventory names stores by this literal.
+  'finished-quick-agents.json',
   { version: 1, migrated: false, projects: {} },
   (raw) => ({
     version: 1,
