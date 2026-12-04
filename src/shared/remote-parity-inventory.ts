@@ -283,6 +283,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "file:show-in-folder": {"kind":"host-only","reason":"Reveals the validated local path in this desktop\u2019s native file manager."},
   "file:mkdir": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/projects/project/files/operation"}},"reason":"Registered host route for this control; normal host validation applies."},
   "file:delete": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/projects/project/files/operation"}},"reason":"Registered host route for this control; normal host validation applies."},
+  "file:trash": {"kind":"host-only","reason":"Moves a validated local path to this desktop\u2019s system Trash; deletes on another computer stay permanent through the delete operation."},
   "file:rename": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/projects/project/files/operation"}},"reason":"Registered host route for this control; normal host validation applies."},
   "file:copy": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/projects/project/files/operation"}},"reason":"Registered host route for this control; normal host validation applies."},
   "file:stat": legacy,
