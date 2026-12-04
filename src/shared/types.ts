@@ -1311,6 +1311,14 @@ export type AnnexDeviceState = 'connected' | 'connecting' | 'offline' | 'needs-p
  * One paired device (#3057): the single list Settings is built from, whichever
  * way the pairing goes. Keyed by identity fingerprint.
  */
+/** Another computer reported that this one was removed from the Annex Network; the person here decides. */
+export interface AnnexReportedRemoval {
+  /** The reporting computer's name here, when known. */
+  reportedByName?: string;
+  /** When this computer first heard it (ISO). */
+  heardAt: string;
+}
+
 export interface AnnexDevice {
   fingerprint: string;
   alias: string;

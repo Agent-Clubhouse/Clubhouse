@@ -184,6 +184,33 @@ export function registerAnnexHandlers(): void {
     (_event, fingerprint, name) => membership.renameMember(fingerprint, name),
   ));
 
+  // Another computer said this one was removed (C1): only the person at this desktop answers, by a click
+  // in a local window. No agent tool, phone or remote route reaches these.
+  const reportedRemovalView = () => {
+    const pending = membership.reportedSelfRemoval();
+    return pending ? { ...(pending.reportedByName && { reportedByName: pending.reportedByName }), heardAt: pending.heardAt } : null;
+  };
+  let lastReportedRemoval = JSON.stringify(reportedRemovalView());
+  membership.onMembershipChanged(() => {
+    const next = JSON.stringify(reportedRemovalView());
+    if (next === lastReportedRemoval) return;
+    lastReportedRemoval = next;
+    broadcastToAllWindows(IPC.ANNEX.REPORTED_REMOVAL_CHANGED, reportedRemovalView());
+  });
+  ipcMain.handle(IPC.ANNEX.GET_REPORTED_REMOVAL, () => reportedRemovalView());
+  ipcMain.handle(IPC.ANNEX.RESOLVE_REPORTED_REMOVAL, withValidatedArgs(
+    [stringArg({ maxLength: 8 })],
+    (event, choice: string) => {
+      if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
+        throw new Error('Only this computer\'s own window can answer a reported removal');
+      }
+      if (choice !== 'leave' && choice !== 'keep') throw new Error('Choose leave or keep');
+      const done = choice === 'leave' ? membership.leaveAfterReportedRemoval() : membership.keepAfterReportedRemoval();
+      if (done) broadcastPeersChanged();
+      return done;
+    },
+  ));
+
   ipcMain.handle(IPC.ANNEX.REMOVE_DEVICE, withValidatedArgs(
     [stringArg()],
     (_event, fingerprint) => {

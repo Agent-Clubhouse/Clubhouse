@@ -289,7 +289,9 @@ describe('four desktops (#3107)', () => {
     network(['P', 'A', 'C']);
     removeOn('A', 'P');
     flush();
-    // P heard it and left; its pairing ended with it.
+    // P heard it, was asked, and chose to leave; its pairing ended with it.
+    expect(worlds.P.ended).toEqual([]);
+    expect(as('P', () => worlds.P.mod!.leaveAfterReportedRemoval())).toBe(true);
     expect(selfOf('P')).toBeUndefined();
     expect(has('C', 'P')).toBe(false);
     pairDesktops('C', 'P');
@@ -369,9 +371,13 @@ describe('four desktops (#3107)', () => {
     removeOn('A', 'P');
     // A's view, with the removal of P, reaches P.
     as('P', () => worlds.P.listener!(FPS.A, { v: 1, type: 'members', ...as('A', () => worlds.A.provider!()) }));
-    expect(worlds.P.ended.sort()).toEqual(['A', 'C']);
-    expect(has('P', 'A')).toBe(false);
-    expect(has('P', 'C')).toBe(false);
+    // Nothing ends until the person here answers; the rest of the view isn't taken in meanwhile.
+    expect(worlds.P.ended).toEqual([]);
+    expect(as('P', () => worlds.P.mod!.reportedSelfRemoval())?.reportedBy).toBe(FPS.A);
+    expect(as('P', () => worlds.P.mod!.leaveAfterReportedRemoval())).toBe(true);
+    // Leaving keeps every device saved; members wait for a fresh confirmation.
+    expect(worlds.P.ended).toEqual([]);
+    for (const n of ['A', 'C'] as Name[]) expect(as('P', () => worlds.P.peers.get(FPS[n])?.networkPending)).toBe(true);
     expect(selfOf('P')).toBeUndefined();
   });
 
@@ -380,7 +386,9 @@ describe('four desktops (#3107)', () => {
     down.add(linkKey('A', 'C'));
     removeOn('A', 'X');
     flush();
-    expect(worlds.X.ended.sort()).toEqual(['A', 'C']);
+    expect(as('X', () => worlds.X.mod!.leaveAfterReportedRemoval())).toBe(true);
+    flush();
+    expect(worlds.X.ended).toEqual([]);
     expect(worlds.C.ended).toEqual([]);
     expect(has('C', 'A')).toBe(true);
   });

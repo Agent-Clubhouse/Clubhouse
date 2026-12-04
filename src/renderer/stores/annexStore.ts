@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import type { AnnexDevice, AnnexPeerListing, AnnexSettings, AnnexStatus } from '../../shared/types';
+import type { AnnexDevice, AnnexPeerListing, AnnexReportedRemoval, AnnexSettings, AnnexStatus } from '../../shared/types';
+import { useToastStore } from './toastStore';
 
 const DEFAULT_SETTINGS: AnnexSettings = {
   enableServer: false,
@@ -40,6 +41,10 @@ interface AnnexStoreState {
   removePeer: (fingerprint: string) => Promise<void>;
   /** Every paired device, whichever way it's paired, with where it stands (#3057). */
   devices: AnnexDevice[];
+  /** Another computer reported this one removed; waiting on the person here. */
+  reportedRemoval: AnnexReportedRemoval | null;
+  loadReportedRemoval: () => Promise<void>;
+  resolveReportedRemoval: (choice: 'leave' | 'keep') => Promise<boolean>;
   loadDevices: () => Promise<void>;
   /** Removes a device and ends its connections at once, whichever way it's paired. */
   removeDevice: (fingerprint: string) => Promise<void>;
@@ -52,6 +57,7 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
   status: DEFAULT_STATUS,
   peers: [],
   devices: [],
+  reportedRemoval: null,
 
   loadSettings: async () => {
     try {
@@ -149,6 +155,25 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
     }
   },
 
+  loadReportedRemoval: async () => {
+    try {
+      set({ reportedRemoval: await window.clubhouse.annex.getReportedRemoval() ?? null });
+    } catch {
+      // telemetry-exempt: the notice arrives with the next change broadcast
+    }
+  },
+
+  resolveReportedRemoval: async (choice) => {
+    try {
+      const done = await window.clubhouse.annex.resolveReportedRemoval(choice);
+      if (done) set({ reportedRemoval: null });
+      return done;
+    } catch {
+      // telemetry-exempt: main logs the failure; the notice stays so the person can answer again
+      return false;
+    }
+  },
+
   loadDevices: async () => {
     try {
       const devices = await window.clubhouse.annex.listDevices();
@@ -171,6 +196,23 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
     }
   },
 }));
+
+/**
+ * Keep the reported removal fresh, and tell the person once when a new one
+ * arrives, wherever they are in the app; Settings > Annex Network asks.
+ */
+export function initAnnexReportedRemovalListener(): () => void {
+  let toasted: string | null = null;
+  const show = (removal: AnnexReportedRemoval | null) => {
+    useAnnexStore.setState({ reportedRemoval: removal });
+    if (!removal || removal.heardAt === toasted) return;
+    toasted = removal.heardAt;
+    const name = removal.reportedByName?.trim() || 'Another computer';
+    useToastStore.getState().addToast(`${name} reported that this computer was removed from your Annex Network. Open Settings > Annex Network to leave or keep it.`, 'info');
+  };
+  void window.clubhouse.annex.getReportedRemoval().then(show).catch(() => { /* telemetry-exempt: the next broadcast brings it */ });
+  return window.clubhouse.annex.onReportedRemovalChanged(show);
+}
 
 /** Keep `devices` fresh from main's broadcasts. */
 export function subscribeAnnexDevices(): () => void {
