@@ -1,4 +1,4 @@
-import { canonicalHash } from '../asset-catalog/planner';
+import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { nameIssues } from '../asset-catalog/validation';
 import { redactSecretValues } from '../../telemetry/diag-redaction';
 import type { ManagedPartContent, ManagedPartSummary } from '../../../shared/managed-agents-types';

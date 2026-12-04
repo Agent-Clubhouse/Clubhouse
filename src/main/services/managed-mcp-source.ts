@@ -15,7 +15,7 @@ import { builtinTemplates } from './managed-agents/builtins';
 import { managedStateDir } from './managed-agents/state-store';
 import { assetCatalogDir } from './asset-catalog/store';
 import { nameIssues } from './asset-catalog/validation';
-import { canonicalHash } from './asset-catalog/planner';
+import { canonicalHash } from './asset-catalog/canonical-hash';
 import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
 import { readManagedMcpPrimary } from './managed-mcp-primary';
 import { readTemplatePrimary } from './managed-template-files';

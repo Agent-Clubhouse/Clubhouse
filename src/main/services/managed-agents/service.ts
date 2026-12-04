@@ -14,7 +14,7 @@ import { validateExecutionPolicy } from '../../../shared/execution-policy';
 import { nameIssues } from '../asset-catalog/validation';
 import { ACCESS_LEVELS, accessLabel, isAccessLevel, withAccess } from '../../../shared/agent-access';
 import { agentAccess, getDefaultAccess, getPermissionMode } from '../free-agent-settings';
-import { canonicalHash } from '../asset-catalog/planner';
+import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { AssetCatalogError, installBuiltinAsset, removeBuiltinAsset, type AssetCatalogStore, type AssetCatalogWritePrecondition } from '../asset-catalog/store';
 import { auditChanged, auditChanges, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
 import { appLog } from '../log-service';

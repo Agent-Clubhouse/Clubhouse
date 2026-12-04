@@ -4,7 +4,7 @@ import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } fr
 import { ManagedPayloadStaging } from './managed-payload-staging';
 import { createManagedSkillSource } from './managed-skill-source';
 import { parseManagedSkillDraft } from './managed-skill-payload';
-import { canonicalHash } from './asset-catalog/planner';
+import { canonicalHash } from './asset-catalog/canonical-hash';
 import { validatePayload } from './asset-catalog/validation';
 import { isManagedPartTarget, type ManagedPartTarget, type ManagedPartResult } from '../../shared/remote-managed-parts';
 import { isRevision } from '../../shared/remote-host-operation';

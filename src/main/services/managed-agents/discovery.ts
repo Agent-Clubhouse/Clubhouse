@@ -11,7 +11,7 @@ import type { ManagedMcpContent, ManagedSkillContent } from '../../../shared/man
 import { isSafeSkillPathSegment, MAX_SKILL_PATH_CHARS } from '../../../shared/skill-paths';
 import { MAX_LISTED_SKILLS, skillsFolderOf } from '../../../shared/skills-folder';
 import { redactSecretValues } from '../../telemetry/diag-redaction';
-import { canonicalHash } from '../asset-catalog/planner';
+import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { adoptNativeMcpServer, MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_FILES, validatePayload } from '../asset-catalog/validation';
 import { envAsNames } from './agents';
 import { ManagedError } from './service';

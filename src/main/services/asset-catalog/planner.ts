@@ -12,7 +12,6 @@
  * about access, tools or policy, and the plan holds no instruction text.
  */
 
-import { createHash } from 'crypto';
 import type {
   ActivationAsset,
   ActivationPlan,
@@ -58,6 +57,7 @@ import type {
   TemplateConsumer,
   TemplateOperationalDefaults,
 } from '../../../shared/asset-catalog-types';
+import { canonicalHash } from './canonical-hash';
 import { composedBytes, MAX_COMPOSED_BYTES } from './composer';
 import {
   applyCleanUpdate,
@@ -76,22 +76,6 @@ import { collisionKey, hasOwn } from './validation';
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 export const INSTRUCTION_DESTINATION: ProjectedDestination = { kind: 'instruction-document', key: 'instructions/primary' };
-
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    return Object.fromEntries(
-      Object.keys(record).sort().filter((key) => record[key] !== undefined).map((key) => [key, canonical(record[key])]),
-    );
-  }
-  return value;
-}
-
-/** A value's hash, whatever order its keys were written in. Array order counts. */
-export function canonicalHash(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
-}
 
 export function emptyComposition(): CompositionInput {
   return {

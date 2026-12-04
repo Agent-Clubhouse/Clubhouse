@@ -13,7 +13,7 @@ import { builtinTemplates } from './managed-agents/builtins';
 import { managedStateDir } from './managed-agents/state-store';
 import { assetCatalogDir } from './asset-catalog/store';
 import { nameIssues, validatePayload } from './asset-catalog/validation';
-import { canonicalHash } from './asset-catalog/planner';
+import { canonicalHash } from './asset-catalog/canonical-hash';
 import * as config from './agent-config';
 import { HostOperationError } from './annex-host-operations';
 const fail = (code: string): never => { throw new HostOperationError(`${PREFIX}_${code}`); };

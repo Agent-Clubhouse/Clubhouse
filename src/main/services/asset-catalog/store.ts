@@ -67,9 +67,9 @@ import { pathExists } from '../fs-utils';
 import { appLog } from '../log-service';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendSettingsAudit, auditChanged, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
+import { canonicalHash } from './canonical-hash';
 import {
   acceptedRefsOf,
-  canonicalHash,
   emptyComposition,
   hasHardReference,
   instanceFingerprint,

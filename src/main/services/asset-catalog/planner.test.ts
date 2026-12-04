@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { canonicalHash } from './canonical-hash';
 import {
-  canonicalHash,
   emptyComposition,
   findSharedDestinations,
   hasHardReference,
