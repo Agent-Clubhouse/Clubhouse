@@ -269,7 +269,12 @@ export async function withLocalCausalInput<T>(target: string, task: string | und
 export async function activateLocalCausalInput(target: string, inputs: readonly FederatedRequest[]): Promise<() => Promise<void>> {
   const projected = distinct(inputs);
   const ids = [...new Set(projected.flatMap((r) => r.localWorkIds ?? []))];
-  if (!retained && !ids.length) return async () => {};
+  if (!retained && !ids.length) {
+    // Nothing here holds local work for this agent yet. Federated inputs (a direct incoming request has
+    // no local work ids) still need readable records, so they're checked without retaining a store.
+    if (projected.length && !createLocalWorkStore().readable()) { warnUnreadableOnce(); throw new Error('Local causal work records are unreadable.'); }
+    return async () => {};
+  }
   // Nothing federated to bind, and records that can't be read hold nothing to clear durably: a start
   // with no inputs goes ahead, clearing only the in-memory association. Inputs to bind still refuse below.
   if (!projected.length && !store().readable()) {

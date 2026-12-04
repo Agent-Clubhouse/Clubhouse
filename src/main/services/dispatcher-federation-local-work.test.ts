@@ -435,4 +435,19 @@ describe('unreadable local causal work records (#4359)', () => {
     expect(() => localOutputInputs('controller', 'raw-worker')).not.toThrow();
     forgetHookTurn('raw-worker');
   });
+
+  it('in a cold process, federated inputs without local work ids refuse while the records are unreadable', async () => {
+    fs.writeFileSync(ledgerFile(), '{not json');
+    _setLocalWorkStoreForTesting();
+    const direct = remote(2, 'direct');
+    expect(direct.localWorkIds).toBeUndefined();
+    await expect(activateLocalCausalInput('worker', [direct])).rejects.toThrow(/unreadable/);
+    await expect(withFederationInput(direct, () => activateLocalCausalInput('worker', [direct]))).rejects.toThrow(/unreadable/);
+    // Nothing to bind still goes ahead, and a readable (here absent) ledger keeps today's cold path.
+    await expect(activateLocalCausalInput('worker', [])).resolves.toEqual(expect.any(Function));
+    fs.rmSync(ledgerFile()); fs.rmSync(`${ledgerFile()}.unreadable`, { force: true });
+    _setLocalWorkStoreForTesting();
+    await expect(activateLocalCausalInput('worker', [direct])).resolves.toEqual(expect.any(Function));
+    expect(fs.existsSync(ledgerFile())).toBe(false);
+  });
 });
