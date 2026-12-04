@@ -1,7 +1,7 @@
 /**
  * App Initializer — one-time startup logic extracted from App.tsx.
  *
- * Loads settings, initializes the plugin system, sets up update/annex/
+ * Loads settings, initializes the plugin system, sets up the update and
  * plugin-update listeners, and handles the "What's New" check.
  *
  * All store access goes through `getState()` so none of these operations
@@ -21,7 +21,6 @@ import { useBadgeSettingsStore } from './stores/badgeSettingsStore';
 import { initBadgeSideEffects } from './stores/badgeStore';
 import { useUpdateStore } from './stores/updateStore';
 import { initUpdateListener } from './stores/updateStore';
-import { initAnnexListener } from './stores/annexStore';
 import { initPluginUpdateListener } from './stores/pluginUpdateStore';
 import { useSessionSettingsStore } from './stores/sessionSettingsStore';
 import { cleanupRemovedOnboardingState } from './removed-onboarding-cleanup';
@@ -105,9 +104,8 @@ export async function initApp(): Promise<() => void> {
   //    see the correct initial state.
   initBadgeSideEffects();
 
-  // 4. Start IPC listeners for updates, annex, and plugin updates
+  // 4. Start IPC listeners for updates and plugin updates (initAppEventBridge listens for annex status)
   cleanups.push(initUpdateListener());
-  cleanups.push(initAnnexListener());
   cleanups.push(initPluginUpdateListener());
 
   // 5. After startup (delayed): the welcome tour if it's due (#2814), and
