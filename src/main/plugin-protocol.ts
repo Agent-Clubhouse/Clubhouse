@@ -43,14 +43,37 @@ export function isPathWithinRoot(target: string, root: string): boolean {
 }
 
 /**
+ * The real path of `filePath` if it lies within `root`, otherwise null. Both
+ * sides are canonicalized: links are followed before the comparison, and a root
+ * that is itself behind a link still contains its own files. A root that can't
+ * be resolved (e.g. it doesn't exist) is compared as written. Throws when the
+ * file can't be resolved. `realpathFn` is injected for testability.
+ */
+export async function realPathWithinRoot(
+  filePath: string,
+  root: string,
+  realpathFn: (p: string) => Promise<string>,
+): Promise<string | null> {
+  let realRoot: string;
+  try {
+    realRoot = await realpathFn(path.resolve(root));
+  } catch {
+    realRoot = path.resolve(root);
+  }
+  const realPath = await realpathFn(path.resolve(filePath));
+  return isPathWithinRoot(realPath, realRoot) ? realPath : null;
+}
+
+/**
  * Resolve a `clubhouse-plugin://` request URL to a real, validated file path.
  *
- * Order matters (mirrors the existing PLUGIN.LOAD_MODULE_SOURCE handler):
+ * Order matters:
  *   1. parse the URL → absolute candidate path
  *   2. `realpath` it — FOLLOWS symlinks (and throws if the file is missing)
  *   3. THEN check the realpath is within the plugins root
  * Doing realpath before the check is what prevents a symlink inside the plugins
- * dir from pointing outside it and escaping the sandbox.
+ * dir from pointing outside it and escaping the sandbox. PLUGIN.LOAD_MODULE_SOURCE
+ * applies the same check (`realPathWithinRoot`).
  *
  * Throws on malformed URL, missing file, or out-of-root path. `realpathFn` is
  * injected for testability.
@@ -64,19 +87,8 @@ export async function resolvePluginModulePath(
   if (!parsed) {
     throw new Error(`Invalid plugin module URL: ${url}`);
   }
-  // Realpath the ROOT too, then compare realpath-to-realpath. Without this, a
-  // symlinked plugins root (e.g. macOS tmpdir /var → /private/var) makes the
-  // file's realpath fail the startsWith check against the un-resolved root. Fall
-  // back to the lexical root if it can't be resolved (e.g. dir doesn't exist).
-  let realRoot: string;
-  try {
-    realRoot = await realpathFn(path.resolve(pluginsRoot));
-  } catch {
-    realRoot = path.resolve(pluginsRoot);
-  }
-  const candidate = path.resolve(parsed.filePath);
-  const realPath = await realpathFn(candidate);
-  if (!isPathWithinRoot(realPath, realRoot)) {
+  const realPath = await realPathWithinRoot(parsed.filePath, pluginsRoot, realpathFn);
+  if (realPath === null) {
     throw new Error(`Access denied: "${parsed.filePath}" is outside the plugins root`);
   }
   return realPath;

@@ -97,13 +97,21 @@ const sessions = new Map<string, HeadlessSession>();
 
 /** Transcript files still being written after their run exited; shutdown waits for them (#2053). */
 const closingTranscripts = new Set<Promise<void>>();
+/** Each agent's latest transcript still being written after its run exited, for readTranscript. */
+const closingTranscriptByAgent = new Map<string, Promise<void>>();
+/** How long a read of a just-ended run waits for its transcript to be written. */
+export const TRANSCRIPT_SETTLE_WAIT_MS = 3_000;
 
 /** End a run's transcript stream, tracking it until its writes are flushed (or failed). */
 function endTranscript(logStream: fs.WriteStream, agentId: string): void {
   let finish!: () => void;
   const flushed = new Promise<void>((resolve) => { finish = resolve; });
   closingTranscripts.add(flushed);
-  void flushed.then(() => closingTranscripts.delete(flushed));
+  closingTranscriptByAgent.set(agentId, flushed);
+  void flushed.then(() => {
+    closingTranscripts.delete(flushed);
+    if (closingTranscriptByAgent.get(agentId) === flushed) closingTranscriptByAgent.delete(agentId);
+  });
   try {
     logStream.end(finish);
   } catch (error) {
@@ -930,6 +938,16 @@ export async function readTranscript(agentId: string): Promise<string | null> {
       }
     }
     return session.transcriptLines.join('\n');
+  }
+
+  // A run that just ended may still be writing its transcript: the exit is
+  // reported at once, before the file is complete. Wait for it, briefly; on a
+  // timeout read what is there, as before.
+  const closing = closingTranscriptByAgent.get(agentId);
+  if (closing) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([closing, new Promise<void>((resolve) => { timer = setTimeout(resolve, TRANSCRIPT_SETTLE_WAIT_MS); })]);
+    if (timer) clearTimeout(timer);
   }
 
   // Fall back to disk for completed sessions

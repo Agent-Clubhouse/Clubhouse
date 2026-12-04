@@ -1,1 +1,0 @@
-TMPDIR=<fresh> npx vitest run --no-cache --maxWorkers=4 <scope.txt: 42 files>
