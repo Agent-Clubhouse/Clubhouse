@@ -65,6 +65,8 @@ export const E2E_SHARDS = {
   ],
 };
 
+// Main Validate 47226646942: Linux shard 4 = 54s, Windows shard 3 = 87s;
+// respective long poles = 257s and 316s. Keep the new save spec in that room.
 /** The Annex E2E job: every spec in e2e/annex-v2. Each one launches two apps. */
 export const ANNEX_SHARDS = {
   1: [
@@ -90,8 +92,8 @@ export const ANNEX_SHARDS = {
     'annex-v2/remote-control.spec.ts',
     'annex-v2/remote-pty.spec.ts',
   ],
-  3: ['annex-v2/reverse-chat.spec.ts'],
-  4: ['annex-v2/reverse-tools.spec.ts'],
+  3: ['annex-v2/reverse-chat.spec.ts', ...(process.platform !== 'linux' ? ['annex-v2/large-save.spec.ts'] : [])],
+  4: ['annex-v2/reverse-tools.spec.ts', ...(process.platform === 'linux' ? ['annex-v2/large-save.spec.ts'] : [])],
   5: ['annex-v2/reverse-network.spec.ts'],
   6: ['annex-v2/reverse-handoff.spec.ts'],
 };
