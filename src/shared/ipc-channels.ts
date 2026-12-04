@@ -312,6 +312,7 @@ export const IPC = {
     SHOW_IN_FOLDER: 'file:show-in-folder',
     MKDIR: 'file:mkdir',
     DELETE: 'file:delete',
+    TRASH: 'file:trash',
     RENAME: 'file:rename',
     COPY: 'file:copy',
     STAT: 'file:stat',

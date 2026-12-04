@@ -236,6 +236,7 @@ vi.stubGlobal('clubhouse', {
     openInEditor: asyncNoop,
     mkdir: asyncNoop,
     delete: asyncNoop,
+    trash: asyncNoop,
     rename: asyncNoop,
     copy: asyncNoop,
     stat: async () => ({ size: 0, isDirectory: false, isFile: true, modifiedAt: 0 }),

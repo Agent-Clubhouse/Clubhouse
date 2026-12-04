@@ -158,6 +158,21 @@ export function registerFileHandlers(): void {
     }
   })));
 
+  // The same path checks as a delete: a link goes to the Trash itself, not what it points at.
+  ipcMain.handle(IPC.FILE.TRASH, withValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('trash', async () => {
+    await assertAllowedPath(filePath, { linkItself: true });
+    try {
+      await fileService.trash(filePath);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN';
+      appLog('core:file', 'error', 'Failed to move file to the Trash', {
+        meta: { filePath, code, error: message },
+      });
+      throw withErrno(new Error(`Failed to move "${filePath}" to the Trash: ${code} - ${message}`), code);
+    }
+  })));
+
   ipcMain.handle(IPC.FILE.RENAME, withValidatedArgs([stringArg(), stringArg()], (_event, oldPath: string, newPath: string) => fileOp('rename', async () => {
     // A rename moves a link itself, and replaces one at the destination (#3177).
     await assertAllowedPath(oldPath, { linkItself: true });
