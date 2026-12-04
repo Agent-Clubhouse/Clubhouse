@@ -6,6 +6,9 @@ import { createCanvasStore, type CanvasSaveToken } from './canvas-store';
 import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { canPlaceAgentCard, queueAgentCard, takeAgentCards, subscribeAgentCards, placeAgentCard, canvasOfView, type PendingAgentCard } from './agent-card-queue';
 import { findAgentCard } from './canvas-operations';
+import { connectionKeysForViews, findBindingsForView } from './canvas-bindings';
+import { discardDeletedCanvasCopy, saveDeletedCanvasCopy } from './canvas-deleted-copies';
+import { useToastStore } from '../../../stores/toastStore';
 import { isDispatcherAgent } from '../../../features/dispatcher/dispatcherStore';
 import { CanvasTabBar } from './CanvasTabBar';
 import { CanvasWorkspace } from './CanvasWorkspace';
@@ -27,32 +30,7 @@ import { useGroupProjectStore } from '../../../stores/groupProjectStore';
 import { syncWireTools } from './connection-grants-sync';
 import { completeCanvasNavigationReveal, consumeCanvasNavigationHandoff, getCanvasNavigationHandoff, isNavigationHydrationUnchanged, navigationTargetAvailable, navigationWireDefinitions, releaseNavigationWiresForAgent } from './canvas-navigation-handoff';
 
-/**
- * Collect the real IDs a canvas view participates in for MCP bindings.
- * Returns { agentId, targetIds } where targetIds are IDs used as binding.targetId.
- */
-function viewBindingIds(view: CanvasView): { agentId: string | null; targetIds: string[] } {
-  if (view.type === 'agent') {
-    const av = view as AgentCanvasView;
-    return { agentId: av.agentId ?? null, targetIds: av.agentId ? [av.agentId] : [] };
-  }
-  if (view.type === 'plugin') {
-    const gpId = view.metadata?.groupProjectId as string | undefined;
-    if (gpId) return { agentId: null, targetIds: [gpId] };
-    // Browser widgets use view.id as targetId
-    return { agentId: null, targetIds: [view.id] };
-  }
-  return { agentId: null, targetIds: [] };
-}
-
-/** Find all bindings that reference a given view (as source or target). */
-export function findBindingsForView(view: CanvasView, bindings: McpBindingEntry[]): McpBindingEntry[] {
-  const { agentId, targetIds } = viewBindingIds(view);
-  return bindings.filter((b) =>
-    (agentId && b.agentId === agentId) ||
-    targetIds.includes(b.targetId),
-  );
-}
+export { findBindingsForView } from './canvas-bindings';
 
 /**
  * The bindings to clean up when `view` is removed. None when it's an agent card
@@ -545,27 +523,35 @@ export function MainPanel({ api }: { api: PluginAPI }) {
 
   const handleRemoveCanvas = useCallback((canvasId: string) => {
     remoteForward({ type: 'removeCanvas', canvasId });
-    // Unbind all MCP wires and remove wire definitions for views on this canvas
-    const canvas = store.getState().canvases.find((c) => c.id === canvasId);
-    if (canvas) {
-      const currentBindings = bindingsRef.current;
-      const unbind = useMcpBindingStore.getState().unbind;
-      const { removeWireDefinition } = store.getState();
-      const seen = new Set<string>();
-      for (const view of canvas.views) {
-        for (const b of findBindingsForView(view, currentBindings)) {
-          const key = `${b.agentId}:${b.targetId}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            // Cleanup, not a wire deletion: main keeps helper wires (#2225).
-            unbind(b.agentId, b.targetId, MCP_UNBIND_CANVAS_CLEANUP);
-            removeWireDefinition(b.agentId, b.targetId);
-          }
-        }
-      }
-    }
-    store.getState().removeCanvas(canvasId);
-  }, [store, remoteForward]);
+    // One store action unbinds and removes this canvas's connections and drops it,
+    // the same one a forwarded removeCanvas runs on the owning computer.
+    const deleted = store.getState().removeCanvasAndConnections(canvasId);
+    // A copy and Undo only where this computer owns the canvas, and only when there was something on it.
+    if (!deleted || isRemote || isRemoteApp || deleted.canvas.views.length === 0) return;
+    const saved = saveDeletedCanvasCopy(storage, deleted).then(() => true, (error: unknown) => {
+      rendererLog('canvas', 'error', 'Deleted canvas copy not saved', {
+        meta: { error: error instanceof Error ? error.message : String(error) },
+      });
+      return false;
+    });
+    useToastStore.getState().addToast(`Deleted ${deleted.canvas.name}`, 'info', {
+      label: 'Undo',
+      onClick: () => {
+        if (!store.getState().restoreDeletedCanvas(deleted)) return;
+        void saved.then((written) => written && discardDeletedCanvasCopy(storage, deleted.canvas.id)).catch(() => {
+          rendererLog('canvas', 'warn', 'Restored canvas copy not removed');
+        });
+      },
+    }, `canvas-deleted:${deleted.canvas.id}`);
+  }, [store, storage, remoteForward, isRemote, isRemoteApp]);
+
+  const describeDeletion = useCallback((canvasId: string) => {
+    const state = store.getState();
+    const canvas = state.canvases.find((c) => c.id === canvasId);
+    const keys = canvas ? connectionKeysForViews(canvas.views, bindingsRef.current) : new Set<string>();
+    if (canvas) for (const key of connectionKeysForViews(canvas.views, state.wireDefinitions)) keys.add(key);
+    return { connectionCount: keys.size, canUndo: !isRemote && !isRemoteApp };
+  }, [store, isRemote, isRemoteApp]);
 
   const handleRenameCanvas = useCallback((canvasId: string, name: string) => {
     remoteForward({ type: 'renameCanvas', canvasId, name });
@@ -804,6 +790,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       onSelectCanvas: handleSelectCanvas,
       onAddCanvas: handleAddCanvas,
       onRemoveCanvas: handleRemoveCanvas,
+      describeDeletion,
       onRenameCanvas: handleRenameCanvas,
       onPopOutCanvas: handlePopOutCanvas,
     }),

@@ -4,15 +4,20 @@ import { PopupMenu, type MenuEntry } from '../../../components/PopupMenu';
 import { Button } from '../../../components/Button';
 import { Tooltip } from '../../../components/Tooltip';
 import { PopOutIcon } from '../../../features/agents/useAgentRowActions';
+import { CanvasDeleteDialog } from './CanvasDeleteDialog';
+import { isShellTerminalView } from './canvas-bindings';
 
 interface CanvasTabBarProps {
   canvases: CanvasInstance[];
   activeCanvasId: string;
   onSelectCanvas: (canvasId: string) => void;
   onAddCanvas: () => void;
+  /** Deletes the canvas. Called at once for an empty canvas, otherwise after the user confirms. */
   onRemoveCanvas: (canvasId: string) => void;
   onRenameCanvas: (canvasId: string, name: string) => void;
   onPopOutCanvas?: (canvasId: string, canvasName: string) => void;
+  /** What deleting this canvas also removes, and whether it can be undone here. */
+  describeDeletion?: (canvasId: string) => { connectionCount: number; canUndo: boolean };
 }
 
 const PlusIcon = (
@@ -34,8 +39,16 @@ export function CanvasTabBar({
   onRemoveCanvas,
   onRenameCanvas,
   onPopOutCanvas,
+  describeDeletion,
 }: CanvasTabBarProps) {
   const activeCanvas = canvases.find((c) => c.id === activeCanvasId);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const confirmingCanvas = confirming ? canvases.find((c) => c.id === confirming) : undefined;
+  // An empty canvas has nothing to lose, so it goes in one click; anything else asks first.
+  const requestDelete = (canvas: CanvasInstance) => {
+    if (canvas.views.length === 0) onRemoveCanvas(canvas.id);
+    else setConfirming(canvas.id);
+  };
 
   return (
     <div
@@ -51,7 +64,7 @@ export function CanvasTabBar({
             active={canvas.id === activeCanvasId}
             canClose={canvases.length > 1}
             onSelect={() => onSelectCanvas(canvas.id)}
-            onRemove={() => onRemoveCanvas(canvas.id)}
+            onRemove={() => requestDelete(canvas)}
             onRename={(name) => onRenameCanvas(canvas.id, name)}
             onPopOut={onPopOutCanvas ? () => onPopOutCanvas(canvas.id, canvas.name) : undefined}
           />
@@ -77,6 +90,17 @@ export function CanvasTabBar({
             data-testid="canvas-tab-popout"
           />
         </Tooltip>
+      )}
+      {confirmingCanvas && (
+        <CanvasDeleteDialog
+          canvasName={confirmingCanvas.name}
+          cardCount={confirmingCanvas.views.length}
+          terminalCount={confirmingCanvas.views.filter(isShellTerminalView).length}
+          connectionCount={describeDeletion?.(confirmingCanvas.id).connectionCount ?? 0}
+          canUndo={describeDeletion?.(confirmingCanvas.id).canUndo ?? false}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => { setConfirming(null); onRemoveCanvas(confirmingCanvas.id); }}
+        />
       )}
     </div>
   );
@@ -139,7 +163,7 @@ function CanvasTab({ canvas, active, canClose, onSelect, onRemove, onRename, onP
   const menuItems: MenuEntry[] = [
     { id: 'rename', label: 'Rename', onSelect: startRename },
     ...(onPopOut ? [{ id: 'popout', label: 'Pop out', onSelect: onPopOut }] : []),
-    ...(canClose ? [{ id: 'close', label: 'Close canvas', danger: true, onSelect: onRemove }] : []),
+    ...(canClose ? [{ id: 'delete', label: 'Delete canvas', danger: true, onSelect: onRemove }] : []),
   ];
 
   return (
@@ -175,12 +199,12 @@ function CanvasTab({ canvas, active, canClose, onSelect, onRemove, onRename, onP
             type="button"
             onClick={(e) => { e.stopPropagation(); onRemove(); }}
             // On an inactive tab the × only appears on hover; until then it
-            // takes no clicks and no Tab stop (the tab menu has Close canvas).
+            // takes no clicks and no Tab stop (the tab menu has Delete canvas).
             tabIndex={active ? undefined : -1}
             className={`w-4 h-4 -mr-1 flex-shrink-0 flex items-center justify-center rounded text-ctp-overlay1 hover:bg-surface-1 hover:text-ctp-text ${
               active ? '' : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
             }`}
-            aria-label={`Close ${canvas.name}`}
+            aria-label={`Delete ${canvas.name}`}
             data-testid="canvas-tab-close"
           >
             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">

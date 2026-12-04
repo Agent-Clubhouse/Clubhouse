@@ -38,7 +38,8 @@ export function applyCanvasMutation(
       broadcastCanvasState(store, store.getState().activeCanvasId, projectId, scope);
       return;
     case 'removeCanvas':
-      store.getState().removeCanvas(mutation.canvasId);
+      // The same action as the local tab bar, so the cards' connections go too.
+      store.getState().removeCanvasAndConnections(mutation.canvasId);
       broadcastCanvasState(store, store.getState().activeCanvasId, projectId, scope);
       return;
     case 'renameCanvas':
