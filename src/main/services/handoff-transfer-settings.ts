@@ -1,3 +1,4 @@
+import { readHandoffMetadata } from './handoff-metadata-read';
 import { HANDOFF_TRANSFER_DEFAULTS, validateHandoffBounds, type HandoffTransferBounds } from '../../shared/handoff-manifest';
 import { createSettingsStore, type SettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { currentSettingsOrigin, auditChanged } from './settings-audit';
@@ -61,6 +62,12 @@ async function project(id: string): Promise<void> {
 }
 export async function getHandoffTransferBounds(projectId: string): Promise<HandoffTransferBounds> {
   await project(projectId); return store().get(projectId);
+}
+/** Committed policy inspection without loading the mutating settings-store path. */
+export function inspectHandoffTransferBounds(projectId: string): HandoffTransferBounds {
+  const raw = readHandoffMetadata('handoff-transfer-settings.json', 1024 * 1024);
+  const projects = raw === undefined ? {} : parse(raw).projects;
+  return structuredClone(Object.prototype.hasOwnProperty.call(projects, projectId) ? projects[projectId] : HANDOFF_TRANSFER_DEFAULTS);
 }
 export async function setHandoffTransferBounds(projectId: string, raw: unknown, precondition?: SettingsCommitPrecondition): Promise<HandoffTransferBounds> {
   const origin = currentSettingsOrigin();

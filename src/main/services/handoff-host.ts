@@ -1,9 +1,9 @@
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { tagHandoffTransferError, type HandoffTransferDiagnostic } from '../../shared/handoff-transfer-diagnostics';
 import { getAgentGrantChanges, getAgentGrantRevision } from './agent-grants-store';
-import { localDirectionTools } from '../../shared/connection-grants';
+import { localDirectionTools, localWakeOn, WAKE_TOOL } from '../../shared/connection-grants';
 import { deliverNow } from './clubhouse-mcp/tools/helper-delivery';
-import { handoffProjectsLinked } from './handoff-project-links';
+import { handoffProjectsLinked, inspectHandoffProjectsLinked } from './handoff-project-links';
 import { recoverPendingHandoffApply } from './handoff-apply';
 import { app } from 'electron';
 import * as fs from 'fs';
@@ -32,8 +32,8 @@ import { getAgentRuntime } from './agent-runtime';
 import { agentConfigGeneration, onAgentConfigChanged, peekDurableConfigs, readDurableRegistrationLease, type DurableRegistrationLease } from './agent-config';
 import { onProjectsChanged, peekProjects } from './project-store';
 import { getDispatcherState, isDispatcherAgentId, onDispatcherChanged } from './dispatcher/dispatcher-service';
-import { effectiveAgentGrants } from './agent-grants-service';
-import { getConnectionDirection, localConnectionWakeOn, onConnectionGrantsChanged } from './connection-grants-store';
+import { effectiveAgentGrants, effectiveAgentGrantsForInspection } from './agent-grants-service';
+import { getConnectionDirection, listConnectionDirectionsForInspection, localConnectionWakeOn, onConnectionGrantsChanged } from './connection-grants-store';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { notifyToolGateChange, onOrchestrationGateChange, isOrchestrationEnabled, isCrossProjectEnabled, orchestrationControl } from './clubhouse-mcp/orchestration-gate';
 import { callerGrants } from './clubhouse-mcp/grant-check';
@@ -41,10 +41,13 @@ import { callTool, setHandoffParticipantCheck } from './clubhouse-mcp/tool-regis
 import { bindHandoffAgreementRecipient, handoffAgreementCallApproved, handoffAgreementCallCurrent } from './clubhouse-mcp/handoff-permissions';
 import { withCapacityDeadline } from './handoff-capacity';
 import { HANDOFF_ACTIVE_LIMIT, HANDOFF_PEER_LIMIT, HandoffService, type HandoffAuthorization } from './handoff-service';
-import { HandoffStore } from './handoff-store';
+import { HandoffStore, inspectHandoffRecords } from './handoff-store';
 import { HandoffCoordinator, type HandoffSyncAdmission, type HandoffProducerAdmission } from './handoff-coordinator';
-import { HandoffCommandStore } from './handoff-command-store';
+import { HandoffCommandStore, inspectHandoffCancellations } from './handoff-command-store';
 import { publishFederationHandoff } from './dispatcher-federation-policy';
+import type { MobileHandoffChoice, MobileHandoffTargets, MobileHandoffTargetReason } from '../../shared/mobile-handoffs';
+import { inspectHandoffTransferBounds } from './handoff-transfer-settings';
+import { readAgentAccessForDisplay } from './free-agent-settings';
 
 const MAX_REFERENCE = 256;
 function ownMachine(): string { return getOrCreateIdentity().fingerprint.toLowerCase(); }
@@ -84,6 +87,173 @@ export async function handoffSavedActor(agentId: string) {
 }
 
 export async function handoffSenderName(agentId: string): Promise<string> { return (await localAgent(agentId)).name; }
+
+/** Advisory reads only. Never call tools, create helpers, or consume/request an Ask here.
+ * Commands re-resolve every choice and enforce their full exact-call admission. */
+export async function readHandoffTargets(agentId: string, id: string | undefined, current: () => void): Promise<MobileHandoffTargets> {
+  current();
+  const actor = await handoffSavedActor(agentId);
+  current();
+  const projects = [...await peekProjects()].sort((a, b) => a.id.localeCompare(b.id));
+  const candidates = new Map<string, string>();
+  const configs = new Map<string, Awaited<ReturnType<typeof peekDurableConfigs>>>();
+  for (const project of projects) {
+    const agents = (await peekDurableConfigs(project.path)).filter(c => !isDisposedAgent(c));
+    configs.set(project.id, agents);
+    for (const agent of agents) candidates.set(agent.id, agent.name);
+    current();
+  }
+  const dispatcher = getDispatcherState();
+  const config = [...configs.values()].flat().find(c => c.id === agentId) ?? (dispatcher.agentId === agentId ? dispatcher.config : undefined);
+  if (!config) throw new Error('Saved handoff actor unavailable.');
+  const access = readAgentAccessForDisplay(config, actor.projectPath);
+  if (access.state !== 'ok') throw new Error('Saved access unavailable.');
+  const grants = await effectiveAgentGrantsForInspection(agentId, config); current();
+  const caller = { kind: 'agent' as const, agentId, projectPath: actor.projectPath, access: access.value };
+  if (dispatcher.enabled && dispatcher.agentId) candidates.set(`machine:${ownMachine()}`, dispatcher.config?.name ?? 'Dispatcher');
+  for (const binding of bindingManager.getBindingsForAgent(agentId)) {
+    if (binding.targetKind === 'agent') candidates.set(binding.targetId, binding.targetName ?? binding.targetId);
+  }
+  for (const direction of listConnectionDirectionsForInspection(agentId)) {
+    if (direction.from.agentId !== agentId || direction.from.machineId) continue;
+    const value = direction.to.machineId ? `${direction.to.agentId}@${direction.to.machineId}` : direction.to.agentId;
+    if (!candidates.has(value)) candidates.set(value, direction.to.agentId);
+  }
+  for (const peer of listPeers()) {
+    if (peer.kind === 'phone' || peer.role !== 'member') continue;
+    candidates.set(`machine:${peer.fingerprint.toLowerCase()}`, `Dispatcher on ${peer.alias}`);
+    for (const agents of Object.values(annexClient.getSatellite(peer.fingerprint)?.snapshot?.agents ?? {})) {
+      for (const raw of agents) {
+        if (!raw || typeof raw !== 'object' || !('id' in raw) || typeof raw.id !== 'string' || !('name' in raw) || typeof raw.name !== 'string') continue;
+        candidates.set(`${raw.id}@${peer.fingerprint.toLowerCase()}`, raw.name);
+      }
+    }
+  }
+  const choice = (value: string, label: string, reason?: MobileHandoffTargetReason, requiresApproval = false): MobileHandoffChoice =>
+    ({ value, label, available: !reason, requiresApproval, ...(reason && { reason }) });
+  const offers: MobileHandoffChoice[] = [];
+  for (const [value, label] of [...candidates].sort(([a], [b]) => a.localeCompare(b))) {
+    try {
+      const target = await resolveHandoffTarget(value);
+      if ('agentId' in target && sameHandoffAgent(actor.address, target)
+        || 'via' in target && target.machine === actor.address.machine && isDispatcherAgentId(agentId)) {
+        offers.push(choice(value, label, 'self')); continue;
+      }
+      if (target.machine !== ownMachine() && !isNetworkComputer(target.machine)) { offers.push(choice(value, label, 'target_unavailable')); continue; }
+      if ('agentId' in target && !inspectedConnection(actor.address, target)) { offers.push(choice(value, label, 'connection_required')); continue; }
+      const decision = evaluateGrant({ caller, action: 'handoff.offer', target: await inspectedPeerTarget(actor.address, target) }, grants);
+      offers.push(choice(value, label, decision.outcome === 'refuse' ? 'permission_denied' : undefined, decision.outcome === 'ask'));
+    } catch { offers.push(choice(value, label, 'target_unavailable')); /* telemetry-exempt: bounded advisory reason only */ }
+    current();
+  }
+  const result: MobileHandoffTargets = { offers };
+  if (id === undefined) { current(); return result; }
+  const record = readHandoffState().service.get(id, actor.address);
+  const receiver = record.to.machine === actor.address.machine && ('agentId' in record.to
+    ? record.to.agentId === agentId : isDispatcherAgentId(agentId));
+  let reason: MobileHandoffTargetReason | undefined = !receiver ? 'not_receiver' : record.state !== 'offered' ? 'handoff_not_offered' : undefined;
+  let requiresApproval = false;
+  if (!reason && 'agentId' in record.to && !isDispatcherAgentId(agentId) && !inspectedConnection(record.from, actor.address)) reason = 'connection_required';
+  if (!reason) {
+    const receiver = 'agentId' in record.to ? record.to : actor.address;
+    const original = await inspectedPeerTarget(record.from, receiver);
+    const sender = record.from.machine === ownMachine() ? await localAgent(record.from.agentId) : undefined;
+    const target: GrantCallTarget = { kind: 'agent', agentId: addressText(record.from), relations: original.relations,
+      isDispatcher: record.from.machine === ownMachine() && isDispatcherAgentId(record.from.agentId), ...(sender && { projectPath: sender.projectPath }) };
+    const decision = evaluateGrant({ caller, action: 'handoff.accept', target }, grants);
+    if (decision.outcome === 'refuse') reason = 'permission_denied';
+    requiresApproval = decision.outcome === 'ask';
+  }
+  const response: NonNullable<MobileHandoffTargets['response']> = { id, agents: [], projects: [] };
+  if (!isDispatcherAgentId(agentId)) response.agents.push(choice(agentId, actor.name, reason, requiresApproval));
+  else {
+    // A verified manifest is used only for repository matching; no manifest fields leave this boundary.
+    let manifest: HandoffWorktreeManifest | undefined;
+    if (!reason) {
+      try {
+        // A GET must never initialize the mutating host recovery/worker lifecycle.
+        if (record.from.machine !== ownMachine() || !host) throw new Error('Source not active.');
+        manifest = await readHandoffTransferManifest(record, undefined, { advisory: true });
+      }
+      catch { reason = 'manifest_unavailable'; /* telemetry-exempt: no remote diagnostic or snapshot internals */ }
+      current();
+    }
+    for (const project of projects) {
+      let projectReason: MobileHandoffTargetReason | undefined = reason;
+      if (!projectReason && manifest) {
+        try {
+          const repository = await openHandoffRepository(project.path);
+          const localSource = record.from.machine === ownMachine();
+          const sourceProject = localSource ? projects.find(p => configs.get(p.id)?.some(c => c.id === record.from.agentId))?.id
+            : Object.entries(annexClient.getSatellite(record.from.machine)?.snapshot?.agents ?? {}).find(([, agents]) => agents.some(a =>
+              !!a && typeof a === 'object' && 'id' in a && a.id === record.from.agentId))?.[0];
+          const linked = sourceProject && inspectHandoffProjectsLinked(project.id, record.from.machine, sourceProject, localSource);
+          const remote = normalizeGitRemote(manifest.repo.remote);
+          if (!linked && !(remote ? normalizeGitRemote(repository.repo.remote) === remote
+            : (await repository.read(['cat-file', '-t', manifest.repo.base]))?.toString('ascii').trim() === 'commit')) projectReason = 'project_mismatch';
+        } catch { projectReason = 'project_mismatch'; /* telemetry-exempt: no native Git or routing metadata */ }
+      }
+      if (!projectReason && record.manifest) {
+        const bounds = inspectHandoffTransferBounds(project.id);
+        if (record.manifest.totalBytes > bounds.totalBytes || record.manifest.fileCount > bounds.maxFiles
+          || manifest?.files?.some(file => file.size > bounds.perFileBytes)) projectReason = 'size_limit';
+      }
+      for (const agent of configs.get(project.id) ?? []) {
+        if (isDispatcherAgentId(agent.id)) continue;
+        let agentReason: MobileHandoffTargetReason | undefined = projectReason;
+        if (!agentReason) {
+          try {
+            const target = localHandoffAgent(agent.id), direction = inspectedDirection(actor.address, target);
+            const binding = bindingManager.getBindingsForAgent(agentId).find(w => w.targetKind === 'agent' && w.targetId === agent.id);
+            const switches = localDirectionTools(direction, binding?.disabledTools, binding?.enabledTools);
+            const targetGrants = await effectiveAgentGrantsForInspection(agent.id, agent);
+            const sender = record.from.machine === ownMachine() ? await localAgent(record.from.agentId) : undefined;
+            const senderTarget: GrantCallTarget = { kind: 'agent', agentId: addressText(record.from), relations: inspectedConnection(record.from, target) ? ['connected'] : [],
+              isDispatcher: record.from.machine === ownMachine() && isDispatcherAgentId(record.from.agentId), ...(sender && { projectPath: sender.projectPath }) };
+            const peer: GrantCallTarget = { kind: 'agent', agentId: agent.id, projectPath: project.path, relations: ['connected'], isDispatcher: false };
+            if (!inspectedConnection(actor.address, target) || !localWakeOn(direction, binding?.enabledTools)
+              || !direction && binding?.disabledTools?.includes(WAKE_TOOL) || !switches.allowed.includes('send_message')
+              || evaluateGrant({ caller: { kind: 'agent', agentId: agent.id, projectPath: project.path }, action: 'handoff.accept', target: senderTarget }, targetGrants).outcome !== 'allow'
+              || !(['agent.wake', 'agent.message'] as const).every(action => evaluateGrant({ caller, action, target: peer }, grants).outcome === 'allow')) agentReason = 'permission_denied';
+          }
+          catch { agentReason = 'permission_denied'; /* telemetry-exempt: no grant internals */ }
+        }
+        response.agents.push(choice(agent.id, agent.name, agentReason, requiresApproval));
+      }
+      const needs = [
+        { action: 'agent.create' as const, target: { kind: 'project' as const, projectPath: project.path } },
+        { action: 'agent.grant' as const, target: { kind: 'project' as const, projectPath: project.path } },
+        { action: 'connection.bootstrap' as const, target: { kind: 'agent' as const, relations: ['created_by_me' as const] } },
+      ];
+      const decisions = needs.map(need => evaluateGrant({ caller, ...need }, grants));
+      response.projects.push(choice(project.id, project.name, projectReason ?? (decisions.some(d => d.outcome === 'refuse') ? 'permission_denied' : undefined),
+        requiresApproval || decisions.some(d => d.outcome === 'ask')));
+      current();
+    }
+    response.agents.push(choice('new_helper', 'New receiving helper', response.projects.some(p => p.available) ? undefined : reason ?? 'target_unavailable',
+      requiresApproval || response.projects.some(p => p.requiresApproval)));
+  }
+  result.response = response;
+  current(); return result;
+}
+
+function inspectedDirection(from: HandoffAgent, to: HandoffAgent) {
+  const a = relative(from), b = relative(to);
+  return listConnectionDirectionsForInspection(from.agentId).find(d => d.from.agentId === a.agentId && d.from.machineId === a.machineId
+    && d.to.agentId === b.agentId && d.to.machineId === b.machineId);
+}
+function inspectedConnection(from: HandoffAgent, to: HandoffAgent): boolean {
+  return !!inspectedDirection(from, to)?.link || from.machine === ownMachine()
+    && bindingManager.getBindingsForAgent(from.agentId).some(w => w.targetKind === 'agent' && w.targetId === addressText(to));
+}
+async function inspectedPeerTarget(actor: HandoffAgent, peer: HandoffTarget): Promise<GrantCallTarget> {
+  const dispatcher = 'via' in peer || peer.machine === ownMachine() && isDispatcherAgentId(peer.agentId);
+  const connected = 'agentId' in peer && inspectedConnection(actor, peer);
+  if (!connected && !dispatcher) throw new Error('Connection unavailable.');
+  const local = 'agentId' in peer && peer.machine === ownMachine() ? await localAgent(peer.agentId) : undefined;
+  return { kind: 'agent', agentId: 'agentId' in peer ? addressText(peer) : `dispatcher@${peer.machine}`, relations: connected ? ['connected'] : [], isDispatcher: dispatcher,
+    ...('via' in peer && peer.machine !== ownMachine() && { remoteDispatcher: true }), ...(local && { projectPath: local.projectPath }) };
+}
 
 function resolveMachine(ref: string): string {
   const self = ownMachine();
@@ -207,6 +377,19 @@ let host: Host | undefined;
 let sweep: ReturnType<typeof setInterval> | undefined;
 let offConnected: (() => void) | undefined;
 let flushWork: Promise<void> | undefined;
+
+/** Committed participant reads, including before the normal host lifecycle starts.
+ * Constructing the command host would run recovery writes, so cold reads use only
+ * the stores and the service's synchronous get/list participant checks. */
+export function readHandoffState() {
+  const machine = getIdentity()?.fingerprint.toLowerCase();
+  if (!machine || host?.stopping) throw new Error('Handoff reads unavailable.');
+  const records = inspectHandoffRecords(), commands = inspectHandoffCancellations();
+  return { service: new HandoffService({ machine, store: { list: () => structuredClone(records),
+    get: id => structuredClone(records.find(record => record.id === id)),
+    transact: async () => { throw new Error('Read-only handoff view.'); } }, authorize: async () => false,
+    isDispatcher: agent => isDispatcherAgentId(agent.agentId) }), commands: { list: () => structuredClone(commands) } };
+}
 
 async function authorize(request: HandoffAuthorization): Promise<boolean> {
   const { record, actor, action, stage } = request;
@@ -851,8 +1034,14 @@ export async function defaultHandoffReceivingAgent(agentId: string, id: string, 
 }
 
 /** Internal same-machine reads use this boundary too; the HTTP route supplies its pinned peer. */
-export async function receiveHandoffTransfer(machine: string, body: unknown, beforeRead?: () => void) {
+export async function receiveHandoffTransfer(machine: string, body: unknown, beforeRead?: () => void, options: { advisory?: true } = {}) {
   if (machine !== ownMachine() && !isNetworkComputer(machine)) throw new Error('Handoff transfer unavailable.');
+  if (options.advisory) {
+    const source = host;
+    if (!body || typeof body !== 'object' || !('op' in body) || body.op !== 'manifest'
+      || !source || source.stopping || source.machine !== ownMachine()) throw new Error('Handoff manifest unavailable.');
+    return source.transfer.receive(machine, body, beforeRead);
+  }
   return handoffHost().transfer.receive(machine, body, beforeRead);
 }
 

@@ -116,6 +116,13 @@ export async function effectiveAgentGrants(projectPath: string, agentId: string)
   return applyGrantChanges(defaultsFor(agentId, config), getAgentGrantChanges(agentId));
 }
 
+/** Same grant calculation for passive human reads; no config/store recovery or cache initialization. */
+export function effectiveAgentGrantsForInspection(agentId: string, config: DurableAgentConfig): Grant[] {
+  const changes = readAgentGrantChangesForDisplay(agentId);
+  if (changes.state !== 'ok') throw new Error('Saved grants unavailable.');
+  return applyGrantChanges(defaultsFor(agentId, config), changes.value);
+}
+
 /**
  * Set one action on one target to Off, Ask first or Allow. A change back to
  * the default is dropped. Refused for a fixed row, and for a row a wider row

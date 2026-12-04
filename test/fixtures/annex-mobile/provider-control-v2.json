@@ -8828,8 +8828,30 @@
         "groupRoles": {
           "capability": "human-group-roles-v1",
           "localDesktopOnly": true,
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "outcomeMethod": "GET",
           "outcomePath": "/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}",
           "path": "/api/v1/group-projects/{groupProjectId}/roles",
+          "phoneAllowed": true,
+          "version": 1
+        },
+        "handoffs": {
+          "capability": "mobile-handoffs-v1",
+          "commandPath": "/api/v1/mobile/commands",
+          "commands": [
+            "handoff.offer",
+            "handoff.respond",
+            "handoff.cancel"
+          ],
+          "enabled": true,
+          "listPath": "/api/v1/mobile/agents/{agentId}/handoffs",
+          "pageSize": 50,
+          "refresh": "poll",
+          "targetsAdvisory": true,
+          "targetsPath": "/api/v1/mobile/agents/{agentId}/handoff-targets",
           "version": 1
         },
         "helperRequests": {

@@ -1,3 +1,4 @@
+import { readHandoffMetadata } from './handoff-metadata-read';
 import { assertHandoffControlAuthority, handoffControlPrecondition } from './handoff-control-authority';
 import { HANDOFF_LIMITS } from '../../shared/handoffs';
 import { parseHandoffCancellation, type HandoffCancellation, type HandoffCommandStorage } from './handoff-coordinator';
@@ -5,6 +6,13 @@ import { createSettingsStore, type SettingsStore } from './settings-store';
 
 interface Notice { key: string; version: number; state: 'claimed' | 'delivered' }
 interface CommandFile { v: 1; commands: HandoffCancellation[]; notices: Notice[]; acknowledgements?: Record<string, number>; undelivered?: string[] }
+
+/** Passive committed read; a phone GET never repairs or initializes the command host. */
+export function inspectHandoffCancellations(): HandoffCancellation[] {
+  const raw = readHandoffMetadata('handoff-commands.json', 8 * 1024 * 1024);
+  if (raw === undefined) return [];
+  return parseFile(raw).commands;
+}
 
 function parseFile(raw: unknown): CommandFile {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid handoff commands.');

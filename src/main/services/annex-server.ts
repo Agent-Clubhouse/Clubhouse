@@ -16,6 +16,8 @@ import { dispatchManagedSkillStagingRoute, type ManagedSkillStageAction } from '
 import { MANAGED_SKILLS_PREFIX, MANAGED_SKILL_CONTROL_BYTES } from '../../shared/remote-managed-payloads';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS } from '../../shared/remote-managed-parts';
 import { runMobileHandoff } from './mobile-handoffs';
+import { listMobileHandoffs, mobileHandoffTargets } from './mobile-handoff-reads';
+import { MOBILE_HANDOFF_CAPABILITY, MOBILE_HANDOFF_COMMANDS } from '../../shared/mobile-handoffs';
 import { createAnnexAgentLaunchCatalog } from './annex-agent-launch-catalog-host';
 import { LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS } from '../../shared/remote-agent-launch-catalog';
 import { createAnnexCheckpoints } from './annex-checkpoint-host';
@@ -5964,7 +5966,8 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES.filter(type => type !== DELETE_PATCH_COMMAND || patchReady),
     ...(patchReady && { deleteSavePatch: DELETE_PATCH_CAPABILITY }),
     appSettings: { version: 1, path: '/api/v1/app/settings', writes: ['richChatContent', ...REMOTE_APP_SETTING_DEFINITIONS.map((row) => row.key)] },
-    groupRoles: { version: 1, capability: HUMAN_GROUP_ROLES_CAPABILITY, path: '/api/v1/group-projects/{groupProjectId}/roles', outcomePath: '/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}', localDesktopOnly: true },
+    groupRoles: { version: 1, capability: HUMAN_GROUP_ROLES_CAPABILITY, path: '/api/v1/group-projects/{groupProjectId}/roles', outcomePath: '/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}', localDesktopOnly: true, phoneAllowed: true, methods: ['GET', 'POST'], outcomeMethod: 'GET' },
+    handoffs: { ...MOBILE_HANDOFF_CAPABILITY, enabled: handoffControlAvailable(ctx.mobilePrincipal) },
     groupCreate: { version: 1, capability: MOBILE_GROUP_CREATE_CAPABILITY, command: 'group.create', submitPath: '/api/v1/mobile/commands?receiptVersion=1', outcomePath: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', resultOnGetOnly: true, pairedDesktopOnly: true },
     commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing',
@@ -6599,6 +6602,55 @@ async function handleMobileChatSessionsRoute(ctx: AnnexRouteContext, match: RegE
     sendJson(ctx.res, 500, { error: 'chat_sessions_failed' });
   }
 }
+
+/** Shares the authenticated command inventory; independent of rich chat content settings. */
+function handoffControlAvailable(principal: string | undefined): boolean {
+  return !!principal && MOBILE_HANDOFF_COMMANDS.every(command => MOBILE_COMMAND_TYPES.includes(command));
+}
+
+function mobileHandoffReadRoute(targets: boolean) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
+    const pairing = humanPairings.capture(ctx.mobilePrincipal), originalPairing = commandPairing(ctx);
+    const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!originalPairing || !pairing.current() || commandPairing(ctx) !== originalPairing || mobileCommands.epoch !== epoch
+        || tlsServer !== server || generation !== serverGeneration || !stillAuthorized(ctx.principal, authorizerDeps)
+        || !ctx.reauthorize().ok || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed || !reverseRequestLive(ctx.req)) {
+        throw new MobileControlError('authorization_revoked', 403);
+      }
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      current();
+      if (!handoffControlAvailable(ctx.mobilePrincipal)) throw new MobileControlError('handoffs_unavailable', 404);
+      const configGeneration = agentConfig.agentConfigGeneration();
+      const readCurrent = () => {
+        current();
+        if (agentConfig.agentConfigGeneration() !== configGeneration) throw new MobileControlError('handoffs_changed', 409);
+      };
+      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, readCurrent);
+      const agentId = decodeURIComponent(match[1]);
+      const info = await findMobileAgent(agentId); readCurrent();
+      if (!info || isDisposedAgent(info.config)) throw new MobileControlError('agent_not_found', 404);
+      const query = new URL(ctx.url, 'https://localhost').searchParams;
+      const data = targets ? await mobileHandoffTargets(agentId, query, readCurrent)
+        : await listMobileHandoffs(agentId, info.project.id === DISPATCHER_PROJECT_ID ? undefined : info.project.id, query, readCurrent);
+      readCurrent();
+      const body = { version: 1, epoch, agentId, ...data };
+      if (Buffer.byteLength(JSON.stringify(body)) > 2 * 1024 * 1024) throw new MobileControlError('handoffs_too_large', 413);
+      sendPrivateJson(ctx.res, 200, body, readCurrent);
+    } catch (error) {
+      // telemetry-exempt: no store errors, task text, project paths or manifest internals.
+      try { current(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendJson(ctx.res, error instanceof MobileControlError ? error.statusCode : 503,
+        { error: error instanceof MobileControlError ? error.code : 'handoffs_unavailable' });
+    }
+  }, { privateRead: true as const });
+}
+const handleMobileHandoffsRoute = mobileHandoffReadRoute(false);
+const handleMobileHandoffTargetsRoute = mobileHandoffReadRoute(true);
 
 /** A durable agent awake, or being woken from a phone; undefined while it sleeps. */
 function mobileLiveState(agentId: string): 'running' | 'starting' | undefined {
@@ -7573,6 +7625,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher\/controller\/chat\/sessions$/, handler: (ctx) => handleControllerChatRoute(ctx, true) },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat(\?.*)?$/, handler: handleMobileChatRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/sessions$/, handler: handleMobileChatSessionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/handoffs(?:\?.*)?$/, handler: handleMobileHandoffsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/handoff-targets(?:\?.*)?$/, handler: handleMobileHandoffTargetsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/events\/([^/?]+)(\?.*)?$/, handler: handleMobileFullEventRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/command-receipt(\?.*)?$/, handler: Object.assign(handleMobileCommandReceiptRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/managed$/, handler: handleManagedRemoteRoute },

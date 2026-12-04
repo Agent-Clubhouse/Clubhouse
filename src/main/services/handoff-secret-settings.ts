@@ -1,3 +1,4 @@
+import { readHandoffMetadata } from './handoff-metadata-read';
 import { createHash, randomUUID } from 'crypto';
 import { isSafeHandoffPath } from '../../shared/handoff-manifest';
 import { safeHandoffDiagnosticPath, scanHandoffSecrets, type HandoffSecretFinding } from '../../shared/handoff-secrets';
@@ -101,6 +102,13 @@ export async function getHandoffSecretSettings(projectId: string): Promise<Hando
   await project(projectId);
   const value = store().get(projectId);
   return value ? { notSecretPaths: value.notSecretPaths, historyActionIds: value.historyActionIds } : { notSecretPaths: [], historyActionIds: [] };
+}
+/** Count only, with no cache initialization, repair or exception path disclosure. */
+export function inspectHandoffSecretExceptionCount(projectId: string): number {
+  const raw = readHandoffMetadata('handoff-secret-settings.json', 8 * 1024 * 1024);
+  if (raw === undefined) return 0;
+  const projects = parseFile(raw).projects;
+  return Object.prototype.hasOwnProperty.call(projects, projectId) ? projects[projectId].notSecretPaths.length : 0;
 }
 
 /** Actorless human UI entry only. Neither MCP grants nor a transfer manifest can authorize this. */

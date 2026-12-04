@@ -1,0 +1,180 @@
+{
+  "list": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_sleepy/handoffs"
+    },
+    "response": {
+      "body": {
+        "agentId": "durable_sleepy",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "handoffs": [
+          {
+            "blockers": [],
+            "cancellation_pending": true,
+            "counterpart": {
+              "agentId": "receiver",
+              "machine": "cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd"
+            },
+            "createdAt": 1799999940000,
+            "direction": "outgoing",
+            "from": {
+              "agentId": "durable_sleepy",
+              "machine": "ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab"
+            },
+            "id": "00000000-0000-4000-8000-000000000016",
+            "mode": "worktree",
+            "state": "offered",
+            "task": {
+              "brief": "Remaining work and checks.",
+              "title": "Continue task"
+            },
+            "to": {
+              "agentId": "receiver",
+              "machine": "cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd"
+            },
+            "transfer": {
+              "fileCount": 2,
+              "totalBytes": 50
+            },
+            "updatedAt": 1800000000000
+          },
+          {
+            "blockers": [],
+            "cancellation_pending": false,
+            "counterpart": {
+              "agentId": "receiver",
+              "machine": "cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd"
+            },
+            "createdAt": 1799999880000,
+            "direction": "incoming",
+            "from": {
+              "agentId": "receiver",
+              "machine": "cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd:cd"
+            },
+            "id": "00000000-0000-4000-8000-900000000001",
+            "mode": "branch",
+            "state": "offered",
+            "task": {
+              "brief": "Continue from the saved offer.",
+              "title": "Review incoming task"
+            },
+            "to": {
+              "agentId": "durable_sleepy",
+              "machine": "ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab"
+            },
+            "updatedAt": 1799999880000
+          }
+        ],
+        "review": {
+          "limits": {
+            "maxFiles": 10000,
+            "perFileBytes": 268435456,
+            "totalBytes": 1073741824
+          },
+          "secretExceptions": {
+            "count": 1,
+            "reviewOnDesktop": true
+          }
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "version": 1
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 200
+    }
+  },
+  "missing": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/no_such_agent/handoffs"
+    },
+    "response": {
+      "body": {
+        "error": "agent_not_found"
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 404
+    }
+  },
+  "note": "Real pinned-mTLS handlers; synthetic handoff read leaf. Native projections, participant filtering and advisory grants have separate unit tests. Poll from a fresh list when its revision changes. No live phone/runtime evidence.",
+  "revoked": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_sleepy/handoffs"
+    },
+    "response": {
+      "body": {
+        "error": "authorization_revoked"
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 403
+    }
+  },
+  "targets": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_sleepy/handoff-targets?id=00000000-0000-4000-8000-900000000001"
+    },
+    "response": {
+      "body": {
+        "agentId": "durable_sleepy",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "offers": [
+          {
+            "available": true,
+            "label": "Receiver",
+            "requiresApproval": true,
+            "value": "receiver"
+          },
+          {
+            "available": false,
+            "label": "Unconnected",
+            "reason": "connection_required",
+            "requiresApproval": false,
+            "value": "unconnected"
+          }
+        ],
+        "response": {
+          "agents": [
+            {
+              "available": true,
+              "label": "Sleepy",
+              "requiresApproval": false,
+              "value": "durable_sleepy"
+            }
+          ],
+          "id": "00000000-0000-4000-8000-900000000001",
+          "projects": []
+        },
+        "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": 1
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 200
+    }
+  },
+  "unauthenticated": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_sleepy/handoffs"
+    },
+    "response": {
+      "body": {
+        "error": "client_certificate_required"
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 403
+    }
+  }
+}

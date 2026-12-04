@@ -20,6 +20,16 @@ it('uses only the pinned machine route and bounded response option', async () =>
   expect(await requestHandoffTransfer(record(), request)).toEqual({ manifest: 'remote' });
   expect(state.post).toHaveBeenCalledWith(state.remote, HANDOFF_TRANSFER_ROUTE, request, { signal: expect.any(AbortSignal), maxResponseBytes: HANDOFF_TRANSFER_BODY_BYTES });
 });
+it('does not send an advisory manifest request to a remote source', async () => {
+  await expect(requestHandoffTransfer(record(), request, { advisory: true })).rejects.toBeInstanceOf(HandoffTransferRefused);
+  expect(state.post).not.toHaveBeenCalled(); expect(state.local).not.toHaveBeenCalled();
+});
+it('retains the advisory boundary across the local source import', async () => {
+  state.local.mockResolvedValue({ manifest: 'local' });
+  expect(await requestHandoffTransfer(record(state.machine), request, { advisory: true })).toEqual({ manifest: 'local' });
+  expect(state.local).toHaveBeenCalledWith(state.machine, request, undefined, { advisory: true });
+  expect(state.post).not.toHaveBeenCalled();
+});
 it.each([400, 403, 404])('classifies permanent HTTP %s refusal without retrying the data', async (status) => {
   state.post.mockResolvedValue({ status }); await expect(requestHandoffTransfer(record(), request)).rejects.toBeInstanceOf(HandoffTransferRefused);
 });
