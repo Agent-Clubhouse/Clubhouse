@@ -54,6 +54,7 @@ vi.mock('../../agent-config', () => {
   const isDisposed = (a: DurableAgentConfig) => !!a.disposedAt;
   return {
     listDurable: vi.fn(async (p: string) => configs.get(p) ?? []),
+    listDurableChecked: vi.fn(async (p: string) => ({ agents: configs.get(p) ?? [], source: 'primary' })),
     peekDurableConfigs: vi.fn(async (p: string) => configs.get(p) ?? []),
     projectKey: vi.fn(async (p: string) => p),
     getDurableConfig: vi.fn(async (p: string, id: string) => (configs.get(p) ?? []).find((a) => a.id === id) ?? null),
