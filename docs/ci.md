@@ -13,7 +13,7 @@ The rules, in short:
 | Trigger | Linux (and Windows where noted) | macOS |
 |---|---|---|
 | PR, docs only | nothing (`paths-ignore`) | nothing |
-| PR, code | Linux only, unless Windows-relevant (below). lint; workflow lint (actionlint); Codex schema drift; typecheck + API surface (one Linux job); unit tests (2 shards per OS); Copilot SDK chunk (one job per OS); **one build per OS, then E2E (3 shards per OS), Annex E2E (2 shards), Chat E2E (3 shards), Stable-mode E2E and Classic layout E2E (1 shard) from that build** | **macOS unit** (~2.5 min), plus **macOS build + E2E smoke** (~9 min) only if the change touches packaging, dependencies or window/keyboard chrome |
+| PR, code | Linux only, unless Windows-relevant (below). lint; workflow lint (actionlint); Codex schema drift; typecheck + API surface (one Linux job); unit tests (Linux: 2 shards; Windows: 2 pooled shards + 1 isolated heavy job); Copilot SDK chunk (one job per OS); **one build per OS, then E2E (3 shards per OS), Annex E2E (2 shards), Chat E2E (3 shards), Stable-mode E2E and Classic layout E2E (1 shard) from that build** | **macOS unit** (~2.5 min), plus **macOS build + E2E smoke** (~9 min) only if the change touches packaging, dependencies or window/keyboard chrome |
 | PR touching only unit tests | lint, workflow lint, typecheck, unit | macOS unit |
 | Dependabot PR | as a code PR, plus the Linux package smoke test | as a code PR. Electron and native-module bumps trigger macOS build |
 | `full-ci` label, manual dispatch | everything | everything (unit, build, sharded E2E, Annex E2E), except Chat E2E, Stable-mode E2E and Classic layout E2E, which stay on Linux and Windows |
@@ -42,6 +42,23 @@ A PR is **Windows-relevant** when it changes `.github/workflows/`, `scripts/ci/`
 **Merging:** the `main` ruleset requires no status checks, so the merge rule is "every reported check passed". Skipped Windows jobs on an ordinary PR don't count against it.
 
 **Labels:** only the `full-ci` label starts a run. Any other label gets its own concurrency group, so it can't cancel a run in progress, and it stops at the `changes` job.
+
+## Windows unit isolation
+
+The two Windows unit shards use Vitest's `unit-pool` mode. Four real-Git and
+real-filesystem suites run in a separate Windows job in `unit-heavy` mode,
+with at most two workers: `handoff-host-transfer`, `handoff-snapshot`,
+`handoff-git-receive`, and `annex-server`, all under `src/main/services/`.
+Their files are excluded only from the pooled mode and included in the isolated
+job. There are no new test skips, retries or platform conditions inside tests.
+Default Vitest discovery, Linux and macOS remain unchanged.
+
+To check coverage without executing tests or setup hooks, run
+`node scripts/ci/check-unit-suite-coverage.mjs`. It lists the default selection,
+both original shards, both pooled shards and the isolated files, and refuses
+omissions or overlaps. An optional first argument supplies a previously captured
+`vitest list --filesOnly --json=<file>` baseline to check that default discovery
+also remains identical. Use the normal local test gate for this check.
 
 ## Deciding what a change needs
 

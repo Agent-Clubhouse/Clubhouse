@@ -1,4 +1,4 @@
-import { defineConfig, Plugin } from 'vitest/config';
+import { configDefaults, defineConfig, Plugin } from 'vitest/config';
 import * as path from 'path';
 import * as fs from 'fs';
 
@@ -49,7 +49,16 @@ const integrationAliases = {
   'monaco-editor': path.resolve(__dirname, 'src/__mocks__/monaco-editor.ts'),
 };
 
-export default defineConfig({
+// Explicit modes partition files, independently of the host platform. The default
+// selection is unchanged; Validate chooses these modes only for Windows units.
+const heavyUnitFiles = [
+  'src/main/services/handoff-host-transfer.test.ts',
+  'src/main/services/handoff-snapshot.test.ts',
+  'src/main/services/handoff-git-receive.test.ts',
+  'src/main/services/annex-server.test.ts',
+];
+
+export default defineConfig(({ mode }) => ({
   plugins: [rawMarkdown()],
   test: {
     ...sharedTestConfig,
@@ -64,19 +73,20 @@ export default defineConfig({
     },
     projects: [
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'main',
           ...sharedTestConfig,
-          include: ['src/main/**/*.test.ts', 'scripts/**/*.test.ts'],
+          include: mode === 'unit-heavy' ? heavyUnitFiles : ['src/main/**/*.test.ts', 'scripts/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? heavyUnitFiles : [])],
           setupFiles: ['./test/standard-runtime-boundary.ts'],
           environment: 'node',
         },
         resolve: { alias: aliases },
       },
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'renderer',
@@ -88,7 +98,7 @@ export default defineConfig({
         resolve: { alias: aliases },
       },
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'shared',
@@ -99,7 +109,7 @@ export default defineConfig({
         resolve: { alias: aliases },
       },
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'preload',
@@ -109,7 +119,7 @@ export default defineConfig({
         },
       },
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'integration',
@@ -119,7 +129,7 @@ export default defineConfig({
         },
         resolve: { alias: integrationAliases },
       },
-    ],
+    ].filter(project => mode !== 'unit-heavy' || project.test.name === 'main'),
   },
   resolve: { alias: aliases },
-});
+}));
