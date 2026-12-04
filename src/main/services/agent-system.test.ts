@@ -654,24 +654,43 @@ describe('agent-system', () => {
       expect(registered).not.toHaveBeenCalled(); expect(agentRegistry.get('agent-1')).toBe(original); expect(mockPtySpawn).not.toHaveBeenCalled();
     });
 
-    it('holds an activity reservation for the whole start, so a transition cannot overlap it (#4361)', async () => {
-      const { withAgentTransition } = await import('./agent-transition');
+    // A host without managed provider support reads the saved policy before the start reserves. Both paths run everywhere.
+    it.each([
+      ['with', 'linux', 1],
+      ['without', 'win32', 0],
+    ] as const)('holds an activity reservation until a start finishes, on a host %s managed provider support (#4361)', async (_label, host, reservedAtOnce) => {
+      const platform = await import('./managed-provider-platform');
+      const transitions = await import('./agent-transition');
+      const { withAgentActivity, withAgentTransition } = transitions;
+      const support = vi.spyOn(platform, 'managedProviderPlatformCapability').mockReturnValue(platform.managedProviderPlatformCapability(host));
+      let reserved!: () => void;
+      const atReservation = new Promise<void>((resolve) => { reserved = resolve; });
+      const activity = vi.spyOn(transitions, 'withAgentActivity').mockImplementationOnce((id, run) => {
+        const held = withAgentActivity(id, run);
+        reserved();
+        return held;
+      });
       let entered!: () => void;
       let release!: () => void;
       const atProcessCreate = new Promise<void>((resolve) => { entered = resolve; });
       const holdProcessCreate = new Promise<void>((resolve) => { release = resolve; });
       mockPtySpawn.mockImplementationOnce(async () => { entered(); await holdProcessCreate; });
       const spawn = spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' });
+      const reached = (step: Promise<void>) => Promise.race([step, spawn.then(() => { throw new Error('Spawn returned early'); })]);
       try {
+        expect(activity).toHaveBeenCalledTimes(reservedAtOnce);
+        await reached(atReservation);
         await expect(withAgentTransition('agent-1', async () => undefined)).rejects.toMatchObject({ code: 'agent_transition_busy' });
-        await Promise.race([atProcessCreate, spawn.then(() => { throw new Error('Spawn returned before process creation'); })]);
+        await reached(atProcessCreate);
         await expect(withAgentTransition('agent-1', async () => undefined)).rejects.toMatchObject({ code: 'agent_transition_busy' });
       } finally {
         release();
         await spawn;
+        activity.mockRestore();
+        support.mockRestore();
       }
       await expect(withAgentTransition('agent-1', async () => 'released')).resolves.toBe('released');
-    }, 2000);
+    });
 
     it('starts under its own transition reservation while refusing a competing activity', async () => {
       const { withAgentActivity, withAgentTransition } = await import('./agent-transition');
