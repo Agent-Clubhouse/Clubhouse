@@ -362,7 +362,8 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
     assertLaunchesOpen();
     if (!isAgentRunning(params.agentId)) noteAgentStarting(params.agentId, params.kind === 'quick');
     quickRun = params.kind === 'quick' ? beginQuickAgentRun(params) : undefined;
-    // Reserved before the first await, so a start can't overlap a config transition.
+    // Held for the whole start, so it can't overlap a config transition. Hosts without
+    // managed provider support read the saved execution policy above, before this.
     return withAgentActivity(params.agentId, () => {
       assertProviderSelection(params.agentId, params.orchestrator);
       return withLocalCausalInput(params.agentId, params.causalTaskId, params.mission, () => spawnAgentTracked(params, quickRun), !params.mission);
