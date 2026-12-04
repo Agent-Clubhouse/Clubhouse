@@ -723,7 +723,9 @@ export async function updateMobileAgent(
       return policyUpdates(config, command, { ...policy.facts, ...mobileExecutionPolicyFacts(config, orchestrator), runtime });
     };
     Object.assign(updates, validatePolicy());
+    let acceptedSnapshot: Readonly<DurableAgentConfig> | undefined;
     const precondition: agentConfig.ManagedSetupCommitPrecondition = {
+      accepted: snapshot => { acceptedSnapshot = structuredClone(snapshot); },
       prepare: async () => { assertAuthorized(); await policy.precondition.prepare(); },
       check: (agent) => {
         assertAuthorized(); validatePolicy();
@@ -740,7 +742,9 @@ export async function updateMobileAgent(
         if (!result.ok) throw new MobileControlError('orchestration_refused', 409, 'rejected', result.message);
       } else await agentConfig.updateDurableConfig(project.path, config.id, updates, undefined, precondition, undefined,
         Object.keys(identity).length ? identity : undefined);
-      const accepted = agentConfig.peekCachedDurableConfig(project.path, config.id);
+      // The existing detached receipt survives clean-cache eviction; only the
+      // strict primary below can confirm persistence of its exact patched fields.
+      const accepted = acceptedSnapshot ?? agentConfig.peekCachedDurableConfig(project.path, config.id);
       if (!accepted) throw new Error('Accepted native settings could not be observed.');
       await agentConfig.flushAgentConfig(project.path);
       assertAuthorized(); policy.assertAuthorized();

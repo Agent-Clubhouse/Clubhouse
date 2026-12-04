@@ -52,6 +52,7 @@ vi.mock('./agent-config', () => ({
     precondition?.check(agent);
     if (config) agent.orchestration = config as DurableAgentConfig['orchestration'];
     else delete agent.orchestration;
+    precondition?.accepted?.(structuredClone(agent));
   }),
   resolveHelpersForDelete: mocks.resolveHelpersForDelete,
   // dispose_helper (#2229), for the lock race below.
@@ -454,6 +455,14 @@ describe('carryPersonaOrchestration: what the retired persona layer decided beco
 });
 
 describe('setOrchestrationPolicy precondition (#2661)', () => {
+  it('forwards the detached acceptance receipt through guarded orchestration', async () => {
+    setAgents(PROJECT, [agent('orch')]);
+    const guard = { prepare: vi.fn(async () => {}), check: vi.fn(), accepted: vi.fn() };
+    await setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 4 }, { agentPrecondition: guard });
+    expect(guard.prepare).toHaveBeenCalledOnce(); expect(guard.check).toHaveBeenCalledOnce();
+    expect(guard.accepted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'orch', orchestration: expect.objectContaining({ maxHelpers: 4 }) }));
+    expect(guard.accepted.mock.calls[0][0]).not.toBe(agentsOf(PROJECT)[0]);
+  });
   it('sees the fresh config and refuses by throwing, before anything is written', async () => {
     setAgents(PROJECT, [agent('orch')]);
     const before = await getOrchestrationPolicy(PROJECT, 'orch');
