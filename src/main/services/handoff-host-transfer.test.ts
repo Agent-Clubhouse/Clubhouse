@@ -153,9 +153,11 @@ it.each(['target', 'message'])('rechecks %s rights after wake preparation and ne
 }, 30_000);
 it('allows Dispatcher-selected targets only with their own acceptance and the Dispatcher wake/message grants', async () => {
   const f = await dispatched(); await f.accept();
-  await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 15_000 });
+  // A real apply runs Git in a fresh worktree; 'applying' always ends in 'applied' or 'failed' (the worker's
+  // attempt deadline fails it), so wait for the terminal state as long as the sibling live-binding test does.
+  await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 30_000 });
   expect(state.wake).toHaveBeenCalledTimes(1); expect(briefDelivered()).toBe(true);
-}, 30_000);
+}, 60_000);
 
 it.each(['absent', 'empty', 'fallback-absent', 'fallback-empty', 'fallback-message-off', 'fallback-wake-disabled'])('refuses a canonical local switch that is %s before acceptance', async (kind) => {
   const f = await dispatched();
