@@ -1,6 +1,9 @@
 /** Durable, main-only lineage for local delegations and their bound results. */
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
+import { app } from 'electron';
 import { FEDERATED_REQUEST_LIMITS, type FederatedRequest } from '../../shared/dispatcher-federation-requests';
 import { createSettingsStore } from './settings-store';
 import { deliveryHash } from './annex-delivery-store';
@@ -60,26 +63,53 @@ const callerNow = () => { const scope = call.getStore(); return scope?.active ? 
 export function hasLocalCausalCall(): boolean { return !!callerNow(); }
 export function localCallInputs(): FederatedRequest[] { const caller = callerNow(); return caller ? federationTurnInputs(caller.sender) : []; }
 
-export function createLocalWorkStore(filename = 'dispatcher-federation-local-work.json') {
-  let unreadable = false;
-  let overflow: LocalWorkFile | undefined;
-  const settings = createSettingsStore<LocalWorkFile>(filename, { version: 1, records: [], current: {} }, (raw) => {
+const DEFAULT_FILE: LocalWorkFile = { version: 1, records: [], current: {} };
+function readLocalWorkFile(raw: Record<string, unknown>): LocalWorkFile {
     if (raw.version !== 1 || !Array.isArray(raw.records) || raw.records.length > FEDERATED_REQUEST_LIMITS.records || !raw.current || typeof raw.current !== 'object' || Array.isArray(raw.current)
       || !Object.values(raw.current).every((ids) => Array.isArray(ids) && ids.length <= FEDERATED_REQUEST_LIMITS.records && ids.every((id) => typeof id === 'string'))
       || !raw.records.every((r: LocalWork) => r && typeof r.id === 'string' && typeof r.sender === 'string' && typeof r.receiver === 'string'
         && typeof r.hash === 'string' && Number.isFinite(r.expiresAt) && Array.isArray(r.inputs)
         && r.inputs.every((input) => input?.epoch && input?.origin && input?.cause && Number.isFinite(input.expiresAt) && Number.isSafeInteger(input.cause.depth) && input.cause.depth >= 0))) throw new Error('Invalid local causal work');
     return raw as unknown as LocalWorkFile;
-  }, { atomic: true, mode: 0o600, rollBackFailedSaves: true, onLoad: (result) => { if ('error' in result && (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable = true; } });
+}
+
+export function createLocalWorkStore(filename = 'dispatcher-federation-local-work.json') {
+  let unreadable = false;
+  let overflow: LocalWorkFile | undefined;
+  const settings = createSettingsStore<LocalWorkFile>(filename, DEFAULT_FILE, readLocalWorkFile, { atomic: true, mode: 0o600, rollBackFailedSaves: true, onLoad: (result) => {
+    if (!('error' in result)) return;
+    const code = (result.error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return;
+    unreadable = true;
+    // A read that failed (the file was busy or locked) is tried again; content this build can't read isn't.
+    retryable = typeof code === 'string';
+  } });
+  let retryable = false;
+  /** Read again after a failed read. What it held is used as it is; settings-store keeps its copy aside before any write. */
+  function retryRead(): void {
+    if (!unreadable || !retryable) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), filename), 'utf8')) as Record<string, unknown>;
+      recovered = readLocalWorkFile({ ...structuredClone(DEFAULT_FILE), ...raw });
+      unreadable = false;
+      appLog('core:dispatcher', 'info', 'Read local causal work records again after a failed read', { meta: { file: filename } });
+    } catch (error) { // telemetry-exempt: logged; it stays unreadable, and federation paths keep refusing
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (typeof code !== 'string') retryable = false;
+    }
+  }
+  let recovered: LocalWorkFile | undefined;
   let serial = Promise.resolve();
+  let saved = 0;
   // Changes made with `durable: false`: newest state, ahead of the file until the next save carries it.
   let pending: LocalWorkFile | undefined;
   let lazyFlush: ReturnType<typeof setTimeout> | undefined;
-  const newest = () => overflow ?? pending ?? settings.get();
+  const newest = () => overflow ?? pending ?? recovered ?? settings.get();
   /** Only `update` and `flush` call this, inside `serial`: one atomic write for everything pending. */
   async function persist(file: LocalWorkFile) {
     await settings.save(file);
-    overflow = undefined; pending = undefined;
+    overflow = undefined; pending = undefined; recovered = undefined;
+    saved += 1;
   }
   /** Writes anything a deferred update left behind. Idle when the file is already current. */
   function flush() {
@@ -88,9 +118,14 @@ export function createLocalWorkStore(filename = 'dispatcher-federation-local-wor
     serial = next; return next;
   }
   return {
-    settled: () => serial,
+    /** Resolves once queued work is done. One failed write is its own caller's error, not every later caller's. */
+    settled: () => serial.catch(() => {}),
+    /** Whether the records can be read: a failed read is tried again first. */
+    readable: () => { settings.get(); retryRead(); return !unreadable; },
+    /** How many writes have succeeded. */
+    saves: () => saved,
     flush,
-    get: () => { const file = newest(); if (unreadable) throw new Error('Local causal work records are unreadable.'); return structuredClone(file); },
+    get: () => { retryRead(); const file = newest(); if (unreadable) throw new Error('Local causal work records are unreadable.'); return structuredClone(file); },
     /**
      * Applies `change`, then by default writes the whole file before resolving. A `durable: false` change is applied
      * in memory at once and rides on the next durable write, or on a write a moment later if none comes, so a
@@ -98,7 +133,7 @@ export function createLocalWorkStore(filename = 'dispatcher-federation-local-wor
      */
     update(change: (file: LocalWorkFile) => void, { durable = true }: { durable?: boolean } = {}) {
       const next = serial.catch(() => {}).then(async () => {
-        const file = structuredClone(newest()); if (unreadable) throw new Error('Local causal work records are unreadable.'); change(file);
+        retryRead(); const file = structuredClone(newest()); if (unreadable) throw new Error('Local causal work records are unreadable.'); change(file);
         const now = Date.now();
         file.records = file.records.filter((r) => r.expiresAt > now).map((r) => ({ ...r, inputs: distinct(r.inputs, now) }));
         for (const [agent, inputs] of Object.entries(file.currentInputs ?? {})) {
@@ -134,13 +169,24 @@ let retained: ReturnType<typeof createLocalWorkStore> | undefined;
 const store = () => retained ??= createLocalWorkStore();
 const live = (r: FederatedRequest, now: number) => r.expiresAt > now;
 const assignments = new Map<string, { ids: string[]; revision: number }>();
-let saveError: unknown;
-function currentIds(file: LocalWorkFile, target: string): readonly string[] {
-  if (saveError) throw saveError;
+/** A failed assignment save, and how many saves had succeeded then: a later successful save clears it. */
+let saveError: { error: unknown; saves: number } | undefined;
+let warnedUnreadable = false;
+function warnUnreadableOnce(): void {
+  if (warnedUnreadable) return;
+  warnedUnreadable = true;
+  appLog('core:dispatcher', 'warn', 'Local causal work records are unreadable; agents start without resumed lineage', { meta: { file: 'dispatcher-federation-local-work.json' } });
+}
+function assignedIds(file: LocalWorkFile, target: string): readonly string[] {
   return assignments.get(target)?.ids ?? file.current[target] ?? [];
 }
-function assignedWork(file: LocalWorkFile, target: string): LocalWork[] {
-  const ids = currentIds(file, target);
+function currentIds(file: LocalWorkFile, target: string): readonly string[] {
+  if (saveError && store().saves() > saveError.saves) saveError = undefined;
+  if (saveError) throw saveError.error;
+  return assignedIds(file, target);
+}
+function assignedWork(file: LocalWorkFile, target: string, checked = true): LocalWork[] {
+  const ids = checked ? currentIds(file, target) : assignedIds(file, target);
   const records = file.records.filter((r) => r.receiver === target && ids.includes(r.id));
   for (const binding of file.currentBindings?.[target] ?? []) {
     if (ids.includes(binding.id) && !records.some((r) => r.id === binding.id)) records.push({ ...binding, inputs: (file.currentInputs?.[target] ?? []).filter((r) => r.localWorkIds?.includes(binding.id)) });
@@ -155,6 +201,9 @@ export async function localCausalInputs(target: string, taskId: string | undefin
   const caller = callerNow();
   if (!caller && !retained && !resume) return [];
   await store().settled();
+  // A start with no caller has no lineage to protect: unreadable records mean none to resume. A caller binding
+  // federated work still reads them below, and refuses while they can't be read.
+  if (!caller && !store().readable()) { warnUnreadableOnce(); return []; }
   const now = Date.now();
   const file = store().get();
   const resumed = () => distinct(file.currentInputs?.[target] ?? file.records.filter((r) => r.receiver === target && r.expiresAt > now && currentIds(file, target).includes(r.id)).flatMap((r) => r.inputs), now);
@@ -216,7 +265,8 @@ export async function activateLocalCausalInput(target: string, inputs: readonly 
   const ids = [...new Set(projected.flatMap((r) => r.localWorkIds ?? []))];
   if (!retained && !ids.length) return async () => {};
   const previousFile = store().get();
-  const previous = [...currentIds(previousFile, target)];
+  // Not currentIds: a new assignment supersedes one whose save failed, and its own save clears that failure.
+  const previous = [...assignedIds(previousFile, target)];
   const previousInputs = previousFile.currentInputs?.[target] ?? [];
   const previousBindings = previousFile.currentBindings?.[target] ?? [];
   const revision = (assignments.get(target)?.revision ?? 0) + 1;
@@ -224,7 +274,7 @@ export async function activateLocalCausalInput(target: string, inputs: readonly 
   const changed = JSON.stringify(previous) !== JSON.stringify(ids) || JSON.stringify(previousInputs) !== JSON.stringify(projected);
   if (changed) {
     await store().update((file) => {
-      const work = [...file.records, ...assignedWork(file, target)].filter((r, i, all) => ids.includes(r.id) && all.findIndex((other) => other.id === r.id) === i);
+      const work = [...file.records, ...assignedWork(file, target, false)].filter((r, i, all) => ids.includes(r.id) && all.findIndex((other) => other.id === r.id) === i);
       if (ids.length) file.current[target] = ids; else delete file.current[target];
       if (projected.length) (file.currentInputs ??= {})[target] = projected; else if (file.currentInputs) delete file.currentInputs[target];
       if (work.length) (file.currentBindings ??= {})[target] = work.map(({ inputs: _inputs, ...binding }) => binding);
@@ -247,8 +297,9 @@ export async function activateLocalCausalInput(target: string, inputs: readonly 
 onFederationTurnInput((target, inputs) => {
   // Raw terminal input bypasses runtime.sendMessage. Update the in-memory binding
   // synchronously before its first tool, then serialize the durable save.
+  const saves = retained?.saves() ?? 0;
   void activateLocalCausalInput(target, inputs).catch((error) => {
-    saveError = error;
+    saveError = { error, saves };
     appLog('core:dispatcher', 'error', 'Could not save local causal assignment', { meta: { error: String(error) } });
   });
 });
@@ -262,5 +313,5 @@ export function localOutputInputs(reader: string, worker: string): FederatedRequ
   return assignedWork(file, worker).filter((r) => r.sender === reader && r.expiresAt > now)
     .flatMap((r) => r.inputs.filter((input) => live(input, now)).map((input) => ({ ...input, targetId: reader })));
 }
-export function _setLocalWorkStoreForTesting(value?: ReturnType<typeof createLocalWorkStore>): void { retained = value; assignments.clear(); saveError = undefined; }
+export function _setLocalWorkStoreForTesting(value?: ReturnType<typeof createLocalWorkStore>): void { retained = value; assignments.clear(); saveError = undefined; warnedUnreadable = false; }
 export async function _settleLocalWorkForTesting(): Promise<void> { await retained?.flush(); }

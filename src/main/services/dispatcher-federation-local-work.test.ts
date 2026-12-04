@@ -31,7 +31,7 @@ import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
 import { PtyAgentRuntime } from './agent-runtime/pty-runtime';
 import { registerChatRuntime, unregisterChatRuntime } from './agent-runtime';
 import { createFederatedRequests, FEDERATED_REQUEST_LIMITS } from './dispatcher-federation-requests';
-import { federationTurnInputs, startFederationTurnTracking, withFederationInput, withFederationInputs } from './dispatcher-federation-context';
+import { federationTurnInputs, prepareFederationInput, startFederationTurnTracking, withFederationInput, withFederationInputs } from './dispatcher-federation-context';
 import { _setLocalWorkStoreForTesting, _settleLocalWorkForTesting, activateLocalCausalInput, createLocalWorkStore, localCausalInputs, localOutputInputs, withLocalCausalCall, withLocalCausalInput, LOCAL_WORK_MAX_BYTES } from './dispatcher-federation-local-work';
 import { deliverHelperUpdate, flushHelperUpdates, _resetHelperDeliveryForTesting } from './clubhouse-mcp/tools/helper-delivery';
 import { forgetHookTurn, publishFromHookEvent } from './app-event-bus';
@@ -318,5 +318,85 @@ describe('durable local delegation through real chat-runtime/ALS input', () => {
     expect((await localCausalInputs('worker', undefined, undefined, true)).map((r) => r.id)).toEqual(['long']);
     vi.spyOn(Date, 'now').mockReturnValue(now + 11_000);
     expect(await localCausalInputs('worker', undefined, undefined, true)).toEqual([]);
+  });
+});
+
+describe('unreadable local causal work records (#4359)', () => {
+  const ledgerFile = () => path.join(fixture.base, 'dispatcher-federation-local-work.json');
+  const posix = process.platform !== 'win32' && process.getuid?.() !== 0;
+  const seed = (text: string) => { fs.writeFileSync(ledgerFile(), text); _setLocalWorkStoreForTesting(createLocalWorkStore()); };
+  const wake = () => { const deliver = vi.fn(async () => 'started'); return { deliver, run: withLocalCausalInput('worker', undefined, undefined, deliver, true) }; };
+
+  it.each([
+    ['invalid JSON', '{not json'],
+    ['another version', JSON.stringify({ version: 2, records: [], current: {} })],
+    ['a record shape this build does not read', JSON.stringify({ version: 1, records: [{ id: 1 }], current: {} })],
+  ])('with %s, a start with no mission still runs, and the file is kept as it is', async (_label, text) => {
+    seed(text);
+    const { deliver, run } = wake();
+    await expect(run).resolves.toBe('started');
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(ledgerFile(), 'utf8')).toBe(text);
+    expect(fs.readFileSync(`${ledgerFile()}.unreadable`, 'utf8')).toBe(text);
+  });
+
+  it('still refuses a caller binding federated work, and writes nothing', async () => {
+    seed('{not json');
+    await expect(withLocalCausalCall('controller', {}, () => localCausalInputs('worker', 'task', 'payload'))).rejects.toThrow(/unreadable/);
+    await expect(withLocalCausalCall('controller', {}, () => withLocalCausalInput('worker', 'task', 'payload', async () => 'sent'))).rejects.toThrow(/unreadable/);
+    expect(fs.readFileSync(ledgerFile(), 'utf8')).toBe('{not json');
+  });
+
+  it.runIf(posix)('reads the records again after a failed read, with their lineage intact', async () => {
+    const inputs = [{ ...remote(3), localWorkIds: ['work-1'] }];
+    const text = JSON.stringify({ version: 1, records: [], current: { worker: ['work-1'] }, currentInputs: { worker: inputs } });
+    fs.writeFileSync(ledgerFile(), text);
+    fs.chmodSync(ledgerFile(), 0o000);
+    try {
+      _setLocalWorkStoreForTesting(createLocalWorkStore());
+      expect(await localCausalInputs('worker', undefined, undefined, true)).toEqual([]);
+    } finally {
+      fs.chmodSync(ledgerFile(), 0o600);
+    }
+    expect((await localCausalInputs('worker', undefined, undefined, true)).map((r) => r.cause.depth)).toEqual([3]);
+    expect(fs.readFileSync(ledgerFile(), 'utf8')).toBe(text);
+  });
+
+  it.runIf(posix)('one failed write fails only its own caller: settled() resolves and the next write succeeds', async () => {
+    const ledger = createLocalWorkStore();
+    await ledger.update((file) => { file.current.worker = ['a']; });
+    fs.chmodSync(fixture.base, 0o500);
+    try {
+      await expect(ledger.update((file) => { file.current.worker = ['b']; })).rejects.toThrow();
+      await expect(ledger.settled()).resolves.toBeUndefined();
+    } finally {
+      fs.chmodSync(fixture.base, 0o700);
+    }
+    expect(ledger.get().current.worker).toEqual(['a']);
+    await ledger.update((file) => { file.current.worker = ['c']; });
+    expect(createLocalWorkStore().get().current.worker).toEqual(['c']);
+  });
+
+  it.runIf(posix)('a failed assignment save stops reads only until a later save succeeds', async () => {
+    // Raw terminal input: the assignment is saved after the turn starts, so a failed save is remembered.
+    stops.push(startFederationTurnTracking('raw-worker'));
+    const ledger = createLocalWorkStore(); _setLocalWorkStoreForTesting(ledger);
+    await ledger.update(() => {});
+    fs.chmodSync(fixture.base, 0o500);
+    try {
+      prepareFederationInput('raw-worker', { ...remote(2, 'first'), localWorkIds: ['work-first'] });
+      publishFromHookEvent('raw-worker', { kind: 'pre_tool', rawName: 'UserPromptSubmit' });
+      await flush(); await ledger.settled();
+      expect(() => localOutputInputs('controller', 'raw-worker')).toThrow();
+    } finally {
+      fs.chmodSync(fixture.base, 0o700);
+    }
+    publishFromHookEvent('raw-worker', { kind: 'stop', rawName: 'Stop' }); forgetHookTurn('raw-worker');
+    prepareFederationInput('raw-worker', { ...remote(4, 'second'), localWorkIds: ['work-second'] });
+    publishFromHookEvent('raw-worker', { kind: 'pre_tool', rawName: 'UserPromptSubmit' });
+    await flush(); await ledger.settled();
+    expect(() => localOutputInputs('controller', 'raw-worker')).not.toThrow();
+    expect(createLocalWorkStore().get().current['raw-worker']).toEqual(['work-second']);
+    forgetHookTurn('raw-worker');
   });
 });
