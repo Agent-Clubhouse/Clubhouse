@@ -7,7 +7,7 @@ import type { OrchestratorProvider } from '../../orchestrators';
 const state = vi.hoisted(() => ({ agents: [] as DurableAgentConfig[], projects: [] as { path: string }[], binary: '', prefix: '', env: { SAFE: 'synthetic' }, mode: { mode: 'chat' } as { mode: 'chat' | 'terminal'; driver?: 'codex_app_server' | 'copilot_sdk' | 'copilot_acp' }, active: undefined as unknown, registry: { generation: 0, pending: false }, defaults: { generation: 0, pending: false }, configGeneration: 0 }));
 vi.mock('node:fs', async (actual) => {
   const real = await actual<typeof import('node:fs')>();
-  return { ...real, lstatSync: vi.fn(real.lstatSync), openSync: vi.fn(real.openSync) };
+  return { ...real, lstatSync: vi.fn(real.lstatSync), fstatSync: vi.fn(real.fstatSync), openSync: vi.fn(real.openSync) };
 });
 vi.mock('../agent-config', () => ({ peekDurableConfigs: vi.fn(async () => state.agents), agentConfigGeneration: () => state.configGeneration }));
 vi.mock('../project-store', () => ({ peekProjects: vi.fn(async () => state.projects), projectRegistryMutationState: () => ({ ...state.registry }) }));
@@ -190,6 +190,36 @@ describe('explicit scoped handshake retry', () => {
       return real.openSync(target, flags, mode);
     });
     expect((await retryAgentHandshake(dir, 'a')).status).toBe('cannot_probe'); expect(changed).toBe(true); expect(driver.probe).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('compares large inode identities without Number rounding (replace=%s)', async replaced => {
+    fs.mkdirSync(path.join(dir, '.clubhouse'), { recursive: true });
+    const file = path.join(dir, '.clubhouse/settings.json'); fs.writeFileSync(file, '{}');
+    fs.writeFileSync(script, 'repaired');
+    const originalIno = 2n ** 60n, replacementIno = originalIno + 1n;
+    expect(Number(originalIno)).toBe(Number(replacementIno));
+    const real = process.getBuiltinModule('fs') as typeof import('node:fs'), selected = new Set<number>();
+    const identity = (stat: fs.Stats | fs.BigIntStats, ino: bigint) => Object.assign(stat, { ino: typeof stat.ino === 'bigint' ? ino : Number(ino) });
+    vi.mocked(fs.lstatSync).mockImplementation(new Proxy(real.lstatSync, {
+      apply(target, receiver, args) {
+        const stat: fs.Stats | fs.BigIntStats = Reflect.apply(target, receiver, args);
+        return args[0] === file ? identity(stat, originalIno) : stat;
+      },
+    }));
+    vi.mocked(fs.openSync).mockImplementation(new Proxy(real.openSync, {
+      apply(target, receiver, args) {
+        const fd: number = Reflect.apply(target, receiver, args);
+        if (args[0] === file) selected.add(fd); else selected.delete(fd);
+        return fd;
+      },
+    }));
+    vi.mocked(fs.fstatSync).mockImplementation(new Proxy(real.fstatSync, {
+      apply(target, receiver, args) {
+        const stat: fs.Stats | fs.BigIntStats = Reflect.apply(target, receiver, args);
+        return selected.has(args[0]) ? identity(stat, replaced ? replacementIno : originalIno) : stat;
+      },
+    }));
+    expect((await retryAgentHandshake(dir, 'a')).status).toBe(replaced ? 'cannot_probe' : 'passed');
+    expect(driver.probe).toHaveBeenCalledTimes(replaced ? 0 : 1); expect(driver.start).not.toHaveBeenCalled();
   });
   it('keeps raw binary/prefix/environment diagnostics out of receipts', async () => {
     driver.probe = vi.fn(async () => ({ handshakeOk: false, error: 'SECRET_BINARY SECRET_PREFIX SECRET_ENV', capabilities: driver.capabilities }));
