@@ -1,3 +1,7 @@
+import { Button } from '../../../components/Button';
+import { formatTokens } from './view-model';
+import { CompactControlTrigger, ControlPopover, ControlDetails, controlFieldClass } from './CompactControl';
+import { GaugeIcon } from './icons';
 import { contextRequestState } from '../../../../shared/chat/context-request';
 import { useEffect, useRef, useState } from 'react';
 import type { Agent, DurableAgentConfig } from '../../../../shared/types';
@@ -20,6 +24,7 @@ export function ChatContextControl(props: Props) {
 }
 function ContextControl({ agent, state, disabled, path }: Props & { path?: string }) {
   const address = parseNamespacedId(agent.id);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [saved, setSaved] = useState<Saved | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -74,12 +79,14 @@ function ContextControl({ agent, state, disabled, path }: Props & { path?: strin
   const field = saved?.remote?.settings.contextWindow;
   const canEdit = field && field.editable !== 'never' && (field.editable === 'always' || saved?.remote?.sleeping);
   const request = state.contextRequest;
+  const reportedLimit = state.contextLimits?.effectiveTokens ?? state.usage.context?.size;
   const activation = saved?.config?.orchestrator === 'copilot-cli'
     ? contextRequestState(saved.choice, saved.config.model ?? null, state.model, request, options, state.contextLimits?.effectiveTokens ?? state.usage.context?.size)
     : 'not confirmed';
   return <div className="relative text-xs">
-    <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>Context</button>
-    {open && <div className="absolute bottom-full mb-2 w-80 rounded border border-surface-1 bg-ctp-mantle p-3 z-20">
+    <CompactControlTrigger ref={trigger} icon={<GaugeIcon />} onClick={() => setOpen(!open)} aria-label="Context" aria-haspopup="dialog" aria-expanded={open}>{reportedLimit ? formatTokens(reportedLimit) : 'Context'}</CompactControlTrigger>
+    {open && <ControlPopover label="Context settings" summary="Save Context for the next start or restart. The current session is unchanged." trigger={trigger} onClose={() => setOpen(false)} busy={busy}>
+      <ControlDetails label="Saved, requested and reported Context">
       <table><tbody>
         <tr><th className="text-left pr-3">Saved</th><td>{saved ? saved.choice ? formatContextChoice(saved.choice) : 'CLI default' : 'Unknown'}</td></tr>
         <tr><th className="text-left pr-3">Requested at {request?.operation === 'resume' ? 'resume' : 'start'}</th><td>{request ? request.tier ? formatContextChoice(request.tier) : 'CLI default' : 'Unknown'}</td></tr>
@@ -87,14 +94,15 @@ function ContextControl({ agent, state, disabled, path }: Props & { path?: strin
         <tr><th className="text-left pr-3">Reported limit</th><td>{state.contextLimits?.effectiveTokens ?? state.usage.context?.size ?? 'Unknown'}</td></tr>
         <tr><th className="text-left pr-3">Tier activation</th><td>{activation === 'active' ? 'Active' : activation === 'waiting' ? 'Waiting for next start or restart' : 'Unknown (not confirmed)'}</td></tr>
       </tbody></table>
-      <p className="my-2">Persist for this agent. A Context change is saved for wake and restart. The current session is unchanged.</p>
-      {saved?.config && <><ContextWindowSelect options={options} value={saved.choice ?? undefined} disabled={disabled || busy} className="w-full bg-ctp-base" onChange={choice => { void change(choice); }} /><p>{contextWindowHelp(options)}</p></>}
-      {field && <select aria-label="Context" value={saved?.choice ?? ''} disabled={!canEdit || busy || disabled || !field.choices} onChange={e => { void change(e.target.value || null); }}><option value="">Host default</option>{field.choices?.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select>}
-      <button type="button" disabled={busy} onClick={() => {
+      </ControlDetails>
+      <p className="px-2">Persist for this agent</p>
+      {saved?.config && <><ContextWindowSelect options={options} value={saved.choice ?? undefined} disabled={disabled || busy} className={controlFieldClass} onChange={choice => { void change(choice); }} /><p>{contextWindowHelp(options)}</p></>}
+      {field && <select className={controlFieldClass} aria-label="Context" value={saved?.choice ?? ''} disabled={!canEdit || busy || disabled || !field.choices} onChange={e => { void change(e.target.value || null); }}><option value="">Host default</option>{field.choices?.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select>}
+      <div className="border-t border-surface-0 pt-1.5"><Button kind="quiet" disabled={busy} onClick={() => {
         const seq = ++generation.current;
         void read().then(result => { if (alive.current && seq === generation.current) { setSaved(result); setNote(''); } }, () => { if (alive.current && seq === generation.current) { setSaved(null); setNote('Saved choice unavailable.'); } });
-      }}>Read saved choice</button>
+      }}>Read saved choice</Button></div>
       <p role="status">{note}</p>
-    </div>}
+    </ControlPopover>}
   </div>;
 }

@@ -1,3 +1,4 @@
+import { CompactControlTrigger, ControlPopover, ControlDetails, ControlSelection, controlOptionClass } from '../agents/chat/CompactControl';
 /**
  * The Behavior chip (#3045): in the Dispatcher's composer it takes the place
  * of the model, effort and permission pickers. One choice, Light, Standard or
@@ -11,7 +12,7 @@
  * checks in, and the menu says the models are picked in Settings.
  */
 
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   DISPATCHER_BEHAVIORS,
   DISPATCHER_BEHAVIOR_LABELS,
@@ -22,7 +23,7 @@ import {
   type DispatcherBehavior,
   type DispatcherBehaviorState,
 } from '../../../shared/dispatcher-behavior';
-import { ChevronDown, GaugeIcon } from '../agents/chat/icons';
+import { GaugeIcon } from '../agents/chat/icons';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { useDispatcherBehavior, useDispatcherModelsByHand } from './dispatcherStore';
@@ -43,20 +44,15 @@ export interface BehaviorChipProps {
 }
 
 export function BehaviorChip({ behavior, providerName, onChange, onSetUpAuto, disabled, compact, modelsByHand = false }: BehaviorChipProps) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const current = behavior.level;
   const label = DISPATCHER_BEHAVIOR_LABELS[current].label;
   const note = modelsByHand ? MODELS_BY_HAND_NOTE : behaviorAutoNote(behavior.auto, providerName);
-  const title = modelsByHand ? `Behavior: ${label}. Models chosen by you` : `Behavior: ${label}`;
+  const title = modelsByHand ? `Behavior ${label}. Models chosen by you` : `Behavior ${label}`;
 
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(false);
-    window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
-  }, [open]);
 
   const pick = async (level: DispatcherBehavior) => {
     if (level === current) {
@@ -78,7 +74,7 @@ export function BehaviorChip({ behavior, providerName, onChange, onSetUpAuto, di
 
   return (
     <div className="relative">
-      <button
+      <CompactControlTrigger ref={trigger} icon={<GaugeIcon size={13} />}
         type="button"
         disabled={disabled}
         onClick={() => { setError(null); setOpen((o) => !o); }}
@@ -86,23 +82,16 @@ export function BehaviorChip({ behavior, providerName, onChange, onSetUpAuto, di
         aria-expanded={open}
         title={title}
         aria-label={title}
-        className={`h-[26px] flex items-center gap-1.5 rounded-md bg-surface-0 text-ctp-subtext1 text-[12px] whitespace-nowrap disabled:opacity-60 ${compact ? 'px-2' : 'px-2.5'}`}
+        className={compact ? 'max-w-[110px]' : ''}
         data-testid="dispatcher-behavior-chip"
         data-level={current}
         data-models-by-hand={modelsByHand ? 'true' : undefined}
       >
-        <GaugeIcon size={13} className="text-ctp-overlay1" />
-        {!compact && label}
-        <ChevronDown className="text-ctp-overlay1" />
-      </button>
+        {label}
+      </CompactControlTrigger>
       {open && (
-        <div
-          role="menu"
-          aria-label="Behavior"
-          className="absolute left-0 bottom-9 w-[300px] bg-ctp-crust border border-surface-1 rounded-lg shadow-xl p-1.5 z-dropdown flex flex-col gap-px"
-          onMouseDown={(e) => e.stopPropagation()}
-          data-testid="dispatcher-behavior-menu"
-        >
+        <ControlPopover label="Behavior" role="menu" summary={modelsByHand ? 'Change check-in behavior. Models stay as chosen in Settings.' : behavior.auto.ready ? 'Change model selection and check-in behavior.' : 'Change check-in behavior. Smart routing is not ready to change models.'}
+          trigger={trigger} onClose={() => setOpen(false)} busy={saving} testId="dispatcher-behavior-menu">
           <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-overlay1">Behavior</div>
           {DISPATCHER_BEHAVIORS.map((level) => (
             <button
@@ -112,16 +101,17 @@ export function BehaviorChip({ behavior, providerName, onChange, onSetUpAuto, di
               aria-checked={level === current}
               disabled={saving}
               onClick={() => void pick(level)}
-              className={`flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left text-[12.5px] text-ctp-text disabled:opacity-60 ${level === current ? 'bg-surface-0' : 'hover:bg-surface-0/60'}`}
+              className={controlOptionClass(level === current)}
               data-testid={`dispatcher-behavior-${level}`}
             >
-              <span className={`w-3 h-3 rounded-full flex-shrink-0 ${level === current ? 'border-[3.5px] border-ctp-accent' : 'border-[1.5px] border-surface-2'}`} />
+              <ControlSelection selected={level === current} />
               <span className="flex flex-col">
                 <span>{DISPATCHER_BEHAVIOR_LABELS[level].label}</span>
                 <span className="text-[11px] text-ctp-overlay1">{behaviorDescription(level, modelsByHand)}</span>
               </span>
             </button>
           ))}
+          <ControlDetails label="Saved Behavior and model details"><p>Saved Behavior {label}</p>
           {note && (
             <div className="mt-1 pt-1.5 px-2 pb-1 border-t border-surface-0 flex flex-col gap-1.5" data-testid={modelsByHand ? 'dispatcher-behavior-models-by-hand' : 'dispatcher-behavior-auto'}>
               <p className="text-[11.5px] text-ctp-subtext0">{note}</p>
@@ -137,8 +127,9 @@ export function BehaviorChip({ behavior, providerName, onChange, onSetUpAuto, di
               )}
             </div>
           )}
+          </ControlDetails>
           {error && <p className="px-2 py-1 text-[11.5px] text-ctp-error" role="alert" data-testid="dispatcher-behavior-error">{error}</p>}
-        </div>
+        </ControlPopover>
       )}
     </div>
   );

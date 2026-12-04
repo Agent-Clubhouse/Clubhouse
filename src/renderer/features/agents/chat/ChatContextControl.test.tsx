@@ -76,3 +76,25 @@ it('shows an in-effect catalog tier as active rather than next start', async () 
   await screen.findByText('Active');
   expect(screen.queryByText('Waiting for next start or restart')).not.toBeInTheDocument();
 });
+
+it('names its dialog, places focus inside, and dismisses with Escape or an outside click', async () => {
+  await open();
+  const trigger = screen.getByRole('button', { name: 'Context' });
+  const dialog = screen.getByRole('dialog', { name: 'Context settings' });
+  expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  expect(trigger).toHaveAttribute('aria-controls', dialog.id);
+  expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  const evidence = screen.getByText('Saved, requested and reported Context');
+  expect(screen.getByText('Requested model')).not.toBeVisible();
+  fireEvent.click(evidence);
+  expect(screen.getByText('Requested model')).toBeVisible();
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(trigger).toHaveFocus();
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(trigger);
+  fireEvent.mouseDown(document.body);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(trigger).toHaveFocus();
+});
