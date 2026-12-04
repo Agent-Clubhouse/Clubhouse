@@ -27,9 +27,16 @@ async function configFor(project: Project, agentId: string): Promise<DurableAgen
   if (!config || isDisposedAgent(config)) return fail('agent_not_found', 'This durable agent is no longer available.', 404);
   return structuredClone(config);
 }
+const withoutSleep = (value: Readonly<DurableAgentConfig> | null | undefined) => { if (!value) return value; const copy = { ...value }; delete copy.lastSleep; return copy; };
 function sameConfig(project: Project, agentId: string, pinned: DurableAgentConfig): void {
-  const withoutSleep = (value: Readonly<DurableAgentConfig> | null | undefined) => { if (!value) return value; const copy = { ...value }; delete copy.lastSleep; return copy; };
   if (!isDeepStrictEqual(withoutSleep(configStore.peekCachedDurableConfig(project.path, agentId)), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Read its sessions again before starting.');
+}
+
+/** Passive session reads verify current launch records without requiring a loaded mutable cache. */
+async function sameSavedConfig(project: Project, agentId: string, pinned: DurableAgentConfig, assertAuthorized: () => void): Promise<void> {
+  const current = await configFor(project, agentId);
+  assertAuthorized();
+  if (!isDeepStrictEqual(withoutSleep(current), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Read its sessions again before starting.');
 }
 
 /** Same history/name/quarantine rows as the local picker, under this target's saved CLI only. */
@@ -37,10 +44,10 @@ export async function listAgentResumeSessions(project: Project, agentId: string,
   assertAuthorized();
   const config = await configFor(project, agentId);
   const provider = await resolveOrchestrator(project.path, config.orchestrator);
-  assertAuthorized(); sameConfig(project, agentId, config);
+  await sameSavedConfig(project, agentId, config, assertAuthorized);
   if (expectedProvider && provider.id !== expectedProvider) fail('provider_changed', 'The saved CLI changed. Read this agent again before listing sessions.');
   const sessions = await listSessions(project.path, agentId, provider.id);
-  assertAuthorized(); sameConfig(project, agentId, config);
+  await sameSavedConfig(project, agentId, config, assertAuthorized);
   return sessions;
 }
 
