@@ -47,7 +47,7 @@ describe('separate atomic informational client store', () => {
     const recovered = new AnnexPeerClientsStore(file);
     expect(recovered.get('peer', association)).toEqual({ version: '1.0.0' });
     recovered.dispose();
-  });
+  }, 15_000); // Atomic filesystem failure/recovery took 5,048ms on Windows CI.
 
   it.each(['{"partial":', 'null', '[{"peer":"peer","association":"bad","client":{"version":"1"}}]'])('treats corrupt metadata as unknown without recovery writes: %s', (bytes) => {
     fs.writeFileSync(file, bytes);

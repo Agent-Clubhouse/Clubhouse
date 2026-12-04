@@ -58,10 +58,11 @@ beforeEach(async () => {
   _resetHandoffSecretSettingsForTesting();
   await startActions();
 });
-afterEach(() => {
+afterEach(async () => {
   stopActions();
   _resetHandoffSecretSettingsForTesting();
-  fs.rmSync(fixture.dir, { recursive: true, force: true });
+  // Windows CI finished the body in 123ms but hit ENOTEMPTY during removal.
+  await fs.promises.rm(fixture.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 it('reads real sanitized confirmation and use receipts through Annex history without an executable Action, including reopen', async () => {
