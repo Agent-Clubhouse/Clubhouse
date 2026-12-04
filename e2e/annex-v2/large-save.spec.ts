@@ -17,15 +17,15 @@ test('paired desktops stage a large save and refuse an oversized manifest withou
     { machine: receiver.fingerprint, projectId: receiver.projectId, request },
   );
   expect(await request({ op: 'capabilities' })).toMatchObject({ writeBytes: LIMIT.writeBytes, stagedWriteBytes: LIMIT.stagedWriteBytes });
-  expect(await request({ op: 'saveCheck', path: 'large-save.txt' })).toMatchObject({ supported: true });
-  const read = await request({ op: 'read', path: 'large-save.txt' }) as { version: string; session: string; eof: boolean };
+  expect(await request({ op: 'saveCheck', path: target })).toEqual({ supported: true, maximumBytes: LIMIT.stagedWriteBytes });
+  const read = await request({ op: 'read', path: target }) as { version: string; session: string; eof: boolean };
   expect(read.eof).toBe(true);
   // Runtime only: just above the actual ordinary write limit (512 KiB).
   const bytes = Buffer.alloc(LIMIT.writeBytes + 1);
   for (let i = 0; i < bytes.length; i++) bytes[i] = 32 + i % 95;
   const digest = createHash('sha256').update(bytes).digest('hex');
   const session = randomUUID();
-  const base = { path: 'large-save.txt', session };
+  const base = { path: target, session };
   await expect(request({ op: 'write', path: base.path, content: bytes.toString('utf8') })).rejects.toThrow('too_large');
   expect(await fs.readFile(target)).toEqual(original);
   expect(await request({ ...base, op: 'saveBegin', total: bytes.length, digest, version: read.version, readToken: read.session }))
@@ -48,7 +48,7 @@ test('paired desktops stage a large save and refuse an oversized manifest withou
     digest: createHash('sha256').update(oversized).digest('hex'), version: read.version, readToken: read.session,
   })).rejects.toThrow('invalid_save_manifest');
   expect(await fs.readFile(target)).toEqual(received);
-  expect(await request({ ...base, session: refusedSession, op: 'saveStatus' })).toMatchObject({ state: 'unknown' });
+  await expect(request({ ...base, session: refusedSession, op: 'saveStatus' })).rejects.toThrow('save_session_not_owned');
   expect((await fs.readdir(receiver.root)).filter(name => name.startsWith('.clubhouse-save-'))).toEqual([]);
   const journal = path.join(receiver.app.userDataDir, 'annex-file-save-journal');
   // Terminal disposition is intentionally durable; no staged bytes or .next temps remain.
@@ -76,11 +76,11 @@ test('staged save refuses a linked path outside the project and preserves the li
   }
   const spelling = await fs.readlink(link);
   const before = await fs.lstat(link);
-  await expect(caller.app.window.evaluate(({ machine, projectId, session }) =>
+  await expect(caller.app.window.evaluate(({ machine, projectId, session, target }) =>
     window.clubhouse.annexClient.fileOperation(machine, projectId, {
-      op: 'saveBegin', path: 'linked-save/target.txt', session,
+      op: 'saveBegin', path: target, session,
       total: 1, digest: '0'.repeat(64), version: 'unused', readToken: 'unused',
-    }), { machine: receiver.fingerprint, projectId: receiver.projectId, session: randomUUID() },
+    }), { machine: receiver.fingerprint, projectId: receiver.projectId, session: randomUUID(), target: path.join(link, 'target.txt') },
   )).rejects.toThrow('path_denied');
   expect(await fs.readFile(destination)).toEqual(original);
   expect(await fs.readlink(link)).toBe(spelling);
@@ -93,9 +93,9 @@ test('staged save refuses a linked path outside the project and preserves the li
   await fs.writeFile(path.join(inside, 'target.txt'), original);
   const insideLink = path.join(receiver.root, 'inside-linked-save');
   await fs.symlink(inside, insideLink, process.platform === 'win32' ? 'junction' : 'dir');
-  expect(await caller.app.window.evaluate(({ machine, projectId }) =>
-    window.clubhouse.annexClient.fileOperation(machine, projectId, { op: 'saveCheck', path: 'inside-linked-save/target.txt' }),
-    { machine: receiver.fingerprint, projectId: receiver.projectId },
+  expect(await caller.app.window.evaluate(({ machine, projectId, target }) =>
+    window.clubhouse.annexClient.fileOperation(machine, projectId, { op: 'saveCheck', path: target }),
+    { machine: receiver.fingerprint, projectId: receiver.projectId, target: path.join(insideLink, 'target.txt') },
   )).toMatchObject({ supported: false, reason: process.platform === 'win32'
     ? 'unsupported_windows_reparse_point' : 'unsupported_linux_no_follow_path' });
   expect(await fs.readFile(path.join(inside, 'target.txt'))).toEqual(original);
