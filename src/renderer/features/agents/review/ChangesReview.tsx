@@ -20,6 +20,7 @@ import { DiffCard } from '../chat/ToolBlocks';
 import { PlusMinus } from '../details/DetailsCard';
 import { totals } from '../details/ChangesCard';
 import { createReviewGit } from './review-git';
+import { GitStatusReadError } from '../../../plugins/builtin/git/GitStatusReadError';
 import { holdChromeView } from '../../../chrome/telemetry';
 
 type Diff = Parameters<typeof DiffCard>[0]['diff'];
@@ -189,7 +190,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   const [busy, setBusy] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, GitOpResult | null>>({});
 
-  const uncommitted = useMemo(() => (info?.status ?? []).map(statusFile), [info]);
+  const uncommitted = useMemo(() => (info?.statusError ? [] : info?.status ?? []).map(statusFile), [info]);
   const stagedCount = uncommitted.filter((f) => f.staged).length;
 
   const [reloads, setReloads] = useState(0);
@@ -271,12 +272,12 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
     : <>No pull request yet <span className="ml-auto text-ctp-overlay0">{!pr?.hasRemote ? 'no remote' : !pr.pushed ? 'not pushed' : pr.unpushed ? `${pr.unpushed} to push` : 'pushed'}</span></>;
   const prButton = pr?.pr ? 'Open pull request' : !pr?.pushed || (pr.unpushed ?? 0) > 0 ? 'Push and open PR…' : 'Open pull request…';
   // Why the footer's buttons can't do anything, said instead of just disabling them.
-  const blocker = !pr ? null
+  const blocker = info && !info.branch ? 'Could not determine the current branch. Retry git status.' : !pr ? null
     : pr.available && !pr.branch ? 'HEAD is detached. Check out a branch to push it or open a pull request.'
       : !pr.hasRemote ? 'This repository has no remote to push to (or several, and none is origin).'
         : null;
-  const canPush = !blocker && !(pr?.pushed && !pr.unpushed);
-  const offerPr = !blocker && !!pr?.github;
+  const canPush = !!info?.branch && !blocker && !(pr?.pushed && !pr.unpushed);
+  const offerPr = !!info?.branch && !blocker && !!pr?.github;
 
   return (
     <div className="flex-1 min-h-0 flex bg-ctp-base" data-testid="changes-review">
@@ -301,12 +302,12 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
         <div className="flex-1 min-h-0 overflow-y-auto pt-1 flex flex-col">
           <Section
             title="Uncommitted"
-            count={uncommitted.length}
+            count={info?.statusError ? undefined : uncommitted.length}
             right={uncommitted.length > stagedCount ? (
               <button type="button" className="text-ctp-accent hover:underline" onClick={() => { void run('stage', () => git.stageAll()); }} disabled={busy !== null || receipt.blocked}>Stage all</button>
             ) : undefined}
           >
-            {uncommitted.length === 0 ? (
+            {info?.statusError ? <GitStatusReadError reason={info.statusError} onRetry={reloadInfo} /> : uncommitted.length === 0 ? (
               <p className="px-3.5 pb-1.5 text-xs text-ctp-overlay1">Nothing uncommitted.</p>
             ) : (
               <ul className="flex flex-col">

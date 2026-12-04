@@ -2,6 +2,7 @@ import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
 import type { GitInfo, GitLogEntry, GitStatusFile } from '../../../../shared/types';
+import { GitStatusReadError } from './GitStatusReadError';
 import { gitState, gitStateFor, resetScopedGitState } from './state';
 import { GitCanvasWidget } from './GitCanvasWidget';
 import { useGitScope } from './useGitScope';
@@ -192,9 +193,10 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
     return h('div', { className: 'flex items-center justify-center h-full text-ctp-overlay0 text-xs p-4 text-center' }, 'Not a git repository');
   }
 
-  const staged = gitInfo.status.filter((f) => f.staged);
-  const unstaged = gitInfo.status.filter((f) => !f.staged && f.status !== '??' && f.status !== '?');
-  const untracked = gitInfo.status.filter((f) => f.status === '??' || f.status === '?');
+  const status = gitInfo.statusError ? [] : gitInfo.status;
+  const staged = status.filter((f) => f.staged);
+  const unstaged = status.filter((f) => !f.staged && f.status !== '??' && f.status !== '?');
+  const untracked = status.filter((f) => f.status === '??' || f.status === '?');
 
   return h('div', { className: 'flex flex-col h-full bg-ctp-mantle overflow-y-auto', 'data-testid': 'git-sidebar-panel' },
     receipt.message && h('div', { role: 'status', className: 'px-3 py-2 text-xs text-ctp-warning', 'data-testid': 'git-operation-outcome' },
@@ -204,13 +206,14 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
     h('fieldset', { disabled: receipt.blocked, className: 'contents border-0 p-0 m-0 min-w-0' },
     // Branch header
     h('div', { className: 'px-3 py-2 border-b border-surface-0 flex items-center gap-2' },
-      h('span', { className: 'text-xs font-medium text-ctp-text truncate' }, gitInfo.branch),
+      h('span', { className: 'text-xs font-medium text-ctp-text truncate' }, gitInfo.branch || 'Unknown branch'),
       gitInfo.ahead > 0 && h('span', { className: 'text-[9px] text-ctp-green' }, `↑${gitInfo.ahead}`),
       gitInfo.behind > 0 && h('span', { className: 'text-[9px] text-ctp-red' }, `↓${gitInfo.behind}`),
       h('span', { className: 'flex-1' }),
-      h('button', { className: 'text-xs text-ctp-subtext0 hover:text-ctp-text px-1', onClick: handlePull, title: 'Pull' }, '↓'),
-      h('button', { className: 'text-xs text-ctp-subtext0 hover:text-ctp-text px-1', onClick: handlePush, title: 'Push' }, '↑'),
+      h('button', { className: 'text-xs text-ctp-subtext0 hover:text-ctp-text px-1', onClick: handlePull, title: 'Pull', disabled: !gitInfo.branch }, '↓'),
+      h('button', { className: 'text-xs text-ctp-subtext0 hover:text-ctp-text px-1', onClick: handlePush, title: 'Push', disabled: !gitInfo.branch }, '↑'),
     ),
+    gitInfo.statusError && h(GitStatusReadError, { reason: gitInfo.statusError, onRetry: fetchGitInfo }),
     // Staged
     renderFileSection(gitState, 'Staged', 'staged', staged, expandedSections, handleSelectFile, handleUnstage, null),
     // Unstaged
@@ -394,6 +397,11 @@ function ScopedMainPanel({ api, targetKey }: { api: PluginAPI; targetKey: string
   }, [selectedCommit]);
 
   // Commit detail view
+  if (gitInfo?.statusError && !selectedCommit) {
+    return h(GitStatusReadError, { reason: gitInfo.statusError, onRetry: () => {
+      git.info().then((info) => gitState.setGitInfo(info)).catch(() => {});
+    } });
+  }
   if (selectedCommit) {
     return h('div', { className: 'flex flex-col h-full bg-ctp-base', 'data-testid': 'git-main-panel' },
       h('div', { className: 'flex items-center gap-2 px-3 py-1.5 border-b border-surface-0 bg-ctp-mantle flex-shrink-0' },

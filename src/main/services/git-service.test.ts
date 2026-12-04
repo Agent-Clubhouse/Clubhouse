@@ -891,7 +891,7 @@ describe('getGitInfo — command failure resilience', () => {
     vi.clearAllMocks();
   });
 
-  it('returns HEAD when rev-parse --abbrev-ref fails', async () => {
+  it('keeps a failed branch read unknown instead of substituting HEAD', async () => {
     mockGitExec((args) => {
       const argsStr = args.join(' ');
       if (argsStr.includes('--is-inside-work-tree')) return 'true\n';
@@ -904,7 +904,50 @@ describe('getGitInfo — command failure resilience', () => {
       return '';
     });
     const info = await getGitInfo(DIR);
-    expect(info.branch).toBe('HEAD');
+    expect(info.branch).toBe('');
+    expect(info.statusError).toBe('failed');
+  });
+
+  it.each([
+    [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true, signal: 'SIGTERM' }, 'too_large'],
+    [{ killed: true, signal: 'SIGTERM' }, 'timeout'],
+    [{ code: 128 }, 'failed'],
+  ] as const)('keeps failed status distinct from a clean tree (%j)', async (fields, reason) => {
+    mockGitExec(args => {
+      if (args.includes('--is-inside-work-tree')) return 'true\n';
+      if (args[0] === 'status') throw Object.assign(new Error('read failed'), fields);
+      return args[0] === 'rev-parse' ? 'main\n' : '';
+    });
+    expect(await getGitInfo(DIR)).toMatchObject({ hasGit: true, branch: 'main', status: [], statusError: reason });
+    const call = vi.mocked(execFile).mock.calls.find(call => (call[1] as string[])[0] === 'status')!;
+    expect(call[1]).toEqual(['status', '--porcelain', '-uall']);
+    expect(call[2]).toMatchObject({ timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+  });
+
+  it('preserves repository uncertainty when the repository probe times out', async () => {
+    mockGitExec(() => { throw Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }); });
+    await expect(isInsideGitRepo(DIR)).rejects.toThrow('timed out');
+    expect(await getGitInfo(DIR)).toMatchObject({ hasGit: true, branch: '', status: [], statusError: 'timeout' });
+  });
+
+  it('does not turn a missing git executable or access denial into no repository', async () => {
+    for (const code of ['ENOENT', 'EACCES']) {
+      mockGitExec(() => { throw Object.assign(new Error(code), { code }); });
+      await expect(isInsideGitRepo(DIR)).rejects.toThrow(code);
+      expect(await getGitInfo(DIR)).toMatchObject({ hasGit: true, statusError: 'failed' });
+    }
+  });
+
+  it.each([push, pull])('refuses network mutation when the current branch cannot be read', async operation => {
+    mockGitExec(args => {
+      if (args.includes('--is-inside-work-tree')) return 'true\n';
+      if (args[0] === 'rev-parse') throw new Error('branch read failed');
+      return args[0] === 'remote' ? 'origin\n' : '';
+    });
+    const beforeEffect = vi.fn();
+    expect(await operation(DIR, beforeEffect)).toMatchObject({ ok: false, message: expect.stringContaining('current branch') });
+    expect(beforeEffect).not.toHaveBeenCalled();
+    expect(vi.mocked(execFile).mock.calls.some(call => ['push', 'pull'].includes((call[1] as string[])[0]))).toBe(false);
   });
 
   it('returns empty branches when git branch fails', async () => {
