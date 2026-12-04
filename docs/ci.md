@@ -54,13 +54,17 @@ workers. `unit-heavy-transfer` selects `handoff-host-transfer` and
 project. The latter keeps its real-WebSocket aliases and original project setup.
 The four main files are under `src/main/services/`.
 
+These modes use the dedicated `vitest.windows-unit.config.ts` wrapper. The
+standard config retains a static default export so the runtime-QA discovery
+guard can inspect it directly; the wrapper shares its selection builder.
+
 These five files are excluded only from the pooled mode and included once in
 the isolated jobs. There are no new test skips, retries or platform conditions
 inside tests. Default Vitest discovery, Linux and macOS remain unchanged.
 
 To check coverage without executing tests or setup hooks, run
 `node scripts/ci/check-unit-suite-coverage.mjs`. It lists the default selection,
-both original shards, both pooled shards and both isolated selections, and
+the wrapper default, both original shards, both pooled shards and both isolated selections, and
 refuses omissions, overlaps or changes to the isolated files' project ownership.
 An optional first argument supplies a previously captured
 `vitest list --filesOnly --json=<file>` baseline to check that default discovery

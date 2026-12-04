@@ -51,10 +51,12 @@ try {
   if (process.argv[2]) {
     assert.deepEqual(all, keys(JSON.parse(readFileSync(process.argv[2], 'utf8'))), 'Default discovery changed from the captured baseline');
   }
+  const wrapper = ['--config=vitest.windows-unit.config.ts'];
+  assert.deepEqual(list('wrapper-default', wrapper), all, 'The Windows wrapper default must match static standard discovery');
   const original = [1, 2].map(shard => list(`original-${shard}`, [`--shard=${shard}/2`]));
-  const pooled = [1, 2].map(shard => list(`pool-${shard}`, ['--mode=unit-pool', `--shard=${shard}/2`]));
+  const pooled = [1, 2].map(shard => list(`pool-${shard}`, [...wrapper, '--mode=unit-pool', `--shard=${shard}/2`]));
   const heavy = Object.entries(expectedHeavy).map(([suite, expected]) => {
-    const files = list(`heavy-${suite}`, [`--mode=unit-heavy-${suite}`]);
+    const files = list(`heavy-${suite}`, [...wrapper, `--mode=unit-heavy-${suite}`]);
     assert.deepEqual(files, expected, `The ${suite} suite must retain the reviewed files in their original projects`);
     return files;
   });

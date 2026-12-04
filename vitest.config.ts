@@ -61,7 +61,7 @@ const heavyProducerMainFiles = [
 ];
 const producerAdmissionFile = 'test/annex-v2/handoff-producer-admission.test.ts';
 
-export default defineConfig(({ mode }) => ({
+export const createUnitTestConfig = (mode = 'test') => defineConfig({
   plugins: [rawMarkdown()],
   test: {
     ...sharedTestConfig,
@@ -138,4 +138,7 @@ export default defineConfig(({ mode }) => ({
       : mode === 'unit-heavy-producer' ? ['main', 'integration'].includes(project.test.name) : true),
   },
   resolve: { alias: aliases },
-}));
+});
+
+// Keep the standard config directly inspectable by the runtime-QA discovery guard.
+export default createUnitTestConfig();
