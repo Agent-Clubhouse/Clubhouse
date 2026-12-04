@@ -14,6 +14,7 @@ import * as pluginStorage from '../services/plugin-storage';
 import * as pluginDiscovery from '../services/plugin-discovery';
 import * as gitignoreManager from '../services/gitignore-manager';
 import * as safeMode from '../services/safe-mode';
+import { realPathWithinRoot } from '../plugin-protocol';
 import * as pluginManifestRegistry from '../services/plugin-manifest-registry';
 import { appLog } from '../services/log-service';
 import { arrayArg, objectArg, optional, stringArg, withValidatedArgs } from './validation';
@@ -265,10 +266,8 @@ export function registerPluginHandlers(): void {
   // This handler reads plugin source files so the renderer can import via blob URL.
   ipcMain.handle(IPC.PLUGIN.LOAD_MODULE_SOURCE, withValidatedArgs([stringArg()], async (_event, filePath: string) => {
     const pluginsDir = path.join(app.getPath('home'), '.clubhouse', 'plugins');
-    const resolved = path.resolve(filePath);
-    // Follow symlinks before checking — prevents symlink escape from plugins dir
-    const realPath = await fsp.realpath(resolved);
-    if (!realPath.startsWith(pluginsDir)) {
+    const realPath = await realPathWithinRoot(filePath, pluginsDir, (p) => fsp.realpath(p));
+    if (realPath === null) {
       throw new Error(`Access denied: path "${filePath}" is outside the plugins directory`);
     }
     return fsp.readFile(realPath, 'utf-8');
