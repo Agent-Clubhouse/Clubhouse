@@ -8,6 +8,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import { backupUnreadableFile, replaceFileSync } from './settings-store';
 import { appLog } from './log-service';
+import { annexEphemeralSession } from './annex-network-profile';
 
 const FILENAME = 'annex-known-certificates.json';
 const PRIVATE_MODE = 0o600;
@@ -42,7 +43,9 @@ const fileIO: KnownCertificatesIO = {
   preserve: () => backupUnreadableFile(filePath(), PRIVATE_MODE),
 };
 
-let io: KnownCertificatesIO = fileIO;
+let chosen: KnownCertificatesIO | undefined;
+/** A memory-only Annex profile keeps this in memory too, like its peers: it never touches the disk. */
+const io = (): KnownCertificatesIO => chosen ??= annexEphemeralSession() ? memoryKnownCertificatesForTests() : fileIO;
 let loaded: KnownCertificatesFile | undefined;
 /** Whether the file on disk may be replaced: false until an unreadable one has been copied aside. */
 let preserved = true;
@@ -60,7 +63,7 @@ function load(): KnownCertificatesFile {
   if (loaded) return loaded;
   let raw: string | undefined;
   try {
-    raw = io.read();
+    raw = io().read();
     loaded = raw === undefined ? { version: 1, certificates: {} } : parse(raw);
   } catch (err) { // telemetry-exempt: logged; fails closed for network joins until it reads again
     // Fail closed: what it held is unknown. It's copied aside before anything replaces it.
@@ -102,9 +105,9 @@ export function recordCertificates(entries: Iterable<{ fingerprint: string; cert
   if (!changed && preserved) return true;
   const next: KnownCertificatesFile = { version: 1, certificates, ...(current.incomplete && { incomplete: true }) };
   try {
-    if (!preserved) io.preserve();
+    if (!preserved) io().preserve();
     preserved = true;
-    io.write(JSON.stringify(next));
+    io().write(JSON.stringify(next));
     loaded = next;
     return true;
   } catch (err) { // telemetry-exempt: logged; the caller keeps the pairing it was about to end
@@ -115,12 +118,12 @@ export function recordCertificates(entries: Iterable<{ fingerprint: string; cert
 
 /** Forgets what was read, as a restart would. Tests may pass their own storage. */
 export function resetKnownCertificatesForTests(storage?: KnownCertificatesIO): void {
-  io = storage ?? fileIO;
+  chosen = storage;
   loaded = undefined;
   preserved = true;
 }
 
-/** Storage held in memory, for tests: `text` is what's on "disk"; `fail` makes the next operations throw. */
+/** Storage held in memory (a memory-only profile's, and tests'): `text` is what's on "disk"; `fail` makes the next operations throw. */
 export function memoryKnownCertificatesForTests(): KnownCertificatesIO & { text: string | undefined; copies: string[]; fail: { read?: Error; write?: Error; preserve?: Error } } {
   const storage = {
     text: undefined as string | undefined,

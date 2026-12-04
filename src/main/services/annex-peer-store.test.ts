@@ -8,6 +8,7 @@ import type { AnnexPeer } from '../../shared/types';
 import * as peers from './annex-peers';
 import { annexPeerStore, flushPeerObservations, peekPeerStoreProblem, PEER_OBSERVATION_FLUSH_MS } from './annex-peer-store';
 import { appLog } from './log-service';
+import { memoryKnownCertificatesForTests, resetKnownCertificatesForTests } from './annex-known-certificates';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 
 vi.mock('electron', async () => {
@@ -27,6 +28,8 @@ beforeEach(() => {
   file = path.join(directory, 'annex-peers.json');
   vi.mocked(app.getPath).mockReturnValue(directory);
   peers.resetForTests();
+  // The certificate record has its own file and tests (annex-peers.certificate-record.test.ts); these count the peer file's IO.
+  resetKnownCertificatesForTests(memoryKnownCertificatesForTests());
 });
 afterEach(() => {
   peers.resetForTests(); vi.restoreAllMocks(); syncBuiltinESMExports(); vi.useRealTimers();
