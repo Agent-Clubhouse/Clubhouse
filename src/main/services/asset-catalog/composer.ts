@@ -2,7 +2,7 @@
  * Ordered block payloads to one instruction text (#2819). Pure and byte-stable:
  * the same blocks in the same order give the same bytes. Only content is taken,
  * so a block's name or role can't affect anything. No headings or markers are
- * added, and wildcards stay as written: expanding them per agent is activation's.
+ * added, and wildcards stay as written: expanding them per agent is delivery's.
  *
  * Failures name a position and never the text.
  */

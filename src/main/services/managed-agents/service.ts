@@ -240,7 +240,6 @@ function mapCatalogError(err: unknown): never {
     if (code === 'asset_missing' || code === 'asset_deleted' || code === 'not_found') throw new ManagedError('not_found');
     if (code === 'invalid_payload' || code === 'reserved_namespace') throw new ManagedError('invalid', 'Check the name, paths and fields.');
     if (code === 'agent_not_permitted') throw new ManagedError('not_permitted');
-    if (code === 'asset_in_use') throw new ManagedError('in_use');
   }
   throw err;
 }
