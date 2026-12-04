@@ -574,15 +574,17 @@ export function restorePersistedBindings(): Promise<void> {
         const page = await annexClient.requestChatPage(key, agentId, { limit: 1 }) as { sessionId?: unknown; readOnly?: unknown } | null;
         return { sessionId: typeof page?.sessionId === 'string' ? page.sessionId : null, live: page?.readOnly === false };
       },
-      wake: (machine, agentId, message, commandId) => {
+      epoch: machine => annexClient.leadOutboxEpoch(annexClient.satelliteKeyFor(machine) ?? machine),
+      receipt: (machine, epoch, commandId) => annexClient.readLeadOutboxReceipt(annexClient.satelliteKeyFor(machine) ?? machine, epoch, commandId),
+      wake: (machine, agentId, message, commandId, epoch) => {
         const key = annexClient.satelliteKeyFor(machine);
         if (!key) return Promise.reject(new Error('Satellite not connected'));
-        return annexClient.wakeChatAgentWithMessage(key, agentId, message, commandId);
+        return annexClient.sendLeadOutboxCommand(key, { type: 'agent.start', agentId, resume: true, message }, commandId, epoch);
       },
-      send: (machine, command, commandId) => {
+      send: (machine, command, commandId, epoch) => {
         const key = annexClient.satelliteKeyFor(machine);
         if (!key) return Promise.reject(new Error('Satellite not connected'));
-        return annexClient.sendChatCommand(key, command, commandId);
+        return annexClient.sendLeadOutboxCommand(key, command, commandId, epoch);
       },
       // Its snapshot names the lead's Dispatcher, and comes just after the connection opens.
       onConnected: (listener) => {

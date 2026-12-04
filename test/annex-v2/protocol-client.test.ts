@@ -119,7 +119,7 @@ async function createMockAnnexServer(serverIdentity: TestIdentity): Promise<Mock
       return;
     }
 
-    if (req.method === 'GET' && req.url === '/api/v1/status') {
+    if (req.method === 'GET' && req.url === '/api/v1/identity') {
       res.writeHead(200);
       res.end(JSON.stringify({ version: '1', deviceName: 'Test', agentCount: 0 }));
       return;
@@ -222,13 +222,13 @@ describe('AnnexProtocolClient', () => {
 
   it('fetches authenticated endpoints after pairing', async () => {
     await client.pair(mockServer.pin);
-    const result = await client.get('/api/v1/status');
+    const result = await client.get('/api/v1/identity');
     expect(result.status).toBe(200);
     expect((result.body as { version: string }).version).toBe('1');
   });
 
   it('an identity that has not paired gets 401', async () => {
-    const result = await client.get('/api/v1/status');
+    const result = await client.get('/api/v1/identity');
     expect(result.status).toBe(401);
     expect(result.body).toMatchObject({ error: 'peer_not_paired' });
   });
@@ -236,7 +236,7 @@ describe('AnnexProtocolClient', () => {
   it('another certificate for a paired identity gets 401', async () => {
     await client.pair(mockServer.pin);
     client.useIdentity(withNewCertificate(clientIdentity));
-    const result = await client.get('/api/v1/status');
+    const result = await client.get('/api/v1/identity');
     expect(result.status).toBe(401);
     await expect(client.connect()).rejects.toMatchObject({ status: 401 });
   });
@@ -329,7 +329,7 @@ describe('the Annex server when TLS cannot start', () => {
     expect(status.tlsEnabled).toBe(false);
     expect(status.pairingUrl).toBeUndefined();
 
-    for (const [method, path, body] of [['GET', '/api/v1/status'], ['GET', '/api/v1/identity'], ['POST', '/pair', { pin: status.pin }]] as const) {
+    for (const [method, path, body] of [['GET', '/api/v1/identity'], ['GET', '/api/v1/identity'], ['POST', '/pair', { pin: status.pin }]] as const) {
       const reply = await plainRequest(status.port, method, path, body);
       expect(reply.status).toBe(503);
       expect(reply.body).toMatchObject({ error: 'tls_unavailable', message: expect.any(String) });
