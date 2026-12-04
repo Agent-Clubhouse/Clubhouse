@@ -654,6 +654,22 @@ A file from a chat's `/link` answer inside the agent's worktree can be read with
 
 Other errors: 400 `invalid_path`, `invalid_range`, `unsupported` (not a regular file or folder); 404 `ENOENT`; 404 `project_not_found`; 409 `stale_target`. File contents and paths are never logged or sent to telemetry.
 
+### Remote file limits and large saves
+
+The ordinary remote write limit is 512 KiB (`ANNEX_FILE_LIMITS.writeBytes`). Larger saves use staged writes, up to a hard maximum of 8 MiB (`ANNEX_FILE_LIMITS.stagedWriteBytes`); saves above that are refused. The review/preview limit is 64 MiB (`ANNEX_FILE_LIMITS.reviewBytes`). These constants are in `src/shared/annex-files.ts`. Staged saves are available for eligible files on macOS, Linux and Windows. Opening a remote computer's file in a local external editor is unsupported.
+
+Large saves fail closed when the host cannot safely save the file. Refusal reasons include:
+
+| Reason | Codes |
+|---|---|
+| Not a regular file | `unsupported_not_regular_file` |
+| A linked or unusual path | `unsupported_hardlinked_file`, `unsupported_linux_no_follow_path`, `unsupported_linux_noncanonical_path`, `unsupported_windows_reparse_point`, `unsupported_windows_noncanonical_path` |
+| Filesystem lacks needed native support | `unsupported_linux_native_filesystem`, `unsupported_windows_native_filesystem` |
+| Access denied | `unsupported_linux_access_denied`, `unsupported_windows_access_denied` |
+| Required native component unavailable | `unsupported_linux_native_save_backend`, `unsupported_windows_native_save_guarantees` |
+
+Other ownership, permissions or metadata constraints can also refuse a save. These codes come from `annex-staged-file-saves.ts`, `linux-staged-file-io.ts` and `windows-staged-file-io.ts`; they are not an exhaustive list. A refused save leaves the host file unchanged and the desktop keeps the draft open.
+
 ## Who sent a message
 
 How a phone shows `user_message`, so it matches the desktop's chat (`messageDisplay` and `findSenderAgent` in `src/shared/chat/message-routing.ts`, `agentAvatarSpec` in `src/shared/agent-avatar.ts`). `sender-identity.json` has a case for each row here, with what the desktop's code draws for it.
