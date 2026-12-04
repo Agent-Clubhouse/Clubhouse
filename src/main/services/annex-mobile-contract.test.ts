@@ -1425,23 +1425,24 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const row = structuredClone(W.durables[APP].find(agent => agent.id === 'durable_sleepy')!); row.id = 'durable_policy_fixture';
     W.durables[APP].push(row);
     try {
-      Object.assign(row, { orchestrator: 'codex-cli', sandbox: 'read-only', approvalPolicy: 'never' });
+      Object.assign(row, { orchestrator: 'codex-cli', sandbox: 'read-only', approvalPolicy: 'on-request', access: 'full_access', freeAgentMode: true });
       const view = await exchange('GET', '/api/v1/mobile/agents/durable_policy_fixture/settings');
       expect(view.response.status).toBe(200);
       const expectedState = view.response.body.executionPolicy.expectedState;
-      const request = { version: 1, epoch, commandId: 'phone16-clear', type: 'agent.update', agentId: row.id, approvalPolicy: null, expectedState, name: 'phone-policy-name', access: 'ask' };
+      const request = { version: 1, epoch, commandId: 'phone16-clear', type: 'agent.update', agentId: row.id, approvalPolicy: null, expectedState, name: 'phone-policy-name', access: 'full_access' };
       const clear = await exchange('POST', '/api/v1/mobile/commands', request);
-      expect(clear.response.body.status).toBe('completed');
-      expect(row).toMatchObject({ name: 'phone-policy-name', sandbox: 'read-only', access: 'ask' }); expect(row).not.toHaveProperty('approvalPolicy');
+      expect(clear.response.body).toMatchObject({ status: 'completed' });
+      expect(row).toMatchObject({ name: 'phone-policy-name', sandbox: 'read-only', access: 'full_access' }); expect(row).not.toHaveProperty('approvalPolicy');
       const replay = await exchange('POST', '/api/v1/mobile/commands', { ...request, commandId: 'phone16-spent' });
       expect(replay.response.body.error.code).toBe('execution_policy_stale');
       const fresh = await exchange('GET', '/api/v1/mobile/agents/durable_policy_fixture/settings');
+      expect(fresh.response.body.executionPolicy.resolved).toMatchObject({ version: 1, sandbox: { state: 'known', value: 'read-only', source: 'agent_override', applies: 'next_start' }, approvalPolicy: { state: 'known', value: 'never', source: 'agent_access', applies: 'next_start' }, runningSession: { state: 'unavailable' } });
       const previous = structuredClone(row); row.createdAt = 'replacement-incarnation';
       const replacement = await exchange('POST', '/api/v1/mobile/commands', { ...request, commandId: 'phone16-replaced', expectedState: fresh.response.body.executionPolicy.expectedState, sandbox: 'workspace-write', color: 'rose' });
       expect(replacement.response.body.error.code).toBe('execution_policy_stale'); expect(row.color).toBe(previous.color); expect(row.sandbox).toBe(previous.sandbox);
       const legacy = await exchange('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId: 'phone16-legacy', type: 'agent.update', agentId: row.id, idleSleep: 30 });
       expect(legacy.response.body.status).toBe('completed');
-      fixtures.set('execution-policy-v1.json', { note: 'Synthetic mTLS/routes with real parser, bounded original read handles and mobile service; native cache/atomic-file proof is separate. Omitted axes retain, null clears only one. No runtime or device action.', view, clear, spent: replay, replacement, legacy });
+      fixtures.set('execution-policy-v1.json', { note: 'Synthetic mTLS/routes with real parser, bounded original read handles and mobile service; native cache/atomic-file proof is separate. Omitted axes retain, null clears only one. No runtime or device action.', view, clear, afterReset: fresh, spent: replay, replacement, legacy });
     } finally { W.durables[APP] = W.durables[APP].filter(agent => agent !== row); }
   });
 

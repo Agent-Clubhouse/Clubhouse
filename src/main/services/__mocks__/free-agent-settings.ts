@@ -66,3 +66,9 @@ export function withSavedAccess<T extends { access?: AccessLevel; freeAgentMode?
 export function __reset(): void {
   settings = { defaultMode: 'skip-all' };
 }
+
+/** Passive display counterpart for phone settings evidence. */
+export function readAgentAccessForDisplay(record: { access?: unknown; freeAgentMode?: unknown }, projectPath: string): ReturnType<typeof import('../free-agent-settings').readAgentAccessForDisplay> {
+  return { state: 'ok' as const, value: agentAccess(record as { access?: unknown; freeAgentMode?: boolean }, projectPath),
+    policySource: isAccessLevel(record.access) ? 'agent_access' as const : settings.projectOverrides?.[projectPath] ? 'project_default' as const : 'app_default' as const, inputs: [] };
+}
