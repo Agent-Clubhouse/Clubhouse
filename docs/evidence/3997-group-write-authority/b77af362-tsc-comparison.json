@@ -1,9 +1,0 @@
-{
-  "base": "f0165145f2f1a390de69ab90ebb92b07c8a203b2",
-  "head": "b77af362f4bf2dfdadd0c7f2de5d5f32167226d3",
-  "baseDiagnostics": 106,
-  "headDiagnostics": 106,
-  "new": [],
-  "resolved": [],
-  "normalization": "file + TypeScript code + full message; line/column removed"
-}

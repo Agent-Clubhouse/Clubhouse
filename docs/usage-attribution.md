@@ -120,6 +120,18 @@ process reads them from the local log through the same aggregator
     and the run view keep a side no event reported absent. The view shows
     "Not reported" or "unknown" for it, never 0.
 
+Terminal runs, headless runs, transcript summaries and run timelines share the
+readers in `src/shared/provider-usage.ts`. Claude's input total is reported
+only when `input_tokens` is present and valid; its cache reads and writes then
+join that total. Cache counts alone remain available as parts, with total
+input unknown. Codex's input already includes cached input; cache writes and
+reasoning are retained as parts and never added to input or output again.
+
+This rule replaces the cache-only lower bound previously shown as total input
+by the terminal reader, summary and timeline (#4494). Saved usage log records
+and exports keep their existing schema and recorded values: no migration
+rewrites them. Replaying a raw provider transcript uses the shared rule.
+
 ## Adapter contract
 
 Any chat driver whose protocol reports usage gets attribution by publishing

@@ -33,7 +33,7 @@ import type {
 } from '../../shared/group-project-types';
 import { GroupProjectHostError, groupProjectHost, requireExactLeavingReview } from './group-project-host';
 import * as projectStore from './project-store';
-import { listDurable, onAgentConfigChanged } from './agent-config';
+import { listDurableChecked, onAgentConfigChanged } from './agent-config';
 import { knownQuickAgents } from './quick-agent-events';
 import { onAppEvent, publishAppEvent } from './app-event-bus';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
@@ -70,16 +70,28 @@ interface AgentFact {
 
 interface Inventory {
   agents: Map<string, AgentFact>;
-  /** Projects whose agents couldn't be read: their members are unknown this time. */
+  /** Projects whose agents couldn't be completely read: members not listed are unknown this time. */
   unreadable: Set<string>;
+  /** Readable projects with no agents file, and none known earlier in this run. */
+  unfiled: Set<string>;
 }
+
+/** Paths of projects that listed agents earlier in this run: a missing agents file there is not an empty project (#4350). */
+const hadAgents = new Set<string>();
 
 async function readInventory(): Promise<Inventory> {
   const agents = new Map<string, AgentFact>();
   const unreadable = new Set<string>();
+  const unfiled = new Set<string>();
   for (const project of await projectStore.list()) {
     try {
-      for (const agent of await listDurable(project.path)) {
+      const read = await listDurableChecked(project.path);
+      if (read.source === 'uncertain' || (read.source === 'none' && hadAgents.has(project.path))) unreadable.add(project.id);
+      else if (read.source === 'none') unfiled.add(project.id);
+      else hadAgents.delete(project.path);
+      if (read.agents.length > 0) hadAgents.add(project.path);
+      // What an incomplete read did list (the backup's agents) still resolves.
+      for (const agent of read.agents) {
         agents.set(agent.id, {
           id: agent.id,
           name: agent.name,
@@ -97,7 +109,7 @@ async function readInventory(): Promise<Inventory> {
       });
     }
   }
-  return { agents, unreadable };
+  return { agents, unreadable, unfiled };
 }
 
 interface QuickFact { id: string; name: string; projectId?: string; projectName?: string; runId: string }
@@ -131,6 +143,15 @@ export function quickMemberName(name: string, agentId: string): string {
 /** A record the membership owns. A missing file reads as unmanaged: its group project still uses wires. */
 export function isManagedMembership(m: GroupProjectMembership): boolean {
   return m.membershipPolicy === 'project-3546' || m.autoJoin || m.autoJoinOffer !== undefined;
+}
+
+/**
+ * Whether a local agent missing from the inventory may only be unread. Local
+ * entries name no project, but a project group's are in its project, so no
+ * agents file there says nothing about them.
+ */
+function mayBeUnread(gp: GroupProject, inventory: Inventory): boolean {
+  return inventory.unreadable.size > 0 || (gp.scope?.level === 'project' && inventory.unfiled.has(gp.scope.projectId));
 }
 
 function inScope(gp: GroupProject, agent: AgentFact): boolean {
@@ -193,7 +214,7 @@ export function resolveMembership(
     }
     // Agents in a project that couldn't be read may be members: keep what they have.
     const scopeUnreadable = gp.scope?.level === 'app' ? inventory.unreadable.size > 0
-      : !!gp.scope && inventory.unreadable.has(gp.scope.projectId);
+      : !!gp.scope && mayBeUnread(gp, inventory);
     if (scopeUnreadable) {
       for (const b of bindingManager.getAllBindings()) {
         if (b.targetKind === 'group-project' && b.targetId === gp.id && !inventory.agents.has(b.agentId) && !excluded.has(b.agentId)) unverified.push(b.agentId);
@@ -220,7 +241,7 @@ export function resolveMembership(
     }
     const agent = inventory.agents.get(entry.address);
     if (!agent) {
-      if (inventory.unreadable.size > 0) unverified.push(entry.address);
+      if (mayBeUnread(gp, inventory)) unverified.push(entry.address);
       continue;
     }
     if (agent.disposed) continue;
@@ -561,7 +582,7 @@ async function tidy(s: Snapshot, inventory: Inventory, quick: ReadonlyMap<string
         && !linked.unknown.some((copy) => copy.projectId === copyKey);
       return !!verified && !linked?.available.some((agent) => agent.agentId === e.address && agent.projectId === e.projectId);
     }
-    if (inventory.unreadable.size > 0) return false;
+    if (mayBeUnread(s.gp, inventory)) return false;
     const agent = inventory.agents.get(e.address);
     return !agent || agent.disposed;
   };
@@ -1000,6 +1021,7 @@ export function _resetMembershipForTesting(): void {
   listeners.clear();
   stopWatching?.();
   reconcileChain = Promise.resolve();
+  hadAgents.clear();
 }
 
 /** For tests: mark the first rebuild done without running one. */

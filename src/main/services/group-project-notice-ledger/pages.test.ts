@@ -15,15 +15,19 @@ afterEach(async () => {
   await Promise.all(homes.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
 });
 /**
- * Budget for the two bulk tests below, which write ~2000 immutable pages. The
- * page writes are real (create, write, rename, read back); only the per-page
- * fsync is skipped by `withoutPageFsync`, because on a hosted Windows runner an
- * fsync costs several milliseconds and made these tests take 25-45s. Without
- * the fsync the work is 1.5s locally, so this is headroom for slow file creation,
- * not a blanket raise: it is the same 30s/15s these tests already had.
+ * Budget for the two bulk tests below. The page writes are real (create, write,
+ * rename, read back); only the per-page fsync is skipped by `withoutPageFsync`,
+ * because on a hosted Windows runner an fsync costs several milliseconds. They
+ * also open the index with `BULK_FANOUT`, so the same split, cache and
+ * copy-on-write logic runs on a deeper tree with a few hundred page writes
+ * instead of ~2000; hosted Windows still timed out at 2000 under contention.
+ * Same 30s/15s these tests already had.
  */
 const BULK_PAGE_WRITES_BUDGET_MS = 30000;
 const BULK_PAGE_UPDATES_BUDGET_MS = 15000;
+/** Production fanout is 64; 8 keeps every split path and gives a deeper tree from fewer rows. */
+const BULK_FANOUT = 8;
+const LEAF_CACHE_PAGES = 4;
 /**
  * Make page-file fsync a counted no-op for one test. These tests are about page
  * bounds, cache bounds and root immutability, not durability; durability (a
@@ -66,30 +70,37 @@ async function child(directory: string, mode: string) {
 describe('lazy immutable notice index', () => {
   it('keeps >64KiB of exact ID data paged and bounds detail cache to256 rows on write and cold reads', async () => {
     const directory = await home();
-    let index = await NoticePageIndex.open(directory);
+    // 128 rows of ~600 bytes is >64KiB across 16 leaves, 2 index pages and a root.
+    const rows = 128;
+    const value = (n: number) => ({ postId: `${key(n)}-${'x'.repeat(560)}`, status: 'uncertain' });
+    const cachedRows = LEAF_CACHE_PAGES * BULK_FANOUT;
+    let index = await NoticePageIndex.open(directory, { testFanout: BULK_FANOUT });
     let root: NoticePageRoot | undefined;
     const fsync = await withoutPageFsync(directory);
-    for (let n = 0; n < 1024; n++) root = await index.set(root, key(n), { postId: `${key(n)}-${'x'.repeat(180)}`, status: 'uncertain' });
+    for (let n = 0; n < rows; n++) root = await index.set(root, key(n), value(n));
     fsync.restore(); // the barrier below keeps its real directory sync
-    expect(fsync.skipped).toBeGreaterThanOrEqual(1024);
+    expect(fsync.skipped).toBeGreaterThanOrEqual(rows);
     expect(index.cacheStats.pendingDirectoryCount).toBeLessThanOrEqual(258);
     await index.flush();
-    expect(root?.count).toBe(1024);
-    expect(index.cacheStats.peakLeafEntries).toBeLessThanOrEqual(256);
+    expect(root?.count).toBe(rows);
+    expect(root?.depth).toBe(2);
+    expect(rows * JSON.stringify(value(0)).length).toBeGreaterThan(64 * 1024);
+    expect(index.cacheStats.peakLeafEntries).toBeLessThanOrEqual(cachedRows);
     expect(index.cacheStats.leafPages).toBeLessThanOrEqual(4);
     expect(index.cacheStats.indexPages).toBeLessThanOrEqual(16);
     expect((await fs.readdir(directory)).some((name) => name === 'manifest.json')).toBe(false);
-    index = await NoticePageIndex.open(directory);
+    index = await NoticePageIndex.open(directory, { testFanout: BULK_FANOUT });
     expect(index.cacheStats.leafEntries).toBe(0);
-    expect(await index.get(root, key(700))).toMatchObject({ postId: `${key(700)}-${'x'.repeat(180)}` });
+    expect(await index.get(root, key(70))).toMatchObject(value(70));
     expect(index.cacheStats.diskReads).toBeLessThanOrEqual(4);
-    const page = await index.list(root, { after: key(699), limit: 200 });
-    expect(page.entries).toHaveLength(200);
-    expect(page.entries[0].key).toBe(key(700));
-    expect(page.entries[199].key).toBe(key(899));
-    expect(index.cacheStats.peakLeafEntries).toBeLessThanOrEqual(256);
+    // 40 rows span more leaves than the cache holds.
+    const page = await index.list(root, { after: key(69), limit: 40 });
+    expect(page.entries).toHaveLength(40);
+    expect(page.entries[0].key).toBe(key(70));
+    expect(page.entries[39].key).toBe(key(109));
+    expect(index.cacheStats.peakLeafEntries).toBeLessThanOrEqual(cachedRows);
     expect(index.cacheStats.diskReads).toBeLessThan(20);
-    expect(await index.get(root, key(1024))).toBeUndefined();
+    expect(await index.get(root, key(rows))).toBeUndefined();
     for (const prefix of await fs.readdir(directory)) for (const name of await fs.readdir(path.join(directory, prefix))) {
       if (name.endsWith('.json')) expect((await fs.stat(path.join(directory, prefix, name))).size).toBeLessThanOrEqual(NOTICE_INDEX_PAGE_BYTES);
     }
@@ -97,22 +108,24 @@ describe('lazy immutable notice index', () => {
 
   it('preserves old roots through update/delete and returns no mutable cached details', async () => {
     const directory = await home();
-    const index = await NoticePageIndex.open(directory);
+    const index = await NoticePageIndex.open(directory, { testFanout: BULK_FANOUT });
     let root: NoticePageRoot | undefined;
     const fsync = await withoutPageFsync(directory);
-    for (let n = 0; n < 100; n++) root = await index.set(root, key(n), { value: n });
+    // 20 rows at fanout 8 is 3 leaves under an index root, so roots share subtrees.
+    for (let n = 0; n < 20; n++) root = await index.set(root, key(n), { value: n });
     const original = root!;
-    const changed = await index.set(root, key(50), { value: 5000 });
-    expect(await index.get(original, key(50))).toEqual({ value: 50 });
-    expect(await index.get(changed, key(50))).toEqual({ value: 5000 });
-    const result = await index.get(changed, key(50)) as { value: number };
+    expect(original.depth).toBe(1);
+    const changed = await index.set(root, key(10), { value: 5000 });
+    expect(await index.get(original, key(10))).toEqual({ value: 10 });
+    expect(await index.get(changed, key(10))).toEqual({ value: 5000 });
+    const result = await index.get(changed, key(10)) as { value: number };
     result.value = -1;
-    expect(await index.get(changed, key(50))).toEqual({ value: 5000 });
-    root = await index.delete(changed, key(50));
-    expect(await index.get(root, key(50))).toBeUndefined();
-    expect(await index.get(changed, key(50))).toEqual({ value: 5000 });
-    expect(root?.count).toBe(99);
-    for (let n = 0; n < 100; n++) root = await index.delete(root, key(n));
+    expect(await index.get(changed, key(10))).toEqual({ value: 5000 });
+    root = await index.delete(changed, key(10));
+    expect(await index.get(root, key(10))).toBeUndefined();
+    expect(await index.get(changed, key(10))).toEqual({ value: 5000 });
+    expect(root?.count).toBe(19);
+    for (let n = 0; n < 20; n++) root = await index.delete(root, key(n));
     expect(root).toBeUndefined();
     expect(await index.get(original, key(0))).toEqual({ value: 0 });
     fsync.restore();

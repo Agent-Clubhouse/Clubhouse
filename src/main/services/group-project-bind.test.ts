@@ -23,6 +23,7 @@ vi.mock('./project-store', () => ({
 }));
 vi.mock('./agent-config', () => ({
   listDurable: vi.fn(async (projectPath: string) => fx.configs.get(projectPath) ?? []),
+  listDurableChecked: vi.fn(async (projectPath: string) => ({ agents: fx.configs.get(projectPath) ?? [], source: 'primary' })),
   peekDurableConfigsChecked: vi.fn(async (projectPath: string) => ({ agents: fx.configs.get(projectPath) ?? [], readable: true })),
   onAgentConfigChanged: vi.fn(() => () => undefined),
 }));

@@ -35,6 +35,30 @@ describe('isPathWithinRoot', () => {
   });
 });
 
+describe('isPathWithinRoot boundaries on this platform', () => {
+  const root = path.resolve('boundary-fixture', 'plugins');
+
+  it('accepts the root with a trailing separator and nested paths', () => {
+    expect(isPathWithinRoot(root + path.sep, root)).toBe(true);
+    expect(isPathWithinRoot(path.join(root, 'a', 'b', 'c.js'), root + path.sep)).toBe(true);
+  });
+
+  it('accepts a name that only starts with dots', () => {
+    expect(isPathWithinRoot(path.join(root, '..cache', 'c.js'), root)).toBe(true);
+  });
+
+  it('rejects the parent, a sibling and a longer or shorter name', () => {
+    expect(isPathWithinRoot(path.dirname(root), root)).toBe(false);
+    expect(isPathWithinRoot(path.join(path.dirname(root), 'other', 'c.js'), root)).toBe(false);
+    expect(isPathWithinRoot(`${root}-other`, root)).toBe(false);
+    expect(isPathWithinRoot(root.slice(0, -1), root)).toBe(false);
+  });
+
+  it('rejects ".." segments that leave the root', () => {
+    expect(isPathWithinRoot([root, '..', 'c.js'].join(path.sep), root)).toBe(false);
+  });
+});
+
 describe('resolvePluginModulePath', () => {
   // realpath that returns the path unchanged (no symlinks) and pretends it exists.
   const identityRealpath = (p: string) => Promise.resolve(path.resolve(p));
