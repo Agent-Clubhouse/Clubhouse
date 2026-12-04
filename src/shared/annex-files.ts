@@ -70,6 +70,16 @@ export interface RemoteFileResults {
   search: FileSearchResult;
 }
 
+/** Only these public field names may leave the Windows metadata comparison. */
+export const WINDOWS_METADATA_RESTORE_FIELDS = ['owner', 'group', 'dacl', 'sacl', 'sacl_visible', 'control', 'attributes', 'creation_time', 'access_time', 'write_time', 'fingerprint'] as const;
+export type WindowsMetadataRestoreField = (typeof WINDOWS_METADATA_RESTORE_FIELDS)[number];
+export const WINDOWS_METADATA_RESTORE_MISMATCH = 'unsupported_windows_metadata_restore_mismatch';
+const WINDOWS_METADATA_FIELD_LABELS: Record<WindowsMetadataRestoreField, string> = {
+  owner: 'the file owner', group: 'the file group', dacl: 'the access permissions', sacl: 'the visible audit permissions',
+  sacl_visible: 'audit-permission visibility', control: 'the security descriptor control flags', attributes: 'the file attributes',
+  creation_time: 'the creation time', access_time: 'the last-access time', write_time: 'the last-write time', fingerprint: 'the metadata fingerprint',
+};
+
 /** Bounded platform diagnostics for editor notices and save refusals. Unknown host reasons keep legacy wording. */
 export function remoteLargeSaveUnavailableReason(reason: string | undefined): string {
   if (reason === 'unsupported_linux_native_save_backend') return 'This Linux host has no compatible native large-save backend';
@@ -85,6 +95,12 @@ export function remoteLargeSaveUnavailableReason(reason: string | undefined): st
   if (reason === 'unsupported_linux_metadata_visibility') return 'This Linux host cannot verify all file permissions and attributes needed for a safe large save';
   if (reason === 'unsupported_windows_reparse_point') return 'A Windows file path component cannot be safely opened without following reparse points';
   if (reason === 'unsupported_windows_metadata_capture_failed') return 'The Windows host could not read all visible file permissions and attributes';
+  if (reason?.startsWith(`${WINDOWS_METADATA_RESTORE_MISMATCH}_`)) {
+    const field = WINDOWS_METADATA_RESTORE_FIELDS.find((name) => reason === `${WINDOWS_METADATA_RESTORE_MISMATCH}_${name}`);
+    if (field) return `The Windows host could not exactly preserve ${WINDOWS_METADATA_FIELD_LABELS[field]} (${field}). The original file was not replaced. Save it with an editor on the Windows host.`;
+    // Never echo an unrecognized suffix that might contain private descriptor data.
+    return 'The Windows host could not preserve every visible permission and attribute';
+  }
   if (reason === 'unsupported_windows_metadata_restore_failed' || reason === 'unsupported_windows_metadata_restore_mismatch') return 'The Windows host could not preserve every visible permission and attribute';
   if (reason === 'unsupported_windows_named_streams' || reason === 'unsupported_windows_stream_enumeration') return 'The Windows host could not verify or preserve the named streams for this file';
   if (reason === 'unsupported_windows_extended_attributes') return 'The Windows host cannot preserve this file’s NTFS extended attributes';

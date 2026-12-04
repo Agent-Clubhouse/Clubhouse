@@ -5,7 +5,7 @@ import * as os from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { test, expect, type ReverseDesktops } from './reverse-desktops';
-import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest } from '../../src/shared/annex-files';
+import { ANNEX_FILE_LIMITS as LIMIT, WINDOWS_METADATA_RESTORE_FIELDS, WINDOWS_METADATA_RESTORE_MISMATCH, type RemoteFileRequest } from '../../src/shared/annex-files';
 
 test.setTimeout(180_000);
 // Match #4307's ordinary user-profile inheritance for hosted Windows success.
@@ -49,7 +49,14 @@ async function saveLargeFile(reverse: ReverseDesktops, protectedParent = false) 
   if (protectedParent) {
     // #4339: inherited file security under a protected parent currently fails
     // exact native metadata restoration. Flip this assertion deliberately when fixed.
-    await expect(request({ ...base, op: 'saveCommit' })).rejects.toThrow('unsupported_windows_metadata_restore_mismatch');
+    const mismatch = new RegExp(`${WINDOWS_METADATA_RESTORE_MISMATCH}_(${WINDOWS_METADATA_RESTORE_FIELDS.join('|')})\\b`);
+    await expect(request({ ...base, op: 'saveCommit' }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+      const field = mismatch.exec(message)?.[1];
+      // The normal Windows CI run records only the closed field, never metadata values.
+      if (field) console.log(`[windows-large-save] metadata restore mismatch field=${field}`);
+      throw error;
+    })).rejects.toThrow(mismatch);
     expect(await fs.readFile(target)).toEqual(original);
     expect(await fs.readdir(saveDirectory)).toEqual(['large-save.txt']);
     return;

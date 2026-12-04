@@ -69,3 +69,27 @@ The full volume/file-ID witness is retained through actual journal publication. 
 The native call uses an aligned FILE_RENAME_INFORMATION buffer with an explicit byte length, resolved through ntdll, and maps NTSTATUS through the existing refusal codes. Its caller holds only an inspection pin for the destination directory; publication opens a separate no-follow handle with an empty relative name rooted at that pin, with FILE_TRAVERSE, FILE_READ_ATTRIBUTES and SYNCHRONIZE only, without a SACL-access probe. The source still requires DELETE. It accepts the recorded source parent for journal renames, or the publication parent recorded only on exclusive content creation in an owned private stage. Other target directories refuse. See [the rename structure](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information) and [handle-based publication API](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntsetinformationfile).
 Neither the syscall fake nor the portable macOS test fixtures provide Windows
 OS-level security, atomicity or durability evidence.
+
+## Protected-parent restore diagnostics (#4339)
+
+A file inherited from a protected, owner-only parent can still fail exact metadata
+restoration on Windows. The native restore already submits protection and
+inheritance control bits; code reading has not established which field the hosted
+kernel changes. This change retains the refusal and does not alter native restore,
+privileges, equality, publication, or the existing metadata fingerprint format.
+
+A restore mismatch now adds the first differing field from a closed list: `owner`,
+`group`, `dacl`, `sacl`, `sacl_visible`, `control`, `attributes`, `creation_time`,
+`access_time`, or `write_time`. A defensive `fingerprint` suffix preserves refusal
+if the aggregate guard disagrees with the field comparison. Only the fixed name
+leaves the guard, never a SID, ACL contents, metadata values or their hashes.
+Invisible SACL data and associated control bits keep the existing normalization.
+The aggregate fingerprint inequality still refuses even if no field is identified.
+
+The editor names the field and explains that the original was not replaced and
+can be saved using an editor on the Windows host. It does not recommend weakening
+permissions. The protected-parent E2E still requires refusal, now with a closed
+field suffix, logs only that closed field name, and verifies the original bytes
+and directory remain intact. The
+PR's normal Windows CI run supplies the next observation; no local E2E, extra CI
+rerun or dispatch is used. This is diagnostic progress, not a restoration fix.
