@@ -35,7 +35,7 @@ import { TimelineBuilder } from '../../renderer/features/agents/states/timeline'
 import { agentKillStage } from '../telemetry/agent-telemetry';
 import { appLog } from './log-service';
 import { onAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
-import { _internal, isHeadless, kill, spawnHeadless, startStaleSweep, stopStaleSweep } from './headless-manager';
+import { _internal, isHeadless, kill, readTranscript, spawnHeadless, startStaleSweep, stopStaleSweep } from './headless-manager';
 
 const FAKE_CLI = path.join(__dirname, '__fixtures__', 'fake-headless-cli.mjs');
 const AGENT = 'fake-cli-agent';
@@ -83,9 +83,9 @@ function cliPid(): number {
   return logLines('Process spawned')[0].pid as number;
 }
 
-function transcriptEvents(): unknown[] {
-  return fs.readFileSync(path.join(hoisted.userData.dir, 'agent-logs', `${AGENT}.jsonl`), 'utf-8')
-    .split('\n').filter(Boolean).map((line) => JSON.parse(line));
+/** The run's transcript as the renderer reads it after the exit broadcast, to build the summary. */
+async function transcriptEvents(): Promise<unknown[]> {
+  return ((await readTranscript(AGENT)) ?? '').split('\n').filter(Boolean).map((line) => JSON.parse(line));
 }
 
 describe('headless-manager with a fake CLI (#2813)', () => {
@@ -135,9 +135,39 @@ describe('headless-manager with a fake CLI (#2813)', () => {
     expect(exits()[0].slice(0, 2)).toEqual([AGENT, 0]);
     expect(isHeadless(AGENT)).toBe(false);
     expect(hookKinds()).toContain('stop');
-    await until(() => transcriptEvents().length === 2, 'the transcript');
-    expect(summarizeHeadlessTranscript(transcriptEvents()).summary).toBe('all done');
+    // Read straight after the exit, as the renderer does: the transcript is complete.
+    const events = await transcriptEvents();
+    expect(events).toHaveLength(2);
+    expect(summarizeHeadlessTranscript(events).summary).toBe('all done');
     expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ via: 'headless', outcome: 'completed' }]);
+  });
+
+  it('a summary read straight after a fast exit waits for the transcript to be written (#4086)', async () => {
+    // Hold every transcript write, so the run exits before its file is complete.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const proto = fs.WriteStream.prototype as unknown as Record<'_write' | '_writev', (...args: unknown[]) => void>;
+    for (const method of ['_write', '_writev'] as const) {
+      const real = proto[method];
+      if (typeof real !== 'function') continue;
+      vi.spyOn(proto, method).mockImplementation(function (this: unknown, ...args: unknown[]) { void held.then(() => real.apply(this, args)); });
+    }
+    try {
+      await start('exit');
+      await until(() => exits().length === 1, 'the exit broadcast');
+      let settled = false;
+      const reading = transcriptEvents().finally(() => { settled = true; });
+      for (let i = 0; i < 20 && !settled; i++) await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      release();
+      const events = await reading;
+      expect(events).toHaveLength(2);
+      expect(summarizeHeadlessTranscript(events).summary).toBe('all done');
+    } finally {
+      release();
+      vi.mocked(proto._write).mockRestore?.();
+      if (vi.isMockFunction(proto._writev)) vi.mocked(proto._writev).mockRestore();
+    }
   });
 
   // Case (a). What the app does today; whether to act on a `result` is an open choice, see #2813.
@@ -172,8 +202,8 @@ describe('headless-manager with a fake CLI (#2813)', () => {
     expect(exits()[0].slice(0, 2)).toEqual([AGENT, 0]);
     expect(hookKinds()).toEqual([]);
 
-    await until(() => transcriptEvents().length === 7, 'the transcript');
-    const events = transcriptEvents();
+    const events = await transcriptEvents();
+    expect(events).toHaveLength(7);
     const summary = summarizeHeadlessTranscript(events);
     expect(summary.summary).toBeNull();
     expect(summary.toolCalls).toBe(0);
