@@ -76,9 +76,9 @@ interface Attempt<T> {
   failure?: GitFailure;
 }
 
-async function runResultDetailed(args: string[], cwd: string, timeout = 30000, op: GitOp = 'other', preserveWhitespace = false): Promise<Attempt<GitOpResult>> {
+async function runResultDetailed(args: string[], cwd: string, timeout = 30000, op: GitOp = 'other', preserveWhitespace = false, maxBuffer?: number): Promise<Attempt<GitOpResult>> {
   try {
-    const output = await gitExec(args, cwd, timeout, op);
+    const output = await gitExec(args, cwd, timeout, op, maxBuffer);
     return { value: { ok: true, message: preserveWhitespace ? output : output.trim() } };
   } catch (err: unknown) {
     const msg = extractGitError(err);
@@ -136,6 +136,11 @@ const noRemote = (): Attempt<GitOpResult> => ({
   failure: { errorType: 'no_remote', timedOut: false },
 });
 
+const unknownBranch = (): Attempt<GitOpResult> => ({
+  value: { ok: false, message: 'Could not determine the current branch. Refresh git status and try again.' },
+  failure: { errorType: 'validation', timedOut: false },
+});
+
 /**
  * Check whether a directory is inside a git work tree.
  * Uses `git rev-parse --is-inside-work-tree` which naturally walks up parent
@@ -146,7 +151,19 @@ export async function isInsideGitRepo(dirPath: string): Promise<boolean> {
     const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath);
     return out.trim() === 'true';
   } catch {
+    // telemetry-exempt: existing callers use this as a best-effort boolean check.
     return false;
+  }
+}
+
+/** Status reads must distinguish a missing repository from an unavailable probe. */
+async function probeGitRepo(dirPath: string): Promise<{ inside: boolean } | { error: GitFailure }> {
+  try {
+    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath);
+    return { inside: out.trim() === 'true' };
+  } catch (error) {
+    const failure = classifyGitFailure(error);
+    return failure.errorType === 'not_a_repo' ? { inside: false } : { error: failure };
   }
 }
 
@@ -237,23 +254,36 @@ export async function getGitInfo(dirPath: string): Promise<GitInfo> {
 
 const SLOW_STATUS_MS = 2000;
 
+function statusReadError(failure?: GitFailure): NonNullable<GitInfo['statusError']> {
+  return failure?.errorType === 'timeout' ? 'timeout' : failure?.errorType === 'max_buffer' ? 'too_large' : 'failed';
+}
+
+const emptyGitInfo = (hasGit: boolean): GitInfo => ({ branch: '', branches: [], status: [], log: [], hasGit, ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false });
+
 async function readGitInfo(dirPath: string): Promise<GitInfo> {
-  const hasGit = await isInsideGitRepo(dirPath);
+  const probe = await probeGitRepo(dirPath);
+  if ('error' in probe) {
+    return { ...emptyGitInfo(true), statusError: statusReadError(probe.error) };
+  }
+  const hasGit = probe.inside;
   if (!hasGit) {
-    return { branch: '', branches: [], status: [], log: [], hasGit: false, ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false };
+    return emptyGitInfo(false);
   }
 
   // Run independent git commands in parallel
-  const [branchRaw, branchesRaw, statusRaw, logRaw, remoteRaw, stashRaw] = await Promise.all([
-    run(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'status'),
+  const [branchRead, branchesRaw, statusRead, logRaw, remoteRaw, stashRaw] = await Promise.all([
+    runResultDetailed(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status'),
     run(['branch', '--no-color'], dirPath, 'status'),
-    runResultDetailed(['status', '--porcelain', '-uall'], dirPath, undefined, 'status', true).then(({ value }) => value.ok ? value.message : ''),
+    runResultDetailed(['status', '--porcelain', '-uall'], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER),
     run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20'], dirPath, 'status'),
     run(['remote'], dirPath, 'status'),
     run(['stash', 'list'], dirPath, 'status'),
   ]);
 
-  const branch = branchRaw || 'HEAD';
+  const branch = branchRead.value.ok ? branchRead.value.message : '';
+  const statusError = !statusRead.value.ok ? statusReadError(statusRead.failure)
+    : !branchRead.value.ok ? statusReadError(branchRead.failure) : undefined;
+  const statusRaw = !statusError && statusRead.value.ok ? statusRead.value.message : '';
 
   const branches = branchesRaw
     .split('\n')
@@ -298,7 +328,7 @@ async function readGitInfo(dirPath: string): Promise<GitInfo> {
   const remote = remoteRaw.split('\n')[0] || '';
   let ahead = 0;
   let behind = 0;
-  if (remote) {
+  if (remote && branch) {
     const abRaw = await run(['rev-list', '--left-right', '--count', `${remote}/${branch}...HEAD`], dirPath, 'status');
     if (abRaw) {
       const parts = abRaw.split(/\s+/);
@@ -310,7 +340,7 @@ async function readGitInfo(dirPath: string): Promise<GitInfo> {
   // Stash count
   const stashCount = stashRaw ? stashRaw.split('\n').filter(Boolean).length : 0;
 
-  return { branch, branches, status, log, hasGit, ahead, behind, remote, stashCount, hasConflicts };
+  return { branch, branches, status, log, hasGit, ahead, behind, remote, stashCount, hasConflicts, ...(statusError && { statusError }) };
 }
 
 export async function checkout(dirPath: string, branchName: string): Promise<GitOpResult> {
@@ -341,6 +371,7 @@ export async function commit(dirPath: string, message: string): Promise<GitOpRes
 export async function push(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('push', async () => {
     const info = await readGitInfo(dirPath);
+    if (!info.branch) return unknownBranch();
     if (!info.remote) return noRemote();
     validateRemoteName(info.remote);
     validateBranchName(info.branch);
@@ -442,6 +473,7 @@ async function readFileDiff(
 export async function pull(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('pull', async () => {
     const info = await readGitInfo(dirPath);
+    if (!info.branch) return unknownBranch();
     if (!info.remote) return noRemote();
     validateRemoteName(info.remote);
     validateBranchName(info.branch);

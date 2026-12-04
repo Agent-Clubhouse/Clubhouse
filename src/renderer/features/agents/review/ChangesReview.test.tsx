@@ -43,6 +43,17 @@ function renderReview(over: Partial<Parameters<typeof ChangesReview>[0]> = {}) {
 }
 
 describe('ChangesReview', () => {
+  it('shows a retryable status error, omits the clean state and blocks push with an unknown branch', async () => {
+    const normal = await git.info('/w');
+    vi.mocked(git.info).mockResolvedValueOnce({ ...normal, branch: '', status: [], statusError: 'too_large' }).mockResolvedValue(normal);
+    renderReview();
+    expect(await screen.findByText("Couldn't read git status.")).toBeInTheDocument();
+    expect(screen.queryByText('Nothing uncommitted.')).not.toBeInTheDocument();
+    expect(screen.getByTestId('review-push')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry git status' }));
+    await waitFor(() => expect(screen.queryByText("Couldn't read git status.")).not.toBeInTheDocument());
+    expect(screen.getByTestId('review-push')).toBeEnabled();
+  });
   it('shows the branch against main with every file in one scroll, long and generated files collapsed', async () => {
     renderReview();
     expect(screen.getByTestId('review-branch')).toHaveTextContent('agent/work');
