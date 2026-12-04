@@ -1,423 +1,5 @@
 {
-  "clear": {
-    "request": {
-      "body": {
-        "access": "ask",
-        "agentId": "durable_policy_fixture",
-        "approvalPolicy": null,
-        "commandId": "phone16-clear",
-        "epoch": "00000000-0000-4000-8000-000000000001",
-        "expectedState": "000000000000000000000000000000000000000000000001",
-        "name": "phone-policy-name",
-        "type": "agent.update",
-        "version": 1
-      },
-      "method": "POST",
-      "path": "/api/v1/mobile/commands"
-    },
-    "response": {
-      "body": {
-        "commandId": "phone16-clear",
-        "epoch": "00000000-0000-4000-8000-000000000001",
-        "result": {
-          "agentId": "durable_policy_fixture",
-          "orchestration": {
-            "access": "same",
-            "accessLevels": [
-              "same",
-              "standard",
-              "auto",
-              "bypass"
-            ],
-            "autoHelpers": null,
-            "autoHelpersEffective": false,
-            "connectToDispatcher": false,
-            "control": "hands-off",
-            "controls": [
-              "hands-off",
-              "ask-before-start",
-              "ask-everything"
-            ],
-            "crossProjectHelpers": false,
-            "maxHelpers": 5,
-            "maxHelpersCap": 20,
-            "mcpEnabled": true,
-            "orchestrate": false,
-            "sources": {
-              "access": "default",
-              "autoHelpers": "default",
-              "connectToDispatcher": "default",
-              "control": "default",
-              "crossProjectHelpers": "default",
-              "maxHelpers": "default",
-              "orchestrate": "default"
-            }
-          },
-          "projectId": "proj_app",
-          "settings": {
-            "access": {
-              "applies": "next_start",
-              "choices": [
-                {
-                  "description": "Asks before edits and commands.",
-                  "id": "ask",
-                  "label": "Ask first"
-                }
-              ],
-              "default": "ask",
-              "editable": "never",
-              "startsAt": "ask",
-              "value": "ask"
-            },
-            "clubhouseMode": {
-              "editable": "never",
-              "projectEnabled": false,
-              "value": null
-            },
-            "color": {
-              "editable": "sleeping",
-              "value": "amber"
-            },
-            "contextWindow": {
-              "applies": [
-                "launch",
-                "resume"
-              ],
-              "choices": [
-                {
-                  "id": "100000",
-                  "label": "100K",
-                  "tokens": 100000
-                },
-                {
-                  "id": "200000",
-                  "label": "200K",
-                  "tokens": 200000
-                },
-                {
-                  "id": "300000",
-                  "label": "300K",
-                  "tokens": 300000
-                },
-                {
-                  "id": "500000",
-                  "label": "500K",
-                  "tokens": 500000
-                },
-                {
-                  "id": "750000",
-                  "label": "750K",
-                  "tokens": 750000
-                },
-                {
-                  "id": "1000000",
-                  "label": "1M",
-                  "tokens": 1000000
-                }
-              ],
-              "configurable": true,
-              "costNote": "A larger size sends more history with each message, so long sessions use more tokens. Your plan or the model can cap it; a running session shows what it got.",
-              "defaultLabel": "Auto",
-              "defaultTokens": null,
-              "description": "How much conversation Claude Code keeps before it compacts. This doesn't change the model's own context window, and a lower value compacts sooner. It compacts a little below this size.",
-              "editable": "sleeping",
-              "kind": "working_window",
-              "label": "Working context",
-              "maxTokens": 1000000,
-              "notice": null,
-              "reason": null,
-              "state": null,
-              "value": null
-            },
-            "emoji": {
-              "editable": "sleeping",
-              "value": null
-            },
-            "freeAgentMode": {
-              "editable": "never",
-              "value": false
-            },
-            "hasImageIcon": false,
-            "idleSleep": {
-              "applies": false,
-              "editable": "always",
-              "minutes": 60,
-              "source": "agent",
-              "value": 60
-            },
-            "model": {
-              "editable": "sleeping",
-              "value": "default"
-            },
-            "name": {
-              "editable": "always",
-              "value": "phone-policy-name"
-            },
-            "orchestrator": {
-              "changeStartsNewSession": true,
-              "editable": "sleeping",
-              "resolved": "codex-cli",
-              "value": "codex-cli"
-            },
-            "persona": {
-              "editable": "never",
-              "value": null
-            },
-            "runtime": {
-              "editable": "never",
-              "resolved": "terminal",
-              "value": "default"
-            }
-          },
-          "sleeping": true,
-          "state": "sleeping"
-        },
-        "status": "completed",
-        "version": 1
-      },
-      "status": 200
-    }
-  },
-  "legacy": {
-    "request": {
-      "body": {
-        "agentId": "durable_policy_fixture",
-        "commandId": "phone16-legacy",
-        "epoch": "00000000-0000-4000-8000-000000000001",
-        "idleSleep": 30,
-        "type": "agent.update",
-        "version": 1
-      },
-      "method": "POST",
-      "path": "/api/v1/mobile/commands"
-    },
-    "response": {
-      "body": {
-        "commandId": "phone16-legacy",
-        "epoch": "00000000-0000-4000-8000-000000000001",
-        "result": {
-          "agentId": "durable_policy_fixture",
-          "orchestration": {
-            "access": "same",
-            "accessLevels": [
-              "same",
-              "standard",
-              "auto",
-              "bypass"
-            ],
-            "autoHelpers": null,
-            "autoHelpersEffective": false,
-            "connectToDispatcher": false,
-            "control": "hands-off",
-            "controls": [
-              "hands-off",
-              "ask-before-start",
-              "ask-everything"
-            ],
-            "crossProjectHelpers": false,
-            "maxHelpers": 5,
-            "maxHelpersCap": 20,
-            "mcpEnabled": true,
-            "orchestrate": false,
-            "sources": {
-              "access": "default",
-              "autoHelpers": "default",
-              "connectToDispatcher": "default",
-              "control": "default",
-              "crossProjectHelpers": "default",
-              "maxHelpers": "default",
-              "orchestrate": "default"
-            }
-          },
-          "projectId": "proj_app",
-          "settings": {
-            "access": {
-              "applies": "next_start",
-              "choices": [
-                {
-                  "description": "Asks before edits and commands.",
-                  "id": "ask",
-                  "label": "Ask first"
-                }
-              ],
-              "default": "ask",
-              "editable": "never",
-              "startsAt": "ask",
-              "value": "ask"
-            },
-            "clubhouseMode": {
-              "editable": "never",
-              "projectEnabled": false,
-              "value": null
-            },
-            "color": {
-              "editable": "sleeping",
-              "value": "amber"
-            },
-            "contextWindow": {
-              "applies": [
-                "launch",
-                "resume"
-              ],
-              "choices": [
-                {
-                  "id": "100000",
-                  "label": "100K",
-                  "tokens": 100000
-                },
-                {
-                  "id": "200000",
-                  "label": "200K",
-                  "tokens": 200000
-                },
-                {
-                  "id": "300000",
-                  "label": "300K",
-                  "tokens": 300000
-                },
-                {
-                  "id": "500000",
-                  "label": "500K",
-                  "tokens": 500000
-                },
-                {
-                  "id": "750000",
-                  "label": "750K",
-                  "tokens": 750000
-                },
-                {
-                  "id": "1000000",
-                  "label": "1M",
-                  "tokens": 1000000
-                }
-              ],
-              "configurable": true,
-              "costNote": "A larger size sends more history with each message, so long sessions use more tokens. Your plan or the model can cap it; a running session shows what it got.",
-              "defaultLabel": "Auto",
-              "defaultTokens": null,
-              "description": "How much conversation Claude Code keeps before it compacts. This doesn't change the model's own context window, and a lower value compacts sooner. It compacts a little below this size.",
-              "editable": "sleeping",
-              "kind": "working_window",
-              "label": "Working context",
-              "maxTokens": 1000000,
-              "notice": null,
-              "reason": null,
-              "state": null,
-              "value": null
-            },
-            "emoji": {
-              "editable": "sleeping",
-              "value": null
-            },
-            "freeAgentMode": {
-              "editable": "never",
-              "value": false
-            },
-            "hasImageIcon": false,
-            "idleSleep": {
-              "applies": false,
-              "editable": "always",
-              "minutes": 30,
-              "source": "agent",
-              "value": 30
-            },
-            "model": {
-              "editable": "sleeping",
-              "value": "default"
-            },
-            "name": {
-              "editable": "always",
-              "value": "phone-policy-name"
-            },
-            "orchestrator": {
-              "changeStartsNewSession": true,
-              "editable": "sleeping",
-              "resolved": "codex-cli",
-              "value": "codex-cli"
-            },
-            "persona": {
-              "editable": "never",
-              "value": null
-            },
-            "runtime": {
-              "editable": "never",
-              "resolved": "terminal",
-              "value": "default"
-            }
-          },
-          "sleeping": true,
-          "state": "sleeping"
-        },
-        "status": "completed",
-        "version": 1
-      },
-      "status": 200
-    }
-  },
-  "note": "Synthetic mTLS/routes with real parser, bounded original read handles and mobile service; native cache/atomic-file proof is separate. Omitted axes retain, null clears only one. No runtime or device action.",
-  "replacement": {
-    "request": {
-      "body": {
-        "access": "ask",
-        "agentId": "durable_policy_fixture",
-        "approvalPolicy": null,
-        "color": "rose",
-        "commandId": "phone16-replaced",
-        "epoch": "00000000-0000-4000-8000-000000000001",
-        "expectedState": "000000000000000000000000000000000000000000000002",
-        "name": "phone-policy-name",
-        "sandbox": "workspace-write",
-        "type": "agent.update",
-        "version": 1
-      },
-      "method": "POST",
-      "path": "/api/v1/mobile/commands"
-    },
-    "response": {
-      "body": {
-        "commandId": "phone16-replaced",
-        "epoch": "00000000-0000-4000-8000-000000000001",
-        "error": {
-          "code": "execution_policy_stale",
-          "message": "Read the original host agent settings again before changing execution policy."
-        },
-        "status": "rejected",
-        "version": 1
-      },
-      "status": 409
-    }
-  },
-  "spent": {
-    "request": {
-      "body": {
-        "access": "ask",
-        "agentId": "durable_policy_fixture",
-        "approvalPolicy": null,
-        "commandId": "phone16-spent",
-        "epoch": "00000000-0000-4000-8000-000000000001",
-        "expectedState": "000000000000000000000000000000000000000000000001",
-        "name": "phone-policy-name",
-        "type": "agent.update",
-        "version": 1
-      },
-      "method": "POST",
-      "path": "/api/v1/mobile/commands"
-    },
-    "response": {
-      "body": {
-        "commandId": "phone16-spent",
-        "epoch": "00000000-0000-4000-8000-000000000001",
-        "error": {
-          "code": "execution_policy_stale",
-          "message": "Read the original host agent settings again before changing execution policy."
-        },
-        "status": "rejected",
-        "version": 1
-      },
-      "status": 409
-    }
-  },
-  "view": {
+  "afterReset": {
     "request": {
       "method": "GET",
       "path": "/api/v1/mobile/agents/durable_policy_fixture/settings"
@@ -443,8 +25,27 @@
         },
         "epoch": "00000000-0000-4000-8000-000000000001",
         "executionPolicy": {
-          "expectedState": "000000000000000000000000000000000000000000000001",
+          "expectedState": "000000000000000000000000000000000000000000000002",
           "provider": "codex-cli",
+          "resolved": {
+            "approvalPolicy": {
+              "applies": "next_start",
+              "source": "agent_access",
+              "state": "known",
+              "value": "never"
+            },
+            "runningSession": {
+              "reason": "No verified running-session policy evidence is available.",
+              "state": "unavailable"
+            },
+            "sandbox": {
+              "applies": "next_start",
+              "source": "agent_override",
+              "state": "known",
+              "value": "read-only"
+            },
+            "version": 1
+          },
           "runtime": "terminal",
           "version": 1
         },
@@ -629,11 +230,11 @@
             "default": "ask",
             "editable": "never",
             "startsAt": "ask",
-            "value": "ask"
+            "value": "full_access"
           },
           "approvalPolicy": {
             "editable": "sleeping",
-            "value": "never"
+            "value": null
           },
           "clubhouseMode": {
             "editable": "never",
@@ -701,7 +302,773 @@
           },
           "freeAgentMode": {
             "editable": "never",
-            "value": false
+            "value": true
+          },
+          "hasImageIcon": false,
+          "idleSleep": {
+            "applies": false,
+            "editable": "always",
+            "minutes": 60,
+            "source": "agent",
+            "value": 60
+          },
+          "model": {
+            "editable": "sleeping",
+            "value": "default"
+          },
+          "name": {
+            "editable": "always",
+            "value": "phone-policy-name"
+          },
+          "orchestrator": {
+            "changeStartsNewSession": true,
+            "editable": "sleeping",
+            "resolved": "codex-cli",
+            "value": "codex-cli"
+          },
+          "persona": {
+            "editable": "never",
+            "value": null
+          },
+          "runtime": {
+            "editable": "never",
+            "resolved": "terminal",
+            "value": "default"
+          },
+          "sandbox": {
+            "editable": "sleeping",
+            "value": "read-only"
+          }
+        },
+        "sleeping": true,
+        "state": "sleeping",
+        "version": 1
+      },
+      "status": 200
+    }
+  },
+  "clear": {
+    "request": {
+      "body": {
+        "access": "full_access",
+        "agentId": "durable_policy_fixture",
+        "approvalPolicy": null,
+        "commandId": "phone16-clear",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "expectedState": "000000000000000000000000000000000000000000000001",
+        "name": "phone-policy-name",
+        "type": "agent.update",
+        "version": 1
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/commands"
+    },
+    "response": {
+      "body": {
+        "commandId": "phone16-clear",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "result": {
+          "agentId": "durable_policy_fixture",
+          "orchestration": {
+            "access": "same",
+            "accessLevels": [
+              "same",
+              "standard",
+              "auto",
+              "bypass"
+            ],
+            "autoHelpers": null,
+            "autoHelpersEffective": false,
+            "connectToDispatcher": false,
+            "control": "hands-off",
+            "controls": [
+              "hands-off",
+              "ask-before-start",
+              "ask-everything"
+            ],
+            "crossProjectHelpers": false,
+            "maxHelpers": 5,
+            "maxHelpersCap": 20,
+            "mcpEnabled": true,
+            "orchestrate": false,
+            "sources": {
+              "access": "default",
+              "autoHelpers": "default",
+              "connectToDispatcher": "default",
+              "control": "default",
+              "crossProjectHelpers": "default",
+              "maxHelpers": "default",
+              "orchestrate": "default"
+            }
+          },
+          "projectId": "proj_app",
+          "settings": {
+            "access": {
+              "applies": "next_start",
+              "choices": [
+                {
+                  "description": "Asks before edits and commands.",
+                  "id": "ask",
+                  "label": "Ask first"
+                }
+              ],
+              "default": "ask",
+              "editable": "never",
+              "startsAt": "ask",
+              "value": "full_access"
+            },
+            "clubhouseMode": {
+              "editable": "never",
+              "projectEnabled": false,
+              "value": null
+            },
+            "color": {
+              "editable": "sleeping",
+              "value": "amber"
+            },
+            "contextWindow": {
+              "applies": [
+                "launch",
+                "resume"
+              ],
+              "choices": [
+                {
+                  "id": "100000",
+                  "label": "100K",
+                  "tokens": 100000
+                },
+                {
+                  "id": "200000",
+                  "label": "200K",
+                  "tokens": 200000
+                },
+                {
+                  "id": "300000",
+                  "label": "300K",
+                  "tokens": 300000
+                },
+                {
+                  "id": "500000",
+                  "label": "500K",
+                  "tokens": 500000
+                },
+                {
+                  "id": "750000",
+                  "label": "750K",
+                  "tokens": 750000
+                },
+                {
+                  "id": "1000000",
+                  "label": "1M",
+                  "tokens": 1000000
+                }
+              ],
+              "configurable": true,
+              "costNote": "A larger size sends more history with each message, so long sessions use more tokens. Your plan or the model can cap it; a running session shows what it got.",
+              "defaultLabel": "Auto",
+              "defaultTokens": null,
+              "description": "How much conversation Claude Code keeps before it compacts. This doesn't change the model's own context window, and a lower value compacts sooner. It compacts a little below this size.",
+              "editable": "sleeping",
+              "kind": "working_window",
+              "label": "Working context",
+              "maxTokens": 1000000,
+              "notice": null,
+              "reason": null,
+              "state": null,
+              "value": null
+            },
+            "emoji": {
+              "editable": "sleeping",
+              "value": null
+            },
+            "freeAgentMode": {
+              "editable": "never",
+              "value": true
+            },
+            "hasImageIcon": false,
+            "idleSleep": {
+              "applies": false,
+              "editable": "always",
+              "minutes": 60,
+              "source": "agent",
+              "value": 60
+            },
+            "model": {
+              "editable": "sleeping",
+              "value": "default"
+            },
+            "name": {
+              "editable": "always",
+              "value": "phone-policy-name"
+            },
+            "orchestrator": {
+              "changeStartsNewSession": true,
+              "editable": "sleeping",
+              "resolved": "codex-cli",
+              "value": "codex-cli"
+            },
+            "persona": {
+              "editable": "never",
+              "value": null
+            },
+            "runtime": {
+              "editable": "never",
+              "resolved": "terminal",
+              "value": "default"
+            }
+          },
+          "sleeping": true,
+          "state": "sleeping"
+        },
+        "status": "completed",
+        "version": 1
+      },
+      "status": 200
+    }
+  },
+  "legacy": {
+    "request": {
+      "body": {
+        "agentId": "durable_policy_fixture",
+        "commandId": "phone16-legacy",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "idleSleep": 30,
+        "type": "agent.update",
+        "version": 1
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/commands"
+    },
+    "response": {
+      "body": {
+        "commandId": "phone16-legacy",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "result": {
+          "agentId": "durable_policy_fixture",
+          "orchestration": {
+            "access": "same",
+            "accessLevels": [
+              "same",
+              "standard",
+              "auto",
+              "bypass"
+            ],
+            "autoHelpers": null,
+            "autoHelpersEffective": false,
+            "connectToDispatcher": false,
+            "control": "hands-off",
+            "controls": [
+              "hands-off",
+              "ask-before-start",
+              "ask-everything"
+            ],
+            "crossProjectHelpers": false,
+            "maxHelpers": 5,
+            "maxHelpersCap": 20,
+            "mcpEnabled": true,
+            "orchestrate": false,
+            "sources": {
+              "access": "default",
+              "autoHelpers": "default",
+              "connectToDispatcher": "default",
+              "control": "default",
+              "crossProjectHelpers": "default",
+              "maxHelpers": "default",
+              "orchestrate": "default"
+            }
+          },
+          "projectId": "proj_app",
+          "settings": {
+            "access": {
+              "applies": "next_start",
+              "choices": [
+                {
+                  "description": "Asks before edits and commands.",
+                  "id": "ask",
+                  "label": "Ask first"
+                }
+              ],
+              "default": "ask",
+              "editable": "never",
+              "startsAt": "ask",
+              "value": "full_access"
+            },
+            "clubhouseMode": {
+              "editable": "never",
+              "projectEnabled": false,
+              "value": null
+            },
+            "color": {
+              "editable": "sleeping",
+              "value": "amber"
+            },
+            "contextWindow": {
+              "applies": [
+                "launch",
+                "resume"
+              ],
+              "choices": [
+                {
+                  "id": "100000",
+                  "label": "100K",
+                  "tokens": 100000
+                },
+                {
+                  "id": "200000",
+                  "label": "200K",
+                  "tokens": 200000
+                },
+                {
+                  "id": "300000",
+                  "label": "300K",
+                  "tokens": 300000
+                },
+                {
+                  "id": "500000",
+                  "label": "500K",
+                  "tokens": 500000
+                },
+                {
+                  "id": "750000",
+                  "label": "750K",
+                  "tokens": 750000
+                },
+                {
+                  "id": "1000000",
+                  "label": "1M",
+                  "tokens": 1000000
+                }
+              ],
+              "configurable": true,
+              "costNote": "A larger size sends more history with each message, so long sessions use more tokens. Your plan or the model can cap it; a running session shows what it got.",
+              "defaultLabel": "Auto",
+              "defaultTokens": null,
+              "description": "How much conversation Claude Code keeps before it compacts. This doesn't change the model's own context window, and a lower value compacts sooner. It compacts a little below this size.",
+              "editable": "sleeping",
+              "kind": "working_window",
+              "label": "Working context",
+              "maxTokens": 1000000,
+              "notice": null,
+              "reason": null,
+              "state": null,
+              "value": null
+            },
+            "emoji": {
+              "editable": "sleeping",
+              "value": null
+            },
+            "freeAgentMode": {
+              "editable": "never",
+              "value": true
+            },
+            "hasImageIcon": false,
+            "idleSleep": {
+              "applies": false,
+              "editable": "always",
+              "minutes": 30,
+              "source": "agent",
+              "value": 30
+            },
+            "model": {
+              "editable": "sleeping",
+              "value": "default"
+            },
+            "name": {
+              "editable": "always",
+              "value": "phone-policy-name"
+            },
+            "orchestrator": {
+              "changeStartsNewSession": true,
+              "editable": "sleeping",
+              "resolved": "codex-cli",
+              "value": "codex-cli"
+            },
+            "persona": {
+              "editable": "never",
+              "value": null
+            },
+            "runtime": {
+              "editable": "never",
+              "resolved": "terminal",
+              "value": "default"
+            }
+          },
+          "sleeping": true,
+          "state": "sleeping"
+        },
+        "status": "completed",
+        "version": 1
+      },
+      "status": 200
+    }
+  },
+  "note": "Synthetic mTLS/routes with real parser, bounded original read handles and mobile service; native cache/atomic-file proof is separate. Omitted axes retain, null clears only one. No runtime or device action.",
+  "replacement": {
+    "request": {
+      "body": {
+        "access": "full_access",
+        "agentId": "durable_policy_fixture",
+        "approvalPolicy": null,
+        "color": "rose",
+        "commandId": "phone16-replaced",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "expectedState": "000000000000000000000000000000000000000000000002",
+        "name": "phone-policy-name",
+        "sandbox": "workspace-write",
+        "type": "agent.update",
+        "version": 1
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/commands"
+    },
+    "response": {
+      "body": {
+        "commandId": "phone16-replaced",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "error": {
+          "code": "execution_policy_stale",
+          "message": "Read the original host agent settings again before changing execution policy."
+        },
+        "status": "rejected",
+        "version": 1
+      },
+      "status": 409
+    }
+  },
+  "spent": {
+    "request": {
+      "body": {
+        "access": "full_access",
+        "agentId": "durable_policy_fixture",
+        "approvalPolicy": null,
+        "commandId": "phone16-spent",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "expectedState": "000000000000000000000000000000000000000000000001",
+        "name": "phone-policy-name",
+        "type": "agent.update",
+        "version": 1
+      },
+      "method": "POST",
+      "path": "/api/v1/mobile/commands"
+    },
+    "response": {
+      "body": {
+        "commandId": "phone16-spent",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "error": {
+          "code": "execution_policy_stale",
+          "message": "Read the original host agent settings again before changing execution policy."
+        },
+        "status": "rejected",
+        "version": 1
+      },
+      "status": 409
+    }
+  },
+  "view": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/agents/durable_policy_fixture/settings"
+    },
+    "response": {
+      "body": {
+        "agentId": "durable_policy_fixture",
+        "details": {
+          "branch": "brave-otter/standby",
+          "changes": {
+            "additions": 94,
+            "ahead": 2,
+            "available": true,
+            "base": "main",
+            "deletions": 51,
+            "files": 2,
+            "noBase": false,
+            "uncommitted": 1
+          },
+          "mcpIds": [],
+          "worktree": ".clubhouse/agents/brave-otter",
+          "worktreePath": "/work/app/.clubhouse/agents/brave-otter"
+        },
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "executionPolicy": {
+          "expectedState": "000000000000000000000000000000000000000000000001",
+          "provider": "codex-cli",
+          "resolved": {
+            "approvalPolicy": {
+              "applies": "next_start",
+              "source": "agent_override",
+              "state": "known",
+              "value": "on-request"
+            },
+            "runningSession": {
+              "reason": "No verified running-session policy evidence is available.",
+              "state": "unavailable"
+            },
+            "sandbox": {
+              "applies": "next_start",
+              "source": "agent_override",
+              "state": "known",
+              "value": "read-only"
+            },
+            "version": 1
+          },
+          "runtime": "terminal",
+          "version": 1
+        },
+        "options": {
+          "accessLevels": [
+            {
+              "description": "Reads and plans. Makes no changes.",
+              "id": "plan",
+              "label": "Plan"
+            },
+            {
+              "description": "Asks before edits and commands.",
+              "id": "ask",
+              "label": "Ask first"
+            },
+            {
+              "description": "Makes file edits without asking. Asks before commands.",
+              "id": "auto_edit",
+              "label": "Auto-accept edits"
+            },
+            {
+              "description": "A check decides what needs your approval. It can be wrong.",
+              "id": "auto",
+              "label": "Auto"
+            },
+            {
+              "description": "Runs everything without asking.",
+              "id": "full_access",
+              "label": "Full access"
+            }
+          ],
+          "colors": [
+            {
+              "hex": "#6366f1",
+              "id": "indigo",
+              "label": "Indigo"
+            },
+            {
+              "hex": "#10b981",
+              "id": "emerald",
+              "label": "Emerald"
+            },
+            {
+              "hex": "#f59e0b",
+              "id": "amber",
+              "label": "Amber"
+            },
+            {
+              "hex": "#f43f5e",
+              "id": "rose",
+              "label": "Rose"
+            },
+            {
+              "hex": "#06b6d4",
+              "id": "cyan",
+              "label": "Cyan"
+            },
+            {
+              "hex": "#8b5cf6",
+              "id": "violet",
+              "label": "Violet"
+            },
+            {
+              "hex": "#f97316",
+              "id": "orange",
+              "label": "Orange"
+            },
+            {
+              "hex": "#14b8a6",
+              "id": "teal",
+              "label": "Teal"
+            }
+          ],
+          "idleSleep": {
+            "appMinutes": 30,
+            "minutes": [
+              15,
+              30,
+              60,
+              240
+            ]
+          },
+          "orchestrators": [
+            {
+              "accessLevels": [
+                "plan",
+                "ask",
+                "auto_edit",
+                "auto",
+                "full_access"
+              ],
+              "available": true,
+              "badge": "Beta",
+              "chat": true,
+              "displayName": "Claude Code",
+              "id": "claude-code",
+              "models": [
+                {
+                  "id": "default",
+                  "label": "Default"
+                },
+                {
+                  "id": "opus",
+                  "label": "Opus"
+                },
+                {
+                  "id": "sonnet",
+                  "label": "Sonnet"
+                }
+              ],
+              "permissions": true,
+              "shortName": "CC"
+            },
+            {
+              "accessLevels": [
+                "ask"
+              ],
+              "available": false,
+              "chat": false,
+              "displayName": "Codex",
+              "id": "codex-cli",
+              "models": [
+                {
+                  "id": "default",
+                  "label": "Default"
+                },
+                {
+                  "id": "gpt-5",
+                  "label": "GPT-5"
+                }
+              ],
+              "permissions": false,
+              "shortName": "CX",
+              "unavailableReason": "Codex CLI not found"
+            }
+          ],
+          "personas": []
+        },
+        "orchestration": {
+          "access": "same",
+          "accessLevels": [
+            "same",
+            "standard",
+            "auto",
+            "bypass"
+          ],
+          "autoHelpers": null,
+          "autoHelpersEffective": false,
+          "connectToDispatcher": false,
+          "control": "hands-off",
+          "controls": [
+            "hands-off",
+            "ask-before-start",
+            "ask-everything"
+          ],
+          "crossProjectHelpers": false,
+          "maxHelpers": 5,
+          "maxHelpersCap": 20,
+          "mcpEnabled": true,
+          "orchestrate": false,
+          "sources": {
+            "access": "default",
+            "autoHelpers": "default",
+            "connectToDispatcher": "default",
+            "control": "default",
+            "crossProjectHelpers": "default",
+            "maxHelpers": "default",
+            "orchestrate": "default"
+          }
+        },
+        "projectId": "proj_app",
+        "settings": {
+          "access": {
+            "applies": "next_start",
+            "choices": [
+              {
+                "description": "Asks before edits and commands.",
+                "id": "ask",
+                "label": "Ask first"
+              }
+            ],
+            "default": "ask",
+            "editable": "never",
+            "startsAt": "ask",
+            "value": "full_access"
+          },
+          "approvalPolicy": {
+            "editable": "sleeping",
+            "value": "on-request"
+          },
+          "clubhouseMode": {
+            "editable": "never",
+            "projectEnabled": false,
+            "value": null
+          },
+          "color": {
+            "editable": "sleeping",
+            "value": "amber"
+          },
+          "contextWindow": {
+            "applies": [
+              "launch",
+              "resume"
+            ],
+            "choices": [
+              {
+                "id": "100000",
+                "label": "100K",
+                "tokens": 100000
+              },
+              {
+                "id": "200000",
+                "label": "200K",
+                "tokens": 200000
+              },
+              {
+                "id": "300000",
+                "label": "300K",
+                "tokens": 300000
+              },
+              {
+                "id": "500000",
+                "label": "500K",
+                "tokens": 500000
+              },
+              {
+                "id": "750000",
+                "label": "750K",
+                "tokens": 750000
+              },
+              {
+                "id": "1000000",
+                "label": "1M",
+                "tokens": 1000000
+              }
+            ],
+            "configurable": true,
+            "costNote": "A larger size sends more history with each message, so long sessions use more tokens. Your plan or the model can cap it; a running session shows what it got.",
+            "defaultLabel": "Auto",
+            "defaultTokens": null,
+            "description": "How much conversation Claude Code keeps before it compacts. This doesn't change the model's own context window, and a lower value compacts sooner. It compacts a little below this size.",
+            "editable": "sleeping",
+            "kind": "working_window",
+            "label": "Working context",
+            "maxTokens": 1000000,
+            "notice": null,
+            "reason": null,
+            "state": null,
+            "value": null
+          },
+          "emoji": {
+            "editable": "sleeping",
+            "value": null
+          },
+          "freeAgentMode": {
+            "editable": "never",
+            "value": true
           },
           "hasImageIcon": false,
           "idleSleep": {

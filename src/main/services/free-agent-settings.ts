@@ -94,13 +94,13 @@ export function withSavedAccess<T extends { access?: AccessLevel; freeAgentMode?
 }
 
 /** Selected agent Access, without loading global settings when the result does not depend on them. */
-export function readAgentAccessForDisplay(record: { access?: unknown; freeAgentMode?: unknown }, projectPath: string): DisplayValue<AccessLevel> {
+export function readAgentAccessForDisplay(record: { access?: unknown; freeAgentMode?: unknown }, projectPath: string): DisplayValue<AccessLevel> & { policySource?: 'agent_access' | 'project_default' | 'app_default' } {
   const inputs = [agentDisplayInput('Agent Access')];
   if (record.access !== undefined && !isAccessLevel(record.access)
     || record.freeAgentMode !== undefined && typeof record.freeAgentMode !== 'boolean') return { state: 'unavailable', inputs };
   const selected = record as { access?: unknown; freeAgentMode?: boolean };
   if (record.freeAgentMode !== true || isAccessLevel(record.access) && isLegacyFreeAgent(record.access)) {
-    return { state: 'ok', value: savedAccess(selected, undefined), inputs };
+    return { state: 'ok', value: savedAccess(selected, undefined), policySource: isAccessLevel(record.access) ? 'agent_access' : 'app_default', inputs };
   }
   const evidence = readDisplaySettings(store, 'free-agent-settings.json'); inputs.push(displayInput('Host legacy access default', evidence));
   if (evidence.state !== 'ok') return { state: 'unavailable', inputs };
@@ -110,5 +110,5 @@ export function readAgentAccessForDisplay(record: { access?: unknown; freeAgentM
   const configured = ownDisplayValue(evidence.raw, 'defaultMode');
   const mode = override !== undefined ? override : configured !== undefined ? configured : 'skip-all';
   if (mode !== 'auto' && mode !== 'skip-all') return { state: 'unavailable', inputs };
-  return { state: 'ok', value: savedAccess(selected, mode), inputs };
+  return { state: 'ok', value: savedAccess(selected, mode), policySource: override !== undefined ? 'project_default' : 'app_default', inputs };
 }
