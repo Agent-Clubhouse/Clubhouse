@@ -70,7 +70,6 @@ interface Props {
   agent: Agent;
 }
 
-/** Catalog diff states as plain colored words (#2015). */
 /** The allow and deny rules as their form holds them, one per line. */
 const NO_RULES = { allow: '', deny: '' };
 
@@ -79,6 +78,7 @@ function sameRules(a: { allow?: string[]; deny?: string[] }, b: { allow?: string
   return sameSaved([a.allow ?? [], a.deny ?? []], [b.allow ?? [], b.deny ?? []]);
 }
 
+/** Catalog diff states as plain colored words (#2015). */
 const MCP_STATE_WORD: Partial<Record<McpCatalogEntryWithState['state'], { word: string; className: string }>> = {
   new: { word: 'new', className: 'text-ctp-success' },
   changed: { word: 'changed', className: 'text-ctp-warning' },
