@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import * as os from 'os';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { test, expect } from './reverse-desktops';
 import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest } from '../../src/shared/annex-files';
 
@@ -9,7 +12,14 @@ test.skip(process.platform === 'darwin', 'Hosted Linux and Windows native save c
 
 test('paired desktops stage a large save and refuse an oversized manifest without residue', async ({ reverse }) => {
   const [caller, receiver] = reverse.directions[0];
-  const target = path.join(receiver.root, 'large-save.txt');
+  const saveDirectory = path.join(receiver.root, 'private-save');
+  await fs.mkdir(saveDirectory, { mode: 0o700 });
+  if (process.platform === 'win32') {
+    // Runner workspaces grant other principals write access. Tighten only this
+    // disposable fixture, retaining the production parent-ACL admission check.
+    await promisify(execFile)('icacls.exe', [saveDirectory, '/inheritance:r', '/grant:r', `${os.userInfo().username}:(OI)(CI)F`]);
+  }
+  const target = path.join(saveDirectory, 'large-save.txt');
   const original = Buffer.from('original target\n');
   await fs.writeFile(target, original);
   const request = (request: RemoteFileRequest) => caller.app.window.evaluate(
@@ -49,7 +59,7 @@ test('paired desktops stage a large save and refuse an oversized manifest withou
   })).rejects.toThrow('invalid_save_manifest');
   expect(await fs.readFile(target)).toEqual(received);
   await expect(request({ ...base, session: refusedSession, op: 'saveStatus' })).rejects.toThrow('save_session_not_owned');
-  expect((await fs.readdir(receiver.root)).filter(name => name.startsWith('.clubhouse-save-'))).toEqual([]);
+  expect(await fs.readdir(saveDirectory)).toEqual(['large-save.txt']);
   const journal = path.join(receiver.app.userDataDir, 'annex-file-save-journal');
   // Terminal disposition is intentionally durable; no staged bytes or .next temps remain.
   expect(await fs.readdir(journal)).toEqual([`${session}.json`]);
