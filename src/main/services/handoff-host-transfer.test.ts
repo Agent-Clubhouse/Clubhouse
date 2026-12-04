@@ -167,11 +167,13 @@ it.each(['absent', 'empty', 'fallback-absent', 'fallback-empty', 'fallback-messa
   await expect(f.accept()).rejects.toThrow('not authorized');
   expect(f.host.store.get(f.offered.id)?.acceptance).toBeUndefined(); expect(state.wake).not.toHaveBeenCalled(); expect(briefDelivered()).toBe(false);
 }, 30_000);
+// A full real apply (checkpoint, worktree, wake, delivery), like the revoked-rights sibling above:
+// on loaded hosted Windows it ran past 30s, so it gets that sibling's budget (#4086).
 it('uses the live binding starting switches when no direction is saved', async () => {
   const f = await dispatched(); state.savedDirection = false;
-  await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 15_000 });
+  await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 30_000 });
   expect(briefDelivered()).toBe(true);
-}, 30_000);
+}, 60_000);
 it.each(['message-switch', 'wake-switch', 'target-grant'])('rejects %s revoked during the final asynchronous Dispatcher grant lookup', async (right) => {
   const f = await dispatched();
   state.wake.mockImplementation(async () => {

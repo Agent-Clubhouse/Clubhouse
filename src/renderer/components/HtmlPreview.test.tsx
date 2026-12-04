@@ -83,7 +83,8 @@ it('keeps Source available and explains unavailable isolation without an iframe 
     reason: 'Memory accounting unavailable. Source remains available.',
   });
   render(<HtmlPreview content="a" identity="a" target={{ path: 'a.html' }} />);
-  expect(await screen.findByRole('status')).toHaveTextContent('Memory accounting unavailable');
+  // The first status is "Preparing isolated HTML Preview…"; wait for the reason, not the first status (#4086).
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Memory accounting unavailable'));
   expect(screen.queryByTestId('html-preview-guest')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /Open in browser.*leaves sandbox/ }));
   await waitFor(() =>
