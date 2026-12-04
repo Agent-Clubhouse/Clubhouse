@@ -429,7 +429,8 @@ export class StagedFileSaves {
         const error = this.nativeError(cause);
         // Windows finalizes only the owned stage after journaling committing. A metadata refusal
         // before admission to original publication is still a failed save with an explicit reason.
-        if (this.windows && !publicationAdmitted && r.state === 'committing' && error instanceof RemoteFileError && error.code.startsWith('unsupported_windows_metadata_')) r.state = 'failed';
+        if (this.windows && !publicationAdmitted && r.state === 'committing' && error instanceof RemoteFileError
+          && (error.code.startsWith('unsupported_windows_metadata_') || error.code === 'unsupported_windows_absent_dacl')) r.state = 'failed';
         if (r.state === 'committed') { r.state = 'unknown'; r.reason = 'publication_integrity_or_record_unconfirmed'; r.readToken = undefined; }
         if (r.state === 'committing' || r.state === 'unknown') {
           // rename may have happened: preserve uncertainty rather than trying the mutation again.

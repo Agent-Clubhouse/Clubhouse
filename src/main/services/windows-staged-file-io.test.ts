@@ -114,6 +114,16 @@ describe('Windows native IO and shared journal with a portable handle fake', () 
     sys.hook = op => { if (op === 'setSecurity') denied('EACCES'); };
     await expect(call({ op: 'saveCommit', session })).rejects.toThrow('unsupported_windows_metadata_restore_failed'); expect(sys.nodes.get(target)!.bytes).toEqual(original); expect(sys.publications).toBe(0);
   });
+  it('returns the specific absent-DACL refusal as failed before publication and retires the stage lease', async () => {
+    const before = securityCopy(sys.nodes.get(target)!.security), session = await begin(); await upload(session);
+    const stage = `C:\\project\\.clubhouse-save-${session}\\content`;
+    sys.hook = operation => { if (operation === 'setSecurity') throw Object.assign(new Error('security_absent_acl'), { code: 'ENOTSUP' }); };
+    await expect(call({ op: 'saveCommit', session })).rejects.toMatchObject({ code: 'unsupported_windows_absent_dacl' });
+    expect(await call({ op: 'saveStatus', session })).toMatchObject({ state: 'failed', reason: 'unsupported_windows_absent_dacl' });
+    expect(sys.nodes.get(target)!.bytes).toEqual(original); expect(sys.nodes.get(target)!.security).toEqual(before);
+    expect(sys.publications).toBe(0); expect(sys.handles.size).toBe(0); expect(sys.nodes.has(stage)).toBe(false);
+    expect(() => sys.competingOpen(target, 'read')).not.toThrow();
+  });
   it('refuses native-only drift independently of the wire millisecond version', async () => {
     const session = await begin(); await upload(session); sys.nodes.get(target)!.revision++;
     await expect(call({ op: 'saveCommit', session })).rejects.toThrow('changed_since_read'); expect(sys.publications).toBe(0); expect(sys.nodes.get(target)!.bytes).toEqual(original);
