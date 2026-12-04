@@ -656,6 +656,15 @@ Other errors: 400 `invalid_path`, `invalid_range`, `unsupported` (not a regular 
 
 ### Remote file limits and large saves
 
+**Large saves are desktop-only.** `capabilities.largeSaves` is
+`{version:1, phoneAllowed:false, desktopOnly:true}`. The phone `projectFiles`
+contract advertises only `capabilities`, `stat`, `read` and `list`; it does not
+advertise `saveBegin`, `saveChunk`, `saveCommit`, `saveStatus`, `saveAbort` or
+`saveCheck`. Phones must not use these staged-save operations. The transport
+may refuse a request or expose only the older generic route; reachability does
+not declare phone support. The limits and refusal codes below describe the
+existing paired-desktop save protocol, not an additional phone capability.
+
 The ordinary remote write limit is 512 KiB (`ANNEX_FILE_LIMITS.writeBytes`). Larger saves use staged writes, up to a hard maximum of 8 MiB (`ANNEX_FILE_LIMITS.stagedWriteBytes`); saves above that are refused. The review/preview limit is 64 MiB (`ANNEX_FILE_LIMITS.reviewBytes`). These constants are in `src/shared/annex-files.ts`. Staged saves are available for eligible files on macOS, Linux and Windows. Opening a remote computer's file in a local external editor is unsupported.
 
 Large saves fail closed when the host cannot safely save the file. Refusal reasons include:
@@ -2193,10 +2202,10 @@ All private responses use `no-store`. Ask remains the saved Ask mode; this path
 answers no approvals. The canonical `group-roles-v1.json` fixture covers view,
 acknowledgement, GET outcome, stale revision and original-pairing revocation.
 
-The nine other route families raised in #4301 retain their existing behavior
-pending a separate product decision; this handoff/role contract does not declare
-new phone support for them. The later sleeping-recipient transcript failure
-slice is deferred with the held-delivery contract work.
+The nine existing route families from #4301 are now declared in
+[Paired-computer human controls on phones](#paired-computer-human-controls-on-phones-4301).
+The sleeping-recipient transcript failure slice remains deferred with the
+held-delivery contract work.
 
 ### Resolved execution policy evidence (#4326)
 
@@ -2226,6 +2235,155 @@ Keep the existing explicit reset confirmation because defaults may broaden acces
 `execution-policy-v1.json` includes the fresh post-reset read with provenance.
 Reading this evidence does not write host settings, probe a CLI, answer approvals,
 or change grants.
+
+## Paired-computer human controls on phones (#4301)
+
+The nine existing route families below are phone-allowed under Option A. Their
+admission, grants, native validation, human review and mutation behavior is
+unchanged. `GET /api/v1/mobile/capabilities` advertises the named objects at
+`version: 1`, with `phoneAllowed: true` and their paths. An absent capability is
+not declared support. These are pinned paired-human HTTP requests, never MCP
+access. Every write still requires the person's existing Save, review or Resume
+click; discovery, GET, a revision, or a review response does not authorize an
+automatic change, approve an Ask, or relax a grant.
+
+In the table, `A` means `/api/v1/projects/{projectId}/agents/{agentId}`. IDs and
+query values must be URL-encoded individually. The canonical
+`test/fixtures/annex-mobile/paired-computer-controls-v1.json` records real mTLS
+handler exchanges, with synthetic native leaves and normalized opaque handles.
+Skill-stage expiry is illustrated as 300000 ms; clients must use each actual
+response's `expiresInMs`, which decreases with elapsed time. The fixture includes
+the existing review engines and private skill staging. It is wire contract evidence, not live phone or native-save acceptance.
+
+| Capability | Existing phone-allowed routes | View/change DTO |
+| --- | --- | --- |
+| `permissionRules` | GET `A/permission-rules`; POST `A/permission-rules/reviews`; POST `/api/v1/agent-permissions/operations`; GET `/api/v1/agent-permissions/operations/{operation}` | View `{version,target,revision,provider,relative,scope,missing,content,editable,reason?}`. Review `{revision,content}`; content is JSON permission rules with allow/deny string lists. Unsupported providers remain non-editable. |
+| `managedSetup` | GET `A/managed-setup`; POST `A/managed-setup/reviews`; POST `/api/v1/managed-setup/operations`; GET `/api/v1/managed-setup/operations/{operation}` | View `{version,target,revision,setup,parts}`. Review `{revision,setup}`. Setup selects ordered `blocks`, `skills`, `mcps` and optional `templateId`. |
+| `managedBlocks` | GET `A/managed-blocks/new` or `A/managed-blocks/parts/{partId}`; POST either path plus `/reviews`; POST `/api/v1/managed-parts/operations`; GET `/api/v1/managed-parts/operations/{operation}` | View `{version,target,revision,part,selected,consumers,templates}`. Review `{revision,action,draft?}`. Actions `create`, `update`, `fork`, `back_to_shared`; draft `{name,description,content}`. |
+| `managedSkills` | GET `A/managed-skills/new` or `A/managed-skills/parts/{partId}`; POST either path plus `/reviews`; POST `/api/v1/managed-skills/operations`; GET `/api/v1/managed-skills/operations/{operation}`; staged payload routes below | Header `{version,target,revision,part,payload,selected,consumers,templates}`. Review `{revision,action,stage?}`. Create/update require a sealed `{session,digest}`; fork/back-to-shared operate on an existing part. |
+| `managedTemplates` | GET `/api/v1/app/managed-templates/new` or `/api/v1/app/managed-templates/templates/{templateId}`; POST either path plus `/reviews`; POST `/api/v1/managed-templates/operations`; GET `/api/v1/managed-templates/operations/{operation}` | View `{version,target,revision,template,templateRevision,templates,parts,consumers}`. Review `{revision,action,draft,consumers?}`. Actions `create`, `save`, `copy`, `push`; draft `{name,description,setup,settings}`. Consumer scope and Access checks remain on the host. |
+| `managedLibrary` | GET `/api/v1/app/managed-library?kind={kind}&offset={offset}&selection={selection}` | Recorded metadata only; no payload or apply authority. `kind` is block/skill/mcp/template. See pagination below. |
+| `helperTemplate` | GET `A/helper-template`; POST `A/helper-template/reviews`; POST `/api/v1/agent-helper-template/operations`; GET `/api/v1/agent-helper-template/operations/{operation}` | View `{version,target,revision,value,primaryValue,appDefault,templates}`. Review `{revision,expected,value}`; expected/value are template ID or null. This chooses the saved agent's future-helper template; it does not apply a template to that agent. |
+| `helperSettings` | GET `/api/v1/helper-settings`; GET `/api/v1/helper-settings/admission`; POST `/api/v1/helper-settings/operations`; GET `/api/v1/helper-settings/operations/{operation}` | View `{defaultTemplate,templateChoice,globalHelperCap,templates}`. Intent `{operation,admission,change:{key,expected,value}}`, only the three existing keys. The distinct helper-default protocol is described below. |
+| `launchCatalog` | GET `A/launch-catalog` | Read-only `{version,target,editable:false,wrapperConfigured,catalog,defaultMcpIds,agentMcpIds,nextStartMcpIds}`. Next-start selection is not running MCP status. |
+| `sessionResume` | GET `/api/v1/agents/{agentId}/sessions?projectId={projectId}`; POST `/api/v1/agents/{agentId}/sessions/{sessionId}/resume` | Resume accepts only optional `{message}` for a session listed by the host. Result `{version,agentId,sessionId,resumed,started:true}`; null session plus resumed=false does not confirm a native resume. |
+| `nextWakeRuntime` | GET and POST `/api/v1/agents/{agentId}/runtime` | GET `{version,agentId,running,chat,chatAvailable,switchAvailable,runtime,nextRuntime,sessionId}`. POST `{mode:"chat"|"terminal",expectedRuntime?}` returns `{version,agentId,runtime,sessionId,resumed}`. Native availability, stopped/running transition and captured-session checks remain authoritative. |
+
+### Review, Save and original-operation recovery
+
+`permissionRules`, `managedSetup`, `managedBlocks`, `managedSkills` and
+`managedTemplates` use `protocol: "review-submit-outcome-v1"`. Their declaration
+includes the exact read/review/submit/outcome methods and paths, with separate
+`newPath`/`newReviewPath` where applicable. Read the view, let the person edit,
+POST the exact review against that view's opaque revision, and display the
+returned `{operation,admission,summary}`. Only the person's existing Save action
+POSTs `{operation,admission}` to the declared operations path. Neither a caller
+host, arbitrary filesystem path nor a generic settings object is accepted in
+these review envelopes.
+
+POST returns HTTP 202 with `{operation,subject,state,applied,error?,result?}`.
+It may be pending or settled; never infer success from HTTP status alone. GET
+the original operation for recovery until settled. `applied:true` means the
+retained feature result must also be inspected (managed persistence or selection
+can be unknown/conflicted). `applied:false` proves refusal before effect;
+`applied:null` means the host cannot confirm the outcome. A lost reply is
+recovered by GET, never by automatically reviewing/submitting a new operation.
+Existing single-submit deduplication and original pairing ownership remain.
+
+The error prefixes are `agent_permissions`, `managed_setup`, `managed_parts`,
+`managed_skills`, and `managed_templates`. A stale revision returns HTTP 409
+`<prefix>_stale`; refresh the view and require a new human review. After submit,
+a source change can instead appear as a settled operation error. Common
+transport mappings are 400 `_invalid`, 403 `_authorization_revoked`, 404
+`_target_unavailable`/`_outcome_unknown`, 413 `_too_large`, 429 `_busy`, 503
+`_unavailable`/`_storage_unavailable`, and 409 for stale/expired/admission/conflict
+refusals. Feature-specific native errors retain their prefix. Private views,
+reviews and results use `Cache-Control: no-store`. Pairing retirement does not
+transfer old admissions or outcomes to a new phone lifetime.
+
+`helperTemplate` uses `protocol: "agent-helper-template-v1"`: review returns only
+`{operation,admission}`, submit returns HTTP 202, and original-operation GET
+returns `{operation,target,state,applied,persistence,error?}`. `persistence` is
+`not_observed`, `observed`, `conflict` or `unknown`. An accepted cache change is
+not proof of a disk commit. Its errors are `agent_helper_template_*`, including
+409 `_stale`, 403 `_authorization_revoked`, 404 `_outcome_unknown` and
+`_target_unavailable`, 429 `_busy`, and 503 `_unavailable`.
+
+`helperSettings` uses `protocol: "helper-settings-v1"`. A person's selected-host
+Save obtains an admission by GET, then POSTs the exact change with its
+`expected` value. No generic app settings or agent identity is accepted.
+POST and original GET return `{operation,state,error?}`, with state
+`pending`, `completed` or `rejected`. These routes return HTTP 200 for a retained
+receipt; inspect its state. A changed expected value is rejected with
+`helper_settings_stale`; authorization loss is HTTP 403
+`helper_settings_authorization_revoked`, unknown recovery 404
+`helper_settings_outcome_unknown`, conflicting intent 409
+`helper_settings_intent_conflict`; invalid/admission/budget refusals return 400.
+Opaque admission strings must be stored unchanged, not parsed or synthesized.
+
+### Skill payload staging and read-only catalogs
+
+`managedSkills.stagingPath` uses `{part}` equal to `new` or `parts/{partId}`.
+For that selected skill path `S`, the existing staging requests are:
+
+- POST `S/stages` with `{revision,bytes,digest}` starts a private write stage.
+- POST `S/stages/{session}/chunks` with `{offset,data}` appends base64 bytes.
+- POST `S/stages/{session}/seal` with `{}` verifies and seals the digest.
+- GET `S/stages/{session}` reads stage status.
+- GET `S/stages/{session}/chunks?offset={offset}` reads an existing read payload.
+- POST `S/stages/{session}/discard` with `{}` discards that private stage.
+
+Descriptors contain `{session,mode,state,bytes,offset,digest,expiresInMs}` with
+optional operation/reason. Chunks contain `{offset,next,total,data,digest}`.
+A skill draft is `{name,description,content:{skillName,files:[{path,content,encoding?,executable?}]}}`.
+This is the existing managed-skill content protocol, not the desktop large-file
+save protocol. Stages are original-owner/private, bounded, expire, and grant no
+native apply authority until the ordinary review and human Save. Stage errors
+remain in `managed_skills_*`; do not fall back to a larger generic write.
+
+`managedLibrary` returns `{version:1,state:"recorded",kind,offset,selection,total,next,rows,payloadsVerified:false}`
+or `{version:1,state:"unavailable",reason}`. Rows are only
+`{id,kind,name,description,revision,builtin,source}`. Start with kind and offset 0;
+next offsets are multiples of 25 and require the same opaque selection. A source
+change is unavailable/changed, not an empty catalog. `managed_library_invalid`
+is HTTP 400; failed private publication is HTTP 403 `managed_library_unavailable`.
+The launch catalog remains read-only and uses `agent_launch_catalog_*` refusals.
+
+Runtime errors retain the existing nested `{error:{code,message}}` shape; an
+outdated `expectedRuntime` returns HTTP 409 `stale_state`. Selected-session
+resume errors use the same nested shape with the host's existing status/code;
+invalid session/message is 400, missing agent/session 404, lost authority 403,
+and stale/busy/unsupported transitions 409. Never infer a native session from a
+saved ID, or turn a stale/refused resume into a new start automatically.
+
+### Expanded Details on phones
+
+`capabilities.expandedDetails` declares only GET
+`/api/v1/agents/{agentId}/details`, `version:1`, `readOnly:true`,
+`phoneAllowed:true`. This is the sole new admission change in this declaration:
+a directly paired persistent or session phone may read the existing expanded
+Details endpoint. It uses exactly the desktop `RemoteAgentDetails` DTO and
+selected-source query parser; no fields, source types or mutation routes are
+added. Pairing/request/private-read fences remain, including retirement of an
+in-flight original phone pairing. GET is not review or Save authority.
+
+The version-1 DTO contains `agentId`, `readOnly:true`, `readAt`, `providerId`,
+`running`, `status`, `spawnedAt`, `sessionId`, `nativeSessionId`, `settings`, and
+bounded `cards` with literal rows/notes and observation times. Existing optional
+provider evidence and selected-source page envelopes retain their desktop
+schemas. See `src/shared/remote-agent-details.ts` and
+`src/shared/remote-details-query.ts` for those unchanged additive schemas.
+A malformed query is HTTP 400 `invalid_details_query`; an unadmitted caller is
+403 `desktop_controller_required`; authority lost during the read is 403
+`settings_read_refused`; native evidence refusals retain their existing codes.
+
+Desktop quick-chat attestation, `/agents/{id}/settings-details`,
+`/agents/{id}/changes`, and selected `/dispatcher/details` remain desktop-only.
+A phone's ordinary already-supported chat route does not gain desktop quick-run
+or generation evidence. Expanded Details may include a bounded Changes card;
+that does not admit the separate Changes read endpoint. Large saves remain
+[desktop-only](#remote-file-limits-and-large-saves). Held-message phone access
+and sleeping-recipient transcript changes are deferred until after this beta.
 
 ## Reviewed provider-local MCP editing (desktop and mobile contract)
 

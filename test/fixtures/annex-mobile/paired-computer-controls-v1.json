@@ -1,0 +1,1792 @@
+{
+  "cases": {
+    "details": {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/agents/durable_sleepy/details"
+      },
+      "response": {
+        "body": {
+          "agentId": "durable_sleepy",
+          "cards": [
+            {
+              "id": "settings",
+              "notes": [],
+              "observedAt": 1800000000000,
+              "omitted": 0,
+              "rows": [],
+              "state": "ok",
+              "summary": "",
+              "title": "settings"
+            },
+            {
+              "id": "dispatcher",
+              "notes": [],
+              "observedAt": 1800000000000,
+              "omitted": 0,
+              "rows": [],
+              "state": "ok",
+              "summary": "",
+              "title": "dispatcher"
+            },
+            {
+              "id": "orchestrate",
+              "notes": [],
+              "observedAt": 1800000000000,
+              "omitted": 0,
+              "rows": [],
+              "state": "ok",
+              "summary": "",
+              "title": "orchestrate"
+            },
+            {
+              "id": "connections",
+              "notes": [],
+              "observedAt": 1800000000000,
+              "omitted": 0,
+              "rows": [],
+              "state": "ok",
+              "summary": "",
+              "title": "connections"
+            },
+            {
+              "id": "actions",
+              "notes": [],
+              "observedAt": 1800000000000,
+              "omitted": 0,
+              "rows": [],
+              "state": "ok",
+              "summary": "",
+              "title": "actions"
+            },
+            {
+              "id": "skills-mcp",
+              "notes": [],
+              "observedAt": 1800000000000,
+              "omitted": 0,
+              "rows": [],
+              "state": "ok",
+              "summary": "",
+              "title": "skills-mcp"
+            },
+            {
+              "id": "session",
+              "notes": [],
+              "observedAt": 1800000000000,
+              "omitted": 0,
+              "rows": [],
+              "state": "ok",
+              "summary": "",
+              "title": "session"
+            },
+            {
+              "id": "canvases",
+              "notes": [],
+              "observedAt": 1800000000000,
+              "omitted": 0,
+              "rows": [],
+              "state": "ok",
+              "summary": "",
+              "title": "canvases"
+            },
+            {
+              "id": "changes",
+              "notes": [],
+              "observedAt": 1800000000000,
+              "omitted": 0,
+              "rows": [],
+              "state": "ok",
+              "summary": "",
+              "title": "changes"
+            }
+          ],
+          "nativeSessionId": null,
+          "providerId": "claude-code",
+          "readAt": 1800000000000,
+          "readOnly": true,
+          "running": false,
+          "sessionId": null,
+          "settings": null,
+          "spawnedAt": null,
+          "status": "sleeping",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    "detailsRevoked": {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/agents/durable_sleepy/details"
+      },
+      "response": {
+        "body": {
+          "error": "settings_read_refused"
+        },
+        "status": 403
+      }
+    },
+    "existingBlock": {
+      "invalid": {
+        "request": {
+          "body": {
+            "action": "update",
+            "draft": {
+              "content": "Keep the task scoped.",
+              "description": "Human-owned instructions",
+              "name": "Example instructions"
+            },
+            "host": "unselected",
+            "revision": "0000000000000000000000000000000000000000000000000000000000000008"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-blocks/parts/block_example/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_parts_invalid"
+          },
+          "status": 400
+        }
+      },
+      "outcome": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/managed-parts/operations/00000000-0000-4000-8000-400000000001"
+        },
+        "response": {
+          "body": {
+            "applied": true,
+            "operation": "00000000-0000-4000-8000-400000000001",
+            "result": {
+              "catalog": "committed",
+              "complete": true,
+              "metadata": "saved",
+              "partId": "part_example",
+              "selection": "observed"
+            },
+            "state": "settled",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "partId": "block_example",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 200
+        }
+      },
+      "review": {
+        "request": {
+          "body": {
+            "action": "update",
+            "draft": {
+              "content": "Keep the task scoped.",
+              "description": "Human-owned instructions",
+              "name": "Example instructions"
+            },
+            "revision": "0000000000000000000000000000000000000000000000000000000000000008"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-blocks/parts/block_example/reviews"
+        },
+        "response": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000009",
+            "operation": "00000000-0000-4000-8000-400000000001",
+            "summary": {
+              "action": "update",
+              "draft": {
+                "content": "Keep the task scoped.",
+                "description": "Human-owned instructions",
+                "name": "Example instructions"
+              },
+              "shared": true
+            }
+          },
+          "status": 200
+        }
+      },
+      "stale": {
+        "request": {
+          "body": {
+            "action": "update",
+            "draft": {
+              "content": "Keep the task scoped.",
+              "description": "Human-owned instructions",
+              "name": "Example instructions"
+            },
+            "revision": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-blocks/parts/block_example/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_parts_stale"
+          },
+          "status": 409
+        }
+      },
+      "submit": {
+        "request": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000009",
+            "operation": "00000000-0000-4000-8000-400000000001"
+          },
+          "method": "POST",
+          "path": "/api/v1/managed-parts/operations"
+        },
+        "response": {
+          "body": {
+            "applied": null,
+            "operation": "00000000-0000-4000-8000-400000000001",
+            "state": "pending",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "partId": "block_example",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 202
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-blocks/parts/block_example"
+        },
+        "response": {
+          "body": {
+            "consumers": [],
+            "part": {
+              "builtin": false,
+              "content": "Keep the task scoped.",
+              "description": "Human-owned instructions",
+              "id": "block_example",
+              "name": "Example instructions",
+              "revision": 1
+            },
+            "revision": "0000000000000000000000000000000000000000000000000000000000000008",
+            "selected": true,
+            "target": {
+              "agentId": "durable_sleepy",
+              "partId": "block_example",
+              "projectId": "proj_app"
+            },
+            "templates": [],
+            "version": 1
+          },
+          "status": 200
+        }
+      }
+    },
+    "existingTemplate": {
+      "invalid": {
+        "request": {
+          "body": {
+            "action": "save",
+            "draft": {
+              "description": "Human-owned setup",
+              "name": "Example template",
+              "settings": {},
+              "setup": {
+                "blocks": [
+                  "block_example"
+                ],
+                "mcps": [],
+                "skills": []
+              }
+            },
+            "host": "unselected",
+            "revision": "000000000000000000000000000000000000000000000000000000000000000c"
+          },
+          "method": "POST",
+          "path": "/api/v1/app/managed-templates/templates/template_example/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_templates_invalid"
+          },
+          "status": 400
+        }
+      },
+      "outcome": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/managed-templates/operations/00000000-0000-4000-8000-400000000002"
+        },
+        "response": {
+          "body": {
+            "applied": true,
+            "operation": "00000000-0000-4000-8000-400000000002",
+            "result": {
+              "complete": true,
+              "consumers": [],
+              "template": "saved",
+              "templateId": "template_example",
+              "templateRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "state": "settled",
+            "subject": {
+              "templateId": "template_example"
+            }
+          },
+          "status": 200
+        }
+      },
+      "review": {
+        "request": {
+          "body": {
+            "action": "save",
+            "draft": {
+              "description": "Human-owned setup",
+              "name": "Example template",
+              "settings": {},
+              "setup": {
+                "blocks": [
+                  "block_example"
+                ],
+                "mcps": [],
+                "skills": []
+              }
+            },
+            "revision": "000000000000000000000000000000000000000000000000000000000000000c"
+          },
+          "method": "POST",
+          "path": "/api/v1/app/managed-templates/templates/template_example/reviews"
+        },
+        "response": {
+          "body": {
+            "admission": "000000000000000000000000000000000000000000000000000000000000000d",
+            "operation": "00000000-0000-4000-8000-400000000002",
+            "summary": {
+              "action": "save",
+              "changes": [
+                "setup"
+              ],
+              "consumers": [],
+              "draft": {
+                "description": "Human-owned setup",
+                "name": "Example template",
+                "settings": {},
+                "setup": {
+                  "blocks": [
+                    "block_example"
+                  ],
+                  "mcps": [],
+                  "skills": []
+                }
+              },
+              "requiredAccess": []
+            }
+          },
+          "status": 200
+        }
+      },
+      "stale": {
+        "request": {
+          "body": {
+            "action": "save",
+            "draft": {
+              "description": "Human-owned setup",
+              "name": "Example template",
+              "settings": {},
+              "setup": {
+                "blocks": [
+                  "block_example"
+                ],
+                "mcps": [],
+                "skills": []
+              }
+            },
+            "revision": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "method": "POST",
+          "path": "/api/v1/app/managed-templates/templates/template_example/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_templates_stale"
+          },
+          "status": 409
+        }
+      },
+      "submit": {
+        "request": {
+          "body": {
+            "admission": "000000000000000000000000000000000000000000000000000000000000000d",
+            "operation": "00000000-0000-4000-8000-400000000002"
+          },
+          "method": "POST",
+          "path": "/api/v1/managed-templates/operations"
+        },
+        "response": {
+          "body": {
+            "applied": null,
+            "operation": "00000000-0000-4000-8000-400000000002",
+            "state": "pending",
+            "subject": {
+              "templateId": "template_example"
+            }
+          },
+          "status": 202
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/app/managed-templates/templates/template_example"
+        },
+        "response": {
+          "body": {
+            "consumers": [],
+            "parts": [],
+            "revision": "000000000000000000000000000000000000000000000000000000000000000c",
+            "target": {
+              "templateId": "template_example"
+            },
+            "template": {
+              "builtin": false,
+              "description": "Human-owned setup",
+              "id": "template_example",
+              "name": "Example template",
+              "settings": {},
+              "setup": {
+                "blocks": [
+                  "block_example"
+                ],
+                "mcps": [],
+                "skills": []
+              }
+            },
+            "templateRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "templates": [],
+            "version": 1
+          },
+          "status": 200
+        }
+      }
+    },
+    "helperSettings": {
+      "admission": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/helper-settings/admission"
+        },
+        "response": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000013",
+            "operation": "00000000-0000-4000-8000-400000000003"
+          },
+          "status": 200
+        }
+      },
+      "outcome": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/helper-settings/operations/00000000-0000-4000-8000-400000000003"
+        },
+        "response": {
+          "body": {
+            "operation": "00000000-0000-4000-8000-400000000003",
+            "state": "completed"
+          },
+          "status": 200
+        }
+      },
+      "submit": {
+        "request": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000013",
+            "change": {
+              "expected": 4,
+              "key": "globalHelperCap",
+              "value": 5
+            },
+            "operation": "00000000-0000-4000-8000-400000000003"
+          },
+          "method": "POST",
+          "path": "/api/v1/helper-settings/operations"
+        },
+        "response": {
+          "body": {
+            "operation": "00000000-0000-4000-8000-400000000003",
+            "state": "completed"
+          },
+          "status": 200
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/helper-settings"
+        },
+        "response": {
+          "body": {
+            "defaultTemplate": "default",
+            "globalHelperCap": 4,
+            "templateChoice": true,
+            "templates": [
+              {
+                "id": "default",
+                "name": "Default"
+              }
+            ]
+          },
+          "status": 200
+        }
+      }
+    },
+    "helperTemplate": {
+      "outcome": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/agent-helper-template/operations/00000000-0000-4000-8000-400000000004"
+        },
+        "response": {
+          "body": {
+            "applied": true,
+            "operation": "00000000-0000-4000-8000-400000000004",
+            "persistence": "observed",
+            "state": "settled",
+            "target": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 200
+        }
+      },
+      "review": {
+        "request": {
+          "body": {
+            "expected": null,
+            "revision": "0000000000000000000000000000000000000000000000000000000000000011",
+            "value": "chosen"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/helper-template/reviews"
+        },
+        "response": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000012",
+            "operation": "00000000-0000-4000-8000-400000000004"
+          },
+          "status": 200
+        }
+      },
+      "stale": {
+        "request": {
+          "body": {
+            "expected": null,
+            "revision": "0000000000000000000000000000000000000000000000000000000000000002",
+            "value": "chosen"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/helper-template/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "agent_helper_template_stale"
+          },
+          "status": 409
+        }
+      },
+      "submit": {
+        "request": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000012",
+            "operation": "00000000-0000-4000-8000-400000000004"
+          },
+          "method": "POST",
+          "path": "/api/v1/agent-helper-template/operations"
+        },
+        "response": {
+          "body": {
+            "applied": null,
+            "operation": "00000000-0000-4000-8000-400000000004",
+            "persistence": "not_observed",
+            "state": "pending",
+            "target": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 202
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/helper-template"
+        },
+        "response": {
+          "body": {
+            "appDefault": {
+              "id": "default",
+              "name": "Default"
+            },
+            "primaryValue": null,
+            "revision": "0000000000000000000000000000000000000000000000000000000000000011",
+            "target": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            },
+            "templates": [
+              {
+                "id": "default",
+                "name": "Default"
+              },
+              {
+                "id": "chosen",
+                "name": "Chosen"
+              }
+            ],
+            "value": null,
+            "version": 1
+          },
+          "status": 200
+        }
+      }
+    },
+    "largeSaves": {
+      "declaration": {
+        "desktopOnly": true,
+        "phoneAllowed": false,
+        "version": 1
+      },
+      "note": "Large-save operations are undeclared for phones; this fixture makes no staged-save request.",
+      "phoneFileOperations": [
+        "capabilities",
+        "stat",
+        "read",
+        "list"
+      ]
+    },
+    "launchCatalog": {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/projects/proj_app/agents/durable_sleepy/launch-catalog"
+      },
+      "response": {
+        "body": {
+          "agentMcpIds": null,
+          "catalog": [],
+          "defaultMcpIds": [],
+          "editable": false,
+          "nextStartMcpIds": [],
+          "target": {
+            "agentId": "durable_sleepy",
+            "projectId": "proj_app"
+          },
+          "version": 1,
+          "wrapperConfigured": true
+        },
+        "status": 200
+      }
+    },
+    "managedLibrary": {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/app/managed-library?kind=block"
+      },
+      "response": {
+        "body": {
+          "kind": "block",
+          "next": null,
+          "offset": 0,
+          "payloadsVerified": false,
+          "rows": [],
+          "selection": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "state": "recorded",
+          "total": 0,
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    "managedSetup": {
+      "invalid": {
+        "request": {
+          "body": {
+            "host": "unselected",
+            "revision": "0000000000000000000000000000000000000000000000000000000000000004",
+            "setup": {
+              "blocks": [
+                "block_example"
+              ],
+              "mcps": [],
+              "skills": []
+            }
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-setup/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_setup_invalid"
+          },
+          "status": 400
+        }
+      },
+      "outcome": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/managed-setup/operations/00000000-0000-4000-8000-400000000005"
+        },
+        "response": {
+          "body": {
+            "applied": true,
+            "operation": "00000000-0000-4000-8000-400000000005",
+            "result": {
+              "persistence": "observed",
+              "saved": true
+            },
+            "state": "settled",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 200
+        }
+      },
+      "review": {
+        "request": {
+          "body": {
+            "revision": "0000000000000000000000000000000000000000000000000000000000000004",
+            "setup": {
+              "blocks": [
+                "block_example"
+              ],
+              "mcps": [],
+              "skills": []
+            }
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-setup/reviews"
+        },
+        "response": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000005",
+            "operation": "00000000-0000-4000-8000-400000000005",
+            "summary": {
+              "parts": [],
+              "setup": {
+                "blocks": [
+                  "block_example"
+                ],
+                "mcps": [
+                  "builtin-mcp-clubhouse"
+                ],
+                "skills": []
+              }
+            }
+          },
+          "status": 200
+        }
+      },
+      "stale": {
+        "request": {
+          "body": {
+            "revision": "0000000000000000000000000000000000000000000000000000000000000002",
+            "setup": {
+              "blocks": [
+                "block_example"
+              ],
+              "mcps": [],
+              "skills": []
+            }
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-setup/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_setup_stale"
+          },
+          "status": 409
+        }
+      },
+      "submit": {
+        "request": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000005",
+            "operation": "00000000-0000-4000-8000-400000000005"
+          },
+          "method": "POST",
+          "path": "/api/v1/managed-setup/operations"
+        },
+        "response": {
+          "body": {
+            "applied": null,
+            "operation": "00000000-0000-4000-8000-400000000005",
+            "state": "pending",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 202
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-setup"
+        },
+        "response": {
+          "body": {
+            "parts": [],
+            "revision": "0000000000000000000000000000000000000000000000000000000000000004",
+            "setup": {
+              "blocks": [
+                "block_example"
+              ],
+              "mcps": [],
+              "skills": []
+            },
+            "target": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            },
+            "version": 1
+          },
+          "status": 200
+        }
+      }
+    },
+    "managedSkills": {
+      "append": {
+        "request": {
+          "body": {
+            "data": "eyJuYW1lIjoiRXhhbXBsZSBza2lsbCIsImRlc2NyaXB0aW9uIjoiSHVtYW4tb3duZWQgc2tpbGwiLCJjb250ZW50Ijp7InNraWxsTmFtZSI6ImV4YW1wbGUtc2tpbGwiLCJmaWxlcyI6W3sicGF0aCI6IlNLSUxMLm1kIiwiY29udGVudCI6IiMgRXhhbXBsZVxuRm9sbG93IHRoZSB0YXNrLiJ9XX19",
+            "offset": 0
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-skills/new/stages/00000000-0000-4000-8000-400000000006/chunks"
+        },
+        "response": {
+          "body": {
+            "bytes": 168,
+            "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
+            "expiresInMs": 300000,
+            "mode": "write",
+            "offset": 168,
+            "session": "00000000-0000-4000-8000-400000000006",
+            "state": "receiving"
+          },
+          "status": 200
+        }
+      },
+      "begin": {
+        "request": {
+          "body": {
+            "bytes": 168,
+            "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
+            "revision": "000000000000000000000000000000000000000000000000000000000000000e"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-skills/new/stages"
+        },
+        "response": {
+          "body": {
+            "bytes": 168,
+            "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
+            "expiresInMs": 300000,
+            "mode": "write",
+            "offset": 0,
+            "session": "00000000-0000-4000-8000-400000000006",
+            "state": "receiving"
+          },
+          "status": 200
+        }
+      },
+      "chunk": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-skills/parts/skill_example/stages/00000000-0000-4000-8000-400000000007/chunks?offset=0"
+        },
+        "response": {
+          "body": {
+            "data": "eyJuYW1lIjoiRXhhbXBsZSBza2lsbCIsImRlc2NyaXB0aW9uIjoiSHVtYW4tb3duZWQgc2tpbGwiLCJjb250ZW50Ijp7InNraWxsTmFtZSI6ImV4YW1wbGUtc2tpbGwiLCJmaWxlcyI6W3sicGF0aCI6IlNLSUxMLm1kIiwiY29udGVudCI6IiMgRXhhbXBsZVxuRm9sbG93IHRoZSB0YXNrLiJ9XX19",
+            "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
+            "next": 168,
+            "offset": 0,
+            "total": 168
+          },
+          "status": 200
+        }
+      },
+      "discard": {
+        "request": {
+          "body": {},
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-skills/parts/skill_example/stages/00000000-0000-4000-8000-400000000007/discard"
+        },
+        "response": {
+          "body": {
+            "bytes": 168,
+            "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
+            "expiresInMs": 300000,
+            "mode": "read",
+            "offset": 168,
+            "session": "00000000-0000-4000-8000-400000000007",
+            "state": "consumed"
+          },
+          "status": 200
+        }
+      },
+      "existingSkill": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-skills/parts/skill_example"
+        },
+        "response": {
+          "body": {
+            "consumers": [],
+            "part": {
+              "builtin": false,
+              "description": "Human-owned skill",
+              "id": "skill_example",
+              "name": "Example skill",
+              "revision": 1
+            },
+            "payload": {
+              "bytes": 168,
+              "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
+              "expiresInMs": 300000,
+              "mode": "read",
+              "offset": 168,
+              "session": "00000000-0000-4000-8000-400000000007",
+              "state": "sealed"
+            },
+            "revision": "0000000000000000000000000000000000000000000000000000000000000010",
+            "selected": true,
+            "target": {
+              "agentId": "durable_sleepy",
+              "partId": "skill_example",
+              "projectId": "proj_app"
+            },
+            "templates": [],
+            "version": 1
+          },
+          "status": 200
+        }
+      },
+      "outcome": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/managed-skills/operations/00000000-0000-4000-8000-400000000008"
+        },
+        "response": {
+          "body": {
+            "applied": true,
+            "operation": "00000000-0000-4000-8000-400000000008",
+            "result": {
+              "catalog": "committed",
+              "complete": true,
+              "metadata": "saved",
+              "partId": "part_example",
+              "selection": "observed"
+            },
+            "state": "settled",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 200
+        }
+      },
+      "review": {
+        "request": {
+          "body": {
+            "action": "create",
+            "revision": "000000000000000000000000000000000000000000000000000000000000000e",
+            "stage": {
+              "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
+              "session": "00000000-0000-4000-8000-400000000006"
+            }
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-skills/new/reviews"
+        },
+        "response": {
+          "body": {
+            "admission": "000000000000000000000000000000000000000000000000000000000000000f",
+            "operation": "00000000-0000-4000-8000-400000000008",
+            "summary": {
+              "action": "create",
+              "bytes": 26,
+              "description": "Human-owned skill",
+              "files": 1,
+              "name": "Example skill",
+              "payloadHash": "2c6222537d95caf7aff0747f97b8ba6a3725a97b1bbacbb94df6b027993e7ebf",
+              "shared": false,
+              "skillName": "example-skill",
+              "stageDigest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f"
+            }
+          },
+          "status": 200
+        }
+      },
+      "seal": {
+        "request": {
+          "body": {},
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-skills/new/stages/00000000-0000-4000-8000-400000000006/seal"
+        },
+        "response": {
+          "body": {
+            "bytes": 168,
+            "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
+            "expiresInMs": 300000,
+            "mode": "write",
+            "offset": 168,
+            "session": "00000000-0000-4000-8000-400000000006",
+            "state": "sealed"
+          },
+          "status": 200
+        }
+      },
+      "status": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-skills/new/stages/00000000-0000-4000-8000-400000000006"
+        },
+        "response": {
+          "body": {
+            "bytes": 168,
+            "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
+            "expiresInMs": 300000,
+            "mode": "write",
+            "offset": 168,
+            "session": "00000000-0000-4000-8000-400000000006",
+            "state": "sealed"
+          },
+          "status": 200
+        }
+      },
+      "submit": {
+        "request": {
+          "body": {
+            "admission": "000000000000000000000000000000000000000000000000000000000000000f",
+            "operation": "00000000-0000-4000-8000-400000000008"
+          },
+          "method": "POST",
+          "path": "/api/v1/managed-skills/operations"
+        },
+        "response": {
+          "body": {
+            "applied": null,
+            "operation": "00000000-0000-4000-8000-400000000008",
+            "state": "pending",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 202
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-skills/new"
+        },
+        "response": {
+          "body": {
+            "consumers": [],
+            "part": null,
+            "payload": null,
+            "revision": "000000000000000000000000000000000000000000000000000000000000000e",
+            "selected": false,
+            "target": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            },
+            "templates": [],
+            "version": 1
+          },
+          "status": 200
+        }
+      }
+    },
+    "newBlock": {
+      "invalid": {
+        "request": {
+          "body": {
+            "action": "create",
+            "draft": {
+              "content": "Keep the task scoped.",
+              "description": "Human-owned instructions",
+              "name": "Example instructions"
+            },
+            "host": "unselected",
+            "revision": "0000000000000000000000000000000000000000000000000000000000000006"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-blocks/new/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_parts_invalid"
+          },
+          "status": 400
+        }
+      },
+      "outcome": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/managed-parts/operations/00000000-0000-4000-8000-400000000009"
+        },
+        "response": {
+          "body": {
+            "applied": true,
+            "operation": "00000000-0000-4000-8000-400000000009",
+            "result": {
+              "catalog": "committed",
+              "complete": true,
+              "metadata": "saved",
+              "partId": "part_example",
+              "selection": "observed"
+            },
+            "state": "settled",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 200
+        }
+      },
+      "review": {
+        "request": {
+          "body": {
+            "action": "create",
+            "draft": {
+              "content": "Keep the task scoped.",
+              "description": "Human-owned instructions",
+              "name": "Example instructions"
+            },
+            "revision": "0000000000000000000000000000000000000000000000000000000000000006"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-blocks/new/reviews"
+        },
+        "response": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000007",
+            "operation": "00000000-0000-4000-8000-400000000009",
+            "summary": {
+              "action": "create",
+              "draft": {
+                "content": "Keep the task scoped.",
+                "description": "Human-owned instructions",
+                "name": "Example instructions"
+              },
+              "shared": false
+            }
+          },
+          "status": 200
+        }
+      },
+      "stale": {
+        "request": {
+          "body": {
+            "action": "create",
+            "draft": {
+              "content": "Keep the task scoped.",
+              "description": "Human-owned instructions",
+              "name": "Example instructions"
+            },
+            "revision": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-blocks/new/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_parts_stale"
+          },
+          "status": 409
+        }
+      },
+      "submit": {
+        "request": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000007",
+            "operation": "00000000-0000-4000-8000-400000000009"
+          },
+          "method": "POST",
+          "path": "/api/v1/managed-parts/operations"
+        },
+        "response": {
+          "body": {
+            "applied": null,
+            "operation": "00000000-0000-4000-8000-400000000009",
+            "state": "pending",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 202
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/managed-blocks/new"
+        },
+        "response": {
+          "body": {
+            "consumers": [],
+            "part": null,
+            "revision": "0000000000000000000000000000000000000000000000000000000000000006",
+            "selected": false,
+            "target": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            },
+            "templates": [],
+            "version": 1
+          },
+          "status": 200
+        }
+      }
+    },
+    "newTemplate": {
+      "invalid": {
+        "request": {
+          "body": {
+            "action": "create",
+            "draft": {
+              "description": "Human-owned setup",
+              "name": "Example template",
+              "settings": {},
+              "setup": {
+                "blocks": [
+                  "block_example"
+                ],
+                "mcps": [],
+                "skills": []
+              }
+            },
+            "host": "unselected",
+            "revision": "000000000000000000000000000000000000000000000000000000000000000a"
+          },
+          "method": "POST",
+          "path": "/api/v1/app/managed-templates/new/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_templates_invalid"
+          },
+          "status": 400
+        }
+      },
+      "outcome": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/managed-templates/operations/00000000-0000-4000-8000-400000000010"
+        },
+        "response": {
+          "body": {
+            "applied": true,
+            "operation": "00000000-0000-4000-8000-400000000010",
+            "result": {
+              "complete": true,
+              "consumers": [],
+              "template": "saved",
+              "templateId": "template_example",
+              "templateRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "state": "settled",
+            "subject": {}
+          },
+          "status": 200
+        }
+      },
+      "review": {
+        "request": {
+          "body": {
+            "action": "create",
+            "draft": {
+              "description": "Human-owned setup",
+              "name": "Example template",
+              "settings": {},
+              "setup": {
+                "blocks": [
+                  "block_example"
+                ],
+                "mcps": [],
+                "skills": []
+              }
+            },
+            "revision": "000000000000000000000000000000000000000000000000000000000000000a"
+          },
+          "method": "POST",
+          "path": "/api/v1/app/managed-templates/new/reviews"
+        },
+        "response": {
+          "body": {
+            "admission": "000000000000000000000000000000000000000000000000000000000000000b",
+            "operation": "00000000-0000-4000-8000-400000000010",
+            "summary": {
+              "action": "create",
+              "changes": [
+                "setup"
+              ],
+              "consumers": [],
+              "draft": {
+                "description": "Human-owned setup",
+                "name": "Example template",
+                "settings": {},
+                "setup": {
+                  "blocks": [
+                    "block_example"
+                  ],
+                  "mcps": [],
+                  "skills": []
+                }
+              },
+              "requiredAccess": []
+            }
+          },
+          "status": 200
+        }
+      },
+      "stale": {
+        "request": {
+          "body": {
+            "action": "create",
+            "draft": {
+              "description": "Human-owned setup",
+              "name": "Example template",
+              "settings": {},
+              "setup": {
+                "blocks": [
+                  "block_example"
+                ],
+                "mcps": [],
+                "skills": []
+              }
+            },
+            "revision": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "method": "POST",
+          "path": "/api/v1/app/managed-templates/new/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "managed_templates_stale"
+          },
+          "status": 409
+        }
+      },
+      "submit": {
+        "request": {
+          "body": {
+            "admission": "000000000000000000000000000000000000000000000000000000000000000b",
+            "operation": "00000000-0000-4000-8000-400000000010"
+          },
+          "method": "POST",
+          "path": "/api/v1/managed-templates/operations"
+        },
+        "response": {
+          "body": {
+            "applied": null,
+            "operation": "00000000-0000-4000-8000-400000000010",
+            "state": "pending",
+            "subject": {}
+          },
+          "status": 202
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/app/managed-templates/new"
+        },
+        "response": {
+          "body": {
+            "consumers": [],
+            "parts": [],
+            "revision": "000000000000000000000000000000000000000000000000000000000000000a",
+            "target": {},
+            "template": null,
+            "templateRevision": null,
+            "templates": [],
+            "version": 1
+          },
+          "status": 200
+        }
+      }
+    },
+    "permissionRules": {
+      "invalid": {
+        "request": {
+          "body": {
+            "content": "{\"allow\":[\"Bash(git status)\"],\"deny\":[]}",
+            "host": "unselected",
+            "revision": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/permission-rules/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "agent_permissions_invalid"
+          },
+          "status": 400
+        }
+      },
+      "outcome": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/agent-permissions/operations/00000000-0000-4000-8000-400000000011"
+        },
+        "response": {
+          "body": {
+            "applied": true,
+            "operation": "00000000-0000-4000-8000-400000000011",
+            "result": {
+              "saved": true
+            },
+            "state": "settled",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 200
+        }
+      },
+      "review": {
+        "request": {
+          "body": {
+            "content": "{\"allow\":[\"Bash(git status)\"],\"deny\":[]}",
+            "revision": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/permission-rules/reviews"
+        },
+        "response": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000003",
+            "operation": "00000000-0000-4000-8000-400000000011",
+            "summary": {
+              "content": "{\"allow\":[\"Bash(git status)\"],\"deny\":[]}",
+              "missing": false,
+              "provider": "claude-code",
+              "relative": ".claude/settings.local.json",
+              "scope": "agent-worktree"
+            }
+          },
+          "status": 200
+        }
+      },
+      "stale": {
+        "request": {
+          "body": {
+            "content": "{\"allow\":[\"Bash(git status)\"],\"deny\":[]}",
+            "revision": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "method": "POST",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/permission-rules/reviews"
+        },
+        "response": {
+          "body": {
+            "error": "agent_permissions_stale"
+          },
+          "status": 409
+        }
+      },
+      "submit": {
+        "request": {
+          "body": {
+            "admission": "0000000000000000000000000000000000000000000000000000000000000003",
+            "operation": "00000000-0000-4000-8000-400000000011"
+          },
+          "method": "POST",
+          "path": "/api/v1/agent-permissions/operations"
+        },
+        "response": {
+          "body": {
+            "applied": null,
+            "operation": "00000000-0000-4000-8000-400000000011",
+            "state": "pending",
+            "subject": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            }
+          },
+          "status": 202
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/projects/proj_app/agents/durable_sleepy/permission-rules"
+        },
+        "response": {
+          "body": {
+            "content": "{}",
+            "editable": true,
+            "missing": false,
+            "provider": "claude-code",
+            "relative": ".claude/settings.local.json",
+            "revision": "0000000000000000000000000000000000000000000000000000000000000001",
+            "scope": "agent-worktree",
+            "target": {
+              "agentId": "durable_sleepy",
+              "projectId": "proj_app"
+            },
+            "version": 1
+          },
+          "status": 200
+        }
+      }
+    },
+    "resume": {
+      "request": {
+        "body": {
+          "message": "Continue this selected session."
+        },
+        "method": "POST",
+        "path": "/api/v1/agents/durable_sleepy/sessions/history-session/resume"
+      },
+      "response": {
+        "body": {
+          "agentId": "durable_sleepy",
+          "resumed": true,
+          "sessionId": "history-session",
+          "started": true,
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    "runtime": {
+      "save": {
+        "request": {
+          "body": {
+            "expectedRuntime": "terminal",
+            "mode": "chat"
+          },
+          "method": "POST",
+          "path": "/api/v1/agents/durable_sleepy/runtime"
+        },
+        "response": {
+          "body": {
+            "agentId": "durable_sleepy",
+            "resumed": false,
+            "runtime": "chat",
+            "sessionId": null,
+            "version": 1
+          },
+          "status": 200
+        }
+      },
+      "stale": {
+        "request": {
+          "body": {
+            "expectedRuntime": "terminal",
+            "mode": "terminal"
+          },
+          "method": "POST",
+          "path": "/api/v1/agents/durable_sleepy/runtime"
+        },
+        "response": {
+          "body": {
+            "error": {
+              "code": "stale_state",
+              "message": "The runtime changed. Refresh before switching."
+            }
+          },
+          "status": 409
+        }
+      },
+      "view": {
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/agents/durable_sleepy/runtime"
+        },
+        "response": {
+          "body": {
+            "agentId": "durable_sleepy",
+            "chat": false,
+            "chatAvailable": true,
+            "nextRuntime": "terminal",
+            "running": false,
+            "runtime": "terminal",
+            "sessionId": null,
+            "switchAvailable": false,
+            "version": 1
+          },
+          "status": 200
+        }
+      }
+    },
+    "sessionList": {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/agents/durable_sleepy/sessions?projectId=proj_app"
+      },
+      "response": {
+        "body": [
+          {
+            "friendlyName": "Previous task",
+            "lastActiveAt": "2026-12-01T13:00:00.000Z",
+            "orchestrator": "claude-code",
+            "sessionId": "history-session",
+            "startedAt": "2026-12-01T12:00:00.000Z"
+          }
+        ],
+        "status": 200
+      }
+    }
+  },
+  "declarations": {
+    "expandedDetails": {
+      "method": "GET",
+      "path": "/api/v1/agents/{agentId}/details",
+      "phoneAllowed": true,
+      "readOnly": true,
+      "version": 1
+    },
+    "helperSettings": {
+      "admissionPath": "/api/v1/helper-settings/admission",
+      "operationsPath": "/api/v1/helper-settings/operations",
+      "outcomePath": "/api/v1/helper-settings/operations/{operation}",
+      "path": "/api/v1/helper-settings",
+      "phoneAllowed": true,
+      "protocol": "helper-settings-v1",
+      "version": 1
+    },
+    "helperTemplate": {
+      "operationsPath": "/api/v1/agent-helper-template/operations",
+      "outcomeMethod": "GET",
+      "outcomePath": "/api/v1/agent-helper-template/operations/{operation}",
+      "path": "/api/v1/projects/{projectId}/agents/{agentId}/helper-template",
+      "phoneAllowed": true,
+      "protocol": "agent-helper-template-v1",
+      "readMethod": "GET",
+      "reviewMethod": "POST",
+      "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/helper-template/reviews",
+      "submitMethod": "POST",
+      "version": 1
+    },
+    "largeSaves": {
+      "desktopOnly": true,
+      "phoneAllowed": false,
+      "version": 1
+    },
+    "launchCatalog": {
+      "method": "GET",
+      "path": "/api/v1/projects/{projectId}/agents/{agentId}/launch-catalog",
+      "phoneAllowed": true,
+      "readOnly": true,
+      "version": 1
+    },
+    "managedBlocks": {
+      "newPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-blocks/new",
+      "newReviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-blocks/new/reviews",
+      "operationsPath": "/api/v1/managed-parts/operations",
+      "outcomeMethod": "GET",
+      "outcomePath": "/api/v1/managed-parts/operations/{operation}",
+      "path": "/api/v1/projects/{projectId}/agents/{agentId}/managed-blocks/parts/{partId}",
+      "phoneAllowed": true,
+      "protocol": "review-submit-outcome-v1",
+      "readMethod": "GET",
+      "reviewMethod": "POST",
+      "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-blocks/parts/{partId}/reviews",
+      "submitMethod": "POST",
+      "version": 1
+    },
+    "managedLibrary": {
+      "method": "GET",
+      "path": "/api/v1/app/managed-library",
+      "phoneAllowed": true,
+      "readOnly": true,
+      "version": 1
+    },
+    "managedSetup": {
+      "operationsPath": "/api/v1/managed-setup/operations",
+      "outcomeMethod": "GET",
+      "outcomePath": "/api/v1/managed-setup/operations/{operation}",
+      "path": "/api/v1/projects/{projectId}/agents/{agentId}/managed-setup",
+      "phoneAllowed": true,
+      "protocol": "review-submit-outcome-v1",
+      "readMethod": "GET",
+      "reviewMethod": "POST",
+      "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-setup/reviews",
+      "submitMethod": "POST",
+      "version": 1
+    },
+    "managedSkills": {
+      "newPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/new",
+      "newReviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/new/reviews",
+      "operationsPath": "/api/v1/managed-skills/operations",
+      "outcomeMethod": "GET",
+      "outcomePath": "/api/v1/managed-skills/operations/{operation}",
+      "path": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/parts/{partId}",
+      "phoneAllowed": true,
+      "protocol": "review-submit-outcome-v1",
+      "readMethod": "GET",
+      "reviewMethod": "POST",
+      "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/parts/{partId}/reviews",
+      "stagingPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/{part}/stages",
+      "stagingProtocol": "managed-skill-staging-v1",
+      "submitMethod": "POST",
+      "version": 1
+    },
+    "managedTemplates": {
+      "newPath": "/api/v1/app/managed-templates/new",
+      "newReviewPath": "/api/v1/app/managed-templates/new/reviews",
+      "operationsPath": "/api/v1/managed-templates/operations",
+      "outcomeMethod": "GET",
+      "outcomePath": "/api/v1/managed-templates/operations/{operation}",
+      "path": "/api/v1/app/managed-templates/templates/{templateId}",
+      "phoneAllowed": true,
+      "protocol": "review-submit-outcome-v1",
+      "readMethod": "GET",
+      "reviewMethod": "POST",
+      "reviewPath": "/api/v1/app/managed-templates/templates/{templateId}/reviews",
+      "submitMethod": "POST",
+      "version": 1
+    },
+    "nextWakeRuntime": {
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/api/v1/agents/{agentId}/runtime",
+      "phoneAllowed": true,
+      "version": 1
+    },
+    "permissionRules": {
+      "operationsPath": "/api/v1/agent-permissions/operations",
+      "outcomeMethod": "GET",
+      "outcomePath": "/api/v1/agent-permissions/operations/{operation}",
+      "path": "/api/v1/projects/{projectId}/agents/{agentId}/permission-rules",
+      "phoneAllowed": true,
+      "protocol": "review-submit-outcome-v1",
+      "readMethod": "GET",
+      "reviewMethod": "POST",
+      "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/permission-rules/reviews",
+      "submitMethod": "POST",
+      "version": 1
+    },
+    "sessionResume": {
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/sessions/{sessionId}/resume",
+      "phoneAllowed": true,
+      "sessionsPath": "/api/v1/agents/{agentId}/sessions?projectId={projectId}",
+      "version": 1
+    }
+  },
+  "note": "Real pinned-mTLS handlers, host-operation engines, helper protocols and skill staging; native source/apply/session/runtime/Details leaves are synthetic. Opaque revisions/admissions normalized consistently; skill-stage expiresInMs is fixed at an illustrative 300000 (clients use the actual response expiry). No live device or native save proof. Human review/Save remains required; read or admission is not a write."
+}

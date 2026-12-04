@@ -18,6 +18,7 @@ import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS } from '../../shared/remote-
 import { runMobileHandoff } from './mobile-handoffs';
 import { listMobileHandoffs, mobileHandoffTargets } from './mobile-handoff-reads';
 import { MOBILE_HANDOFF_CAPABILITY, MOBILE_HANDOFF_COMMANDS } from '../../shared/mobile-handoffs';
+import { MOBILE_PAIRED_CONTROLS } from '../../shared/mobile-paired-controls';
 import { createAnnexAgentLaunchCatalog } from './annex-agent-launch-catalog-host';
 import { LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS } from '../../shared/remote-agent-launch-catalog';
 import { createAnnexCheckpoints } from './annex-checkpoint-host';
@@ -5968,6 +5969,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     appSettings: { version: 1, path: '/api/v1/app/settings', writes: ['richChatContent', ...REMOTE_APP_SETTING_DEFINITIONS.map((row) => row.key)] },
     groupRoles: { version: 1, capability: HUMAN_GROUP_ROLES_CAPABILITY, path: '/api/v1/group-projects/{groupProjectId}/roles', outcomePath: '/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}', localDesktopOnly: true, phoneAllowed: true, methods: ['GET', 'POST'], outcomeMethod: 'GET' },
     handoffs: { ...MOBILE_HANDOFF_CAPABILITY, enabled: handoffControlAvailable(ctx.mobilePrincipal) },
+    ...MOBILE_PAIRED_CONTROLS,
     groupCreate: { version: 1, capability: MOBILE_GROUP_CREATE_CAPABILITY, command: 'group.create', submitPath: '/api/v1/mobile/commands?receiptVersion=1', outcomePath: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', resultOnGetOnly: true, pairedDesktopOnly: true },
     commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
     pairing: { sessionRevokePath: '/api/v1/mobile/pairing',
@@ -6239,11 +6241,22 @@ const desktopDetailsAuthorized = (ctx: AnnexRouteContext) => {
     && !peer.networkPending && !mobileSessionPeers.has(ctx.principal.fingerprint);
 };
 
-/** Desktop display metadata only, under the existing paired-controller read authority. */
+/** Only ordinary expanded Details has phone admission; sibling desktop reads keep their gate. */
+const phoneExpandedDetailsAuthorized = (ctx: AnnexRouteContext) => {
+  const peer = findPairedPeer(ctx.principal.fingerprint);
+  return ctx.principal.via === 'direct' && !isRefusal(ctx.reauthorize()) && !!peer && controllerSurface(peer) === 'mobile' && !peer.networkPending;
+};
+
+/** Paired-controller display metadata; phones may read expanded Details only. */
 async function handleAgentSettingsDetailsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
   // Same paired-controller read authority as existing agent settings; recheck after disk reads.
-  const authorized = () => desktopDetailsAuthorized(ctx);
+  const peer = findPairedPeer(ctx.principal.fingerprint);
+  const phone = !!peer && controllerSurface(peer) === 'mobile';
+  const pairing = phone && humanPairings.capture(ctx.principal.fingerprint), server = tlsServer, generation = serverGeneration;
+  const authorized = () => phone ? match[2] === 'details' && !!pairing && pairing.current()
+    && !!server && server === tlsServer && generation === serverGeneration && !ctx.req.aborted && !ctx.res.destroyed && !ctx.req.socket?.destroyed
+    && reverseRequestLive(ctx.req) && phoneExpandedDetailsAuthorized(ctx) : desktopDetailsAuthorized(ctx);
   if (!authorized()) { sendJson(ctx.res, 403, { error: 'desktop_controller_required' }); return; }
   let agentId: string;
   try { agentId = decodeURIComponent(match[1]); }
