@@ -4,10 +4,10 @@
  * can be swapped without touching them.
  */
 
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { create } from 'zustand';
 import type { ChatQuestionAnswers, MessageDelivery, PermissionLevel, PermissionResponseExtras, RuntimeSendResult } from '../../../../shared/chat';
-import { useChatStore, type ChatViewState } from '../../../stores/chatStore';
+import { holdChatItems, useChatStore, type ChatSessionView, type ChatViewState } from '../../../stores/chatStore';
 import { useToastStore } from '../../../stores/toastStore';
 import type { ComposerAttachment } from './attachments';
 
@@ -136,8 +136,45 @@ export function useChatDraft(agentId: string): [string, (text: string) => void] 
   return [text, set];
 }
 
+/**
+ * Every chat view reads only the end of the transcript, its last this many
+ * events; "Show earlier" loads the rest (#4463). A jump to something older
+ * (Show in session, a subagent) loads the rest first.
+ */
+export const CHAT_TRANSCRIPT_TAIL = 1500;
+
 export function useChatState(agentId: string): ChatViewState | undefined {
   return useChatStore((s) => s.agents[agentId]);
+}
+
+function sameSession(view: ChatSessionView, state: ChatViewState): boolean {
+  let fields = 0;
+  for (const key of Object.keys(state) as (keyof ChatViewState)[]) {
+    if (key === 'items' || key === 'lastSeq') continue;
+    fields++;
+    if (view[key as keyof ChatSessionView] !== state[key]) return false;
+  }
+  return fields === Object.keys(view).length;
+}
+
+/**
+ * `state` without its items: the same object until something besides the
+ * transcript changes, so what reads only the session (header, composer,
+ * details) skips the re-render a streamed chunk would cause (#4463).
+ */
+export function useChatSessionView(state: ChatViewState): ChatSessionView {
+  const ref = useRef<ChatSessionView | null>(null);
+  if (ref.current && sameSession(ref.current, state)) return ref.current;
+  const { items: _items, lastSeq: _lastSeq, ...session } = state;
+  ref.current = session;
+  return session;
+}
+
+/** A callback whose identity never changes and which always runs the latest `fn`. */
+export function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback((...args: A) => ref.current(...args), []);
 }
 
 export function useChatLoading(agentId: string): boolean {
@@ -153,15 +190,24 @@ export function useChatLoading(agentId: string): boolean {
  * history, and that history must still be read (#2150). `tail` reads only the
  * last events; a view that wants the whole history (no tail) reloads state
  * that came from a tail.
+ *
+ * The view holds the agent's items while mounted (#4463): an agent no view
+ * shows, outside the recently viewed few, keeps only its session.
  */
 export function useChatTranscript(agentId: string, tail?: number): void {
   const loadTranscript = useChatStore((s) => s.loadTranscript);
+  useEffect(() => holdChatItems(agentId), [agentId]);
   useEffect(() => {
     const s = useChatStore.getState();
     if (s.loading[agentId]) return;
     if (s.loaded[agentId] && (tail !== undefined || !s.partial[agentId])) return;
     void loadTranscript(agentId, tail);
   }, [agentId, tail, loadTranscript]);
+}
+
+/** Hold an agent's transcript items while mounted, for a summary that reads them without loading them (#4463). */
+export function useHoldChatItems(agentId: string | null | undefined): void {
+  useEffect(() => (agentId ? holdChatItems(agentId) : undefined), [agentId]);
 }
 
 /** Whether earlier history exists that wasn't loaded, and a way to load all of it. */

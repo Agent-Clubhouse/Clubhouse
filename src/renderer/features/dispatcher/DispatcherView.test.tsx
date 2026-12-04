@@ -55,7 +55,7 @@ describe('DispatcherView debug view (#3188)', () => {
     expect(view.getAttribute('data-agent-id')).toBe('disp-work');
     expect(screen.getByTestId('dispatcher-work-note').textContent).toBe('Debug view of the Dispatcher’s controller. Read only.');
     expect(await screen.findByText('Checking the agents.')).toBeTruthy();
-    expect(read).toHaveBeenCalledWith('disp-work', undefined);
+    expect(read).toHaveBeenCalledWith('disp-work', 1500);
     expect(screen.queryByTestId('runtime-pane')).toBeNull();
     expect(screen.queryByLabelText('Message')).toBeNull();
     window.clubhouse.chat.readTranscript = original;

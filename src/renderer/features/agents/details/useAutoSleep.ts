@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { normalizeIdleSleep, type AgentIdleSleep } from '../../../../shared/idle-sleep';
-import type { ChatViewState } from '../../../stores/chatStore';
+import type { ChatSessionView } from '../../../stores/chatStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { useChatFlag } from '../chat/chat-flag';
 import { useEffectiveOrchestrator } from '../effective-orchestrator';
 import { autoSleepSummary, useAppIdleMinutes } from './AutoSleepRow';
 import { useDurableConfig } from './useDurableConfig';
 
-export function useAutoSleep(agent: Agent, chat: ChatViewState | undefined, projectPath: string | undefined) {
+export function useAutoSleep(agent: Agent, chat: ChatSessionView | undefined, projectPath: string | undefined) {
   const local = agent.kind === 'durable' && !isRemoteProjectId(agent.projectId) && !!projectPath;
   const { config, loaded, update } = useDurableConfig(local ? projectPath : undefined, agent.id);
   const asleep = agent.status === 'sleeping' || agent.status === 'error';

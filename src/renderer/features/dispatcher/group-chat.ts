@@ -37,11 +37,29 @@ export function groupChatItem(item: ChatItem, ctx: GroupChatContext): ChatItem |
   }
 }
 
+/**
+ * Each item's group-chat form, per context. Items are immutable and a changed
+ * one is a new object, so a streamed chunk recomputes only the item it changed,
+ * and an unchanged item keeps the object the row memo already drew (#4463).
+ */
+const shownCache = new WeakMap<GroupChatContext, WeakMap<ChatItem, ChatItem | null>>();
+
+/** groupChatItem, remembered per item and context. */
+export function groupChatItemCached(item: ChatItem, ctx: GroupChatContext): ChatItem | null {
+  let byItem = shownCache.get(ctx);
+  if (!byItem) { byItem = new WeakMap(); shownCache.set(ctx, byItem); }
+  const cached = byItem.get(item);
+  if (cached !== undefined) return cached;
+  const shown = groupChatItem(item, ctx);
+  byItem.set(item, shown);
+  return shown;
+}
+
 /** The chat's items as the group chat shows them. */
 export function groupChatItems(items: readonly ChatItem[], ctx: GroupChatContext): ChatItem[] {
   const out: ChatItem[] = [];
   for (const item of items) {
-    const shown = groupChatItem(item, ctx);
+    const shown = groupChatItemCached(item, ctx);
     if (shown) out.push(shown);
   }
   return out;
@@ -65,7 +83,7 @@ export type GroupChatDebugMark = 'hidden' | 'raw';
 export function groupChatDebugMarks(items: readonly ChatItem[], ctx: GroupChatContext): ReadonlyMap<string, GroupChatDebugMark> {
   const marks = new Map<string, GroupChatDebugMark>();
   for (const item of items) {
-    const shown = groupChatItem(item, ctx);
+    const shown = groupChatItemCached(item, ctx);
     if (shown === item) continue;
     marks.set(item.id, shown ? 'raw' : 'hidden');
   }

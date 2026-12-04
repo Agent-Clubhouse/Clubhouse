@@ -4,6 +4,7 @@ import { AgentRow } from './AgentRow';
 import { agentDot } from './treeModel';
 import { StatusDot, dispatcherDot, dispatcherWorkingText, type AgentDot } from '../../features/agents/agent-status';
 import { useChatStore } from '../../stores/chatStore';
+import { useHoldChatItems } from '../../features/agents/chat/useChatSession';
 import { activeRunFailing } from '../../features/dispatcher/work-conversation';
 import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
@@ -180,6 +181,8 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   active: boolean;
   onSelect: () => void;
 }) {
+  // The failing dot reads the active run's last turn from the items, so the row holds them (#4463).
+  useHoldChatItems(agentId);
   const inTurn = useChatStore((s) => !!s.agents[agentId]?.turnStartedAt);
   // Only the active run's last turn counts (#3242): errors kept from ended runs are history.
   const failing = useChatStore((s) => activeRunFailing(s.agents[agentId]));

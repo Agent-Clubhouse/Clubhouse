@@ -7,14 +7,14 @@
  * ChatCapabilities are hidden or disabled; nothing here checks provider ids.
  */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isDispatcherAgent } from '../../dispatcher/dispatcherStore';
 import { DispatcherBehaviorChip } from '../../dispatcher/BehaviorChip';
 import { PendingApprovals } from '../../dispatcher/PendingApprovals';
 import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
-import { createChatViewState, useAnswering, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
-import { ChatHeader } from './ChatHeader';
+import { createChatViewState, useAnswering, type ChatSessionView, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
+import { ChatHeader, runningToolTitle } from './ChatHeader';
 import { ChatContextControl } from './ChatContextControl';
 import { ChatAccessControl } from './ChatAccessControl';
 import { ChatHistory } from './ChatHistory';
@@ -38,19 +38,27 @@ import { openAgentSettingsOn } from '../agentSettingsPages';
 import { useProjectStore } from '../../../stores/projectStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { useNarrow, useShortWindow } from '../pane/useNarrow';
-import { useChatActions, useChatAttachments, useChatDraft, useChatDraftStore, useChatLoading, useChatState, useChatTranscript, useEarlierHistory, type ChatActions, type PendingChatSend } from './useChatSession';
-import { buildAgentMap, commandForRequest, diffsForRequest, implementLevel, isRunningState, isSessionEnded, LEVEL_LABELS, needsManualPlanHandoff, planForRequest, type SendAction } from './view-model';
+import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatAttachments, useChatDraft, useChatDraftStore, useChatLoading, useChatSessionView, useChatState, useChatTranscript, useEarlierHistory, useStableCallback, type ChatActions, type PendingChatSend } from './useChatSession';
+import { buildAgentMap, sameAgentMap, commandForRequest, diffsForRequest, implementLevel, isRunningState, isSessionEnded, LEVEL_LABELS, needsManualPlanHandoff, planForRequest, type SendAction } from './view-model';
 import { HelperHeader } from '../helpers/HelperHeader';
 import { SetupChangedBar } from '../../managed/SetupChangedBar';
 import { groupChatDebugMarks, groupChatState, useGroupChatContext, type GroupChatDebugMark } from '../../dispatcher/group-chat';
 import { useDispatcherDebug } from '../../dispatcher/dispatcherDebug';
 import { DispatcherChatIntro } from '../../dispatcher/DispatcherIntro';
 
+/**
+ * The pane's parts that read the session but not the transcript. They take the
+ * session view and stable callbacks, so a streamed chunk re-renders the stream
+ * and not them (#4463).
+ */
+const SessionHeader = memo(ChatHeader);
+const SessionComposer = memo(Composer);
+const SessionDetails = memo(AgentDetails);
+
 /** Where a ChatView is shown; several can show the same agent at once. */
 export type ChatViewContext = 'main' | 'popout' | 'canvas' | 'plugin';
 
-/** Canvas cards read only the end of the transcript; "Show earlier" loads the rest. */
-export const CANVAS_TRANSCRIPT_TAIL = 1500;
+export { CHAT_TRANSCRIPT_TAIL };
 
 export interface ChatViewBodyProps {
   agent: Agent;
@@ -148,7 +156,7 @@ function PlanHandoff({ state, onImplement }: { state: ChatViewState; onImplement
  * session reports, and a saved choice for the next start. Only a local durable
  * agent has a saved choice, and a way to change it.
  */
-function useComposerContext(agent: Agent, state: ChatViewState, view: ChatViewContext): ComposerContext | undefined {
+function useComposerContext(agent: Agent, state: ChatSessionView, view: ChatViewContext): ComposerContext | undefined {
   const local = agent.kind === 'durable' && !isRemoteProjectId(agent.projectId);
   const projectPath = useProjectStore((s) => (local ? s.projects.find((p) => p.id === agent.projectId)?.path : undefined));
   const { config } = useDurableConfig(projectPath, agent.id);
@@ -156,10 +164,11 @@ function useComposerContext(agent: Agent, state: ChatViewState, view: ChatViewCo
   const pending = pendingContextChoice(config?.contextWindow, state.contextLimits);
   // A numeric report cannot establish whether a named tier is active or waiting.
   const next = config?.contextWindow && !/^\d+$/.test(config.contextWindow) ? null : pending;
-  if (!now && !next) return undefined;
   // The Settings page takes a context change while a managed agent runs, and only the main window shows it.
   const canOpen = view === 'main' && !!projectPath && !!config?.managed;
-  return { now, next, ...(canOpen && { onOpen: () => openAgentSettingsOn(agent.id, 'settings') }) };
+  // The same object while nothing changes, so the memoized composer keeps it.
+  return useMemo(() => (!now && !next ? undefined
+    : { now, next, ...(canOpen && { onOpen: () => openAgentSettingsOn(agent.id, 'settings') }) }), [now, next, canOpen, agent.id]);
 }
 
 /** Native selection/copy remains available even if IPC never settles. No message content is logged. */
@@ -187,6 +196,8 @@ function SendPendingNote({ send }: { send: PendingChatSend }) {
 }
 
 export function ChatViewBody({ agent, state, actions, loading, onSwitchToTerminal, switching, context = 'main', onShowEarlier, onBrowseHistory, debugMarks }: ChatViewBodyProps) {
+  // What the header, composer and details read: the same object across streamed chunks (#4463).
+  const session = useChatSessionView(state);
   const running = isRunningState(state.state);
   // Only a queue the runtime holds can be edited; a CLI that queues natively (Claude) already has the message.
   const queueEditable = state.capabilities?.queue === 'client';
@@ -251,7 +262,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const questionBusy = useAnswering(agent.id, question?.requestId ?? '') || answered.has(question?.requestId ?? '');
   const plan = permission ? planForRequest(state.items, permission) : undefined;
   const ended = isSessionEnded(state);
-  const composerContext = useComposerContext(agent, state, context);
+  const composerContext = useComposerContext(agent, session, context);
   // The Dispatcher's composer has one Behavior chip in place of its pickers (#3045).
   const dispatcher = isDispatcherAgent(agent);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -277,7 +288,11 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const returnToLatest = () => setLatestRequest((n) => n + 1);
   const { items, subagents, capabilities } = state;
   const runState = state.state;
-  const agentMap = useMemo(() => buildAgentMap({ items, subagents, capabilities, state: runState }), [items, subagents, capabilities, runState]);
+  // Rebuilt from the items, but the previous map is kept while the subagents' work is unchanged, so details doesn't redraw for a reply's chunk.
+  const builtMap = useMemo(() => buildAgentMap({ items, subagents, capabilities, state: runState }), [items, subagents, capabilities, runState]);
+  const mapRef = useRef(builtMap);
+  if (mapRef.current !== builtMap && !sameAgentMap(mapRef.current, builtMap)) mapRef.current = builtMap;
+  const agentMap = mapRef.current;
   // The map exists only when the driver reports subagents and there are some.
   const hasAgentMap = agentMap.mode !== 'none' && agentMap.nodes.length > 0;
   // Details is offered in the main pane; popouts and canvas cards are too small for its column.
@@ -295,11 +310,26 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
     setJumpMissed(null);
     setJump((j) => ({ subagentId, nonce: (j?.nonce ?? 0) + 1 }));
   }, []);
-  // A jump whose target isn't rendered (e.g. a trimmed transcript) is reported in the panel.
+  // A jump whose target isn't loaded (the transcript was read from its tail) loads the
+  // rest and tries again; one still not found is reported in the panel.
   const [jumpMissed, setJumpMissed] = useState<string | null>(null);
+  const [retryJump, setRetryJump] = useState<StreamJump | null>(null);
+  const showEarlierRef = useRef(onShowEarlier);
+  showEarlierRef.current = onShowEarlier;
   const onJumpResult = useCallback((j: StreamJump, found: boolean) => {
+    if (!found && showEarlierRef.current) {
+      setRetryJump(j);
+      showEarlierRef.current();
+      return;
+    }
     setJumpMissed(found ? null : j.subagentId);
   }, []);
+  useEffect(() => {
+    // The rest is loaded once nothing earlier is left to show.
+    if (!retryJump || onShowEarlier) return;
+    setRetryJump(null);
+    setJump((j) => ({ ...retryJump, nonce: (j?.nonce ?? 0) + 1 }));
+  }, [retryJump, onShowEarlier]);
 
   const onSend = (text: string, action: SendAction, blocks?: string[]) => {
     const drafts = useChatDraftStore.getState();
@@ -359,6 +389,24 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
     })();
   };
 
+  // Stable callbacks and elements for the memoized composer.
+  const sendStable = useStableCallback(onSend);
+  const onStop = useCallback(() => { void actions.interrupt(); }, [actions]);
+  const onLevelChange = useCallback((l: PermissionLevel) => { void actions.setLevel(l); }, [actions]);
+  const onModelChange = useMemo(() => (actions.setModel ? (m: string, e?: string | null) => { void actions.setModel?.(m, e); } : undefined), [actions]);
+  const onEffortChange = useMemo(() => (actions.setEffort ? (e: string | null) => { void actions.setEffort?.(e); } : undefined), [actions]);
+  const controlsDisabled = ended || !!loading;
+  const contextControl = useMemo(() => <ChatContextControl agent={agent} state={session} disabled={controlsDisabled} />, [agent, session, controlsDisabled]);
+  const accessControl = useMemo(() => <ChatAccessControl agent={agent} state={session} actions={actions} disabled={controlsDisabled} />, [agent, session, actions, controlsDisabled]);
+  const behaviorChip = useMemo(() => (dispatcher ? <DispatcherBehaviorChip compact={composerLayout === 'narrow'} /> : undefined), [dispatcher, composerLayout]);
+  const runningTool = state.state === 'running' ? runningToolTitle(items) : null;
+  const detailsToggle = useMemo(() => <>
+    {remote && <span className="h-7 px-2 text-xs text-ctp-overlay1 flex items-center" data-testid="chat-remote-machine">On {remote.machineName}</span>}
+    {onBrowseHistory && <button type="button" onClick={onBrowseHistory} className="h-7 px-2 text-xs text-ctp-subtext0 hover:text-ctp-text">History</button>}
+    {detailsAvailable && <DetailsToggle />}
+  </>, [remote, onBrowseHistory, detailsAvailable]);
+  const onReviewAll = review.cwd ? review.open : undefined;
+
   let approval: ReactNode;
   if (permission) {
     approval = (
@@ -408,7 +456,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
       <>
         <PlanHandoff state={state} onImplement={onImplement} />
         <div className="flex-shrink-0">
-        <Composer
+        <SessionComposer
           agentName={agent.name}
           capabilities={state.capabilities}
           running={running}
@@ -431,16 +479,16 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           attachmentSessionId={state.sessionId}
           attachments={attachments}
           onAttachmentsChange={setAttachments}
-          onSend={onSend}
-          onStop={() => { void actions.interrupt(); }}
-          onLevelChange={(l) => { void actions.setLevel(l); }}
-          contextControl={<ChatContextControl agent={agent} state={state} disabled={ended || loading} />}
-          accessControl={<ChatAccessControl agent={agent} state={state} actions={actions} disabled={ended || loading} />}
-          onModelChange={actions.setModel ? (m, e) => { void actions.setModel?.(m, e); } : undefined}
-          onEffortChange={actions.setEffort ? (e) => { void actions.setEffort?.(e); } : undefined}
+          onSend={sendStable}
+          onStop={onStop}
+          onLevelChange={onLevelChange}
+          contextControl={contextControl}
+          accessControl={accessControl}
+          onModelChange={onModelChange}
+          onEffortChange={onEffortChange}
           context={composerContext}
           layout={composerLayout}
-          behaviorChip={dispatcher ? <DispatcherBehaviorChip compact={composerLayout === 'narrow'} /> : undefined}
+          behaviorChip={behaviorChip}
         />
         </div>
       </>
@@ -448,18 +496,15 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
 
   return (
     <div ref={rootRef} className="flex flex-col h-full min-h-0 bg-ctp-base" data-testid="chat-view" data-agent-pane={agent.id} data-view-context={context} data-state={state.state ?? 'none'}>
-      <ChatHeader
+      <SessionHeader
         agent={agent}
-        state={state}
+        state={session}
+        runningTool={runningTool}
         showMenu={context === 'main'}
         showName={context === 'main' && !isNewChromeEnabled()}
         onSwitchToTerminal={onSwitchToTerminal}
         switching={switching}
-        detailsToggle={<>
-          {remote && <span className="h-7 px-2 text-xs text-ctp-overlay1 flex items-center" data-testid="chat-remote-machine">On {remote.machineName}</span>}
-          {onBrowseHistory && <button type="button" onClick={onBrowseHistory} className="h-7 px-2 text-xs text-ctp-subtext0 hover:text-ctp-text">History</button>}
-          {detailsAvailable && <DetailsToggle />}
-        </>}
+        detailsToggle={detailsToggle}
         review={detailsAvailable ? review.view : undefined}
       />
       {context === 'main' && <HelperHeader agent={agent} />}
@@ -539,7 +584,9 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                     </>}
                     <button type="button" className="ml-auto" onClick={() => {
                       const item = state.items.find((i) => (i.kind === 'permission' ? i.request.requestId : i.kind === 'question' ? i.requestId : null) === selected.request.requestId);
-                      if (item) setJump((j) => ({ subagentId: '', itemId: item.id, nonce: (j?.nonce ?? 0) + 1 }));
+                      // Not in the loaded tail: jump to its row's id, which loads the rest first (onJumpResult).
+                      const itemId = item?.id ?? (state.sessionId ? `${selected.kind}:${state.sessionId}:${selected.request.requestId}` : null);
+                      if (itemId) setJump((j) => ({ subagentId: '', itemId, nonce: (j?.nonce ?? 0) + 1 }));
                     }}>Show in session</button>
                   </div>
                   {approval}
@@ -562,7 +609,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           </div>
         </div>
         {detailsOpen && (
-          <AgentDetails agent={agent} chat={state} onShowInStream={showInStream} missedSubagentId={jumpMissed} branch={review.branch} onReviewAll={review.cwd ? review.open : undefined} />
+          <SessionDetails agent={agent} chat={session} agentMap={agentMap} onShowInStream={showInStream} missedSubagentId={jumpMissed} branch={review.branch} onReviewAll={onReviewAll} />
         )}
       </div>
     </div>
@@ -581,7 +628,7 @@ export function ChatView({ agent, onSwitchToTerminal, switching, context = 'main
   const [historyOpen, setHistoryOpen] = useState(false);
   // Past sessions are read from this machine's transcripts: not for an agent on another desktop (#2390).
   const remote = useRemoteChat();
-  useChatTranscript(agent.id, context === 'canvas' ? CANVAS_TRANSCRIPT_TAIL : undefined);
+  useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agent.id);
   const stored = useChatState(agent.id);
   const loading = useChatLoading(agent.id);
@@ -593,6 +640,8 @@ export function ChatView({ agent, onSwitchToTerminal, switching, context = 'main
   const debug = useDispatcherDebug() && !!groupChat;
   const shown = useMemo(() => (groupChat && !debug ? groupChatState(state, groupChat) : state), [state, groupChat, debug]);
   const debugMarks = useMemo(() => (groupChat && debug ? groupChatDebugMarks(state.items, groupChat) : undefined), [state.items, groupChat, debug]);
+  // Stable, so the header's toolbar doesn't redraw for each streamed chunk.
+  const openHistory = useCallback(() => setHistoryOpen(true), []);
   if (historyOpen) return <ChatHistory key={agent.id} agentId={agent.id} currentSessionId={stored?.sessionId ?? null} onClose={() => setHistoryOpen(false)} />;
   return (
     <ChatViewBody
@@ -605,7 +654,7 @@ export function ChatView({ agent, onSwitchToTerminal, switching, context = 'main
       switching={switching}
       context={context}
       onShowEarlier={earlier.partial ? earlier.loadAll : undefined}
-      onBrowseHistory={remote ? undefined : () => setHistoryOpen(true)}
+      onBrowseHistory={remote ? undefined : openHistory}
     />
   );
 }

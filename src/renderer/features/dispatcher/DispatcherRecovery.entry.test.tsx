@@ -14,7 +14,7 @@ vi.mock('../agents/AgentTerminal', () => ({
 vi.mock('../agents/chat/AgentRuntimePane', () => ({ AgentRuntimePane: ({ agent }: { agent: Agent }) => <div data-testid="ordinary-chat" data-mode={agent.executionMode} data-agent-id={agent.id} /> }));
 vi.mock('../agents/chat/ChatStream', () => ({ ChatStream: () => <div data-testid="offline-chat" /> }));
 vi.mock('../agents/chat/MessageBlocks', () => ({ formatWhen: () => '' }));
-vi.mock('../agents/chat/useChatSession', () => ({ useChatTranscript: () => {}, useChatState: () => undefined, useChatLoading: () => false }));
+vi.mock('../agents/chat/useChatSession', () => ({ CHAT_TRANSCRIPT_TAIL: 1500, useChatTranscript: () => {}, useChatState: () => undefined, useChatLoading: () => false, useEarlierHistory: () => ({ partial: false, loadAll: () => {} }), useHoldChatItems: () => {} }));
 vi.mock('./DispatcherSetup', () => ({ DispatcherSetup: () => null }));
 vi.mock('./SetupOffer', () => ({ SetupOffer: () => null }));
 vi.mock('./DispatcherWorkView', () => ({ DispatcherWorkView: () => null }));

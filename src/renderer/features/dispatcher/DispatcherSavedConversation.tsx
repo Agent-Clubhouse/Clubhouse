@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { Agent } from '../../../shared/types';
-import { useChatState, useChatTranscript, useEarlierHistory } from '../agents/chat/useChatSession';
+import { CHAT_TRANSCRIPT_TAIL, useChatState, useChatTranscript, useEarlierHistory } from '../agents/chat/useChatSession';
 import { ChatStream } from '../agents/chat/ChatStream';
 import { ChatHistory } from '../agents/chat/ChatHistory';
 import { groupChatState, useGroupChatContext } from './group-chat';
@@ -8,7 +8,7 @@ import { Button } from '../../components/Button';
 
 /** Local transcript only. Sleeping conversations never expose live approval controls. */
 export function DispatcherSavedConversation({ agent }: { agent: Agent }) {
-  useChatTranscript(agent.id);
+  useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
   const state = useChatState(agent.id);
   const group = useGroupChatContext(agent);
   const shown = useMemo(() => state && group ? groupChatState(state, group) : state, [state, group]);

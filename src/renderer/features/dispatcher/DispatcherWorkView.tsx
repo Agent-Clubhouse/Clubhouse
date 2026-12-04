@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { createChatViewState } from '../../stores/chatStore';
 import { ChatStream } from '../agents/chat/ChatStream';
 import { formatWhen } from '../agents/chat/MessageBlocks';
-import { useChatLoading, useChatState, useChatTranscript } from '../agents/chat/useChatSession';
+import { CHAT_TRANSCRIPT_TAIL, useChatLoading, useChatState, useChatTranscript, useEarlierHistory } from '../agents/chat/useChatSession';
 import { activeRunSince, startedFreshNotice } from './work-conversation';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
 
@@ -18,7 +18,8 @@ import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
  * errors carry their time, with those of an ended run marked as such.
  */
 export function DispatcherWorkView({ agentId }: { agentId: string }) {
-  useChatTranscript(agentId);
+  useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
+  const earlier = useEarlierHistory(agentId);
   const stored = useChatState(agentId);
   const loading = useChatLoading(agentId);
   const empty = useMemo(() => createChatViewState(agentId), [agentId]);
@@ -52,6 +53,7 @@ export function DispatcherWorkView({ agentId }: { agentId: string }) {
           announce={false}
           emptyMessage={loading && !stored ? 'Loading' : 'Nothing here yet.'}
           runs={runs}
+          onShowEarlier={earlier.partial ? earlier.loadAll : undefined}
         />
       </div>
     </div>

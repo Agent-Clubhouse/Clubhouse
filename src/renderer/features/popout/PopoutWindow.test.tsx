@@ -27,6 +27,8 @@ const { mockAgentState, mockSetState } = vi.hoisted(() => ({
   mockSetState: vi.fn(),
 }));
 
+// Releasing chat state subscribes to the real stores, which these tests mock.
+vi.mock('../../stores/chatRelease', () => ({ initChatRelease: () => () => {} }));
 vi.mock('../../stores/agentStore', () => ({
   useAgentStore: Object.assign(
     (selector: (s: any) => any) => selector(mockAgentState),

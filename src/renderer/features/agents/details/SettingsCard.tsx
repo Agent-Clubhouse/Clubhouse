@@ -18,7 +18,7 @@ import { ExecutionPolicyFields } from '../ExecutionPolicyFields';
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent, DurableConfigUpdates, QuickRunChanges } from '../../../../shared/types';
-import type { ChatViewState } from '../../../stores/chatStore';
+import type { ChatSessionView, ChatViewState } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
 import { isRemoteProjectId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
@@ -180,7 +180,7 @@ export const NEXT_WAKE_NOTE = 'Applied on the next wake';
 interface SettingsCardProps {
   agent: Agent;
   /** The chat session, when the agent runs in chat. */
-  chat?: ChatViewState;
+  chat?: ChatSessionView;
   /** The project folder on this machine; none for an agent on another machine. */
   projectPath: string | undefined;
   /** The CLI's name ("Claude Code"). */

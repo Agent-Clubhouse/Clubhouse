@@ -311,6 +311,13 @@ export interface ChatViewState {
   runs: ChatRun[];
 }
 
+/**
+ * An agent's chat session without its transcript: what status surfaces, the
+ * header, the composer and the details panel read. A streamed chunk changes
+ * only `items` and `lastSeq`, so a view of this stays the same object (#4463).
+ */
+export type ChatSessionView = Omit<ChatViewState, 'items' | 'lastSeq'>;
+
 /** One CLI run of a conversation: from session_started to session_ended. */
 export interface ChatRun {
   startedAt: number;
@@ -384,6 +391,11 @@ function itemBase(event: ChatEvent, id: string): ChatItemBase {
 }
 
 function findItemIndex(items: ChatItem[], id: string): number {
+  // A fold looks its own array up by id: a new item's id isn't there, which a search would find out only at the start.
+  if (foldDraft && foldDraft.owned === items) {
+    if (!foldDraft.index) foldDraft.index = new Map(items.map((item, i) => [item.id, i]));
+    return foldDraft.index.get(id) ?? -1;
+  }
   // Updates almost always target recent items, so search from the end.
   for (let i = items.length - 1; i >= 0; i--) {
     if (items[i].id === id) return i;
@@ -400,6 +412,114 @@ function mergeMedia(existing: ChatImage[] | undefined, added: ChatImage[]): Chat
   return fresh.length ? [...(existing ?? []), ...fresh] : existing ?? [];
 }
 
+/**
+ * While `foldChatEvents` replays a list of events, the items array it made
+ * itself. Nothing outside the fold has seen that array yet, so each event
+ * changes it in place instead of copying it: a replay is linear in its
+ * events, not events x items (#4463). Outside a fold this is null and every
+ * change copies, so a live state is never changed under a view that holds it.
+ */
+let foldDraft: {
+  owned: ChatItem[] | null;
+  /** Item id to index in `owned`, built on first lookup. */
+  index: Map<string, number> | null;
+  /** Indices in `owned` of live items (isLiveItem), built on first use. */
+  live: Set<number> | null;
+} | null = null;
+
+/**
+ * An item a later event can still change without naming it by id: a message
+ * or thought still streaming, a question not yet settled, a message with a
+ * send state, or a plan. The passes that settle these
+ * (mapLiveItems) change nothing else.
+ */
+function isLiveItem(item: ChatItem): boolean {
+  switch (item.kind) {
+    case 'agent_message':
+    case 'thought':
+      return item.streaming;
+    case 'question':
+      return !item.answers && !item.cancelled && !item.expired;
+    case 'user_message':
+      return item.sendState !== undefined;
+    case 'plan_document':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function liveIndices(items: ChatItem[]): Set<number> {
+  const draft = foldDraft!;
+  if (!draft.live) {
+    const live = new Set<number>();
+    items.forEach((item, i) => { if (isLiveItem(item)) live.add(i); });
+    draft.live = live;
+  }
+  return draft.live;
+}
+
+/** Note a write to the fold's own array, keeping its lookups current. */
+function noteItem(items: ChatItem[], i: number): void {
+  if (!foldDraft || foldDraft.owned !== items) return;
+  foldDraft.index?.set(items[i].id, i);
+  if (foldDraft.live) {
+    if (isLiveItem(items[i])) foldDraft.live.add(i);
+    else foldDraft.live.delete(i);
+  }
+}
+
+/** `items` to change: itself when the running fold owns it, else a copy (which the fold then owns). */
+function writableItems(items: ChatItem[]): ChatItem[] {
+  if (foldDraft && foldDraft.owned === items) return items;
+  const copy = items.slice();
+  if (foldDraft) { foldDraft.owned = copy; foldDraft.index = null; foldDraft.live = null; }
+  return copy;
+}
+
+function setItem(items: ChatItem[], i: number, item: ChatItem): ChatItem[] {
+  const next = writableItems(items);
+  next[i] = item;
+  noteItem(next, i);
+  return next;
+}
+
+function appendItems(items: ChatItem[], ...added: ChatItem[]): ChatItem[] {
+  const next = writableItems(items);
+  for (const item of added) {
+    next.push(item);
+    noteItem(next, next.length - 1);
+  }
+  return next;
+}
+
+/**
+ * `items` with `change` applied to each live item (isLiveItem): `change` must
+ * return every other item unchanged. The same array when nothing changed. In a
+ * fold that owns the array it visits only the live items and changes them in
+ * place, so settling a turn doesn't cost a pass over the whole transcript.
+ */
+function mapLiveItems(items: ChatItem[], change: (item: ChatItem) => ChatItem): ChatItem[] {
+  const owned = !!foldDraft && foldDraft.owned === items;
+  const visit = owned ? [...liveIndices(items)] : items.keys();
+  let next: ChatItem[] | null = null;
+  for (const i of visit) {
+    const changed = change(items[i]);
+    if (changed === items[i]) continue;
+    next = setItem(next ?? items, i, changed);
+  }
+  return next ?? items;
+}
+
+/** Whether a live item matches `test`. */
+function someLiveItem(items: ChatItem[], test: (item: ChatItem) => boolean): boolean {
+  if (foldDraft && foldDraft.owned === items) {
+    for (const i of liveIndices(items)) if (test(items[i])) return true;
+    return false;
+  }
+  return items.some(test);
+}
+
 /** Insert `item` or update the existing item with the same id via `update`. */
 function upsertItem<T extends ChatItem>(
   items: ChatItem[],
@@ -408,10 +528,8 @@ function upsertItem<T extends ChatItem>(
   update: (existing: T) => T,
 ): ChatItem[] {
   const idx = findItemIndex(items, id);
-  if (idx === -1) return [...items, create()];
-  const next = items.slice();
-  next[idx] = update(items[idx] as T);
-  return next;
+  if (idx === -1) return appendItems(items, create());
+  return setItem(items, idx, update(items[idx] as T));
 }
 
 /**
@@ -421,14 +539,14 @@ function upsertItem<T extends ChatItem>(
 function settleCompaction(state: ChatViewState, replacement?: NoticeItem): ChatViewState {
   if (state.compactionItemId === null) return state;
   const idx = findItemIndex(state.items, state.compactionItemId);
-  const items = state.items.slice();
-  if (idx !== -1) {
-    // In place, so the result reads where compaction began.
-    if (replacement) items[idx] = { ...replacement, id: state.items[idx].id };
-    else items.splice(idx, 1);
-  } else if (replacement) {
-    items.push(replacement);
+  if (idx === -1) {
+    return { ...state, items: replacement ? appendItems(state.items, replacement) : state.items, compactionItemId: null };
   }
+  // In place, so the result reads where compaction began.
+  if (replacement) return { ...state, items: setItem(state.items, idx, { ...replacement, id: state.items[idx].id }), compactionItemId: null };
+  const items = writableItems(state.items);
+  items.splice(idx, 1);
+  if (foldDraft) { foldDraft.index = null; foldDraft.live = null; }
   return { ...state, items, compactionItemId: null };
 }
 
@@ -487,13 +605,7 @@ function endsWithTurn(itemTurn: string | undefined, ended: string | undefined): 
  * is over, so nobody is waiting for the answer any more.
  */
 function expireQuestions(items: ChatItem[], which: (q: QuestionItem) => boolean): ChatItem[] {
-  let changed = false;
-  const next = items.map((item) => {
-    if (item.kind !== 'question' || item.answers || item.cancelled || item.expired || !which(item)) return item;
-    changed = true;
-    return { ...item, expired: true };
-  });
-  return changed ? next : items;
+  return mapLiveItems(items, (item) => (item.kind !== 'question' || item.answers || item.cancelled || item.expired || !which(item) ? item : { ...item, expired: true }));
 }
 
 /**
@@ -515,16 +627,8 @@ export function settleDeadSession(state: ChatViewState): ChatViewState {
 }
 
 function stopStreaming(items: ChatItem[], turnId: string | undefined): ChatItem[] {
-  let changed = false;
-  const next = items.map((item) => {
-    if ((item.kind === 'agent_message' || item.kind === 'thought') && item.streaming
-      && (turnId === undefined || item.turnId === undefined || item.turnId === turnId)) {
-      changed = true;
-      return { ...item, streaming: false };
-    }
-    return item;
-  });
-  return changed ? next : items;
+  return mapLiveItems(items, (item) => ((item.kind === 'agent_message' || item.kind === 'thought') && item.streaming
+    && (turnId === undefined || item.turnId === undefined || item.turnId === turnId) ? { ...item, streaming: false } : item));
 }
 
 function queuedToItem(q: QueuedMessage, event: Pick<ChatEvent, 'ts' | 'turnId'>, sendState?: UserMessageItem['sendState']): UserMessageItem {
@@ -553,13 +657,13 @@ function queuedToItem(q: QueuedMessage, event: Pick<ChatEvent, 'ts' | 'turnId'>,
  * would otherwise promise "sent when this turn ends" for a turn that won't come.
  */
 function abandonQueued(state: ChatViewState, event?: ChatEvent): ChatViewState {
-  const sending = state.items.some((i) => i.kind === 'user_message' && i.sendState === 'sending');
+  const sending = someLiveItem(state.items, (i) => i.kind === 'user_message' && i.sendState === 'sending');
   if (state.queued.length === 0 && !sending) return state;
-  const items = state.items.map((i): ChatItem => (i.kind === 'user_message' && i.sendState === 'sending' ? { ...i, sendState: 'not_delivered' } : i));
+  const items = mapLiveItems(state.items, (i): ChatItem => (i.kind === 'user_message' && i.sendState === 'sending' ? { ...i, sendState: 'not_delivered' } : i));
   return {
     ...state,
     queued: [],
-    items: [...items, ...state.queued.map((q) => queuedToItem(q, event ?? { ts: q.ts }, 'not_delivered'))],
+    items: appendItems(items, ...state.queued.map((q) => queuedToItem(q, event ?? { ts: q.ts }, 'not_delivered'))),
   };
 }
 
@@ -707,7 +811,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         // usage.turn describes the running turn from here on.
         usage: { ...state.usage, turn: null },
         queued: delivered ? state.queued.filter((_, i) => i !== next) : state.queued,
-        items: delivered ? [...state.items, queuedToItem(delivered, event)] : state.items,
+        items: delivered ? appendItems(state.items, queuedToItem(delivered, event)) : state.items,
       };
     }
     case 'turn_ended': {
@@ -731,7 +835,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         turnStartedAt: null,
         state: d.stopReason === 'error' ? 'error' : 'idle',
         // A question still open when its turn ends will never be answered.
-        items: [...expireQuestions(stopStreaming(state.items, event.turnId), (q) => q.sessionId === sid && endsWithTurn(q.turnId, event.turnId)), end],
+        items: appendItems(expireQuestions(stopStreaming(state.items, event.turnId), (q) => q.sessionId === sid && endsWithTurn(q.turnId, event.turnId)), end),
         pendingQuestions: state.pendingQuestions.filter((q) => !endsWithTurn(q.turnId, event.turnId)),
         usage: {
           ...state.usage,
@@ -776,7 +880,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         delivery: d.delivery,
         ...(d.routed && { routed: d.routed }),
       };
-      return { ...state, queued, items: [...state.items, item] };
+      return { ...state, queued, items: appendItems(state.items, item) };
     }
 
     case 'queue_removed': {
@@ -795,7 +899,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       if (status === 'removed') return { ...state, queued: remaining };
       const sendState = status === 'delivered' ? undefined : status === 'failed' ? 'not_delivered' : 'sending';
       // The row normally left at `dispatching`: a later status only updates it.
-      const items = state.items.map((i): ChatItem => {
+      const items = mapLiveItems(state.items, (i): ChatItem => {
         if (i.kind !== 'user_message' || !i.sendState || !transitioned.has(i.messageId)) return i;
         const updated: UserMessageItem = { ...i };
         if (sendState) updated.sendState = sendState;
@@ -803,7 +907,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         return updated;
       });
       const left = queued.filter((q) => transitioned.has(q.messageId)).map((q) => queuedToItem(q, event, sendState));
-      return { ...state, queued: remaining, items: [...items, ...left] };
+      return { ...state, queued: remaining, items: left.length ? appendItems(items, ...left) : items };
     }
 
     case 'agent_message_chunk':
@@ -913,19 +1017,19 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       return { ...state, items, pendingPermissions: [...pendingPermissions, req] };
     }
     case 'permission_resolved': {
-      state = { ...state, items: state.items.map((item) =>
-        item.kind === 'permission' && item.request.requestId === event.data.requestId
-          ? { ...item, decision: event.data.decision } : item) };
+      // Its row, by id: every item belongs to the current session (a new one starts the items over).
+      const row = findItemIndex(state.items, `permission:${sid}:${event.data.requestId}`);
+      if (row !== -1) state = { ...state, items: setItem(state.items, row, { ...(state.items[row] as PermissionItem), decision: event.data.decision }) };
       const resolved = state.pendingPermissions.find((p) => p.requestId === event.data.requestId);
       const pendingPermissions = state.pendingPermissions.filter((p) => p.requestId !== event.data.requestId);
       // A plan approval (or denial) settles the plan card for that tool call.
       const decision = event.data.decision === 'allow' ? 'approved' : event.data.decision === 'deny' ? 'rejected' : undefined;
       const toolCallId = resolved?.toolCallId;
       if (!decision || !toolCallId) return { ...state, pendingPermissions };
-      if (!state.items.some((item) => item.kind === 'plan_document' && item.toolCallId === toolCallId)) {
+      if (!someLiveItem(state.items, (item) => item.kind === 'plan_document' && item.toolCallId === toolCallId)) {
         return { ...state, pendingPermissions };
       }
-      const items = state.items.map((item): ChatItem =>
+      const items = mapLiveItems(state.items, (item): ChatItem =>
         item.kind === 'plan_document' && item.toolCallId === toolCallId ? { ...item, decision } : item);
       return { ...state, pendingPermissions, items };
     }
@@ -951,11 +1055,10 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       const idx = findItemIndex(state.items, id);
       const pendingQuestions = state.pendingQuestions.filter((p) => p.requestId !== event.data.requestId);
       if (idx === -1) return { ...state, pendingQuestions };
-      const items = state.items.slice();
-      const answered: QuestionItem = { ...(items[idx] as QuestionItem), answers: event.data.answers };
+      const answered: QuestionItem = { ...(state.items[idx] as QuestionItem), answers: event.data.answers };
       if (event.data.cancelled) answered.cancelled = true;
       delete answered.expired;
-      items[idx] = answered;
+      const items = setItem(state.items, idx, answered);
       return { ...state, items, pendingQuestions };
     }
 
@@ -1010,10 +1113,10 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       if (d.code === COMPACTION_STARTED) {
         // One running row per compaction, however often the provider repeats it.
         if (state.compactionItemId !== null) return state;
-        return { ...state, items: [...state.items, { ...item, running: true }], compactionItemId: item.id };
+        return { ...state, items: appendItems(state.items, { ...item, running: true }), compactionItemId: item.id };
       }
       if (COMPACTION_SETTLED.includes(d.code) && state.compactionItemId !== null) return settleCompaction(state, item);
-      return { ...state, items: [...state.items, item] };
+      return { ...state, items: appendItems(state.items, item) };
     }
     case 'error': {
       const d = event.data;
@@ -1022,7 +1125,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       if (d.toolCallId !== undefined) item.toolCallId = d.toolCallId;
       // A fatal error ends whatever was running, compaction included.
       if (d.fatal) state = settleCompaction(state);
-      return { ...state, items: [...state.items, item] };
+      return { ...state, items: appendItems(state.items, item) };
     }
 
     case 'workspace_changed':
@@ -1039,12 +1142,23 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
   }
 }
 
-/** Fold a list of events (e.g. a transcript) into a view state. */
+/**
+ * Fold a list of events (e.g. a transcript) into a view state. The same
+ * result as `reduceChatEvent` one event at a time, in time linear in the
+ * events: the items array this fold creates is changed in place until it
+ * returns (`foldDraft`). The state passed in is never changed.
+ */
 export function foldChatEvents(state: ChatViewState | undefined, agentId: string, events: readonly ChatEvent[]): ChatViewState {
   let next = state ?? createChatViewState(agentId);
-  for (const event of events) {
-    if (event.agentId !== agentId) continue;
-    next = reduceChatEvent(next, event);
+  const outer = foldDraft;
+  foldDraft = { owned: null, index: null, live: null };
+  try {
+    for (const event of events) {
+      if (event.agentId !== agentId) continue;
+      next = reduceChatEvent(next, event);
+    }
+  } finally {
+    foldDraft = outer;
   }
   return next;
 }
@@ -1130,6 +1244,91 @@ const liveEventCounts = new Map<string, number>();
 
 export function chatEventCount(agentId: string): number {
   return liveEventCounts.get(agentId) ?? 0;
+}
+
+// ── Releasing transcripts nobody shows (#4463) ─────────────────────────────
+
+/** How many unviewed agents keep their transcript items: the most recently viewed ones. */
+export const KEPT_UNVIEWED_TRANSCRIPTS = 8;
+
+/** Mounted views (and summaries) that read each agent's items. */
+const itemHolders = new Map<string, number>();
+
+/** Agents a view held most recently, newest first, at most KEPT_UNVIEWED_TRANSCRIPTS. */
+let recentlyViewed: string[] = [];
+
+/** Whether this window releases items at all: initChatRelease (stores/chatRelease.ts) turns it on. */
+let itemReleaseOn = false;
+
+const NO_ITEMS: ChatItem[] = [];
+
+/** Turn releasing on or off. Turning it on releases what nobody holds now. */
+export function setChatItemRelease(on: boolean): void {
+  itemReleaseOn = on;
+  if (on) releaseUnviewedChatItems();
+}
+
+/**
+ * Whether an agent's items stay in memory: a view holds them, it was viewed
+ * recently, its transcript is loading, or a request in it waits for an answer
+ * (the request's row is where it's answered in context).
+ */
+function keepsItems(agentId: string, state: ChatViewState | undefined, loading: boolean): boolean {
+  if (itemHolders.has(agentId) || recentlyViewed.includes(agentId) || loading) return true;
+  return !!state && (state.pendingPermissions.length > 0 || state.pendingQuestions.length > 0);
+}
+
+/**
+ * A view or summary that reads this agent's transcript items holds them while
+ * it's mounted. Returns the release. useChatTranscript holds for every chat view.
+ */
+export function holdChatItems(agentId: string): () => void {
+  itemHolders.set(agentId, (itemHolders.get(agentId) ?? 0) + 1);
+  recentlyViewed = [agentId, ...recentlyViewed.filter((id) => id !== agentId)].slice(0, KEPT_UNVIEWED_TRANSCRIPTS);
+  releaseUnviewedChatItems();
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const count = (itemHolders.get(agentId) ?? 1) - 1;
+    if (count > 0) itemHolders.set(agentId, count);
+    else itemHolders.delete(agentId);
+    releaseUnviewedChatItems();
+  };
+}
+
+/**
+ * Drop the items of every agent nobody holds and nobody viewed recently. The
+ * session (state, pending requests, usage, queue) stays, so status surfaces are
+ * unchanged; the agent is marked not loaded, so the next view reads its
+ * transcript again from main. Nothing on disk changes.
+ */
+export function releaseUnviewedChatItems(): void {
+  if (!itemReleaseOn) return;
+  const s = useChatStore.getState();
+  const drop = Object.keys(s.agents).filter((id) => s.agents[id].items.length > 0 && !keepsItems(id, s.agents[id], !!s.loading[id]));
+  if (drop.length === 0) return;
+  useChatStore.setState((st) => {
+    const agents = { ...st.agents };
+    const loaded = { ...st.loaded };
+    const partial = { ...st.partial };
+    const remoteReadReceipts = { ...st.remoteReadReceipts };
+    for (const id of drop) {
+      if (!agents[id]) continue;
+      agents[id] = { ...agents[id], items: NO_ITEMS };
+      delete loaded[id];
+      delete partial[id];
+      // A receipt claims a loaded transcript, which this window no longer holds.
+      delete remoteReadReceipts[id];
+    }
+    return { agents, loaded, partial, remoteReadReceipts };
+  });
+}
+
+/** For tests: forget every holder and the recently viewed list. */
+export function resetChatItemHolders(): void {
+  itemHolders.clear();
+  recentlyViewed = [];
 }
 
 /**
@@ -1289,6 +1488,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           ...(remote && !refreshPending ? { remoteReadReceipts: { ...s.remoteReadReceipts, [agentId]: { revision: remoteRevision, snapshot: remoteSnapshot, sessionId: next.sessionId, live: remoteLive ?? null, state: remoteState, truncated: cut, displayRunId, nextBeforeSeq, historyBinding } } } : {}),
         };
       });
+      // Read for an agent no view holds now (a reconnect re-reading it): don't keep it.
+      releaseUnviewedChatItems();
       // A resume that arrived during the read needs that session's earlier
       // events too, not just the live session_started buffered above.
       if (refreshPending || (changedSession && buffered.some((e) => e.sessionId === next.sessionId && e.type === 'session_started' && e.data.resumed))) {
@@ -1305,15 +1506,23 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         return;
       }
       const prev = get().agents[event.agentId];
-      const next = reduceChatEvent(prev, event);
+      let next = reduceChatEvent(prev, event);
       if (next === prev) return;
       const changedSession = prev?.sessionId !== next.sessionId;
+      // An agent no view shows keeps its session only; its next view reads the transcript.
+      const released = itemReleaseOn && next.items.length > 0 && !keepsItems(event.agentId, next, false);
+      if (released) next = { ...next, items: NO_ITEMS };
       set((s) => ({
         agents: { ...s.agents, [event.agentId]: next },
+        ...(released && (s.loaded[event.agentId] || s.partial[event.agentId] || s.remoteReadReceipts[event.agentId]) ? {
+          loaded: Object.fromEntries(Object.entries(s.loaded).filter(([id]) => id !== event.agentId)),
+          partial: Object.fromEntries(Object.entries(s.partial).filter(([id]) => id !== event.agentId)),
+          remoteReadReceipts: Object.fromEntries(Object.entries(s.remoteReadReceipts).filter(([id]) => id !== event.agentId)),
+        } : {}),
         ...(remoteChatTarget(event.agentId) && event.type === 'session_started' ? { remoteReadReceipts: Object.fromEntries(Object.entries(s.remoteReadReceipts).filter(([id]) => id !== event.agentId)) } : {}),
         ...(changedSession && prev ? {
           partial: { ...s.partial, [event.agentId]: false },
-          loaded: { ...s.loaded, [event.agentId]: event.seq === 1 },
+          loaded: { ...s.loaded, [event.agentId]: !released && event.seq === 1 },
         } : {}),
       }));
       if (changedSession && event.type === 'session_started' && event.data.resumed) void get().loadTranscript(event.agentId);
@@ -1322,6 +1531,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     reset: (agentId) => {
       remoteTranscriptRevisions.delete(agentId);
       pendingLive.delete(agentId);
+      liveEventCounts.delete(agentId);
+      recentlyViewed = recentlyViewed.filter((id) => id !== agentId);
       set((s) => {
         const agents = { ...s.agents };
         const loading = { ...s.loading };

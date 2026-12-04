@@ -4,7 +4,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within, cleanup } 
 import type { Agent } from '../../../../shared/types';
 import type { ChatEvent } from '../../../../shared/chat';
 import { foldChatEvents, useChatStore, type ChatViewState } from '../../../stores/chatStore';
-import { CANVAS_TRANSCRIPT_TAIL, ChatView, ChatViewBody } from './ChatView';
+import { CHAT_TRANSCRIPT_TAIL, ChatView, ChatViewBody } from './ChatView';
 import { useChatDraftStore, useChatActions, type ChatActions } from './useChatSession';
 import { chatFixture, FEWER_CAPABILITIES, FIXTURE_AGENT_ID, PROFILES, type FixtureProvider } from './fixtures';
 import { useAgentDetailsStore } from '../details/detailsStore';
@@ -1318,7 +1318,7 @@ describe('ChatView (store-bound)', () => {
     vi.mocked(window.clubhouse.chat).readTranscript = read;
     const first = await renderSettled(<ChatView agent={agent} context="canvas" />);
     await screen.findByTestId('chat-turn-footer');
-    expect(read).toHaveBeenCalledWith(FIXTURE_AGENT_ID, CANVAS_TRANSCRIPT_TAIL);
+    expect(read).toHaveBeenCalledWith(FIXTURE_AGENT_ID, CHAT_TRANSCRIPT_TAIL);
     first.unmount();
     await renderSettled(<ChatView agent={agent} context="canvas" />);
     expect(screen.getByTestId('chat-turn-footer')).toBeInTheDocument();
@@ -1333,7 +1333,7 @@ describe('ChatView (store-bound)', () => {
     // The agent is running: its latest event reaches this window before any view mounts.
     act(() => { useChatStore.getState().applyEvent(events[events.length - 1]); });
     await renderSettled(<ChatView agent={agent} />);
-    await waitFor(() => expect(read).toHaveBeenCalledWith(FIXTURE_AGENT_ID, undefined));
+    await waitFor(() => expect(read).toHaveBeenCalledWith(FIXTURE_AGENT_ID, CHAT_TRANSCRIPT_TAIL));
     await screen.findByTestId('chat-turn-footer');
     expect(useChatStore.getState().agents[FIXTURE_AGENT_ID].items.length).toBe(foldChatEvents(undefined, FIXTURE_AGENT_ID, events).items.length);
   });
@@ -1402,14 +1402,17 @@ describe('ChatView (store-bound)', () => {
     await waitFor(() => expect(screen.queryByTestId('chat-show-earlier')).not.toBeInTheDocument());
   });
 
-  it('a main view reloads the whole history over state that came from a tail', async () => {
+  it('a main view keeps state that came from a tail, and Show earlier reads the whole history (#4463)', async () => {
     const read = vi.fn(async () => chatFixture('claude', 'conversation'));
     vi.mocked(window.clubhouse.chat).readTranscript = read;
-    await act(async () => { useChatStore.setState({ partial: { [FIXTURE_AGENT_ID]: true } }); });
     await act(async () => { await useChatStore.getState().loadTranscript(FIXTURE_AGENT_ID, 3); });
+    expect(useChatStore.getState().partial[FIXTURE_AGENT_ID]).toBe(true);
     read.mockClear();
     await renderSettled(<ChatView agent={agent} />);
+    fireEvent.click(await screen.findByTestId('chat-show-earlier'));
     await waitFor(() => expect(read).toHaveBeenCalledWith(FIXTURE_AGENT_ID, undefined));
+    expect(read).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId('chat-show-earlier')).not.toBeInTheDocument());
   });
 
   it('disables an approval in every view while one view\'s answer is in flight, and sends it once', async () => {
@@ -1435,7 +1438,7 @@ describe('ChatView (store-bound)', () => {
     vi.mocked(window.clubhouse.chat).readTranscript = vi.fn(async () => events);
     await renderSettled(<ChatView agent={agent} />);
     await screen.findByTestId('chat-permission');
-    expect(window.clubhouse.chat.readTranscript).toHaveBeenCalledWith(FIXTURE_AGENT_ID, undefined);
+    expect(window.clubhouse.chat.readTranscript).toHaveBeenCalledWith(FIXTURE_AGENT_ID, CHAT_TRANSCRIPT_TAIL);
     act(() => { useChatStore.getState().applyEvent(live); });
     expect(screen.getByTestId('pane-status')).toHaveTextContent('Needs you');
   });
