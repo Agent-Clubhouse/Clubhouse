@@ -1017,7 +1017,7 @@ describe('ChatView composer', () => {
   it('shows the model, effort and level', () => {
     renderFixture('claude', 'conversation');
     expect(screen.getByTestId('chat-model-pill')).toHaveTextContent('Opus 5.5');
-    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('High effort');
+    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('High');
     expect(screen.getByTestId('chat-level-pill')).toHaveTextContent('Ask first');
   });
 
@@ -1891,7 +1891,7 @@ describe('context beside model and effort (#2790)', () => {
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => ({ id: FIXTURE_AGENT_ID, contextWindow: '500000' })) as never;
     const state = { ...fold(chatFixture('claude', 'conversation')), contextLimits: { effectiveTokens: 300000, compactAtTokens: null, reservedTokens: null } };
     renderState(state);
-    await waitFor(() => expect(screen.getByTestId('chat-model-pill').getAttribute('title')).toContain('Context 300K. Next start: 500K'));
+    await waitFor(() => expect(screen.getByTestId('chat-model-pill').getAttribute('title')).toContain('Context 300K. Next start 500K'));
     expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/work/p', FIXTURE_AGENT_ID);
     // Not managed: its Settings page locks context while it runs, so no link that leads nowhere.
     fireEvent.click(screen.getByTestId('chat-model-pill'));
@@ -1903,12 +1903,12 @@ describe('context beside model and effort (#2790)', () => {
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => ({ id: FIXTURE_AGENT_ID, managed: true, contextWindow: '500000' })) as never;
     const state = { ...fold(chatFixture('claude', 'conversation')), contextLimits: { effectiveTokens: 300000, compactAtTokens: null, reservedTokens: null } };
     const { unmount } = renderState(state);
-    await waitFor(() => expect(screen.getByTestId('chat-model-pill').getAttribute('title')).toContain('Next start: 500K'));
+    await waitFor(() => expect(screen.getByTestId('chat-model-pill').getAttribute('title')).toContain('Next start 500K'));
     fireEvent.click(screen.getByTestId('chat-model-pill'));
     await waitFor(() => expect(screen.getByTestId('chat-model-menu-context-open')).toBeInTheDocument());
     unmount();
     render(<ChatViewBody agent={agent} state={state} actions={makeActions()} providerName="Provider" context="canvas" />);
-    await waitFor(() => expect(screen.getByTestId('chat-model-pill').getAttribute('title')).toContain('Next start: 500K'));
+    await waitFor(() => expect(screen.getByTestId('chat-model-pill').getAttribute('title')).toContain('Next start 500K'));
     fireEvent.click(screen.getByTestId('chat-model-pill'));
     expect(screen.queryByTestId('chat-model-menu-context-open')).toBeNull();
   });

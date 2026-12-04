@@ -33,7 +33,7 @@ describe('BehaviorChip (#3045)', () => {
     renderChip();
     const chip = screen.getByTestId('dispatcher-behavior-chip');
     expect(chip.textContent).toContain('Standard');
-    expect(chip.getAttribute('aria-label')).toBe('Behavior: Standard');
+    expect(chip.getAttribute('aria-label')).toBe('Behavior Standard');
     fireEvent.click(chip);
     const items = screen.getAllByRole('menuitemradio');
     expect(items.map((i) => i.textContent)).toEqual([
@@ -89,11 +89,11 @@ describe('BehaviorChip (#3045)', () => {
     expect(onChange).toHaveBeenCalledWith('light');
   });
 
-  it('shows the icon only when compact, with the level in its label', () => {
+  it('keeps the level readable alongside its icon when compact', () => {
     render(<BehaviorChip behavior={STANDARD} providerName="Claude Code" onChange={vi.fn()} onSetUpAuto={vi.fn()} compact />);
     const chip = screen.getByTestId('dispatcher-behavior-chip');
-    expect(chip.textContent).not.toContain('Standard');
-    expect(chip.getAttribute('aria-label')).toBe('Behavior: Standard');
+    expect(chip.textContent).toContain('Standard');
+    expect(chip.getAttribute('aria-label')).toBe('Behavior Standard');
   });
 });
 
@@ -123,7 +123,7 @@ describe('DispatcherBehaviorChip: in step with main', () => {
     const noMapping: DispatcherBehaviorState = { level: 'thorough', provider: 'claude-code', auto: { ready: false, code: 'no_valid_mapping' } };
     render(<BehaviorChip behavior={noMapping} providerName="Claude Code" onChange={vi.fn()} onSetUpAuto={vi.fn()} modelsByHand />);
     const chip = screen.getByTestId('dispatcher-behavior-chip');
-    expect(chip.getAttribute('aria-label')).toBe('Behavior: Thorough. Models chosen by you');
+    expect(chip.getAttribute('aria-label')).toBe('Behavior Thorough. Models chosen by you');
     fireEvent.click(chip);
     const items = screen.getAllByRole('menuitemradio').map((i) => i.textContent ?? '');
     expect(items).toEqual([

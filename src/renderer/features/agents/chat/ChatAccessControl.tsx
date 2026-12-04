@@ -1,3 +1,6 @@
+import { Button } from '../../../components/Button';
+import { CompactControlTrigger, ControlPopover, ControlDetails, ControlSelection, controlOptionClass, controlFieldClass } from './CompactControl';
+import { ShieldIcon } from './icons';
 import { useEffect, useRef, useState } from 'react';
 import type { Agent, DurableAgentConfig } from '../../../../shared/types';
 import { ACCESS_DESCRIPTIONS, accessLabel, accessLevelsFor, isAccessLevel, isLegacyFreeAgent, startableAccess, type AccessLevel } from '../../../../shared/agent-access';
@@ -24,6 +27,7 @@ export function ChatAccessControl(props: Props) {
 }
 
 function AccessControl({ agent, state, actions, disabled, path }: Props & { path?: string }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const address = parseNamespacedId(agent.id);
   const persistable = agent.kind === 'durable' && (!!path || !!address);
   const [scope, setScope] = useState<'persist' | 'session'>(persistable ? 'persist' : 'session');
@@ -75,12 +79,6 @@ function AccessControl({ agent, state, actions, disabled, path }: Props & { path
     return () => { alive.current = false; reads.current++; off?.(); };
     // The owner key retires the entire control on target/session/host changes.
   }, []);
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(false);
-    window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
-  }, [open]);
 
   const change = async (level: AccessLevel, persist = scope === 'persist') => {
     if (disabled || pending.current || !state.sessionId || persist && !saved) return;
@@ -135,32 +133,34 @@ function AccessControl({ agent, state, actions, disabled, path }: Props & { path
   const levels = PERMISSION_LEVELS.filter(l => l === state.level || choices.includes(l));
   const label = (value: AccessLevel | null) => value ? accessLabel(value) : 'Unknown';
   return <div className="relative max-w-full text-xs text-ctp-subtext1" data-testid="chat-access-control">
-    <button type="button" data-testid="chat-level-pill" aria-label="Access" aria-haspopup="dialog" aria-expanded={open}
+    <CompactControlTrigger ref={trigger} icon={<ShieldIcon />} data-testid="chat-level-pill" aria-label="Access" aria-haspopup="dialog" aria-expanded={open}
       disabled={disabled || !persistable && !choices.length} onClick={() => setOpen(v => !v)} title={`${scope === 'persist' ? 'Persist for this agent' : 'Just this session'}. Current session: ${label(state.level)}. Saved default: ${label(saved?.access ?? null)}.`}
-      className="h-[26px] px-2 rounded-md bg-surface-0 disabled:opacity-60 whitespace-nowrap">
-      {label(state.level)} <span className="text-ctp-overlay1">· Saved {label(saved?.access ?? null)}</span>
-    </button>
+      >{label(state.level)}</CompactControlTrigger>
     <span className="sr-only">{scope === 'persist' ? 'Persist for this agent' : 'Just this session'}. Current session: {label(state.level)}. Saved default: {label(saved?.access ?? null)}.</span>
-    {open && <div role="dialog" aria-label="Access scope" onMouseDown={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); } }} className="absolute bottom-9 left-0 w-[340px] max-w-[calc(100vw-24px)] rounded-lg border border-surface-1 bg-ctp-crust p-3 z-dropdown flex flex-col gap-2">
+    {open && <ControlPopover label="Access scope" summary={scope === 'persist' ? 'Save for wake and restart, and apply to this session where supported.' : `Just this session. The next start returns to ${label(saved?.access ?? null)}.`} trigger={trigger} onClose={() => setOpen(false)} busy={busy}>
       {/* Detailed feedback belongs in the overlay, not the fixed-height composer toolbar. */}
     {requested && <div role="status"><p>{saveNote}</p><p>{state.level === requested ? 'Session reports the requested Access.' : liveNote}</p></div>}
-      <label>Apply Access <select aria-label="Access scope" disabled={busy} value={scope} onChange={e => setScope(e.target.value as typeof scope)} className="bg-surface-0">
+      <label className="px-2 flex flex-col gap-1">Apply Access <select aria-label="Access scope" disabled={busy} value={scope} onChange={e => setScope(e.target.value as typeof scope)} className={controlFieldClass}>
         {persistable && <option value="persist">Persist for this agent</option>}
         <option value="session">Just this session</option>
       </select></label>
-      <p>{scope === 'persist' ? 'Save for wake and restart, and apply to this session where supported.' : `Temporary. The next start returns to ${label(saved?.access ?? null)}.`}</p>
-      {next && next !== saved?.access && <p>{saved?.remote ? `The host reports next-start Access: ${label(next)}. Saved default: ${label(saved.access)}.` : `In Chat with this CLI, the saved ${label(saved?.access ?? null)} level starts at ${label(next)}.`}</p>}
+
+      {next && next !== saved?.access && <p>{saved?.remote ? `The host reports next-start Access ${label(next)}. Saved default ${label(saved.access)}.` : `In Chat with this CLI, the saved ${label(saved?.access ?? null)} level starts at ${label(next)}.`}</p>}
       {!loaded && <p>Reading saved default…</p>}
       {loaded && !saved && agent.kind === 'durable' && <p>Saved default unavailable. Persistence is not confirmed.</p>}
+      <ControlDetails label="Saved and current Access"><p>Current session {label(state.level)}</p><p>Saved default {label(saved?.access ?? null)}</p>{requested && <p>Requested {label(requested)}</p>}</ControlDetails>
       <div role="menu" aria-label="Access levels">{levels.map(level => <button key={level} type="button" role="menuitemradio" aria-checked={scope === 'persist' ? saved?.access === level : state.level === level}
         disabled={busy || !choices.includes(level) || scope === 'persist' && !saved}
-        className="text-left rounded px-2 py-1 hover:bg-surface-0 disabled:opacity-50" aria-label={accessLabel(level)} aria-description={ACCESS_DESCRIPTIONS[level]} onClick={() => { void change(level); }}>
-          <span>{accessLabel(level)}</span>
+        className={controlOptionClass(scope === 'persist' ? saved?.access === level : state.level === level)} aria-label={accessLabel(level)} aria-description={ACCESS_DESCRIPTIONS[level]} onClick={() => { void change(level); }}>
+          <ControlSelection selected={scope === 'persist' ? saved?.access === level : state.level === level} /><span className="flex flex-col min-w-0"><span>{accessLabel(level)}</span>
           <span className="block text-xs text-ctp-overlay1">{ACCESS_DESCRIPTIONS[level]}</span>
           {state.levelNames?.[level] && <span className="block font-mono text-xs text-ctp-overlay0" data-testid={`chat-level-native-${level}`}>{state.levelNames[level]}</span>}
+          </span>
         </button>)}</div>
-      {requested && state.level !== requested && state.capabilities?.liveLevels.includes(requested) && <button type="button" disabled={busy} onClick={() => { void change(requested, false); }}>Apply to this session</button>}
-      <button type="button" disabled={busy} onClick={() => { void refresh(); }}>Read saved default</button>
-    </div>}
+      <div className="border-t border-surface-0 pt-1.5 flex flex-wrap gap-1">
+      {requested && state.level !== requested && state.capabilities?.liveLevels.includes(requested) && <Button kind="quiet" disabled={busy} onClick={() => { void change(requested, false); }}>Apply to this session</Button>}
+      <Button kind="quiet" disabled={busy} onClick={() => { void refresh(); }}>Read saved default</Button>
+      </div>
+    </ControlPopover>}
   </div>;
 }
