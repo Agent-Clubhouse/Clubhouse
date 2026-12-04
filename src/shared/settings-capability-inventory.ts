@@ -113,7 +113,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   ],
   "generatorContracts": [
     {"id":"managed-assets-templates","source":"src/shared/managed-agents-types.ts","owner":"managed-agents service","reason":"Parameterized parts/templates/configuration; classify generator contract, never runtime contents.","disposition":"pending-field-review"},
-    {"id":"asset-catalog","source":"src/shared/asset-catalog-types.ts","owner":"asset-catalog service","reason":"Revisioned managed assets and composition; specialized tool/approval joins pending.","disposition":"pending-field-review"},
+    {"id":"asset-catalog","source":"src/shared/asset-catalog-types.ts","owner":"asset-catalog service","reason":"Revisioned managed assets; specialized tool/approval joins pending.","disposition":"pending-field-review"},
     {"id":"builtin-plugin-manifests","source":"src/renderer/plugins/builtin/*/manifest.ts","owner":"built-in manifest contributes.settings","reason":"Repository-owned declarations only; manifests are pinned below. Declaration type/default/options drive controls; no runtime plugin values.","disposition":"generator-classified-capabilities-pending"},
     {"id":"third-party-plugin-settings","source":"src/shared/plugin-types.ts","owner":"PluginSettingDeclaration / SettingsAPI","reason":"Bounded declarative boolean/string/number/select/directory declarations plus custom SettingsPanel API. Never enumerate installed/private plugins. Generic MCP settings catalog does not expose plugin settings.","disposition":"generator-classified-capabilities-pending"}
   ],
@@ -296,7 +296,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/telemetry/settings-types.ts","sha256":"6b0cbc5dd298be4dfacfd761c176e00c240bb54bd720bb8f5ec07e1b9ae22571"},
     {"file":"src/shared/types.ts","sha256":"6ccaddd124cedaea271ceee8fe1fda3afaf955623147ffa3d2cf91986d7cbd10"},
     {"file":"src/shared/managed-agents-types.ts","sha256":"21725b4324d3f3c063c89e5f01b9001e881cad2cad128c47e572a7f16b2404f7"},
-    {"file":"src/shared/asset-catalog-types.ts","sha256":"7e407815c9b56d74d6dd4f8f65671ae106efe3d68b81e6101f4a8508c4d4b427"},
+    {"file":"src/shared/asset-catalog-types.ts","sha256":"6db909bc2ecb8b46426a0bf4ffaf55e0b722164fa9d0c8097bafa80af50ed957"},
     {"file":"src/main/services/managed-template-source.ts","sha256":"bda9cdb76700f1744259caf6c20f5699a39afbb66f80c4f19e211da50fbb0634"},
     {"file":"src/main/services/managed-settings.ts","sha256":"8018d4a89efd8e5d4eaad5b3311ce2aa85995c2d0c25e6da4cc8b602be37d286"},
     {"file":"src/main/ipc/settings-handlers.ts","sha256":"35210b78552ea701582d14573dfcae94849a434b9ae875c4c596ee584538d50d"}

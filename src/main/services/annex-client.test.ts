@@ -1,4 +1,4 @@
-import { canonicalHash } from './asset-catalog/planner';
+import { canonicalHash } from './asset-catalog/canonical-hash';
 import { createHash } from 'node:crypto';
 import { DESKTOP_HUMAN_ANSWER_COMMANDS, DESKTOP_REVIEWED_MUTATION_COMMANDS } from '../../shared/desktop-mobile-commands';
 import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';

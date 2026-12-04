@@ -17,7 +17,7 @@
  * changes, which apply at each one's next start. Nothing restarts.
  */
 import { redactSecretValues } from '../../telemetry/diag-redaction';
-import { canonicalHash } from '../asset-catalog/planner';
+import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { nameIssues } from '../asset-catalog/validation';
 import { appLog } from '../log-service';
 import { list as listProjects } from '../project-store';

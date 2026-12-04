@@ -20,7 +20,7 @@
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { redactSecretValues } from '../../telemetry/diag-redaction';
-import { canonicalHash } from '../asset-catalog/planner';
+import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { isCatalogId, MAX_BLOCK_BYTES, nameIssues, validatePayload } from '../asset-catalog/validation';
 import { isSameProject } from '../agent-config';
 import { appLog } from '../log-service';

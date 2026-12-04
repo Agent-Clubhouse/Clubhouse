@@ -19,7 +19,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import { composeInstructions } from '../asset-catalog/composer';
-import { canonicalHash } from '../asset-catalog/planner';
+import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { replaceManagedWildcards } from '../../../shared/wildcard-replacer';
 import { buildWildcardContext } from '../agent-wildcards';
 import { appLog } from '../log-service';
