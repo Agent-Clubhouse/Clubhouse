@@ -75,12 +75,6 @@ export const IPC = {
     COPY: 'legacy-defaults:copy',
     PREVIEW_COPY_NEW: 'legacy-defaults:preview-copy-new',
   },
-  CATALOG_SKILL_BUNDLE: {
-    LIST: 'catalog-skill-bundle:list',
-    READ: 'catalog-skill-bundle:read',
-    PREVIEW: 'catalog-skill-bundle:preview',
-    SAVE: 'catalog-skill-bundle:save',
-  },
   PTY: {
     SPAWN_SHELL: 'pty:spawn-shell',
     WRITE: 'pty:write',

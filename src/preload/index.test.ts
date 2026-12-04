@@ -41,7 +41,6 @@ import { plugin } from './plugin';
 import { marketplace } from './marketplace';
 import { file } from './file';
 import { agentSettings } from './agentSettings';
-import { skillBundle } from './skillBundle';
 import { managedAgents } from './managedAgents';
 import { legacyDefaults } from './legacyDefaults';
 import { pty } from './pty';
@@ -124,7 +123,6 @@ describe('preload IPC bridge', () => {
       agent,
       git,
       agentSettings,
-      skillBundle,
       managedAgents,
       legacyDefaults,
       file,

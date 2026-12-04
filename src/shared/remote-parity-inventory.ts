@@ -78,11 +78,6 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "legacy-defaults:preview-copy": legacy,
   "legacy-defaults:copy": legacy,
   "legacy-defaults:preview-copy-new": legacy,
-  // CATALOG_SKILL_BUNDLE
-  "catalog-skill-bundle:list": legacy,
-  "catalog-skill-bundle:read": legacy,
-  "catalog-skill-bundle:preview": legacy,
-  "catalog-skill-bundle:save": legacy,
   // PTY
   "pty:spawn-shell": legacy,
   "pty:write": legacy,
