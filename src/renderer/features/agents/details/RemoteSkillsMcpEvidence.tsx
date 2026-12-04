@@ -1,3 +1,4 @@
+import { EvidenceDisclosure } from './EvidenceDisclosure';
 /** Selected host display evidence only. No local inventories, probes or writes. */
 import type { ReactNode } from 'react';
 import type { RemoteDetailsCard, RemoteOutgoingWires } from '../../../../shared/remote-agent-details';
@@ -54,8 +55,10 @@ export function RemoteSkillsMcpEvidence({ card, setup, live, skills, evidence, c
       {!installed.length && !configuredSkills.length && !fallbackSkills?.length && <CardNote>Clubhouse skill installation and setup groups are not available in this host evidence. No empty inventory is inferred.</CardNote>}
       <Group title="CLI-reported skills">
         {report ? <>
+          <EvidenceDisclosure>
           <CardNote>Session snapshot. CLI-reported names do not prove a skill was used or executed. Filesystem scope and origin are not reported.</CardNote>
           <CardRow label="Source">Claude · system/init</CardRow><CardRow label="Session">{report.sessionId}</CardRow><CardRow label="Native session">{report.nativeSessionId}</CardRow><CardRow label="Reported">{new Date(report.reportedAt).toLocaleString()}</CardRow>
+          </EvidenceDisclosure>
           {report.names?.length ? <ul className="pr-3.5 pl-[33px] py-1 text-xs break-words" aria-label="CLI-reported skill names">{report.names.map((name, i) => <li key={i}>{name}</li>)}</ul> : <CardNote>{report.names ? 'Claude explicitly reported no skills in this snapshot.' : 'Skill names were not reported in this snapshot.'}</CardNote>}
         </> : <CardNote>{!sessionAvailable ? 'CLI evidence is unavailable until a current authorized session read succeeds.' : skills.supported ? 'No valid skills report for this session has arrived.' : 'This CLI does not report loaded skill names here.'}</CardNote>}
       </Group>
