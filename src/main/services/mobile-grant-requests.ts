@@ -151,8 +151,12 @@ export function grantSnapshotForPeer(rows: MobileGrantRequest[], viewer: {
   const phone = viewer.surface === 'mobile' || viewer.peer?.kind === 'phone' || viewer.sessionOnly;
   return { grantRequests: [...rows, ...(phone ? relay?.list() ?? [] : [])].map((row): MobileGrantRequest => {
     if (!requiresFullReview(row) || viewer.features?.includes(DELETE_REVIEW_MODE)) return row;
-    const { deleteReview: _deleteReview, importReview: _importReview, agentReview: _agentReview, details: _details, ...fallback } = row;
-    return { ...fallback, reviewUnavailable: true, reviewUnavailableReason: 'newer_client', summary: 'Review on a newer Clubhouse.', arguments: null, detail: null, reason: null, answers: [] };
+    const { deleteReview: _deleteReview, importReview: _importReview, agentReview: _agentReview, details: _details, reviewUnavailableReason: _reviewUnavailableReason, ...fallback } = row;
+    return { ...fallback, reviewUnavailable: true,
+      ...(hasSavePatchReview(row.deleteReview)
+        ? { reviewUnavailableReason: 'newer_client' as const, summary: 'Review on a newer Clubhouse.' }
+        : { summary: `Review the full request in Needs you on ${row.origin?.name ?? viewer.hostLabel}. It stays pending there until you answer.` }),
+      arguments: null, detail: null, reason: null, answers: [] };
   }) };
 }
 

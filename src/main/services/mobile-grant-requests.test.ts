@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { approvalFeatures } from '../../shared/approval-features';
 import { connectionApprovalInvolves, connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import { askFirst } from './clubhouse-mcp/ask-first';
 import { agentRegistry } from './agent-registry';
@@ -644,17 +645,51 @@ it('projects the entire import review and binds its metadata and full review tex
   expect(reviewApprovalView({ ...row, importReview: { ...importReview, commit: 'b'.repeat(40) } })?.canonical).not.toBe(reviewApprovalView(row)?.canonical);
 });
 
-it.each([4000, 4001])('negotiates complete plain call arguments at %i characters', async (length) => {
-  const recorded = recordGrantRequest('long-call', { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['group_project.manage'], where: 'batch', toolName: 'group_project.membership', argumentsText: 'x'.repeat(length) }, NOW);
+it.each([3999, 4000, 4001])('negotiates complete plain call arguments at %i characters', async (length) => {
+  const argumentsText = 'x'.repeat(length);
+  const recorded = recordGrantRequest('long-call', { kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['group_project.manage'], where: 'batch', toolName: 'group_project.membership', argumentsText, details: argumentsText }, NOW);
   if (!recorded.ok) throw new Error('not recorded');
   const row = buildMobileGrantRequests(places)[0];
   const viewer = { fingerprint: 'peer', sessionOnly: false, networkEnabled: true, hostLabel: 'Host' };
   const old = mobileGrants.grantSnapshotForPeer([row], viewer).grantRequests[0];
-  if (length > 4000) expect(old).toMatchObject({ reviewUnavailable: true, answers: [], arguments: null });
-  else expect(old).toEqual(row);
+  if (length > 4000) {
+    expect(old).toMatchObject({ reviewUnavailable: true, answers: [], arguments: null,
+      summary: 'Review the full request in Needs you on Host. It stays pending there until you answer.' });
+    expect(old).not.toHaveProperty('reviewUnavailableReason');
+  } else expect(old).toEqual(row);
   expect(mobileGrants.grantSnapshotForPeer([row], { ...viewer, features: ['delete-review-mode'] }).grantRequests).toEqual([row]);
   if (length > 4000) {
     await expect(withSettingsSurface('annex_desktop', 'peer', () => runGrantCommand(command(row.requestId, 'allow_once'), places, { viewer: 'peer', features: [], assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'review_unavailable' });
-    expect(peekGrantRequest(row.requestId)).not.toBeNull();
+    // The same request and complete review remain on the host, with no answer applied.
+    expect(peekGrantRequest(row.requestId)).toEqual(recorded.request);
+    expect(peekGrantRequest(row.requestId)?.details).toBe(argumentsText);
+    expect(mocks.audit).toEqual([]);
+    await expect(desktop(row.requestId, true)).resolves.toEqual({ ok: true });
+  } else {
+    await expect(withSettingsSurface('annex_desktop', 'peer', () => runGrantCommand(command(row.requestId, 'allow_once'), places, { viewer: 'peer', features: [], assertAuthorized: () => {} }))).resolves.toMatchObject({ answer: 'allow_once' });
   }
+  expect(peekGrantRequest(row.requestId)).toBeNull();
+  expect(mocks.audit).toMatchObject([{ kind: 'call', outcome: 'allowed', surface: length > 4000 ? 'ui' : 'annex_desktop' }]);
+});
+
+it.each([undefined, '', 'delete-review-mode-extra', ['delete-review-mode'], { feature: 'delete-review-mode' }])('keeps an oversized call pending for host review with an absent or malformed feature header: %j', async (header) => {
+  const requestId = callRequest('a1', '/p', NOW, { message: 'x'.repeat(4001) });
+  const row = buildMobileGrantRequests(places)[0];
+  const features = approvalFeatures(header);
+  expect(features).toEqual([]);
+  const viewer = { fingerprint: 'peer', sessionOnly: false, networkEnabled: true, hostLabel: 'Studio', features };
+  expect(mobileGrants.grantSnapshotForPeer([row], viewer).grantRequests[0]).toMatchObject({ answers: [], arguments: null,
+    summary: 'Review the full request in Needs you on Studio. It stays pending there until you answer.' });
+  await expect(withSettingsSurface('annex_desktop', 'peer', () => runGrantCommand(command(requestId, 'allow_once'), places, { viewer: 'peer', features, assertAuthorized: () => {} }))).rejects.toMatchObject({ code: 'review_unavailable' });
+  expect(peekGrantRequest(requestId)).not.toBeNull();
+  expect(mocks.audit).toEqual([]);
+});
+
+it('names the actual review host for an oversized plain call relayed to a legacy phone', () => {
+  callRequest('a1', '/p', NOW, { message: 'x'.repeat(4001) });
+  const row = { ...buildMobileGrantRequests(places)[0], origin: { machine: 'studio', name: 'Studio', requestId: 'actual' } };
+  setGrantRequestRelay({ list: () => [row], answer: vi.fn() });
+  const viewer = { fingerprint: 'phone', surface: 'mobile' as const, sessionOnly: false, networkEnabled: true, hostLabel: 'Laptop' };
+  expect(mobileGrants.grantSnapshotForPeer([], viewer).grantRequests[0]).toMatchObject({ answers: [],
+    summary: 'Review the full request in Needs you on Studio. It stays pending there until you answer.' });
 });
