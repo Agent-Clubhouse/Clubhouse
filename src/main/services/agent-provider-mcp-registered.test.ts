@@ -70,10 +70,40 @@ it.each(['registry-object', 'format', 'filename'] as const)('refuses original pr
     expect(source.publicationCurrent).toThrow(); await expect(source.replace(text('never'), () => {})).rejects.toThrow(); expect(await fs.readFile(file, 'utf8')).toBe(text('selected provider'));
   } finally { await source.close(); }
 });
-it('refuses Codex TOML at the native target with no JSON fallback or modification', async () => {
+const codexText = '# Preserve human comments\r\nmodel = "saved"\r\napproval_policy = "on-request"\r\n[mcp_servers.native]\r\ncommand = "inert" # trailing comment\r\nargs = [\'C:\\fixture\\tool.js\']\r\nfuture_date = 1979-05-27\r\n';
+async function codex() {
   row.orchestrator = 'codex-cli'; await fs.writeFile(primary, JSON.stringify([row])); clearAgentConfigCache();
-  await fs.mkdir(path.join(worktree, '.codex')); const toml = path.join(worktree, '.codex', 'config.toml'); await fs.writeFile(toml, '[mcp_servers.native]\ncommand = "inert"\n');
-  await expect(host().read(target, 'human', () => {})).rejects.toThrow('agent_provider_mcp_unsupported_format'); expect(await fs.readFile(toml, 'utf8')).toBe('[mcp_servers.native]\ncommand = "inert"\n');
+  file = path.join(worktree, '.codex', 'config.toml'); await fs.mkdir(path.dirname(file)); await fs.writeFile(file, codexText);
+}
+it('reads and reviews actual registered Codex TOML, saving only the requested native value and retaining every other byte', async () => {
+  await codex(); const service = host(), read = await service.read(target, 'human', () => {});
+  expect(read.data).toMatchObject({ provider: 'codex-cli', relative: '.codex/config.toml', content: codexText, missing: false, editable: true });
+  const content = codexText.replace('"inert"', '"human replacement"');
+  const review = await service.operations.admit('human', { target, revision: read.data.revision, content }, () => {});
+  expect(review.data.summary.content).toBe(content); expect(await fs.readFile(file, 'utf8')).toBe(codexText);
+  expect(await settled('human', review.data, service)).toMatchObject({ applied: true, result: { saved: true, created: false } });
+  expect(await fs.readFile(file, 'utf8')).toBe(content);
+});
+it.each(['syntax', 'mcp', 'unrelated', 'comment', 'new-field'] as const)('refuses Codex %s proposals at review without changing the primary', async kind => {
+  await codex(); const service = host(), read = await service.read(target, 'human', () => {});
+  const content = kind === 'syntax' ? codexText + 'PRIVATE_NAME = [' : kind === 'mcp' ? codexText.replace('"inert"', '3')
+    : kind === 'unrelated' ? codexText.replace('on-request', 'never') : kind === 'comment' ? codexText.replace('trailing comment', 'changed comment') : codexText + 'required = true\r\n';
+  const error = await service.operations.admit('human', { target, revision: read.data.revision, content }, () => {}).catch(value => value);
+  expect(String(error)).toBe('Error: agent_provider_mcp_invalid_toml'); expect(await fs.readFile(file, 'utf8')).toBe(codexText);
+});
+it('rejects an original Codex digest after a native edit, and an admitted change after later drift', async () => {
+  await codex(); const service = host(), read = await service.read(target, 'human', () => {}), content = codexText.replace('"inert"', '"next"');
+  await fs.writeFile(file, codexText.replace('"inert"', '"other"'));
+  await expect(service.operations.admit('human', { target, revision: read.data.revision, content }, () => {})).rejects.toThrow('agent_provider_mcp_stale');
+  const fresh = await service.read(target, 'human', () => {}), review = await service.operations.admit('human', { target, revision: fresh.data.revision, content }, () => {});
+  await fs.writeFile(file, codexText); expect(await settled('human', review.data, service)).toMatchObject({ applied: false, error: 'agent_provider_mcp_stale' });
+  expect(await fs.readFile(file, 'utf8')).toBe(codexText);
+});
+it('refuses missing and invalid original Codex TOML without creation or JSON fallback', async () => {
+  await codex(); await fs.rm(file); await expect(host().read(target, 'human', () => {})).rejects.toThrow('agent_provider_mcp_missing_file');
+  await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  await fs.writeFile(file, 'PRIVATE_NAME = ['); await expect(host().read(target, 'human', () => {})).rejects.toThrow('agent_provider_mcp_invalid_toml');
+  expect(await fs.readFile(file, 'utf8')).toBe('PRIVATE_NAME = [');
 });
 it('real equal-scalar human renewal retires publication and cannot reuse the old read under a fresh owner', async () => {
   const peer: AnnexPeer = { fingerprint: 'human', publicKey: 'synthetic', tlsCertificateFingerprint: 'same-pin', role: 'controller', kind: 'mobile', pairedAt: 'same-time', lastSeen: '', alias: 'Human', color: 'indigo', icon: 'phone' };

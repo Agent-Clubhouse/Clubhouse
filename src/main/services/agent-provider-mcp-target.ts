@@ -24,9 +24,9 @@ export async function captureAgentProviderMcpTarget(projectPath: string, agentId
   if (selected.selection.state !== 'ok' || !selected.provider) return fail();
   const provider = await resolveOrchestrator(project.path, agent.orchestrator);
   if (provider !== selected.provider || provider.id !== selected.selection.value) return fail();
-  const supported: Record<string, string> = { 'claude-code': '.mcp.json', 'copilot-cli': '.github/mcp.json', 'antigravity-cli': '.agents/mcp_config.json' };
+  const supported: Record<string, string> = { 'claude-code': '.mcp.json', 'copilot-cli': '.github/mcp.json', 'antigravity-cli': '.agents/mcp_config.json', 'codex-cli': '.codex/config.toml' };
   const conventions = JSON.stringify([provider.conventions.mcpConfigFile, provider.conventions.settingsFormat]);
-  if (!supported[provider.id] || provider.conventions.mcpConfigFile !== supported[provider.id] || provider.conventions.settingsFormat && provider.conventions.settingsFormat !== 'json') return fail('unsupported_format');
+  if (!supported[provider.id] || provider.conventions.mcpConfigFile !== supported[provider.id] || (provider.id === 'codex-cli' ? provider.conventions.settingsFormat !== 'toml' : provider.conventions.settingsFormat && provider.conventions.settingsFormat !== 'json')) return fail('unsupported_format');
   const registration = await readDurableRegistrationLease(project.path, agent.id, agent.createdAt); if (!registration) return fail();
   let active = true;
   const publicationCurrent = () => {

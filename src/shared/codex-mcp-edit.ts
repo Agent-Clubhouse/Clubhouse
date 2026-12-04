@@ -131,3 +131,18 @@ export function planCodexMcpEdits(raw: string) {
     return next;
   } };
 }
+
+/** Accept a reviewed full-text proposal only when the local value planner can produce
+ * those exact bytes. Unrelated keys, whitespace and comments remain immutable.
+ */
+export function validateCodexMcpReplacement(original: string, next: string): void {
+  const before = planCodexMcpEdits(original), after = planCodexMcpEdits(next);
+  const proposed = new Map(after.values.map(value => [value.id, value]));
+  const changes: CodexMcpValueChange[] = [];
+  for (const value of before.values) {
+    const replacement = proposed.get(value.id);
+    if (!replacement) return fail('unsupported');
+    if (replacement.value !== value.value) changes.push({ id: value.id, value: replacement.value });
+  }
+  if (before.apply(changes) !== next) return fail('unsupported');
+}

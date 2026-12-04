@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { planCodexMcpEdits } from './codex-mcp-edit';
+import { planCodexMcpEdits, validateCodexMcpReplacement } from './codex-mcp-edit';
 const id = (...path: string[]) => JSON.stringify(['mcp_servers', ...path]);
 const realWorld = `# Human setup 😀; preserve all text\nmodel = "saved"\napproval_policy = "on-request" # security is immutable\nmcp_servers.dotted.command = 'node'\n[profiles.work]\nmodel = "profile-model"\n[mcp_servers."tool.with.dot"]\ncommand = 'old command' # keep inline comment\nargs = ["--flag", "☃"]\nenabled = true\nfuture = { nested = [1, 2], date = 1979-05-27, huge = 9223372036854775807 }\n[mcp_servers."tool.with.dot".env]\n"SPACE.KEY" = 'old env' # env comment\n[features]\ncomputer_use = false\n[mcp_servers.http]\nurl = "https://example.test/mcp"\nhttp_headers = { "X-Trace" = 'old header' }\n[mcp_servers.http.auth]\nfuture_secret = 'unknown native'\n[[mcp_servers.http.future_array]]\nvalue = "keep all unknown text"\n`;
 it.each(['\n', '\r\n'])('splices only existing value tokens in a real-world-shaped %j document', eol => {
@@ -81,4 +81,12 @@ it.each(["'''new\nline\n'''", '"""new\nline\n"""', '"new\\r\\nline\\r\\n"'])('ac
 it('allows byte-identical no-op tokens with existing CRLF array whitespace without introducing CR', () => {
   const raw = '[mcp_servers.s]\r\ncommand="node"\r\nargs=[\r\n "one",\r\n "two"\r\n]\r\n';
   const plan = planCodexMcpEdits(raw); expect(plan.apply(plan.values.map(value => ({ id: value.id, value: value.value })))).toBe(raw);
+});
+
+it('accepts only full-text proposals reproducible by the local planner, preserving native values and comments', () => {
+  const next = realWorld.replace("'old command'", '"approved"');
+  expect(() => validateCodexMcpReplacement(realWorld, next)).not.toThrow();
+  for (const proposed of [next.replace('on-request', 'never'), next.replace('# keep inline comment', '# replaced comment'), next + '# new comment\n', next + '[mcp_servers.new]\ncommand="new"\n']) {
+    expect(() => validateCodexMcpReplacement(realWorld, proposed)).toThrow();
+  }
 });

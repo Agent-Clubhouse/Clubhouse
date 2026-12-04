@@ -76,6 +76,8 @@ function reasonText(code?: string): string {
   if (code === 'agent_provider_skills_read_retired' || code === 'agent_provider_skills_transport_retired') return ' because the original host or document connection changed';
   if (code === 'agent_provider_mcp_too_large') return ' because this definition is too large to edit remotely; edit it on that computer';
   if (code === 'agent_provider_mcp_linked_file') return ' because this editor refuses symbolic and hard links; edit it on that computer';
+  if (code === 'agent_provider_mcp_invalid_toml') return ' because only valid edits to existing Codex MCP values are supported; keep unrelated settings, comments and formatting unchanged';
+  if (code === 'agent_provider_mcp_missing_file') return ' because the Codex TOML file must already exist, as in the local editor';
   if (code === 'agent_provider_mcp_invalid_json') return ' because the replacement is not a valid MCP JSON definition';
   if (code === 'agent_provider_mcp_read_retired' || code === 'agent_provider_mcp_transport_retired') return ' because the original host or document connection changed';
   if (code === 'agent_permissions_too_large') return ' because the complete rules exceed the transport limit; edit them on that computer';

@@ -1,9 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { textareaClass } from './agentSettingsUi';
 import { Button } from '../../components/Button';
 import { isAgentProviderMcpText } from '../../../shared/remote-agent-provider-mcp';
 import { isAgentProviderMcpView, type AgentProviderMcpTarget, type LocalAgentProviderMcpView, type LocalAgentProviderMcpChange,
   type AgentProviderMcpAdmission, type AgentProviderMcpReceipt } from '../../../shared/remote-agent-provider-mcp';
+import { validateCodexMcpReplacement } from '../../../shared/codex-mcp-edit';
+import { diffTexts } from './chat/view-model';
 import { parseMcpJson } from '../../../shared/mcp-config';
 import type { Agent } from '../../../shared/types';
 import { parseNamespacedId } from '../../stores/remoteProjectStore';
@@ -41,8 +43,10 @@ export function RemoteAgentProviderMcpDraft({ source, scopeId, active, busy = fa
   const [draft, setDraft] = useState<{ token: symbol; content: string }>();
   // A new read/lifetime never renders the previous owner's draft, even before layout cleanup.
   const content = draft?.token === token ? draft.content : source.content;
-  let jsonValid = true; try { parseMcpJson(content); } catch { jsonValid = false; /* telemetry-exempt: parser may contain private server values. */ }
+  const codex = source.provider === 'codex-cli';
+  let jsonValid = true; try { if (codex) validateCodexMcpReplacement(source.content, content); else parseMcpJson(content); } catch { jsonValid = false; /* telemetry-exempt: parser may contain private server values. */ }
   const dirty = content !== source.content, fits = isAgentProviderMcpText(content), valid = fits && jsonValid;
+  const diff = useMemo(() => codex && dirty && valid ? diffTexts(source.content, content) : [], [codex, dirty, valid, source.content, content]);
   const editable = active && source.editable && !busy;
   useLayoutEffect(() => {
     setDraft(undefined); onDirty(false);
@@ -59,15 +63,19 @@ export function RemoteAgentProviderMcpDraft({ source, scopeId, active, busy = fa
     {source.missing && <p className="text-xs text-ctp-subtext0">No provider-local file exists. This is the local empty default; saving creates the file and any missing parent folder. A local file takes precedence over inherited project defaults, even when its server map is empty.</p>}
     {source.warning && <p role="status" className="text-xs text-ctp-subtext0">{source.warning}</p>}
     <p className="text-xs text-ctp-subtext0">This edits the selected provider’s file for its next start. It does not show whether servers are loaded or connected, probe them, or start them.</p>
-    <label htmlFor="remote-agent-provider-mcp" className="text-xs text-ctp-subtext1">MCP JSON</label>
+    <label htmlFor="remote-agent-provider-mcp" className="text-xs text-ctp-subtext1">{codex ? 'MCP TOML' : 'MCP JSON'}</label>
     <textarea id="remote-agent-provider-mcp" className={`${textareaClass} min-h-80 w-full font-mono`} spellCheck={false} value={content} disabled={!editable}
       onChange={event => {
-        const next = event.target.value;
+        // Textareas normalize line endings. Retain a native CRLF document's convention.
+        const next = codex && source.content.includes('\r\n') && !source.content.replace(/\r\n/g, '').includes('\n')
+          ? event.target.value.replace(/\r?\n/g, '\r\n') : event.target.value;
         if (!editable || owner.current.token !== token) return;
         setDraft({ token, content: next }); onDirty(next !== source.content);
       }} />
+    {codex && <p className="text-xs text-ctp-subtext0">Edit existing MCP values only. Keep unrelated settings, comments and formatting unchanged, as in the local Codex editor.</p>}
+    {codex && dirty && valid && <section aria-label="Review MCP changes"><p className="text-xs text-ctp-subtext0">Review these changes before saving on the host.</p><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs font-mono">{diff.map(line => `${line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '} ${line.text}`).join('\n')}</pre></section>}
     {!source.editable && <p className="text-xs text-ctp-subtext0">The host currently locks MCP definition editing.</p>}
-    {!valid && <p role="alert">{!fits ? 'This definition is too large to edit remotely; edit it on that computer. The draft has not been shortened.' : 'Enter a valid MCP JSON definition before saving. The original text is available for repair.'}</p>}
+    {!valid && <p role="alert">{!fits ? 'This definition is too large to edit remotely; edit it on that computer. The draft has not been shortened.' : codex ? 'Enter valid Codex MCP TOML. Only existing MCP values may change; keep all other text unchanged.' : 'Enter a valid MCP JSON definition before saving. The original text is available for repair.'}</p>}
     <div className="flex gap-2">
       <Button disabled={!editable || !dirty || !valid} onClick={() => {
         if (editable && dirty && valid && owner.current.token === token) onSave(content, source.revision);
@@ -142,7 +150,7 @@ export function AgentProviderMcpField({ host, target, generation, connected, dis
         if (selected) setBlockedToken(t);
         if (selected || code === 'agent_provider_mcp_too_large' || code === 'agent_provider_mcp_linked_file') setError({ token: t, value: code === 'agent_provider_mcp_too_large' ? 'This definition is too large to edit remotely; edit it on that computer.'
           : code === 'agent_provider_mcp_linked_file' ? 'This MCP definition is a symbolic or hard link. This remote editor refuses linked files; edit it on that computer.'
-          : selected ? 'MCP JSON could not be read again. Your draft is still here.' : 'The selected host cannot share this provider-local JSON definition. No local file was substituted.' });
+          : selected ? 'MCP definition could not be read again. Your draft is still here.' : 'The selected host cannot share this provider-local definition. No local file was substituted.' });
       }
     }
   };
@@ -187,9 +195,9 @@ export function AgentProviderMcpField({ host, target, generation, connected, dis
     } finally { if (live(t)) { setBusyToken(undefined); onBusy(false); } }
   };
   return <section aria-label="Host MCP definition" className="space-y-3 mt-5">
-    <h3 className="text-sm font-medium">MCP JSON on the host</h3>
+    <h3 className="text-sm font-medium">MCP definition on the host</h3>
     {!connected ? <p className="text-xs text-ctp-subtext0">Reconnect and read MCP definition from the selected host.</p>
-      : !selected ? <p className="text-xs text-ctp-subtext0">{failedToken === token ? 'The complete MCP definition is unavailable for this host or agent. Only provider-local JSON definitions for ordinary agents are supported here. Linked files must be edited on that computer.' : 'Reading the complete MCP definition from the host…'}</p> : null}
+      : !selected ? <p className="text-xs text-ctp-subtext0">{failedToken === token ? 'The complete MCP definition is unavailable for this host or agent. Only provider-local JSON and existing Codex MCP TOML definitions for ordinary agents are supported here. Linked files must be edited on that computer.' : 'Reading the complete MCP definition from the host…'}</p> : null}
     {selected && connected && <RemoteAgentProviderMcpDraft key={selected.serial} source={selected.data}
       scopeId={identity} active={live(token)} busy={busy || disabled || pending || blockedToken === token} onDirty={value => { setDirty(value); onDirty(value); }} onSave={(content, revision) => { void apply(content, revision); }} />}
     {selected && blockedToken === token && !pending && !busy && <p className="text-xs text-ctp-subtext0">Read current MCP definition before choosing another change.</p>}
