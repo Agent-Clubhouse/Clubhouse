@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'crypto';
 import { win32 as path } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { WindowsStagedFileIO, type NativeWindowsStat, type NativeWindowsSyscalls } from './windows-staged-file-io';
+import { WindowsStagedFileIO, windowsSaveError, type NativeWindowsStat, type NativeWindowsSyscalls } from './windows-staged-file-io';
 import type { WindowsSaveOpen, WindowsSaveSecurity, WindowsSaveTimes } from './windows-staged-save-metadata';
 import { StagedFileSaves } from './annex-staged-file-saves';
 import { fileVersion } from './annex-file-identity';
@@ -10,6 +10,10 @@ import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/anne
 interface Node { id: string; kind: 'file' | 'directory'; bytes: Buffer; revision: number; times: WindowsSaveTimes; attributes: number; links: number; security: WindowsSaveSecurity; streams: string[]; }
 const securityCopy = (s: WindowsSaveSecurity): WindowsSaveSecurity => ({ ...s, owner: Buffer.from(s.owner), group: Buffer.from(s.group), dacl: s.dacl && Buffer.from(s.dacl), sacl: s.sacl && Buffer.from(s.sacl) });
 const denied = (code: string): never => { throw Object.assign(new Error(code), { code }); };
+it('keeps the native absent-DACL refusal specific without exposing other native diagnostics', () => {
+  expect(windowsSaveError(Object.assign(new Error('security_absent_acl'), { code: 'ENOTSUP' })).code).toBe('unsupported_windows_absent_dacl');
+  expect(windowsSaveError(Object.assign(new Error('security_absent_acl_PRIVATE-SID-ACL-BYTES'), { code: 'ENOTSUP' })).message).toBe('unsupported_windows_native_filesystem');
+});
 class FakeKernel implements NativeWindowsSyscalls {
   nodes = new Map<string, Node>(); handles = new Map<number, { name: string; node: Node; exclusive: boolean; access: WindowsSaveOpen['access']; deleted?: string }>();
   serial = 1; publications = 0; hook?: (operation: string, name: string) => void;
@@ -109,6 +113,16 @@ describe('Windows native IO and shared journal with a portable handle fake', () 
     const session = await begin(); await upload(session);
     sys.hook = op => { if (op === 'setSecurity') denied('EACCES'); };
     await expect(call({ op: 'saveCommit', session })).rejects.toThrow('unsupported_windows_metadata_restore_failed'); expect(sys.nodes.get(target)!.bytes).toEqual(original); expect(sys.publications).toBe(0);
+  });
+  it('returns the specific absent-DACL refusal as failed before publication and retires the stage lease', async () => {
+    const before = securityCopy(sys.nodes.get(target)!.security), session = await begin(); await upload(session);
+    const stage = `C:\\project\\.clubhouse-save-${session}\\content`;
+    sys.hook = operation => { if (operation === 'setSecurity') throw Object.assign(new Error('security_absent_acl'), { code: 'ENOTSUP' }); };
+    await expect(call({ op: 'saveCommit', session })).rejects.toMatchObject({ code: 'unsupported_windows_absent_dacl' });
+    expect(await call({ op: 'saveStatus', session })).toMatchObject({ state: 'failed', reason: 'unsupported_windows_absent_dacl' });
+    expect(sys.nodes.get(target)!.bytes).toEqual(original); expect(sys.nodes.get(target)!.security).toEqual(before);
+    expect(sys.publications).toBe(0); expect(sys.handles.size).toBe(0); expect(sys.nodes.has(stage)).toBe(false);
+    expect(() => sys.competingOpen(target, 'read')).not.toThrow();
   });
   it('refuses native-only drift independently of the wire millisecond version', async () => {
     const session = await begin(); await upload(session); sys.nodes.get(target)!.revision++;

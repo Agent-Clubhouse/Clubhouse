@@ -5,12 +5,23 @@ import * as os from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { test, expect, type ReverseDesktops } from './reverse-desktops';
-import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest } from '../../src/shared/annex-files';
+import { ANNEX_FILE_LIMITS as LIMIT, WINDOWS_METADATA_RESTORE_MISMATCH, windowsMetadataRestoreDiagnostic, type RemoteFileRequest } from '../../src/shared/annex-files';
 
 test.setTimeout(180_000);
 // Match #4307's ordinary user-profile inheritance for hosted Windows success.
 if (process.platform === 'win32') test.use({ reverseScratchRoot: os.tmpdir() });
 test.skip(process.platform === 'darwin', 'Hosted Linux and Windows native save coverage');
+
+async function windowsSecurityFingerprint(target: string): Promise<string> {
+  // Compare visible security without putting descriptor bytes, SIDs or paths in assertions.
+  const command = "$ErrorActionPreference='Stop';[Console]::InputEncoding=[Text.Encoding]::UTF8;$p=[Console]::In.ReadToEnd();$acl=Get-Acl -LiteralPath $p;[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($acl.GetSecurityDescriptorBinaryForm()))";
+  const pending = promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command]);
+  pending.child.stdin!.end(target);
+  const result = await pending.catch(() => { throw new Error('Windows visible-security snapshot failed'); });
+  const fingerprint = result.stdout.trim();
+  expect(/^[A-Za-z0-9+/]{43}=$/.test(fingerprint), 'Windows security snapshot must be a SHA-256 fingerprint').toBe(true);
+  return fingerprint;
+}
 
 async function saveLargeFile(reverse: ReverseDesktops, protectedParent = false) {
   const [caller, receiver] = reverse.directions[0];
@@ -23,6 +34,7 @@ async function saveLargeFile(reverse: ReverseDesktops, protectedParent = false) 
   const target = path.join(saveDirectory, 'large-save.txt');
   const original = Buffer.from('original target\n');
   await fs.writeFile(target, original);
+  const securityBefore = protectedParent ? await windowsSecurityFingerprint(target) : undefined;
   const request = (request: RemoteFileRequest) => caller.app.window.evaluate(
     ({ machine, projectId, request }) => window.clubhouse.annexClient.fileOperation(machine, projectId, request),
     { machine: receiver.fingerprint, projectId: receiver.projectId, request },
@@ -46,15 +58,32 @@ async function saveLargeFile(reverse: ReverseDesktops, protectedParent = false) 
     expect(await request({ ...base, op: 'saveChunk', offset, data: chunk.toString('base64') }))
       .toMatchObject({ state: 'receiving', offset: offset + chunk.length });
   }
+  const commit = () => request({ ...base, op: 'saveCommit' }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+    const reason = new RegExp(`${WINDOWS_METADATA_RESTORE_MISMATCH}_[A-Za-z0-9_\\[\\]=,>]+`).exec(message)?.[0];
+    const diagnostic = reason && windowsMetadataRestoreDiagnostic(reason);
+    if (diagnostic) {
+      const detail = `field=${diagnostic.field}${diagnostic.controlDiff ? ` control=${diagnostic.controlDiff}` : ''}`;
+      // Also put the bounded diff in the failure itself, so one normal CI run is diagnostic.
+      console.log(`[windows-large-save] metadata restore mismatch ${detail}`);
+      throw new Error(reason);
+    }
+    throw error;
+  });
   if (protectedParent) {
-    // #4339: inherited file security under a protected parent currently fails
-    // exact native metadata restoration. Flip this assertion deliberately when fixed.
-    await expect(request({ ...base, op: 'saveCommit' })).rejects.toThrow('unsupported_windows_metadata_restore_mismatch');
+    const namedControlRefusal = new RegExp(`${WINDOWS_METADATA_RESTORE_MISMATCH}_control\\[`);
+    await expect(commit().catch((error: unknown) => {
+      const diagnostic = error instanceof Error && windowsMetadataRestoreDiagnostic(error.message);
+      expect(diagnostic && diagnostic.field).toBe('control');
+      expect(diagnostic && diagnostic.controlDiff).toBeTruthy();
+      throw error;
+    })).rejects.toThrow(namedControlRefusal);
+    expect(await windowsSecurityFingerprint(target) === securityBefore, 'Refused save must preserve visible permissions and control flags exactly').toBe(true);
     expect(await fs.readFile(target)).toEqual(original);
     expect(await fs.readdir(saveDirectory)).toEqual(['large-save.txt']);
     return;
   }
-  expect(await request({ ...base, op: 'saveCommit' })).toMatchObject({ state: 'committed', offset: bytes.length });
+  expect(await commit()).toMatchObject({ state: 'committed', offset: bytes.length });
   const received = await fs.readFile(target);
   expect(received).toEqual(bytes);
   expect((await fs.stat(target)).size).toBe(bytes.length);
@@ -82,7 +111,7 @@ test('paired desktops stage a large save and refuse an oversized manifest withou
 
 test.describe('Windows protected-parent metadata regression', () => {
   test.skip(process.platform !== 'win32', 'Windows protected-parent metadata regression');
-  test('refuses inherited metadata under a protected parent (#4339)', async ({ reverse }) => {
+  test('names the control-bit refusal under a protected parent and preserves the original (#4339)', async ({ reverse }) => {
     await saveLargeFile(reverse, true);
   });
 });
