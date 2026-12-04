@@ -57,6 +57,33 @@ describe('selected session host admission', () => {
     await expect(listAgentResumeSessions(project, 'a', authorized, 'claude-code')).resolves.toEqual([expect.objectContaining({ friendlyName: 'Chosen work', blocked: true })]);
     await expect(listAgentResumeSessions(project, 'a', authorized, 'codex-cli')).rejects.toMatchObject({ code: 'provider_changed' });
   });
+  it.each(['before', 'during'] as const)('lists verified saved sessions when the mutable cache is unloaded %s the read', async when => {
+    const peek = vi.mocked(config.peekCachedDurableConfig), original = peek.getMockImplementation()!;
+    const unload = () => { peek.mockReturnValue(null); };
+    if (when === 'before') unload(); else s.onList = unload;
+    try {
+      await expect(listAgentResumeSessions(project, 'a', authorized, 'claude-code'))
+        .resolves.toEqual([expect.objectContaining({ sessionId: 'selected' })]);
+    } finally { peek.mockImplementation(original); }
+  });
+  it('refuses a saved-settings change while canonical session rows are read', async () => {
+    s.onList = () => { s.config.model = 'changed'; };
+    await expect(listAgentResumeSessions(project, 'a', authorized, 'claude-code')).rejects.toMatchObject({ code: 'stale_state' });
+    expect(config.addSessionEntry).not.toHaveBeenCalled(); expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('rechecks authority after verifying the saved session-list settings', async () => {
+    const read = vi.mocked(config.getDurableConfig), original = read.getMockImplementation()!;
+    let reads = 0;
+    read.mockImplementation(async (...args) => {
+      const value = await original(...args);
+      if (++reads === 2) s.authorized = false;
+      return value;
+    });
+    try {
+      await expect(listAgentResumeSessions(project, 'a', authorized, 'claude-code')).rejects.toThrow('Host access revoked');
+    } finally { read.mockImplementation(original); }
+    expect(system.listSessions).not.toHaveBeenCalled(); expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
   it.each(['missing', 'unverified', 'cross-provider', 'running', 'capture-failed', 'stopping', 'policy'] as const)('refuses %s before writing or starting', async (mode) => {
     if (mode === 'missing') s.member = false;
     if (mode === 'unverified') s.native = false;
