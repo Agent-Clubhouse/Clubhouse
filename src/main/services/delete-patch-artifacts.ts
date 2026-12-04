@@ -44,6 +44,8 @@ interface Options {
   inspectDirectory?: (directory: string) => Promise<void>;
   /** Injection for inert durability-failure fixtures. */
   syncDirectory?: (directory: string) => Promise<void>;
+  /** Smaller capacity limits for fixtures; production uses DELETE_PATCH_LIMITS. */
+  limits?: Partial<Pick<typeof DELETE_PATCH_LIMITS, 'artifactBytes' | 'diskBytes' | 'artifacts'>>;
 }
 const sha = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -57,6 +59,7 @@ export class DeletePatchArtifacts {
   private readonly records = new Map<string, RecordState>();
   private readonly expired = new Map<string, { owner: string; epoch: string; intentId: string }>();
   private readonly root: string;
+  private readonly limits: Pick<typeof DELETE_PATCH_LIMITS, 'artifactBytes' | 'diskBytes' | 'artifacts'>;
   private tail: Promise<unknown> = Promise.resolve();
   private queued = 0;
   private initialized = false;
@@ -71,6 +74,7 @@ export class DeletePatchArtifacts {
   constructor(private readonly options: Options) {
     if (!path.isAbsolute(options.root)) fail('invalid_artifact_root');
     this.root = path.resolve(options.root);
+    this.limits = { artifactBytes: DELETE_PATCH_LIMITS.artifactBytes, diskBytes: DELETE_PATCH_LIMITS.diskBytes, artifacts: DELETE_PATCH_LIMITS.artifacts, ...options.limits };
     if (instances.has(this.root)) fail('artifact_store_already_open');
     this.wallStarted = options.now?.() ?? Date.now();
     this.latestElapsed = options.monotonicNow?.() ?? performance.now();
@@ -216,7 +220,7 @@ export class DeletePatchArtifacts {
     this.rootIdentity = directoryIdentity(await fs.lstat(this.root));
     this.records.clear();
     const ids = await fs.readdir(this.root);
-    if (ids.length > DELETE_PATCH_LIMITS.artifacts || ids.some(id => !idPattern.test(id))) fail('artifact_storage_needs_attention');
+    if (ids.length > this.limits.artifacts || ids.some(id => !idPattern.test(id))) fail('artifact_storage_needs_attention');
     // Validate bounded records before trusting their byte accounting after restart.
     for (const id of ids) {
       await this.privateDirectory(this.directory(id));
@@ -243,14 +247,14 @@ export class DeletePatchArtifacts {
         r = parsed as RecordState;
       } finally { await handle.close(); }
       if (r.version !== 1 || r.id !== id || !digestPattern.test(r.owner) || !digestPattern.test(r.sha256)
-        || !Number.isSafeInteger(r.bytes) || r.bytes < 1 || r.bytes > DELETE_PATCH_LIMITS.artifactBytes
+        || !Number.isSafeInteger(r.bytes) || r.bytes < 1 || r.bytes > this.limits.artifactBytes
         || !Number.isSafeInteger(r.expiresAt) || r.expiresAt > this.now() + DELETE_PATCH_LIMITS.ttlMs
         || typeof r.directoryIdentity !== 'string' || r.directoryIdentity !== directoryIdentity(await fs.lstat(this.directory(id)))
         || !['reserved', 'available'].includes(r.state)) fail('artifact_storage_needs_attention');
       this.binding(r.binding);
       this.records.set(id, r);
     }
-    if ([...this.records.values()].reduce((sum, r) => sum + r.bytes, 0) > DELETE_PATCH_LIMITS.diskBytes) fail('artifact_storage_needs_attention');
+    if ([...this.records.values()].reduce((sum, r) => sum + r.bytes, 0) > this.limits.diskBytes) fail('artifact_storage_needs_attention');
     for (const r of this.records.values()) {
       if (r.state === 'reserved') { await this.remove(r.id, r.directoryIdentity); this.records.delete(r.id); }
       else if (r.expiresAt > this.now() && sha(await this.contents(r)) !== r.sha256) fail('artifact_content_changed');
@@ -261,7 +265,7 @@ export class DeletePatchArtifacts {
   private async expire() {
     for (const r of this.records.values()) if (r.expiresAt <= this.now()) {
       await this.remove(r.id, r.directoryIdentity); this.records.delete(r.id);
-      if (this.expired.size >= DELETE_PATCH_LIMITS.artifacts * 2) this.expired.delete(this.expired.keys().next().value!);
+      if (this.expired.size >= this.limits.artifacts * 2) this.expired.delete(this.expired.keys().next().value!);
       this.expired.set(r.id, { owner: r.owner, epoch: r.binding.operationEpoch, intentId: r.binding.intentId });
     }
     clearTimeout(this.timer);
@@ -290,7 +294,7 @@ export class DeletePatchArtifacts {
   async publish(owner: PatchArtifactOwner, binding: PatchArtifactBinding, bytes: Uint8Array, current: PatchArtifactAuthority): Promise<PatchArtifactReference> {
     current(); this.binding(binding);
     const ownerKey = this.ownerKey(owner);
-    if (!bytes.byteLength || bytes.byteLength > DELETE_PATCH_LIMITS.artifactBytes) fail('patch_too_large_or_empty');
+    if (!bytes.byteLength || bytes.byteLength > this.limits.artifactBytes) fail('patch_too_large_or_empty');
     // Detach caller-mutable input before the first await; one bounded copy per admitted call.
     if (this.queued) fail('artifact_publication_busy');
     const copy = Buffer.from(bytes);
@@ -305,8 +309,8 @@ export class DeletePatchArtifacts {
         if (!this.liveAtReturn(prior, current)) fail('artifact_expired');
         return this.reference(prior);
       }
-      if (this.records.size >= DELETE_PATCH_LIMITS.artifacts
-        || [...this.records.values()].reduce((sum, r) => sum + r.bytes, 0) + copy.length > DELETE_PATCH_LIMITS.diskBytes) fail('artifact_capacity');
+      if (this.records.size >= this.limits.artifacts
+        || [...this.records.values()].reduce((sum, r) => sum + r.bytes, 0) + copy.length > this.limits.diskBytes) fail('artifact_capacity');
       const r: RecordState = { version: 1, id: randomUUID(), owner: ownerKey, binding: pinnedBinding, state: 'reserved', bytes: copy.length,
         sha256: sha(copy), expiresAt: this.now() + DELETE_PATCH_LIMITS.ttlMs, directoryIdentity: '' };
       this.records.set(r.id, r);
