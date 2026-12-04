@@ -6,22 +6,12 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { test, expect, type ReverseDesktops } from './reverse-desktops';
 import { ANNEX_FILE_LIMITS as LIMIT, WINDOWS_METADATA_RESTORE_MISMATCH, windowsMetadataRestoreDiagnostic, type RemoteFileRequest } from '../../src/shared/annex-files';
+import { windowsSecurityFingerprint } from '../../test/windows-security-fingerprint';
 
 test.setTimeout(180_000);
 // Match #4307's ordinary user-profile inheritance for hosted Windows success.
 if (process.platform === 'win32') test.use({ reverseScratchRoot: os.tmpdir() });
 test.skip(process.platform === 'darwin', 'Hosted Linux and Windows native save coverage');
-
-async function windowsSecurityFingerprint(target: string): Promise<string> {
-  // Compare visible security without putting descriptor bytes, SIDs or paths in assertions.
-  const command = "$ErrorActionPreference='Stop';[Console]::InputEncoding=[Text.Encoding]::UTF8;$p=[Console]::In.ReadToEnd();$acl=Get-Acl -LiteralPath $p;[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($acl.GetSecurityDescriptorBinaryForm()))";
-  const pending = promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command]);
-  pending.child.stdin!.end(target);
-  const result = await pending.catch(() => { throw new Error('Windows visible-security snapshot failed'); });
-  const fingerprint = result.stdout.trim();
-  expect(/^[A-Za-z0-9+/]{43}=$/.test(fingerprint), 'Windows security snapshot must be a SHA-256 fingerprint').toBe(true);
-  return fingerprint;
-}
 
 async function saveLargeFile(reverse: ReverseDesktops, protectedParent = false) {
   const [caller, receiver] = reverse.directions[0];
