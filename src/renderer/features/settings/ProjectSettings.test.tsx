@@ -75,56 +75,56 @@ describe('ProjectSettings', () => {
   });
 
   describe('no project selected', () => {
-    it('shows fallback message when no project found', () => {
-      useProjectStore.setState({ projects: [], activeProjectId: null });
-      render(<ProjectSettings />);
+    it('shows fallback message when no project found', async () => {
+      await act(async () => { useProjectStore.setState({ projects: [], activeProjectId: null }); });
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByText('Select a project')).toBeInTheDocument();
     });
 
-    it('shows fallback when projectId does not match', () => {
+    it('shows fallback when projectId does not match', async () => {
       resetStores();
-      render(<ProjectSettings projectId="nonexistent" />);
+      await renderSettled(<ProjectSettings projectId="nonexistent" />);
       expect(screen.getByText('Select a project')).toBeInTheDocument();
     });
 
-    it('does not crash when project is removed mid-lifecycle (hooks ordering)', () => {
+    it('does not crash when project is removed mid-lifecycle (hooks ordering)', async () => {
       // Verifies that useState/useEffect run before the conditional return,
       // so removing the project doesn't violate Rules of Hooks.
       resetStores();
-      const { rerender } = render(<ProjectSettings />);
+      const { rerender } = await renderSettled(<ProjectSettings />);
       expect(screen.getByRole('heading', { level: 2, name: 'my-project' })).toBeInTheDocument();
 
       // Remove the project from the store
-      useProjectStore.setState({ projects: [], activeProjectId: null });
+      await act(async () => { useProjectStore.setState({ projects: [], activeProjectId: null }); });
       // Re-render — must not throw due to hooks ordering
-      rerender(<ProjectSettings />);
+      await act(async () => { rerender(<ProjectSettings />); });
       expect(screen.getByText('Select a project')).toBeInTheDocument();
     });
   });
 
   describe('rendering', () => {
-    it('renders the project name as the page title', () => {
+    it('renders the project name as the page title', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByRole('heading', { level: 2, name: 'my-project' })).toBeInTheDocument();
       expect(screen.getByText(/Project settings ·/)).toBeInTheDocument();
     });
 
-    it('uses displayName for the page title when set', () => {
+    it('uses displayName for the page title when set', async () => {
       resetStores({ displayName: 'My Project' });
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByRole('heading', { level: 2, name: 'My Project' })).toBeInTheDocument();
     });
 
-    it('renders the project path', () => {
+    it('renders the project path', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByText('/home/user/my-project')).toBeInTheDocument();
     });
 
-    it('renders color picker with all colors', () => {
+    it('renders color picker with all colors', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
 
       expect(screen.getByTitle('Indigo')).toBeInTheDocument();
       expect(screen.getByTitle('Emerald')).toBeInTheDocument();
@@ -136,16 +136,16 @@ describe('ProjectSettings', () => {
       expect(screen.getByTitle('Teal')).toBeInTheDocument();
     });
 
-    it('uses activeProjectId when projectId prop is not provided', () => {
+    it('uses activeProjectId when projectId prop is not provided', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       // The project path should be rendered, confirming the correct project was found
       expect(screen.getByText('/home/user/my-project')).toBeInTheDocument();
     });
 
-    it('uses provided projectId over activeProjectId', () => {
+    it('uses provided projectId over activeProjectId', async () => {
       const secondProject: Project = { id: 'proj-2', name: 'other-project', path: '/other' };
-      useProjectStore.setState({
+      await act(async () => { useProjectStore.setState({
         projects: [baseProject, secondProject],
         activeProjectId: 'proj-1',
         projectIcons: {},
@@ -153,114 +153,114 @@ describe('ProjectSettings', () => {
         removeProject: mockRemoveProject,
         pickProjectImage: mockPickProjectImage,
         saveCroppedProjectIcon: mockSaveCroppedProjectIcon,
-      });
-      useUIStore.setState({ toggleSettings: mockToggleSettings });
+      }); });
+      await act(async () => { useUIStore.setState({ toggleSettings: mockToggleSettings }); });
 
-      render(<ProjectSettings projectId="proj-2" />);
+      await renderSettled(<ProjectSettings projectId="proj-2" />);
       expect(screen.getByText('/other')).toBeInTheDocument();
     });
   });
 
   describe('name editing', () => {
-    it('renders name input with current name', () => {
+    it('renders name input with current name', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const input = screen.getByPlaceholderText('my-project') as HTMLInputElement;
       expect(input.value).toBe('my-project');
     });
 
-    it('shows Save button when name is changed', () => {
+    it('shows Save button when name is changed', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const input = screen.getByPlaceholderText('my-project');
-      fireEvent.change(input, { target: { value: 'new-name' } });
+      await act(async () => { fireEvent.change(input, { target: { value: 'new-name' } }); });
       expect(screen.getByText('Save')).toBeInTheDocument();
     });
 
-    it('does not show Save button when name matches', () => {
+    it('does not show Save button when name matches', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(screen.queryByText('Save')).toBeNull();
     });
 
-    it('calls updateProject when Save is clicked', () => {
+    it('calls updateProject when Save is clicked', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const input = screen.getByPlaceholderText('my-project');
-      fireEvent.change(input, { target: { value: 'new-name' } });
-      fireEvent.click(screen.getByText('Save'));
+      await act(async () => { fireEvent.change(input, { target: { value: 'new-name' } }); });
+      await act(async () => { fireEvent.click(screen.getByText('Save')); });
 
       expect(mockUpdateProject).toHaveBeenCalledWith('proj-1', { displayName: 'new-name' });
     });
 
-    it('clears displayName when name matches original', () => {
+    it('clears displayName when name matches original', async () => {
       resetStores({ displayName: 'custom-name' });
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const input = screen.getByDisplayValue('custom-name');
-      fireEvent.change(input, { target: { value: 'my-project' } });
-      fireEvent.click(screen.getByText('Save'));
+      await act(async () => { fireEvent.change(input, { target: { value: 'my-project' } }); });
+      await act(async () => { fireEvent.click(screen.getByText('Save')); });
 
       expect(mockUpdateProject).toHaveBeenCalledWith('proj-1', { displayName: '' });
     });
 
-    it('saves on Enter key', () => {
+    it('saves on Enter key', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const input = screen.getByPlaceholderText('my-project');
-      fireEvent.change(input, { target: { value: 'enter-name' } });
-      fireEvent.keyDown(input, { key: 'Enter' });
+      await act(async () => { fireEvent.change(input, { target: { value: 'enter-name' } }); });
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
 
       expect(mockUpdateProject).toHaveBeenCalledWith('proj-1', { displayName: 'enter-name' });
     });
 
-    it('clears displayName for blank input', () => {
+    it('clears displayName for blank input', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const input = screen.getByPlaceholderText('my-project');
-      fireEvent.change(input, { target: { value: '   ' } });
-      fireEvent.click(screen.getByText('Save'));
+      await act(async () => { fireEvent.change(input, { target: { value: '   ' } }); });
+      await act(async () => { fireEvent.click(screen.getByText('Save')); });
 
       expect(mockUpdateProject).toHaveBeenCalledWith('proj-1', { displayName: '' });
     });
   });
 
   describe('color picker', () => {
-    it('clicking a color calls updateProject', () => {
+    it('clicking a color calls updateProject', async () => {
       resetStores();
-      render(<ProjectSettings />);
-      fireEvent.click(screen.getByTitle('Emerald'));
+      await renderSettled(<ProjectSettings />);
+      await act(async () => { fireEvent.click(screen.getByTitle('Emerald')); });
       expect(mockUpdateProject).toHaveBeenCalledWith('proj-1', { color: 'emerald' });
     });
 
-    it('marks the selected color', () => {
+    it('marks the selected color', async () => {
       resetStores({ color: 'indigo' });
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByTitle('Indigo')).toHaveAttribute('aria-pressed', 'true');
       expect(screen.getByTitle('Indigo').className).toContain('outline-ctp-text');
       expect(screen.getByTitle('Emerald')).toHaveAttribute('aria-pressed', 'false');
     });
 
-    it('defaults to indigo when no color is set', () => {
+    it('defaults to indigo when no color is set', async () => {
       resetStores({ color: undefined });
-      const _indigoBtn = render(<ProjectSettings />);
+      const _indigoBtn = await renderSettled(<ProjectSettings />);
       // Indigo should be selected when no color set
       expect(screen.getByTitle('Indigo')).toHaveAttribute('aria-pressed', 'true');
     });
   });
 
   describe('icon management', () => {
-    it('renders Choose image button', () => {
+    it('renders Choose image button', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByText('Choose image…')).toBeInTheDocument();
     });
 
     it('opens image crop dialog when image is picked', async () => {
       mockPickProjectImage.mockResolvedValue('data:image/png;base64,abc');
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
 
-      fireEvent.click(screen.getByText('Choose image…'));
+      await act(async () => { fireEvent.click(screen.getByText('Choose image…')); });
 
       expect(await screen.findByTestId('image-crop-dialog')).toBeInTheDocument();
     });
@@ -268,9 +268,9 @@ describe('ProjectSettings', () => {
     it('does not open crop dialog when no image selected', async () => {
       mockPickProjectImage.mockResolvedValue(null);
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
 
-      fireEvent.click(screen.getByText('Choose image…'));
+      await act(async () => { fireEvent.click(screen.getByText('Choose image…')); });
 
       await waitFor(() => {
         expect(screen.queryByTestId('image-crop-dialog')).toBeNull();
@@ -280,47 +280,47 @@ describe('ProjectSettings', () => {
     it('saves cropped icon on confirm', async () => {
       mockPickProjectImage.mockResolvedValue('data:image/png;base64,abc');
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
 
-      fireEvent.click(screen.getByText('Choose image…'));
+      await act(async () => { fireEvent.click(screen.getByText('Choose image…')); });
       const confirmBtn = await screen.findByTestId('crop-confirm');
-      fireEvent.click(confirmBtn);
+      await act(async () => { fireEvent.click(confirmBtn); });
 
       await waitFor(() => {
         expect(mockSaveCroppedProjectIcon).toHaveBeenCalledWith('proj-1', 'cropped-data-url');
       });
     });
 
-    it('shows Remove button when icon exists', () => {
+    it('shows Remove button when icon exists', async () => {
       resetStores({ icon: 'icon.png' });
-      useProjectStore.setState({
+      await act(async () => { useProjectStore.setState({
         projectIcons: { 'proj-1': 'data:image/png;base64,xyz' },
-      });
-      render(<ProjectSettings />);
+      }); });
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByText('Remove')).toBeInTheDocument();
     });
 
-    it('clicking Remove clears the icon', () => {
+    it('clicking Remove clears the icon', async () => {
       resetStores({ icon: 'icon.png' });
-      useProjectStore.setState({
+      await act(async () => { useProjectStore.setState({
         projectIcons: { 'proj-1': 'data:image/png;base64,xyz' },
-      });
-      render(<ProjectSettings />);
-      fireEvent.click(screen.getByText('Remove'));
+      }); });
+      await renderSettled(<ProjectSettings />);
+      await act(async () => { fireEvent.click(screen.getByText('Remove')); });
       expect(mockUpdateProject).toHaveBeenCalledWith('proj-1', { icon: '' });
     });
 
-    it('shows initial letter when no icon exists', () => {
+    it('shows initial letter when no icon exists', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByText('M')).toBeInTheDocument();
     });
   });
 
   describe('remove project', () => {
-    it('renders Close project and Reset project rows', () => {
+    it('renders Close project and Reset project rows', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByText('Remove project')).toBeInTheDocument();
       expect(screen.getByText('Close project')).toBeInTheDocument();
       expect(screen.getByText('Reset project')).toBeInTheDocument();
@@ -330,9 +330,9 @@ describe('ProjectSettings', () => {
 
     it('clicking Close removes project and closes settings', async () => {
       resetStores();
-      useUIStore.setState({ explorerTab: 'settings', previousExplorerTab: 'agents', settingsContext: 'proj-1', settingsSubPage: 'project' });
-      render(<ProjectSettings />);
-      fireEvent.click(screen.getByText('Close…'));
+      await act(async () => { useUIStore.setState({ explorerTab: 'settings', previousExplorerTab: 'agents', settingsContext: 'proj-1', settingsSubPage: 'project' }); });
+      await renderSettled(<ProjectSettings />);
+      await act(async () => { fireEvent.click(screen.getByText('Close…')); });
 
       await waitFor(() => {
         expect(showConfirmDialog).toHaveBeenCalled();
@@ -342,18 +342,18 @@ describe('ProjectSettings', () => {
       });
     });
 
-    it('clicking Reset shows confirmation dialog', () => {
+    it('clicking Reset shows confirmation dialog', async () => {
       resetStores();
-      render(<ProjectSettings />);
-      fireEvent.click(screen.getByText('Reset…'));
+      await renderSettled(<ProjectSettings />);
+      await act(async () => { fireEvent.click(screen.getByText('Reset…')); });
       expect(screen.getByTestId('reset-dialog')).toBeInTheDocument();
     });
 
     it('confirming reset calls resetProject API', async () => {
       resetStores();
-      render(<ProjectSettings />);
-      fireEvent.click(screen.getByText('Reset…'));
-      fireEvent.click(screen.getByTestId('reset-confirm'));
+      await renderSettled(<ProjectSettings />);
+      await act(async () => { fireEvent.click(screen.getByText('Reset…')); });
+      await act(async () => { fireEvent.click(screen.getByTestId('reset-confirm')); });
 
       await waitFor(() => {
         expect(window.clubhouse.project.resetProject).toHaveBeenCalledWith('/home/user/my-project');
@@ -362,19 +362,19 @@ describe('ProjectSettings', () => {
       expect(mockRemoveProject).toHaveBeenCalledWith('proj-1');
     });
 
-    it('canceling reset closes dialog', () => {
+    it('canceling reset closes dialog', async () => {
       resetStores();
-      render(<ProjectSettings />);
-      fireEvent.click(screen.getByText('Reset…'));
+      await renderSettled(<ProjectSettings />);
+      await act(async () => { fireEvent.click(screen.getByText('Reset…')); });
       expect(screen.getByTestId('reset-dialog')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByTestId('reset-cancel'));
+      await act(async () => { fireEvent.click(screen.getByTestId('reset-cancel')); });
       expect(screen.queryByTestId('reset-dialog')).toBeNull();
     });
 
-    it('shows close and reset help text', () => {
+    it('shows close and reset help text', async () => {
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(screen.getByText('Removes my-project from the sidebar. Files on disk stay.')).toBeInTheDocument();
       expect(screen.getByText(/Also deletes the \.clubhouse folder/)).toBeInTheDocument();
     });
@@ -443,7 +443,7 @@ describe('ProjectSettings', () => {
     it('renders no-wrapper message when no wrapper is configured', async () => {
       setupWrapperState({});
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(
         await screen.findByText(/No launch wrapper configured/i),
       ).toBeInTheDocument();
@@ -465,7 +465,7 @@ describe('ProjectSettings', () => {
         },
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(await screen.findByText('mywrapper')).toBeInTheDocument();
       expect(await screen.findByText('Default MCP servers for new agents')).toBeInTheDocument();
       expect(screen.getByText('Filesystem')).toBeInTheDocument();
@@ -478,7 +478,7 @@ describe('ProjectSettings', () => {
         catalog: [{ id: 'a', name: 'A', description: 'A' }],
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       await screen.findByText('mywrapper');
       expect(screen.queryByText(/Refresh/)).toBeNull();
     });
@@ -493,7 +493,7 @@ describe('ProjectSettings', () => {
         },
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       expect(await screen.findByTitle('Refresh catalog')).toBeInTheDocument();
     });
 
@@ -513,7 +513,7 @@ describe('ProjectSettings', () => {
         },
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       await screen.findByText('New One');
       // "New" state word appears
       expect(screen.getByText('New')).toBeInTheDocument();
@@ -535,7 +535,7 @@ describe('ProjectSettings', () => {
         },
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       // 1 changed (a) + 1 new (b)
       expect(await screen.findByText('1 new and 1 changed since you last looked.')).toBeInTheDocument();
       expect(screen.getByText('Mark as seen')).toBeInTheDocument();
@@ -555,7 +555,7 @@ describe('ProjectSettings', () => {
         },
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       await screen.findByText('Kept');
       expect(screen.getByText('Gone')).toBeInTheDocument();
       expect(screen.getByText('Removed from the catalog')).toBeInTheDocument();
@@ -570,7 +570,7 @@ describe('ProjectSettings', () => {
         snapshot: { lastSeenCatalog: catalog, lastSeenAt: '2026-05-07T00:00:00Z' },
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       await screen.findByText('A');
       expect(screen.queryByText('Mark as seen')).toBeNull();
       expect(screen.getByText('No changes since you last looked.')).toBeInTheDocument();
@@ -585,9 +585,9 @@ describe('ProjectSettings', () => {
         snapshot: undefined, // no snapshot — everything is "new"
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const button = await screen.findByText('Mark as seen');
-      fireEvent.click(button);
+      await act(async () => { fireEvent.click(button); });
       await waitFor(() => {
         expect(window.clubhouse.project.writeWrapperCatalogSnapshot).toHaveBeenCalledWith(
           '/home/user/my-project',
@@ -609,7 +609,7 @@ describe('ProjectSettings', () => {
       pluginCommandRegistry.register('mywrapper.refresh', handler);
 
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const refreshBtn = await screen.findByTitle('Refresh catalog');
       await act(async () => {
         fireEvent.click(refreshBtn);
@@ -638,7 +638,7 @@ describe('ProjectSettings', () => {
       pluginCommandRegistry.register('mywrapper:mywrapper.refresh', handler);
 
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const refreshBtn = await screen.findByTitle('Refresh catalog');
       await act(async () => {
         fireEvent.click(refreshBtn);
@@ -664,7 +664,7 @@ describe('ProjectSettings', () => {
       pluginCommandRegistry.register('mywrapper.refresh', handler);
 
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const refreshBtn = await screen.findByTitle('Refresh catalog');
       await act(async () => {
         fireEvent.click(refreshBtn);
@@ -682,7 +682,7 @@ describe('ProjectSettings', () => {
       });
 
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const refreshBtn = await screen.findByTitle('Refresh catalog');
       await act(async () => {
         fireEvent.click(refreshBtn);
@@ -699,9 +699,9 @@ describe('ProjectSettings', () => {
         catalog: [],
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const removeBtn = await screen.findByTestId('remove-wrapper-button');
-      fireEvent.click(removeBtn);
+      await act(async () => { fireEvent.click(removeBtn); });
       expect(screen.getByText('Remove launch wrapper?')).toBeInTheDocument();
       expect(window.clubhouse.project.writeLaunchWrapper).not.toHaveBeenCalled();
     });
@@ -712,10 +712,10 @@ describe('ProjectSettings', () => {
         catalog: [],
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const removeBtn = await screen.findByTestId('remove-wrapper-button');
-      fireEvent.click(removeBtn);
-      fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+      await act(async () => { fireEvent.click(removeBtn); });
+      await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-cancel')); });
       expect(window.clubhouse.project.writeLaunchWrapper).not.toHaveBeenCalled();
     });
 
@@ -726,9 +726,9 @@ describe('ProjectSettings', () => {
         defaultMcps: ['a'],
       });
       resetStores();
-      render(<ProjectSettings />);
+      await renderSettled(<ProjectSettings />);
       const removeBtn = await screen.findByTestId('remove-wrapper-button');
-      fireEvent.click(removeBtn);
+      await act(async () => { fireEvent.click(removeBtn); });
       await act(async () => {
         fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
       });
@@ -753,3 +753,10 @@ describe('ProjectSettings', () => {
     });
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

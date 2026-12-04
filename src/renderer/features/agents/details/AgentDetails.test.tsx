@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within, cleanup } from '@testing-library/react';
 import type { ActionView } from '../../../../shared/actions';
 import type { Agent } from '../../../../shared/types';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
@@ -34,6 +34,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+
+  cleanup();
   useProjectStore.setState({ projects: [] });
   useMcpBindingStore.setState({ bindings: [] });
   useAnnexClientStore.setState({ satellites: [] });
@@ -49,8 +51,8 @@ describe('AgentDetails in the terminal', () => {
         nativeSessionId: 'native-session', sessionId: 'shared-session', reportedAt: 1000, names: ['review'],
       },
     };
-    render(<AgentDetails agent={agent} chat={chat} />);
-    fireEvent.click(screen.getByTestId('details-card-skills-mcp-toggle'));
+    await renderSettled(<AgentDetails agent={agent} chat={chat} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-skills-mcp-toggle')); });
     expect(screen.getByTestId('details-card-provider-skills-summary')).toHaveTextContent('1 reported');
     expect(screen.getByText('review')).toBeInTheDocument();
     expect(screen.getByTestId('details-card-skills-mcp')).toContainElement(screen.getByTestId('details-card-mcp'));
@@ -60,41 +62,41 @@ describe('AgentDetails in the terminal', () => {
   });
 
   it('fills the cards it can and leaves out the ones the terminal can\'t fill', async () => {
-    render(<AgentDetails agent={agent} />);
+    await renderSettled(<AgentDetails agent={agent} />);
     expect(await screen.findByText('1 file')).toBeInTheDocument();
     // #2094: no Subagents or Context window card the terminal can only call "not reported".
     expect(screen.queryByTestId('details-card-subagents')).not.toBeInTheDocument();
     expect(screen.queryByTestId('details-card-context')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('details-card-skills-mcp-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-skills-mcp-toggle')); });
     expect(screen.getByTestId('details-card-mcp-summary')).toHaveTextContent('2 configured');
-    fireEvent.click(screen.getByTestId('details-card-session-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-session-toggle')); });
     const session = screen.getByTestId('details-card-session');
     expect(session).toHaveTextContent('Claude Code · Terminal');
     expect(session).toHaveTextContent('.clubhouse/agents/faithful-urchin');
     expect(session).toHaveTextContent('faithful-urchin/rows');
     // The terminal has no turns: Changes offers only the branch.
-    fireEvent.click(screen.getByTestId('details-card-changes-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-changes-toggle')); });
     expect(screen.queryByRole('button', { name: 'Last turn' })).not.toBeInTheDocument();
     expect(window.clubhouse.git.branchChanges).toHaveBeenCalledWith(agent.worktreePath, undefined);
   });
 
   it('hides on Escape and gives focus back to this pane\'s toggle, not another pane\'s', async () => {
-    render(
+    await renderSettled(
       <>
         <div data-agent-pane="other"><DetailsToggle /></div>
         <div data-agent-pane="a1"><DetailsToggle /><AgentDetails agent={agent} /></div>
       </>,
     );
     const toggles = screen.getAllByTestId('agent-details-toggle');
-    fireEvent.keyDown(screen.getByTestId('agent-details'), { key: 'Escape' });
+    await act(async () => { fireEvent.keyDown(screen.getByTestId('agent-details'), { key: 'Escape' }); });
     expect(useAgentDetailsStore.getState().open).toBe(false);
     await waitFor(() => expect(toggles[1]).toHaveFocus());
   });
 
-  it('opens a card asked for from elsewhere', () => {
-    render(<AgentDetails agent={agent} />);
+  it('opens a card asked for from elsewhere', async () => {
+    await renderSettled(<AgentDetails agent={agent} />);
     expect(screen.getByTestId('details-card-skills-mcp')).not.toHaveAttribute('data-open');
-    act(() => { useAgentDetailsStore.getState().reveal({ agentId: 'a1', card: 'mcp' }); });
+    await act(async () => { useAgentDetailsStore.getState().reveal({ agentId: 'a1', card: 'mcp' }); });
     expect(screen.getByTestId('details-card-skills-mcp')).toHaveAttribute('data-open', 'true');
     expect(screen.getByTestId('details-card-mcp')).toBeInTheDocument();
   });
@@ -108,30 +110,30 @@ describe('AgentDetails in the terminal', () => {
     };
     window.clubhouse.actions.list = vi.fn(async () => [reminder]);
     window.clubhouse.actions.history = vi.fn(async () => []);
-    render(<AgentDetails agent={agent} />);
-    fireEvent.click(screen.getByTestId('details-card-actions-toggle'));
-    fireEvent.click(await screen.findByTestId('agent-action-row'));
+    await renderSettled(<AgentDetails agent={agent} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-actions-toggle')); });
+    await act(async () => { fireEvent.click(await screen.findByTestId('agent-action-row')); });
     const card = await screen.findByTestId('action-card');
-    fireEvent.keyDown(card, { key: 'Escape' });
+    await act(async () => { fireEvent.keyDown(card, { key: 'Escape' }); });
     expect(screen.queryByTestId('action-card')).not.toBeInTheDocument();
     expect(useAgentDetailsStore.getState().open).toBe(true);
 
-    fireEvent.click(screen.getByTestId('agent-action-row'));
-    fireEvent.click(within(await screen.findByTestId('action-card')).getByRole('button', { name: 'Edit' }));
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-action-row')); });
+    await act(async () => { fireEvent.click(within(await screen.findByTestId('action-card')).getByRole('button', { name: 'Edit' })); });
     const name = within(await screen.findByTestId('action-form')).getByLabelText('Name');
-    fireEvent.change(name, { target: { value: 'Keep my changes' } });
-    fireEvent.keyDown(name, { key: 'Escape' });
+    await act(async () => { fireEvent.change(name, { target: { value: 'Keep my changes' } }); });
+    await act(async () => { fireEvent.keyDown(name, { key: 'Escape' }); });
     expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
     expect(name).toHaveValue('Keep my changes');
     expect(useAgentDetailsStore.getState().open).toBe(true);
   });
 
   it('starts cards collapsed, keeps Settings saved, and resets other cards on a new agent visit', async () => {
-    const { rerender } = render(<AgentDetails agent={agent} />);
+    const { rerender } = await renderSettled(<AgentDetails agent={agent} />);
     expect(screen.getAllByTestId(/^details-card-.*-toggle$/).every((c) => c.getAttribute('aria-expanded') === 'false')).toBe(true);
-    fireEvent.click(screen.getByTestId('details-card-settings-toggle'));
-    fireEvent.click(screen.getByTestId('details-card-session-toggle'));
-    rerender(<AgentDetails agent={{ ...agent, id: 'a2' }} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-settings-toggle')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-session-toggle')); });
+    await act(async () => { rerender(<AgentDetails agent={{ ...agent, id: 'a2' }} />); });
     expect(screen.getByTestId('details-card-settings')).toHaveAttribute('data-open', 'true');
     expect(screen.getByTestId('details-card-session')).not.toHaveAttribute('data-open');
     expect(localStorage.getItem('clubhouse.agentDetails.settingsOpen')).toBe('1');
@@ -140,19 +142,19 @@ describe('AgentDetails in the terminal', () => {
 
   it.each(['helpers', 'subagents', 'dispatcher', 'connections'] as const)('opens applicable host cards or falls back for %s on a remote agent', async (card) => {
     const remote = { ...agent, projectId: 'remote||sat||p1' };
-    render(<AgentDetails agent={remote} />);
+    await renderSettled(<AgentDetails agent={remote} />);
     await act(async () => useAgentDetailsStore.getState().reveal({ agentId: agent.id, card }));
     expect(screen.getByTestId(`details-card-${card === 'subagents' ? 'session' : card === 'helpers' ? 'orchestrate' : card}`)).toHaveAttribute('data-open', 'true');
   });
 
-  it('offers an empty Connections card for a local durable agent before it has connections', () => {
-    render(<AgentDetails agent={agent} />);
-    fireEvent.click(screen.getByTestId('details-card-connections-toggle'));
+  it('offers an empty Connections card for a local durable agent before it has connections', async () => {
+    await renderSettled(<AgentDetails agent={agent} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-connections-toggle')); });
     expect(screen.getByRole('button', { name: 'Add connection' })).toBeInTheDocument();
   });
 
   it('opens an empty Connections card from permissions settings (#3275)', async () => {
-    render(<AgentDetails agent={agent} />);
+    await renderSettled(<AgentDetails agent={agent} />);
     act(() => { useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'connections' }); });
     expect(await screen.findByTestId('details-card-connections')).toHaveAttribute('data-open', 'true');
     expect(screen.getByText(/No Clubhouse MCP connections/)).toBeInTheDocument();
@@ -161,27 +163,27 @@ describe('AgentDetails in the terminal', () => {
   it('lets a quick agent edit its existing disabled tools through the canvas Connections route (#3213)', async () => {
     const quick = { ...agent, kind: 'quick' as const };
     const binding = { agentId: quick.id, targetId: 'other', targetKind: 'agent' as const, label: 'Other', disabledTools: ['read_output'] };
-    useMcpBindingStore.setState({ bindings: [binding] });
+    await act(async () => { useMcpBindingStore.setState({ bindings: [binding] }); });
     window.clubhouse.mcpBinding.getConnectionGrants = vi.fn(async () => []);
     window.clubhouse.mcpBinding.getConnectionSources = vi.fn(async () => ({
       pairs: [{ agentId: quick.id, targetId: 'other', bound: true, sources: [{ kind: 'canvas', sourceId: 'canvas-wires' }] }],
       unreadable: [],
     }));
     window.clubhouse.mcpBinding.setDisabledTools = vi.fn(async () => {});
-    render(<AgentDetails agent={quick} />);
+    await renderSettled(<AgentDetails agent={quick} />);
     act(() => { useAgentDetailsStore.getState().reveal({ agentId: quick.id, card: 'connections' }); });
     expect(await screen.findByTestId('details-card-connections')).toHaveAttribute('data-open', 'true');
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Edit' })); });
     const read = screen.getByRole('switch', { name: `Read output (${quick.name} to Other)` });
     expect(read).toHaveAttribute('aria-checked', 'false');
-    fireEvent.click(read);
+    await act(async () => { fireEvent.click(read); });
     await waitFor(() => expect(window.clubhouse.mcpBinding.setDisabledTools).toHaveBeenCalledWith(quick.id, 'other', []));
   });
 });
 
 describe('AgentDetails Canvases', () => {
   it('hides empty Canvases and sends its focus requests to Session', async () => {
-    render(<AgentDetails agent={agent} />);
+    await renderSettled(<AgentDetails agent={agent} />);
     await act(async () => useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'canvases' }));
     expect(screen.queryByTestId('details-card-canvases')).not.toBeInTheDocument();
     expect(screen.getByTestId('details-card-session')).toHaveAttribute('data-open', 'true');
@@ -191,7 +193,7 @@ describe('AgentDetails Canvases', () => {
     window.clubhouse.canvas.getAgentCanvases = vi.fn(async () => [
       { scope: 'project', projectId: 'p1', canvasId: 'c1', name: 'Work board', viewId: 'v1' },
     ]);
-    render(<AgentDetails agent={agent} />);
+    await renderSettled(<AgentDetails agent={agent} />);
     const card = await screen.findByTestId('details-card-canvases');
     await act(async () => useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'canvases' }));
     expect(card).toHaveAttribute('data-open', 'true');
@@ -211,12 +213,12 @@ describe('AgentDetails for the Dispatcher', () => {
       { machineId: 'desk', machineName: 'Desk', address: 'c@desk', dispatcherName: 'Studio', label: 'Studio on Desk', state: 'working' as const, link: { state: 'active' as const } },
       { machineId: 'laptop', machineName: 'Laptop', address: 'c@laptop', dispatcherName: 'Travel', label: 'Travel on Laptop', state: 'offline' as const, link: { state: 'paused' as const, reason: 'Offline.' } },
     ] }));
-    render(<AgentDetails agent={dispatcher} />);
+    await renderSettled(<AgentDetails agent={dispatcher} />);
     expect(await screen.findByText('1 of 2 online')).toBeTruthy();
     window.clubhouse.dispatcher.getPresence = vi.fn(async () => ({ remotes: [] }));
   });
 
-  it('shows Settings and Actions but none of an agent\'s internals (#3184)', () => {
+  it('shows Settings and Actions but none of an agent\'s internals (#3184)', async () => {
     const chat = {
       ...createChatViewState(dispatcher.id), sessionId: 's1', provider: 'claude-code', driver: 'claude_agent_sdk' as const,
       capabilities: { usage: 'session', subagents: 'native', limits: false } as never,
@@ -226,7 +228,7 @@ describe('AgentDetails for the Dispatcher', () => {
         nativeSessionId: 'n', sessionId: 's1', reportedAt: 1000, names: ['review'],
       },
     };
-    render(<AgentDetails agent={dispatcher} chat={chat} />);
+    await renderSettled(<AgentDetails agent={dispatcher} chat={chat} />);
     expect(screen.getByTestId('details-card-actions')).toBeInTheDocument();
     for (const card of ['changes', 'subagents', 'canvases', 'context', 'mcp', 'provider-skills', 'session']) {
       expect(screen.queryByTestId(`details-card-${card}`)).not.toBeInTheDocument();
@@ -235,14 +237,14 @@ describe('AgentDetails for the Dispatcher', () => {
     expect(window.clubhouse.git.branchChanges).not.toHaveBeenCalled();
   });
 
-  it('leaves out Last session while it sleeps', () => {
-    render(<AgentDetails agent={{ ...dispatcher, status: 'sleeping' }} lastSession={null} />);
+  it('leaves out Last session while it sleeps', async () => {
+    await renderSettled(<AgentDetails agent={{ ...dispatcher, status: 'sleeping' }} lastSession={null} />);
     expect(screen.queryByTestId('details-card-session')).not.toBeInTheDocument();
     expect(screen.queryByTestId('details-card-canvases')).not.toBeInTheDocument();
   });
 
   it('falls back from a missing Canvases target to its own Actions card', async () => {
-    render(<AgentDetails agent={dispatcher} />);
+    await renderSettled(<AgentDetails agent={dispatcher} />);
     await act(async () => useAgentDetailsStore.getState().reveal({ agentId: dispatcher.id, card: 'canvases' }));
     expect(screen.getByTestId('details-card-actions')).toHaveAttribute('data-open', 'true');
   });
@@ -282,6 +284,8 @@ describe('AgentDetails for a remote Dispatcher', () => {
   });
 
   afterEach(() => {
+
+    cleanup();
     window.clubhouse.dispatcher.getPresence = vi.fn(async () => ({ remotes: [] }));
   });
 
@@ -293,10 +297,10 @@ describe('AgentDetails for a remote Dispatcher', () => {
     let finish!: (result: { status: 'unavailable' }) => void;
     const hostRead = vi.fn(() => new Promise<{ status: 'unavailable' }>((resolve) => { finish = resolve; }));
     Object.assign(window.clubhouse.annexClient, { agentDetails: hostRead });
-    render(<AgentDetails agent={{ ...remote, projectId: namespacedProjectId('sat', projectId) }} chat={chat} />);
+    await renderSettled(<AgentDetails agent={{ ...remote, projectId: namespacedProjectId('sat', projectId) }} chat={chat} />);
     for (const card of ['settings', 'connections', 'other-machines', 'actions']) {
       expect(screen.getByTestId(`details-card-${card}`)).toBeInTheDocument();
-      fireEvent.click(screen.getByTestId(`details-card-${card}-toggle`));
+      await act(async () => { fireEvent.click(screen.getByTestId(`details-card-${card}-toggle`)); });
     }
     for (const card of ['changes', 'subagents', 'canvases', 'context', 'skills-mcp', 'session']) {
       expect(screen.queryByTestId(`details-card-${card}`)).not.toBeInTheDocument();
@@ -338,18 +342,18 @@ describe('AgentDetails for a remote Dispatcher', () => {
     expect(window.clubhouse.annexClient.agentSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('recognizes the namespaced Dispatcher project while its host is offline without a snapshot', () => {
-    useAnnexClientStore.setState({ satellites: [{ ...satellite, state: 'disconnected', snapshot: null }] });
-    render(<AgentDetails agent={remote} />);
+  it('recognizes the namespaced Dispatcher project while its host is offline without a snapshot', async () => {
+    await act(async () => { useAnnexClientStore.setState({ satellites: [{ ...satellite, state: 'disconnected', snapshot: null }] }); });
+    await renderSettled(<AgentDetails agent={remote} />);
     expect(screen.queryByTestId('details-card-session')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('details-card-other-machines-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-other-machines-toggle')); });
     expect(screen.getByTestId('details-card-other-machines')).toHaveTextContent('Earlier private peers are withheld.');
     expect(screen.queryByTestId('other-machine-local-only')).not.toBeInTheDocument();
     expect(screen.getByTestId('details-card-actions-summary')).toHaveTextContent('Host offline');
   });
 
   it('keeps ordinary remote agents named Dispatcher on their normal cards', async () => {
-    render(<AgentDetails agent={{ ...agent, id: namespacedAgentId('sat', 'normal'), projectId: namespacedProjectId('sat', 'p1'), name: 'Dispatcher' }} />);
+    await renderSettled(<AgentDetails agent={{ ...agent, id: namespacedAgentId('sat', 'normal'), projectId: namespacedProjectId('sat', 'p1'), name: 'Dispatcher' }} />);
     for (const card of ['settings', 'changes', 'skills-mcp', 'session', 'actions']) {
       expect(screen.getByTestId(`details-card-${card}`)).toBeInTheDocument();
     }
@@ -361,7 +365,8 @@ describe('AgentDetails for a remote Dispatcher', () => {
 });
 
 describe('useBranchChanges', () => {
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => {
+    cleanup(); vi.useRealTimers(); });
 
   it('reads at most once per interval and never overlaps reads', async () => {
     vi.useFakeTimers();
@@ -372,9 +377,9 @@ describe('useBranchChanges', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(calls).toHaveLength(1);
     // Tool events while the read runs queue exactly one more read.
-    rerender({ k: 1 });
-    rerender({ k: 2 });
-    rerender({ k: 3 });
+    await act(async () => { rerender({ k: 1 }); });
+    await act(async () => { rerender({ k: 2 }); });
+    await act(async () => { rerender({ k: 3 }); });
     await act(async () => { await vi.advanceTimersByTimeAsync(BRANCH_REFRESH_MS * 2); });
     expect(calls).toHaveLength(1);
     await act(async () => { resolve(branch); await vi.advanceTimersByTimeAsync(BRANCH_REFRESH_MS); });
@@ -417,3 +422,10 @@ describe('detailsStore', () => {
     }
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

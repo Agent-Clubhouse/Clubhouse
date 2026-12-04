@@ -77,10 +77,10 @@ async function waitForReady() {
   await waitFor(() => expect(screen.getByTestId('wake-button')).not.toBeDisabled());
 }
 
-function renderComponent(agentOverrides: Partial<Agent> = {}) {
+async function renderComponent(agentOverrides: Partial<Agent> = {}) {
   const agent = { ...baseAgent, ...agentOverrides };
   resetStores(agentOverrides);
-  return render(<SleepingAgent agent={agent} />);
+  return await renderSettled(<SleepingAgent agent={agent} />);
 }
 
 describe('SleepingAgent', () => {
@@ -95,73 +95,73 @@ describe('SleepingAgent', () => {
   });
 
   describe('rendering', () => {
-    it('greets with one of the greeting lines instead of repeating the name as a heading', () => {
-      renderComponent();
+    it('greets with one of the greeting lines instead of repeating the name as a heading', async () => {
+      await renderComponent();
       const greeting = screen.getByTestId('sleeping-greeting');
       expect(greeting.textContent).toMatch(/\?|\.$/);
       expect(screen.queryByRole('heading', { name: 'bold-falcon' })).toBeNull();
     });
 
-    it('says the agent is sleeping and how to wake it', () => {
-      renderComponent();
+    it('says the agent is sleeping and how to wake it', async () => {
+      await renderComponent();
       expect(screen.getByText(/bold-falcon is sleeping\. Give it a task/)).toBeInTheDocument();
     });
 
-    it('shows Sleeping in the toolbar', () => {
-      renderComponent();
+    it('shows Sleeping in the toolbar', async () => {
+      await renderComponent();
       expect(screen.getByTestId('state-word')).toHaveTextContent('Sleeping');
     });
 
-    it('renders an 88px hero mascot for the provider', () => {
-      renderComponent({ orchestrator: 'codex-cli' });
+    it('renders an 88px hero mascot for the provider', async () => {
+      await renderComponent({ orchestrator: 'codex-cli' });
       const mascot = screen.getByTestId('sleeping-mascot');
       expect(mascot).toHaveAttribute('data-orchestrator', 'codex-cli');
       expect(mascot).toHaveAttribute('data-size', '88');
     });
 
-    it('leads with the agent icon and moves the mascot onto the composer at 48px', () => {
-      useAgentStore.setState({ agentIcons: { 'agent-1': 'data:image/png;base64,abc' } });
-      renderComponent({ icon: 'custom.png' });
+    it('leads with the agent icon and moves the mascot onto the composer at 48px', async () => {
+      await act(async () => { useAgentStore.setState({ agentIcons: { 'agent-1': 'data:image/png;base64,abc' } }); });
+      await renderComponent({ icon: 'custom.png' });
       expect(screen.getByTestId('agent-icon-hero')).toHaveAttribute('src', 'data:image/png;base64,abc');
       expect(screen.getByTestId('sleeping-mascot')).toHaveAttribute('data-size', '48');
     });
 
-    it('leads with the agent emoji when set', () => {
-      renderComponent({ emoji: '\u{1F680}' });
+    it('leads with the agent emoji when set', async () => {
+      await renderComponent({ emoji: '\u{1F680}' });
       expect(screen.getByTestId('agent-icon-hero')).toHaveTextContent('\u{1F680}');
     });
 
-    it('shows the provider glyph and model in the toolbar', () => {
-      renderComponent({ orchestrator: 'copilot-cli', model: 'gpt-5' });
+    it('shows the provider glyph and model in the toolbar', async () => {
+      await renderComponent({ orchestrator: 'copilot-cli', model: 'gpt-5' });
       expect(screen.getAllByRole('img', { name: 'GitHub Copilot' }).length).toBeGreaterThan(0);
       expect(screen.getAllByText('gpt-5').length).toBeGreaterThan(0);
     });
 
-    it('shows "Session ended" for non-durable agent', () => {
-      renderComponent({ kind: 'quick', status: 'sleeping' });
+    it('shows "Session ended" for non-durable agent', async () => {
+      await renderComponent({ kind: 'quick', status: 'sleeping' });
       expect(screen.getByText('Session ended')).toBeInTheDocument();
     });
   });
 
   describe('failed launch', () => {
-    it('replaces the greeting with what went wrong', () => {
-      renderComponent({ status: 'error', errorMessage: 'claude exited with code 1: Not logged in.' });
+    it('replaces the greeting with what went wrong', async () => {
+      await renderComponent({ status: 'error', errorMessage: 'claude exited with code 1: Not logged in.' });
       expect(screen.getByTestId('sleeping-greeting')).toHaveTextContent("bold-falcon couldn't start");
       expect(screen.getByTestId('launch-error')).toHaveTextContent('claude exited with code 1: Not logged in.');
       expect(screen.getByTestId('state-word')).toHaveTextContent('Error');
     });
 
-    it('falls back to a generic error for the provider', () => {
-      renderComponent({ status: 'error', orchestrator: 'codex-cli' });
+    it('falls back to a generic error for the provider', async () => {
+      await renderComponent({ status: 'error', orchestrator: 'codex-cli' });
       expect(screen.getByTestId('launch-error')).toHaveTextContent('codex exited before it started.');
     });
 
-    it('offers Retry and Change CLI on the runtime settings page', () => {
+    it('offers Retry and Change CLI on the runtime settings page', async () => {
       const openAgentSettings = vi.fn();
-      useAgentStore.setState({ openAgentSettings });
-      renderComponent({ status: 'error' });
+      await act(async () => { useAgentStore.setState({ openAgentSettings }); });
+      await renderComponent({ status: 'error' });
       expect(screen.getByTestId('wake-button')).toHaveTextContent('Retry');
-      fireEvent.click(screen.getByRole('button', { name: 'Change CLI' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Change CLI' })); });
       expect(openAgentSettings).toHaveBeenCalledWith('agent-1');
       expect(useAgentSettingsPages.getState().requestedPage).toEqual({ agentId: 'agent-1', page: 'runtime' });
     });
@@ -169,9 +169,9 @@ describe('SleepingAgent', () => {
     it('retries with the newly saved CLI and reset model rather than the failed launch config', async () => {
       const saved = { id: 'agent-1', name: 'bold-falcon', orchestrator: 'codex-cli', model: 'default' };
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([saved]);
-      renderComponent({ status: 'error', orchestrator: 'claude-code', model: 'sonnet' });
+      await renderComponent({ status: 'error', orchestrator: 'claude-code', model: 'sonnet' });
       await waitForReady();
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalledWith(
         'proj-1', '/projects/test', saved, false, undefined,
       ));
@@ -191,7 +191,7 @@ describe('SleepingAgent', () => {
 
     it('shows the unsent message from the agent\'s chat draft, with Retry chat and Open in terminal', async () => {
       useChatDraftStore.getState().setDraft('agent-1', 'fix the build');
-      renderComponent(agy);
+      await renderComponent(agy);
       expect(screen.getByTestId('wake-task-input')).toHaveValue('fix the build');
       expect(screen.getByTestId('wake-button')).toHaveTextContent('Retry chat');
       expect(screen.getByTestId('open-in-terminal-button')).toBeInTheDocument();
@@ -200,24 +200,24 @@ describe('SleepingAgent', () => {
 
     it('Retry chat starts with no first message and keeps the draft', async () => {
       useChatDraftStore.getState().setDraft('agent-1', 'fix the build');
-      renderComponent(agy);
+      await renderComponent(agy);
       await waitForReady();
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalledWith('proj-1', '/projects/test', saved, false, undefined));
       expect(useChatDraftStore.getState().drafts['agent-1']).toBe('fix the build');
     });
 
-    it('typing edits the chat draft itself', () => {
-      renderComponent(agy);
-      fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'new text' } });
+    it('typing edits the chat draft itself', async () => {
+      await renderComponent(agy);
+      await act(async () => { fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'new text' } }); });
       expect(useChatDraftStore.getState().drafts['agent-1']).toBe('new text');
     });
 
     it('Open in terminal saves the terminal runtime, then starts with no first message, keeping the draft', async () => {
       useChatDraftStore.getState().setDraft('agent-1', 'fix the build');
-      renderComponent(agy);
+      await renderComponent(agy);
       await waitForReady();
-      fireEvent.click(screen.getByTestId('open-in-terminal-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('open-in-terminal-button')); });
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalledWith('proj-1', '/projects/test', saved, false, undefined));
       expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/projects/test', 'agent-1', { runtimeMode: 'terminal' });
       expect(vi.mocked(window.clubhouse.agent.updateDurableConfig).mock.invocationCallOrder[0]).toBeLessThan(mockSpawnDurableAgent.mock.invocationCallOrder[0]);
@@ -227,15 +227,15 @@ describe('SleepingAgent', () => {
     it('a second Open in terminal or Retry during the switch is ignored: one switch, one start', async () => {
       let release!: () => void;
       window.clubhouse.agent.updateDurableConfig = vi.fn(() => new Promise<void>((r) => { release = r; }));
-      renderComponent(agy);
+      await renderComponent(agy);
       await waitForReady();
-      fireEvent.click(screen.getByTestId('open-in-terminal-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('open-in-terminal-button')); });
       await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1));
       // Mid-switch: both are disabled, and a click that lands anyway does nothing.
       expect(screen.getByTestId('open-in-terminal-button')).toBeDisabled();
-      fireEvent.click(screen.getByTestId('open-in-terminal-button'));
-      fireEvent.click(screen.getByTestId('wake-button'));
-      fireEvent.keyDown(screen.getByTestId('wake-task-input'), { key: 'Enter', metaKey: true });
+      await act(async () => { fireEvent.click(screen.getByTestId('open-in-terminal-button')); });
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
+      await act(async () => { fireEvent.keyDown(screen.getByTestId('wake-task-input'), { key: 'Enter', metaKey: true }); });
       release();
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1));
       await new Promise((r) => setTimeout(r, 20));
@@ -248,12 +248,12 @@ describe('SleepingAgent', () => {
       window.clubhouse.agent.updateDurableConfig = vi.fn(() => new Promise<void>((r) => { release = r; }));
       resetStores(agy);
       const agent = { ...baseAgent, ...agy };
-      render(<><SleepingAgent agent={agent} /><SleepingAgent agent={agent} /></>);
+      await renderSettled(<><SleepingAgent agent={agent} /><SleepingAgent agent={agent} /></>);
       await waitFor(() => expect(screen.getAllByTestId('wake-button')[1]).not.toBeDisabled());
-      fireEvent.click(screen.getAllByTestId('open-in-terminal-button')[0]);
+      await act(async () => { fireEvent.click(screen.getAllByTestId('open-in-terminal-button')[0]); });
       await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1));
-      fireEvent.click(screen.getAllByTestId('wake-button')[1]);
-      fireEvent.click(screen.getAllByTestId('open-in-terminal-button')[1]);
+      await act(async () => { fireEvent.click(screen.getAllByTestId('wake-button')[1]); });
+      await act(async () => { fireEvent.click(screen.getAllByTestId('open-in-terminal-button')[1]); });
       release();
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1));
       await new Promise((r) => setTimeout(r, 20));
@@ -263,9 +263,9 @@ describe('SleepingAgent', () => {
 
     it('a failed switch shows why and starts nothing', async () => {
       window.clubhouse.agent.updateDurableConfig = vi.fn().mockRejectedValue(new Error('disk full'));
-      renderComponent(agy);
+      await renderComponent(agy);
       await waitForReady();
-      fireEvent.click(screen.getByTestId('open-in-terminal-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('open-in-terminal-button')); });
       await waitFor(() => expect(screen.getByText(/Couldn't switch bold-falcon to the terminal: disk full/)).toBeInTheDocument());
       expect(mockSpawnDurableAgent).not.toHaveBeenCalled();
     });
@@ -274,17 +274,17 @@ describe('SleepingAgent', () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
       Object.assign(navigator, { clipboard: { writeText } });
       useChatDraftStore.getState().setDraft('agent-1', 'fix the build');
-      renderComponent(agy);
+      await renderComponent(agy);
       await waitForReady();
-      fireEvent.click(screen.getByTestId('open-in-terminal-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('open-in-terminal-button')); });
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalled());
       expect(writeText).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByTestId('copy-message-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('copy-message-button')); });
       expect(writeText).toHaveBeenCalledWith('fix the build');
     });
 
-    it('other providers keep Retry and no terminal button', () => {
-      renderComponent({ status: 'error', orchestrator: 'copilot-cli' });
+    it('other providers keep Retry and no terminal button', async () => {
+      await renderComponent({ status: 'error', orchestrator: 'copilot-cli' });
       expect(screen.getByTestId('wake-button')).toHaveTextContent(/^Retry$/);
       expect(screen.queryByTestId('open-in-terminal-button')).toBeNull();
     });
@@ -301,7 +301,7 @@ describe('SleepingAgent', () => {
         lastActiveAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
       });
       window.clubhouse.git.info = vi.fn().mockResolvedValue({ hasGit: true, ahead: 2, remote: 'origin', status: [] });
-      renderComponent({ branch: 'bold-falcon/standby', worktreePath: '/wt' });
+      await renderComponent({ branch: 'bold-falcon/standby', worktreePath: '/wt' });
 
       const section = await screen.findByTestId('last-session');
       expect(section).toHaveTextContent('Triaged the audit into issues.');
@@ -319,13 +319,13 @@ describe('SleepingAgent', () => {
     it('says why the agent went to sleep, instead of when it was last active (#2104)', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'agent-1', name: 'bold-falcon' }]);
       const at = new Date(Date.now() - 5 * 60_000).toISOString();
-      renderComponent({ lastSleep: { reason: 'idle', at, idleMinutes: 30 } });
+      await renderComponent({ lastSleep: { reason: 'idle', at, idleMinutes: 30 } });
       expect(screen.getByTestId('sleeping-toolbar')).toHaveTextContent('slept after 30 min idle, 5m ago');
     });
 
     it('names the agent that put it to sleep (#2104)', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'agent-1', name: 'bold-falcon' }]);
-      renderComponent({ lastSleep: { reason: 'agent', at: new Date().toISOString(), by: 'Clubhouse-PM' } });
+      await renderComponent({ lastSleep: { reason: 'agent', at: new Date().toISOString(), by: 'Clubhouse-PM' } });
       expect(screen.getByTestId('sleeping-toolbar')).toHaveTextContent('put to sleep by Clubhouse-PM, just now');
     });
 
@@ -337,14 +337,14 @@ describe('SleepingAgent', () => {
         totalDurationMs: 0,
         totalCostUsd: 0,
       });
-      renderComponent();
+      await renderComponent();
       const section = await screen.findByTestId('last-session');
       expect(section.querySelector('strong')).toHaveTextContent('Triaged');
       expect(section.querySelector('code')).toHaveTextContent('docs/a.md');
     });
 
     it('is omitted when there is no history and no branch', async () => {
-      renderComponent();
+      await renderComponent();
       await waitFor(() => expect(window.clubhouse.agent.listDurable).toHaveBeenCalled());
       expect(screen.queryByTestId('last-session')).toBeNull();
     });
@@ -358,10 +358,10 @@ describe('SleepingAgent', () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([durableConfig]);
       window.clubhouse.agent.getSessionSummary = vi.fn().mockReturnValue(pending());
       window.clubhouse.git.info = vi.fn().mockReturnValue(pending());
-      renderComponent({ branch: 'bold-falcon/standby' });
+      await renderComponent({ branch: 'bold-falcon/standby' });
       await waitForReady();
       expect(await screen.findByTestId('last-session-loading')).toBeInTheDocument();
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       await waitFor(() => {
         expect(mockSpawnDurableAgent).toHaveBeenCalledWith('proj-1', '/projects/test', durableConfig, true, undefined);
       });
@@ -370,9 +370,9 @@ describe('SleepingAgent', () => {
     it('offers resume in the wake menu while the summary loads', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([durableConfig]);
       window.clubhouse.agent.getSessionSummary = vi.fn().mockReturnValue(pending());
-      renderComponent();
+      await renderComponent();
       await waitForReady();
-      fireEvent.click(screen.getByTestId('wake-dropdown-toggle'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-dropdown-toggle')); });
       const menu = await screen.findByTestId('wake-dropdown-menu');
       expect(within(menu).getByText('Wake and resume last session').closest('button')).not.toBeDisabled();
     });
@@ -380,10 +380,10 @@ describe('SleepingAgent', () => {
     it('a failed summary still resumes, and drops the loading line', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([durableConfig]);
       window.clubhouse.agent.getSessionSummary = vi.fn().mockRejectedValue(new Error('boom'));
-      renderComponent();
+      await renderComponent();
       await waitForReady();
       await waitFor(() => expect(screen.queryByTestId('last-session-loading')).toBeNull());
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       await waitFor(() => {
         expect(mockSpawnDurableAgent).toHaveBeenCalledWith('proj-1', '/projects/test', durableConfig, true, undefined);
       });
@@ -393,7 +393,7 @@ describe('SleepingAgent', () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([durableConfig]);
       window.clubhouse.agent.getSessionSummary = vi.fn().mockReturnValue(pending());
       window.clubhouse.git.info = vi.fn().mockResolvedValue({ hasGit: true, ahead: 1, remote: 'origin', status: [] });
-      renderComponent({ branch: 'bold-falcon/standby' });
+      await renderComponent({ branch: 'bold-falcon/standby' });
       await waitFor(() => expect(screen.getByTestId('last-session-branch')).toHaveTextContent('1 commit ahead of origin'));
       expect(screen.getByTestId('last-session-loading')).toBeInTheDocument();
     });
@@ -404,9 +404,9 @@ describe('SleepingAgent', () => {
         summary: 'SECRET summary text', filesModified: ['/secret/file.ts'], totalDurationMs: 0, totalCostUsd: 0,
       });
       const calls = vi.mocked(rendererLog).mock.calls;
-      renderComponent({ orchestrator: 'copilot-cli' });
-      await waitFor(() => expect(calls.some(([, , msg]) => msg === 'Last session timing')).toBe(true));
-      const [ns, level, , opts] = calls.find(([, , msg]) => msg === 'Last session timing')!;
+      await renderComponent({ orchestrator: 'copilot-cli' });
+      await waitFor(() => expect(calls.some(([,, msg]) => msg === 'Last session timing')).toBe(true));
+      const [ns, level,, opts] = calls.find(([,, msg]) => msg === 'Last session timing')!;
       expect(ns).toBe('core:agents');
       expect(level).toBe('debug');
       const meta = opts?.meta ?? {};
@@ -422,18 +422,18 @@ describe('SleepingAgent', () => {
     it('refuses corrupt storage through a strict read before wake can list or spawn (#3686)', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'agent-1', name: 'older backup' }]);
       window.clubhouse.agent.getDurableConfig = vi.fn().mockRejectedValue(new Error('Cannot verify the saved execution policy'));
-      renderComponent();
+      await renderComponent();
       await waitForReady();
       const reads = vi.mocked(window.clubhouse.agent.listDurable).mock.calls.length;
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       expect(await screen.findByText(/Couldn’t wake|Couldn't wake/)).toHaveTextContent('Cannot verify');
       expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/projects/test', 'agent-1', true);
       expect(window.clubhouse.agent.listDurable).toHaveBeenCalledTimes(reads);
       expect(mockSpawnDurableAgent).not.toHaveBeenCalled();
     });
 
-    it('does not render the composer for quick agents', () => {
-      renderComponent({ kind: 'quick', status: 'sleeping' });
+    it('does not render the composer for quick agents', async () => {
+      await renderComponent({ kind: 'quick', status: 'sleeping' });
       expect(screen.queryByTestId('wake-button')).toBeNull();
       expect(screen.queryByTestId('wake-composer')).toBeNull();
     });
@@ -441,9 +441,9 @@ describe('SleepingAgent', () => {
     it('starts a fresh session when there is no session to resume', async () => {
       const durableConfig = { id: 'agent-1', name: 'bold-falcon' };
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([durableConfig]);
-      renderComponent();
+      await renderComponent();
       await waitForReady();
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       await waitFor(() => {
         expect(mockSpawnDurableAgent).toHaveBeenCalledWith('proj-1', '/projects/test', durableConfig, false, undefined);
       });
@@ -452,9 +452,9 @@ describe('SleepingAgent', () => {
     it('resumes the last session by default when there is one', async () => {
       const durableConfig = { id: 'agent-1', name: 'bold-falcon', lastSessionId: 'sess-1' };
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([durableConfig]);
-      renderComponent();
+      await renderComponent();
       await waitFor(() => expect(window.clubhouse.agent.getSessionSummary).toHaveBeenCalled());
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       await waitFor(() => {
         expect(mockSpawnDurableAgent).toHaveBeenCalledWith('proj-1', '/projects/test', durableConfig, true, undefined);
       });
@@ -463,30 +463,32 @@ describe('SleepingAgent', () => {
     it('wakes with the typed task as the first message (Cmd+Enter)', async () => {
       const durableConfig = { id: 'agent-1', name: 'bold-falcon' };
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([durableConfig]);
-      renderComponent();
+      await renderComponent();
       await waitForReady();
       const input = screen.getByTestId('wake-task-input');
-      fireEvent.change(input, { target: { value: '  Fix the flaky test  ' } });
-      fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+      await act(async () => { fireEvent.change(input, { target: { value: '  Fix the flaky test  ' } }); });
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter', metaKey: true }); });
       await waitFor(() => {
         expect(mockSpawnDurableAgent).toHaveBeenCalledWith('proj-1', '/projects/test', durableConfig, false, 'Fix the flaky test');
       });
     });
 
-    it('plain Enter does not wake', () => {
-      renderComponent();
-      fireEvent.keyDown(screen.getByTestId('wake-task-input'), { key: 'Enter' });
-      expect(window.clubhouse.agent.listDurable).toHaveBeenCalledTimes(1); // only the last-session load
+    it('plain Enter does not wake', async () => {
+      await renderComponent();
+      const readsAfterMount = vi.mocked(window.clubhouse.agent.listDurable).mock.calls.length;
+      expect(readsAfterMount).toBeGreaterThan(0);
+      await act(async () => { fireEvent.keyDown(screen.getByTestId('wake-task-input'), { key: 'Enter' }); });
+      expect(window.clubhouse.agent.listDurable).toHaveBeenCalledTimes(readsAfterMount);
       expect(mockSpawnDurableAgent).not.toHaveBeenCalled();
     });
 
     it('does not spawn if config not found', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'other-agent', name: 'other' }]);
-      renderComponent();
+      await renderComponent();
       await waitForReady();
       // The view reads the configs too (orchestration cards); the wake adds one read.
       const before = vi.mocked(window.clubhouse.agent.listDurable).mock.calls.length;
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       await waitFor(() => expect(window.clubhouse.agent.listDurable).toHaveBeenCalledTimes(before + 1));
       expect(mockSpawnDurableAgent).not.toHaveBeenCalled();
     });
@@ -494,9 +496,9 @@ describe('SleepingAgent', () => {
     it('waits for the last session before Wake or Cmd+Enter can run', async () => {
       let resolve: (v: unknown) => void = () => {};
       window.clubhouse.agent.listDurable = vi.fn().mockReturnValueOnce(new Promise((r) => { resolve = r; })).mockResolvedValue([{ id: 'agent-1', lastSessionId: 's1' }]);
-      renderComponent();
+      await renderComponent();
       expect(screen.getByTestId('wake-button')).toBeDisabled();
-      fireEvent.keyDown(screen.getByTestId('wake-task-input'), { key: 'Enter', metaKey: true });
+      await act(async () => { fireEvent.keyDown(screen.getByTestId('wake-task-input'), { key: 'Enter', metaKey: true }); });
       expect(mockSpawnDurableAgent).not.toHaveBeenCalled();
       resolve([{ id: 'agent-1', lastSessionId: 's1' }]);
       await waitForReady();
@@ -504,18 +506,18 @@ describe('SleepingAgent', () => {
 
     it('shows an error when the agent config is missing', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([]);
-      renderComponent();
+      await renderComponent();
       await waitForReady();
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       expect(await screen.findByTestId('wake-error')).toHaveTextContent("Couldn't find bold-falcon's settings");
     });
 
     it('shows an error when listDurable throws, and keeps the typed task', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValueOnce([]).mockRejectedValue(new Error('disk on fire'));
-      renderComponent();
+      await renderComponent();
       await waitForReady();
-      fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Ship it' } });
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Ship it' } }); });
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       expect(await screen.findByTestId('wake-error')).toHaveTextContent("Couldn't wake bold-falcon: disk on fire");
       expect(screen.getByTestId('wake-task-input')).toHaveValue('Ship it');
     });
@@ -523,20 +525,20 @@ describe('SleepingAgent', () => {
     it('keeps the typed task when the spawn fails', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'agent-1', name: 'bold-falcon' }]);
       mockSpawnDurableAgent.mockRejectedValue(new Error('not logged in'));
-      renderComponent();
+      await renderComponent();
       await waitForReady();
-      fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Ship it' } });
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Ship it' } }); });
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       expect(await screen.findByTestId('wake-error')).toBeInTheDocument();
       expect(screen.getByTestId('wake-task-input')).toHaveValue('Ship it');
     });
 
     it('clears the typed task after a successful wake', async () => {
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'agent-1', name: 'bold-falcon' }]);
-      renderComponent();
+      await renderComponent();
       await waitForReady();
-      fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Ship it' } });
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await act(async () => { fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Ship it' } }); });
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       await waitFor(() => expect(screen.getByTestId('wake-task-input')).toHaveValue(''));
     });
 
@@ -549,13 +551,14 @@ describe('SleepingAgent', () => {
         vi.mocked(parseNamespacedId).mockImplementation((id) => id.startsWith('remote||') ? { satelliteId: id.split('||')[1], agentId: id.split('||')[2] } : null);
       });
       afterEach(() => {
+        cleanup();
         vi.mocked(isRemoteAgentId).mockImplementation(() => false);
       });
 
       it.each(['chat', 'terminal'] as const)('shows the host next wake %s independently of cached runtime and local feature flags', async (nextRuntime) => {
         window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ chat: false });
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime, sessionId: null });
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', executionMode: nextRuntime === 'chat' ? 'pty' : 'chat' });
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', executionMode: nextRuntime === 'chat' ? 'pty' : 'chat' });
         await waitFor(() => expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent(`: ${nextRuntime === 'chat' ? 'Chat' : 'CLI'}.`));
         expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledWith('sat-1', 'agent-9');
         expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
@@ -563,16 +566,16 @@ describe('SleepingAgent', () => {
 
       it('reports unknown runtime for a malformed host version instead of trusting its nextRuntime', async () => {
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockResolvedValue({ version: 2, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'chat', sessionId: null });
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
         expect(await screen.findByText('Next wake view is unknown. The host could not confirm its runtime setting.')).toBeInTheDocument();
       });
 
       it('refreshes and rejects a stale runtime read when host generation changes without an intervening rendered disconnect', async () => {
-        useAnnexClientStore.setState({ satellites: [{ id: 'sat-1', alias: 'Studio', state: 'connected', connectionGeneration: 1, snapshotReceipt: 'first' }] as never });
+        await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 'sat-1', alias: 'Studio', state: 'connected', connectionGeneration: 1, snapshotReceipt: 'first' }] as never }); });
         let oldRead!: (value: unknown) => void;
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { oldRead = resolve; }))
           .mockResolvedValue({ version: 1, agentId: 'agent-9', running: false, chat: false, chatAvailable: true, switchAvailable: true, runtime: 'terminal', nextRuntime: 'terminal', sessionId: null });
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
         await waitFor(() => expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledOnce());
         act(() => useAnnexClientStore.setState({ satellites: [{ id: 'sat-1', alias: 'Studio', state: 'connected', connectionGeneration: 2, snapshotReceipt: 'second' }] as never }));
         await waitFor(() => expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Next wake on Studio: CLI.'));
@@ -583,8 +586,8 @@ describe('SleepingAgent', () => {
 
       it('does not refetch for snapshot object churn and keeps the last view during a same-connection refresh', async () => {
         const connection = { id: 'sat-1', alias: 'Studio', state: 'connected', connectionGeneration: 1, snapshotReceipt: 'first', snapshot: {} };
-        useAnnexClientStore.setState({ satellites: [connection] as never });
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await act(async () => { useAnnexClientStore.setState({ satellites: [connection] as never }); });
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
         await waitFor(() => expect(screen.getByTestId('remote-wake-runtime')).toHaveTextContent('Next wake on Studio: Chat.'));
         await act(async () => useAnnexClientStore.setState({ satellites: [{ ...connection, snapshot: { unrelated: true } }] as never }));
         expect(window.clubhouse.annexClient.runtimeInfo).toHaveBeenCalledOnce();
@@ -607,7 +610,7 @@ describe('SleepingAgent', () => {
 
       it('reports unknown next wake view when an older or unreachable host cannot confirm it', async () => {
         window.clubhouse.annexClient.runtimeInfo = vi.fn().mockRejectedValue(new Error('HTTP 404'));
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', executionMode: 'chat' });
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', executionMode: 'chat' });
         expect(await screen.findByText('Next wake view is unknown. The host could not confirm its runtime setting.')).toBeInTheDocument();
         expect(screen.getByTestId('remote-wake-runtime')).not.toHaveTextContent(': Chat.');
         expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
@@ -615,9 +618,9 @@ describe('SleepingAgent', () => {
 
       it('offers the host session picker and sends the selected session plus draft only to that host', async () => {
         window.clubhouse.annexClient.sessionResume = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', sessionId: 'chosen', resumed: true, started: true });
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
-        fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Continue this task' } });
-        fireEvent.click(screen.getByTestId('sessions-button'));
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await act(async () => { fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Continue this task' } }); });
+        await act(async () => { fireEvent.click(screen.getByTestId('sessions-button')); });
         expect(picker.props?.remoteTarget).toEqual({ satelliteId: 'sat-1', agentId: 'agent-9', projectId: 'proj-1' });
         await act(async () => { await picker.props!.onResume('chosen'); });
         expect(window.clubhouse.annexClient.sessionResume).toHaveBeenCalledWith('sat-1', 'agent-9', 'chosen', 'Continue this task');
@@ -627,19 +630,19 @@ describe('SleepingAgent', () => {
       });
 
       it('reports the host-confirmed fresh start for a blocked selected session', async () => {
-        useToastStore.setState({ toasts: [] });
+        await act(async () => { useToastStore.setState({ toasts: [] }); });
         window.clubhouse.annexClient.sessionResume = vi.fn().mockResolvedValue({ version: 1, agentId: 'agent-9', sessionId: null, resumed: false, started: true });
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
-        fireEvent.click(screen.getByTestId('sessions-button'));
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await act(async () => { fireEvent.click(screen.getByTestId('sessions-button')); });
         await act(async () => { await picker.props!.onResume('blocked'); });
         expect(useToastStore.getState().toasts.at(-1)?.message).toContain('host started a fresh session');
       });
 
       it('retains the picker and draft when the host refuses a selected session', async () => {
         window.clubhouse.annexClient.sessionResume = vi.fn().mockRejectedValue(new Error('Host refused selected session'));
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
-        fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Keep this task' } });
-        fireEvent.click(screen.getByTestId('sessions-button'));
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await act(async () => { fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Keep this task' } }); });
+        await act(async () => { fireEvent.click(screen.getByTestId('sessions-button')); });
         await act(async () => { await expect(picker.props!.onResume('chosen')).rejects.toThrow('Host refused selected session'); });
         expect(screen.getByTestId('session-picker-dialog')).toBeInTheDocument();
         expect(screen.getByTestId('wake-task-input')).toHaveValue('Keep this task');
@@ -649,10 +652,10 @@ describe('SleepingAgent', () => {
       it('wakes once on a double click, with the task', async () => {
         let resolve: () => void = () => {};
         window.clubhouse.annexClient.agentWake = vi.fn(() => new Promise<void>((r) => { resolve = r; }));
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', hasSession: true });
-        fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Go' } });
-        fireEvent.click(screen.getByTestId('wake-button'));
-        fireEvent.click(screen.getByTestId('wake-button'));
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', hasSession: true });
+        await act(async () => { fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Go' } }); });
+        await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
+        await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
         resolve();
         await waitFor(() => expect(screen.getByTestId('wake-task-input')).toHaveValue(''));
         expect(window.clubhouse.annexClient.agentWake).toHaveBeenCalledTimes(1);
@@ -662,12 +665,12 @@ describe('SleepingAgent', () => {
       it.each(['new text', 'edit away and back'])('retains a newer unsent draft after remote wake succeeds: %s', async (edit) => {
         let resolve!: () => void;
         window.clubhouse.annexClient.agentWake = vi.fn(() => new Promise<void>((done) => { resolve = done; }));
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
         const input = screen.getByTestId('wake-task-input');
-        fireEvent.change(input, { target: { value: 'Original task' } });
-        fireEvent.click(screen.getByTestId('wake-button'));
-        fireEvent.change(input, { target: { value: 'New unsent task' } });
-        if (edit === 'edit away and back') fireEvent.change(input, { target: { value: 'Original task' } });
+        await act(async () => { fireEvent.change(input, { target: { value: 'Original task' } }); });
+        await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
+        await act(async () => { fireEvent.change(input, { target: { value: 'New unsent task' } }); });
+        if (edit === 'edit away and back') await act(async () => { fireEvent.change(input, { target: { value: 'Original task' } }); });
         await act(async () => resolve());
         expect(input).toHaveValue(edit === 'new text' ? 'New unsent task' : 'Original task');
         expect(window.clubhouse.annexClient.agentWake).toHaveBeenCalledExactlyOnceWith('sat-1', 'agent-9', { resume: false, mission: 'Original task' });
@@ -676,11 +679,11 @@ describe('SleepingAgent', () => {
       it('retains a newer unsent draft after remote wake refuses', async () => {
         let reject!: (error: Error) => void;
         window.clubhouse.annexClient.agentWake = vi.fn(() => new Promise<void>((_done, fail) => { reject = fail; }));
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
         const input = screen.getByTestId('wake-task-input');
-        fireEvent.change(input, { target: { value: 'Original task' } });
-        fireEvent.click(screen.getByTestId('wake-button'));
-        fireEvent.change(input, { target: { value: 'New unsent task' } });
+        await act(async () => { fireEvent.change(input, { target: { value: 'Original task' } }); });
+        await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
+        await act(async () => { fireEvent.change(input, { target: { value: 'New unsent task' } }); });
         await act(async () => reject(new Error('Host refused')));
         expect(input).toHaveValue('New unsent task');
         expect(screen.getByTestId('wake-error')).toHaveTextContent('Host refused');
@@ -689,59 +692,59 @@ describe('SleepingAgent', () => {
 
       it('starts fresh on a satellite that has no session, or does not say (#2028)', async () => {
         window.clubhouse.annexClient.agentWake = vi.fn().mockResolvedValue(undefined);
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', hasSession: false });
-        fireEvent.click(screen.getByTestId('wake-button'));
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1', hasSession: false });
+        await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
         await waitFor(() => expect(window.clubhouse.annexClient.agentWake).toHaveBeenCalledWith('sat-1', 'agent-9', expect.objectContaining({ resume: false })));
         cleanup();
         vi.mocked(window.clubhouse.annexClient.agentWake).mockClear();
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
-        fireEvent.click(screen.getByTestId('wake-button'));
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
         await waitFor(() => expect(window.clubhouse.annexClient.agentWake).toHaveBeenCalledWith('sat-1', 'agent-9', expect.objectContaining({ resume: false })));
       });
 
       it('keeps the task and shows an error when the remote wake fails', async () => {
         window.clubhouse.annexClient.agentWake = vi.fn().mockRejectedValue(new Error('satellite offline'));
-        renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
-        fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Go' } });
-        fireEvent.click(screen.getByTestId('wake-button'));
+        await renderComponent({ id: remoteId, projectId: 'remote||sat-1||proj-1' });
+        await act(async () => { fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Go' } }); });
+        await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
         expect(await screen.findByTestId('wake-error')).toHaveTextContent('satellite offline');
         expect(screen.getByTestId('wake-task-input')).toHaveValue('Go');
       });
     });
 
     it('does not spawn if project not found', async () => {
-      useProjectStore.setState({ projects: [] });
+      await act(async () => { useProjectStore.setState({ projects: [] }); });
       const agent = { ...baseAgent, kind: 'durable' as const, status: 'sleeping' as const };
-      render(<SleepingAgent agent={agent} />);
-      fireEvent.click(screen.getByTestId('wake-button'));
+      await renderSettled(<SleepingAgent agent={agent} />);
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
       await new Promise((r) => setTimeout(r, 50));
       expect(window.clubhouse.agent.listDurable).not.toHaveBeenCalled();
     });
   });
 
   describe('wake menu', () => {
-    it('opens from the split toggle and closes on Escape', () => {
-      renderComponent();
+    it('opens from the split toggle and closes on Escape', async () => {
+      await renderComponent();
       expect(screen.queryByTestId('wake-dropdown-menu')).toBeNull();
-      fireEvent.click(screen.getByTestId('wake-dropdown-toggle'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-dropdown-toggle')); });
       expect(screen.getByRole('menu', { name: 'Wake options' })).toBeInTheDocument();
-      fireEvent.keyDown(document, { key: 'Escape' });
+      await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
       expect(screen.queryByTestId('wake-dropdown-menu')).toBeNull();
     });
 
-    it('disables resume when there is no last session', () => {
-      renderComponent();
-      fireEvent.click(screen.getByTestId('wake-dropdown-toggle'));
+    it('disables resume when there is no last session', async () => {
+      await renderComponent();
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-dropdown-toggle')); });
       expect(screen.getByTestId('wake-dropdown-menu-resume')).toHaveAttribute('aria-disabled', 'true');
     });
 
     it('wakes with a fresh session even when one could resume', async () => {
       const durableConfig = { id: 'agent-1', name: 'bold-falcon', lastSessionId: 'sess-1' };
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([durableConfig]);
-      renderComponent();
+      await renderComponent();
       await waitForReady();
-      fireEvent.click(screen.getByTestId('wake-dropdown-toggle'));
-      fireEvent.click(screen.getByTestId('wake-dropdown-menu-fresh'));
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-dropdown-toggle')); });
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-dropdown-menu-fresh')); });
       await waitFor(() => {
         expect(mockSpawnDurableAgent).toHaveBeenCalledWith('proj-1', '/projects/test', durableConfig, false, undefined);
       });
@@ -750,10 +753,10 @@ describe('SleepingAgent', () => {
     it('opens the session picker and resumes the chosen session', async () => {
       const durableConfig = { id: 'agent-1', name: 'bold-falcon' };
       window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([durableConfig]);
-      renderComponent();
-      fireEvent.click(screen.getByTestId('wake-dropdown-toggle'));
-      fireEvent.click(screen.getByTestId('wake-dropdown-menu-browse'));
-      fireEvent.click(screen.getByTestId('mock-resume'));
+      await renderComponent();
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-dropdown-toggle')); });
+      await act(async () => { fireEvent.click(screen.getByTestId('wake-dropdown-menu-browse')); });
+      await act(async () => { fireEvent.click(screen.getByTestId('mock-resume')); });
       await waitFor(() => {
         expect(mockSpawnDurableAgent).toHaveBeenCalledWith(
           'proj-1', '/projects/test', { ...durableConfig, lastSessionId: 'test-session-123' }, true, undefined,
@@ -761,33 +764,33 @@ describe('SleepingAgent', () => {
       });
     });
 
-    it('the toolbar Sessions button opens the session picker', () => {
-      renderComponent();
-      fireEvent.click(screen.getByTestId('sessions-button'));
+    it('the toolbar Sessions button opens the session picker', async () => {
+      await renderComponent();
+      await act(async () => { fireEvent.click(screen.getByTestId('sessions-button')); });
       expect(screen.getByTestId('session-picker-dialog')).toBeInTheDocument();
-      fireEvent.click(screen.getByTestId('mock-close'));
+      await act(async () => { fireEvent.click(screen.getByTestId('mock-close')); });
       expect(screen.queryByTestId('session-picker-dialog')).toBeNull();
     });
   });
 
   describe('session name prompt', () => {
-    it('shows session name prompt when sessionNamePromptFor matches agent', () => {
-      useAgentStore.setState({ sessionNamePromptFor: 'agent-1', setSessionNamePrompt: vi.fn() });
-      renderComponent();
+    it('shows session name prompt when sessionNamePromptFor matches agent', async () => {
+      await act(async () => { useAgentStore.setState({ sessionNamePromptFor: 'agent-1', setSessionNamePrompt: vi.fn() }); });
+      await renderComponent();
       expect(screen.getByTestId('session-name-prompt-dialog')).toBeInTheDocument();
     });
 
-    it('does not show session name prompt when sessionNamePromptFor does not match', () => {
-      useAgentStore.setState({ sessionNamePromptFor: 'other-agent', setSessionNamePrompt: vi.fn() });
-      renderComponent();
+    it('does not show session name prompt when sessionNamePromptFor does not match', async () => {
+      await act(async () => { useAgentStore.setState({ sessionNamePromptFor: 'other-agent', setSessionNamePrompt: vi.fn() }); });
+      await renderComponent();
       expect(screen.queryByTestId('session-name-prompt-dialog')).toBeNull();
     });
 
-    it('clears prompt when done', () => {
+    it('clears prompt when done', async () => {
       const mockSetSessionNamePrompt = vi.fn();
-      useAgentStore.setState({ sessionNamePromptFor: 'agent-1', setSessionNamePrompt: mockSetSessionNamePrompt });
-      renderComponent();
-      fireEvent.click(screen.getByTestId('mock-prompt-done'));
+      await act(async () => { useAgentStore.setState({ sessionNamePromptFor: 'agent-1', setSessionNamePrompt: mockSetSessionNamePrompt }); });
+      await renderComponent();
+      await act(async () => { fireEvent.click(screen.getByTestId('mock-prompt-done')); });
       expect(mockSetSessionNamePrompt).toHaveBeenCalledWith(null);
     });
   });
@@ -803,30 +806,32 @@ describe('SleepingAgent details (#2281)', () => {
     useAgentDetailsStore.setState({ open: false, settingsOpen: false, focus: null });
   });
 
-  afterEach(() => { useAgentDetailsStore.setState({ open: false }); });
+  afterEach(() => {
+
+    cleanup(); useAgentDetailsStore.setState({ open: false }); });
 
   it('has the details toggle in the main pane, sharing the open state with running agents', async () => {
     resetStores();
-    render(<SleepingAgent agent={baseAgent} details />);
+    await renderSettled(<SleepingAgent agent={baseAgent} details />);
     expect(screen.queryByTestId('agent-details')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('agent-details-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-details-toggle')); });
     expect(useAgentDetailsStore.getState().open).toBe(true);
     expect(await screen.findByTestId('agent-details')).toBeInTheDocument();
     expect(screen.getByTestId('details-card-settings')).toBeInTheDocument();
   });
 
-  it('opens with the column already showing when it was open for a running agent', () => {
+  it('opens with the column already showing when it was open for a running agent', async () => {
     resetStores();
-    useAgentDetailsStore.setState({ open: true });
-    render(<SleepingAgent agent={baseAgent} details />);
+    await act(async () => { useAgentDetailsStore.setState({ open: true }); });
+    await renderSettled(<SleepingAgent agent={baseAgent} details />);
     expect(screen.getByTestId('agent-details')).toBeInTheDocument();
     expect(screen.getByTestId('agent-details-toggle')).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('has no toggle or column outside the main pane (popouts)', () => {
+  it('has no toggle or column outside the main pane (popouts)', async () => {
     resetStores();
-    useAgentDetailsStore.setState({ open: true });
-    render(<SleepingAgent agent={baseAgent} />);
+    await act(async () => { useAgentDetailsStore.setState({ open: true }); });
+    await renderSettled(<SleepingAgent agent={baseAgent} />);
     expect(screen.queryByTestId('agent-details-toggle')).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-details')).not.toBeInTheDocument();
   });
@@ -835,8 +840,8 @@ describe('SleepingAgent details (#2281)', () => {
     let resolveSummary!: (v: unknown) => void;
     window.clubhouse.agent.getSessionSummary = vi.fn(() => new Promise((r) => { resolveSummary = r; })) as never;
     resetStores();
-    useAgentDetailsStore.setState({ open: true });
-    render(<SleepingAgent agent={baseAgent} details />);
+    await act(async () => { useAgentDetailsStore.setState({ open: true }); });
+    await renderSettled(<SleepingAgent agent={baseAgent} details />);
     // The column and wake don't wait on the summary.
     expect(screen.getByTestId('agent-details')).toBeInTheDocument();
     await waitForReady();
@@ -852,16 +857,16 @@ describe('SleepingAgent details (#2281)', () => {
     window.clubhouse.agent.updateDurableConfig = vi.fn(async (_p: string, _id: string, u: Record<string, unknown>) => { Object.assign(config, u); }) as never;
     window.clubhouse.agent.getModelOptions = vi.fn(async () => [{ id: 'default', label: 'Default' }, { id: 'opus', label: 'Opus' }]) as never;
     resetStores({ orchestrator: 'claude-code' });
-    useAgentDetailsStore.setState({ open: true, settingsOpen: true });
-    render(<SleepingAgent agent={{ ...baseAgent, orchestrator: 'claude-code' }} details />);
+    await act(async () => { useAgentDetailsStore.setState({ open: true, settingsOpen: true }); });
+    await renderSettled(<SleepingAgent agent={{ ...baseAgent, orchestrator: 'claude-code' }} details />);
     const card = within(screen.getByTestId('details-card-settings'));
     const model = await card.findByRole('combobox', { name: 'Model' }) as HTMLSelectElement;
     await waitFor(() => expect(model).not.toBeDisabled());
-    fireEvent.change(model, { target: { value: 'opus' } });
-    fireEvent.change(card.getByRole('combobox', { name: 'Access' }), { target: { value: 'full_access' } });
+    await act(async () => { fireEvent.change(model, { target: { value: 'opus' } }); });
+    await act(async () => { fireEvent.change(card.getByRole('combobox', { name: 'Access' }), { target: { value: 'full_access' } }); });
     await waitFor(() => expect(config).toMatchObject({ model: 'opus', access: 'full_access' }));
     await waitForReady();
-    fireEvent.click(screen.getByTestId('wake-button'));
+    await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
     await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalled());
     expect(mockSpawnDurableAgent.mock.calls[0][2]).toMatchObject({ model: 'opus', access: 'full_access' });
   });
@@ -881,29 +886,30 @@ describe('SleepingAgent for the Dispatcher (#3184)', () => {
     useDispatcherStore.setState({ project: { id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: '/dispatcher' } } as never);
   });
   afterEach(() => {
+    cleanup();
     useDispatcherStore.setState({ project: null } as never);
   });
 
   it.each(['claude-code', 'codex-cli', 'copilot-cli'])('starts %s only after the first explicit Dispatcher send', async (provider) => {
     const driver = { start: vi.fn(async () => {}), resume: vi.fn(), listModels: vi.fn() };
     mockSpawnDurableAgent.mockImplementationOnce(async () => driver.start());
-    useAgentStore.setState({ spawnDurableAgent: mockSpawnDurableAgent });
+    await act(async () => { useAgentStore.setState({ spawnDurableAgent: mockSpawnDurableAgent }); });
     window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'disp', lastSessionId: 'native-saved' }]);
     window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ id: 'disp', orchestrator: provider, lastSessionId: 'native-saved' });
-    const view = render(<SleepingAgent agent={{ ...dispatcher, orchestrator: provider }} />);
+    const view = await renderSettled(<SleepingAgent agent={{ ...dispatcher, orchestrator: provider }} />);
     await waitForReady();
     expect(driver.start).not.toHaveBeenCalled();
     expect(driver.resume).not.toHaveBeenCalled();
     expect(driver.listModels).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Review the build' } });
-    fireEvent.click(screen.getByTestId('wake-button'));
+    await act(async () => { fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Review the build' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
     await waitFor(() => expect(driver.start).toHaveBeenCalledTimes(1));
     expect(mockSpawnDurableAgent).toHaveBeenLastCalledWith(DISPATCHER_PROJECT_ID, '/dispatcher', expect.objectContaining({ lastSessionId: 'native-saved', orchestrator: provider }), true, 'Review the build');
     view.unmount();
   });
 
-  it('has its own wake page: its avatar, its own words, and no provider mascot', () => {
-    render(<SleepingAgent agent={{ ...dispatcher, emoji: '🧭' }} details />);
+  it('has its own wake page: its avatar, its own words, and no provider mascot', async () => {
+    await renderSettled(<SleepingAgent agent={{ ...dispatcher, emoji: '🧭' }} details />);
     expect(screen.getByTestId('dispatcher-wake-avatar')).toBeInTheDocument();
     // Neither the hero mascot nor the small one pinned above the composer, which overlapped the subtitle.
     expect(screen.queryByTestId('sleeping-mascot')).toBeNull();
@@ -917,9 +923,16 @@ describe('SleepingAgent for the Dispatcher (#3184)', () => {
   it('leaves an agent\'s branch and files out of its last session', async () => {
     window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'disp', name: 'Navi', lastSessionId: 's1' }]);
     window.clubhouse.agent.getSessionSummary = vi.fn().mockResolvedValue({ summary: 'Sorted the review queue.', filesModified: ['/dispatcher/notes.md'] });
-    render(<SleepingAgent agent={dispatcher} />);
+    await renderSettled(<SleepingAgent agent={dispatcher} />);
     expect(await screen.findByText('Sorted the review queue.')).toBeInTheDocument();
     expect(screen.queryByTestId('last-session-branch')).toBeNull();
     expect(screen.queryByText('notes.md')).toBeNull();
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

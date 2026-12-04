@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, renderHook, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, fireEvent, within, waitFor, cleanup } from '@testing-library/react';
 
 vi.mock('../agents/chat/AgentRuntimePane', () => ({
   AgentRuntimePane: ({ agent }: { agent: { id: string } }) => <div data-testid="runtime-pane">{agent.id}</div>,
@@ -32,13 +32,14 @@ beforeEach(() => {
   useDispatcherStore.getState().setState({ enabled: true, flagOn: true, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir', config: null });
 });
 afterEach(() => {
+  cleanup();
   useAnnexClientStore.setState({ satellites: [] });
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
   useDispatcherStore.setState({ loadError: null });
 });
 
 describe('DispatcherView debug view (#3188)', () => {
-  afterEach(() => useDispatcherDebugStore.setState({ on: false, workOpen: false }));
+  afterEach(() => { cleanup(); useDispatcherDebugStore.setState({ on: false, workOpen: false }); });
 
   it('shows its controller\'s chat, read-only, while the debug view is on and its row chose it', async () => {
     const read = vi.fn(async () => [
@@ -46,10 +47,10 @@ describe('DispatcherView debug view (#3188)', () => {
     ]);
     const original = window.clubhouse.chat.readTranscript;
     window.clubhouse.chat.readTranscript = read as unknown as typeof original;
-    useChatStore.setState({ agents: {}, loading: {}, partial: {}, loaded: {} });
-    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
-    useDispatcherDebugStore.setState({ on: true, workOpen: true });
-    render(<DispatcherView />);
+    await act(async () => { useChatStore.setState({ agents: {}, loading: {}, partial: {}, loaded: {} }); });
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
+    await act(async () => { useDispatcherDebugStore.setState({ on: true, workOpen: true }); });
+    await renderSettled(<DispatcherView />);
     const view = screen.getByTestId('dispatcher-work-view');
     expect(view.getAttribute('data-agent-id')).toBe('disp-work');
     expect(screen.getByTestId('dispatcher-work-note').textContent).toBe('Debug view of the Dispatcher’s controller. Read only.');
@@ -60,10 +61,10 @@ describe('DispatcherView debug view (#3188)', () => {
     window.clubhouse.chat.readTranscript = original;
   });
 
-  it('shows the Dispatcher\'s own chat when the debug view is off, whatever its row last chose', () => {
-    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
-    useDispatcherDebugStore.setState({ on: false, workOpen: true });
-    render(<DispatcherView />);
+  it('shows the Dispatcher\'s own chat when the debug view is off, whatever its row last chose', async () => {
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
+    await act(async () => { useDispatcherDebugStore.setState({ on: false, workOpen: true }); });
+    await renderSettled(<DispatcherView />);
     expect(screen.queryByTestId('dispatcher-work-view')).toBeNull();
     expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
   });
@@ -79,13 +80,14 @@ describe('DispatcherView Inspect tab (#3912)', () => {
     useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
   });
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
     useDispatcherDebugStore.setState({ on: false, workOpen: false });
   });
 
-  it('has no tabs and fetches nothing with debug off', () => {
-    useDispatcherDebugStore.setState({ on: false });
-    render(<DispatcherView />);
+  it('has no tabs and fetches nothing with debug off', async () => {
+    await act(async () => { useDispatcherDebugStore.setState({ on: false }); });
+    await renderSettled(<DispatcherView />);
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByTestId('dispatcher-tab-inspect')).toBeNull();
     expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
@@ -93,29 +95,29 @@ describe('DispatcherView Inspect tab (#3912)', () => {
   });
 
   it('offers Chat and Inspect with debug on, fetching only once Inspect is chosen, with the chat kept mounted', async () => {
-    useDispatcherDebugStore.setState({ on: true });
-    render(<DispatcherView />);
+    await act(async () => { useDispatcherDebugStore.setState({ on: true }); });
+    await renderSettled(<DispatcherView />);
     const tabs = screen.getByRole('tablist', { name: 'Dispatcher view' });
     expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Chat', 'Inspect']);
     expect(screen.getByTestId('dispatcher-tab-chat').getAttribute('aria-selected')).toBe('true');
     expect(calls()).toEqual([0, 0, 0, 0]);
 
-    fireEvent.click(screen.getByTestId('dispatcher-tab-inspect'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-tab-inspect')); });
     expect(await screen.findByTestId('dispatcher-inspector')).toBeTruthy();
     await waitFor(() => expect(calls()).toEqual([1, 1, 1, 1]));
     // Hidden, not unmounted: the chat keeps its state.
     expect(screen.getByTestId('runtime-pane')).toBeTruthy();
     expect(screen.getByTestId('dispatcher-chat-panel').className).toContain('hidden');
 
-    fireEvent.click(screen.getByTestId('dispatcher-tab-chat'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-tab-chat')); });
     expect(screen.queryByTestId('dispatcher-inspector')).toBeNull();
     expect(screen.getByTestId('dispatcher-chat-panel').className).not.toContain('hidden');
   });
 
   it('drops the tab and the inspector when debug is turned off, and comes back on Chat', async () => {
-    useDispatcherDebugStore.setState({ on: true });
-    render(<DispatcherView />);
-    fireEvent.click(screen.getByTestId('dispatcher-tab-inspect'));
+    await act(async () => { useDispatcherDebugStore.setState({ on: true }); });
+    await renderSettled(<DispatcherView />);
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-tab-inspect')); });
     await screen.findByTestId('dispatcher-inspector');
     act(() => useDispatcherDebugStore.setState({ on: false }));
     expect(screen.queryByRole('tablist')).toBeNull();
@@ -128,22 +130,22 @@ describe('DispatcherView Inspect tab (#3912)', () => {
 });
 
 describe('DispatcherView', () => {
-  it('opens a selected remote Dispatcher chat without waking the local controller', () => {
+  it('opens a selected remote Dispatcher chat without waking the local controller', async () => {
     const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();
     const remote = dispatcher({ id: 'remote||s1||chat', projectId: 'remote||s1||__dispatcher__', name: 'Tael', status: 'running' });
-    useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } });
-    useAnnexClientStore.setState({ satellites: [{ id: 's1', alias: 'Mini', fingerprint: 'FP1', state: 'connected', snapshot: { dispatcher: { agent: { ...remote, id: 'chat', projectId: DISPATCHER_PROJECT_ID } } } }] } as never);
+    await act(async () => { useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } }); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 's1', alias: 'Mini', fingerprint: 'FP1', state: 'connected', snapshot: { dispatcher: { agent: { ...remote, id: 'chat', projectId: DISPATCHER_PROJECT_ID } } } }] } as never); });
     useRemoteDispatcherSelection.getState().select('fp1');
-    render(<DispatcherView />);
+    await renderSettled(<DispatcherView />);
     expect(screen.getByTestId('runtime-pane')).toHaveTextContent(remote.id);
     expect(wake).not.toHaveBeenCalled();
   });
 
-  it('shows a selected Dispatcher’s status until this computer has its chat, then the chat', () => {
+  it('shows a selected Dispatcher’s status until this computer has its chat, then the chat', async () => {
     const chat = { id: 'chat', projectId: DISPATCHER_PROJECT_ID, name: 'Tael', kind: 'durable', status: 'running', executionMode: 'chat' };
     useRemoteDispatcherSelection.getState().select('fp1');
-    useAnnexClientStore.setState({ satellites: [{ id: 's1', alias: 'Mini', fingerprint: 'fp1', state: 'connected', snapshotReceipt: 'main-snapshot-receipt', snapshot: { dispatcher: { enabled: false, agent: null }, dispatcherPresence: { remotes: [] } } }] } as never);
-    render(<DispatcherView />);
+    await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 's1', alias: 'Mini', fingerprint: 'fp1', state: 'connected', snapshotReceipt: 'main-snapshot-receipt', snapshot: { dispatcher: { enabled: false, agent: null }, dispatcherPresence: { remotes: [] } } }] } as never); });
+    await renderSettled(<DispatcherView />);
     expect(screen.getByTestId('remote-dispatcher-details')).toBeInTheDocument();
     expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent('unavailable');
     expect(screen.queryByTestId('other-machines-empty')).not.toBeInTheDocument();
@@ -155,9 +157,9 @@ describe('DispatcherView', () => {
   it('says why there is no chat for a selected Dispatcher this computer has no connection to', async () => {
     const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();
     const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [{ machineId: 'fp1', machineName: 'Mini', address: 'work@fp1', dispatcherName: 'Tael', label: 'Tael on Mini', state: 'online', link: { state: 'active' } }] });
-    useAnnexClientStore.setState({ satellites: [] });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [] }); });
     useRemoteDispatcherSelection.getState().select('fp1');
-    render(<DispatcherView />);
+    await renderSettled(<DispatcherView />);
     expect(await screen.findByText('Tael on Mini')).toBeInTheDocument();
     expect(screen.getByTestId('remote-dispatcher-details')).toHaveTextContent('isn’t connected to Mini yet');
     expect(wake).not.toHaveBeenCalled();
@@ -166,23 +168,23 @@ describe('DispatcherView', () => {
 
   it('does not wake the controller when opening its chat, including when already running (#4118)', async () => {
     const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();
-    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
-    render(<DispatcherView />);
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
+    await renderSettled(<DispatcherView />);
     await act(async () => {});
     expect(wake).not.toHaveBeenCalled();
   });
 
-  it('shows the chat or terminal pane while it runs', () => {
-    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
-    render(<DispatcherView />);
+  it('shows the chat or terminal pane while it runs', async () => {
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
+    await renderSettled(<DispatcherView />);
     expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
   });
 
-  it("shows the sleeping view, whose menu leaves out what doesn't apply", () => {
-    useAgentStore.setState({ agents: { disp: dispatcher() } });
-    render(<DispatcherView />);
+  it("shows the sleeping view, whose menu leaves out what doesn't apply", async () => {
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher() } }); });
+    await renderSettled(<DispatcherView />);
     expect(screen.getByTestId('sleeping-agent')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('sleeping-more'));
+    await act(async () => { fireEvent.click(screen.getByTestId('sleeping-more')); });
     const menu = screen.getByTestId('agent-context-menu');
     for (const id of ['delete', 'apply-persona', 'extract-persona']) {
       expect(within(menu).queryByTestId(`ctx-${id}`)).toBeNull();
@@ -196,8 +198,8 @@ describe('DispatcherView', () => {
     let changed: () => void = () => {};
     const list = vi.spyOn(window.clubhouse.window, 'listPopouts').mockImplementation(async () => popouts as never);
     const onChanged = vi.spyOn(window.clubhouse.window, 'onPopoutsChanged').mockImplementation((cb: () => void) => { changed = cb; return () => {}; });
-    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
-    render(<DispatcherView />);
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
+    await renderSettled(<DispatcherView />);
     expect(await screen.findByTestId('popped-out-placeholder')).toBeTruthy();
     expect(screen.queryByTestId('runtime-pane')).toBeNull();
     popouts = [];
@@ -209,9 +211,9 @@ describe('DispatcherView', () => {
 
   it('still shows setup while its chat is popped out', async () => {
     const list = vi.spyOn(window.clubhouse.window, 'listPopouts').mockResolvedValue([{ windowId: 7, params: { type: 'agent', agentId: 'disp' } }] as never);
-    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
-    useDispatcherStore.getState().setState({ ...useDispatcherStore.getState().state!, config: {} as never, setup: { status: 'pending' } as never });
-    render(<DispatcherView />);
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
+    await act(async () => { useDispatcherStore.getState().setState({ ...useDispatcherStore.getState().state!, config: {} as never, setup: { status: 'pending' } as never }); });
+    await renderSettled(<DispatcherView />);
     await waitFor(() => expect(list).toHaveBeenCalled());
     expect(screen.getByTestId('dispatcher-setup-stub')).toBeTruthy();
     expect(screen.queryByTestId('popped-out-placeholder')).toBeNull();
@@ -220,17 +222,17 @@ describe('DispatcherView', () => {
 
   it('offers Start new chat in its menu, which asks first and then starts the conversation over (#3043)', async () => {
     const clearChat = vi.spyOn(window.clubhouse.dispatcher, 'clearChat');
-    useAgentStore.setState({ agents: { disp: dispatcher() } });
-    render(<><DispatcherView /><ClearChatHost /></>);
-    fireEvent.click(screen.getByTestId('sleeping-more'));
-    fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-clear-chat'));
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher() } }); });
+    await renderSettled(<><DispatcherView /><ClearChatHost /></>);
+    await act(async () => { fireEvent.click(screen.getByTestId('sleeping-more')); });
+    await act(async () => { fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-clear-chat')); });
     const confirm = await waitFor(() => screen.getByTestId('dispatcher-clear-chat-confirm'));
     expect(screen.getByRole('dialog', { name: 'Start a new chat?' })).toBe(confirm);
     expect(confirm.textContent).toContain('Dispatcher still remembers');
     expect(confirm).toHaveAccessibleDescription(/keeps working on what it is handling/);
     expect(within(confirm).getByRole('button', { name: 'Start new chat' })).toBeTruthy();
     expect(clearChat).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('dispatcher-clear-chat-confirm-button'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-clear-chat-confirm-button')); });
     await waitFor(() => expect(screen.queryByTestId('dispatcher-clear-chat-confirm')).toBeNull());
     expect(clearChat).toHaveBeenCalledTimes(1);
     clearChat.mockRestore();
@@ -238,10 +240,10 @@ describe('DispatcherView', () => {
 
   it('offers Restart Dispatcher in its menu, keeping the chat or starting it over too, and keeping everything else (#3240)', async () => {
     const startFresh = vi.spyOn(window.clubhouse.dispatcher, 'startFresh').mockResolvedValue({ work: 'next_start' });
-    useAgentStore.setState({ agents: { disp: dispatcher() } });
-    render(<><DispatcherView /><StartFreshHost /></>);
-    fireEvent.click(screen.getByTestId('sleeping-more'));
-    fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-start-fresh'));
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher() } }); });
+    await renderSettled(<><DispatcherView /><StartFreshHost /></>);
+    await act(async () => { fireEvent.click(screen.getByTestId('sleeping-more')); });
+    await act(async () => { fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-start-fresh')); });
     const confirm = await waitFor(() => screen.getByTestId('dispatcher-start-fresh-confirm'));
     expect(screen.getByRole('dialog', { name: 'Restart Dispatcher?' })).toBe(confirm);
     expect(confirm.textContent).toContain('Anything it is handling or has queued stops');
@@ -251,45 +253,48 @@ describe('DispatcherView', () => {
     expect(confirm.textContent).not.toMatch(/controller|both conversations/i);
     expect(confirm).toHaveAccessibleDescription(/Anything it is handling or has queued stops/);
     expect(startFresh).not.toHaveBeenCalled();
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Restart, keep chat' }));
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Restart, keep chat' })); });
     await waitFor(() => expect(screen.queryByTestId('dispatcher-start-fresh-confirm')).toBeNull());
     expect(startFresh).toHaveBeenCalledWith('work');
 
-    fireEvent.click(screen.getByTestId('sleeping-more'));
-    fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-start-fresh'));
-    fireEvent.click(await waitFor(() => screen.getByTestId('dispatcher-start-fresh-both')));
+    await act(async () => { fireEvent.click(screen.getByTestId('sleeping-more')); });
+    await act(async () => { fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-start-fresh')); });
+    await act(async () => { fireEvent.click(await waitFor(() => screen.getByTestId('dispatcher-start-fresh-both'))); });
     await waitFor(() => expect(startFresh).toHaveBeenCalledWith('both'));
     startFresh.mockRestore();
   });
 
   it('sends a failed launch to Settings > Dispatcher, not the agent settings view', async () => {
-    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'error', errorMessage: 'claude not found' }) }, agentSettingsOpenFor: null });
-    render(<DispatcherView />);
-    fireEvent.click(await waitFor(() => screen.getByTestId('open-settings-button')));
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'error', errorMessage: 'claude not found' }) }, agentSettingsOpenFor: null }); });
+    await renderSettled(<DispatcherView />);
+    await act(async () => { fireEvent.click(await waitFor(() => screen.getByTestId('open-settings-button'))); });
     expect(useUIStore.getState()).toMatchObject({ explorerTab: 'settings', settingsSubPage: 'dispatcher', dispatcherOpen: false });
     expect(useAgentStore.getState().agentSettingsOpenFor).toBeNull();
   });
 
-  it('has no Orchestrate or Helpers cards, though its folder resolves', () => {
-    const { result } = renderHook(() => useOrchestrationCards(dispatcher(), 'dispatcher-dir'));
+  it('has no Orchestrate or Helpers cards, though its folder resolves', async () => {
+    let result!: { current: ReturnType<typeof useOrchestrationCards> };
+    await act(async () => {
+      ({ result } = renderHook(() => useOrchestrationCards(dispatcher(), 'dispatcher-dir')));
+    });
     expect(result.current).toMatchObject({ orchestrationPath: undefined, showOrchestrate: false, showHelpers: false });
   });
 
-  it('says it is loading until the agent is in the store', () => {
-    useAgentStore.setState({ agents: {} });
-    render(<DispatcherView />);
+  it('says it is loading until the agent is in the store', async () => {
+    await act(async () => { useAgentStore.setState({ agents: {} }); });
+    await renderSettled(<DispatcherView />);
     expect(screen.getByRole('status').textContent).toBe('Loading the Dispatcher');
   });
 
-  it('shows a failed load with Retry instead of loading for good (#2557)', () => {
-    useAgentStore.setState({ agents: {} });
+  it('shows a failed load with Retry instead of loading for good (#2557)', async () => {
+    await act(async () => { useAgentStore.setState({ agents: {} }); });
     useDispatcherStore.getState().setLoadError('disk unavailable');
-    render(<DispatcherView />);
+    await renderSettled(<DispatcherView />);
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toBe('Couldn’t load the Dispatcher. disk unavailable');
     expect(alert.className).toContain('text-ctp-error');
     const before = useDispatcherStore.getState().loadAttempt;
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
     expect(useDispatcherStore.getState()).toMatchObject({ loadError: null, loadAttempt: before + 1 });
     expect(screen.getByRole('status').textContent).toBe('Loading the Dispatcher');
   });
@@ -303,6 +308,7 @@ describe('DispatcherView on a follower (#3352)', () => {
     leadLastSeen: null, outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null }, localNews: { count: 0, needsUser: false },
   };
   afterEach(async () => {
+    cleanup();
     const { _resetLeadStoreForTesting } = await import('./leadStore');
     _resetLeadStoreForTesting();
     const { useAnnexClientStore } = await import('../../stores/annexClientStore');
@@ -313,13 +319,13 @@ describe('DispatcherView on a follower (#3352)', () => {
     const { useLeadStore } = await import('./leadStore');
     const { useAnnexClientStore } = await import('../../stores/annexClientStore');
     const remote = dispatcher({ id: 'remote||sat-laptop||lead-chat', projectId: 'remote||sat-laptop||__dispatcher__', name: 'Rosie', status: 'running' });
-    useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } });
-    useAnnexClientStore.setState({ satellites: [{ id: 'sat-laptop', alias: 'Laptop', fingerprint: 'LAPTOP', state: 'connected', snapshot: { dispatcher: { agent: { ...remote, id: 'lead-chat', projectId: DISPATCHER_PROJECT_ID } } } }] } as never);
-    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
+    await act(async () => { useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } }); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 'sat-laptop', alias: 'Laptop', fingerprint: 'LAPTOP', state: 'connected', snapshot: { dispatcher: { agent: { ...remote, id: 'lead-chat', projectId: DISPATCHER_PROJECT_ID } } } }] } as never); });
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
     useRemoteDispatcherSelection.getState().select('laptop');
-    useLeadStore.setState({ state: { ...LEAD, following: false } });
+    await act(async () => { useLeadStore.setState({ state: { ...LEAD, following: false } }); });
     const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
-    render(<DispatcherView />);
+    await renderSettled(<DispatcherView />);
     expect(screen.getByTestId('runtime-pane')).toHaveTextContent(remote.id);
     act(() => useLeadStore.setState({ state: LEAD }));
     expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Rosie on Laptop');
@@ -333,17 +339,17 @@ describe('DispatcherView on a follower (#3352)', () => {
   it('shows the lead’s chat while following, and this computer’s own again after Take back', async () => {
     const { useLeadStore } = await import('./leadStore');
     const { useAnnexClientStore } = await import('../../stores/annexClientStore');
-    useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
-    useAnnexClientStore.setState({ satellites: [{
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [{
       id: 'sat-laptop', alias: 'Laptop', icon: 'computer', color: 'indigo', fingerprint: 'LAPTOP', state: 'connected', host: 'h', mainPort: 1, pairingPort: 2, lastError: null,
       // Taken while it slept: no executionMode, which a Dispatcher's chat still runs in.
       snapshot: { dispatcher: { agent: { id: 'lead-chat', projectId: DISPATCHER_PROJECT_ID, name: 'Rosie', kind: 'durable', status: 'running', executionMode: null } } },
-    }] } as never);
-    useLeadStore.setState({ state: LEAD });
+    }] } as never); });
+    await act(async () => { useLeadStore.setState({ state: LEAD }); });
     // The first reader subscribes; main answers with whatever the test has set.
     const getLead = window.clubhouse.dispatcher.getLead;
     window.clubhouse.dispatcher.getLead = async () => useLeadStore.getState().state!;
-    render(<DispatcherView />);
+    await renderSettled(<DispatcherView />);
     await act(async () => {});
     expect(screen.getByTestId('follower-heading').textContent).toBe('Following Rosie on Laptop');
     expect(screen.getByTestId('runtime-pane').textContent).toBe('remote||sat-laptop||lead-chat');
@@ -358,3 +364,10 @@ describe('DispatcherView on a follower (#3352)', () => {
     window.clubhouse.dispatcher.getLead = getLead;
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
