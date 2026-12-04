@@ -2432,10 +2432,10 @@ describe('managed PTY creation and truthful cleanup', () => {
   afterEach(() => { vi.useRealTimers(); });
   it('cancels pending Claude command and retains the exact PTY until real exit, never a signal timeout', async () => {
     const { processIdentity, stopCreatedProcessIfCurrent } = await import('./pty-manager');
-    const created = vi.fn(); const observed = vi.fn(); const exited = vi.fn();
-    await spawn('managed-pending', '/test', '/fake/claude', [], {}, exited, undefined, { beforeCreate: vi.fn(), onCreated: created, onObservedExit: observed });
+    const created = vi.fn(); const exited = vi.fn();
+    await spawn('managed-pending', '/test', '/fake/claude', [], {}, exited, undefined, { beforeCreate: vi.fn(), onCreated: created });
     const identity = processIdentity('managed-pending')!;
-    expect(created).toHaveBeenCalledWith(identity); expect(observed).not.toHaveBeenCalled();
+    expect(created).toHaveBeenCalledWith(identity);
     expect(stopCreatedProcessIfCurrent('managed-pending', 'pty:replacement:999')).toBe(false);
     expect(mockProcess.kill).not.toHaveBeenCalled();
     expect(stopCreatedProcessIfCurrent('managed-pending', identity)).toBe(true);
@@ -2443,15 +2443,15 @@ describe('managed PTY creation and truthful cleanup', () => {
     const data = mockProcess.onData.mock.calls.at(-1)![0]; data('shell ready');
     expect(mockProcess.write).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(isRunning('managed-pending')).toBe(true); expect(exited).not.toHaveBeenCalled(); expect(observed).not.toHaveBeenCalled();
+    expect(isRunning('managed-pending')).toBe(true); expect(exited).not.toHaveBeenCalled();
     const onExit = mockProcess.onExit.mock.calls.at(-1)![0]; onExit({ exitCode: 0 });
-    expect(observed).toHaveBeenCalledOnce(); expect(exited).toHaveBeenCalledOnce(); expect(isRunning('managed-pending')).toBe(false);
+    expect(exited).toHaveBeenCalledOnce(); expect(isRunning('managed-pending')).toBe(false);
   });
   it('normal managed graceful-kill fallback dispatches a signal without synthesizing process exit', async () => {
-    const observed = vi.fn(); const exited = vi.fn();
-    await spawn('managed-timeout', '/test', '/fake/claude', [], {}, exited, undefined, { beforeCreate: vi.fn(), onCreated: vi.fn(), onObservedExit: observed });
+    const exited = vi.fn();
+    await spawn('managed-timeout', '/test', '/fake/claude', [], {}, exited, undefined, { beforeCreate: vi.fn(), onCreated: vi.fn() });
     gracefulKill('managed-timeout'); await vi.advanceTimersByTimeAsync(10_000);
-    expect(isRunning('managed-timeout')).toBe(true); expect(observed).not.toHaveBeenCalled(); expect(exited).not.toHaveBeenCalled();
+    expect(isRunning('managed-timeout')).toBe(true); expect(exited).not.toHaveBeenCalled();
     mockProcess.onExit.mock.calls.at(-1)![0]({ exitCode: 0 });
     expect(isRunning('managed-timeout')).toBe(false);
   });
@@ -2461,7 +2461,7 @@ describe('managed PTY creation and truthful cleanup', () => {
     mockRealpath.mockImplementation(async (cwd: string) => { compatible = false; return cwd; });
     const beforeCreate = vi.fn(() => { if (!compatible) throw new Error('final policy changed'); });
     await expect(spawn('managed-policy', '/test', '/fake/claude', [], {}, vi.fn(), undefined,
-      { beforeCreate, onCreated: vi.fn(), onObservedExit: vi.fn() })).rejects.toThrow('final policy changed');
+      { beforeCreate, onCreated: vi.fn() })).rejects.toThrow('final policy changed');
     expect(beforeCreate).toHaveBeenCalledOnce(); expect(nativePty.spawn).not.toHaveBeenCalled();
     expect(isRunning('managed-policy')).toBe(false);
   });

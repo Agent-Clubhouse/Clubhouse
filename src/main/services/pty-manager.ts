@@ -549,7 +549,7 @@ function plainExitTail(buffer: string): string {
   return stripTerminalEscapes(buffer.slice(-EXIT_SCAN_CHARS)).slice(-EXIT_TAIL_CHARS);
 }
 
-export async function spawn(agentId: string, cwd: string, binary: string, args: string[] = [], extraEnv?: Record<string, string>, onExit?: AgentExitCallback, commandPrefix?: string, managed?: { beforeCreate(): void; onCreated(identity: string): void; onObservedExit(): void }, observeCreated?: (identity: string) => void): Promise<void> {
+export async function spawn(agentId: string, cwd: string, binary: string, args: string[] = [], extraEnv?: Record<string, string>, onExit?: AgentExitCallback, commandPrefix?: string, managed?: { beforeCreate(): void; onCreated(identity: string): void }, observeCreated?: (identity: string) => void): Promise<void> {
   const logRedactor = new LogRedactor(args);
   await validateSpawnCwd(cwd);
 
@@ -648,7 +648,6 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
   });
 
   proc.onExit(({ exitCode }) => {
-    managed?.onObservedExit();
     const current = sessions.get(agentId);
     if (!current || current.generation !== expectedGeneration) return;
 
