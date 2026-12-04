@@ -3,6 +3,7 @@ import { LogRedactor } from '../../../shared/log-redaction';
 import { spawn, type ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
 import { killStructuredChild, resolveStructuredSpawn } from '../../orchestrators/adapters/structured-spawn';
+import { copilotChildEnv } from './child-env';
 
 export type CopilotLaunchErrorCode = 'spawn_failed' | 'process_exited' | 'rpc_timeout';
 
@@ -63,7 +64,7 @@ export function launchCopilotServer(opts: CopilotLaunchOptions): Promise<Copilot
     try {
       child = spawn(cmd.binary, cmd.args, {
         cwd: opts.cwd,
-        env: { ...process.env, ...opts.env, COPILOT_CONNECTION_TOKEN: connectionToken },
+        env: { ...copilotChildEnv(opts.env), COPILOT_CONNECTION_TOKEN: connectionToken },
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         windowsVerbatimArguments: cmd.windowsVerbatimArguments,
