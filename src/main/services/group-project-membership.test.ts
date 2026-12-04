@@ -36,7 +36,7 @@ vi.mock('./project-store', () => ({
   onProjectsChanged: vi.fn(() => () => undefined),
 }));
 vi.mock('./agent-config', () => ({
-  listDurable: vi.fn(async (projectPath: string) => fx.configs.get(projectPath) ?? []),
+  listDurableChecked: vi.fn(async (projectPath: string) => ({ agents: fx.configs.get(projectPath) ?? [], source: 'primary' })),
   onAgentConfigChanged: vi.fn(() => () => undefined),
 }));
 vi.mock('./project-links-store', () => ({ projectLinksStore: () => ({
@@ -68,7 +68,7 @@ vi.mock('./canvas-wire-source', () => ({
 import { _resetAllBoardsForTesting, flushAllBulletinBoards, getBulletinBoard, retireGroupCreationBoard } from './group-project-bulletin';
 
 import { bindingManager } from './clubhouse-mcp/binding-manager';
-import { listDurable } from './agent-config';
+import { listDurableChecked } from './agent-config';
 import * as projectStore from './project-store';
 import { appLog } from './log-service';
 import {
@@ -91,6 +91,9 @@ const PROJ_B = { id: 'proj_b', name: 'Beta', path: path.join('work', 'beta') };
 function agent(id: string, extra: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
   return { id, name: id, color: 'emerald', createdAt: '2026-01-01T00:00:00.000Z', ...extra } as DurableAgentConfig;
 }
+
+/** A complete read of a project's agents. */
+const listed = (projectPath: string) => ({ agents: fx.configs.get(projectPath) ?? [], source: 'primary' as const });
 
 function gp(id: string, extra: Partial<GroupProject> = {}): GroupProject {
   return {
@@ -263,9 +266,7 @@ describe('auto-join', () => {
       return runOriginal(...args);
     });
     // Inventory providers are read-only; the whole flow queues only admission and the post.
-    const read = vi.mocked(listDurable).mockImplementation(async projectPath => {
-      return fx.configs.get(projectPath) ?? [];
-    });
+    const read = vi.mocked(listDurableChecked).mockImplementation(async projectPath => listed(projectPath));
     read.mockClear();
     membershipBindingSource.afterRebuild!(true);
     await groupProjectHost.post('gp_cost_a', 'user', 'general', 'startup post');
@@ -587,16 +588,16 @@ describe('exclusions and preview', () => {
   it('records an exclusion even when the agent\'s project cannot be read', async () => {
     groupProjectRegistry._setForTesting(gp('gp1'));
     await start();
-    vi.mocked(listDurable).mockRejectedValueOnce(new Error('agents.json unreadable'));
+    vi.mocked(listDurableChecked).mockRejectedValueOnce(new Error('agents.json unreadable'));
     await excludeMember('gp1', 'dev');
     expect((await getMembership('gp1')).excluded.map((e) => e.address)).toEqual(['dev']);
   });
 
   it('previews who would auto-join a scope, and which projects could not be read', async () => {
     fx.configs.delete(PROJ_B.path);
-    vi.mocked(listDurable).mockImplementation(async (p: string) => {
+    vi.mocked(listDurableChecked).mockImplementation(async (p: string) => {
       if (p === PROJ_B.path) throw new Error('unreadable');
-      return fx.configs.get(p) ?? [];
+      return listed(p);
     });
     const app = await previewAutoJoin({ level: 'app', reach: 'local' });
     expect(app.wouldJoin).toEqual([]);
@@ -606,7 +607,7 @@ describe('exclusions and preview', () => {
     // Shape-checked like creation: unknown levels and unregistered projects are refused.
     await expect(previewAutoJoin({ level: 'galaxy', reach: 'local' })).rejects.toThrow(/project or app/);
     await expect(previewAutoJoin({ level: 'project', projectId: 'nope', reach: 'local' })).rejects.toThrow(/registered project/);
-    vi.mocked(listDurable).mockImplementation(async (p: string) => fx.configs.get(p) ?? []);
+    vi.mocked(listDurableChecked).mockImplementation(async (p: string) => listed(p));
   });
 });
 
@@ -842,7 +843,7 @@ describe('project membership controls (#3546)', () => {
 
   it('refuses to turn off while the scoped inventory is unreadable, even before bindings are restored', async () => {
     const group = await groupProjectHost.create('Unreadable', { projectId: PROJ_A.id });
-    vi.mocked(listDurable).mockImplementationOnce(async () => { throw new Error('unreadable'); });
+    vi.mocked(listDurableChecked).mockImplementationOnce(async () => { throw new Error('unreadable'); });
     await expect(setAutomaticMembership(group.id, { autoJoin: false, includeLinkedComputers: false })).rejects.toThrow(/could not be checked/);
     expect((await getMembership(group.id)).autoJoin).toBe(true);
   });
@@ -1218,7 +1219,7 @@ describe('private human creation membership initialization', () => {
   });
   it('checks original human authority after asynchronous inventory before claiming any member binding', async () => {
     await start(); let live = true;
-    vi.mocked(listDurable).mockImplementationOnce(async projectPath => { live = false; return fx.configs.get(projectPath) ?? []; });
+    vi.mocked(listDurableChecked).mockImplementationOnce(async projectPath => { live = false; return listed(projectPath); });
     const scope: GroupWriteScope = { groupProjectId: '', active: true, effects: new Set(), check() { if (!live) throw new Error('revoked human'); }, creation: { published: false, notifications: [] } };
     await expect(withGroupWriteScope(scope, async () => {
       try { return await createManagedGroupProject('Phone', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } }); }
@@ -1226,5 +1227,66 @@ describe('private human creation membership initialization', () => {
     })).rejects.toThrow('revoked');
     expect(membersOf(scope.groupProjectId)).toEqual([]);
     expect(await groupProjectRegistry.list()).toEqual([]);
+  });
+});
+
+describe('agents that can’t be read for a moment (#4350)', () => {
+  /** Alpha answers with no agents, from a read that proves nothing about them. */
+  const alphaAnswers = (source: 'uncertain' | 'none') => vi.mocked(listDurableChecked)
+    .mockImplementation(async (p: string) => (p === PROJ_A.path ? { agents: [], source } : listed(p)));
+  const healthy = () => vi.mocked(listDurableChecked).mockImplementation(async (p: string) => listed(p));
+  afterEach(() => { healthy(); });
+
+  const scopes = { project: { level: 'project', projectId: PROJ_A.id, reach: 'local' }, app: { level: 'app', reach: 'local' } } as const;
+
+  it.each([
+    ['project', 'uncertain'], ['project', 'none'], ['app', 'uncertain'], ['app', 'none'],
+  ] as const)('keeps a %s group’s local entries and members while a project reads %s', async (scope, source) => {
+    groupProjectRegistry._setForTesting(gp('gp1', { scope: scopes[scope] }));
+    await updateMembership('gp1', (d) => { d.membershipPolicy = 'project-3546'; });
+    await start();
+    await addMember('gp1', 'helper1');
+    await addMember('gp1', 'dev');
+    const saved = await getMembership('gp1');
+    const members = membersOf('gp1');
+    expect(members).toEqual(['dev', 'helper1']);
+
+    alphaAnswers(source);
+    await reconcileMembership();
+    expect(await getMembership('gp1')).toEqual(saved);
+    expect(membersOf('gp1')).toEqual(members);
+
+    healthy();
+    await reconcileMembership();
+    expect(await getMembership('gp1')).toEqual(saved);
+    expect(membersOf('gp1')).toEqual(members);
+  });
+
+  it.each(['uncertain', 'none'] as const)('keeps a project group’s entries when its first read after a start is %s', async (source) => {
+    groupProjectRegistry._setForTesting(gp('gp1'));
+    await updateMembership('gp1', (d) => { d.membershipPolicy = 'project-3546'; d.explicit.push({ address: 'helper1', kind: 'helper', addedAt: 'x' }); });
+    const saved = await getMembership('gp1');
+    alphaAnswers(source);
+    await start();
+    await reconcileMembership();
+    expect(await getMembership('gp1')).toEqual(saved);
+
+    healthy();
+    await reconcileMembership();
+    expect(membersOf('gp1')).toEqual(['helper1']);
+  });
+
+  it('still tidies an agent that a complete read no longer lists', async () => {
+    groupProjectRegistry._setForTesting(gp('gp1'));
+    await updateMembership('gp1', (d) => { d.membershipPolicy = 'project-3546'; });
+    await start();
+    await addMember('gp1', 'helper1');
+    alphaAnswers('uncertain');
+    await reconcileMembership();
+    healthy();
+    fx.configs.set(PROJ_A.path, fx.configs.get(PROJ_A.path)!.filter((a) => a.id !== 'helper1'));
+    await reconcileMembership();
+    expect((await getMembership('gp1')).explicit).toEqual([]);
+    expect(membersOf('gp1')).toEqual([]);
   });
 });

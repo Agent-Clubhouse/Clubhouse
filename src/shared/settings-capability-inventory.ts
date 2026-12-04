@@ -133,7 +133,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/RemoteManagedMcpParts.tsx","sha256":"fb33ccf0b5152775090325bb25388a06d2f8eb5c07429431adc8df39ba47fd24","disposition":"human-only-remote-builder","reason":"Native managed MCP through its original paired human window, shared private staging admission, sealed review, one submit and GET-only outcome; no provider/agent routes or remote-only MCP content limit."},
     {"file":"src/renderer/features/managed/ManagedMcpEditor.tsx","sha256":"e8c4a550387d5601f137ba0cd442a2e260726dd084105ed5ff1a988055b6df86","disposition":"shared-pure-managed-editor","reason":"Controlled literal native MCP fields shared by local and paired-human editors; owns no API hooks, effects, probes or approval answers."},
     {"file":"src/renderer/features/agents/AgentGrantsSettings.tsx","sha256":"8485d77f5b234694014bbc851ccf52dae3958872ed1239aa94ea09fa3fe0aa5f"},
-    {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"e65114211fabb82afeeb8b6a88a09d52449b4ccdc682c661eb1f57680c230e67"},
+    {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"48f630386490e1c1724f8cc5926da4b0ef4656a9dd6d86d40958b7098e702405"},
     {"file":"src/main/services/cli-config-scopes.ts","sha256":"e2214e8670e6e5ca9dc14a5e4d0138a3c21747bb05019930336118bc04c86979"},
     {"file":"src/renderer/features/agents/CliConfigScopesSection.tsx","sha256":"46c91c0415c86c9d5cabf05ac1546e05874a4bc8c12603e2277d6c8e34eb1ba7"},
     {"file":"src/renderer/features/agents/agentSettingsPages.ts","sha256":"0a31cbfce9452dcdc0c46de7e5631c77845b4f15f039da6e0ae13fdbfc20f99d"},
@@ -255,7 +255,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
-    {"file":"src/shared/provider-usage.ts","sha256":"22eee12d336bf78882f2b427df866e0b14382bf182742f966032aaf82a80383e"},
+    {"file":"src/shared/provider-usage.ts","sha256":"2c1f025065a903aa2bdb40f3f5e773181c6397a12a7ae892bdc978e06a646983"},
     {"file":"src/main/services/provider-usage.ts","sha256":"4610d1175ea513ca389e751149d725b0618a92c93e6436176175a74687bcef5b"},
     {"file":"src/main/services/usage-summary.ts","sha256":"1ed99cfa720c61e949b6a9b4199ed90628e449d51a4b30e023715135131aece3"},
     {"file":"src/main/services/provider-quota.ts","sha256":"e80d6bc3b88be9c106c1cdeb332b58aa3ca0230102d5d5614e69c2c801588139"},

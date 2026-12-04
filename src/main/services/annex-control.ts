@@ -347,7 +347,10 @@ interface KeptConnection {
   attempt: number;
   nextRoute: number;
   started: boolean;
+  /** A hard stop: nothing dials while it's set. */
   blocked?: 'stopped' | 'revoked' | 'pin' | 'unsupported';
+  /** The other computer's last answer was no. Dials go on, on the slow probe schedule, unless also blocked. */
+  refused: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   socket: WebSocket | null;
   route: AnnexRoute | null;
@@ -1328,13 +1331,20 @@ export function getLiveStatusLinks(includeAddresses = false): AnnexLiveLink[] {
 export interface ControlLinkReadiness {
   acceptedHere: boolean;
   openedHere: boolean;
+  /**
+   * The other computer's last answer to the connection this machine opens was no:
+   * `for-now` is checked again, `unpaired` waits for pairing again or Retry.
+   */
+  refusedThere?: 'for-now' | 'unpaired';
 }
 
 /** Desktop observation only: never dials, sends a frame or closes a link. */
 export function getLinkReadiness(fingerprint: string): ControlLinkReadiness {
+  const kept = keptConnections.get(fingerprint);
   return {
     acceptedHere: requestReady(linkFor(fingerprint, 'in')),
     openedHere: requestReady(linkFor(fingerprint, 'out')),
+    ...(kept?.refused && { refusedThere: kept.blocked ? 'unpaired' as const : 'for-now' as const }),
   };
 }
 
@@ -1469,6 +1479,8 @@ export function handleControlUpgrade(req: IncomingMessage, socket: Duplex, head:
     // One incoming connection per computer: a new one replaces the old (it reconnected, or the old is dead).
     closeFor(decision.fingerprint, 'in');
     attach(ws, decision.fingerprint, decision.pin, 'in', req.socket.remoteAddress, req.socket.remotePort);
+    // It opens this to a computer it accepts, so a refusal from it may be over.
+    if (recheckRefused(decision.fingerprint)) refreshConnections();
   });
 }
 
@@ -1486,6 +1498,7 @@ export function connectTo(fingerprint: string, host: string, port: number, tlsOp
   if (connectionSource) {
     const connection = keptConnections.get(fingerprint);
     if (connection?.blocked === 'stopped') { connection.blocked = undefined; connection.started = false; }
+    recheckRefused(fingerprint);
     // A fresh authenticated /ws connection may be a peer that just restarted/upgraded.
     // Ordinary /ws pongs and membership/presence notifications never reset this.
     if (connection && connection.resetFailures > 0) {
@@ -1505,8 +1518,31 @@ interface OutgoingHooks {
   current(): boolean;
   ready(): void;
   block(reason: 'revoked' | 'pin' | 'unsupported'): void;
+  /** The other computer said no to the upgrade. With `pairingGone`, only pairing again changes that. */
+  refused(pairingGone: boolean): void;
   resetBeforeUpgrade(): void;
-  closed(code: number): void;
+  /** `byUs`: this machine closed the link, so `code` is its own. */
+  closed(code: number, byUs: boolean): void;
+}
+
+/** Whether a refused upgrade says the pairing is gone, from its small JSON body. */
+function refusedForPairing(res: IncomingMessage): Promise<boolean> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const done = () => {
+      let error: unknown;
+      try { error = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: unknown }).error; } catch { /* telemetry-exempt: a refusal without a JSON body is a plain one */ }
+      resolve(error === 'peer_not_paired' || error === 'needs_pairing');
+    };
+    res.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= 16 * 1024) chunks.push(chunk);
+    });
+    res.on('end', done);
+    res.on('error', done);
+    res.on('close', done);
+  });
 }
 
 function terminalTlsError(err: unknown): boolean {
@@ -1550,10 +1586,17 @@ function openOutgoing(fingerprint: string, host: string, port: number, tlsOption
   });
   ws.on('unexpected-response', (_req, res) => {
     appLog('core:annex', 'info', 'A paired computer did not open the Annex control connection', { meta: { fingerprint, status: res.statusCode } });
-    if (res.statusCode === 401 || res.statusCode === 403) hooks?.block('revoked');
+    const finish = () => {
+      res.resume();
+      try { ws.terminate(); } catch { /* telemetry-exempt: refused upgrade */ }
+    };
+    if (res.statusCode === 401) {
+      void refusedForPairing(res).then((pairingGone) => { hooks?.refused(pairingGone); finish(); });
+      return;
+    }
+    if (res.statusCode === 403) hooks?.refused(false);
     else if (res.statusCode === 404 || res.statusCode === 405 || res.statusCode === 426) hooks?.block('unsupported');
-    res.resume();
-    try { ws.terminate(); } catch { /* telemetry-exempt: refused upgrade */ }
+    finish();
   });
   ws.on('error', (err) => {
     const code = (err as NodeJS.ErrnoException).code;
@@ -1565,7 +1608,7 @@ function openOutgoing(fingerprint: string, host: string, port: number, tlsOption
   });
   ws.on('close', (code) => {
     if (outgoingSockets.get(fingerprint) === ws) outgoingSockets.delete(fingerprint);
-    hooks?.closed(code);
+    hooks?.closed(code, !!link?.closed);
   });
   return ws;
 }
@@ -1622,7 +1665,7 @@ export function refreshConnections(): void {
     let connection = keptConnections.get(plan.fingerprint);
     if (!connection) {
       connection = {
-        plan, routeKey: routesKey(plan), attempt: 0, nextRoute: 0, started: false,
+        plan, routeKey: routesKey(plan), attempt: 0, nextRoute: 0, started: false, refused: false,
         timer: null, socket: null, route: null, readyAt: null, resetFailures: 0, everReady: false,
       };
       keptConnections.set(plan.fingerprint, connection);
@@ -1654,6 +1697,25 @@ export function refreshConnections(): void {
   }
 }
 
+function setRefused(connection: KeptConnection, refused: boolean): void {
+  if (connection.refused === refused) return;
+  connection.refused = refused;
+  devicesChanged();
+}
+
+/**
+ * Something suggests a computer that refused may accept now: lets the next
+ * refresh dial at once instead of waiting for the slow probe. Never lifts a hard stop.
+ */
+function recheckRefused(fingerprint: string): boolean {
+  const connection = keptConnections.get(fingerprint);
+  if (!connection?.refused || connection.blocked || connection.socket) return false;
+  connection.attempt = 0;
+  connection.started = false;
+  if (connection.timer) { clearTimeout(connection.timer); connection.timer = null; }
+  return true;
+}
+
 function currentPlan(connection: KeptConnection): ControlConnectionPlan | undefined {
   if (keptConnections.get(connection.plan.fingerprint) !== connection || connection.blocked || !target) return undefined;
   const plan = connectionSource?.plans().find((candidate) => candidate.fingerprint === connection.plan.fingerprint
@@ -1671,24 +1733,29 @@ function dialKept(connection: KeptConnection): void {
   connection.route = route;
   connection.readyAt = null;
   let resetBeforeUpgrade = false;
+  let refusedNow = false;
   const current = () => {
     if (connection.socket !== ws) return false;
     const fresh = currentPlan(connection);
     return !!fresh && allowedRoutes(fresh).some((candidate) => candidate.host === route.host && candidate.port === route.port);
   };
-  const closed = (code: number) => {
+  const closed = (code: number, byUs: boolean) => {
     if (keptConnections.get(plan.fingerprint) !== connection || connection.socket !== ws) return;
     connection.socket = null;
     connection.route = null;
     connection.resetFailures = resetBeforeUpgrade && !connection.everReady
       ? Math.min(connection.resetFailures + 1, UNKNOWN_PEER_RESET_LIMIT) : 0;
-    if (code === CONTROL_CLOSE_REVOKED) connection.blocked = 'revoked';
+    // Our own decision stops here; theirs may be over later, so it's probed.
+    if (code === CONTROL_CLOSE_REVOKED && byUs) connection.blocked = 'revoked';
+    else if (code === CONTROL_CLOSE_REVOKED) refusedNow = true;
     else if (code === CONTROL_CLOSE_VERSION || code === CONTROL_CLOSE_PROTOCOL) connection.blocked = 'unsupported';
     if (connection.readyAt !== null && Date.now() - connection.readyAt >= HEARTBEAT_MS) {
       connection.attempt = 0;
     } else {
       connection.nextRoute++;
     }
+    // Any other outcome, no answer included, goes back to the usual backoff.
+    setRefused(connection, refusedNow);
     scheduleKept(connection);
   };
   let ws: WebSocket | null = null;
@@ -1696,11 +1763,18 @@ function dialKept(connection: KeptConnection): void {
     ws = openOutgoing(plan.fingerprint, route.host, route.port, plan.tlsOptions(), plan.pin, {
       current, closed,
       ready: () => {
-        if (current()) { connection.readyAt = Date.now(); connection.everReady = true; connection.resetFailures = 0; }
+        if (!current()) return;
+        connection.readyAt = Date.now(); connection.everReady = true; connection.resetFailures = 0;
+        setRefused(connection, false);
       },
       resetBeforeUpgrade: () => { resetBeforeUpgrade = true; },
       block: (reason) => {
         if (keptConnections.get(plan.fingerprint) === connection && connection.socket === ws) connection.blocked = reason;
+      },
+      refused: (pairingGone) => {
+        if (keptConnections.get(plan.fingerprint) !== connection || connection.socket !== ws) return;
+        refusedNow = true;
+        if (pairingGone) connection.blocked = 'revoked';
       },
     });
     connection.socket = ws;
@@ -1720,7 +1794,8 @@ function scheduleKept(connection: KeptConnection): void {
   const plan = currentPlan(connection);
   if (!plan || !allowedRoutes(plan).length || connection.timer || connection.socket || !connectionSource?.autoReconnect()) return;
   const base = Math.min(1_000 * 2 ** connection.attempt, RECONNECT_MAX_MS);
-  const delay = connection.resetFailures >= UNKNOWN_PEER_RESET_LIMIT && !connection.everReady
+  const slow = connection.refused || connection.resetFailures >= UNKNOWN_PEER_RESET_LIMIT && !connection.everReady;
+  const delay = slow
     ? Math.round(UNKNOWN_PEER_PROBE_MS * (0.5 + Math.random()))
     : Math.min(RECONNECT_MAX_MS, Math.round(base * (0.5 + Math.random())));
   connection.attempt = Math.min(connection.attempt + 1, 5);
@@ -1742,6 +1817,7 @@ export function retryConnection(fingerprint: string): void {
     connection.attempt = 0;
     connection.resetFailures = 0;
     connection.nextRoute = 0;
+    setRefused(connection, false);
     if (connection.timer) { clearTimeout(connection.timer); connection.timer = null; }
   }
   refreshConnections();
@@ -1757,6 +1833,7 @@ export function closeFor(fingerprint: string, direction: 'in' | 'out' | 'both' =
     const connection = keptConnections.get(fingerprint);
     if (connection) {
       connection.blocked = revoked ? 'revoked' : 'stopped';
+      setRefused(connection, false);
       cancelKept(connection, revoked);
     }
     const ws = outgoingSockets.get(fingerprint);

@@ -6,7 +6,9 @@ import { RemoteAgentSettingsView } from './RemoteAgentSettingsView';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
 import { ExecutionPolicyFields } from './ExecutionPolicyFields';
 import { hasExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
-import { useEffect, useMemo, useState, useRef } from 'react';
+import { memo, useEffect, useMemo, useState, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { useAgentConfigRead } from './settings/useAgentConfigRead';
 import { Agent, QuickAgentDefaults, McpCatalogArg, McpCatalogEntry, McpCatalogEntryWithState } from '../../../shared/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { useModelOptions } from '../../hooks/useModelOptions';
@@ -56,7 +58,7 @@ import { InstructionEditor } from '../managed/InstructionEditor';
 import { ManagedEffortField, ManagedHelperTemplateField, ManagedIdleSleepField } from '../managed/ManagedAgentSettingsFields';
 import { ManagedGeneralSection } from '../managed/ManagedGeneralSection';
 import { legacyUse } from '../managed/legacy';
-import { isDispatcherAgent } from '../dispatcher/dispatcherStore';
+import { isDispatcherAgent, useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { skillsFolderOf } from '../../../shared/skills-folder';
 import { MoonIcon } from './chat/icons';
 
@@ -173,17 +175,22 @@ export function AgentSettingsView({ agent }: Props) {
   return <LocalAgentSettingsView agent={agent} />;
 }
 
-function LocalAgentSettingsView({ agent }: Props) {
+// Memoized and subscribed field by field (#4352): the panel above re-renders on every agent's
+// change, and this view is too large to follow it.
+const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: Props) {
   const isRunning = agent.status === 'running';
-  const { closeAgentSettings, updateAgent } = useAgentStore();
-  const { projects, activeProjectId } = useProjectStore();
-  const activeProject = projects.find((p) => p.id === activeProjectId);
+  const closeAgentSettings = useAgentStore((s) => s.closeAgentSettings);
+  const updateAgent = useAgentStore((s) => s.updateAgent);
+  const activeProject = useProjectStore((s) => s.projects.find((p) => p.id === s.activeProjectId));
+  const agentProject = useProjectStore((s) => s.projects.find((p) => p.id === agent.projectId));
+  const isDispatcher = useDispatcherStore(() => isDispatcherAgent(agent));
+  const readConfig = useAgentConfigRead();
   const worktreePath = agent.worktreePath || activeProject?.path || '';
   const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
   const availability = useOrchestratorStore((s) => s.availability);
   // Resolve orchestrators the same way AddAgentDialog does, so the selector
   // behaves consistently with agent creation.
-  const projectPath = projects.find((p) => p.id === agent.projectId)?.path;
+  const projectPath = agentProject?.path;
   const choiceOwner = `${projectPath ?? ''}\n${agent.id}`;
   const choiceOwnerRef = useRef(choiceOwner);
   choiceOwnerRef.current = choiceOwner;
@@ -214,9 +221,16 @@ function LocalAgentSettingsView({ agent }: Props) {
   const statusFor = (field: string) => choiceStatus[field]?.owner === choiceOwner ? choiceStatus[field] : undefined;
 
   const { effectiveOrchestrators } = useEffectiveOrchestrators();
-  const agentOrchestrator = effectiveOrchestratorOf(agent, projects.find((p) => p.id === agent.projectId), allOrchestrators);
-  const chatView = useChatStore((s) => s.agents[agent.id]);
-  const reportedSkills = reportedSkillsFor(agent, chatView, projects.find((p) => p.id === agent.projectId));
+  const agentOrchestrator = effectiveOrchestratorOf(agent, agentProject, allOrchestrators);
+  // Only these fields, so a streamed reply doesn't re-render the view.
+  const chatView = useChatStore(useShallow((s) => {
+    const chat = s.agents[agent.id];
+    return chat && {
+      agentId: chat.agentId, level: chat.level, provider: chat.provider, cliVersion: chat.cliVersion,
+      providerSkills: chat.providerSkills, sessionId: chat.sessionId, driver: chat.driver, nativeSessionId: chat.nativeSessionId,
+    };
+  }));
+  const reportedSkills = reportedSkillsFor(agent, chatView, agentProject);
   // Scope the model list to *this agent's* orchestrator, not the project default —
   // otherwise a Codex/Copilot agent is offered (and validated against) Claude's ids.
   const { options: MODEL_OPTIONS, loading: modelOptionsLoading } = useModelOptions(agentOrchestrator);
@@ -251,7 +265,7 @@ function LocalAgentSettingsView({ agent }: Props) {
     if (!projectPath || isRemoteProjectId(agent.projectId)) { setManagedSetup(null); return; }
     let cancelled = false;
     const load = () => {
-      window.clubhouse.agent.getDurableConfig(projectPath, agent.id)
+      readConfig(projectPath, agent.id)
         .then((c) => { if (!cancelled) { setManagedSetup(c?.managed ?? null); setClubhouseFeatures(c?.clubhouseFeatures !== false); setManagedLoadedFor(agent.id); } })
         .catch(() => { /* telemetry-exempt: the General page shows the agent as unmanaged until a read works */ });
     };
@@ -305,8 +319,10 @@ function LocalAgentSettingsView({ agent }: Props) {
   const [cropImageDataUrl, setCropImageDataUrl] = useState<string | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const emojiButtonRef = useRef<HTMLButtonElement>(null);
-  const { pickAgentIcon, saveAgentIcon, removeAgentIcon, agentIcons } = useAgentStore();
-  const iconDataUrl = agentIcons[agent.id];
+  const pickAgentIcon = useAgentStore((s) => s.pickAgentIcon);
+  const saveAgentIcon = useAgentStore((s) => s.saveAgentIcon);
+  const removeAgentIcon = useAgentStore((s) => s.removeAgentIcon);
+  const iconDataUrl = useAgentStore((s) => s.agentIcons[agent.id]);
 
   useEffect(() => {
     setRenameValue(agent.name);
@@ -461,7 +477,7 @@ function LocalAgentSettingsView({ agent }: Props) {
     if (!projectPath) return;
     let alive = true;
     const version = choiceReadVersion.current;
-    window.clubhouse.agent.getDurableConfig(projectPath, agent.id).then((c) => {
+    readConfig(projectPath, agent.id).then((c) => {
       if (!alive || version !== choiceReadVersion.current) return;
       setContextWindow(c?.contextWindow);
       setContextWindowNotice(c?.contextWindowNotice);
@@ -477,7 +493,7 @@ function LocalAgentSettingsView({ agent }: Props) {
     const read = () => {
       const request = ++seq;
       const version = choiceReadVersion.current;
-      void window.clubhouse.agent.getDurableConfig(projectPath, agent.id).then(config => {
+      void readConfig(projectPath, agent.id).then(config => {
         if (!alive || request !== seq || version !== choiceReadVersion.current || !config) return;
         if (!choiceWrites.current.has(`${choiceOwner}\naccess`) && isAccessLevel(config.access)) setAccess(config.access);
         if (!choiceWrites.current.has(`${choiceOwner}\ncontextWindow`)) {
@@ -631,7 +647,7 @@ function LocalAgentSettingsView({ agent }: Props) {
     setRuntimeSaving(false); setRuntimeSaveFailed(false); setRuntimeLoadedTarget(''); setRuntimeLoadFailed(false);
     (async () => {
       try {
-        const config = await window.clubhouse.agent.getDurableConfig(projectPath, agent.id);
+        const config = await readConfig(projectPath, agent.id);
         if (cancelled || request !== runtimeRequest.current) return;
         setAgentPersona(config?.persona ?? '');
         if (request.epoch === epoch) setRuntimeMode(config?.runtimeMode ?? '');
@@ -679,7 +695,7 @@ function LocalAgentSettingsView({ agent }: Props) {
     const version = choiceReadVersion.current;
     (async () => {
       try {
-        const config = await window.clubhouse.agent.getDurableConfig(projectPath, agent.id);
+        const config = await readConfig(projectPath, agent.id);
         if (!alive) return;
         const defaults = config?.quickAgentDefaults;
         if (defaults) {
@@ -717,7 +733,7 @@ function LocalAgentSettingsView({ agent }: Props) {
       try {
         const [catalog, config] = await Promise.all([
           window.clubhouse.project.readMcpCatalog(projectPath),
-          window.clubhouse.agent.getDurableConfig(projectPath, agent.id),
+          readConfig(projectPath, agent.id),
         ]);
         setMcpCatalog(catalog || []);
         setAgentMcpIds(config?.mcpIds || []);
@@ -1268,7 +1284,7 @@ function LocalAgentSettingsView({ agent }: Props) {
           clubhouseFeatures={clubhouseFeatures}
           onClubhouseFeaturesChange={setClubhouseFeatures}
           isRunning={isRunning}
-          legacy={isDispatcherAgent(agent) ? null : legacyUse({ managed: managedSetup ?? undefined, persona: agentPersona })}
+          legacy={isDispatcher ? null : legacyUse({ managed: managedSetup ?? undefined, persona: agentPersona })}
         />
       )}
 
@@ -1701,7 +1717,7 @@ function LocalAgentSettingsView({ agent }: Props) {
 
     </div>
   );
-}
+});
 
 /** Sections that hold their own edits. */
 type SectionKey = 'mcp' | 'skills';

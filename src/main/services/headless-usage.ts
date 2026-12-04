@@ -15,40 +15,12 @@
  * and writes. A figure no event reported is absent; a reported 0 stays 0.
  */
 import type { TokenUsage } from '../../shared/chat';
+import { addTokenUsage, readClaudeUsage, readCodexUsage } from '../../shared/provider-usage';
 import type { UsageSource } from '../../shared/telemetry/helper-usage-contract';
 
 type Rec = Record<string, unknown>;
 
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
-const count = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
-
-/** One usage report in the contract's convention, from Claude or Codex stream-json usage. */
-export function readStreamUsage(usage: unknown): TokenUsage | undefined {
-  if (!isRec(usage)) return undefined;
-  const base = count(usage.input_tokens);
-  // Claude reports input without cache reads and writes; Codex's input_tokens already includes cached input.
-  const cacheRead = count(usage.cache_read_input_tokens);
-  const cacheWrite = count(usage.cache_creation_input_tokens);
-  const out: TokenUsage = {};
-  // Total input only when input_tokens itself was reported: cache parts alone would make a lower bound look like a total.
-  if (base !== undefined) out.input = base + (cacheRead ?? 0) + (cacheWrite ?? 0);
-  const cached = cacheRead ?? count(usage.cached_input_tokens);
-  if (cached !== undefined) out.cachedInput = cached;
-  if (cacheWrite !== undefined) out.cacheWrite = cacheWrite;
-  const output = count(usage.output_tokens);
-  if (output !== undefined) out.output = output;
-  const reasoning = count(usage.reasoning_output_tokens);
-  if (reasoning !== undefined) out.reasoning = reasoning;
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function add(a: TokenUsage, b: TokenUsage): TokenUsage {
-  const out: TokenUsage = {};
-  for (const k of ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'] as const) {
-    if (a[k] !== undefined || b[k] !== undefined) out[k] = (a[k] ?? 0) + (b[k] ?? 0);
-  }
-  return out;
-}
 
 export interface HeadlessRunUsage {
   tokens: TokenUsage;
@@ -70,24 +42,24 @@ export class HeadlessUsageAccumulator {
     if (!isRec(event)) return;
     const message = isRec(event.message) ? event.message : undefined;
     if (event.type === 'assistant' && message) {
-      const usage = readStreamUsage(message.usage);
+      const usage = readClaudeUsage(message.usage);
       if (!usage) return;
       this.sawPerMessage = true;
       if (typeof message.id === 'string' && message.id) this.byMessage.set(message.id, usage);
       else {
-        this.anonymous = add(this.anonymous, usage);
+        this.anonymous = addTokenUsage(this.anonymous, usage);
         this.sawAnonymous = true;
       }
       return;
     }
     if (event.type !== 'result') return;
-    const turn = message ? readStreamUsage(message.usage) : undefined;
+    const turn = message ? readCodexUsage(message.usage) : undefined;
     if (turn) {
       this.sawPerMessage = true;
       this.sawAnonymous = true;
-      this.resultTurns = add(this.resultTurns, turn);
+      this.resultTurns = addTokenUsage(this.resultTurns, turn);
     }
-    const total = readStreamUsage(event.usage);
+    const total = readClaudeUsage(event.usage);
     if (total) this.resultTotal = total;
   }
 
@@ -96,8 +68,8 @@ export class HeadlessUsageAccumulator {
     if (!this.sawPerMessage) {
       return this.resultTotal ? { tokens: this.resultTotal, source: 'provider_turn', dedup: 'none' } : undefined;
     }
-    let tokens = add(this.anonymous, this.resultTurns);
-    for (const u of this.byMessage.values()) tokens = add(tokens, u);
+    let tokens = addTokenUsage(this.anonymous, this.resultTurns);
+    for (const u of this.byMessage.values()) tokens = addTokenUsage(tokens, u);
     return { tokens, source: 'summed_calls', dedup: this.sawAnonymous ? 'none' : 'message_id' };
   }
 }
