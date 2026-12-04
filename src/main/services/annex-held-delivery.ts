@@ -29,7 +29,9 @@ export class HeldAgentDeliveryQueue {
   private drainAgain = false;
   private closed = false;
   private readonly inFlight = new Set<string>();
-  constructor(private readonly store: AnnexDeliveryStore, private readonly hooks: HeldMessageHooks, private readonly now = Date.now) {}
+  /** `perHost` is a fixture seam for a smaller host cap; production uses HELD_MESSAGE_PER_HOST. */
+  constructor(private readonly store: AnnexDeliveryStore, private readonly hooks: HeldMessageHooks, private readonly now = Date.now,
+    private readonly perHost = HELD_MESSAGE_PER_HOST) {}
   dispose(): void { this.closed = true; }
   isInFlight(key: string): boolean { return !this.closed && this.inFlight.has(key); }
 
@@ -44,7 +46,7 @@ export class HeldAgentDeliveryQueue {
         return;
       }
       const waiting = file.inbox.filter(record => !!record.heldMessage && (record.state === 'retry_later' || record.state === 'claimed'));
-      if (waiting.length >= HELD_MESSAGE_PER_HOST || waiting.filter(record => record.heldMessage!.body.to === body.to).length >= HELD_MESSAGE_PER_AGENT) {
+      if (waiting.length >= this.perHost || waiting.filter(record => record.heldMessage!.body.to === body.to).length >= HELD_MESSAGE_PER_AGENT) {
         throw new Error('held_message_capacity');
       }
       if (held.version !== 1 || body.tool !== 'send_message' || !body.heldMessage || body.group || body.wake
