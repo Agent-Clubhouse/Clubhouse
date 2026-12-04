@@ -16,6 +16,10 @@ export interface WindowsSaveStat {
 export interface WindowsSaveSecurity {
   owner: Buffer; group: Buffer; dacl: Buffer | null; sacl: Buffer | null; control: number; saclVisible: boolean;
 }
+export function windowsAbsentDaclError(error: unknown): boolean {
+  const native = error as NodeJS.ErrnoException | undefined;
+  return native?.code === 'ENOTSUP' && native.message === 'security_absent_acl';
+}
 export interface WindowsSaveOpen {
   openReparsePoint: true; backupSemantics: true; access: 'inspect' | 'read' | 'stage' | 'write' | 'directoryWrite' | 'writeCheck' | 'delete';
   createExclusive?: boolean; directory?: boolean; exclusive?: boolean;
@@ -202,7 +206,10 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
         fail(`${WINDOWS_METADATA_RESTORE_MISMATCH}_${field}${bits}`);
       }
       if (this.digest(replacement, after.stat) !== digest) fail('windows_staging_content_changed');
-    } catch (error) { if (error instanceof RemoteFileError) throw error; fail('unsupported_windows_metadata_restore_failed'); }
+    } catch (error) {
+      if (error instanceof RemoteFileError) throw error;
+      fail(windowsAbsentDaclError(error) ? 'unsupported_windows_absent_dacl' : 'unsupported_windows_metadata_restore_failed');
+    }
     finally { try { replacement?.close(); } finally { original?.close(); } }
   }
 }

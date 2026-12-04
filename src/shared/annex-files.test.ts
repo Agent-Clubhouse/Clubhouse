@@ -17,6 +17,12 @@ it('keeps legacy mismatch help and never echoes unrecognized descriptor suffixes
   expect(remoteLargeSaveUnavailableReason(`${WINDOWS_METADATA_RESTORE_MISMATCH}_owner_${privateData}`)).toBe(legacy);
 });
 
+it('explains a native absent-DACL refusal without suggesting changed permissions', () => {
+  const help = remoteLargeSaveUnavailableReason('unsupported_windows_absent_dacl');
+  expect(help).toContain('absent DACL'); expect(help).toContain('The original file was not replaced.');
+  expect(help).toContain('Save it with an editor on the Windows host.');
+});
+
 it.each(Object.entries(WINDOWS_SECURITY_CONTROL_BITS))('reports only changed %s presence, in either direction', (name, mask) => {
   expect(windowsSecurityControlDiff(0, mask)).toBe(`${name}=0>1`);
   expect(windowsSecurityControlDiff(0xffff, 0xffff ^ mask)).toBe(`${name}=1>0`);

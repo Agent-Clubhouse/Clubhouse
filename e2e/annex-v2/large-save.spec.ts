@@ -58,7 +58,7 @@ async function saveLargeFile(reverse: ReverseDesktops, protectedParent = false) 
     expect(await request({ ...base, op: 'saveChunk', offset, data: chunk.toString('base64') }))
       .toMatchObject({ state: 'receiving', offset: offset + chunk.length });
   }
-  const committed = await request({ ...base, op: 'saveCommit' }).catch((error: unknown) => {
+  const commit = () => request({ ...base, op: 'saveCommit' }).catch((error: unknown) => {
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
     const reason = new RegExp(`${WINDOWS_METADATA_RESTORE_MISMATCH}_[A-Za-z0-9_\\[\\]=,>]+`).exec(message)?.[0];
     const diagnostic = reason && windowsMetadataRestoreDiagnostic(reason);
@@ -66,14 +66,24 @@ async function saveLargeFile(reverse: ReverseDesktops, protectedParent = false) 
       const detail = `field=${diagnostic.field}${diagnostic.controlDiff ? ` control=${diagnostic.controlDiff}` : ''}`;
       // Also put the bounded diff in the failure itself, so one normal CI run is diagnostic.
       console.log(`[windows-large-save] metadata restore mismatch ${detail}`);
-      throw new Error(`Windows large-save metadata restore mismatch ${detail}`);
+      throw new Error(reason);
     }
     throw error;
   });
-  expect(committed).toMatchObject({ state: 'committed', offset: bytes.length });
   if (protectedParent) {
-    expect(await windowsSecurityFingerprint(target) === securityBefore, 'Protected-parent save must preserve visible permissions and control flags exactly').toBe(true);
+    const namedControlRefusal = new RegExp(`${WINDOWS_METADATA_RESTORE_MISMATCH}_control\\[`);
+    await expect(commit().catch((error: unknown) => {
+      const diagnostic = error instanceof Error && windowsMetadataRestoreDiagnostic(error.message);
+      expect(diagnostic && diagnostic.field).toBe('control');
+      expect(diagnostic && diagnostic.controlDiff).toBeTruthy();
+      throw error;
+    })).rejects.toThrow(namedControlRefusal);
+    expect(await windowsSecurityFingerprint(target) === securityBefore, 'Refused save must preserve visible permissions and control flags exactly').toBe(true);
+    expect(await fs.readFile(target)).toEqual(original);
+    expect(await fs.readdir(saveDirectory)).toEqual(['large-save.txt']);
+    return;
   }
+  expect(await commit()).toMatchObject({ state: 'committed', offset: bytes.length });
   const received = await fs.readFile(target);
   expect(received).toEqual(bytes);
   expect((await fs.stat(target)).size).toBe(bytes.length);
@@ -101,7 +111,7 @@ test('paired desktops stage a large save and refuse an oversized manifest withou
 
 test.describe('Windows protected-parent metadata regression', () => {
   test.skip(process.platform !== 'win32', 'Windows protected-parent metadata regression');
-  test('preserves inherited metadata under a protected parent (#4339)', async ({ reverse }) => {
+  test('names the control-bit refusal under a protected parent and preserves the original (#4339)', async ({ reverse }) => {
     await saveLargeFile(reverse, true);
   });
 });

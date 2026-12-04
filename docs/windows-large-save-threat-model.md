@@ -70,34 +70,22 @@ The native call uses an aligned FILE_RENAME_INFORMATION buffer with an explicit 
 Neither the syscall fake nor the portable macOS test fixtures provide Windows
 OS-level security, atomicity or durability evidence.
 
-## Protected-parent restore and diagnostics (#4339)
+## Protected-parent restore diagnostics (#4339)
 
 The normal Windows run of #4370 identified `control` as the differing field for
-an inherited file under a protected, owner-only parent. Restoration now uses
-[`SetSecurityInfo`](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setsecurityinfo)
-on the already-held stage handle with `SE_FILE_OBJECT`. Microsoft recommends this
-API for files instead of
-[`SetKernelObjectSecurity`](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-setkernelobjectsecurity).
-The original protection state selects the corresponding `PROTECTED_` or
-`UNPROTECTED_DACL_SECURITY_INFORMATION` flag, and the analogous SACL flag only
-when that SACL was visible with the existing token. These
-[flags](https://learn.microsoft.com/en-us/windows/win32/secauthz/security-information)
-control inheritance; Windows performs its file inheritance algorithm. No
-privilege is enabled, no pathname setter is used, and no invisible SACL is
-submitted. Any control bit or ACL byte the API cannot restore exactly still
-refuses publication. An absent DACL (or visible absent SACL) refuses before the
-setter, because this API cannot distinguish it from a present null ACL. A
-descriptor-defaulted state that reads back differently still refuses at the
-unchanged equality guard.
+a file under a protected, owner-only parent. This change retains the existing
+native setter, privileges, exact verification and publication fences. It does
+not repair that metadata mismatch or admit a save with different control flags.
+An absent DACL refuses before any native write with the specific
+`unsupported_windows_absent_dacl` reason. Visible absent SACLs keep their previous
+restoration behavior and remain part of the exact readback comparison.
 
 A restore mismatch adds the first differing field from a closed list: `owner`,
 `group`, `dacl`, `sacl`, `sacl_visible`, `control`, `attributes`, `creation_time`,
 `access_time`, or `write_time`. A defensive `fingerprint` suffix preserves refusal
 if the aggregate guard disagrees with the field comparison. A `control` mismatch
-also includes only changed, named
-[control bits](https://learn.microsoft.com/en-us/windows/win32/secauthz/security-descriptor-control)
-and before/after presence, for example
-`control[SE_DACL_AUTO_INHERITED=1>0,SE_DACL_PROTECTED=0>1]`.
+also includes only changed, named control bits and before/after presence, for
+example `control[SE_DACL_AUTO_INHERITED=1>0,SE_DACL_PROTECTED=0>1]`.
 The fixed list covers all sixteen control bits; diagnostics contain no SID, ACL
 contents, descriptor bytes, paths or hashes. Receivers validate names, presence
 values, uniqueness and bounds before displaying them. Invisible SACL data and
@@ -106,12 +94,13 @@ and aggregate inequality are unchanged; no control field is normalized away to
 admit a save.
 
 The editor explains that a refused save did not replace the original and can be
-saved using an editor on the Windows host. The protected-parent E2E now requires
-success, verifies the uploaded bytes and unchanged visible security via a private
-fingerprint comparison, and retains its size-limit and cleanup checks. If the
-save refuses, both its failure message and CI log include the validated field and
-named bit diff. A real Windows native unit also checks inherited DACL bytes,
-protection and auto-inherited control bits before and after commit. Portable
-unit tests verify the diagnostic bounds and unchanged fail-closed guard. These
-portable tests do not establish kernel acceptance: the PR's own normal Windows
-CI run is the evidence; no local E2E, extra rerun or dispatch is used.
+saved using an editor on the Windows host. The protected-parent E2E requires a
+named control-bit refusal, verifies unchanged original bytes and visible security
+via a private fingerprint comparison, and checks that the directory is intact.
+The CI log includes only the validated field and named bit diff. A real Windows
+native unit also requires the refusal and checks that the original owner, group,
+DACL bytes and control are unchanged; another checks the absent-DACL pre-write
+refusal. Portable tests cover diagnostic bounds, exact native-error mapping,
+visible absent SACLs and the unchanged fail-closed guard. These portable tests do
+not establish kernel acceptance: the PR's own normal Windows CI run is the
+evidence; no local E2E, extra rerun or dispatch is used.

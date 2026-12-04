@@ -163,6 +163,30 @@ describe('Windows metadata restoration through handle syscalls', () => {
     expect(replacement.security.owner).toEqual(source.security.owner); expect(replacement.security.dacl).toEqual(source.security.dacl);
     expect(await backend.inspect(stage)).toBe(expected.metadata); expect(sys.handles.size).toBe(0);
   });
+  it('preserves captured visibility while restoring a visible absent SACL through the previous setter', async () => {
+    const { sys, backend, source, replacement, expected } = await fixture();
+    for (const node of [source, replacement]) {
+      node.security.saclVisible = true; node.security.sacl = null;
+      node.security.control &= ~(0x10 | 0x20 | 0x200 | 0x800 | 0x2000);
+    }
+    expected.metadata = await backend.inspect(original);
+    const before = copy(source), requests: WindowsSaveSecurity[] = [], set = sys.setSecurity.bind(sys);
+    sys.setSecurity = (handle, security) => { requests.push(cloneSecurity(security)); set(handle, security); };
+    await backend.prepare(original, stage, expected);
+    expect(requests).toHaveLength(1); expect(requests[0].saclVisible).toBe(true);
+    expect(requests[0].sacl).toBeNull(); expect(requests[0].control).toBe(before.security.control);
+    expect(source).toEqual(before); expect(replacement.security.saclVisible).toBe(true);
+    expect(await backend.inspect(stage)).toBe(expected.metadata); expect(sys.handles.size).toBe(0);
+  });
+  it.each([
+    ['security_absent_acl', 'unsupported_windows_absent_dacl'],
+    ['security_absent_acl_PRIVATE-SID-ACL-BYTES', 'unsupported_windows_metadata_restore_failed'],
+  ])('maps only the exact native absent-ACL refusal (%s)', async (operation, reason) => {
+    const { sys, backend, source, expected } = await fixture(), before = copy(source);
+    sys.setSecurity = () => { throw Object.assign(new Error(operation), { code: 'ENOTSUP' }); };
+    await expect(backend.prepare(original, stage, expected)).rejects.toMatchObject({ code: reason, message: reason });
+    expect(source).toEqual(before); expect(sys.handles.size).toBe(0);
+  });
   it('distinguishes an invisible SACL from a visible null SACL and keeps visible metadata fenced', async () => {
     const { sys, backend, source } = await fixture(); source.security.saclVisible = false;
     const unknown = await backend.inspect(original);
