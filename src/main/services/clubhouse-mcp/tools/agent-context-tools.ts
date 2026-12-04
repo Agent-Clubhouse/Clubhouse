@@ -66,8 +66,11 @@ export function registerAgentContextTools(): void {
         targets = new Map([[GRANT, [await resolvedAgentGrantTarget(callerId, target.agent, target.project.path)]]]);
         check(target.agent);
       };
-      const checkPersistedTarget = () => {
+      const checkPersistedTarget = (primaryVerified = false) => {
         const cached = peekCachedDurableConfigs(original.project.path);
+        // A verified primary can confirm a completed save after clean-cache eviction.
+        // Native commit checks still require the loaded target.
+        if (primaryVerified && cached.state === 'unloaded') return;
         const current = cached.state === 'loaded' ? cached.agents.find(a => a.id === original.agent.id) : undefined;
         if (!current) throw refused();
         check(current);
@@ -78,7 +81,7 @@ export function registerAgentContextTools(): void {
       // Verify the strict primary, never a matching unflushed cache value. A later
       // accepted choice or retired caller must not turn into a stale success.
       const persisted = await resolveAgentConfigTarget(original.agent.id, original.project.path, { strict: true });
-      check(persisted.agent); checkPersistedTarget();
+      check(persisted.agent); checkPersistedTarget(true);
       if ((persisted.agent.contextWindow ?? null) !== choice) throw refused();
       return { content: [{ type: 'text', text: JSON.stringify({ status: 'saved', agentId: original.agent.id, savedDesired: choice, applies: ['launch', 'resume'], activation: 'not_confirmed' }) }] };
     } catch {
