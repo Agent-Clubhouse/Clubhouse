@@ -473,9 +473,11 @@ describe('app-initializer.ts – initialization order', () => {
   });
 
   // Simple presence checks — these identifier names are formatting-resilient
-  it('should set up update, annex, and plugin-update listeners', () => {
+  it('should set up update and plugin-update listeners', () => {
     expect(initializerSource).toContain('initUpdateListener()');
-    expect(initializerSource).toContain('initAnnexListener()');
+    // Registered once, by the event bridge (#4505).
+    expect(initializerSource).not.toContain('initAnnexListener()');
+    expect(eventBridgeSource.split('initAnnexListener()')).toHaveLength(2);
     expect(initializerSource).toContain('initPluginUpdateListener()');
   });
 
@@ -699,7 +701,6 @@ describe('app-initializer.ts – required imports', () => {
   const requiredImports = [
     'initializePluginSystem',
     'initUpdateListener',
-    'initAnnexListener',
     'initPluginUpdateListener',
     'initBadgeSideEffects',
   ];

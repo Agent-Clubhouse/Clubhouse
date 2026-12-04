@@ -8,6 +8,9 @@
  * without it fall back to the time the step was first seen.
  */
 
+import type { TokenUsage } from '../../../../shared/chat';
+import { addTokenUsage, readClaudeUsage, readCodexUsage } from '../../../../shared/provider-usage';
+
 export interface TranscriptEventLike {
   type?: string;
   _ts?: number;
@@ -99,12 +102,12 @@ export class TimelineBuilder {
   private seq = 0;
   private lastAssistantText = '';
   /** Claude repeats a message's usage on every event of it: keep the latest per message id. */
-  private usageByMessage = new Map<string, Usage>();
-  private anonymousUsage: Usage = {};
+  private usageByMessage = new Map<string, TokenUsage>();
+  private anonymousUsage: TokenUsage = {};
   /** Codex reports per-turn usage on its result events. */
-  private resultUsage: Usage = {};
+  private resultUsage: TokenUsage = {};
   /** A result event's own total, used only when nothing else reported usage. */
-  private resultTotal: Usage | null = null;
+  private resultTotal: TokenUsage | undefined;
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -150,11 +153,11 @@ export class TimelineBuilder {
         }
       }
       this.flushText();
-      const usage = readUsage(e.message?.usage);
+      const usage = readClaudeUsage(e.message?.usage);
       if (usage) {
         const id = (e.message as { id?: unknown }).id;
         if (typeof id === 'string' && id) this.usageByMessage.set(id, usage);
-        else this.anonymousUsage = add(this.anonymousUsage, usage);
+        else this.anonymousUsage = addTokenUsage(this.anonymousUsage, usage);
         this.updateTokens();
       }
       return;
@@ -205,9 +208,9 @@ export class TimelineBuilder {
       const cost = e.total_cost_usd ?? e.cost_usd;
       if (typeof cost === 'number' && cost > 0) this.totals.costUsd = cost;
       if (typeof e.duration_ms === 'number') this.totals.durationMs = e.duration_ms;
-      const turn = readUsage(e.message?.usage);
-      if (turn) this.resultUsage = add(this.resultUsage, turn);
-      const total = readUsage(e.usage as Record<string, unknown> | undefined);
+      const turn = readCodexUsage(e.message?.usage);
+      if (turn) this.resultUsage = addTokenUsage(this.resultUsage, turn);
+      const total = readClaudeUsage(e.usage);
       if (total) this.resultTotal = total;
       this.updateTokens();
       this.steps.push({ kind: 'result', id: this.nextId('result'), ts, text, isError: !!e.is_error });
@@ -215,35 +218,14 @@ export class TimelineBuilder {
   }
 
   private updateTokens(): void {
-    let sum = add(this.anonymousUsage, this.resultUsage);
-    for (const u of this.usageByMessage.values()) sum = add(sum, u);
-    if (sum.input === undefined && sum.output === undefined && this.resultTotal) sum = this.resultTotal;
+    let sum = addTokenUsage(this.anonymousUsage, this.resultUsage);
+    for (const u of this.usageByMessage.values()) sum = addTokenUsage(sum, u);
+    if (Object.keys(sum).length === 0 && this.resultTotal) sum = this.resultTotal;
     if (sum.input === undefined) delete this.totals.inputTokens;
     else this.totals.inputTokens = sum.input;
     if (sum.output === undefined) delete this.totals.outputTokens;
     else this.totals.outputTokens = sum.output;
   }
-}
-
-/** Token figures; a side no event reported is absent, and a reported 0 stays 0. */
-interface Usage { input?: number; output?: number }
-
-function readUsage(usage: Record<string, unknown> | undefined): Usage | null {
-  if (!usage || typeof usage !== 'object') return null;
-  const n = (k: string) => (typeof usage[k] === 'number' && Number.isFinite(usage[k]) && (usage[k] as number) >= 0 ? (usage[k] as number) : undefined);
-  const inputs = [n('input_tokens'), n('cache_read_input_tokens'), n('cache_creation_input_tokens')];
-  const out: Usage = {};
-  if (inputs.some((v) => v !== undefined)) out.input = inputs.reduce<number>((a, v) => a + (v ?? 0), 0);
-  const output = n('output_tokens');
-  if (output !== undefined) out.output = output;
-  return out.input === undefined && out.output === undefined ? null : out;
-}
-
-function add(a: Usage, b: Usage): Usage {
-  const out: Usage = {};
-  if (a.input !== undefined || b.input !== undefined) out.input = (a.input ?? 0) + (b.input ?? 0);
-  if (a.output !== undefined || b.output !== undefined) out.output = (a.output ?? 0) + (b.output ?? 0);
-  return out;
 }
 
 /* ── Describing a tool step ───────────────────────────────────────── */

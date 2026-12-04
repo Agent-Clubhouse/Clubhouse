@@ -79,6 +79,10 @@ xvfb-run --auto-servernum npx playwright test
 
 All PRs must pass `npm run typecheck` and `npm test`. The CI workflow runs these on macOS, Windows, and Linux automatically.
 
+## Documentation and Evidence
+
+`docs/` holds current reference and contributor documents. Don't commit work evidence, proofs, test transcripts, receipts or implementation notes. Put evidence in the pull request description or in CI artifacts, and anything private in the private tracker. Removed documents stay readable in git history.
+
 ## Pull Requests
 
 - Keep PRs focused — one feature or fix per PR
