@@ -8520,7 +8520,7 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       broadcastToAllWindows(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
 
       // Server-side: read → apply → write → broadcast
-      applyCanvasMutationServerSide(projectId, canvasId, mutation).then(() => {
+      applyCanvasMutationServerSide(projectId, canvasId, mutation, controlFence(ws)).then(() => {
         broadcastSnapshotRefresh();
       }).catch((err) => {
         const message = err instanceof Error ? err.message : 'canvas_mutation_failed';
@@ -8542,6 +8542,11 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       findProjectById(projectId).then((project) => {
         if (!project) {
           safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'project_not_found' } }));
+          return;
+        }
+        // The lookup awaited: nothing is reordered for a controller that lost its access meanwhile.
+        if (!controlStillAllowed(ws)) {
+          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'authorization_revoked' } }));
           return;
         }
         agentConfig.reorderDurable(project.path, orderedIds).then(() => {
@@ -9914,6 +9919,7 @@ async function applyCanvasMutationServerSide(
   projectId: string,
   canvasId: string,
   mutation: Record<string, unknown>,
+  beforeWrite?: () => void,
 ): Promise<void> {
   const project = await findProjectById(projectId);
   if (!project) return;
@@ -10075,6 +10081,8 @@ async function applyCanvasMutationServerSide(
     }
   }
 
+  // The reads awaited: nothing is written for a controller that lost its access meanwhile.
+  beforeWrite?.();
   // Write updated state back to plugin storage
   await writePluginStorageKey({
     pluginId: 'canvas',

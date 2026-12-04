@@ -252,6 +252,7 @@ vi.mock('./agent-config', () => {
   const listDurable = vi.fn().mockReturnValue([]);
   return {
   listDurable,
+  reorderDurable: vi.fn(async () => []),
   updateDurableConfig: vi.fn(),
   peekDurableConfigsChecked: vi.fn(),
   onAgentConfigChanged: vi.fn(() => () => {}),
@@ -5476,6 +5477,51 @@ describe('annex-server', () => {
           await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'spawn_failed' } }));
           expect(services.acted).toEqual([]);
           agentRegistry.untrack('quick-fenced-direct');
+        });
+
+        /** Holds the next project lookup open until released. */
+        function holdProjectLookup() {
+          let release!: () => void;
+          const held = new Promise<void>((resolve) => { release = resolve; });
+          vi.mocked(projectStore.list).mockImplementationOnce((async () => { await held; return [project]; }) as never);
+          return release;
+        }
+
+        it('a controller removed while the reorder looks up its project: nothing is reordered', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const release = holdProjectLookup();
+          ws.emit('message', JSON.stringify({ type: 'agent:reorder', payload: { projectId: 'p', orderedIds: ['b', 'a'] } }));
+          await vi.waitFor(() => expect(projectStore.list).toHaveBeenCalled());
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          release();
+          await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'authorization_revoked' } }));
+          expect(agentConfigModule.reorderDurable).not.toHaveBeenCalled();
+        });
+
+        it('a controller removed while the canvas mutation reads the canvas: nothing is written', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const release = holdProjectLookup();
+          vi.mocked(pluginStorage.writeKey).mockClear();
+          ws.emit('message', JSON.stringify({ type: 'canvas:mutation', payload: { projectId: 'p', canvasId: 'c1', mutation: { type: 'renameCanvas', canvasId: 'c1', name: 'Renamed' } } }));
+          await vi.waitFor(() => expect(projectStore.list).toHaveBeenCalled());
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          release();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(pluginStorage.writeKey).not.toHaveBeenCalled();
+          expect(sent(ws).at(-1)).toMatchObject({ type: 'canvas:mutation:error', payload: { message: 'authorization_revoked' } });
+        });
+
+        it('a direct controller that only disconnected: the reorder and the canvas write still complete, as before', async () => {
+          await startAndPair();
+          const ws = await connect();
+          vi.mocked(pluginStorage.writeKey).mockClear();
+          ws.emit('message', JSON.stringify({ type: 'agent:reorder', payload: { projectId: 'p', orderedIds: ['b', 'a'] } }));
+          ws.emit('message', JSON.stringify({ type: 'canvas:mutation', payload: { projectId: 'p', canvasId: 'c1', mutation: { type: 'renameCanvas', canvasId: 'c1', name: 'Renamed' } } }));
+          ws.readyState = 3;
+          await vi.waitFor(() => expect(agentConfigModule.reorderDurable).toHaveBeenCalledWith('/project', ['b', 'a']));
+          await vi.waitFor(() => expect(pluginStorage.writeKey).toHaveBeenCalled());
         });
 
         it('a direct controller that only disconnected: the stop and the spawn still complete, as before', async () => {
@@ -14120,7 +14166,7 @@ describe('annex-server', () => {
       // agent:reorder is the last case before the closing brace
       const block = source.slice(
         source.indexOf("case 'agent:reorder':"),
-        source.indexOf("case 'agent:reorder':") + 1000,
+        source.indexOf("case 'agent:reorder':") + 1500,
       );
       expect(block).toContain('findProjectById');
       expect(block).toContain('.catch(');
