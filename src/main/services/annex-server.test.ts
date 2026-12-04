@@ -1786,8 +1786,10 @@ describe('annex-server', () => {
       for (const reader of [readRemoteAgentSettings, readRemoteAgentDetails, readRemoteAgentChanges, selected]) vi.mocked(reader).mockClear();
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'controller', kind: 'phone' });
       const phone = await request(port, 'GET', route);
-      expect(phone.status).toBe(403);
-      expect(phone.body).not.toContain('AUTHORIZED_DISPLAY_RESULT');
+      expect(phone.status).toBe(route.endsWith('/a1/details') ? 200 : 403);
+      if (route.endsWith('/a1/details')) expect(JSON.parse(phone.body)).toEqual(body);
+      else expect(phone.body).not.toContain('AUTHORIZED_DISPLAY_RESULT');
+      for (const reader of [readRemoteAgentSettings, readRemoteAgentDetails, readRemoteAgentChanges, selected]) vi.mocked(reader).mockClear();
       asUnpaired();
       const unpaired = await request(port, 'GET', route);
       expect(unpaired.status).toBe(401);
@@ -2089,7 +2091,7 @@ describe('annex-server', () => {
       expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
       expect(ptyManagerModule.write).not.toHaveBeenCalled();
     });
-    it('allows bounded source continuation only under the same GET desktop authority and rejects extra/duplicate fields before work', async () => {
+    it('allows bounded source continuation only under the same paired GET authority and rejects extra/duplicate fields before work', async () => {
       vi.mocked(readRemoteAgentDetails).mockImplementation(async (id, authorized, query) => {
         expect(id).toBe('a1'); expect(authorized()).toBe(true); expect(query).toEqual({ card: 'connections', source: 'helpers', offset: 8, projectOffset: 16 });
         return { status: 200, body: { readOnly: true } };
@@ -2101,10 +2103,10 @@ describe('annex-server', () => {
       for (const query of ['card=connections&source=helpers&offset=4097', 'card=connections&source=helpers&offset=', 'card=connections&source=helpers&offset=01', 'card=connections&source=helpers&source=incoming', 'card=connections&source=helpers&projectPath=/private', 'card=connections&source=collect', 'card=settings&source=helpers', 'card=connections&source=outgoing&projectOffset=16']) expect((await request(port, 'GET', route + '?' + query)).status).toBe(400);
       expect(readRemoteAgentDetails).not.toHaveBeenCalled();
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) expect((await request(port, method, paged)).status).toBe(404);
-      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' }); expect((await request(port, 'GET', paged)).status).toBe(403);
-      expect(readRemoteAgentDetails).not.toHaveBeenCalled(); expect(agentSystem.spawnAgent).not.toHaveBeenCalled(); expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' }); expect((await request(port, 'GET', paged)).status).toBe(200);
+      expect(readRemoteAgentDetails).toHaveBeenCalledTimes(1); expect(agentSystem.spawnAgent).not.toHaveBeenCalled(); expect(ptyManagerModule.write).not.toHaveBeenCalled();
     });
-    it('admits only bounded selected helper page queries under the same pinned desktop GET gates', async () => {
+    it('admits only bounded selected helper page queries under the same pinned paired GET gates', async () => {
       vi.mocked(readRemoteAgentDetails).mockImplementation(async (id, authorized, query) => {
         expect(id).toBe('a1'); expect(authorized()).toBe(true); expect(query).toEqual({ card: 'orchestrate', source: 'helpers', offset: 8 });
         return { status: 200, body: { readOnly: true } };
@@ -2113,10 +2115,10 @@ describe('annex-server', () => {
       expect((await request(port, 'GET', paged)).status).toBe(200); vi.mocked(readRemoteAgentDetails).mockClear();
       for (const query of ['card=orchestrate&source=helpers&offset=1', 'card=orchestrate&source=helpers&offset=4097', 'card=orchestrate&source=helpers&projectOffset=16', 'card=orchestrate&source=helpers&projectPath=/private', 'card=orchestrate&source=helpers&offset=8&offset=0', 'card=orchestrate&source=outgoing']) expect((await request(port, 'GET', route + '?' + query)).status).toBe(400);
       expect(readRemoteAgentDetails).not.toHaveBeenCalled(); for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) expect((await request(port, method, paged)).status).toBe(404);
-      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' }); expect((await request(port, 'GET', paged)).status).toBe(403); expect(readRemoteAgentDetails).not.toHaveBeenCalled();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' }); expect((await request(port, 'GET', paged)).status).toBe(200); expect(readRemoteAgentDetails).toHaveBeenCalledTimes(1);
       expect(agentSystem.spawnAgent).not.toHaveBeenCalled(); expect(ptyManagerModule.write).not.toHaveBeenCalled();
     });
-    it('binds selected inventory source/card/order queries under the frozen desktop GET and final revocation gate', async () => {
+    it('binds selected inventory source/card/order queries under the paired GET and final revocation gate', async () => {
       const selection = 'a'.repeat(64), paged = route + `?card=actions&source=selected-action-relationships&offset=25&selection=${selection}`;
       vi.mocked(readRemoteAgentDetails).mockImplementation(async (id, authorized, query) => {
         expect(id).toBe('a1'); expect(authorized()).toBe(true); expect(query).toEqual({ card: 'actions', source: 'selected-action-relationships', offset: 25, selection });
@@ -2126,13 +2128,13 @@ describe('annex-server', () => {
       for (const query of [`card=skills-mcp&source=selected-action-relationships&selection=${selection}`, `card=actions&source=selected-managed-skills&selection=${selection}`, 'card=actions&source=selected-action-relationships&offset=25', `card=actions&source=selected-action-relationships&offset=25&selection=${selection}&selection=${selection}`, `card=actions&source=selected-action-relationships&offset=25&selection=${selection}&projectOffset=0`]) expect((await request(port, 'GET', route + '?' + query)).status).toBe(400);
       expect(readRemoteAgentDetails).not.toHaveBeenCalled();
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) expect((await request(port, method, paged)).status).toBe(404);
-      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' }); expect((await request(port, 'GET', paged)).status).toBe(403); expect(readRemoteAgentDetails).not.toHaveBeenCalled();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' }); expect((await request(port, 'GET', paged)).status).toBe(200); expect(readRemoteAgentDetails).toHaveBeenCalledTimes(1);
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'desktop' });
       vi.mocked(readRemoteAgentDetails).mockImplementation(async () => { await Promise.resolve(); vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); return { status: 200, body: { PRIVATE_LATE_ACTIONS: true } }; });
       const refused = await request(port, 'GET', paged); expect(refused.status).toBe(403); expect(JSON.stringify(refused.body)).not.toContain('PRIVATE_LATE_ACTIONS');
       expect(agentSystem.spawnAgent).not.toHaveBeenCalled(); expect(ptyManagerModule.write).not.toHaveBeenCalled();
     });
-    it('binds Canvas inventory source/card/order queries under the frozen desktop GET and final revocation gate', async () => {
+    it('binds Canvas inventory source/card/order queries under the paired GET and final revocation gate', async () => {
       const selection = 'a'.repeat(64), paged = route + `?card=canvases&source=selected-canvas-memberships&offset=25&selection=${selection}`;
       vi.mocked(readRemoteAgentDetails).mockImplementation(async (id, authorized, query) => {
         expect(id).toBe('a1'); expect(authorized()).toBe(true); expect(query).toEqual({ card: 'canvases', source: 'selected-canvas-memberships', offset: 25, selection });
@@ -2142,13 +2144,13 @@ describe('annex-server', () => {
       for (const query of [`card=actions&source=selected-canvas-memberships&selection=${selection}`, `card=canvases&source=selected-managed-skills&selection=${selection}`, 'card=canvases&source=selected-canvas-memberships&offset=25', `card=canvases&source=selected-canvas-memberships&offset=25&selection=${selection}&selection=${selection}`, `card=canvases&source=selected-canvas-memberships&offset=25&selection=${selection}&projectOffset=0`]) expect((await request(port, 'GET', route + '?' + query)).status).toBe(400);
       expect(readRemoteAgentDetails).not.toHaveBeenCalled();
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) expect((await request(port, method, paged)).status).toBe(404);
-      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' }); expect((await request(port, 'GET', paged)).status).toBe(403); expect(readRemoteAgentDetails).not.toHaveBeenCalled();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' }); expect((await request(port, 'GET', paged)).status).toBe(200); expect(readRemoteAgentDetails).toHaveBeenCalledTimes(1);
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'desktop' });
       vi.mocked(readRemoteAgentDetails).mockImplementation(async () => { await Promise.resolve(); vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); return { status: 200, body: { PRIVATE_LATE_CANVAS: true } }; });
       const refused = await request(port, 'GET', paged); expect(refused.status).toBe(403); expect(JSON.stringify(refused.body)).not.toContain('PRIVATE_LATE_CANVAS');
       expect(agentSystem.spawnAgent).not.toHaveBeenCalled(); expect(ptyManagerModule.write).not.toHaveBeenCalled();
     });
-    it('admits the selected board query (member only for the board source) under the same desktop GET and final revocation gate', async () => {
+    it('admits the selected board query (member only for the board source) under the same paired GET and final revocation gate', async () => {
       const member = 'a'.repeat(64), selection = 'b'.repeat(64), boardRoute = route + `?card=canvases&source=selected-canvas-board&member=${member}&selection=${selection}`;
       vi.mocked(readRemoteAgentDetails).mockImplementation(async (id, authorized, query) => {
         expect(id).toBe('a1'); expect(authorized()).toBe(true); expect(query).toEqual({ card: 'canvases', source: 'selected-canvas-board', member, selection });
@@ -2162,14 +2164,14 @@ describe('annex-server', () => {
         `card=connections&source=outgoing&member=${member}`]) expect((await request(port, 'GET', `${route}?${query}`)).status).toBe(400);
       expect(readRemoteAgentDetails).not.toHaveBeenCalled();
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' });
-      expect((await request(port, 'GET', boardRoute)).status).toBe(403); expect((await request(port, 'GET', `${route}?card=canvases&source=selected-canvas-board&member=bad`)).status).toBe(403);
-      expect(readRemoteAgentDetails).not.toHaveBeenCalled();
+      expect((await request(port, 'GET', boardRoute)).status).toBe(200); expect((await request(port, 'GET', `${route}?card=canvases&source=selected-canvas-board&member=bad`)).status).toBe(400);
+      expect(readRemoteAgentDetails).toHaveBeenCalledTimes(1);
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'desktop' });
       vi.mocked(readRemoteAgentDetails).mockImplementation(async () => { await Promise.resolve(); vi.mocked(annexPeers.getPeer).mockReturnValue(undefined); return { status: 200, body: { PRIVATE_LATE_BOARD: true } }; });
       const refused = await request(port, 'GET', boardRoute); expect(refused.status).toBe(403); expect(JSON.stringify(refused.body)).not.toContain('PRIVATE_LATE_BOARD');
       expect(agentSystem.spawnAgent).not.toHaveBeenCalled(); expect(ptyManagerModule.write).not.toHaveBeenCalled();
     });
-    it.each([undefined, 'phone', 'unknown'])('rejects ineligible device kind %s before any Details work', async (kind) => {
+    it.each([undefined, 'unknown'])('rejects ineligible device kind %s before any Details work', async (kind) => {
       const { port } = await startAndPair();
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind } as never);
       expect((await request(port, 'GET', route)).status).toBe(403);
@@ -7958,6 +7960,31 @@ describe('annex-server', () => {
     });
 
     describe('PHONE14 original human handoff authority', () => {
+      it.each(['session', 'saved'] as const)('keeps original %s phone authority for expanded Details and refuses sibling reads', async mode => {
+        annexServer.stop(); await startServer();
+        const phone = device(), saved = mode === 'saved';
+        expect((await pair(phone, { pairingMode: saved ? 'persistent' : 'session' })).status).toBe(200);
+        const effective = () => annexServer.sessionOnlyPeers().find(peer => peer.fingerprint === phone.fingerprint) ?? peers.get(phone.fingerprint)!;
+        const original = effective(), route = '/api/v1/agents/selected/details';
+        const body = { version: 1, agentId: 'selected', readOnly: true, marker: 'EXACT_DESKTOP_DETAILS' };
+        vi.mocked(readRemoteAgentDetails).mockResolvedValueOnce({ status: 200, body } as never);
+        expect(await call('GET', route, phone)).toMatchObject({ status: 200, body });
+        for (const sibling of ['/api/v1/agents/selected/settings-details', '/api/v1/agents/selected/changes?scope=branch', '/api/v1/dispatcher/details']) {
+          expect((await call('GET', sibling, phone)).status).toBe(403);
+        }
+        let release!: () => void, entered!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; }), admitted = new Promise<void>(resolve => { entered = resolve; });
+        vi.mocked(readRemoteAgentDetails).mockImplementationOnce(async () => { entered(); await held; return { status: 200, body } as never; });
+        const pending = call('GET', route, phone);
+        try {
+          await admitted; annexServer.regeneratePin();
+          expect((await pair(phone, { pairingMode: saved ? 'persistent' : 'session' })).status).toBe(200);
+          effective().pairedAt = original.pairedAt;
+          release(); const retired = await pending;
+          expect(retired).toMatchObject({ status: 403, body: { error: 'settings_read_refused' } });
+          expect(JSON.stringify(retired.body)).not.toContain('EXACT_DESKTOP_DETAILS');
+        } finally { release(); await pending; }
+      });
       it.each(['session', 'saved'] as const)('retires equal-scalar %s renewal during a handoff read', async mode => {
         annexServer.stop(); await startServer();
         const phone = device(), saved = mode === 'saved';

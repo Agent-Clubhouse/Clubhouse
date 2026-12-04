@@ -19,6 +19,10 @@ import clientInfoContract from '../../../test/fixtures/annex-mobile/client-info-
  * `npm run fixtures:annex-mobile` rewrites the files; this suite (and
  * `npm run fixtures:annex-mobile -- --check`) fails when they are stale.
  */
+import { detailsLeaf } from './__test-utils__/mobile-paired-controls-mocks';
+import { controlsDraft, controlsSetup, controlsSkill, controlsTemplate } from './__test-utils__/mobile-paired-controls-fixture';
+import { MOBILE_PAIRED_CONTROLS } from '../../shared/mobile-paired-controls';
+import { isRemoteAgentDetails } from '../../shared/remote-agent-details';
 import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
 import { noteSessionCaptureFailure, clearSessionCaptures } from './session-capture-barrier';
@@ -937,6 +941,7 @@ function withoutDispatcherOffFields(value: unknown): unknown {
 function render(): Map<string, string> {
   const ids = new Map<string, string>();
   const roleIds = new Map<string, string>();
+  const controlsIds = new Map<string, string>();
   const handoffIds = new Map<string, string>();
   const routingIds = new Map<string, string>(), routingCommands = new Map<string, string>();
   const routingRevisions: number[] = [];
@@ -988,6 +993,10 @@ function render(): Map<string, string> {
     const text = `${JSON.stringify(stable(DISPATCHER_OFF_FIXTURES.has(name) ? value : withoutDispatcherOffFields(value)), null, 2)}\n`.replace(UUID, (id) => {
       if (name === 'file-attachments-v1.json' || name === 'received-artifact-previews-v1.json') return id; // Its independently tested opaque examples must not renumber older fixtures.
       const key = id.toLowerCase();
+      if (name === 'paired-computer-controls-v1.json') {
+        if (!controlsIds.has(key)) controlsIds.set(key, `00000000-0000-4000-8000-${400000000001 + controlsIds.size}`);
+        return controlsIds.get(key)!;
+      }
       if (name === 'group-roles-v1.json') {
         // A new protocol fixture keeps its own opaque examples without renumbering vendored pairings/receipts.
         if (!roleIds.has(key)) roleIds.set(key, `00000000-0000-4000-8000-${String(roleIds.size + 1).padStart(12, '0')}`);
@@ -4662,6 +4671,101 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
         ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeRevision(v)])) : value;
     fixtures.set('group-roles-v1.json', normalizeRevision({ note: 'Real pinned-mTLS role handlers and role protocol; only native capture/apply leaves are synthetic. Ask remains Ask. POST acknowledgement never implies success; stale revision is reported by the original operation GET. Random view revision normalized consistently.',
       view, acknowledgement, outcome, staleAcknowledgement, staleOutcome, revoked }));
+  });
+
+  it('declares and records phone paired-computer controls through their existing human protocols', async () => {
+    const agentId = 'durable_sleepy', base = `/api/v1/projects/proj_app/agents/${agentId}`;
+    const cases: Record<string, unknown> = {};
+    const wire = async (method: string, route: string, body?: object) => ({ request: { method, path: route, ...(body && { body }) },
+      response: await send(method, route, body).then(({ status, body }) => ({ status, body })) });
+    const reviewed = async (name: string, route: string, operations: string, change: object) => {
+      const view = await wire('GET', route); expect(view.response.status).toBe(200);
+      const body = { revision: view.response.body.revision, ...change };
+      const stale = await wire('POST', `${route}/reviews`, { ...body, revision: 'f'.repeat(64) });
+      expect(stale.response.status).toBe(409);
+      const invalid = await wire('POST', `${route}/reviews`, { ...body, host: 'unselected' }); expect(invalid.response.status).toBe(400);
+      const review = await wire('POST', `${route}/reviews`, body); expect(review.response.status).toBe(200);
+      const { operation, admission } = review.response.body;
+      const submit = await wire('POST', operations, { operation, admission }); expect(submit.response.status).toBe(202);
+      let outcome = await wire('GET', `${operations}/${operation}`);
+      await eventually(async () => { outcome = await wire('GET', `${operations}/${operation}`); expect(outcome.response.body.state).toBe('settled'); });
+      expect(outcome.response.body.applied).toBe(true);
+      cases[name] = { view, stale, invalid, review, submit, outcome };
+    };
+    await reviewed('permissionRules', `${base}/permission-rules`, '/api/v1/agent-permissions/operations', { content: '{"allow":["Bash(git status)"],"deny":[]}' });
+    await reviewed('managedSetup', `${base}/managed-setup`, '/api/v1/managed-setup/operations', { setup: controlsSetup });
+    await reviewed('newBlock', `${base}/managed-blocks/new`, '/api/v1/managed-parts/operations', { action: 'create', draft: controlsDraft });
+    await reviewed('existingBlock', `${base}/managed-blocks/parts/block_example`, '/api/v1/managed-parts/operations', { action: 'update', draft: controlsDraft });
+    await reviewed('newTemplate', '/api/v1/app/managed-templates/new', '/api/v1/managed-templates/operations', { action: 'create', draft: controlsTemplate });
+    await reviewed('existingTemplate', '/api/v1/app/managed-templates/templates/template_example', '/api/v1/managed-templates/operations', { action: 'save', draft: controlsTemplate });
+
+    const skillPath = `${base}/managed-skills/new`, skillView = await wire('GET', skillPath); expect(skillView.response.status).toBe(200);
+    const bytes = Buffer.from(JSON.stringify(controlsSkill)), digest = crypto.createHash('sha256').update(bytes).digest('hex');
+    const begin = await wire('POST', `${skillPath}/stages`, { revision: skillView.response.body.revision, bytes: bytes.length, digest }); expect(begin.response.status).toBe(200);
+    const stagePath = `${skillPath}/stages/${begin.response.body.session}`;
+    const append = await wire('POST', `${stagePath}/chunks`, { offset: 0, data: bytes.toString('base64') }); expect(append.response.status).toBe(200);
+    const seal = await wire('POST', `${stagePath}/seal`, {}); expect(seal.response.status).toBe(200);
+    const status = await wire('GET', stagePath); expect(status.response.body.state).toBe('sealed');
+    const skillReview = await wire('POST', `${skillPath}/reviews`, { revision: skillView.response.body.revision, action: 'create', stage: { session: begin.response.body.session, digest } }); expect(skillReview.response.status).toBe(200);
+    const { operation: skillOperation, admission: skillAdmission } = skillReview.response.body;
+    const skillSubmit = await wire('POST', '/api/v1/managed-skills/operations', { operation: skillOperation, admission: skillAdmission }); expect(skillSubmit.response.status).toBe(202);
+    let skillOutcome = await wire('GET', `/api/v1/managed-skills/operations/${skillOperation}`);
+    await eventually(async () => { skillOutcome = await wire('GET', `/api/v1/managed-skills/operations/${skillOperation}`); expect(skillOutcome.response.body.state).toBe('settled'); });
+    expect(skillOutcome.response.body.applied).toBe(true);
+    const existingSkillPath = `${base}/managed-skills/parts/skill_example`, existingSkill = await wire('GET', existingSkillPath); expect(existingSkill.response.status).toBe(200);
+    const readStage = `${existingSkillPath}/stages/${existingSkill.response.body.payload.session}`;
+    const chunk = await wire('GET', `${readStage}/chunks?offset=0`); expect(chunk.response.status).toBe(200);
+    const discard = await wire('POST', `${readStage}/discard`, {}); expect(discard.response.status).toBe(200);
+    cases.managedSkills = { view: skillView, begin, append, seal, status, review: skillReview, submit: skillSubmit, outcome: skillOutcome, existingSkill, chunk, discard };
+
+    const helperPath = `${base}/helper-template`, helperView = await wire('GET', helperPath); expect(helperView.response.status).toBe(200);
+    const helperChange = { revision: helperView.response.body.revision, expected: null, value: 'chosen' };
+    const helperReview = await wire('POST', `${helperPath}/reviews`, helperChange); expect(helperReview.response.status).toBe(200);
+    const helperSubmit = await wire('POST', '/api/v1/agent-helper-template/operations', helperReview.response.body); expect(helperSubmit.response.status).toBe(202);
+    let helperOutcome = await wire('GET', `/api/v1/agent-helper-template/operations/${helperReview.response.body.operation}`);
+    await eventually(async () => { helperOutcome = await wire('GET', `/api/v1/agent-helper-template/operations/${helperReview.response.body.operation}`); expect(helperOutcome.response.body.state).toBe('settled'); });
+    expect(helperOutcome.response.body.applied).toBe(true);
+    const helperStale = await wire('POST', `${helperPath}/reviews`, { ...helperChange, revision: 'f'.repeat(64) }); expect(helperStale.response.status).toBe(409);
+    cases.helperTemplate = { view: helperView, review: helperReview, submit: helperSubmit, outcome: helperOutcome, stale: helperStale };
+
+    const helperSettingsView = await wire('GET', '/api/v1/helper-settings'); expect(helperSettingsView.response.status).toBe(200);
+    const helperAdmission = await wire('GET', '/api/v1/helper-settings/admission'); expect(helperAdmission.response.status).toBe(200);
+    const helperSettingsSubmit = await wire('POST', '/api/v1/helper-settings/operations', { ...helperAdmission.response.body, change: { key: 'globalHelperCap', expected: 4, value: 5 } }); expect(helperSettingsSubmit.response.status).toBe(200);
+    const helperSettingsOutcome = await wire('GET', `/api/v1/helper-settings/operations/${helperAdmission.response.body.operation}`); expect(helperSettingsOutcome.response.body.state).toBe('completed');
+    cases.helperSettings = { view: helperSettingsView, admission: helperAdmission, submit: helperSettingsSubmit, outcome: helperSettingsOutcome };
+    cases.managedLibrary = await wire('GET', '/api/v1/app/managed-library?kind=block'); expect((cases.managedLibrary as Awaited<ReturnType<typeof wire>>).response.status).toBe(200);
+    cases.launchCatalog = await wire('GET', `${base}/launch-catalog`); expect((cases.launchCatalog as Awaited<ReturnType<typeof wire>>).response.status).toBe(200);
+    const runtimeView = await wire('GET', `/api/v1/agents/${agentId}/runtime`); expect(runtimeView.response.status).toBe(200);
+    const runtimeSave = await wire('POST', `/api/v1/agents/${agentId}/runtime`, { mode: 'chat', expectedRuntime: 'terminal' }); expect(runtimeSave.response.status).toBe(200);
+    const runtimeStale = await wire('POST', `/api/v1/agents/${agentId}/runtime`, { mode: 'terminal', expectedRuntime: 'terminal' }); expect(runtimeStale.response).toMatchObject({ status: 409, body: { error: { code: 'stale_state' } } });
+    cases.runtime = { view: runtimeView, save: runtimeSave, stale: runtimeStale };
+    cases.sessionList = await wire('GET', `/api/v1/agents/${agentId}/sessions?projectId=proj_app`); expect((cases.sessionList as Awaited<ReturnType<typeof wire>>).response.status).toBe(200);
+    cases.resume = await wire('POST', `/api/v1/agents/${agentId}/sessions/history-session/resume`, { message: 'Continue this selected session.' }); expect((cases.resume as Awaited<ReturnType<typeof wire>>).response.status).toBe(200);
+    const details = await wire('GET', `/api/v1/agents/${agentId}/details`); expect(details.response.status).toBe(200); expect(isRemoteAgentDetails(details.response.body, agentId)).toBe(true);
+    cases.details = details;
+    const fingerprint = 'mobile-fixture-identity', original = W.peers.get(fingerprint)!;
+    try {
+      W.peers.set(fingerprint, { ...original, kind: 'desktop' });
+      const desktop = await wire('GET', `/api/v1/agents/${agentId}/details`); expect(desktop.response.body).toEqual(details.response.body);
+      W.peers.set(fingerprint, original);
+      detailsLeaf.beforeRead = () => W.peers.set(fingerprint, { ...original, pairedAt: 'details-retired' });
+      cases.detailsRevoked = await wire('GET', `/api/v1/agents/${agentId}/details`);
+      expect((cases.detailsRevoked as Awaited<ReturnType<typeof wire>>).response).toMatchObject({ status: 403, body: { error: 'settings_read_refused' } });
+    } finally { detailsLeaf.beforeRead = undefined; W.peers.set(fingerprint, original); }
+    const caps = (await send('GET', '/api/v1/mobile/capabilities')).body;
+    for (const [key, declaration] of Object.entries(MOBILE_PAIRED_CONTROLS)) expect(caps[key]).toEqual(declaration);
+    expect(caps.projectFiles.operations.some((op: string) => op.startsWith('save'))).toBe(false);
+    cases.largeSaves = { declaration: caps.largeSaves, phoneFileOperations: caps.projectFiles.operations, note: 'Large-save operations are undeclared for phones; this fixture makes no staged-save request.' };
+    const opaque = new Map<string, string>();
+    const normalize = (value: unknown, key?: string): unknown => {
+      if ((key === 'revision' || key === 'admission') && typeof value === 'string') {
+        if (!opaque.has(value)) opaque.set(value, (opaque.size + 1).toString(16).padStart(64, '0'));
+        return opaque.get(value);
+      }
+      if (Array.isArray(value)) return value.map(v => normalize(v));
+      return value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalize(v, k)])) : value;
+    };
+    fixtures.set('paired-computer-controls-v1.json', normalize({ note: 'Real pinned-mTLS handlers, host-operation engines, helper protocols and skill staging; native source/apply/session/runtime/Details leaves are synthetic. Opaque revisions/admissions normalized consistently. No live device or native save proof. Human review/Save remains required; read or admission is not a write.', declarations: MOBILE_PAIRED_CONTROLS, cases }));
   });
 
   it('every command type has a truthful request and receipt', () => {

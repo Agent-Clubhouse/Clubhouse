@@ -183,6 +183,13 @@
         "replayRequest": "mobile:replay",
         "transport": "annex-websocket"
       },
+      "expandedDetails": {
+        "method": "GET",
+        "path": "/api/v1/agents/{agentId}/details",
+        "phoneAllowed": true,
+        "readOnly": true,
+        "version": 1
+      },
       "fileAttachments": {
         "identity": "sent-file-version",
         "legacy": "filename",
@@ -387,6 +394,28 @@
         ],
         "version": 1
       },
+      "helperSettings": {
+        "admissionPath": "/api/v1/helper-settings/admission",
+        "operationsPath": "/api/v1/helper-settings/operations",
+        "outcomePath": "/api/v1/helper-settings/operations/{operation}",
+        "path": "/api/v1/helper-settings",
+        "phoneAllowed": true,
+        "protocol": "helper-settings-v1",
+        "version": 1
+      },
+      "helperTemplate": {
+        "operationsPath": "/api/v1/agent-helper-template/operations",
+        "outcomeMethod": "GET",
+        "outcomePath": "/api/v1/agent-helper-template/operations/{operation}",
+        "path": "/api/v1/projects/{projectId}/agents/{agentId}/helper-template",
+        "phoneAllowed": true,
+        "protocol": "agent-helper-template-v1",
+        "readMethod": "GET",
+        "reviewMethod": "POST",
+        "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/helper-template/reviews",
+        "submitMethod": "POST",
+        "version": 1
+      },
       "iconRefs": {
         "clientParam": "client=mobile",
         "connectParam": "iconRefs=1",
@@ -401,10 +430,89 @@
         "scope": "peer-and-epoch",
         "ttlMs": 3600000
       },
+      "largeSaves": {
+        "desktopOnly": true,
+        "phoneAllowed": false,
+        "version": 1
+      },
+      "launchCatalog": {
+        "method": "GET",
+        "path": "/api/v1/projects/{projectId}/agents/{agentId}/launch-catalog",
+        "phoneAllowed": true,
+        "readOnly": true,
+        "version": 1
+      },
       "linkedProjectState": {
         "version": 1
       },
+      "managedBlocks": {
+        "newPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-blocks/new",
+        "newReviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-blocks/new/reviews",
+        "operationsPath": "/api/v1/managed-parts/operations",
+        "outcomeMethod": "GET",
+        "outcomePath": "/api/v1/managed-parts/operations/{operation}",
+        "path": "/api/v1/projects/{projectId}/agents/{agentId}/managed-blocks/parts/{partId}",
+        "phoneAllowed": true,
+        "protocol": "review-submit-outcome-v1",
+        "readMethod": "GET",
+        "reviewMethod": "POST",
+        "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-blocks/parts/{partId}/reviews",
+        "submitMethod": "POST",
+        "version": 1
+      },
       "managedCreate": {
+        "version": 1
+      },
+      "managedLibrary": {
+        "method": "GET",
+        "path": "/api/v1/app/managed-library",
+        "phoneAllowed": true,
+        "readOnly": true,
+        "version": 1
+      },
+      "managedSetup": {
+        "operationsPath": "/api/v1/managed-setup/operations",
+        "outcomeMethod": "GET",
+        "outcomePath": "/api/v1/managed-setup/operations/{operation}",
+        "path": "/api/v1/projects/{projectId}/agents/{agentId}/managed-setup",
+        "phoneAllowed": true,
+        "protocol": "review-submit-outcome-v1",
+        "readMethod": "GET",
+        "reviewMethod": "POST",
+        "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-setup/reviews",
+        "submitMethod": "POST",
+        "version": 1
+      },
+      "managedSkills": {
+        "newPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/new",
+        "newReviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/new/reviews",
+        "operationsPath": "/api/v1/managed-skills/operations",
+        "outcomeMethod": "GET",
+        "outcomePath": "/api/v1/managed-skills/operations/{operation}",
+        "path": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/parts/{partId}",
+        "phoneAllowed": true,
+        "protocol": "review-submit-outcome-v1",
+        "readMethod": "GET",
+        "reviewMethod": "POST",
+        "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/parts/{partId}/reviews",
+        "stagingPath": "/api/v1/projects/{projectId}/agents/{agentId}/managed-skills/{part}/stages",
+        "stagingProtocol": "managed-skill-staging-v1",
+        "submitMethod": "POST",
+        "version": 1
+      },
+      "managedTemplates": {
+        "newPath": "/api/v1/app/managed-templates/new",
+        "newReviewPath": "/api/v1/app/managed-templates/new/reviews",
+        "operationsPath": "/api/v1/managed-templates/operations",
+        "outcomeMethod": "GET",
+        "outcomePath": "/api/v1/managed-templates/operations/{operation}",
+        "path": "/api/v1/app/managed-templates/templates/{templateId}",
+        "phoneAllowed": true,
+        "protocol": "review-submit-outcome-v1",
+        "readMethod": "GET",
+        "reviewMethod": "POST",
+        "reviewPath": "/api/v1/app/managed-templates/templates/{templateId}/reviews",
+        "submitMethod": "POST",
         "version": 1
       },
       "network": {
@@ -412,6 +520,15 @@
         "membersPath": "/api/v1/mobile/network/members",
         "pairField": "network",
         "path": "/api/v1/mobile/network",
+        "version": 1
+      },
+      "nextWakeRuntime": {
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "path": "/api/v1/agents/{agentId}/runtime",
+        "phoneAllowed": true,
         "version": 1
       },
       "orchestration": {
@@ -434,6 +551,19 @@
           "version": 1
         },
         "sessionRevokePath": "/api/v1/mobile/pairing"
+      },
+      "permissionRules": {
+        "operationsPath": "/api/v1/agent-permissions/operations",
+        "outcomeMethod": "GET",
+        "outcomePath": "/api/v1/agent-permissions/operations/{operation}",
+        "path": "/api/v1/projects/{projectId}/agents/{agentId}/permission-rules",
+        "phoneAllowed": true,
+        "protocol": "review-submit-outcome-v1",
+        "readMethod": "GET",
+        "reviewMethod": "POST",
+        "reviewPath": "/api/v1/projects/{projectId}/agents/{agentId}/permission-rules/reviews",
+        "submitMethod": "POST",
+        "version": 1
       },
       "permissions": {
         "freeAgentMode": true,
@@ -575,6 +705,13 @@
           "127.0.0.1"
         ],
         "port": 7432
+      },
+      "sessionResume": {
+        "method": "POST",
+        "path": "/api/v1/agents/{agentId}/sessions/{sessionId}/resume",
+        "phoneAllowed": true,
+        "sessionsPath": "/api/v1/agents/{agentId}/sessions?projectId={projectId}",
+        "version": 1
       },
       "shellReattach": {
         "graceSeconds": 300,
