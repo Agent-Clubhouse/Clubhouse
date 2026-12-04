@@ -92,8 +92,6 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId, agentId),
   ptyCloseShell: (satelliteId: string, sessionId: string): Promise<void> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, satelliteId, sessionId),
-  ptyReattachShell: (satelliteId: string, sessionId: string): Promise<unknown> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_REATTACH_SHELL, satelliteId, sessionId),
   clipboardImage: (satelliteId: string, agentId: string, base64: string, mimeType: string): Promise<void> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CLIPBOARD_IMAGE, satelliteId, agentId, base64, mimeType),
   /** A page of a satellite chat agent's transcript and state (#2390). */

@@ -219,7 +219,6 @@ export function registerManagedAgentsHandlers(): void {
     })));
 
   ipcMain.handle(IPC.MANAGED.LIST_TEMPLATES, withValidatedArgs([], () => result(() => s().listTemplates())));
-  ipcMain.handle(IPC.MANAGED.GET_TEMPLATE, withValidatedArgs([idArg()], (_e, id) => result(() => s().getTemplate(id))));
   ipcMain.handle(IPC.MANAGED.SAVE_TEMPLATE, withValidatedArgs(
     [objectArg<Omit<ManagedTemplate, 'builtin' | 'updatedAt' | 'id'> & { id?: string }>({ validate: (v) => { stringArg({ maxLength: 200 })(v.name, 'name'); setupShape(v.setup); } })],
     (_e, input) => result(() => s().saveTemplate(withoutActor(input))),
