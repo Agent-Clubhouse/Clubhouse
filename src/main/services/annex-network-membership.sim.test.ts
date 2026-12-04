@@ -107,6 +107,13 @@ function connect(): void {
   flush();
 }
 
+
+/** Each computer's own certificate record, in memory. */
+async function memoryCertificates(): Promise<void> {
+  const known = await import('./annex-known-certificates');
+  known.resetKnownCertificatesForTests(known.memoryKnownCertificatesForTests());
+}
+
 describe('membership between two desktops (simulating network-join.spec.ts)', () => {
   let membershipA: typeof import('./annex-network-membership');
   let membershipB: typeof import('./annex-network-membership');
@@ -130,10 +137,12 @@ describe('membership between two desktops (simulating network-join.spec.ts)', ()
     vi.resetModules();
     current = 'A';
     membershipA = await import('./annex-network-membership');
+    await memoryCertificates();
     membershipA.initNetworkMembership(hooks('A'));
     vi.resetModules();
     current = 'B';
     membershipB = await import('./annex-network-membership');
+    await memoryCertificates();
     membershipB.initNetworkMembership(hooks('B'));
     current = 'A';
     // A and B paired as members.

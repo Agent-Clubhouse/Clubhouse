@@ -54,6 +54,7 @@ vi.mock('./annex-network-channel', () => ({
 import * as membership from './annex-network-membership';
 import * as annexPeers from './annex-peers';
 import * as networkChannel from './annex-network-channel';
+import { memoryKnownCertificatesForTests, resetKnownCertificatesForTests } from './annex-known-certificates';
 import { computeFingerprint } from './annex-identity';
 import { certificateFingerprint, certificateNamesIdentity, randomCertificateSerial } from './annex-tls';
 import { authorize } from './annex-authorizer';
@@ -108,6 +109,14 @@ function revoke(fingerprint: string): void {
   annexPeers.removePeer(fingerprint);
 }
 
+let disk: ReturnType<typeof memoryKnownCertificatesForTests>;
+/** A restart: memory is gone, the saved peers, membership state and certificate record stay. */
+function restart(): void {
+  membership.resetMembershipForTests();
+  resetKnownCertificatesForTests(disk);
+  membership.initNetworkMembership({ connect: vi.fn(), endDevice: revoke });
+}
+
 let sender: NetworkMember;
 let phone: NetworkMember;
 let savedId: Identity;
@@ -131,6 +140,8 @@ beforeEach(() => {
   peers.clear();
   stored = {};
   membership.resetMembershipForTests();
+  disk = memoryKnownCertificatesForTests();
+  resetKnownCertificatesForTests(disk);
   vi.mocked(networkChannel.localMember).mockImplementation(() => undefined);
   membership.initNetworkMembership({ connect: vi.fn(), endDevice: revoke });
   peers.set(sender.fingerprint, savedPeer(sender));
@@ -329,10 +340,10 @@ describe('an identity keeps its certificate after its pairing ends', () => {
 
   it('keeps a pin saved before this record existed, even when the row is deleted outside membership', () => {
     peers.set(savedId.fingerprint, savedPeer(saved));
-    stored = {};
-    membership.resetMembershipForTests();
-    membership.initNetworkMembership({ connect: vi.fn(), endDevice: revoke });
+    disk = memoryKnownCertificatesForTests();
+    restart();
     annexPeers.removePeer(savedId.fingerprint);
+    restart();
     listener!(sender.fingerprint, view([record(savedId, otherCert, later)]));
     expect(pinOf()).toBeUndefined();
   });
@@ -391,5 +402,109 @@ describe('a saved row matches its identity in any case', () => {
     listener!(sender.fingerprint, view([{ ...saved, hosts: ['10.0.0.77'] }, record(savedId, otherCert, later)]));
     expect(peers.get(savedId.fingerprint)).toEqual(lowerRow);
     expect(peers.get(upper())).toEqual(upperRow);
+  });
+});
+
+describe('the certificate record is on disk before a row ends', () => {
+  const later = { pairingId: 'pairing-later-0003', joinedAt: '2035-01-01T00:00:00.000Z' };
+  const removal = { fingerprint: '', removedAt: '2030-01-01T00:00:00.000Z' };
+  const removedView = (): NetworkMessage => ({ v: 1, type: 'members', members: [], removals: [{ ...removal, fingerprint: saved.fingerprint, pairingId: saved.pairingId, joinedAt: saved.joinedAt }] });
+  const onDisk = () => JSON.parse(disk.text ?? '{"certificates":{}}').certificates as Record<string, string>;
+  const forgedJoin = () => listener!(sender.fingerprint, view([record(savedId, otherCert, later)]));
+
+  it('writes the certificate while the row still exists, then removes the row', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    disk.text = undefined;
+    const write = disk.write;
+    let rowAtWrite: boolean | undefined;
+    disk.write = (body) => { rowAtWrite ??= peers.has(savedId.fingerprint); write(body); };
+    revoke(savedId.fingerprint);
+    expect(rowAtWrite).toBe(true);
+    expect(onDisk()[savedId.fingerprint]).toBe(savedCert.fingerprint);
+    expect(peers.has(savedId.fingerprint)).toBe(false);
+    restart();
+    forgedJoin();
+    expect(peers.has(savedId.fingerprint)).toBe(false);
+  });
+
+  it('keeps the row when a local removal cannot record its certificate, and across a restart', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    disk.text = undefined;
+    disk.fail.write = new Error('disk full');
+    expect(() => revoke(savedId.fingerprint)).toThrow();
+    expect(peers.get(savedId.fingerprint)?.tlsCertificateFingerprint).toBe(savedCert.fingerprint);
+    restart();
+    forgedJoin();
+    expect(peers.get(savedId.fingerprint)?.tlsCertificateFingerprint).toBe(savedCert.fingerprint);
+    disk.fail = {};
+    revoke(savedId.fingerprint);
+    restart();
+    forgedJoin();
+    expect(peers.has(savedId.fingerprint)).toBe(false);
+  });
+
+  it('applies a network removal only once its certificate is recorded', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    disk.text = undefined;
+    disk.fail.write = new Error('disk full');
+    listener!(sender.fingerprint, removedView());
+    expect(peers.get(savedId.fingerprint)?.tlsCertificateFingerprint).toBe(savedCert.fingerprint);
+    disk.fail = {};
+    listener!(sender.fingerprint, removedView());
+    expect(peers.has(savedId.fingerprint)).toBe(false);
+    restart();
+    forgedJoin();
+    expect(peers.has(savedId.fingerprint)).toBe(false);
+  });
+
+  it('records rows saved before this record existed at startup, before any removal', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    disk = memoryKnownCertificatesForTests();
+    restart();
+    expect(onDisk()[savedId.fingerprint]).toBe(savedCert.fingerprint);
+  });
+
+  it('when startup cannot record them, a removal still refuses to end the row', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    disk = memoryKnownCertificatesForTests();
+    disk.fail.write = new Error('read-only');
+    restart();
+    expect(() => revoke(savedId.fingerprint)).toThrow();
+    expect(peers.has(savedId.fingerprint)).toBe(true);
+  });
+
+  it('an unreadable record refuses network joins of unsaved devices, is copied aside before it is replaced, and stays marked', () => {
+    disk.text = '{not json';
+    restart();
+    const id = identity();
+    listener!(sender.fingerprint, view([record(id, certFor(id.fingerprint), later)]));
+    expect(peers.has(id.fingerprint)).toBe(false);
+    // A saved peer's own record still updates it: only new rows depend on the record.
+    listener!(sender.fingerprint, view([{ ...sender, hosts: ['10.0.0.55'] }]));
+    expect(peers.get(sender.fingerprint)?.knownHosts).toContain('10.0.0.55');
+    revoke(phone.fingerprint);
+    expect(disk.copies).toEqual(['{not json']);
+    restart();
+    listener!(sender.fingerprint, view([record(id, certFor(id.fingerprint), later)]));
+    expect(peers.has(id.fingerprint)).toBe(false);
+  });
+
+  it('never replaces an unreadable record it could not copy aside', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    disk.text = '{not json';
+    disk.fail.preserve = new Error('EACCES');
+    restart();
+    expect(() => revoke(savedId.fingerprint)).toThrow();
+    expect(disk.text).toBe('{not json');
+    expect(peers.has(savedId.fingerprint)).toBe(true);
+  });
+
+  it('a record that cannot be read at all is treated the same way', () => {
+    disk.text = JSON.stringify({ version: 1, certificates: {} });
+    disk.fail.read = Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+    restart();
+    const id = identity();
+    listener!(sender.fingerprint, view([record(id, certFor(id.fingerprint), later)]));
+    expect(peers.has(id.fingerprint)).toBe(false);
   });
 });
