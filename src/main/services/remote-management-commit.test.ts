@@ -45,7 +45,7 @@ vi.mock('./agent-system', () => ({
 }));
 
 import { federationReceiver } from './dispatcher-federation-receiver';
-import { clearAgentConfigCache } from './agent-config';
+import * as agentConfig from './agent-config';
 import * as projectStore from './project-store';
 import { agentRegistry } from './agent-registry';
 import { _resetForTesting, callTool } from './clubhouse-mcp/tool-registry';
@@ -64,7 +64,7 @@ beforeEach(async () => {
   vi.clearAllMocks(); _resetForTesting(); registerAgentContextTools(); registerAppearanceTools(); registerProjectAddTools(); registerProjectCloseTools();
   agentRegistry.register('controller', { projectPath: state.dir, runtime: 'chat', orchestrator: 'claude-code', nonce: 'original' });
 });
-afterEach(async () => { clearAgentConfigCache(); agentRegistry.untrack('controller'); await actual.rm(state.dir, { recursive: true, force: true }); });
+afterEach(async () => { agentConfig.clearAgentConfigCache(); agentRegistry.untrack('controller'); await actual.rm(state.dir, { recursive: true, force: true }); });
 it.each(['controller', 'pause'] as const)('refuses a %s change after the real handler staged projects.json', async change => {
   const before = await actual.readFile(store, 'utf8');
   let staged = false;
@@ -225,6 +225,30 @@ it.each([false, true])('MCP Context save uses the same persisted no-wake writer 
   expect(contextRuntime.spawn).not.toHaveBeenCalled(); expect(contextRuntime.kill).not.toHaveBeenCalled();
   const { contextWindowForLaunch } = await import('./context-window');
   expect(await contextWindowForLaunch(project, saved.orchestrator, saved.id, saved.model, saved.contextWindow)).toEqual({ value: 'long_context' });
+});
+
+it.each([[false, false], [true, false], [false, true], [true, true]] as const)('verifies a persisted Context save after clean cache eviction (remote=%s, retired=%s)', async (remote, retired) => {
+  const project = path.join(state.dir, 'project'), primary = path.join(project, '.clubhouse', 'agents.json');
+  await actual.mkdir(path.dirname(primary), { recursive: true });
+  await actual.writeFile(primary, JSON.stringify([{ id: 'sleeper', name: 'Sleeper', color: 'indigo', createdAt: '2026-12-03', orchestrator: 'copilot-cli', model: 'exact' }]));
+  const write = agentConfig.updateDurableConfig;
+  let evicted = false;
+  const writer = vi.spyOn(agentConfig, 'updateDurableConfig').mockImplementation(async (...args) => {
+    await write(...args);
+    agentConfig.clearAgentConfigCache(project);
+    evicted = true;
+    if (retired) agentRegistry.register('controller', { ...agentRegistry.get('controller')!, nonce: 'replacement' });
+  });
+  try {
+    const args = { agent: 'sleeper', context_window: 'long_context' };
+    const result = remote ? await federationReceiver.receive({ origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender', agentName: 'Sender' }, targetId: 'controller', deliveryId: 'evicted-context-call', cause: { rootId: 'root', depth: 0 }, tool: 'set_agent_context_window', args }) : await callTool('controller', 'set_agent_context_window', args);
+    expect(evicted).toBe(true);
+    if (retired) expect(result.isError).toBe(true);
+    else expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    expect(JSON.parse(await actual.readFile(primary, 'utf8'))[0].contextWindow).toBe('long_context');
+    expect(agentConfig.peekCachedDurableConfigs(project).state).toBe('unloaded');
+    expect(contextRuntime.spawn).not.toHaveBeenCalled(); expect(contextRuntime.kill).not.toHaveBeenCalled();
+  } finally { writer.mockRestore(); }
 });
 
 it.each(['controller', 'grant'] as const)('MCP Context save refuses a %s retirement after staging the real primary (#4297)', async change => {

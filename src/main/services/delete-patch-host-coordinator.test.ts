@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { preservingFailure } from '../../../test/dispatcher-work-owner';
 const m = vi.hoisted(() => ({ root: '', present: true, effects: 0, afterEffect: undefined as undefined | (() => Promise<void>), beforeRename: undefined as undefined | ((destination: string) => Promise<void>), native: vi.fn(() => { throw new Error('Native effect forbidden'); }) }));
 vi.mock('electron', () => ({ app: { getPath: () => m.root, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.root }));
@@ -261,7 +262,9 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
   if (running) for (const row of rows) { row.orchestrator = 'claude-code'; row.lastSessionId = `original-${row.id}-session`; }
   await fs.writeFile(primary, JSON.stringify(rows)); clearAgentConfigCache(project); await updateDurableConfig(project, 'missing', {});
   const owner = { host: 'host', requester: 'desktop', pairing: 'original' }, caller = { owner, current };
-  let releaseFlush!: () => void, waiting = false;
+  let releaseFlush!: () => void, enteredFlush!: (cached: ReturnType<typeof peekCachedDurableConfigs>) => void, waiting = false;
+  const flushHeld = new Promise<void>(resolve => { releaseFlush = resolve; });
+  const flushEntered = new Promise<ReturnType<typeof peekCachedDurableConfigs>>(resolve => { enteredFlush = resolve; });
   const runningIds = new Set(running ? ['agent', 'helper'] : []);
   if (running) {
     for (const row of rows) agentRegistry.register(row.id, { projectPath: project, cwd: row.worktreePath, orchestrator: 'claude-code', runtime: 'pty', nonce: `original-${row.id}` });
@@ -277,7 +280,13 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
       if (mode === 'clear-pointer') await updateDurableConfig(root, id, { lastSessionId: null });
     });
     m.beforeRename = ['expired-at-stop', 'expired-transaction'].includes(mode) ? undefined : async destination => {
-      if (!waiting && destination === primary) { waiting = true; await new Promise<void>(done => { releaseFlush = done; }); }
+      if (!waiting && destination === primary) {
+        waiting = true;
+        // Observe the pending bookkeeping at the held writer, before a later
+        // clean-cache watcher echo can make an unrelated peek unavailable.
+        enteredFlush(peekCachedDurableConfigs(project));
+        await flushHeld;
+      }
     };
   }
   const retained = vi.spyOn(store, 'publish'), remaining = new Set([worktree, helper]), order: string[] = [];
@@ -311,18 +320,23 @@ nativeIt.each(['sleeping', 'running', 'clear-reload', 'unrelated-row', 'runtime-
   const run = vi.fn((value: import('../../shared/mobile-control').MobileCommand) => dispatcher.submit(caller, value as DeletePatchReceiptCommand, ['delete-review-mode'], current));
   if (mode.startsWith('expired-')) elapsed = 299_000;
   const receipts = Promise.all([ledger.execute(owner.requester, command, run, 'mobile', 'original-pin', owner.pairing), ledger.execute(owner.requester, command, run, 'mobile', 'original-pin', owner.pairing)]);
-  if (running && !['expired-before-stop', 'expired-at-stop', 'expired-transaction'].includes(mode)) {
-    await vi.waitFor(() => expect(waiting).toBe(true)); expect(order).toEqual([]); expect(retained).toHaveBeenCalledTimes(4);
-    const cached = peekCachedDurableConfigs(project); expect(cached.state).toBe('loaded');
-    if (cached.state === 'loaded') expect(cached.agents.find(row => row.id === 'helper')?.lastSleep?.reason).toBe('user');
-    if (mode === 'clear-reload') {
-      clearAgentConfigCache(project); await updateDurableConfig(project, 'missing', {});
-      const equalBytes = peekCachedDurableConfigs(project); expect(equalBytes.state === 'loaded' && equalBytes.agents).toEqual(rows);
+  await preservingFailure(async () => {
+    if (running && !['expired-before-stop', 'expired-at-stop', 'expired-transaction'].includes(mode)) {
+      const cached = await Promise.race([flushEntered, receipts.then(() => { throw new Error('Receipt completed before the held bookkeeping flush'); })]);
+      expect(waiting).toBe(true); expect(order).toEqual([]); expect(retained).toHaveBeenCalledTimes(4);
+      expect(cached.state).toBe('loaded');
+      if (cached.state === 'loaded') expect(cached.agents.find(row => row.id === 'helper')?.lastSleep?.reason).toBe('user');
+      if (mode === 'clear-reload') {
+        clearAgentConfigCache(project); await updateDurableConfig(project, 'missing', {});
+        const equalBytes = peekCachedDurableConfigs(project); expect(equalBytes.state === 'loaded' && equalBytes.agents).toEqual(rows);
+      }
+      if (mode === 'unrelated-row') await updateDurableConfig(project, 'agent', { helperTemplateId: 'later-human-choice' });
+      if (mode === 'runtime-replacement') agentRegistry.register('helper', { projectPath: project, cwd: helper, orchestrator: 'claude-code', runtime: 'pty', nonce: 'replacement' });
     }
-    if (mode === 'unrelated-row') await updateDurableConfig(project, 'agent', { helperTemplateId: 'later-human-choice' });
-    if (mode === 'runtime-replacement') agentRegistry.register('helper', { projectPath: project, cwd: helper, orchestrator: 'claude-code', runtime: 'pty', nonce: 'replacement' });
+  }, async () => {
     releaseFlush();
-  }
+    await receipts;
+  });
   const [receipt, duplicate] = await receipts;
   expect(duplicate).toEqual(receipt); expect(receipt.statusCode).toBe(200); expect(receipt.body.status).toBe('completed'); expect(run).toHaveBeenCalledOnce(); expect(around).toHaveBeenCalledOnce();
   const result = receipt.body.result as import('../../shared/delete-patch-command').DeletePatchOutcome;
