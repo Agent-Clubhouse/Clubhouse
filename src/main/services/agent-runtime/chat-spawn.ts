@@ -52,6 +52,7 @@ import { noteChatStartFailure, noteNextStartNotice, takeNextStartNotices } from 
 import { chatResumeResult, recordResumeOutcome, recordSessionCapture } from '../../telemetry/session-telemetry';
 import { chatSleepInfo, recordSleep, takeKillRequest } from './sleep-reason';
 import { sessionOutputDir } from './session-output';
+import { hasActiveHelpers } from '../helper-activity';
 import { chatIdleTimeoutMs, onAgentIdleSleepChange, setAgentIdleSleep } from '../chat-idle-settings';
 import { codePart, recordBreadcrumb } from '../breadcrumbs';
 import { routeHelperQuestion } from '../clubhouse-mcp/tools/helper-question-tools';
@@ -753,6 +754,10 @@ async function runChatStart(
         } catch (error) { guardFailed = true; throw error; }
       } }),
       idleTimeoutMs: () => chatIdleTimeoutMs(params.agentId),
+      // An orchestrator waiting on its helpers is idle, but their reports reach
+      // only a running parent (#4356). Asked again each period, so it sleeps one
+      // period after its last helper stops.
+      shouldIdleSleep: () => !hasActiveHelpers(params.agentId),
       startSession: async (resumeId, startSignal, assertAuthorized) => {
         if (guardPending && params.beforeCreate) {
           try {

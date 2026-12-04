@@ -5,7 +5,7 @@ const exitListeners: Array<(agentId: string, code: number, run?: QuickAgentRun) 
 let durables: Record<string, Array<Record<string, unknown>>> = {};
 
 vi.mock('./agent-config', () => ({
-  listDurable: vi.fn(async (p: string) => durables[p] ?? []),
+  listDurableChecked: vi.fn(async (p: string) => ({ agents: durables[p] ?? [], source: 'primary' })),
   onAgentConfigChanged: vi.fn((l: (p: string) => void) => { configListeners.push(l); return () => undefined; }),
 }));
 vi.mock('./agent-exit-broadcast', () => ({

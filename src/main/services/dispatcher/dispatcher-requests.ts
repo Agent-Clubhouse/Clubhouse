@@ -637,7 +637,7 @@ export async function beginRemoteRequest(id: string, text: string, remote: NonNu
   return copy(request);
 }
 
-/** Only the federation protocol's explicit report calls this, never a receipt or turn end. */
+/** Explicit federation reports and main expiry update the receiving request; receipts and turn ends do not. */
 export function settleFederatedRequest(id: string, outcome: import('../../../shared/dispatcher-federation-requests').FederationOutcome, now = Date.now()): void {
   const request = find(id);
   if (!request) return;

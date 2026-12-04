@@ -24,6 +24,7 @@ vi.mock('./project-store', () => ({
 }));
 vi.mock('./agent-config', () => ({
   listDurable: vi.fn(async (projectPath: string) => (fixture.agents[projectPath] ?? []).map(a => ({ ...a, name: a.id }))),
+  listDurableChecked: vi.fn(async (projectPath: string) => ({ agents: (fixture.agents[projectPath] ?? []).map(a => ({ ...a, name: a.id })), source: 'primary' })),
   peekDurableConfigsChecked: vi.fn(async (projectPath: string) => (fixture.unreadable.has(projectPath)
     ? { agents: [], readable: false }
     : { agents: fixture.agents[projectPath] ?? [], readable: true })),
