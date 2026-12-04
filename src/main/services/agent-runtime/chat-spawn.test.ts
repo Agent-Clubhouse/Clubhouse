@@ -33,6 +33,11 @@ vi.mock('./chat-transcript', () => ({
   appendChatEvent: vi.fn(async () => {}),
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+const known = vi.hoisted(() => new Map<string, { projectPath: string; parentAgentId?: string; quick?: boolean }>());
+vi.mock('../app-event-sources', async (importActual) => ({
+  ...await importActual<typeof import('../app-event-sources')>(),
+  knownAgents: () => known,
+}));
 const registry = vi.hoisted(() => ({ setNonce: vi.fn(), setRuntime: vi.fn(), get: vi.fn(), setLaunchCap: vi.fn(), setUserLaunchAccess: vi.fn(), reportLaunchAccess: vi.fn(), markConversationStart: vi.fn() }));
 vi.mock('../agent-registry', () => ({ agentRegistry: registry, untrackAgent: vi.fn() }));
 vi.mock('../config-pipeline', () => ({ snapshotFile: vi.fn(), restoreForAgent: vi.fn() }));
@@ -72,6 +77,7 @@ import { FakeChatDriver } from './fake-chat-driver';
 import { ChatAgentRuntime, type ChatAgentRuntimeOptions } from './chat-runtime';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { chatIdleTimeoutMs, clearAgentIdleSleep, setAgentIdleSleep } from '../chat-idle-settings';
+import { clearHelperSpawning, markHelperSpawning, resetHelperSpawning } from '../helper-activity';
 import { clearDriverHealth, DRIVER_FAILURE_THRESHOLD } from './chat-driver-health';
 import { evaluateCliVersion, TESTED_CLI_VERSIONS } from './chat-version-policy';
 import { appendChatEvent, listChatSessions, readChatTranscript } from './chat-transcript';
@@ -145,6 +151,17 @@ describe('chat spawn', () => {
     await pending;
     expect(agentConfig.touchSessionEntry).toHaveBeenCalledWith('/p', 'agent-1', 'native-1', 'claude-code');
     if (disposition === 'failure') expect(appLog).toHaveBeenCalledWith('core:agent', 'warn', 'Failed to save sleep reason', expect.any(Object));
+  });
+  it('records and broadcasts a crashed CLI as a crash, with its exit code (#4357)', async () => {
+    const driver = new FakeChatDriver(); registerChatDriver(driver);
+    await tryStartChatAgent(params, provider, undefined, null); await whenSessionCapturesSettled();
+    driver.last.emit({ type: 'session_ended', data: { reason: 'error', exitCode: 137 } });
+    driver.last.exit();
+    await vi.waitFor(() => expect(isChatAgent(params.agentId)).toBe(false));
+    await whenSessionCapturesSettled();
+    expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledExactlyOnceWith(params.agentId, 137);
+    expect(agentConfig.updateDurableConfig).toHaveBeenCalledWith('/p', 'agent-1', { lastSleep: { reason: 'crashed', at: expect.any(String), exitCode: 137 } });
+    expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.AGENT.AGENT_SLEEP_REASON, 'agent-1', expect.objectContaining({ reason: 'crashed', exitCode: 137 }));
   });
   it('observes the specific newly started chat runtime while keeping observation failures out of launch behavior', async () => {
     const driver = new FakeChatDriver(); registerChatDriver(driver);
@@ -592,6 +609,55 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     setAgentIdleSleep('agent-1', 60);
     expect(changed).toHaveBeenCalledTimes(1);
     clearAgentIdleSleep();
+  });
+
+  describe('idle sleep while helpers work (#4356)', () => {
+    const config = { id: 'agent-1', idleSleep: 1 } as unknown as DurableAgentConfig;
+    const startIdle = async () => {
+      clearAgentIdleSleep();
+      registerChatDriver(new FakeChatDriver());
+      expect(await tryStartChatAgent({ ...params, mission: undefined }, provider, undefined, config)).toBe('chat');
+      return getAgentRuntime('agent-1')!;
+    };
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+    afterEach(async () => {
+      vi.useRealTimers();
+      await getAgentRuntime('agent-1')?.stop();
+      known.clear(); resetHelperSpawning(); clearAgentIdleSleep();
+    });
+
+    it('stays awake while a helper runs, and sleeps one period after it stops', async () => {
+      let helperRunning = true;
+      known.set('helper-1', { projectPath: '/p', parentAgentId: 'agent-1' });
+      registerChatRuntime({ agentId: 'helper-1', kind: 'chat', isRunning: () => helperRunning } as never);
+      const runtime = await startIdle();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runtime.isRunning()).toBe(true);
+      helperRunning = false;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(isChatAgent('agent-1')).toBe(false));
+      expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-1', 0);
+    });
+
+    it('stays awake while a helper is still being started', async () => {
+      markHelperSpawning('helper-2', 'agent-1');
+      const runtime = await startIdle();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runtime.isRunning()).toBe(true);
+      clearHelperSpawning('helper-2');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(isChatAgent('agent-1')).toBe(false));
+    });
+
+    it('still sleeps on time when only other agents have helpers, or its helpers are asleep', async () => {
+      known.set('helper-3', { projectPath: '/p', parentAgentId: 'someone-else' });
+      registerChatRuntime({ agentId: 'helper-3', kind: 'chat', isRunning: () => true } as never);
+      known.set('helper-4', { projectPath: '/p', parentAgentId: 'agent-1' });
+      markHelperSpawning('helper-5', 'someone-else');
+      await startIdle();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(isChatAgent('agent-1')).toBe(false));
+    });
   });
 
   it('records the chat session in session history when it ends, as its last activity (#2157)', async () => {

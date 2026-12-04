@@ -394,6 +394,12 @@ describe('CopilotSdkChatDriver sessions against fake Copilot', { timeout: 30_000
     const { session, drafts } = await start('died-mid-turn');
     await say(session, 'Reply with the word one.');
     expect(await drafts.waitFor({ type: 'turn_ended' })).toMatchObject({ data: { stopReason: 'error' } });
+    // The crash is reported before the turn ends, and the session ends with the code (#4357).
+    expect(await drafts.waitFor({ type: 'session_ended' })).toMatchObject({ data: { reason: 'error', exitCode: 1 } });
+    const types = drafts.items.map((d) => d.type);
+    const error = drafts.items.find((d) => d.type === 'error');
+    expect(error?.data).toMatchObject({ code: 'process_exited', fatal: true, message: 'Copilot CLI exited with code 1: fatal: out of memory' });
+    expect(types.indexOf('error')).toBeLessThan(types.indexOf('turn_ended'));
   });
 
   it('closing just after the connection breaks raises no unhandled rejection', async () => {

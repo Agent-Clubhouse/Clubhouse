@@ -1579,6 +1579,62 @@ describe('ChatAgentRuntime', () => {
     expect(b.onEnded).toHaveBeenCalledWith('stopped', 0);
   });
 
+  it('ends a crash as one, with the CLI exit code the driver reported (#4357)', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime, onEnded } = makeRuntime(driver);
+    const exits: unknown[] = [];
+    runtime.onExit((info) => exits.push(info));
+    await runtime.start();
+    driver.last.emit({ type: 'session_ended', data: { reason: 'error', exitCode: 137, message: 'Killed' } });
+    driver.last.exit();
+    await flush();
+
+    const ended = transcript.filter((e) => e.type === 'session_ended');
+    expect(ended).toHaveLength(1);
+    expect(ended[0].data).toEqual({ reason: 'error', exitCode: 137, message: 'Killed' });
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 137);
+    expect(exits).toEqual([{ reason: 'error', exitCode: 137 }]);
+  });
+
+  it('ends a crash with no exit code (a signal) as an error, reported as code 1 (#4357)', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime, onEnded } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'session_ended', data: { reason: 'error', message: 'Killed by SIGKILL' } });
+    driver.last.exit();
+    await flush();
+    const ended = transcript.filter((e) => e.type === 'session_ended');
+    expect(ended.map((e) => e.data)).toEqual([{ reason: 'error', message: 'Killed by SIGKILL' }]);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
+  });
+
+  it('writes one session_ended for a clean exit the driver reports (#4357)', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime, onEnded } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'session_ended', data: { reason: 'process_exit', exitCode: 0 } });
+    driver.last.exit();
+    await flush();
+    expect(transcript.filter((e) => e.type === 'session_ended').map((e) => e.data)).toEqual([{ reason: 'process_exit', exitCode: 0 }]);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('process_exit', 0);
+  });
+
+  it('still ends a stop as stopped when the driver reports its own end (#4357)', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime, onEnded } = makeRuntime(driver);
+    await runtime.start();
+    const session = driver.last;
+    const close = session.close.bind(session);
+    vi.spyOn(session, 'close').mockImplementation(async () => {
+      session.emit({ type: 'session_ended', data: { reason: 'error', exitCode: 143 } });
+      await close();
+    });
+    await runtime.stop();
+    await flush();
+    expect(transcript.filter((e) => e.type === 'session_ended').map((e) => e.data)).toEqual([{ reason: 'stopped', exitCode: 0 }]);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('stopped', 0);
+  });
+
   it('ends with process_exit when the CLI exits on its own', async () => {
     const driver = new FakeChatDriver();
     const { runtime, onEnded } = makeRuntime(driver);
