@@ -15,24 +15,6 @@ export const plugin = {
     ipcRenderer.invoke(IPC.PLUGIN.STORAGE_DELETE, req),
   storageList: (req: { pluginId: string; scope: string; projectPath?: string }) =>
     ipcRenderer.invoke(IPC.PLUGIN.STORAGE_LIST, req),
-  fileRead: (req: { pluginId: string; scope: string; relativePath: string; projectPath?: string }) =>
-    ipcRenderer.invoke(IPC.PLUGIN.FILE_READ, req),
-  fileWrite: (req: { pluginId: string; scope: string; relativePath: string; content: string; projectPath?: string }) =>
-    ipcRenderer.invoke(IPC.PLUGIN.FILE_WRITE, req),
-  fileDelete: (req: { pluginId: string; scope: string; relativePath: string; projectPath?: string }) =>
-    ipcRenderer.invoke(IPC.PLUGIN.FILE_DELETE, req),
-  fileExists: (req: { pluginId: string; scope: string; relativePath: string; projectPath?: string }) =>
-    ipcRenderer.invoke(IPC.PLUGIN.FILE_EXISTS, req),
-  fileListDir: (req: { pluginId: string; scope: string; relativePath: string; projectPath?: string }) =>
-    ipcRenderer.invoke(IPC.PLUGIN.FILE_LIST_DIR, req),
-  gitignoreAdd: (projectPath: string, pluginId: string, patterns: string[]) =>
-    ipcRenderer.invoke(IPC.PLUGIN.GITIGNORE_ADD, projectPath, pluginId, patterns),
-  gitignoreRemove: (projectPath: string, pluginId: string) =>
-    ipcRenderer.invoke(IPC.PLUGIN.GITIGNORE_REMOVE, projectPath, pluginId),
-  gitignoreCheck: (projectPath: string, pattern: string) =>
-    ipcRenderer.invoke(IPC.PLUGIN.GITIGNORE_CHECK, projectPath, pattern),
-  startupMarkerRead: () =>
-    ipcRenderer.invoke(IPC.PLUGIN.STARTUP_MARKER_READ),
   startupMarkerWrite: (enabledPlugins: string[]) =>
     ipcRenderer.invoke(IPC.PLUGIN.STARTUP_MARKER_WRITE, enabledPlugins),
   startupMarkerClear: () =>
