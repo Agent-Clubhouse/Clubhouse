@@ -21,8 +21,8 @@ import { evaluateCliVersion } from './chat-version-policy';
 const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value) ?? 'undefined').digest('hex');
 export const MAX_HANDSHAKE_INPUT_BYTES = 4 * 1024 * 1024;
 function fileWitness(file: string): string {
-  let observed: fs.Stats;
-  try { observed = fs.lstatSync(file); } catch (err) {
+  let observed: fs.BigIntStats;
+  try { observed = fs.lstatSync(file, { bigint: true }); } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
     throw new RetryContextError('Launch settings could not be inspected. Refresh before checking.');
   }
@@ -30,19 +30,20 @@ function fileWitness(file: string): string {
   try {
     if (!observed.isFile()) throw new RetryContextError('Launch settings must be regular files.');
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0));
-    const before = fs.fstatSync(fd);
+    const before = fs.fstatSync(fd, { bigint: true });
+    // Preserve full native file identities; Number can round distinct Windows file IDs together.
     if (before.dev !== observed.dev || before.ino !== observed.ino) throw new RetryContextError('Launch settings were replaced during inspection.');
-    if (!before.isFile() || before.size > MAX_HANDSHAKE_INPUT_BYTES) throw new RetryContextError('Launch settings are not regular files or exceed the inspection limit.');
+    if (!before.isFile() || before.size > BigInt(MAX_HANDSHAKE_INPUT_BYTES)) throw new RetryContextError('Launch settings are not regular files or exceed the inspection limit.');
     // A bounded read also detects growth after fstat without reading unbounded bytes.
-    const buffer = Buffer.alloc(before.size + 1);
+    const buffer = Buffer.alloc(Number(before.size) + 1);
     let bytes = 0;
     while (bytes < buffer.length) {
       const n = fs.readSync(fd, buffer, bytes, buffer.length - bytes, bytes);
       if (!n) break;
       bytes += n;
     }
-    const after = fs.fstatSync(fd);
-    if (bytes !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new RetryContextError('Launch settings changed during inspection.');
+    const after = fs.fstatSync(fd, { bigint: true });
+    if (BigInt(bytes) !== before.size || after.size !== before.size || after.mtimeNs !== before.mtimeNs) throw new RetryContextError('Launch settings changed during inspection.');
     return createHash('sha256').update(buffer.subarray(0, bytes)).digest('hex');
   } catch (err) {
     throw err instanceof RetryContextError ? err : new RetryContextError('Launch settings could not be inspected. Refresh before checking.');

@@ -33,7 +33,7 @@ export function parseWindowsSecurityFingerprint(stdout: unknown): string {
 
 /** Compare visible security without putting descriptor bytes, SIDs or paths in failures. */
 export async function windowsSecurityFingerprint(target: string): Promise<string> {
-  const command = "$ErrorActionPreference='Stop';$stage='input';try{[Console]::InputEncoding=[Text.Encoding]::UTF8;$p=[Console]::In.ReadToEnd();$stage='acl_read';$acl=Get-Acl -LiteralPath $p;$stage='descriptor';$bytes=$acl.GetSecurityDescriptorBinaryForm();$stage='hash';$fingerprint=[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($bytes));$stage='output';[Console]::Out.WriteLine($fingerprint)}catch{[Console]::Error.WriteLine('[clubhouse-security-stage:'+$stage+']');exit 1}";
+  const command = "$ErrorActionPreference='Stop';$stage='input';try{[Console]::InputEncoding=[Text.Encoding]::UTF8;$p=[Console]::In.ReadToEnd();$stage='acl_read';$acl=Get-Acl -LiteralPath $p;$stage='descriptor';[byte[]]$bytes=$acl.GetSecurityDescriptorBinaryForm();$stage='hash';$fingerprint=[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($bytes));$stage='output';[Console]::Out.WriteLine($fingerprint)}catch{[Console]::Error.WriteLine('[clubhouse-security-stage:'+$stage+']');exit 1}";
   const pending = promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command]);
   pending.child.stdin!.end(target);
   const result = await pending.catch(error => { throw failureError(windowsSecuritySnapshotFailure(error)); });
