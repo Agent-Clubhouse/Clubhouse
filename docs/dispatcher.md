@@ -28,15 +28,17 @@ Messages and files to an eligible paired remote Dispatcher have local default pa
 
 ## Controller wake and launch cost (#3465)
 
-When enabled, launch opens the controller session idle, resuming its conversation if available, with no prompt. Opening the chat or waking its session also wakes the controller. Opening **Needs you** to answer approvals does not wake or start either session, and remote grant controls remain available while the local chat sleeps. Dispatcher Off prevents these starts. The controller keeps its existing identity and stays out of the regular agent list.
+Without Annex Network membership that could admit a remote desktop controller, launch leaves the controller asleep and makes no provider session calls. A saved local Dispatcher surface restores after local agent hydration and displays its saved transcript and history. Opening the view never wakes either runtime; submitting a message uses the existing wake/send path and resumes the saved session when available. Explicit lifecycle actions retain their behavior. When network membership can admit a remote desktop controller, launch still opens the controller idle so existing federation admission and grant checks run against its live registration. Opening **Needs you** to answer approvals does not wake or start either session, and remote grant controls remain available while the local chat sleeps. Dispatcher Off prevents these starts. The controller keeps its existing identity and stays out of the regular agent list.
 
 An agent's `wake_agent` uses the same serialized controller wake and Dispatcher config folder as `send_message`. The wire's `agent.wake` declaration checks the grant, including Ask first, before explicit wake; `send_message` checks that grant when it needs to wake the controller. Messages arriving during an idle wake wait, then enter the opened session.
 
-Opening an idle session requests no inference turn in the bundled providers:
+The retained federation startup wake requests no inference turn in the bundled providers:
 
 - Claude Code: starts the CLI and its initialize handshake; no user message is sent. It may query account/usage metadata, with no model tokens requested.
 - Codex CLI: starts app-server and calls `thread/start` or `thread/resume`; `turn/start` waits for a message. No model tokens are requested at launch.
 - Copilot CLI: starts its SDK client and creates/resumes a session, then reads/applies session settings. No `session.send` happens until a message, so no model turn or premium request is made at launch.
+
+A fully lazy federation wake is deferred to #4336. It needs a grant preflight that can run without a live runtime; this change preserves federation receiver admission ordering.
 
 All three retain a local process/session and its memory overhead while idle. Actual work, including separately scheduled Dispatcher background Actions, has the provider's normal usage cost. Tests use mocked processes and fake drivers, with no paid model calls.
 

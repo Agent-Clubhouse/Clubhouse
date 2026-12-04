@@ -1071,10 +1071,13 @@ export async function wakeDispatcherController(options: { refreshRuntime?: boole
 /**
  * At app start: read the existing record, and when the Dispatcher is on,
  * create it if needed and rewrite its instructions so a new app version's text reaches it.
- * Creates nothing while it is off. Starts only the controller, idle, after reconciliation.
+ * Creates nothing while it is off. Only federation membership needs an idle controller at launch.
  */
 export function initDispatcher(): Promise<void> {
-  return enqueue(reconcile).then(() => wakeDispatcherController()).catch((err) => {
+  return enqueue(reconcile).then(async () => {
+    const { controllerNeededAtLaunch } = await import('../dispatcher-federation');
+    if (controllerNeededAtLaunch()) await wakeDispatcherController();
+  }).catch((err) => {
     appLog(NS, 'error', 'Dispatcher start-up failed', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });

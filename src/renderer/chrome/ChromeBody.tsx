@@ -1,3 +1,4 @@
+import { useDispatcherRestore } from '../features/dispatcher/useDispatcherRestore';
 import { useEffect, useMemo, useRef } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
@@ -85,6 +86,7 @@ export function ChromeBody() {
 
   // The Dispatcher (#2538): its state and agent, and its view while it's on and open.
   useDispatcherSync();
+  const restoringDispatcher = useDispatcherRestore();
   const dispatcherAgentId = useDispatcherAgentId();
   const showDispatcher = dispatcherOpen && !!dispatcherAgentId;
 
@@ -160,10 +162,10 @@ export function ChromeBody() {
   // most recently active project, falling back to the first one.
   const fallbackProjectId = (lastProjectId && projects.some((p) => p.id === lastProjectId) ? lastProjectId : projects[0]?.id) ?? null;
   useEffect(() => {
-    if (!activeProjectId && !activeHostId && !isSettings && !isHelp && !appPluginId && !showDispatcher && fallbackProjectId) {
+    if (!restoringDispatcher && !activeProjectId && !activeHostId && !isSettings && !isHelp && !appPluginId && !showDispatcher && fallbackProjectId) {
       useProjectStore.getState().setActiveProject(fallbackProjectId);
     }
-  }, [activeProjectId, activeHostId, isSettings, isHelp, appPluginId, showDispatcher, fallbackProjectId]);
+  }, [restoringDispatcher, activeProjectId, activeHostId, isSettings, isHelp, appPluginId, showDispatcher, fallbackProjectId]);
 
   const mode = useSidebarMode();
   const activeProject = projects.find((p) => p.id === activeProjectId);
@@ -171,7 +173,7 @@ export function ChromeBody() {
   // Not before the project list loads, or first run would flash on every launch.
   const firstRun = projectsLoaded && projects.length === 0 && !activeHostId;
   const inPane = !isSettings && !isHelp && !appPluginId && !showDispatcher;
-  const page = tourOpen ? null : showNewAgent ? 'new_agent' : !inPane ? null : activeProjectId ? (startPage ? 'start_page' : null)
+  const page = tourOpen || restoringDispatcher ? null : showNewAgent ? 'new_agent' : !inPane ? null : activeProjectId ? (startPage ? 'start_page' : null)
     : activeHostId ? 'satellite_start' : (firstRun ? 'first_run' : null);
 
   // clubhouse.view and clubhouse.ui.surface for slow-frame and render-error

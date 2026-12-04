@@ -3,7 +3,7 @@ import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useAgentStore } from '../../stores/agentStore';
 import { useUIStore } from '../../stores/uiStore';
 import { rendererLog } from '../../plugins/renderer-logger';
-import { useDispatcherState } from './useDispatcherEnabled';
+import { useDispatcherRead, useDispatcherState } from './useDispatcherEnabled';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { useDispatcherStore } from './dispatcherStore';
 import { loadDispatcherDebug } from './dispatcherDebug';
@@ -18,7 +18,7 @@ import { loadDispatcherDebug } from './dispatcherDebug';
  * the shell.
  */
 export function useDispatcherSync(): void {
-  const state = useDispatcherState();
+  const { state, error } = useDispatcherRead();
   const loadedId = useRef<string | null>(null);
   const loadAttempt = useDispatcherStore((s) => s.loadAttempt);
 
@@ -28,7 +28,7 @@ export function useDispatcherSync(): void {
   useEffect(() => {
     const store = useDispatcherStore.getState();
     store.setState(state);
-    store.setLoadError(null);
+    store.setLoadError(error);
     const on = (!!state?.enabled || !!state?.running) && !!state.chatAgentId && !!state.chatPath;
     if (!on) {
       if (loadedId.current) useAgentStore.getState().removeAgent(loadedId.current);
@@ -57,7 +57,7 @@ export function useDispatcherSync(): void {
       if (current) useDispatcherStore.getState().setLoadError(ipcErrorMessage(err));
     });
     return () => { current = false; };
-  }, [state, loadAttempt]);
+  }, [state, error, loadAttempt]);
 }
 
 /**

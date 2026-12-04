@@ -164,11 +164,12 @@ describe('DispatcherView', () => {
     presence.mockRestore();
   });
 
-  it('wakes the controller when opening its chat, including when the chat is already running (#3465)', async () => {
+  it('does not wake the controller when opening its chat, including when already running (#4118)', async () => {
     const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();
     useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
     render(<DispatcherView />);
-    await waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    expect(wake).not.toHaveBeenCalled();
   });
 
   it('shows the chat or terminal pane while it runs', () => {

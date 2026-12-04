@@ -1,3 +1,4 @@
+import { DispatcherSavedConversation } from '../dispatcher/DispatcherSavedConversation';
 import { isAgentRuntimeInfo } from '../../../shared/agent-runtime-switch';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteComputerName } from './useRemoteComputerName';
@@ -142,8 +143,8 @@ export function SleepingAgent({ agent, details = false }: {
   const explicitFailure = failed && !isRemote && chatFailsExplicitly(cli);
   const [localTask, setLocalTask] = useState('');
   const [chatDraft, setChatDraft] = useChatDraft(agent.id);
-  const task = explicitFailure ? chatDraft : localTask;
-  const setTask = explicitFailure ? setChatDraft : setLocalTask;
+  const task = explicitFailure || isDispatcher && !isRemote ? chatDraft : localTask;
+  const setTask = explicitFailure || isDispatcher && !isRemote ? setChatDraft : setLocalTask;
   // A late wake reply can clear only the draft that was actually submitted,
   // even if the person edits away and back to the same text while it waits.
   const taskRevision = useRef(0);
@@ -458,6 +459,7 @@ export function SleepingAgent({ agent, details = false }: {
             {!compact && !detailsOpen && isDurable && !isRemote && agentProject && <SleepingOrchestration agent={agent} projectPath={agentProject.path} />}
             {remoteHelperCandidate && <div ref={setRemoteInlineTarget} data-testid="sleeping-remote-helper-slot">{remoteInlineVisible && !remoteHelperAdmitted && <CardNote>The selected remote agent and project do not identify the same host. Helper details are unavailable here.</CardNote>}</div>}
 
+            {isDispatcher && !isRemote && <DispatcherSavedConversation agent={agent} />}
             {/* The Dispatcher's last session is its conversation: no branch or files. */}
             {!compact && last && ((last.loading && last.sessionId) || last.summary || (!isDispatcher && (last.filesModified.length > 0 || agent.branch))) && (
               <LastSession
