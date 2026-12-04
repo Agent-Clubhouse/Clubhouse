@@ -9,7 +9,9 @@ import { hasExecutionPolicy, type ExecutionPolicy } from '../../../shared/execut
 import { memo, useEffect, useMemo, useState, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAgentConfigRead } from './settings/useAgentConfigRead';
-import { Agent, QuickAgentDefaults, McpCatalogArg, McpCatalogEntry, McpCatalogEntryWithState } from '../../../shared/types';
+import { sameSaved } from './settings/sameSaved';
+import { SAVE_UNCONFIRMED, useConfirmedSave } from './settings/useConfirmedSave';
+import { Agent, DurableAgentConfig, DurableConfigUpdates, QuickAgentDefaults, McpCatalogArg, McpCatalogEntry, McpCatalogEntryWithState } from '../../../shared/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
@@ -191,34 +193,19 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   // Resolve orchestrators the same way AddAgentDialog does, so the selector
   // behaves consistently with agent creation.
   const projectPath = agentProject?.path;
-  const choiceOwner = `${projectPath ?? ''}\n${agent.id}`;
-  const choiceOwnerRef = useRef(choiceOwner);
-  choiceOwnerRef.current = choiceOwner;
-  const choiceWrites = useRef(new Set<string>());
-  const choiceReadVersion = useRef(0);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [choiceStatus, setChoiceStatus] = useState<Record<string, { owner: string; pending: boolean; text: string }>>({});
-  const saveChoice = async (field: 'access' | 'contextWindow', value: AccessLevel | string | null, confirmed: () => void) => {
-    const key = `${choiceOwner}\n${field}`;
-    if (!projectPath || choiceWrites.current.has(key)) return;
-    choiceWrites.current.add(key);
-    choiceReadVersion.current++;
-    setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: true, text: 'Saving…' } }));
-    try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { [field]: value });
-      const config = await window.clubhouse.agent.getDurableConfig(projectPath, agent.id);
-      if (!config || config.id !== agent.id || (config[field] ?? null) !== value) throw new Error('Save readback not confirmed');
-      if (choiceOwnerRef.current !== choiceOwner) return;
-      confirmed();
-      setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: false, text: 'Saved for the next start.' } }));
-    } catch {
-      // telemetry-exempt: keep the confirmed choice and show a fixed, retryable error.
-      if (choiceOwnerRef.current === choiceOwner) setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: false, text: 'Save failed or was not confirmed. The last confirmed choice is shown. Choose again to retry or refresh to read the saved value.' } }));
-    } finally {
-      choiceWrites.current.delete(key);
-    }
+  // Every row that saves on its own goes through this (#4352).
+  const saves = useConfirmedSave(projectPath, agent.id);
+  const writeConfig = (updates: DurableConfigUpdates) => window.clubhouse.agent.updateDurableConfig(projectPath as string, agent.id, updates);
+  const patchAgent = (patch: Partial<Agent>) => useAgentStore.setState((s) => {
+    const existing = s.agents[agent.id];
+    return existing ? { agents: { ...s.agents, [agent.id]: { ...existing, ...patch } } } : s;
+  });
+  /** The line under a row whose last save failed. */
+  const saveError = (field: string) => {
+    const status = saves.status(field);
+    return status?.failed ? <p role="alert" className="text-ctp-error mt-1">{status.text}</p> : null;
   };
-  const statusFor = (field: string) => choiceStatus[field]?.owner === choiceOwner ? choiceStatus[field] : undefined;
 
   const { effectiveOrchestrators } = useEffectiveOrchestrators();
   const agentOrchestrator = effectiveOrchestratorOf(agent, agentProject, allOrchestrators);
@@ -328,15 +315,25 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     setRenameValue(agent.name);
   }, [agent.name]);
 
-  const handleRenameConfirm = async () => {
+  const handleRenameConfirm = () => {
     const trimmed = renameValue.trim();
     if (!trimmed) {
       setRenameValue(agent.name);
       return;
     }
-    if (trimmed !== agent.name && activeProject) {
-      await updateAgent(agent.id, { name: trimmed }, activeProject.path);
-    }
+    if (!projectPath || (trimmed === agent.name && !saves.isSaving('name'))) return;
+    saves.save<string>('name', {
+      value: trimmed,
+      previous: agent.name,
+      queue: true,
+      write: (name) => updateAgent(agent.id, { name }, projectPath),
+      isSaved: (config, name) => config.name === name,
+      settle: (name, { failed, current }) => {
+        if (!failed) return;
+        patchAgent({ name });
+        if (current) setRenameValue(name);
+      },
+    });
   };
 
   const handleRenameKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -353,9 +350,16 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     await killAgent(agent.id);
   };
 
-  const handleColorChange = async (colorId: string) => {
-    if (!activeProject || colorId === agent.color) return;
-    await updateAgent(agent.id, { color: colorId }, activeProject.path);
+  const handleColorChange = (colorId: string) => {
+    if (!projectPath || (colorId === agent.color && !saves.isSaving('color'))) return;
+    saves.save<string>('color', {
+      value: colorId,
+      previous: agent.color,
+      queue: true,
+      write: (color) => updateAgent(agent.id, { color }, projectPath),
+      isSaved: (config, color) => config.color === color,
+      settle: (color, { failed }) => { if (failed) patchAgent({ color }); },
+    });
   };
 
   const handlePickIcon = async () => {
@@ -365,41 +369,81 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     }
   };
 
-  const handleCropConfirm = async (croppedDataUrl: string) => {
+  /** The image and the emoji save as one field: choosing an emoji clears the image. */
+  const saveIconField = (write: () => Promise<unknown>, isSaved: (config: DurableAgentConfig) => boolean) => {
+    const shown = { icon: agent.icon, emoji: agent.emoji, data: iconDataUrl };
+    saves.save('icon', {
+      value: shown,
+      previous: shown,
+      write,
+      isSaved,
+      settle: (previous, { failed }) => {
+        if (!failed) return;
+        useAgentStore.setState((s) => {
+          const existing = s.agents[agent.id];
+          if (!existing) return s;
+          const { [agent.id]: _, ...otherIcons } = s.agentIcons;
+          return {
+            agents: { ...s.agents, [agent.id]: { ...existing, icon: previous.icon, emoji: previous.emoji } },
+            agentIcons: previous.data ? { ...otherIcons, [agent.id]: previous.data } : otherIcons,
+          };
+        });
+      },
+    });
+  };
+
+  const handleCropConfirm = (croppedDataUrl: string) => {
     setCropImageDataUrl(null);
-    if (!activeProject) return;
-    await saveAgentIcon(agent.id, activeProject.path, croppedDataUrl);
+    if (!projectPath) return;
+    saveIconField(
+      () => saveAgentIcon(agent.id, projectPath, croppedDataUrl),
+      // Every upload gets a file name of its own.
+      (config) => !!config.icon && config.icon !== agent.icon,
+    );
   };
 
   const handleCropCancel = () => {
     setCropImageDataUrl(null);
   };
 
-  const handleRemoveIcon = async () => {
-    if (!activeProject) return;
-    await removeAgentIcon(agent.id, activeProject.path);
+  const handleRemoveIcon = () => {
+    if (!projectPath) return;
+    saveIconField(() => removeAgentIcon(agent.id, projectPath), (config) => !config.icon);
   };
 
-  const handleEmojiSelect = async (emoji: string) => {
-    if (!activeProject) return;
-    await updateAgent(agent.id, { emoji }, activeProject.path);
-    // Clear image icon since emoji takes precedence
-    if (agent.icon) {
-      await removeAgentIcon(agent.id, activeProject.path);
-    }
+  const handleEmojiSelect = (emoji: string) => {
+    if (!projectPath) return;
+    saveIconField(async () => {
+      await updateAgent(agent.id, { emoji }, projectPath);
+      // Clear image icon since emoji takes precedence
+      if (agent.icon) {
+        await removeAgentIcon(agent.id, projectPath).catch(() => {
+          // telemetry-exempt: main cleared the image with the emoji, and the read-back checks both.
+        });
+      }
+    }, (config) => config.emoji === emoji && !config.icon);
   };
 
-  const handleRemoveEmoji = async () => {
-    if (!activeProject) return;
-    await updateAgent(agent.id, { emoji: null }, activeProject.path);
+  const handleRemoveEmoji = () => {
+    if (!projectPath) return;
+    saveIconField(() => updateAgent(agent.id, { emoji: null }, projectPath), (config) => !config.emoji);
   };
 
-  const handleAccessChange = async (level: AccessLevel) => saveChoice('access', level, () => {
-    setAccess(level);
-    useAgentStore.setState((s) => {
-      const existing = s.agents[agent.id];
-      return existing ? { agents: { ...s.agents, [agent.id]: { ...existing, access: level, freeAgentMode: isLegacyFreeAgent(level) || undefined } } } : s;
-    });
+  /** Access and the context window say how a save went, and treat a refusal as unconfirmed (#4285). */
+  const saveNextStartChoice = <T extends string | null>(field: 'access' | 'contextWindow', value: T, previous: T, settle: (value: T, saved: boolean) => void) => saves.save<T>(field, {
+    value,
+    previous,
+    write: (choice) => writeConfig({ [field]: choice }),
+    isSaved: (config, choice) => (config[field] ?? null) === choice,
+    settle: (choice, { saved, current }) => { if (current) settle(choice, saved); },
+    refusedText: () => SAVE_UNCONFIRMED,
+    pendingText: 'Saving…',
+    savedText: 'Saved for the next start.',
+  });
+
+  const handleAccessChange = (level: AccessLevel) => saveNextStartChoice('access', level, access, (choice, saved) => {
+    setAccess(choice);
+    if (saved) patchAgent({ access: choice, freeAgentMode: isLegacyFreeAgent(choice) || undefined });
   });
 
   const handleOrchestratorChange = async (value: string) => {
@@ -452,20 +496,26 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   const [agentModel, setAgentModel] = useState('default');
   const [agentCustomModel, setAgentCustomModel] = useState('');
 
-  const persistModel = async (value: string) => {
-    if (!projectPath) return;
-    await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { model: value });
-    useAgentStore.setState((s) => {
-      const existing = s.agents[agent.id];
-      if (!existing) return s;
-      return {
-        agents: {
-          ...s.agents,
-          [agent.id]: { ...existing, model: value === 'default' ? undefined : value },
-        },
-      };
-    });
+  /** Shows a model id as the dropdown's choice, or as Custom with its text. */
+  const showModel = (id: string) => {
+    setAgentModel(isKnownModel(id) ? id : 'custom');
+    setAgentCustomModel(isKnownModel(id) ? '' : id);
   };
+
+  // The saved id follows the read-back, so what depends on it reads after the write.
+  const saveModel = (value: string) => saves.save<string>('model', {
+    value,
+    previous: savedModel,
+    queue: true,
+    write: (model) => writeConfig({ model }),
+    isSaved: (config, model) => (config.model || 'default') === model,
+    settle: (model, { saved, current }) => {
+      if (saved) patchAgent({ model: model === 'default' ? undefined : model });
+      if (!current) return;
+      setSavedModel(model);
+      showModel(model);
+    },
+  });
 
   // The saved next-start choice (#2660). Main can clear it on a new model or CLI, so it's read back after those.
   const [contextWindow, setContextWindow] = useState<string | undefined>();
@@ -476,9 +526,9 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   useEffect(() => {
     if (!projectPath) return;
     let alive = true;
-    const version = choiceReadVersion.current;
+    const fresh = saves.watch();
     readConfig(projectPath, agent.id).then((c) => {
-      if (!alive || version !== choiceReadVersion.current) return;
+      if (!alive || !fresh('contextWindow')) return;
       setContextWindow(c?.contextWindow);
       setContextWindowNotice(c?.contextWindowNotice);
     }).catch(() => {
@@ -492,40 +542,36 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     let seq = 0;
     const read = () => {
       const request = ++seq;
-      const version = choiceReadVersion.current;
+      const fresh = saves.watch();
       void readConfig(projectPath, agent.id).then(config => {
-        if (!alive || request !== seq || version !== choiceReadVersion.current || !config) return;
-        if (!choiceWrites.current.has(`${choiceOwner}\naccess`) && isAccessLevel(config.access)) setAccess(config.access);
-        if (!choiceWrites.current.has(`${choiceOwner}\ncontextWindow`)) {
+        if (!alive || request !== seq || !config) return;
+        if (fresh('access') && isAccessLevel(config.access)) setAccess(config.access);
+        if (fresh('contextWindow')) {
           setContextWindow(config.contextWindow); setContextWindowNotice(config.contextWindowNotice);
         }
       }).catch(() => { /* telemetry-exempt: retain the last confirmed values on refresh failure. */ });
     };
     const off = window.clubhouse.managed?.onChanged?.(read);
     return () => { alive = false; off?.(); };
-  }, [projectPath, agent.id, choiceOwner]);
-  const handleContextWindowChange = async (value: string | null) => saveChoice('contextWindow', value, () => {
-    setContextWindow(value ?? undefined);
-    setContextWindowNotice(undefined);
+  }, [projectPath, agent.id]);
+  const handleContextWindowChange = (value: string | null) => saveNextStartChoice('contextWindow', value, contextWindow ?? null, (choice, saved) => {
+    setContextWindow(choice ?? undefined);
+    if (saved) setContextWindowNotice(undefined);
   });
 
-  const handleModelChange = async (value: string) => {
+  const handleModelChange = (value: string) => {
     setAgentModel(value);
     if (value === 'custom') {
       // Don't persist yet — wait for custom input
       setAgentCustomModel('');
     } else {
-      setSavedModel(value);
-      await persistModel(value);
+      saveModel(value);
     }
   };
 
-  const handleCustomModelBlur = async () => {
+  const handleCustomModelBlur = () => {
     const trimmed = agentCustomModel.trim();
-    if (trimmed) {
-      setSavedModel(trimmed);
-      await persistModel(trimmed);
-    }
+    if (trimmed) saveModel(trimmed);
   };
 
   // Resolve orchestrator display name
@@ -561,8 +607,6 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   // Access (#2761): the level the agent starts at. A record without one reads as Ask first until its config loads.
   const [executionPolicy, setExecutionPolicy] = useState<ExecutionPolicy>({});
-  const [policySaving, setPolicySaving] = useState(false);
-  const [policyError, setPolicyError] = useState<string | null>(null);
   const [access, setAccess] = useState<AccessLevel>(agent.access ?? 'ask');
 
   // Quick Agent Defaults state
@@ -620,14 +664,9 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   const [chatFlagEnabled, setChatFlagEnabled] = useState(false);
   const [runtimeMode, setRuntimeMode] = useState<AgentRuntimeMode | ''>('');
   const runtimeTarget = JSON.stringify([projectPath, agent.id]);
-  const runtimeRequest = useRef({ target: runtimeTarget, epoch: 0, pending: false });
-  if (runtimeRequest.current.target !== runtimeTarget) runtimeRequest.current = { target: runtimeTarget, epoch: 0, pending: false };
-  const [runtimeSaving, setRuntimeSaving] = useState(false);
-  const [runtimeSaveFailed, setRuntimeSaveFailed] = useState(false);
   const [runtimeLoadedTarget, setRuntimeLoadedTarget] = useState('');
   const [runtimeLoadFailed, setRuntimeLoadFailed] = useState(false);
   const [runtimeLoadAttempt, setRuntimeLoadAttempt] = useState(0);
-
 
   useEffect(() => {
     let cancelled = false;
@@ -642,41 +681,33 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   useEffect(() => {
     if (!projectPath) return;
     let cancelled = false;
-    const request = runtimeRequest.current;
-    const epoch = request.epoch;
-    setRuntimeSaving(false); setRuntimeSaveFailed(false); setRuntimeLoadedTarget(''); setRuntimeLoadFailed(false);
+    const fresh = saves.watch();
+    setRuntimeLoadedTarget(''); setRuntimeLoadFailed(false);
     (async () => {
       try {
         const config = await readConfig(projectPath, agent.id);
-        if (cancelled || request !== runtimeRequest.current) return;
+        if (cancelled) return;
         setAgentPersona(config?.persona ?? '');
-        if (request.epoch === epoch) setRuntimeMode(config?.runtimeMode ?? '');
+        if (fresh('runtimeMode')) setRuntimeMode(config?.runtimeMode ?? '');
         setRuntimeLoadedTarget(runtimeTarget);
       } catch {
         // telemetry-exempt: do not offer an unknown rollback value after a failed read.
-        if (!cancelled && request === runtimeRequest.current) setRuntimeLoadFailed(true);
+        if (!cancelled) setRuntimeLoadFailed(true);
       }
     })();
-    return () => { cancelled = true; request.epoch++; };
+    return () => { cancelled = true; };
   }, [projectPath, agent.id, runtimeLoadAttempt]);
 
-  const handleRuntimeModeChange = async (value: AgentRuntimeMode | '') => {
-    const request = runtimeRequest.current;
-    if (!projectPath || isRunning || request.pending || runtimeLoadedTarget !== runtimeTarget) return;
-    const epoch = ++request.epoch;
-    request.pending = true;
-    const previous = runtimeMode;
-    setRuntimeSaving(true); setRuntimeSaveFailed(false); setRuntimeMode(value);
-    const current = () => runtimeRequest.current === request && request.epoch === epoch;
-    try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { runtimeMode: value === '' ? null : value });
-    } catch {
-      // telemetry-exempt: fixed visible failure, with the previous choice restored.
-      if (current()) { setRuntimeMode(previous); setRuntimeSaveFailed(true); }
-    } finally {
-      request.pending = false;
-      if (current()) setRuntimeSaving(false);
-    }
+  const handleRuntimeModeChange = (value: AgentRuntimeMode | '') => {
+    if (isRunning || runtimeLoadedTarget !== runtimeTarget) return;
+    saves.save<AgentRuntimeMode | ''>('runtimeMode', {
+      value,
+      previous: runtimeMode,
+      show: () => setRuntimeMode(value),
+      write: (mode) => writeConfig({ runtimeMode: mode === '' ? null : mode }),
+      isSaved: (config, mode) => (config.runtimeMode ?? '') === mode,
+      settle: (mode, { current }) => { if (current) setRuntimeMode(mode); },
+    });
   };
 
   // Refresh all explicitly re-reads the saved choices too.
@@ -692,7 +723,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   useEffect(() => {
     if (!projectPath) return;
     let alive = true;
-    const version = choiceReadVersion.current;
+    const fresh = saves.watch();
     (async () => {
       try {
         const config = await readConfig(projectPath, agent.id);
@@ -715,20 +746,21 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
         setQadDirty(false);
         // Sync agent model from disk — disk is the source of truth. Classification
         // into known-vs-custom is left to the effect that waits on MODEL_OPTIONS.
-        setSavedModel(config?.model || 'default');
-        setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
-        if (version === choiceReadVersion.current && !choiceWrites.current.has(`${choiceOwner}\naccess`)) setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
+        if (fresh('model')) setSavedModel(config?.model || 'default');
+        if (fresh('executionPolicy')) setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
+        if (fresh('access')) setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
         setQadLoaded(true);
       } catch {
         if (alive) setQadLoaded(true);
       }
     })();
     return () => { alive = false; };
-  }, [projectPath, agent.id, refreshKey, choiceOwner]);
+  }, [projectPath, agent.id, refreshKey]);
 
   // Load MCP catalog and agent's current MCP state
   useEffect(() => {
     if (!projectPath) return;
+    const fresh = saves.watch();
     (async () => {
       try {
         const [catalog, config] = await Promise.all([
@@ -736,8 +768,8 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           readConfig(projectPath, agent.id),
         ]);
         setMcpCatalog(catalog || []);
-        setAgentMcpIds(config?.mcpIds || []);
-        setAgentMcpConfigs(config?.mcpConfigs || {});
+        if (fresh('mcpIds')) setAgentMcpIds(config?.mcpIds || []);
+        if (fresh('mcpConfigs')) setAgentMcpConfigs(config?.mcpConfigs || {});
         setMcpLoaded(true);
       } catch {
         setMcpLoaded(true);
@@ -745,19 +777,22 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     })();
   }, [projectPath, agent.id, refreshKey]);
 
-  const handleToggleMcp = async (id: string) => {
-    if (!projectPath) return;
+  const handleToggleMcp = (id: string) => {
     const next = agentMcpIds.includes(id)
       ? agentMcpIds.filter((m) => m !== id)
       : [...agentMcpIds, id];
-    setAgentMcpIds(next);
-    await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, {
-      mcpIds: next.length > 0 ? next : null,
+    saves.save<string[]>('mcpIds', {
+      value: next,
+      previous: agentMcpIds,
+      queue: true,
+      show: () => setAgentMcpIds(next),
+      write: (ids) => writeConfig({ mcpIds: ids.length > 0 ? ids : null }),
+      isSaved: (config, ids) => sameSaved(config.mcpIds ?? [], ids),
+      settle: (ids, { current }) => { if (current) setAgentMcpIds(ids); },
     });
   };
 
-  const handleMcpConfigChange = async (mcpId: string, flag: string, value: string) => {
-    if (!projectPath) return;
+  const handleMcpConfigChange = (mcpId: string, flag: string, value: string) => {
     const entry = { ...agentMcpConfigs[mcpId] };
     if (value) {
       entry[flag] = value;
@@ -770,14 +805,27 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     } else {
       delete next[mcpId];
     }
-    setAgentMcpConfigs(next);
-    try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, {
-        mcpConfigs: Object.keys(next).length > 0 ? next : null,
-      });
-    } catch {
-      setAgentMcpConfigs(agentMcpConfigs);
-    }
+    saves.save<Record<string, Record<string, string>>>('mcpConfigs', {
+      value: next,
+      previous: agentMcpConfigs,
+      queue: true,
+      show: () => setAgentMcpConfigs(next),
+      write: (configs) => writeConfig({ mcpConfigs: Object.keys(configs).length > 0 ? configs : null }),
+      isSaved: (config, configs) => sameSaved(config.mcpConfigs ?? {}, configs),
+      settle: (configs, { current }) => { if (current) setAgentMcpConfigs(configs); },
+    });
+  };
+
+  const handleExecutionPolicyChange = (patch: Pick<DurableConfigUpdates, 'sandbox' | 'approvalPolicy'>) => {
+    const keys = Object.keys(patch) as (keyof ExecutionPolicy)[];
+    saves.save<ExecutionPolicy>('executionPolicy', {
+      value: { ...executionPolicy, ...Object.fromEntries(keys.map((k) => [k, patch[k] ?? undefined])) },
+      previous: executionPolicy,
+      write: () => writeConfig(patch),
+      isSaved: (config, policy) => keys.every((k) => (config[k] ?? undefined) === policy[k]),
+      settle: (policy, { current }) => { if (current) setExecutionPolicy(policy); },
+      refusedText: (error) => (error instanceof Error ? error.message : 'Could not save the execution policy.'),
+    });
   };
 
   // Bind the literal editor to this selected agent and its effective provider.
@@ -1130,6 +1178,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           ))}
           <option value="custom">Custom...</option>
         </select>
+        {saveError('model')}
       </Field>
       {isManagedAgent && projectPath && (
         <ManagedEffortField projectPath={projectPath} agentId={agent.id} orchestrator={agentOrchestrator} model={savedModel} />
@@ -1145,12 +1194,12 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             id="agent-settings-context"
             options={contextOptions}
             value={contextWindow}
-            disabled={statusFor('contextWindow')?.pending}
+            disabled={saves.status('contextWindow')?.pending}
             className={selectClass}
             onChange={(v) => void handleContextWindowChange(v)}
           />
         )}
-        {statusFor('contextWindow') && <p role="status" className="mt-1">{statusFor('contextWindow')!.text}</p>}
+        {saves.status('contextWindow') && <p role="status" className="mt-1">{saves.status('contextWindow')!.text}</p>}
         {contextWindowNotice && <p className="text-ctp-subtext0 mt-1" data-testid="agent-settings-context-notice">{contextWindowNotice}</p>}
       </Field>
       {chatFlagEnabled && (
@@ -1160,7 +1209,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             aria-label="View"
             value={runtimeMode}
             onChange={(e) => handleRuntimeModeChange(e.target.value as AgentRuntimeMode | '')}
-            disabled={isRunning || runtimeSaving || runtimeLoadedTarget !== runtimeTarget}
+            disabled={isRunning || saves.status('runtimeMode')?.pending || runtimeLoadedTarget !== runtimeTarget}
             title={stopFirst}
             className={selectClass}
           >
@@ -1169,7 +1218,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             <option value="terminal">Terminal</option>
           </select>
           {runtimeLoadFailed && <p role="alert" className="text-ctp-error mt-1">Couldn't load the saved view. <button type="button" onClick={() => setRuntimeLoadAttempt((n) => n + 1)}>Retry loading view</button></p>}
-          {runtimeSaveFailed && <p role="alert" className="text-ctp-error mt-1">Couldn't save that setting, so it wasn't changed. Try again.</p>}
+          {saveError('runtimeMode')}
         </Field>
       )}
       {chatFlagEnabled && projectPath && !isRemoteProjectId(agent.projectId) && (
@@ -1189,24 +1238,16 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           onChange={(level) => void handleAccessChange(level)}
           providerId={agentOrchestrator}
           runtime={accessRuntime}
-          disabled={lockedWhileRunning || !permissionsSupported || statusFor('access')?.pending}
+          disabled={lockedWhileRunning || !permissionsSupported || saves.status('access')?.pending}
           className={selectClass}
         />
         {isRunning && chatView && <p className="mt-1">Current session: {chatView.level ? accessLabel(chatView.level) : 'Unknown'}. Saved default: {accessLabel(access)}.</p>}
-        {statusFor('access') && <p role="status" className="mt-1">{statusFor('access')!.text}</p>}
+        {saves.status('access') && <p role="status" className="mt-1">{saves.status('access')!.text}</p>}
       </Field>
       <ExecutionPolicyFields value={executionPolicy} provider={agentOrchestrator} runtime={chatFlagEnabled ? accessRuntime : 'terminal'} version={chatView?.provider === agentOrchestrator ? chatView.cliVersion ?? undefined : undefined}
-        disabled={lockedWhileRunning || policySaving || isRemoteProjectId(agent.projectId)} className={selectClass}
-        onChange={(patch) => {
-          if (!projectPath) return;
-          setPolicySaving(true);
-          setPolicyError(null);
-          void window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, patch).then(() => {
-            setExecutionPolicy((old) => ({ ...old, ...Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, v ?? undefined])) }));
-          }).catch((error: unknown) => setPolicyError(error instanceof Error ? error.message : 'Could not save the execution policy.'))
-            .finally(() => setPolicySaving(false));
-        }} />
-      {policyError && <p role="alert" className="text-ctp-error">{policyError}</p>}
+        disabled={lockedWhileRunning || saves.status('executionPolicy')?.pending || isRemoteProjectId(agent.projectId)} className={selectClass}
+        onChange={handleExecutionPolicyChange} />
+      {saveError('executionPolicy')}
     </>
   );
 
@@ -1225,6 +1266,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           spellCheck={false}
           className={`${inputClass} w-60`}
         />
+        {saveError('name')}
       </Field>
       <Field label="Color">
         <div role="radiogroup" aria-label="Color" className="flex gap-2">
@@ -1244,23 +1286,24 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             />
           ))}
         </div>
+        {saveError('color')}
       </Field>
       <Field label="Icon" help="An image or emoji in place of the initials.">
         <div className="relative flex items-center gap-2">
           <AgentAvatar agent={agent} size="xs" iconUrl={iconDataUrl} />
-          <Button onClick={handlePickIcon} disabled={isRunning}>
+          <Button onClick={handlePickIcon} disabled={isRunning || saves.status('icon')?.pending}>
             Choose image…
           </Button>
           <Button
             kind="quiet"
             ref={emojiButtonRef}
             onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-            disabled={isRunning}
+            disabled={isRunning || saves.status('icon')?.pending}
           >
             Emoji…
           </Button>
           {((agent.icon && iconDataUrl) || agent.emoji) && !isRunning && (
-            <Button kind="quiet" onClick={agent.emoji ? handleRemoveEmoji : handleRemoveIcon}>
+            <Button kind="quiet" onClick={agent.emoji ? handleRemoveEmoji : handleRemoveIcon} disabled={saves.status('icon')?.pending}>
               Remove
             </Button>
           )}
@@ -1270,6 +1313,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             </div>
           )}
         </div>
+        {saveError('icon')}
       </Field>
 
       {!isManagedAgent && runtimeFields}
@@ -1370,6 +1414,8 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
               onConfigChange={(flag, value) => handleMcpConfigChange(entry.id, flag, value)}
             />
           ))}
+          {saveError('mcpIds')}
+          {saveError('mcpConfigs')}
         </div>
       )}
     </>
