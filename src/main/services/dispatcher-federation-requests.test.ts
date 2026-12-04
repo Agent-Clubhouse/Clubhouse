@@ -207,6 +207,85 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     } finally { release(); await expiry; }
   });
 
+  it('keeps a receiver report that commits while incoming expiry is waiting', async () => {
+    const f = fixture(); const r = await f.offer(); await f.pump();
+    const settle = f.b.deps.settleLocal = vi.fn();
+    f.advance(FEDERATED_REQUEST_LIMITS.ttl);
+    const update = f.b.deps.store.update;
+    let release!: () => void, entered!: () => void, held = false;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const admission = new Promise<void>(resolve => { entered = resolve; });
+    f.b.deps.store.update = async (change, current) => {
+      if (!held) { held = true; entered(); await hold; }
+      return update(change, current);
+    };
+    const expiry = f.b.api.reconcile();
+    try {
+      await admission;
+      await f.b.api.report(f.b.self.agentId, r.id, 'answered', 'Receiver finished first'); await f.pump();
+      release(); await expiry;
+      expect(f.b.file().requests[0]).toMatchObject({ outcome: 'answered', reason: 'Receiver finished first', revision: 1 });
+      expect(f.b.file().requests[0].replies).toHaveLength(1);
+      expect(settle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: 'answered' }));
+      expect(f.a.file().requests[0].outcome).toBe('answered');
+    } finally { release(); await expiry; }
+  });
+
+  it.each(['answered', 'declined', 'failed'] as const)('lets one real %s report replace an origin timeout after the laptop wakes', async outcome => {
+    const f = fixture(); const r = await f.offer(); await f.pump();
+    const day = 24 * 60 * 60_000;
+    f.disconnect(); f.advance(FEDERATED_REQUEST_LIMITS.ttl - day / 10);
+    await f.b.api.report(f.b.self.agentId, r.id, outcome, 'Receiver reported while the origin was asleep');
+    const late = f.queue[0];
+    f.advance(2 * day + day / 10); await f.a.api.reconcile();
+    expect(f.a.file().requests[0]).toMatchObject({ outcome: 'failed', localFinalReportTimeoutAt: f.a.deps.now() });
+    f.reconnect(); await f.pump();
+    expect(f.a.file().requests[0]).toMatchObject({ outcome, reason: 'Receiver reported while the origin was asleep', receivedRevision: 1 });
+    expect(f.a.file().requests[0]).not.toHaveProperty('localFinalReportTimeoutAt');
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, late.cause,
+      { ...late.envelope, revision: 2, outcome: 'failed', text: 'Conflicting later final report' })).rejects.toThrow('already reported a final outcome');
+    await f.a.api.receive(f.b.self, f.a.self.agentId, late.cause, late.envelope);
+    expect(f.a.file().requests[0]).toMatchObject({ outcome, receivedRevision: 1 });
+  });
+
+  it('retains an inferred timeout for one day from local observation, then evicts it normally', async () => {
+    const f = fixture(); const r = await f.offer(); await f.pump();
+    const day = 24 * 60 * 60_000;
+    f.advance(FEDERATED_REQUEST_LIMITS.ttl + 2 * day); await f.a.api.reconcile();
+    const observedAt = f.a.deps.now();
+    f.advance(day - 1);
+    await f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, 'during-timeout-grace', 'New work');
+    expect(f.a.file().requests.find(q => q.id === r.id)).toMatchObject({ localFinalReportTimeoutAt: observedAt });
+    f.advance(1);
+    await f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, 'after-timeout-grace', 'More new work');
+    expect(f.a.file().requests.some(q => q.id === r.id)).toBe(false);
+  });
+
+  it('keeps an unseen notice from a retired pairing during admission', async () => {
+    const f = fixture(); const r = await f.offer(); await f.pump();
+    await f.b.deps.store.update(file => {
+      Object.assign(file.requests[0], { epoch: { sender: 'former', receiver: 'former' }, outcome: 'failed', noticePending: 'failure',
+        createdAt: f.b.deps.now() - FEDERATED_REQUEST_LIMITS.ttl - 2 * 24 * 60 * 60_000, expiresAt: f.b.deps.now() - 2 * 24 * 60 * 60_000 });
+    });
+    f.b.deps.authorized = (_machine, _agent, epoch) => epoch.sender === 'pair-a';
+    await f.b.api.receive(f.a.self, f.b.self.agentId, { rootId: 'fresh', depth: 0 },
+      { v: 1, kind: 'request', id: 'fresh', originRequestId: 'fresh-local', text: 'New work' });
+    expect(f.b.file().requests.find(q => q.id === r.id)).toMatchObject({ noticePending: 'failure' });
+  });
+
+  it.each([64, 66])('refuses expiry text at revision %s when the origin prompt cap is full', async revision => {
+    const f = fixture(); const r = await f.offer(); await f.pump();
+    const cause = { rootId: r.cause.rootId, depth: 1, parentId: r.id };
+    await f.a.deps.store.update(file => {
+      // Isolate the extra-slot predicate from duplicate detection with a prefilled cap and lower watermark.
+      file.requests[0].replyPrompts = Array.from({ length: 64 }, (_, i) => ({ revision: i + 1, outcome: 'under_way', text: 'Prior prompt', cause, state: 'accepted' }));
+    });
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, cause,
+      { v: 1, kind: 'reply', id: r.id, originRequestId: r.originRequestId, revision, outcome: 'failed', text: 'Expired without a final report.' })).rejects.toThrow('report limit');
+    expect(f.a.file().requests[0]).toMatchObject({ receivedRevision: 0, outcome: 'under_way' });
+    expect(f.a.file().requests[0].replyPrompts).toHaveLength(64);
+  });
+
   it('closes expired legacy work without relaxing an unrepresentable reply trace', async () => {
     const f = fixture(); const r = await f.offer(); await f.pump();
     await f.b.deps.store.update(file => { file.requests[0].cause.depth = Number.MAX_SAFE_INTEGER; });
@@ -608,7 +687,7 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
   it('reports delivered live work after the original request TTL and tracks reply failure separately', async () => {
     const f = fixture(); const r = await f.offer(); await f.pump(); await f.a.api.reconcile();
     f.advance(FEDERATED_REQUEST_LIMITS.ttl + 1);
-    await f.b.api.report(f.b.self.agentId, r.id, 'answered', 'Long build finished');
+    await f.b.api.report(f.b.self.agentId, r.id, 'answered', 'Nine-day build finished');
     const reply = f.b.api.list(f.b.self.agentId)[0].replies![0];
     expect(reply.deliveryId).toBeTruthy();
     expect(reply.expiresAt).toBeGreaterThan(r.expiresAt);
@@ -628,16 +707,14 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
   });
   it.each(['origin_busy', 'receiver_retry'] as const)('pins a late answer during new admissions while %s', async (pending) => {
     const f = fixture(); const r = await f.offer(); await f.pump();
-    f.advance(FEDERATED_REQUEST_LIMITS.ttl + 12 * 60 * 60_000);
+    f.advance(FEDERATED_REQUEST_LIMITS.ttl + 2 * 24 * 60 * 60_000);
     // A durable delivered receipt wins over the original queue expiry, even if reconciliation was delayed.
     await f.a.api.reconcile();
     expect(f.a.api.list(f.a.self.agentId)[0].delivery).toBe('delivered');
     if (pending === 'origin_busy') vi.mocked(f.a.deps.present).mockRejectedValue(new FederationInputNotReady('busy'));
     else vi.mocked(f.b.deps.send).mockResolvedValueOnce({ deliveryId: 'unadmitted-late-report', error: 'temporary prequeue refusal' });
-    await f.b.api.report(f.b.self.agentId, r.id, 'answered', 'Long build finished');
+    await f.b.api.report(f.b.self.agentId, r.id, 'answered', 'Nine-day build finished');
     if (pending === 'origin_busy') await f.pump();
-    // A final outcome is known before the grace deadline; its undelivered notification remains pinned after retention.
-    f.advance(24 * 60 * 60_000);
     const held = pending === 'origin_busy' ? f.a : f.b;
     const other = pending === 'origin_busy' ? f.b : f.a;
     held.context.end(); held.context.start();

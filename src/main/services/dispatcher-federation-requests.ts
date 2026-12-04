@@ -273,10 +273,10 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
           || deliveryHash(previous.epoch) !== deliveryHash(r.epoch)) throw new Error('Review the latest retained refusal or final failure before starting a new intent on its original pairing.');
       }
       const now = d.now();
-      // Retain ids beyond transport retries; pin current work and retryable outcomes, not closed claims.
-      file.requests = file.requests.filter((q) => q.id === r.retryOf || now < q.expiresAt + FINAL_REPORT_GRACE_MS
-        || current(q) && (q.noticePending
-          || !terminal(q.outcome) && (q.promptState === 'pending' || q.promptState === 'claimed')
+      // Retain ids beyond transport retries and unseen notices, including notices from retired links.
+      file.requests = file.requests.filter((q) => q.id === r.retryOf || now < q.expiresAt + FINAL_REPORT_GRACE_MS || q.noticePending
+        || typeof q.localFinalReportTimeoutAt === 'number' && Number.isFinite(q.localFinalReportTimeoutAt) && now < q.localFinalReportTimeoutAt + FINAL_REPORT_GRACE_MS
+        || current(q) && (!terminal(q.outcome) && (q.promptState === 'pending' || q.promptState === 'claimed')
           || q.replyPrompts?.some((p) => p.state === 'pending' || !terminal(q.outcome) && p.state === 'claimed')
           || q.replies?.some((p) => !p.delivery || p.delivery === 'accepted')
           || !terminal(q.outcome) && q.delivery === 'delivered'));
@@ -558,11 +558,13 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         if (envelope.revision <= original.receivedRevision) {
           const r = await replace(original.id, (r) => { r.duplicates++; }); d.record(r, 'duplicate'); return r;
         }
-        if (terminal(original.outcome)) throw new Error('The receiver already reported a final outcome.');
+        const replacesLocalTimeout = (r: FederatedRequest) => r.outcome === 'failed' && typeof r.localFinalReportTimeoutAt === 'number' && Number.isFinite(r.localFinalReportTimeoutAt) && terminal(envelope.outcome);
+        if (terminal(original.outcome) && !replacesLocalTimeout(original)) throw new Error('The receiver already reported a final outcome.');
         let replay = false;
         const updated = await replace(original.id, (r, file) => {
           if (envelope.revision <= r.receivedRevision) { r.duplicates++; replay = true; return; }
-          if (terminal(r.outcome)) throw new Error('The receiver already reported a final outcome.');
+          if (terminal(r.outcome) && !replacesLocalTimeout(r)) throw new Error('The receiver already reported a final outcome.');
+          delete r.localFinalReportTimeoutAt;
           r.outcome = envelope.outcome; r.receivedRevision = envelope.revision; r.reason = envelope.text; r.noticePending = 'reply';
           // Only main expiry can produce the 65th report; ordinary agent reports remain capped at 64.
           if ((r.replyPrompts?.length ?? 0) >= (envelope.outcome === 'failed' && envelope.text === EXPIRY_REASON && envelope.revision === 65 ? 65 : 64)) throw new Error('This request has reached its report limit.');
@@ -654,7 +656,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
           if (status && status.state === 'indeterminate') r.deliveryUncertain = true;
           if (noReport && !terminal(r.outcome)) {
             expiredWithoutReport = true;
-            r.outcome = 'failed'; r.reason = 'No final report arrived from the other computer.'; r.noticePending = 'failure';
+            r.outcome = 'failed'; r.localFinalReportTimeoutAt = d.now(); r.reason = 'No final report arrived from the other computer.'; r.noticePending = 'failure';
           } else {
             if (state === 'refused' || state === 'expired') r.noticePending = 'failure';
             // Confirming transport delivery must not erase the final report's explanation.
