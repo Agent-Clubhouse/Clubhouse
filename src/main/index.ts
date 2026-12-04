@@ -8,6 +8,7 @@ import { app, BrowserWindow, ipcMain, powerMonitor, session, net, protocol } fro
 import { cleanupTranscriptStaging } from './services/agent-runtime/chat-transcript';
 import { sweepHandoffQuarantines } from './services/handoff-quarantine';
 import { scheduleChatMediaPrune } from './services/agent-runtime/chat-media-retention';
+import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
 import { startStaleSweep as startPtyStaleSweep, stopStaleSweep as stopPtyStaleSweep } from './services/pty-manager';
 import { cleanupWatchesForWindow, getActiveWatchCount, stopAllWatches } from './services/file-watch-service';
@@ -266,6 +267,8 @@ app.on('ready', async () => {
   annexServer.reclaimTerminalDropStorage();
   // Chat media is capped across agents (#2828); check once a few minutes after startup.
   scheduleChatMediaPrune(5 * 60_000);
+  // Once per profile: transcripts left by agents deleted before they were removed with them (#4485).
+  scheduleOrphanTranscriptSweep();
   // Pre-warm the shell environment cache in background so the first agent
   // wake doesn't pay the 500ms–2s login shell penalty.
   preWarmShellEnvironment();

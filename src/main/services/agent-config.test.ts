@@ -1051,6 +1051,20 @@ describe('reorderDurable', () => {
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
   });
 
+  it('checks the caller after its read and before the new order is accepted (#4551)', async () => {
+    const project = '/tmp/reorder-fence-project';
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(fsp.readFile).mockImplementationOnce((async () => { await held; return JSON.stringify(agents); }) as never);
+    let allowed = true;
+    const order = reorderDurable(project, ['durable_c', 'durable_a', 'durable_b'], () => { if (!allowed) throw new Error('authorization_revoked'); });
+    allowed = false;
+    release();
+    await expect(order).rejects.toThrow('authorization_revoked');
+    await flushAgentConfig(project);
+    expect(writtenAgents).toBe('');
+  });
+
   it('reorders by orderedIds', async () => {
     await reorderDurable(PROJECT_PATH, ['durable_c', 'durable_a', 'durable_b']);
     await flushAgentConfig(PROJECT_PATH);
@@ -1375,6 +1389,7 @@ describe('deleteCommitAndPush', () => {
     vi.mocked(execFile).mockImplementation((_file: any, args: any, _opts: any, cb: any) => {
       const argsStr = args.join(' ');
       if (argsStr.includes('remote')) cb(null, 'origin\n', '');
+      else if (argsStr.startsWith('diff --cached')) cb(null, 'changed.txt\0', '');
       else cb(null, '', '');
       return {} as any;
     });

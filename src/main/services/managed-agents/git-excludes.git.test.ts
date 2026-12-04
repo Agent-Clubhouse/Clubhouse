@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 
@@ -35,8 +35,29 @@ function ignored(cwd: string, rel: string): boolean {
   }
 }
 
+/**
+ * Which of `rels` this repository's excludes ignore, in one git process: one per
+ * path made the main-and-worktrees case run past 15s on hosted Windows (#4086).
+ * `-v -n -z --stdin` reports every path in input order, so results are read by position,
+ * not by the path git echoes back.
+ */
+function ignoredMany(cwd: string, rels: readonly string[]): boolean[] {
+  let out: string;
+  try {
+    out = execFileSync('git', ['-c', `core.excludesFile=${path.join(os.tmpdir(), 'no-global-ignore')}`, 'check-ignore', '-v', '-n', '-z', '--stdin'], { cwd, encoding: 'utf-8', input: rels.map((rel) => `${rel}\0`).join(''), stdio: ['pipe', 'pipe', 'ignore'] });
+  } catch (err) {
+    // Exit 1: nothing matched; stdout still lists every path.
+    out = String((err as { stdout?: string }).stdout ?? '');
+  }
+  const fields = out.split('\0');
+  // Four fields per path (source, line, pattern, path); a match whose pattern doesn't start with ! ignores it.
+  return rels.map((_, i) => { const pattern = fields[i * 4 + 2] ?? ''; return pattern !== '' && !pattern.startsWith('!'); });
+}
+
 let project: string;
 let agents: DurableAgentConfig[];
+let template: string;
+const removeTree = (dir: string) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
 /** A managed (or plain) agent with its own worktree in `.clubhouse/agents/<name>`, as Clubhouse makes them. */
 function addAgent(name: string, cli: string, managed = true): DurableAgentConfig {
@@ -58,34 +79,39 @@ const deps: ManagedExcludeDeps = {
 
 const excludeFile = () => fs.readFileSync(path.join(project, '.git', 'info', 'exclude'), 'utf-8');
 
+// The repository is made once and copied for each test: git processes are slow on hosted Windows (#4086).
+beforeAll(() => {
+  template = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'managed-excludes-template-')));
+  git(template, 'init', '-q');
+  git(template, '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+  // Clubhouse ignores its own folder; worktrees live there.
+  fs.writeFileSync(path.join(template, '.git', 'info', 'exclude'), '# mine\n*.log\n.clubhouse/\n');
+}, 60_000);
+afterAll(() => removeTree(template));
+
 beforeEach(() => {
   project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'managed-excludes-')));
-  git(project, 'init', '-q');
-  git(project, '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
-  // Clubhouse ignores its own folder; worktrees live there.
-  fs.writeFileSync(path.join(project, '.git', 'info', 'exclude'), '# mine\n*.log\n.clubhouse/\n');
+  fs.cpSync(template, project, { recursive: true });
   agents = [];
 });
 
-afterEach(() => {
-  fs.rmSync(project, { recursive: true, force: true });
-});
+// Retried: Windows holds a worktree folder briefly after git exits (EBUSY).
+afterEach(() => removeTree(project));
 
 describe('root files of managed agents (D97)', () => {
   it('ignores the delivered root files in the main checkout and every worktree, anchored to the root', async () => {
     const one = addAgent('one', 'claude-code');
     addAgent('plain', 'claude-code', false);
     await refreshManagedExcludes(project, deps);
-    for (const cwd of [project, one.worktreePath!, path.join(project, '.clubhouse', 'agents', 'plain')]) {
-      expect(ignored(cwd, 'CLAUDE.md')).toBe(true);
-      expect(ignored(cwd, '.mcp.json')).toBe(true);
-      expect(ignored(cwd, path.join('.claude', 'settings.local.json'))).toBe(true);
-      expect(ignored(cwd, '.clubhouse-managed-excludes.json')).toBe(true);
-      expect(ignored(cwd, path.join('.clubhouse-before-managed', '.mcp.json'))).toBe(true);
+    const expected: Array<[string, boolean]> = [
+      ['CLAUDE.md', true], ['.mcp.json', true], [path.join('.claude', 'settings.local.json'), true],
+      ['.clubhouse-managed-excludes.json', true], [path.join('.clubhouse-before-managed', '.mcp.json'), true],
       // Anchored: the same name in a subfolder, and the person's other files, still show.
-      expect(ignored(cwd, path.join('docs', 'CLAUDE.md'))).toBe(false);
-      expect(ignored(cwd, path.join('.claude', 'settings.json'))).toBe(false);
-      expect(ignored(cwd, 'AGENTS.md')).toBe(false);
+      [path.join('docs', 'CLAUDE.md'), false], [path.join('.claude', 'settings.json'), false], ['AGENTS.md', false],
+    ];
+    for (const cwd of [project, one.worktreePath!, path.join(project, '.clubhouse', 'agents', 'plain')]) {
+      const got = ignoredMany(cwd, expected.map(([rel]) => rel));
+      expect(Object.fromEntries(expected.map(([rel], i) => [rel, got[i]]))).toEqual(Object.fromEntries(expected));
     }
     // The person's own lines are kept.
     expect(excludeFile().startsWith('# mine\n*.log\n.clubhouse/\n')).toBe(true);

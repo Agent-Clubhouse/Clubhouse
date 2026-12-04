@@ -13,6 +13,7 @@ import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/
 import { COPILOT_OPTION_ALLOW, COPILOT_OPTION_DENY } from './normalizer';
 import { COPILOT_SDK_CAPABILITIES, copilotPlanAction, CopilotSdkChatDriver, parseSlashCommand, toSdkMcpServers } from './driver';
 import { startFakeModel, type FakeModel } from './__fixtures__/fake-model';
+import { runtimeSystemEnv } from './test-env';
 
 const platform = `${process.platform}-${process.arch}`;
 const runtime = path.resolve(__dirname, '../../../../node_modules/@microsoft', `copilot-sdk-${platform}`, 'prebuilds', platform, process.platform === 'win32' ? 'copilot-runtime.exe' : 'copilot-runtime');
@@ -29,6 +30,7 @@ const RUN_TOOL = {
 };
 const invalid = 'invalid-test-token';
 const baseEnv: Record<string, string> = {
+  ...runtimeSystemEnv(process.env),
   HOME: tmp, USERPROFILE: tmp, COPILOT_HOME: path.join(tmp, '.copilot'), XDG_CONFIG_HOME: path.join(tmp, 'config'), XDG_STATE_HOME: path.join(tmp, 'state'),
   COPILOT_GITHUB_TOKEN: invalid, GH_TOKEN: invalid, GITHUB_TOKEN: invalid,
 };

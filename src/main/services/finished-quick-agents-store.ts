@@ -11,6 +11,9 @@
  * the file write follows.
  */
 
+import * as fsp from 'fs/promises';
+import * as path from 'path';
+import { app } from 'electron';
 import { createSettingsStore } from './settings-store';
 import { appLog } from './log-service';
 import {
@@ -27,12 +30,29 @@ interface StoredFinishedQuickAgents {
   /** A window has handed over its localStorage lists, or found none. */
   migrated: boolean;
   projects: FinishedQuickAgents;
+  /** A load dropped something the file held, so the lists are no longer known to be whole. Kept once set. */
+  incomplete?: true;
+}
+
+const FILE = 'finished-quick-agents.json';
+
+/** Whether sanitizing kept every record the saved lists hold. */
+function keptWhole(version: unknown, projects: unknown): boolean {
+  if (version !== 1 || !projects || typeof projects !== 'object' || Array.isArray(projects)) return false;
+  const sanitized = sanitizeFinishedQuickAgents(projects);
+  return Object.entries(projects).every(([id, list]) => Array.isArray(list) && sanitized[id]?.length === list.length);
 }
 
 const store = createSettingsStore<StoredFinishedQuickAgents>(
+  // Spelled out: the settings audit inventory names stores by this literal.
   'finished-quick-agents.json',
   { version: 1, migrated: false, projects: {} },
-  (raw) => ({ version: 1, migrated: raw.migrated === true, projects: sanitizeFinishedQuickAgents(raw.projects) }),
+  (raw) => ({
+    version: 1,
+    migrated: raw.migrated === true,
+    projects: sanitizeFinishedQuickAgents(raw.projects),
+    ...((raw.incomplete === true || !keptWhole(raw.version, raw.projects)) && { incomplete: true }),
+  }),
 );
 
 /** Windows remembered for acks. A window reload is a new client; the oldest are dropped. */
@@ -46,6 +66,31 @@ export function getFinishedQuickAgents(): FinishedQuickAgents {
 
 export function isFinishedQuickAgentsReady(): boolean {
   return store.get().migrated;
+}
+
+/**
+ * The id of every finished quick agent, for a caller that deletes what isn't
+ * among them (#4485): from the saved file as it is now, which another build
+ * sharing this profile may have written since this process loaded it, and from
+ * this process's copy. Undefined when the lists aren't known to be whole: a
+ * load dropped records, an unreadable file was ever set aside here, or the
+ * saved file can't be read and kept whole now.
+ */
+export async function wholeFinishedQuickAgentIds(): Promise<Set<string> | undefined> {
+  await lastWrite;
+  const current = store.get();
+  if (!current.migrated || current.incomplete) return undefined;
+  try {
+    const dir = app.getPath('userData');
+    if ((await fsp.readdir(dir)).some((name) => name.startsWith(`${FILE}.unreadable`))) return undefined;
+    const saved = JSON.parse(await fsp.readFile(path.join(dir, FILE), 'utf-8')) as Partial<StoredFinishedQuickAgents> | null;
+    if (saved?.migrated !== true || saved.incomplete || !keptWhole(saved.version, saved.projects)) return undefined;
+    const lists = [sanitizeFinishedQuickAgents(saved.projects), store.get().projects];
+    return new Set(lists.flatMap((projects) => Object.values(projects).flatMap((list) => list.map((record) => record.id))));
+  } catch {
+    // telemetry-exempt: the caller keeps what it can't check.
+    return undefined;
+  }
 }
 
 /** Called with every change, from any window or a phone. Returns the unsubscribe. */

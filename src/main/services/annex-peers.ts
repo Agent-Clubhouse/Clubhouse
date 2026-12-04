@@ -17,6 +17,8 @@ import { isAnnexLoopback } from '../../shared/annex-problems';
 import { formatAddress, hostPortsWithFallback, isPrivateHost, KNOWN_HOSTS_MAX, parseTypedHost, rememberHost, withPrivateHost } from './annex-reach';
 import type { DisplayInput, DisplayReceipt, DisplayValue } from './display-settings';
 import type { AnnexHeldRoutes, AnnexPeer, AnnexPeerListing } from '../../shared/types';
+import { announceEndedPairings, configurePairingBindings, defaultPairingBindingHost, retireAllPairings, retireEndedPairings, type EndedPairing } from './pairing-bindings';
+import { getIdentity } from './annex-identity';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -74,25 +76,32 @@ function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', observ
   // Internal record clones retain private ownership without adding enumerable fields.
   peers = peers.map(peer => copySavedPairing(cachedPeers?.find(old => old.fingerprint === peer.fingerprint), peer));
   const store = annexPeerStore();
+  let ended: EndedPairing[] = [];
   if (observation) store.observe(peers);
   else {
+    // An ended pairing is recorded before the file changes, so nothing bound to it can act after.
+    ended = retireEndedPairings(cachedPeers ?? [], peers);
     try { store.save(peers); }
     catch (error) {
       // A directory flush can fail after rename. Keep authority consistent with
       // the committed file even when that final durability barrier reports failure.
-      if (store.hasCommitted(peers)) { cachedPeers = peers; devicesChanged(change); }
+      if (store.hasCommitted(peers)) { cachedPeers = peers; devicesChanged(change); announceEndedPairings(ended); }
       throw error;
     }
   }
   cachedPeers = peers;
   devicesChanged(change);
+  announceEndedPairings(ended);
 }
 
 /** Only the existing, locally confirmed Reset Annex action may replace unreadable trust. */
 export function resetPeerStore(): void {
+  // An unreadable store has no rows to name: every pairing counts as ended.
+  const ended = cachedPeers ? retireEndedPairings(cachedPeers, []) : (retireAllPairings(), []);
   annexPeerStore().save([], true);
   cachedPeers = [];
   devicesChanged();
+  announceEndedPairings(ended);
 }
 
 /** Local Settings refresh can recognize a user-repaired file; status peeks never do IO. */
@@ -618,8 +627,18 @@ export function isPairingLocked(): boolean {
 
 export function resetForTests(): void {
   cachedPeers = null;
+  configurePairingBindings(pairingBindingHost);
   resetPeerPersistenceForTests();
   peerClients?.dispose();
   peerClients = undefined;
   bruteForceState.clear();
 }
+
+/** Records bound to a pairing ask this file which saved pairing is current (pairing-bindings). */
+const pairingBindingHost = defaultPairingBindingHost({
+  listPeers: () => { try { return loadPeers(); } catch { return []; /* telemetry-exempt: an unreadable store leaves every binding inactive */ } },
+  approved: (peer) => !peer.networkPending && !peerNeedsPairing(peer) && (controlsThisMachine(peer) || controlledFromHere(peer)),
+  self: () => getIdentity()?.fingerprint,
+  ephemeral: () => annexEphemeralSession(),
+});
+configurePairingBindings(pairingBindingHost);

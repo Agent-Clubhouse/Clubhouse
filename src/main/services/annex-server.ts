@@ -68,8 +68,8 @@ import { isLinkedProject } from './linked-project-state-service';
 import { HandoffTransferBusy } from '../../shared/handoff-transfer';
 import { hasSessionCaptureFailure } from './session-capture-barrier';
 import { legacyDefaultsNotCopied } from './legacy-defaults';
-import { accessFromLegacy, accessLevelsFor, isAccessLevel, legacyFreeAgentMode, type AccessLevel } from '../../shared/agent-access';
-import { agentAccess, getDefaultAccess, getPermissionMode, quickAgentAccess } from './free-agent-settings';
+import { accessLevelsFor, isAccessLevel, legacyFreeAgentMode } from '../../shared/agent-access';
+import { agentAccess, getDefaultAccess, quickAgentAccess } from './free-agent-settings';
 import { waitForAgentStopped } from './agent-system';
 import { captureRemoteSessionHistoryBinding } from './remote-session-history-binding';
 import { previewAgentProvider, changeAgentProvider, persistGuidedSessionCapture, providerNextWake, verifyProviderStartPreview } from './agent-provider-control';
@@ -285,7 +285,8 @@ import { AgentHelperTemplateError } from './annex-agent-helper-template';
 import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-template';
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
-import { freshSavedPairing } from './annex-pairing-incarnation';
+import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
+import { onPairingRetired } from './pairing-bindings';
 import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
 import { createAnnexAgentInstructions } from './annex-agent-instructions-host';
@@ -435,6 +436,33 @@ const statusConnections = new WeakMap<WebSocket, { epoch: number; connectedAt: s
 const wsPeerFingerprints = new WeakMap<WebSocket, string>();
 /** The certificate each WebSocket authenticated with; its messages count only while the peer still pins it. */
 const wsPeerPins = new WeakMap<WebSocket, string>();
+/**
+ * The effective pairing a socket was admitted under, as {@link pairingIncarnationNow} named it then
+ * ('' when its device had no pairing then).
+ */
+const wsPeerIncarnations = new WeakMap<WebSocket, string>();
+/** A session-only pairing's own token: it never shares a saved row's incarnation. */
+const sessionPairingTokens = new WeakMap<AnnexPeer, string>();
+/**
+ * The pairing that admits `fingerprint` now, as {@link findPairedPeer} picks it: a session-only
+ * pairing first (its own token), else the saved row's incarnation; '' when there is neither.
+ */
+function pairingIncarnationNow(fingerprint: string): string {
+  const session = mobileSessionPeers.get(fingerprint);
+  if (session) {
+    let token = sessionPairingTokens.get(session);
+    if (!token) { token = `session:${randomUUID()}`; sessionPairingTokens.set(session, token); }
+    return token;
+  }
+  const row = annexPeers.getPeer(fingerprint);
+  return row ? savedPairingIncarnation(row) ?? '' : '';
+}
+/** The socket's admitting pairing is still the one in effect (a socket admitted with none is governed by its own checks). */
+function admittedPairingCurrent(ws: WebSocket): boolean {
+  const fingerprint = wsPeerFingerprints.get(ws);
+  const admittedUnder = wsPeerIncarnations.get(ws);
+  return !fingerprint || !admittedUnder || admittedUnder === pairingIncarnationNow(fingerprint);
+}
 /**
  * Virtual /ws clients serving a reverse subscription (#3613 P4): a member this
  * machine opened a control connection to, receiving this machine's stream over
@@ -2383,7 +2411,8 @@ function controlStillAllowed(ws: WebSocket): boolean {
   if (reverseSockets.has(ws)) return socketStillPaired(ws);
   if (wsAuthTypes.get(ws) !== 'mtls') return false;
   const fingerprint = wsPeerFingerprints.get(ws);
-  return !!fingerprint && authorize({ fingerprint, pin: wsPeerPins.get(ws), via: 'direct' }, authorizerDeps).ok;
+  // Also after an await: a same-certificate re-pair replaces the pairing this socket was admitted under.
+  return !!fingerprint && admittedPairingCurrent(ws) && authorize({ fingerprint, pin: wsPeerPins.get(ws), via: 'direct' }, authorizerDeps).ok;
 }
 
 /**
@@ -2433,16 +2462,18 @@ function isOtherControllersShell(ws: WebSocket, id: string): boolean {
  * connection this machine opened (#3613). It picks the authorization a detached shell is
  * fenced by; ownership is the device itself, whichever route it comes back on.
  */
-interface ShellDevice { fingerprint: string; pin: string | undefined; via?: 'direct' | 'reverse' }
+interface ShellDevice { fingerprint: string; pin: string | undefined; via?: 'direct' | 'reverse'; incarnation?: string }
 
 function deviceOf(ws: WebSocket): ShellDevice | null {
   if (wsAuthTypes.get(ws) !== 'mtls') return null;
   const fingerprint = wsPeerFingerprints.get(ws);
-  return fingerprint ? { fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' } : null;
+  return fingerprint ? { fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct', ...(wsPeerIncarnations.get(ws) && { incarnation: wsPeerIncarnations.get(ws) }) } : null;
 }
 
 /** Whether `device` is still allowed here, as it came: a closed socket's own state plays no part. */
 function deviceStillAllowed(device: ShellDevice): boolean {
+  // Admitted under a saved pairing that has since ended or been replaced: never again, even by the same certificate.
+  if (device.incarnation && device.incarnation !== pairingIncarnationNow(device.fingerprint)) return false;
   return authorize({ fingerprint: device.fingerprint, pin: device.pin, via: device.via ?? 'direct' }, authorizerDeps).ok;
 }
 
@@ -2451,7 +2482,8 @@ function deviceStillAllowed(device: ShellDevice): boolean {
  * Both sides must name a certificate: two unknown pins are not a match.
  */
 function sameDevice(a: ShellDevice | null, b: ShellDevice | null): boolean {
-  return !!a && !!b && !!a.fingerprint && !!a.pin && !!b.pin && a.fingerprint === b.fingerprint && a.pin === b.pin;
+  return !!a && !!b && !!a.fingerprint && !!a.pin && !!b.pin && a.fingerprint === b.fingerprint && a.pin === b.pin
+    && (a.incarnation ?? '') === (b.incarnation ?? '');
 }
 
 /**
@@ -2530,18 +2562,20 @@ function endDetachedShell(sessionId: string): void {
 }
 
 /** Every shell of a device whose pairing ended or was cut from the desktop, attached or detached: none waits for it (#3843). */
-function endShellsOfPeer(fingerprint: string): void {
+/** With `incarnation`: only the shells admitted under that saved pairing, sparing a newer one's. */
+function endShellsOfPeer(fingerprint: string, incarnation?: string): void {
+  const under = (device: ShellDevice | null | undefined) => device?.fingerprint === fingerprint && (incarnation === undefined || (device.incarnation ?? '') === incarnation);
   for (const [sessionId, detached] of [...detachedShells]) {
-    if (detached.device.fingerprint === fingerprint) endDetachedShell(sessionId);
+    if (under(detached.device)) endDetachedShell(sessionId);
   }
   for (const [sessionId, owner] of [...shellOwners]) {
-    if (deviceOf(owner)?.fingerprint !== fingerprint) continue;
+    if (!under(deviceOf(owner))) continue;
     shellOwners.delete(sessionId);
     shellReservations.delete(sessionId);
     ptyManager.killShell(sessionId);
   }
   for (const [key, tombstone] of [...shellTombstones]) {
-    if (tombstone.device.fingerprint === fingerprint) shellTombstones.delete(key);
+    if (under(tombstone.device)) shellTombstones.delete(key);
   }
 }
 
@@ -2834,185 +2868,6 @@ async function handleAttachWs(ws: WebSocket, payload: Record<string, unknown>): 
     agentId, buffer: data, outputSeq: seq, ...(cols !== undefined && rows !== undefined && { cols, rows }),
     ...(scrollbackLines !== undefined && { scrollbackLines }),
   } }));
-}
-
-async function handleSpawnQuickAgent(
-  res: http.ServerResponse,
-  projectId: string,
-  parentAgentId: string | null,
-  body: Record<string, unknown>,
-): Promise<void> {
-  const prompt = body.prompt as string | undefined;
-  if (!prompt) {
-    sendJson(res, 400, { error: 'missing_prompt' });
-    return;
-  }
-
-  const project = await findProjectById(projectId);
-  if (!project) {
-    sendJson(res, 404, { error: 'project_not_found' });
-    return;
-  }
-
-  // Resolve defaults from parent agent if applicable
-  let cwd = project.path;
-  let defaultOrchestrator = project.orchestrator || 'claude-code';
-  let defaultModel: string | undefined;
-  let defaultAccess: AccessLevel = 'ask';
-  let systemPrompt: string | undefined;
-
-  if (parentAgentId) {
-    const parentInfo = await findAgentAcrossProjects(parentAgentId);
-    if (!parentInfo) {
-      sendJson(res, 404, { error: 'agent_not_found' });
-      return;
-    }
-    cwd = parentInfo.config.worktreePath || project.path;
-    defaultOrchestrator = parentInfo.config.orchestrator || defaultOrchestrator;
-    defaultModel = parentInfo.config.quickAgentDefaults?.defaultModel || parentInfo.config.model;
-    defaultAccess = quickAgentAccess(parentInfo.config, parentInfo.project.path);
-    systemPrompt = (body.systemPrompt as string | undefined) || parentInfo.config.quickAgentDefaults?.systemPrompt;
-  }
-
-  const model = (body.model as string | undefined) || defaultModel;
-  const orchestrator = (body.orchestrator as string | undefined) || defaultOrchestrator;
-  // Access (#2761): a phone's on/off maps to a level; otherwise the parent's quick agent level.
-  const access = typeof body.freeAgentMode === 'boolean' ? accessFromLegacy(body.freeAgentMode, getPermissionMode(project.path)) : defaultAccess;
-  const freeAgentMode = legacyFreeAgentMode(access);
-
-  // Tracked and announced to phones by the quick agent observer (see observeQuickAgents below).
-  try {
-    const entry = await startQuickAgent({
-      project: { id: projectId, path: project.path },
-      cwd,
-      prompt,
-      model,
-      orchestrator,
-      freeAgentMode,
-      systemPrompt,
-      access,
-      parentAgentId,
-    });
-    sendJson(res, 201, { ...quickAgentWireFields(entry), status: 'starting' });
-  } catch (err) {
-    appLog('core:annex', 'error', 'Failed to spawn quick agent', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
-    sendJson(res, 500, { error: 'spawn_failed' });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Wake sleeping agent (Issue 7)
-// ---------------------------------------------------------------------------
-
-async function handleWakeAgent(
-  res: http.ServerResponse,
-  agentId: string,
-  body: Record<string, unknown>,
-): Promise<void> {
-  const message = body.message as string | undefined;
-
-  const agentInfo = await findAgentAcrossProjects(agentId);
-  if (!agentInfo) {
-    sendJson(res, 404, { error: 'agent_not_found' });
-    return;
-  }
-
-  // Check if already running (process-level check)
-  if (isAgentRunning(agentId)) {
-    sendJson(res, 409, { error: 'agent_already_running' });
-    return;
-  }
-
-  // Guard: check if already registered in agent registry (stale registration from crashed spawn)
-  const existingRegistration = agentRegistry.get(agentId);
-  if (existingRegistration) {
-    appLog('core:annex', 'warn', 'Stale agent registration found during wake — cleaning up before respawn', {
-      meta: { agentId, existingRegistration: { projectPath: existingRegistration.projectPath, runtime: existingRegistration.runtime } },
-    });
-    agentRegistry.untrack(agentId);
-  }
-
-  const { config, project } = agentInfo;
-  // Resume only an agent with a session to resume: a never-run agent would
-  // get the CLI's resume-latest form and exit at once.
-  const resume = !!body.resume && !!config.lastSessionId;
-  const model = (body.model as string | undefined) || config.model;
-  const cwd = config.worktreePath || project.path;
-
-  // Validate agent config before spawn
-  if (!config.name || config.name === config.id) {
-    appLog('core:annex', 'warn', 'Agent config has missing or ghost name — using disk config name as-is', {
-      meta: { agentId, configName: config.name, configId: config.id },
-    });
-  }
-
-  appLog('core:annex', 'info', 'Waking durable agent', {
-    meta: {
-      agentId,
-      agentName: config.name,
-      projectId: project.id,
-      projectPath: project.path,
-      cwd,
-      model: model || 'default',
-      orchestrator: config.orchestrator || 'default',
-      resume,
-      hasWorktree: !!config.worktreePath,
-    },
-  });
-
-  try {
-    await spawnAgent({
-      agentId: config.id,
-      projectPath: project.path,
-      cwd,
-      kind: 'durable',
-      model,
-      mission: message,
-      orchestrator: config.orchestrator,
-      freeAgentMode: config.freeAgentMode,
-      resume,
-      sessionId: resume ? config.lastSessionId : undefined,
-    });
-
-    appLog('core:annex', 'info', 'Agent spawn completed successfully', {
-      meta: { agentId, agentName: config.name },
-    });
-
-    // Broadcast agent:woken event immediately
-    noteAgentActivity(config.id);
-    broadcastAndBuffer('agent:woken', {
-      agentId: config.id,
-      message,
-      source: 'annex',
-    });
-
-    // Wait for the agent to be registered as running before refreshing the
-    // snapshot.  spawnAgent() resolves after the process is launched, but the
-    // PTY / headless session may not yet be registered, causing
-    // mapDurableAgent() to report 'sleeping' instead of 'running'.
-    await waitForAgentRunning(config.id);
-    broadcastSnapshotRefresh();
-
-    sendJson(res, 200, {
-      id: config.id,
-      name: config.name,
-      kind: 'durable',
-      status: 'starting',
-      message,
-      model: model || null,
-      orchestrator: config.orchestrator || null,
-      color: config.color,
-      branch: config.branch || null,
-      freeAgentMode: config.freeAgentMode ?? false,
-    });
-  } catch (err) {
-    appLog('core:annex', 'error', 'Failed to wake agent', {
-      meta: { agentId, agentName: config.name, error: err instanceof Error ? err.message : String(err) },
-    });
-    sendJson(res, 500, { error: 'wake_failed' });
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3450,6 +3305,8 @@ async function handleAnnexStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   if (!agentCallPeer(ctx)) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
   sendJson(ctx.res, 200, getAnnexStatus({ debug: query.get('debug') === '1' }));
 }
+
+
 
 async function handleStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   const { res } = ctx;
@@ -4810,29 +4667,6 @@ async function handleSessionSummaryRoute(ctx: AnnexRouteContext, match: RegExpMa
   }
 }
 
-async function handleQuickProjectAgentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const projectId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, (body) => handleSpawnQuickAgent(ctx.res, projectId, null, body));
-}
-
-async function handleQuickChildAgentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const parentAgentId = decodeURIComponent(match[1]);
-  const parentInfo = await findAgentAcrossProjects(parentAgentId);
-  if (!parentInfo) {
-    sendJson(ctx.res, 404, { error: 'agent_not_found' });
-    return;
-  }
-  readJsonBody(ctx, (body) => handleSpawnQuickAgent(ctx.res, parentInfo.project.id, parentAgentId, body));
-}
-
-async function handleWakeAgentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const agentId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, (body) => handleWakeAgent(ctx.res, agentId, body));
-}
-
 /** Whole queued request, fetched over the same authenticated pinned route as its answer. */
 async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -4857,44 +4691,6 @@ async function handlePermissionResponseRoute(ctx: AnnexRouteContext, match: RegE
   if (ctx.requireMtls()) return;
   const agentId = decodeURIComponent(match[1]);
   readJsonBody(ctx, (body) => handlePermissionResponse(ctx.res, agentId, body, ctx.mobilePrincipal));
-}
-
-async function handleAgentMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const agentId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, async (body) => {
-    const message = body.message as string | undefined;
-    if (!message || typeof message !== 'string') {
-      sendJson(ctx.res, 400, { error: 'message is required' });
-      return;
-    }
-    if (message.length > MAX_PTY_INPUT_SIZE) {
-      sendJson(ctx.res, 400, { error: 'message exceeds 64KB limit' });
-      return;
-    }
-    const mode = getAgentExecutionMode(agentId);
-    try {
-      const runtime = getAgentRuntime(agentId);
-      if (runtime?.kind === 'chat') {
-        await runtime.sendMessage(message, { source: 'annex' });
-      } else if (mode === 'pty' && ptyManager.isStopping(agentId)) {
-        // The process is exiting and would swallow the text.
-        sendJson(ctx.res, 409, { error: 'agent_stopping', message: new AgentStoppingError(agentId).message });
-        return;
-      } else if (mode === 'pty' && ptyManager.isRunning(agentId)) {
-        ptyManager.write(agentId, message);
-      } else {
-        sendJson(ctx.res, 400, { error: `cannot send message to agent in '${mode}' mode` });
-        return;
-      }
-      sendJson(ctx.res, 200, { ok: true, agentId, mode });
-    } catch (err) {
-      appLog('core:annex', 'error', 'Failed to send message to agent', {
-        meta: { agentId, mode, error: err instanceof Error ? err.message : String(err) },
-      });
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'send_failed' });
-    }
-  });
 }
 
 async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -4982,11 +4778,6 @@ async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMa
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'status_failed' });
   }
-}
-
-async function handleGroupProjectsListRoute(ctx: AnnexRouteContext): Promise<void> {
-  const projects = await groupProjectRegistry.list();
-  sendJson(ctx.res, 200, projects);
 }
 
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -5337,27 +5128,6 @@ async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<vo
       sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'inject_failed' });
     }
   });
-}
-
-async function handleGroupProjectMembersRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const gpId = decodeURIComponent(match[1]);
-  const project = await groupProjectRegistry.get(gpId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    return;
-  }
-  let members: Array<{ agentId: string; agentName: string; status: string }> = [];
-  try {
-    const allBindings = bindingManager.getAllBindings();
-    members = allBindings
-      .filter(b => b.targetKind === 'group-project' && b.targetId === gpId)
-      .map(b => ({
-        agentId: b.agentId,
-        agentName: b.agentName || b.agentId,
-        status: isAgentRunning(b.agentId) ? 'connected' : 'sleeping',
-      }));
-  } catch { /* ignore */ }
-  sendJson(ctx.res, 200, members);
 }
 
 async function handleGroupProjectDeleteMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -7779,15 +7549,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/resume$/, handler: handleSessionResumeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/transcript(\?.*)?$/, handler: handleSessionTranscriptRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/summary(\?.*)?$/, handler: handleSessionSummaryRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/quick$/, handler: handleQuickProjectAgentRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/agents\/quick$/, handler: handleQuickChildAgentRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/wake$/, handler: handleWakeAgentRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/permission-response$/, handler: handlePermissionResponseRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/message$/, handler: handleAgentMessageRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/durable$/, handler: handleDurableCreationRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/delete$/, handler: handleDurableDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/group-projects$/, handler: handleGroupProjectsListRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },
@@ -7802,7 +7567,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)$/, handler: handleGroupProjectDeleteTopicRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/]+)\/protection$/, handler: handleGroupProjectBulletinProtectionRoute },
   { method: 'POST', pattern: /^\/api\/v1\/inject-message$/, handler: handleGroupProjectInjectRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/members$/, handler: handleGroupProjectMembersRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/group-projects\/([^/]+?)$/, handler: handleGroupProjectPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/icons\/agent\/([^/?]+)(\?.*)?$/, handler: handleAgentIconRoute },
   { method: 'GET', pattern: /^\/api\/v1\/icons\/project\/([^/?]+)(\?.*)?$/, handler: handleProjectIconRoute },
@@ -8173,6 +7937,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
   wsClientKinds.set(ws, 'desktop');
   wsPeerFingerprints.set(ws, principal.fingerprint);
   wsPeerPins.set(ws, principal.pin);
+  wsPeerIncarnations.set(ws, pairingIncarnationNow(principal.fingerprint));
   wsSnapshotVersions.set(ws, selected);
   wsApprovalFeatures.set(ws, features);
   if (features.includes(ANNEX_STREAM_SCOPE_FEATURE)) streamScopeRequested.add(ws);
@@ -8261,6 +8026,8 @@ function socketStillPaired(ws: WebSocket): boolean {
   if (ws.readyState !== WebSocket.OPEN) return false;
   if (wsAuthTypes.get(ws) !== 'mtls') return true; // Never mTLS, so control is refused below anyway.
   const fingerprint = wsPeerFingerprints.get(ws);
+  // Admitted under a pairing that has since ended or been replaced: its frames are not taken.
+  if (!admittedPairingCurrent(ws)) return false;
   // `/ws` is only ever opened by the caller, so its frames are direct (#3613). A reverse subscription's
   // virtual client came over a connection this machine opened, so it is checked as reverse (P4).
   return !!fingerprint && authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps).ok;
@@ -8516,11 +8283,12 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       const mutation = payload.mutation as Record<string, unknown>;
       if (!canvasId || !mutation) break;
 
-      // Forward to renderer for in-memory sync (best-effort)
-      broadcastToAllWindows(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
-
-      // Server-side: read → apply → write → broadcast
-      applyCanvasMutationServerSide(projectId, canvasId, mutation).then(() => {
+      // Server-side: read → apply → write → broadcast. The local renderer is synced only once the
+      // mutation is accepted: committed here, or (nothing written here, e.g. an app canvas) still
+      // allowed now, after the awaits. A refused mutation never reaches the renderer.
+      applyCanvasMutationServerSide(projectId, canvasId, mutation, controlFence(ws)).then((outcome) => {
+        if (outcome === 'not_written' && !controlStillAllowed(ws)) throw new Error('authorization_revoked');
+        broadcastToAllWindows(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
         broadcastSnapshotRefresh();
       }).catch((err) => {
         const message = err instanceof Error ? err.message : 'canvas_mutation_failed';
@@ -8544,11 +8312,14 @@ function handleWsMessage(ws: WebSocket, data: string): void {
           safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'project_not_found' } }));
           return;
         }
-        agentConfig.reorderDurable(project.path, orderedIds).then(() => {
+        // Access is checked again inside the reorder, after its read and right before the new
+        // order is accepted: nothing is reordered for a controller that lost its access meanwhile.
+        agentConfig.reorderDurable(project.path, orderedIds, controlFence(ws)).then(() => {
           broadcastSnapshotRefresh();
           safeSend(ws, JSON.stringify({ type: 'agent:reorder:ack', payload: { projectId } }));
-        }).catch(() => {
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'reorder_failed' } }));
+        }).catch((err) => {
+          const revoked = err instanceof Error && err.message === 'authorization_revoked';
+          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: revoked ? 'authorization_revoked' : 'reorder_failed' } }));
         });
       }).catch((err) => {
         appLog('core:annex', 'error', 'agent:reorder lookup failed', {
@@ -8949,6 +8720,7 @@ function startServer(strict = false): Promise<void> {
       if (clientKind === 'mobile' || clientKind === 'desktop') wsClientKinds.set(ws, clientKind);
       wsPeerFingerprints.set(ws, peerFingerprintForWs);
       wsPeerPins.set(ws, auth.principal.pin);
+      wsPeerIncarnations.set(ws, pairingIncarnationNow(peerFingerprintForWs));
       statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress), host: req.socket.remoteAddress, port: req.socket.remotePort });
       observeInboundEventSocket(ws, peerFingerprintForWs);
       websocketServer.emit('connection', ws, req);
@@ -9914,9 +9686,10 @@ async function applyCanvasMutationServerSide(
   projectId: string,
   canvasId: string,
   mutation: Record<string, unknown>,
-): Promise<void> {
+  beforeCommit?: () => void,
+): Promise<'committed' | 'not_written'> {
   const project = await findProjectById(projectId);
-  if (!project) return;
+  if (!project) return 'not_written';
 
   // Read current canvas state
   const raw = await readPluginStorageKey({
@@ -9970,7 +9743,7 @@ async function applyCanvasMutationServerSide(
     default: {
       // View-level mutations — find the target canvas
       const canvas = canvases.find((c) => c.id === canvasId);
-      if (!canvas) return;
+      if (!canvas) return 'not_written';
 
       switch (type) {
         case 'addView': {
@@ -10075,14 +9848,17 @@ async function applyCanvasMutationServerSide(
     }
   }
 
-  // Write updated state back to plugin storage
+  // One commit point: access is checked inside the storage write, after its queue and preparation,
+  // right before the first byte. Nothing is written for a controller that lost access meanwhile.
+  // Once the canvas list is written the mutation is accepted, so the active-canvas write that
+  // follows completes it rather than leaving the two keys torn.
   await writePluginStorageKey({
     pluginId: 'canvas',
     scope: 'project-local',
     key: 'canvas-instances',
     value: canvases,
     projectPath: project.path,
-  });
+  }, { beforeCommit });
   await writePluginStorageKey({
     pluginId: 'canvas',
     scope: 'project-local',
@@ -10106,6 +9882,7 @@ async function applyCanvasMutationServerSide(
       activeCanvasId,
     });
   }
+  return 'committed';
 }
 
 /** Broadcast canvas state update to all connected controller clients. */
@@ -10141,12 +9918,14 @@ export function regeneratePin(): void {
 /** Grace for a close frame to reach a well-behaved client before the socket is cut. */
 const REVOKED_SOCKET_GRACE_MS = 250;
 
-function closePeerSockets(fingerprint: string, code: number, reason: string, hard = false): void {
+/** With `incarnation`: only `/ws` sockets admitted under that saved pairing, and control links are left to the caller. */
+function closePeerSockets(fingerprint: string, code: number, reason: string, hard = false, incarnation?: string): void {
   // Its control connections too: a revoked peer loses both directions, and pending requests fail as revoked.
-  annexControl.closeFor(fingerprint, hard ? 'both' : 'in', hard);
+  if (incarnation === undefined) annexControl.closeFor(fingerprint, hard ? 'both' : 'in', hard);
   if (!wss) return;
   for (const client of wss.clients) {
     if (wsPeerFingerprints.get(client) !== fingerprint) continue;
+    if (incarnation !== undefined && (wsPeerIncarnations.get(client) ?? '') !== incarnation) continue;
     try { client.close(code, reason); } catch (err) {
       appLog('core:annex', 'debug', 'Failed to close peer WebSocket connection', {
         meta: { fingerprint, error: err instanceof Error ? err.message : String(err) },
@@ -10210,6 +9989,33 @@ export function revokePeer(fingerprint: string): boolean {
   appLog('core:annex', 'info', 'Peer pairing removed', { meta: { fingerprint, removed } });
   return removed;
 }
+
+/**
+ * A saved pairing ended, by any path: a removal here or by another member,
+ * Forget, Retry, Reset Annex, a never-connected pairing dropped, or the same
+ * computer paired again. Runs after the peer file changed. With no pairing
+ * left, everything admitted under the old one is cut, as a revoke does. Paired
+ * again, only connections it opened to this computer under the ended pairing
+ * close: the new pairing's own connections come after and are left alone. A
+ * phone's session-only pairing is its own lifetime and is not touched here.
+ */
+export function endConnectionsOfEndedPairing(fingerprint: string, incarnation: string): void {
+  if (annexPeers.getPeer(fingerprint)) {
+    // Paired again: end what was admitted under the old pairing only. The new pairing's sockets and shells stay.
+    // A row that had no saved pairing gaining one ends nothing that was admitted.
+    if (!incarnation) return;
+    annexControl.closeFor(fingerprint, 'in', true);
+    endShellsOfPeer(fingerprint, incarnation);
+    closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true, incarnation);
+    return;
+  }
+  if (mobileSessionPeers.has(fingerprint)) return;
+  awaitingFirstConnection.delete(fingerprint);
+  endShellsOfPeer(fingerprint);
+  closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
+  networkChannel.closeFor(fingerprint);
+}
+onPairingRetired(({ fingerprint, incarnation }) => endConnectionsOfEndedPairing(fingerprint, incarnation));
 
 /**
  * Cuts a peer's open sockets if it is no longer a paired controller here, for
@@ -10319,6 +10125,7 @@ export const _testing = {
     wsAuthTypes.set(ws, 'mtls');
     wsPeerFingerprints.set(ws, fingerprint);
     wsPeerPins.set(ws, pin);
+    wsPeerIncarnations.set(ws, pairingIncarnationNow(fingerprint));
   },
   socketStillPaired,
   subscribeReverse,

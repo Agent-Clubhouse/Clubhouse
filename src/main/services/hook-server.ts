@@ -8,6 +8,7 @@ import { isHookCapable } from '../orchestrators';
 import { appLog } from './log-service';
 import { CLI_ROUTE_PREFIX, handleCliRequest } from './cli-endpoint';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { nonceMatches } from '../util/nonce-match';
 import * as annexEventBus from './annex-event-bus';
 import { publishFromHookEvent } from './app-event-bus';
 import { noteAgentToolCall } from './git-command-log';
@@ -120,8 +121,7 @@ function readBody(req: http.IncomingMessage, res: http.ServerResponse): Promise<
 /** Validate nonce header against expected value for the agent */
 function validateNonce(agentId: string, req: http.IncomingMessage): boolean {
   const expectedNonce = getAgentNonce(agentId);
-  const receivedNonce = req.headers['x-clubhouse-nonce'] as string | undefined;
-  if (!expectedNonce || receivedNonce !== expectedNonce) {
+  if (!expectedNonce || !nonceMatches(req.headers['x-clubhouse-nonce'], expectedNonce)) {
     if (!expectedNonce) {
       appLog('core:hook-server', 'warn', 'Rejected hook event — no nonce registered for agent', {
         meta: { agentId },

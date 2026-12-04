@@ -64,6 +64,7 @@
               "low",
               "high"
             ],
+            "level": "ask",
             "levelNames": {
               "ask": "default"
             },

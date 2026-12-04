@@ -67,7 +67,8 @@ import { migrateDispatcherLinkTools } from '../services/dispatcher-controls';
 import {
   applyConnectionTools, connectAcrossMachines, makeTwoWay, migrateAutomaticConnectionTools, removeSourceAcrossMachines, setLocalWake, setToolsAcrossMachines, startConnectionGrants,
 } from '../services/connection-grants';
-import { listConnectionDirectionsForInspection } from '../services/connection-grants-store';
+import { listConnectionDirectionsForInspection, reenableRemoteConnection } from '../services/connection-grants-store';
+import { humanRoleWindow } from '../services/human-role-window';
 import { isNetworkComputer, syncDirectionsWith, startAgentCalls } from '../services/annex-agent-calls';
 import { startHandoffs } from '../services/handoff-host';
 import { addCardConnection, listConnectionPickerTargets, startCardConnections } from '../services/connection-card';
@@ -314,6 +315,18 @@ export function registerMcpBindingHandlers(): void {
     async (event, agentId, address, outgoing, tools) => {
       assertCallerIsAppWindow(event);
       await setToolsAcrossMachines(agentId as string, address as string, outgoing as boolean, tools as string[]);
+    },
+  ));
+  // Only a person in this computer's own window turns a connection back on after its computer was removed or paired again.
+  ipcMain.handle(IPC.MCP_BINDING.REENABLE_ACROSS_MACHINES, withValidatedArgs(
+    [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 })],
+    (event, agentId, address) => {
+      assertCallerIsAppWindow(event);
+      humanRoleWindow(event).current();
+      const { agentId: remoteAgentId, machine } = parseAgentAddress(address as string);
+      if (!machine) throw new Error('That connection is not with another computer.');
+      reenableRemoteConnection(agentId as string, machine, remoteAgentId);
+      void auditChanged('agent', 'agent.mcp_binding.link', agentId as string);
     },
   ));
   // Connection permissions (D129, #2972): the user's own surface.
@@ -574,15 +587,17 @@ export function restorePersistedBindings(): Promise<void> {
         const page = await annexClient.requestChatPage(key, agentId, { limit: 1 }) as { sessionId?: unknown; readOnly?: unknown } | null;
         return { sessionId: typeof page?.sessionId === 'string' ? page.sessionId : null, live: page?.readOnly === false };
       },
-      wake: (machine, agentId, message, commandId) => {
+      epoch: machine => annexClient.leadOutboxEpoch(annexClient.satelliteKeyFor(machine) ?? machine),
+      receipt: (machine, epoch, commandId) => annexClient.readLeadOutboxReceipt(annexClient.satelliteKeyFor(machine) ?? machine, epoch, commandId),
+      wake: (machine, agentId, message, commandId, epoch) => {
         const key = annexClient.satelliteKeyFor(machine);
         if (!key) return Promise.reject(new Error('Satellite not connected'));
-        return annexClient.wakeChatAgentWithMessage(key, agentId, message, commandId);
+        return annexClient.sendLeadOutboxCommand(key, { type: 'agent.start', agentId, resume: true, message }, commandId, epoch);
       },
-      send: (machine, command, commandId) => {
+      send: (machine, command, commandId, epoch) => {
         const key = annexClient.satelliteKeyFor(machine);
         if (!key) return Promise.reject(new Error('Satellite not connected'));
-        return annexClient.sendChatCommand(key, command, commandId);
+        return annexClient.sendLeadOutboxCommand(key, command, commandId, epoch);
       },
       // Its snapshot names the lead's Dispatcher, and comes just after the connection opens.
       onConnected: (listener) => {

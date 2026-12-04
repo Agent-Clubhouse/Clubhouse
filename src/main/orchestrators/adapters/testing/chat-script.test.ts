@@ -68,7 +68,7 @@ async function copilotSession(built: BuiltChatScript, name = 'script'): Promise<
   cleanups.push(() => fake.dispose());
   const shims = await writeFakeCliShims(path.join(tmp, `${name}-bin`), { copilot: { fixture, report: fake.reportPath } });
   const session = await new CopilotSdkChatDriver().start({
-    agentId: 'a1', provider: 'copilot-cli', cwd: tmp, binaryPath: shims.copilot, level: 'ask', env: LOGIN_STAND_IN,
+    agentId: 'a1', provider: 'copilot-cli', cwd: tmp, binaryPath: shims.copilot, level: 'ask', env: { ...process.env, ...LOGIN_STAND_IN } as Record<string, string>,
   });
   cleanups.push(() => session.close());
   return { fake, session, drafts: EventLog.fromAsyncIterable(session.events) };

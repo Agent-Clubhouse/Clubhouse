@@ -1604,8 +1604,10 @@ describe('the report field with the real SDK', () => {
       const result = await h.service.releaseHeldReports(shown);
       // A directory there reads as unbound, which changes nothing about the held set.
       expect(result).toMatchObject(fixture.release.partial);
-      expect(result.status.outbox).toMatchObject({ heldForEnrollment: 1, releaseToken: expect.any(String) });
-      expect(result.status.outbox.releaseToken).not.toBe(shown);
+      // The SDK returns a release after at most STATUS_WAIT_MS (1 s) with whatever status is current and
+      // publishes the refresh when it lands, so the result's own snapshot can still show 2 on a slow disk.
+      const after = await h.settled(1);
+      expect(after.releaseToken).not.toBe(shown);
     });
 
     it('while unenrolled: no token, release refuses, and clear works', async () => {

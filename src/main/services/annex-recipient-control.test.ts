@@ -16,7 +16,7 @@ vi.mock('./annex-agent-calls', () => ({
 }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => state.target } }));
 vi.mock('./dispatcher-federation', () => ({ remoteFederationController: () => ({ agentId: state.controllerId, enabled: state.enabled }) }));
-vi.mock('./connection-grants-store', () => ({ getConnectionDirection: () => state.direction }));
+vi.mock('./connection-grants-store', () => ({ getConnectionDirection: () => state.direction, connectionAuthority: () => state.direction }));
 vi.mock('./project-store', () => ({ projectRegistryMutationState: () => state.registration }));
 
 import { captureRecipientDispatcherControl } from './annex-recipient-control';

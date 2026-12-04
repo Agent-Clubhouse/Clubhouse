@@ -26,7 +26,7 @@ vi.mock('./project-store', () => ({ list: async () => [{ id: 'destination-projec
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherState: () => ({ enabled: true, agentId: 'dispatcher', path: state.dir, config: { name: 'Dispatcher' } }), isDispatcherAgentId: (id: string) => id === 'dispatcher' }));
 vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => String(state.grantEpoch), getAgentGrantChanges: () => ({ revision: state.policyRevision }) }));
 vi.mock('./agent-grants-service', () => ({ effectiveAgentGrants: async (_project: string, id: string) => { const grants = state.allowed ? [{ action: 'handoff.offer', target: { kind: 'any' }, mode: 'allow' }, ...(id !== 'receiver' || state.targetMode !== 'off' ? [{ action: 'handoff.accept', target: { kind: 'any' }, mode: id === 'receiver' ? state.targetMode : 'allow' }] : []), { action: 'agent.wake', target: { kind: 'any' }, mode: state.wakeMode }, { action: 'agent.message', target: { kind: 'any' }, mode: state.messageMode }] : []; await Promise.resolve(); state.onGrants(id); return grants; } }));
-vi.mock('./connection-grants-store', async () => { const { localWakeOn } = await import('../../shared/connection-grants'); return { onConnectionGrantsChanged: () => () => {}, localConnectionWakeOn: () => state.savedDirection ? localWakeOn({ disabledTools: state.disabledTools, enabledTools: state.enabledTools }) : localWakeOn(undefined, state.bindingEnabled) && !state.bindingDisabled.includes('wake_agent'), getConnectionDirection: (from: { agentId: string }, to: { agentId: string }) => state.connected && !(from.agentId === 'dispatcher' && (!state.savedDirection || to.agentId === 'receiver' && !state.dispatcherConnected)) ? { link: true, disabledTools: from.agentId === 'dispatcher' ? state.disabledTools : [], enabledTools: state.enabledTools } : undefined }; });
+vi.mock('./connection-grants-store', async () => { const { localWakeOn } = await import('../../shared/connection-grants'); const m = { onConnectionGrantsChanged: () => () => {}, localConnectionWakeOn: () => state.savedDirection ? localWakeOn({ disabledTools: state.disabledTools, enabledTools: state.enabledTools }) : localWakeOn(undefined, state.bindingEnabled) && !state.bindingDisabled.includes('wake_agent'), getConnectionDirection: (from: { agentId: string }, to: { agentId: string }) => state.connected && !(from.agentId === 'dispatcher' && (!state.savedDirection || to.agentId === 'receiver' && !state.dispatcherConnected)) ? { link: true, disabledTools: from.agentId === 'dispatcher' ? state.disabledTools : [], enabledTools: state.enabledTools } : undefined }; return { ...m, connectionAuthority: m.getConnectionDirection }; });
 vi.mock('./clubhouse-mcp/binding-manager', async (original) => {
   const { bindingManager: live } = await original<typeof import('./clubhouse-mcp/binding-manager')>();
   return { bindingManager: {
@@ -153,9 +153,11 @@ it.each(['target', 'message'])('rechecks %s rights after wake preparation and ne
 }, 30_000);
 it('allows Dispatcher-selected targets only with their own acceptance and the Dispatcher wake/message grants', async () => {
   const f = await dispatched(); await f.accept();
-  await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 15_000 });
+  // A real apply runs Git in a fresh worktree; 'applying' always ends in 'applied' or 'failed' (the worker's
+  // attempt deadline fails it), so wait for the terminal state as long as the sibling live-binding test does.
+  await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 30_000 });
   expect(state.wake).toHaveBeenCalledTimes(1); expect(briefDelivered()).toBe(true);
-}, 30_000);
+}, 60_000);
 
 it.each(['absent', 'empty', 'fallback-absent', 'fallback-empty', 'fallback-message-off', 'fallback-wake-disabled'])('refuses a canonical local switch that is %s before acceptance', async (kind) => {
   const f = await dispatched();
@@ -167,11 +169,13 @@ it.each(['absent', 'empty', 'fallback-absent', 'fallback-empty', 'fallback-messa
   await expect(f.accept()).rejects.toThrow('not authorized');
   expect(f.host.store.get(f.offered.id)?.acceptance).toBeUndefined(); expect(state.wake).not.toHaveBeenCalled(); expect(briefDelivered()).toBe(false);
 }, 30_000);
+// A full real apply (checkpoint, worktree, wake, delivery), like the revoked-rights sibling above:
+// on loaded hosted Windows it ran past 30s, so it gets that sibling's budget (#4086).
 it('uses the live binding starting switches when no direction is saved', async () => {
   const f = await dispatched(); state.savedDirection = false;
-  await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 15_000 });
+  await f.accept(); await vi.waitFor(() => expect(f.host.store.get(f.offered.id)?.state).toBe('applied'), { timeout: 30_000 });
   expect(briefDelivered()).toBe(true);
-}, 30_000);
+}, 60_000);
 it.each(['message-switch', 'wake-switch', 'target-grant'])('rejects %s revoked during the final asynchronous Dispatcher grant lookup', async (right) => {
   const f = await dispatched();
   state.wake.mockImplementation(async () => {

@@ -16,7 +16,7 @@ import * as freeAgentSettings from '../services/free-agent-settings';
 import * as orchestrationSettings from '../services/orchestration-settings';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as badgeSettings from '../services/badge-settings';
-import { clipboardSettings } from './settings-handlers';
+
 import * as autoUpdateService from '../services/auto-update-service';
 import { saveUpdateSettings } from '../services/update-settings-control';
 import * as soundService from '../services/sound-service';
@@ -26,7 +26,7 @@ import * as fsp from 'fs/promises';
 import * as logSettings from '../services/log-settings';
 import { isPreviewEligible } from '../services/preview-eligible';
 import { takeRemovedProfilesNotice } from '../services/provider-profiles-removed';
-import { ClipboardSettings, ExperimentalSettings, SoundEvent, SoundSettings, UpdateSettings } from '../../shared/types';
+import { ExperimentalSettings, SoundEvent, SoundSettings, UpdateSettings } from '../../shared/types';
 import * as annexServer from '../services/annex-server';
 import * as experimentalSettings from '../services/experimental-settings';
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
@@ -37,7 +37,7 @@ import { getLiveAgentsForUpdate, loadPendingResume, clearPendingResume } from '.
 import { applyUpdateRestart, captureAndShutDown, resolveAgentForUpdate } from '../services/update-restart-service';
 import { getAppUpdateStatus, onAppUpdateChanged, cancelAppUpdate } from '../services/app-update-request';
 import { cancelAppShutdown, runAppShutdown } from '../services/app-shutdown';
-import * as agentSystem from '../services/agent-system';
+
 import { syncPluginThemes, PluginThemeSummary } from '../services/plugin-theme-store';
 import { syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from '../services/active-theme-store';
 import { appLog } from '../services/log-service';
@@ -308,20 +308,6 @@ export function registerAppHandlers(): void {
     },
   ));
 
-  // Clipboard settings are now managed via createManagedSettings() in settings-handlers.ts.
-  // Legacy IPC channels preserved for backward compatibility with any external consumers.
-  ipcMain.handle(IPC.APP.GET_CLIPBOARD_SETTINGS, () => {
-    return clipboardSettings.getSettings();
-  });
-
-  ipcMain.handle(IPC.APP.SAVE_CLIPBOARD_SETTINGS, withValidatedArgs(
-    [objectArg<ClipboardSettings>()],
-    async (_event, settings) => {
-      await clipboardSettings.saveSettings(settings);
-      settingsChanged('clipboard');
-    },
-  ));
-
   // Read text from the system clipboard using Electron's native API.
   // Browser clipboard reads can return empty for some macOS pasteboard
   // producers (for example large plain-text copies from TextEdit), so expose
@@ -530,20 +516,6 @@ export function registerAppHandlers(): void {
   ipcMain.handle(IPC.APP.GET_PENDING_PROTOCOL_ACTION, () => {
     return consumePendingProtocolAction();
   });
-
-  ipcMain.handle(IPC.APP.RESUME_MANUAL_AGENT, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg({ optional: true })],
-    async (_event, agentId, projectPath, sessionId) => {
-      await agentSystem.spawnAgent({
-        agentId,
-        projectPath,
-        cwd: projectPath,
-        kind: 'durable',
-        resume: true,
-        sessionId: sessionId || undefined,
-      });
-    },
-  ));
 
   ipcMain.handle(IPC.APP.RESOLVE_WORKING_AGENT, withValidatedArgs(
     [stringArg(), stringArg()],

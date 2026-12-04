@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtemp, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,14 +8,16 @@ import { resolveGitTarget } from './annex-git-target';
 describe('registered selected Git worktree', () => {
   let root: string, project: string, worktree: string;
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  beforeEach(async () => {
+  // One repository and worktree for the file: three git processes per test hit the 30s hook
+  // timeout on hosted Windows (#4086). Only the first test writes, and the others read paths only.
+  beforeAll(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), 'annex-git-target-')));
     project = join(root, 'repo'); worktree = join(root, 'agent');
     git(root, 'init', project);
     git(project, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
     git(project, 'worktree', 'add', '-b', 'agent', worktree);
-  });
-  afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+  }, 60_000);
+  afterAll(async () => { await rm(root, { recursive: true, force: true }); });
   const agents = (path: string) => async () => [{ id: 'agent', worktreePath: path }];
   const trees = (path: string) => async () => [{ path }];
   it('stages and commits only the selected registered worktree in a temporary repository', async () => {

@@ -6,7 +6,7 @@ vi.mock('../dispatcher-federation', () => ({ remoteFederationController: () => u
 vi.mock('../annex-client', () => ({ getSatellite: mocks.satellite }));
 vi.mock('../annex-agent-calls', () => ({ isNetworkComputer: () => true, forwardPreparedAgentCall: mocks.forward, getDelivery: mocks.receipt }));
 vi.mock('../annex-identity', () => ({ getIdentity: () => undefined }));
-vi.mock('../connection-grants-store', () => ({ getConnectionDirection: mocks.direction }));
+vi.mock('../connection-grants-store', () => ({ getConnectionDirection: mocks.direction, connectionAuthority: mocks.direction }));
 import { canonicalActionReference, remoteMessageRefusal, sendRemoteActionMessage } from './remote-targets';
 import { createStepRunner, type StepDeps } from './steps';
 import type { StepContext } from './engine';

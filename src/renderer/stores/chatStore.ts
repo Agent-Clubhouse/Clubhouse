@@ -14,6 +14,7 @@ import { isContextRequest, type ContextRequest } from '../../shared/chat/context
  */
 
 import type { ContextLimits } from '../../shared/context-window';
+import { addTokenUsage } from '../../shared/provider-usage';
 import { readProviderSkills, type ChatProviderSkills } from '../../shared/chat/provider-skills';
 import { useMemo } from 'react';
 import { localizeRemoteEvent, readRemoteTranscript, remoteChat, remoteChatTarget, type RemoteChatMeta } from './remoteChatBackend';
@@ -454,10 +455,7 @@ function startSession(state: ChatViewState, event: ChatEvent): ChatViewState {
 export const totalOf = (t: TokenUsage): number => t.total ?? (t.input ?? 0) + (t.output ?? 0);
 
 function addTokens(a: TokenUsage | null, b: TokenUsage): TokenUsage {
-  const out: TokenUsage = { ...(a ?? {}) };
-  for (const key of ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'] as const) {
-    if (b[key] !== undefined) out[key] = (out[key] ?? 0) + b[key];
-  }
+  const out: TokenUsage = { ...(a ?? {}), ...addTokenUsage(a ?? {}, b) };
   // A turn without a total still counts toward it.
   out.total = (a ? totalOf(a) : 0) + totalOf(b);
   return out;
@@ -665,6 +663,8 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         // Effort reported without a model id (an agent with no model choice).
         // A reported effort is a chosen one; null (none reported) leaves whether it's the default as it was.
         ...(d.effort !== undefined && { effort: d.effort, ...(d.effort !== null && { effortIsDefault: false }), effortReported: true }),
+        // The CLI's handshake level (#4357); older transcripts sent it on a second session_started.
+        level: d.level ?? state.level,
         levelNames: d.levelNames ?? state.levelNames,
         mcpServers: d.mcpServers ?? state.mcpServers,
         providerSkills: d.providerSkills !== undefined

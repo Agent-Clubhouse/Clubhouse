@@ -1201,7 +1201,9 @@ export async function describeHelper({ projectPath, config: helper }: HelperEntr
   if (!helper.creation && helper.worktreePath) {
     try {
       const git = await getGitInfo(helper.worktreePath);
-      if (git.hasGit) {
+      if (git.statusError) {
+        out.gitError = `Couldn't read git status (${git.statusError})`;
+      } else if (git.hasGit) {
         out.branch = git.branch || out.branch;
         // Against the branch's remote: commits not pushed, and not pulled.
         out.ahead = git.ahead;

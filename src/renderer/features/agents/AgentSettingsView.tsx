@@ -1,7 +1,5 @@
-import { permissionRulesFromLines } from '../../../shared/permission-rules';
 import { CodexMcpSection } from './CodexMcpSection';
 import { CliConfigScopesSection } from './CliConfigScopesSection';
-import { isLocalInstructionsView } from '../../../shared/local-agent-instructions';
 import { RemoteAgentSettingsView } from './RemoteAgentSettingsView';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
 import { ExecutionPolicyFields } from './ExecutionPolicyFields';
@@ -9,7 +7,17 @@ import { hasExecutionPolicy, type ExecutionPolicy } from '../../../shared/execut
 import { memo, useEffect, useMemo, useState, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAgentConfigRead } from './settings/useAgentConfigRead';
-import { Agent, QuickAgentDefaults, McpCatalogArg, McpCatalogEntry, McpCatalogEntryWithState } from '../../../shared/types';
+import { useInstructionsSettings } from './settings/useInstructionsSettings';
+import { InstructionsPage } from './settings/InstructionsPage';
+import { usePermissionRules } from './settings/usePermissionRules';
+import { PermissionsPage } from './settings/PermissionsPage';
+import { useQuickDefaults } from './settings/useQuickDefaults';
+import { QuickDefaultsPage } from './settings/QuickDefaultsPage';
+import { useLaunchWrapper } from './settings/useLaunchWrapper';
+import { LaunchWrapperSection } from './settings/LaunchWrapperSection';
+import { SaveErrorLine } from './settings/SaveErrorLine';
+import { SAVE_UNCONFIRMED, useConfirmedSave } from './settings/useConfirmedSave';
+import { Agent, DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
@@ -31,7 +39,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { McpJsonSection } from './McpJsonSection';
 import { AgentAvatar } from './AgentAvatar';
 import type { AgentRuntimeMode } from '../../../shared/chat';
-import { AccessSelect, accessHelp, useDefaultAccess } from './AccessSelect';
+import { AccessSelect, accessHelp } from './AccessSelect';
 import { accessLabel, isAccessLevel, isLegacyFreeAgent, type AccessLevel, type AccessRuntime } from '../../../shared/agent-access';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
@@ -48,13 +56,12 @@ import {
   type SaveHandle,
 } from './agentSettingsPages';
 import { isRemoteAgentId, isRemoteProjectId } from '../../stores/remoteProjectStore';
-import { Field, FieldLabel, inputClass, PageTitle, SectionHeading, selectClass, textareaClass } from './agentSettingsUi';
+import { Field, inputClass, PageTitle, SectionHeading, selectClass } from './agentSettingsUi';
 import { AgentHelpersSettings } from './helpers/AgentHelpersSettings';
 import { AgentGrantsSettings } from './AgentGrantsSettings';
 import { isGraduatedFlagOn } from '../../../shared/graduated-flags';
 import type { ManagedAgentSetup } from '../../../shared/managed-agents-types';
 import { ManagedBuilder, PreviewPane } from '../managed/ManagedBuilder';
-import { InstructionEditor } from '../managed/InstructionEditor';
 import { ManagedEffortField, ManagedHelperTemplateField, ManagedIdleSleepField } from '../managed/ManagedAgentSettingsFields';
 import { ManagedGeneralSection } from '../managed/ManagedGeneralSection';
 import { legacyUse } from '../managed/legacy';
@@ -64,108 +71,6 @@ import { MoonIcon } from './chat/icons';
 
 interface Props {
   agent: Agent;
-}
-
-/** Catalog diff states as plain colored words (#2015). */
-const MCP_STATE_WORD: Partial<Record<McpCatalogEntryWithState['state'], { word: string; className: string }>> = {
-  new: { word: 'new', className: 'text-ctp-success' },
-  changed: { word: 'changed', className: 'text-ctp-warning' },
-  removed: { word: 'removed', className: 'text-ctp-error' },
-};
-
-function McpConfigRow({
-  entry,
-  checked,
-  configs,
-  disabled,
-  onToggle,
-  onConfigChange,
-}: {
-  entry: McpCatalogEntryWithState;
-  checked: boolean;
-  configs: Record<string, string>;
-  disabled?: boolean;
-  onToggle: () => void;
-  onConfigChange: (flag: string, value: string) => void;
-}) {
-  const hasArgs = entry.args && entry.args.length > 0;
-  const [expanded, setExpanded] = useState(false);
-  const isRemoved = entry.state === 'removed';
-  const stateWord = MCP_STATE_WORD[entry.state];
-
-  // Detect boolean flags by description heuristic: render them as toggles, not text inputs.
-  const isBooleanFlag = (a: McpCatalogArg) =>
-    !a.description || /^(enable|disable|force|use)\b/i.test(a.description);
-  const booleanArgs = (entry.args || []).filter(isBooleanFlag);
-  const textArgs = (entry.args || []).filter((a) => !isBooleanFlag(a));
-
-  return (
-    <div className="border-t border-surface-0">
-      <div className={`h-[30px] flex items-center gap-2 ${isRemoved ? 'opacity-70' : ''}`}>
-        <label className="flex items-center gap-2 flex-1 cursor-pointer min-w-0" title={entry.description}>
-          <input
-            type="checkbox"
-            checked={checked}
-            onChange={onToggle}
-            disabled={disabled}
-            className="w-3.5 h-3.5 rounded accent-ctp-accent shrink-0"
-          />
-          <span className="text-[13px] text-ctp-text truncate">{entry.name}</span>
-          {stateWord && <span className={`text-xs ${stateWord.className}`}>{stateWord.word}</span>}
-        </label>
-        {hasArgs && (
-          <button
-            type="button"
-            onClick={() => setExpanded(!expanded)}
-            aria-expanded={expanded}
-            aria-label={`Parameters for ${entry.name}`}
-            className="w-7 h-7 rounded-md flex items-center justify-center text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
-          >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-              className={`transition-transform ${expanded ? 'rotate-180' : ''}`}>
-              <path d="M6 9l6 6 6-6" />
-            </svg>
-          </button>
-        )}
-      </div>
-      {expanded && hasArgs && (
-        <div className="ml-6 mb-2 space-y-1.5">
-          {textArgs.map((arg) => (
-            <div key={arg.name} className="flex items-center gap-2">
-              <span className="text-xs text-ctp-overlay1 font-mono w-28 text-right shrink-0 flex items-center justify-end gap-1">
-                {arg.required && <span className="w-1 h-1 rounded-full bg-ctp-warning inline-block" role="img" aria-label="Required" />}
-                {arg.name.replace(/^--/, '')}
-              </span>
-              <input
-                type="text"
-                value={configs[arg.name] || ''}
-                onChange={(e) => onConfigChange(arg.name, e.target.value)}
-                placeholder={arg.description || ''}
-                disabled={disabled}
-                className={`flex-1 ${inputClass}`}
-              />
-            </div>
-          ))}
-          {booleanArgs.length > 0 && (
-            <div className="flex flex-col">
-              {booleanArgs.map((arg) => (
-                <label key={arg.name} className="h-7 flex items-center gap-2 text-xs text-ctp-subtext1 cursor-pointer" title={arg.description || undefined}>
-                  <input
-                    type="checkbox"
-                    checked={configs[arg.name] === 'true'}
-                    onChange={(e) => onConfigChange(arg.name, e.target.checked ? 'true' : '')}
-                    disabled={disabled}
-                    className="w-3.5 h-3.5 rounded accent-ctp-accent shrink-0"
-                  />
-                  <span className="font-mono">{arg.name.replace(/^--/, '')}</span>
-                </label>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function AgentSettingsView({ agent }: Props) {
@@ -191,34 +96,15 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   // Resolve orchestrators the same way AddAgentDialog does, so the selector
   // behaves consistently with agent creation.
   const projectPath = agentProject?.path;
-  const choiceOwner = `${projectPath ?? ''}\n${agent.id}`;
-  const choiceOwnerRef = useRef(choiceOwner);
-  choiceOwnerRef.current = choiceOwner;
-  const choiceWrites = useRef(new Set<string>());
-  const choiceReadVersion = useRef(0);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [choiceStatus, setChoiceStatus] = useState<Record<string, { owner: string; pending: boolean; text: string }>>({});
-  const saveChoice = async (field: 'access' | 'contextWindow', value: AccessLevel | string | null, confirmed: () => void) => {
-    const key = `${choiceOwner}\n${field}`;
-    if (!projectPath || choiceWrites.current.has(key)) return;
-    choiceWrites.current.add(key);
-    choiceReadVersion.current++;
-    setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: true, text: 'Saving…' } }));
-    try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { [field]: value });
-      const config = await window.clubhouse.agent.getDurableConfig(projectPath, agent.id);
-      if (!config || config.id !== agent.id || (config[field] ?? null) !== value) throw new Error('Save readback not confirmed');
-      if (choiceOwnerRef.current !== choiceOwner) return;
-      confirmed();
-      setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: false, text: 'Saved for the next start.' } }));
-    } catch {
-      // telemetry-exempt: keep the confirmed choice and show a fixed, retryable error.
-      if (choiceOwnerRef.current === choiceOwner) setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: false, text: 'Save failed or was not confirmed. The last confirmed choice is shown. Choose again to retry or refresh to read the saved value.' } }));
-    } finally {
-      choiceWrites.current.delete(key);
-    }
-  };
-  const statusFor = (field: string) => choiceStatus[field]?.owner === choiceOwner ? choiceStatus[field] : undefined;
+  // Every row that saves on its own goes through this (#4352).
+  const saves = useConfirmedSave(projectPath, agent.id);
+  const writeConfig = (updates: DurableConfigUpdates) => window.clubhouse.agent.updateDurableConfig(projectPath as string, agent.id, updates);
+  const patchAgent = (patch: Partial<Agent>) => useAgentStore.setState((s) => {
+    const existing = s.agents[agent.id];
+    return existing ? { agents: { ...s.agents, [agent.id]: { ...existing, ...patch } } } : s;
+  });
+  const saveError = (field: string) => <SaveErrorLine status={saves.status(field)} />;
 
   const { effectiveOrchestrators } = useEffectiveOrchestrators();
   const agentOrchestrator = effectiveOrchestratorOf(agent, agentProject, allOrchestrators);
@@ -324,19 +210,32 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   const removeAgentIcon = useAgentStore((s) => s.removeAgentIcon);
   const iconDataUrl = useAgentStore((s) => s.agentIcons[agent.id]);
 
+  const renameInputFor = useRef(agent.id);
   useEffect(() => {
+    // While its rename saves, the input keeps the latest choice; the save sets it when done.
+    if (renameInputFor.current === agent.id && saves.isSaving('name')) return;
+    renameInputFor.current = agent.id;
     setRenameValue(agent.name);
-  }, [agent.name]);
+  }, [agent.id, agent.name]);
 
-  const handleRenameConfirm = async () => {
+  const handleRenameConfirm = () => {
     const trimmed = renameValue.trim();
     if (!trimmed) {
       setRenameValue(agent.name);
       return;
     }
-    if (trimmed !== agent.name && activeProject) {
-      await updateAgent(agent.id, { name: trimmed }, activeProject.path);
-    }
+    if (trimmed === agent.name && !saves.isSaving('name')) return;
+    saves.save<string>('name', {
+      value: trimmed,
+      previous: agent.name,
+      queue: true,
+      write: (name) => updateAgent(agent.id, { name }, projectPath as string),
+      isSaved: (config, name) => config.name === name,
+      settle: (name, { failed, current }) => {
+        if (failed) patchAgent({ name });
+        if (current) setRenameValue(name);
+      },
+    });
   };
 
   const handleRenameKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -353,9 +252,16 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     await killAgent(agent.id);
   };
 
-  const handleColorChange = async (colorId: string) => {
-    if (!activeProject || colorId === agent.color) return;
-    await updateAgent(agent.id, { color: colorId }, activeProject.path);
+  const handleColorChange = (colorId: string) => {
+    if (colorId === agent.color && !saves.isSaving('color')) return;
+    saves.save<string>('color', {
+      value: colorId,
+      previous: agent.color,
+      queue: true,
+      write: (color) => updateAgent(agent.id, { color }, projectPath as string),
+      isSaved: (config, color) => config.color === color,
+      settle: (color, { failed }) => { if (failed) patchAgent({ color }); },
+    });
   };
 
   const handlePickIcon = async () => {
@@ -365,41 +271,77 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     }
   };
 
-  const handleCropConfirm = async (croppedDataUrl: string) => {
+  /** The image and the emoji save as one field: choosing an emoji clears the image. */
+  const saveIconField = (write: () => Promise<unknown>, isSaved: (config: DurableAgentConfig) => boolean) => {
+    const shown = { icon: agent.icon, emoji: agent.emoji, data: iconDataUrl };
+    saves.save('icon', {
+      value: shown,
+      previous: shown,
+      write,
+      isSaved,
+      settle: (previous, { failed }) => {
+        if (!failed) return;
+        useAgentStore.setState((s) => {
+          const existing = s.agents[agent.id];
+          if (!existing) return s;
+          const { [agent.id]: _, ...otherIcons } = s.agentIcons;
+          return {
+            agents: { ...s.agents, [agent.id]: { ...existing, icon: previous.icon, emoji: previous.emoji } },
+            agentIcons: previous.data ? { ...otherIcons, [agent.id]: previous.data } : otherIcons,
+          };
+        });
+      },
+    });
+  };
+
+  const handleCropConfirm = (croppedDataUrl: string) => {
     setCropImageDataUrl(null);
-    if (!activeProject) return;
-    await saveAgentIcon(agent.id, activeProject.path, croppedDataUrl);
+    saveIconField(
+      () => saveAgentIcon(agent.id, projectPath as string, croppedDataUrl),
+      // Every upload gets a file name of its own.
+      (config) => !!config.icon && config.icon !== agent.icon,
+    );
   };
 
   const handleCropCancel = () => {
     setCropImageDataUrl(null);
   };
 
-  const handleRemoveIcon = async () => {
-    if (!activeProject) return;
-    await removeAgentIcon(agent.id, activeProject.path);
+  const handleRemoveIcon = () => {
+    saveIconField(() => removeAgentIcon(agent.id, projectPath as string), (config) => !config.icon);
   };
 
-  const handleEmojiSelect = async (emoji: string) => {
-    if (!activeProject) return;
-    await updateAgent(agent.id, { emoji }, activeProject.path);
-    // Clear image icon since emoji takes precedence
-    if (agent.icon) {
-      await removeAgentIcon(agent.id, activeProject.path);
-    }
+  const handleEmojiSelect = (emoji: string) => {
+    saveIconField(async () => {
+      await updateAgent(agent.id, { emoji }, projectPath as string);
+      // Clear image icon since emoji takes precedence
+      if (agent.icon) {
+        await removeAgentIcon(agent.id, projectPath as string).catch(() => {
+          // telemetry-exempt: main cleared the image with the emoji, and the read-back checks both.
+        });
+      }
+    }, (config) => config.emoji === emoji && !config.icon);
   };
 
-  const handleRemoveEmoji = async () => {
-    if (!activeProject) return;
-    await updateAgent(agent.id, { emoji: null }, activeProject.path);
+  const handleRemoveEmoji = () => {
+    saveIconField(() => updateAgent(agent.id, { emoji: null }, projectPath as string), (config) => !config.emoji);
   };
 
-  const handleAccessChange = async (level: AccessLevel) => saveChoice('access', level, () => {
-    setAccess(level);
-    useAgentStore.setState((s) => {
-      const existing = s.agents[agent.id];
-      return existing ? { agents: { ...s.agents, [agent.id]: { ...existing, access: level, freeAgentMode: isLegacyFreeAgent(level) || undefined } } } : s;
-    });
+  /** Access and the context window say how a save went, and treat a refusal as unconfirmed (#4285). */
+  const saveNextStartChoice = <T extends string | null>(field: 'access' | 'contextWindow', value: T, previous: T, settle: (value: T, saved: boolean) => void) => saves.save<T>(field, {
+    value,
+    previous,
+    write: (choice) => writeConfig({ [field]: choice }),
+    isSaved: (config, choice) => (config[field] ?? null) === choice,
+    settle: (choice, { saved, current }) => { if (current) settle(choice, saved); },
+    refusedText: () => SAVE_UNCONFIRMED,
+    pendingText: 'Saving…',
+    savedText: 'Saved for the next start.',
+  });
+
+  const handleAccessChange = (level: AccessLevel) => saveNextStartChoice('access', level, access, (choice, saved) => {
+    setAccess(choice);
+    if (saved) patchAgent({ access: choice, freeAgentMode: isLegacyFreeAgent(choice) || undefined });
   });
 
   const handleOrchestratorChange = async (value: string) => {
@@ -452,20 +394,26 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   const [agentModel, setAgentModel] = useState('default');
   const [agentCustomModel, setAgentCustomModel] = useState('');
 
-  const persistModel = async (value: string) => {
-    if (!projectPath) return;
-    await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { model: value });
-    useAgentStore.setState((s) => {
-      const existing = s.agents[agent.id];
-      if (!existing) return s;
-      return {
-        agents: {
-          ...s.agents,
-          [agent.id]: { ...existing, model: value === 'default' ? undefined : value },
-        },
-      };
-    });
+  /** Shows a model id as the dropdown's choice, or as Custom with its text. */
+  const showModel = (id: string) => {
+    setAgentModel(isKnownModel(id) ? id : 'custom');
+    setAgentCustomModel(isKnownModel(id) ? '' : id);
   };
+
+  // The saved id follows the read-back, so what depends on it reads after the write.
+  const saveModel = (value: string) => saves.save<string>('model', {
+    value,
+    previous: savedModel,
+    queue: true,
+    write: (model) => writeConfig({ model }),
+    isSaved: (config, model) => (config.model || 'default') === model,
+    settle: (model, { saved, current }) => {
+      if (saved) patchAgent({ model: model === 'default' ? undefined : model });
+      if (!current) return;
+      setSavedModel(model);
+      showModel(model);
+    },
+  });
 
   // The saved next-start choice (#2660). Main can clear it on a new model or CLI, so it's read back after those.
   const [contextWindow, setContextWindow] = useState<string | undefined>();
@@ -476,9 +424,9 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   useEffect(() => {
     if (!projectPath) return;
     let alive = true;
-    const version = choiceReadVersion.current;
+    const fresh = saves.watch();
     readConfig(projectPath, agent.id).then((c) => {
-      if (!alive || version !== choiceReadVersion.current) return;
+      if (!alive || !fresh('contextWindow')) return;
       setContextWindow(c?.contextWindow);
       setContextWindowNotice(c?.contextWindowNotice);
     }).catch(() => {
@@ -492,40 +440,36 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     let seq = 0;
     const read = () => {
       const request = ++seq;
-      const version = choiceReadVersion.current;
+      const fresh = saves.watch();
       void readConfig(projectPath, agent.id).then(config => {
-        if (!alive || request !== seq || version !== choiceReadVersion.current || !config) return;
-        if (!choiceWrites.current.has(`${choiceOwner}\naccess`) && isAccessLevel(config.access)) setAccess(config.access);
-        if (!choiceWrites.current.has(`${choiceOwner}\ncontextWindow`)) {
+        if (!alive || request !== seq || !config) return;
+        if (fresh('access') && isAccessLevel(config.access)) setAccess(config.access);
+        if (fresh('contextWindow')) {
           setContextWindow(config.contextWindow); setContextWindowNotice(config.contextWindowNotice);
         }
       }).catch(() => { /* telemetry-exempt: retain the last confirmed values on refresh failure. */ });
     };
     const off = window.clubhouse.managed?.onChanged?.(read);
     return () => { alive = false; off?.(); };
-  }, [projectPath, agent.id, choiceOwner]);
-  const handleContextWindowChange = async (value: string | null) => saveChoice('contextWindow', value, () => {
-    setContextWindow(value ?? undefined);
-    setContextWindowNotice(undefined);
+  }, [projectPath, agent.id]);
+  const handleContextWindowChange = (value: string | null) => saveNextStartChoice('contextWindow', value, contextWindow ?? null, (choice, saved) => {
+    setContextWindow(choice ?? undefined);
+    if (saved) setContextWindowNotice(undefined);
   });
 
-  const handleModelChange = async (value: string) => {
+  const handleModelChange = (value: string) => {
     setAgentModel(value);
     if (value === 'custom') {
       // Don't persist yet — wait for custom input
       setAgentCustomModel('');
     } else {
-      setSavedModel(value);
-      await persistModel(value);
+      saveModel(value);
     }
   };
 
-  const handleCustomModelBlur = async () => {
+  const handleCustomModelBlur = () => {
     const trimmed = agentCustomModel.trim();
-    if (trimmed) {
-      setSavedModel(trimmed);
-      await persistModel(trimmed);
-    }
+    if (trimmed) saveModel(trimmed);
   };
 
   // Resolve orchestrator display name
@@ -534,82 +478,19 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   // Resolve capabilities for the agent's orchestrator
   const capabilities = allOrchestrators.find((o) => o.id === agentOrchestrator)?.capabilities;
 
-  // Text edits wait for the save bar. Each keeps what was last loaded or saved,
-  // so Discard can put it back.
-  // Instructions state
-  const [instructions, setInstructions] = useState('');
-  const instructionsValue = useRef('');
-  instructionsValue.current = instructions;
-  const [instructionsBase, setInstructionsBase] = useState('');
-  const [instructionsToken, setInstructionsToken] = useState<string>();
-  const [instructionsSaveError, setInstructionsSaveError] = useState<string>();
-  const [instructionsDirty, setInstructionsDirty] = useState(false);
-  const [instructionsSaving, setInstructionsSaving] = useState(false);
-  const [instructionsLoaded, setInstructionsLoaded] = useState(false);
-  const [instructionsReadError, setInstructionsReadError] = useState<string | null>(null);
-  const [instructionsReadAttempt, setInstructionsReadAttempt] = useState(0);
-  const instructionsGeneration = useRef(0);
-
-  // Permissions state (main agent — stored in .claude/settings.local.json)
-  const [permAllow, setPermAllow] = useState('');
-  const [permDeny, setPermDeny] = useState('');
-  const [permBase, setPermBase] = useState({ allow: '', deny: '' });
-  const [permDirty, setPermDirty] = useState(false);
-  const [permSaving, setPermSaving] = useState(false);
-  const [permLoaded, setPermLoaded] = useState(false);
-  const [permReadError, setPermReadError] = useState(false);
-
   // Access (#2761): the level the agent starts at. A record without one reads as Ask first until its config loads.
   const [executionPolicy, setExecutionPolicy] = useState<ExecutionPolicy>({});
-  const [policySaving, setPolicySaving] = useState(false);
-  const [policyError, setPolicyError] = useState<string | null>(null);
   const [access, setAccess] = useState<AccessLevel>(agent.access ?? 'ask');
 
-  // Quick Agent Defaults state
-  const [qadSystemPrompt, setQadSystemPrompt] = useState('');
-  const [qadAllowedTools, setQadAllowedTools] = useState('');
-  const [qadDefaultModel, setQadDefaultModel] = useState('');
-  const [qadCustomModel, setQadCustomModel] = useState('');
-  const [qadSavedModel, setQadSavedModel] = useState('');
-  // `access` is the level saved in the quick agent defaults; none means quick agents start at this agent's level.
-  // `freeAgentMode` alone is a legacy save, kept as is unless the picker changes it.
-  const [qadBase, setQadBase] = useState<{ systemPrompt: string; allowedTools: string; savedModel: string; access?: AccessLevel; freeAgentMode?: boolean }>({ systemPrompt: '', allowedTools: '', savedModel: '' });
-
-  // Split the raw persisted model ids into dropdown selection + custom text box.
+  // Split the saved agent model into dropdown selection + custom text box.
   // Deliberately gated on `modelOptionsLoading` and re-run when MODEL_OPTIONS
   // arrives, so a known id is never transiently latched as "Custom...".
   useEffect(() => {
     if (modelOptionsLoading) return;
-    if (isKnownModel(savedModel)) {
-      setAgentModel(savedModel);
-      setAgentCustomModel('');
-    } else {
-      setAgentModel('custom');
-      setAgentCustomModel(savedModel);
-    }
-    if (qadSavedModel && !isKnownModel(qadSavedModel)) {
-      setQadDefaultModel('custom');
-      setQadCustomModel(qadSavedModel);
-    } else {
-      setQadDefaultModel(qadSavedModel);
-      setQadCustomModel('');
-    }
+    showModel(savedModel);
     // Intentionally keyed on the option list identity rather than isKnownModel,
     // which is re-created every render.
-  }, [savedModel, qadSavedModel, modelOptionsLoading, MODEL_OPTIONS]);
-  // A level picked here; null keeps what the defaults saved.
-  const [qadAccess, setQadAccess] = useState<AccessLevel | null>(null);
-  // With no level saved, quick agents start at the app's Default access (#2761).
-  const defaultAccess = useDefaultAccess();
-  const [qadDirty, setQadDirty] = useState(false);
-  const [qadSaving, setQadSaving] = useState(false);
-  const [qadLoaded, setQadLoaded] = useState(false);
-
-  // MCP catalog state for per-agent wrapper MCPs
-  const [mcpCatalog, setMcpCatalog] = useState<McpCatalogEntry[]>([]);
-  const [agentMcpIds, setAgentMcpIds] = useState<string[]>([]);
-  const [agentMcpConfigs, setAgentMcpConfigs] = useState<Record<string, Record<string, string>>>({});
-  const [mcpLoaded, setMcpLoaded] = useState(false);
+  }, [savedModel, modelOptionsLoading, MODEL_OPTIONS]);
 
   // The persona an unmanaged agent that couldn't switch still names (#2901):
   // General › Setup says so beside the offer to switch.
@@ -620,14 +501,9 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   const [chatFlagEnabled, setChatFlagEnabled] = useState(false);
   const [runtimeMode, setRuntimeMode] = useState<AgentRuntimeMode | ''>('');
   const runtimeTarget = JSON.stringify([projectPath, agent.id]);
-  const runtimeRequest = useRef({ target: runtimeTarget, epoch: 0, pending: false });
-  if (runtimeRequest.current.target !== runtimeTarget) runtimeRequest.current = { target: runtimeTarget, epoch: 0, pending: false };
-  const [runtimeSaving, setRuntimeSaving] = useState(false);
-  const [runtimeSaveFailed, setRuntimeSaveFailed] = useState(false);
   const [runtimeLoadedTarget, setRuntimeLoadedTarget] = useState('');
   const [runtimeLoadFailed, setRuntimeLoadFailed] = useState(false);
   const [runtimeLoadAttempt, setRuntimeLoadAttempt] = useState(0);
-
 
   useEffect(() => {
     let cancelled = false;
@@ -642,236 +518,84 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   useEffect(() => {
     if (!projectPath) return;
     let cancelled = false;
-    const request = runtimeRequest.current;
-    const epoch = request.epoch;
-    setRuntimeSaving(false); setRuntimeSaveFailed(false); setRuntimeLoadedTarget(''); setRuntimeLoadFailed(false);
+    const fresh = saves.watch();
+    setRuntimeLoadedTarget(''); setRuntimeLoadFailed(false);
     (async () => {
       try {
         const config = await readConfig(projectPath, agent.id);
-        if (cancelled || request !== runtimeRequest.current) return;
+        if (cancelled) return;
         setAgentPersona(config?.persona ?? '');
-        if (request.epoch === epoch) setRuntimeMode(config?.runtimeMode ?? '');
+        if (fresh('runtimeMode')) setRuntimeMode(config?.runtimeMode ?? '');
         setRuntimeLoadedTarget(runtimeTarget);
       } catch {
         // telemetry-exempt: do not offer an unknown rollback value after a failed read.
-        if (!cancelled && request === runtimeRequest.current) setRuntimeLoadFailed(true);
+        if (!cancelled) setRuntimeLoadFailed(true);
       }
     })();
-    return () => { cancelled = true; request.epoch++; };
+    return () => { cancelled = true; };
   }, [projectPath, agent.id, runtimeLoadAttempt]);
 
-  const handleRuntimeModeChange = async (value: AgentRuntimeMode | '') => {
-    const request = runtimeRequest.current;
-    if (!projectPath || isRunning || request.pending || runtimeLoadedTarget !== runtimeTarget) return;
-    const epoch = ++request.epoch;
-    request.pending = true;
-    const previous = runtimeMode;
-    setRuntimeSaving(true); setRuntimeSaveFailed(false); setRuntimeMode(value);
-    const current = () => runtimeRequest.current === request && request.epoch === epoch;
-    try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { runtimeMode: value === '' ? null : value });
-    } catch {
-      // telemetry-exempt: fixed visible failure, with the previous choice restored.
-      if (current()) { setRuntimeMode(previous); setRuntimeSaveFailed(true); }
-    } finally {
-      request.pending = false;
-      if (current()) setRuntimeSaving(false);
-    }
+  const handleRuntimeModeChange = (value: AgentRuntimeMode | '') => {
+    if (isRunning || runtimeLoadedTarget !== runtimeTarget) return;
+    saves.save<AgentRuntimeMode | ''>('runtimeMode', {
+      value,
+      previous: runtimeMode,
+      show: () => setRuntimeMode(value),
+      write: (mode) => writeConfig({ runtimeMode: mode === '' ? null : mode }),
+      isSaved: (config, mode) => (config.runtimeMode ?? '') === mode,
+      settle: (mode, { current }) => { if (current) setRuntimeMode(mode); },
+    });
   };
 
   // Refresh all explicitly re-reads the saved choices too.
 
-  const handleRefreshAll = () => {
-    setRefreshKey((k) => k + 1);
-    setInstructionsDirty(false);
-    setPermDirty(false);
-    setQadDirty(false);
-  };
+  // A draft keeps its edits until the new read arrives.
+  const handleRefreshAll = () => setRefreshKey((k) => k + 1);
 
-  // Load quick agent defaults and agent model from config
+  // Text edits wait for the save bar. Each is a draft over what was last read or
+  // confirmed, and belongs to what it edits (#4352).
+  const quick = useQuickDefaults({
+    projectPath, agentId: agent.id, refreshKey, readConfig, writeConfig,
+    models: MODEL_OPTIONS, modelsLoading: modelOptionsLoading,
+  });
+
+  // Load the saved model, execution policy and Access
   useEffect(() => {
     if (!projectPath) return;
     let alive = true;
-    const version = choiceReadVersion.current;
+    const fresh = saves.watch();
     (async () => {
       try {
         const config = await readConfig(projectPath, agent.id);
         if (!alive) return;
-        const defaults = config?.quickAgentDefaults;
-        if (defaults) {
-          const base = {
-            systemPrompt: defaults.systemPrompt || '',
-            allowedTools: (defaults.allowedTools || []).join('\n'),
-            savedModel: defaults.defaultModel || '',
-            access: defaults.access,
-            freeAgentMode: defaults.freeAgentMode,
-          };
-          setQadSystemPrompt(base.systemPrompt);
-          setQadAllowedTools(base.allowedTools);
-          setQadSavedModel(base.savedModel);
-          setQadAccess(null);
-          setQadBase(base);
-        }
-        setQadDirty(false);
         // Sync agent model from disk — disk is the source of truth. Classification
         // into known-vs-custom is left to the effect that waits on MODEL_OPTIONS.
-        setSavedModel(config?.model || 'default');
-        setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
-        if (version === choiceReadVersion.current && !choiceWrites.current.has(`${choiceOwner}\naccess`)) setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
-        setQadLoaded(true);
+        if (fresh('model')) setSavedModel(config?.model || 'default');
+        if (fresh('executionPolicy')) setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
+        if (fresh('access')) setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
       } catch {
-        if (alive) setQadLoaded(true);
+        // telemetry-exempt: the rows keep what they show; saving still validates in main.
       }
     })();
     return () => { alive = false; };
-  }, [projectPath, agent.id, refreshKey, choiceOwner]);
+  }, [projectPath, agent.id, refreshKey, quick.readAttempt]);
 
-  // Load MCP catalog and agent's current MCP state
-  useEffect(() => {
-    if (!projectPath) return;
-    (async () => {
-      try {
-        const [catalog, config] = await Promise.all([
-          window.clubhouse.project.readMcpCatalog(projectPath),
-          readConfig(projectPath, agent.id),
-        ]);
-        setMcpCatalog(catalog || []);
-        setAgentMcpIds(config?.mcpIds || []);
-        setAgentMcpConfigs(config?.mcpConfigs || {});
-        setMcpLoaded(true);
-      } catch {
-        setMcpLoaded(true);
-      }
-    })();
-  }, [projectPath, agent.id, refreshKey]);
+  const wrapper = useLaunchWrapper({ projectPath, agentId: agent.id, refreshKey, readConfig, writeConfig, saves });
 
-  const handleToggleMcp = async (id: string) => {
-    if (!projectPath) return;
-    const next = agentMcpIds.includes(id)
-      ? agentMcpIds.filter((m) => m !== id)
-      : [...agentMcpIds, id];
-    setAgentMcpIds(next);
-    await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, {
-      mcpIds: next.length > 0 ? next : null,
+  const handleExecutionPolicyChange = (patch: Pick<DurableConfigUpdates, 'sandbox' | 'approvalPolicy'>) => {
+    const keys = Object.keys(patch) as (keyof ExecutionPolicy)[];
+    saves.save<ExecutionPolicy>('executionPolicy', {
+      value: { ...executionPolicy, ...Object.fromEntries(keys.map((k) => [k, patch[k] ?? undefined])) },
+      previous: executionPolicy,
+      write: () => writeConfig(patch),
+      isSaved: (config, policy) => keys.every((k) => (config[k] ?? undefined) === policy[k]),
+      settle: (policy, { current }) => { if (current) setExecutionPolicy(policy); },
+      refusedText: (error) => (error instanceof Error ? error.message : 'Could not save the execution policy.'),
     });
   };
 
-  const handleMcpConfigChange = async (mcpId: string, flag: string, value: string) => {
-    if (!projectPath) return;
-    const entry = { ...agentMcpConfigs[mcpId] };
-    if (value) {
-      entry[flag] = value;
-    } else {
-      delete entry[flag];
-    }
-    const next = { ...agentMcpConfigs };
-    if (Object.keys(entry).length > 0) {
-      next[mcpId] = entry;
-    } else {
-      delete next[mcpId];
-    }
-    setAgentMcpConfigs(next);
-    try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, {
-        mcpConfigs: Object.keys(next).length > 0 ? next : null,
-      });
-    } catch {
-      setAgentMcpConfigs(agentMcpConfigs);
-    }
-  };
-
-  // Bind the literal editor to this selected agent and its effective provider.
-  useEffect(() => {
-    const readPath = worktreePath || projectPath;
-    if (!readPath || !projectPath) return;
-    let current = true;
-    ++instructionsGeneration.current; setInstructionsSaving(false);
-    setInstructionsToken(undefined); setInstructionsSaveError(undefined);
-    setInstructionsLoaded(false); setInstructionsReadError(null); setInstructions(''); setInstructionsBase(''); setInstructionsDirty(false);
-    (async () => {
-      try {
-        const content = await (isDispatcherAgent(agent)
-          ? window.clubhouse.agentSettings.readInstructions(readPath, projectPath)
-          : window.clubhouse.agentSettings.readInstructions(readPath, projectPath, agent.id));
-        if (!current) return;
-        if (!isLocalInstructionsView(content)) throw new Error('Unsupported instructions read.');
-        setInstructionsToken(content.token);
-        setInstructions(content.text); setInstructionsBase(content.text);
-        setInstructionsLoaded(true); setInstructionsDirty(false);
-      } catch (error) {
-        // telemetry-exempt: read failure is shown inline and cannot enable an empty-file edit.
-        if (current) { setInstructionsReadError(error instanceof Error ? error.message : 'Read failed.'); setInstructionsLoaded(true); }
-      }
-    })();
-    return () => { current = false; ++instructionsGeneration.current; };
-  }, [worktreePath, projectPath, agent.id, agentOrchestrator, refreshKey, instructionsReadAttempt]);
-
-  // Missing rules are empty; a failed read never enables an empty edit.
-  useEffect(() => {
-    const readPath = worktreePath || projectPath;
-    let current = true; setPermLoaded(false); setPermReadError(false); setPermDirty(false);
-    if (!readPath) return;
-    window.clubhouse.agentSettings.readPermissions(readPath, projectPath).then(perms => {
-      if (!current) return;
-      const base = { allow: (perms.allow || []).join('\n'), deny: (perms.deny || []).join('\n') };
-      setPermAllow(base.allow); setPermDeny(base.deny); setPermBase(base); setPermLoaded(true);
-    }).catch(() => {
-      // telemetry-exempt: unavailable state shown inline, without settings file details.
-      if (current) setPermReadError(true);
-    });
-    return () => { current = false; };
-  }, [worktreePath, projectPath, refreshKey]);
-
-  const handleSaveInstructions = async () => {
-    const writePath = worktreePath || projectPath;
-    if (!writePath || !projectPath) return;
-    if (!instructionsLoaded || instructionsReadError || !instructionsToken) throw new Error('Read instructions successfully before saving.');
-    const generation = instructionsGeneration.current;
-    setInstructionsSaving(true);
-    try {
-      const result = await window.clubhouse.agentSettings.saveInstructions(instructionsToken, instructions).catch(() => {
-        // telemetry-exempt: a lost IPC response cannot confirm whether the native effect happened.
-        return { status: 'unknown' as const };
-      });
-      if (generation !== instructionsGeneration.current) return;
-      if (result.status !== 'saved') {
-        setInstructionsToken(undefined);
-        const message = result.status === 'unknown'
-          ? 'The instructions outcome is unknown. Your draft is still here. Read current instructions before choosing again.'
-          : result.status === 'directory_created'
-            ? 'A directory was created, but instructions were not written. Your draft is still here. Read current instructions before choosing again.'
-            : 'Instructions were not saved. Your draft is still here. Read current instructions before choosing again.';
-        setInstructionsSaveError(message);
-        throw new Error(message);
-      }
-      setInstructionsToken(result.view.token); setInstructionsSaveError(undefined);
-      setInstructionsBase(result.view.text);
-      setInstructionsDirty(instructionsValue.current !== result.view.text);
-    } finally {
-      if (generation === instructionsGeneration.current) setInstructionsSaving(false);
-    }
-  };
-
-  const handleSavePermissions = async () => {
-    const writePath = worktreePath || projectPath;
-    if (!writePath || !permLoaded || permReadError) return;
-    setPermSaving(true);
-    const permissions = permissionRulesFromLines(permAllow, permDeny);
-    try {
-      await window.clubhouse.agentSettings.savePermissions(writePath, permissions, projectPath);
-      setPermBase({ allow: permAllow, deny: permDeny });
-      setPermDirty(false);
-    } finally {
-      setPermSaving(false);
-    }
-  };
-
-  const handleOpenAgentRoot = () => {
-    const rootPath = worktreePath || projectPath;
-    if (rootPath) {
-      window.clubhouse.file.showInFolder(rootPath);
-    }
-  };
+  const instructions = useInstructionsSettings({ agent, orchestrator: agentOrchestrator, worktreePath, projectPath, refreshKey });
+  const permissions = usePermissionRules({ worktreePath, projectPath, refreshKey });
 
   // Resolve file/dir labels from orchestrator conventions
   const conventions = orchestratorInfo?.conventions;
@@ -885,34 +609,6 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   const skillsPathLabel = conventions ? `${skillsFolderOf(conventions)}/` : '.claude/skills/';
   const mcpPathLabel = conventions?.mcpConfigFile || '.mcp.json';
   const permissionsPathLabel = conventions?.permissionRules === false ? 'Not supported by this CLI' : conventions ? `${conventions.configDir}/${conventions.localSettingsFile}` : '.claude/settings.local.json';
-
-  const handleSaveQad = async () => {
-    if (!projectPath) return;
-    setQadSaving(true);
-    const defaults: QuickAgentDefaults = {};
-    if (qadSystemPrompt.trim()) defaults.systemPrompt = qadSystemPrompt.trim();
-    const tools = qadAllowedTools.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (tools.length > 0) defaults.allowedTools = tools;
-    const resolvedQadModel = qadDefaultModel === 'custom' ? qadCustomModel.trim() : qadDefaultModel;
-    if (resolvedQadModel && resolvedQadModel !== 'default') defaults.defaultModel = resolvedQadModel;
-    const qadSaved = qadAccess !== null ? { access: qadAccess, freeAgentMode: isLegacyFreeAgent(qadAccess) } : { access: qadBase.access, freeAgentMode: qadBase.freeAgentMode };
-    if (qadSaved.access) defaults.access = qadSaved.access;
-    if (qadSaved.freeAgentMode) defaults.freeAgentMode = true;
-    try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { quickAgentDefaults: defaults });
-      setQadBase({
-        systemPrompt: qadSystemPrompt,
-        allowedTools: qadAllowedTools,
-        savedModel: resolvedQadModel && resolvedQadModel !== 'default' ? resolvedQadModel : '',
-        access: qadSaved.access,
-        freeAgentMode: qadSaved.freeAgentMode || undefined,
-      });
-      setQadAccess(null);
-      setQadDirty(false);
-    } finally {
-      setQadSaving(false);
-    }
-  };
 
   // ── One save bar ───────────────────────────────────────────────
   //
@@ -939,27 +635,27 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   /** What the bar saves and discards, in page order. */
   const barItems: BarItem[] = [];
-  if (instructionsDirty) barItems.push({ key: 'instructions', name: 'instructions', save: handleSaveInstructions, discard: () => discardInstructions() });
+  if (instructions.dirty) barItems.push({ key: 'instructions', name: 'instructions', save: instructions.save, discard: instructions.discard });
   if (sectionDirty.mcp) barItems.push({ key: 'mcp', name: 'MCP servers', save: () => sectionHandles.current.mcp?.save() ?? Promise.resolve(), discard: () => sectionHandles.current.mcp?.discard() });
-  if (permDirty) barItems.push({ key: 'permissions', name: 'permissions', save: handleSavePermissions, discard: () => discardPermissions() });
-  if (qadDirty) barItems.push({ key: 'quick', name: 'quick agent defaults', save: handleSaveQad, discard: () => discardQad() });
+  if (permissions.dirty) barItems.push({ key: 'permissions', name: 'permissions', save: permissions.save, discard: permissions.discard });
+  if (quick.dirty) barItems.push({ key: 'quick', name: 'quick agent defaults', save: quick.save, discard: quick.discard });
 
   const dirtyPages = useMemo(() => {
     const dirty = new Set<AgentSettingsPage>();
-    if (instructionsDirty) dirty.add('instructions');
+    if (instructions.dirty) dirty.add('instructions');
     if (sectionDirty.skills) dirty.add('skills');
     if (sectionDirty.mcp) dirty.add('mcp');
-    if (permDirty) dirty.add('permissions');
-    if (qadDirty) dirty.add('quick');
+    if (permissions.dirty) dirty.add('permissions');
+    if (quick.dirty) dirty.add('quick');
     return AGENT_SETTINGS_PAGES.map((p) => p.page).filter((p) => dirty.has(p));
-  }, [sectionDirty, instructionsDirty, permDirty, qadDirty]);
+  }, [sectionDirty, instructions.dirty, permissions.dirty, quick.dirty]);
 
   useEffect(() => {
     setDirtyPages(dirtyPages);
   }, [dirtyPages, setDirtyPages]);
 
   const [savingAll, setSavingAll] = useState(false);
-  const saving = savingAll || instructionsSaving || permSaving || qadSaving;
+  const saving = savingAll || instructions.saving || permissions.saving || quick.saving;
 
   /** Saves every item; one failure doesn't stop the rest, and the toast says which saved. */
   const handleSaveAll = async () => {
@@ -984,30 +680,6 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
         'error',
       );
     }
-  };
-
-  const discardInstructions = () => {
-    setInstructions(instructionsBase);
-    setInstructionsDirty(false);
-  };
-  const discardPermissions = () => {
-    setPermAllow(permBase.allow);
-    setPermDeny(permBase.deny);
-    setPermDirty(false);
-  };
-  const discardQad = () => {
-    setQadSystemPrompt(qadBase.systemPrompt);
-    setQadAllowedTools(qadBase.allowedTools);
-    setQadAccess(null);
-    setQadSavedModel(qadBase.savedModel);
-    if (qadBase.savedModel && !isKnownModel(qadBase.savedModel)) {
-      setQadDefaultModel('custom');
-      setQadCustomModel(qadBase.savedModel);
-    } else {
-      setQadDefaultModel(qadBase.savedModel);
-      setQadCustomModel('');
-    }
-    setQadDirty(false);
   };
 
   const handleDiscard = () => {
@@ -1066,13 +738,6 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     </div>
   );
 
-  // What the quick agent picker shows: a level picked here, else the saved one, else the app's Default access,
-  // which quick agents start at when nothing is saved. A legacy save with only the flag on starts at the old
-  // mode's level: this agent's, when it is on too (main read it with the same mode), else Auto as the shared
-  // reading has it.
-  const qadLegacyOn: AccessLevel = isLegacyFreeAgent(access) ? access : 'auto';
-  const qadNotSet = qadAccess === null && qadBase.access === undefined && qadBase.freeAgentMode === undefined;
-  const qadShown: AccessLevel = qadAccess ?? qadBase.access ?? (qadBase.freeAgentMode ? qadLegacyOn : qadBase.freeAgentMode === false ? 'ask' : defaultAccess);
   // The levels offered are the runtime's when one is saved; with the provider default, either runtime's.
   const accessRuntime: AccessRuntime | undefined = chatFlagEnabled && runtimeMode ? runtimeMode : undefined;
 
@@ -1130,6 +795,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           ))}
           <option value="custom">Custom...</option>
         </select>
+        {saveError('model')}
       </Field>
       {isManagedAgent && projectPath && (
         <ManagedEffortField projectPath={projectPath} agentId={agent.id} orchestrator={agentOrchestrator} model={savedModel} />
@@ -1145,12 +811,12 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             id="agent-settings-context"
             options={contextOptions}
             value={contextWindow}
-            disabled={statusFor('contextWindow')?.pending}
+            disabled={saves.status('contextWindow')?.pending}
             className={selectClass}
             onChange={(v) => void handleContextWindowChange(v)}
           />
         )}
-        {statusFor('contextWindow') && <p role="status" className="mt-1">{statusFor('contextWindow')!.text}</p>}
+        {saves.status('contextWindow') && <p role="status" className="mt-1">{saves.status('contextWindow')!.text}</p>}
         {contextWindowNotice && <p className="text-ctp-subtext0 mt-1" data-testid="agent-settings-context-notice">{contextWindowNotice}</p>}
       </Field>
       {chatFlagEnabled && (
@@ -1160,7 +826,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             aria-label="View"
             value={runtimeMode}
             onChange={(e) => handleRuntimeModeChange(e.target.value as AgentRuntimeMode | '')}
-            disabled={isRunning || runtimeSaving || runtimeLoadedTarget !== runtimeTarget}
+            disabled={isRunning || saves.status('runtimeMode')?.pending || runtimeLoadedTarget !== runtimeTarget}
             title={stopFirst}
             className={selectClass}
           >
@@ -1169,7 +835,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             <option value="terminal">Terminal</option>
           </select>
           {runtimeLoadFailed && <p role="alert" className="text-ctp-error mt-1">Couldn't load the saved view. <button type="button" onClick={() => setRuntimeLoadAttempt((n) => n + 1)}>Retry loading view</button></p>}
-          {runtimeSaveFailed && <p role="alert" className="text-ctp-error mt-1">Couldn't save that setting, so it wasn't changed. Try again.</p>}
+          {saveError('runtimeMode')}
         </Field>
       )}
       {chatFlagEnabled && projectPath && !isRemoteProjectId(agent.projectId) && (
@@ -1189,24 +855,16 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           onChange={(level) => void handleAccessChange(level)}
           providerId={agentOrchestrator}
           runtime={accessRuntime}
-          disabled={lockedWhileRunning || !permissionsSupported || statusFor('access')?.pending}
+          disabled={lockedWhileRunning || !permissionsSupported || saves.status('access')?.pending}
           className={selectClass}
         />
         {isRunning && chatView && <p className="mt-1">Current session: {chatView.level ? accessLabel(chatView.level) : 'Unknown'}. Saved default: {accessLabel(access)}.</p>}
-        {statusFor('access') && <p role="status" className="mt-1">{statusFor('access')!.text}</p>}
+        {saves.status('access') && <p role="status" className="mt-1">{saves.status('access')!.text}</p>}
       </Field>
       <ExecutionPolicyFields value={executionPolicy} provider={agentOrchestrator} runtime={chatFlagEnabled ? accessRuntime : 'terminal'} version={chatView?.provider === agentOrchestrator ? chatView.cliVersion ?? undefined : undefined}
-        disabled={lockedWhileRunning || policySaving || isRemoteProjectId(agent.projectId)} className={selectClass}
-        onChange={(patch) => {
-          if (!projectPath) return;
-          setPolicySaving(true);
-          setPolicyError(null);
-          void window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, patch).then(() => {
-            setExecutionPolicy((old) => ({ ...old, ...Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, v ?? undefined])) }));
-          }).catch((error: unknown) => setPolicyError(error instanceof Error ? error.message : 'Could not save the execution policy.'))
-            .finally(() => setPolicySaving(false));
-        }} />
-      {policyError && <p role="alert" className="text-ctp-error">{policyError}</p>}
+        disabled={lockedWhileRunning || saves.status('executionPolicy')?.pending || isRemoteProjectId(agent.projectId)} className={selectClass}
+        onChange={handleExecutionPolicyChange} />
+      {saveError('executionPolicy')}
     </>
   );
 
@@ -1225,6 +883,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           spellCheck={false}
           className={`${inputClass} w-60`}
         />
+        {saveError('name')}
       </Field>
       <Field label="Color">
         <div role="radiogroup" aria-label="Color" className="flex gap-2">
@@ -1244,23 +903,24 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             />
           ))}
         </div>
+        {saveError('color')}
       </Field>
       <Field label="Icon" help="An image or emoji in place of the initials.">
         <div className="relative flex items-center gap-2">
           <AgentAvatar agent={agent} size="xs" iconUrl={iconDataUrl} />
-          <Button onClick={handlePickIcon} disabled={isRunning}>
+          <Button onClick={handlePickIcon} disabled={isRunning || saves.status('icon')?.pending}>
             Choose image…
           </Button>
           <Button
             kind="quiet"
             ref={emojiButtonRef}
             onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-            disabled={isRunning}
+            disabled={isRunning || saves.status('icon')?.pending}
           >
             Emoji…
           </Button>
           {((agent.icon && iconDataUrl) || agent.emoji) && !isRunning && (
-            <Button kind="quiet" onClick={agent.emoji ? handleRemoveEmoji : handleRemoveIcon}>
+            <Button kind="quiet" onClick={agent.emoji ? handleRemoveEmoji : handleRemoveIcon} disabled={saves.status('icon')?.pending}>
               Remove
             </Button>
           )}
@@ -1270,6 +930,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
             </div>
           )}
         </div>
+        {saveError('icon')}
       </Field>
 
       {!isManagedAgent && runtimeFields}
@@ -1296,26 +957,13 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     </>
   );
 
-  const instructionsEditor = instructionsLoaded && (
-    <>
-      {instructionsSaveError && <div className="mb-2 text-xs text-ctp-error"><p role="alert">{instructionsSaveError}</p><Button kind="quiet" onClick={() => setInstructionsReadAttempt(value => value + 1)}>Read current instructions</Button></div>}
-      {instructionsReadError && <div className="mb-2 text-xs text-ctp-error"><p role="alert">Could not read instructions: {instructionsReadError}</p><Button kind="quiet" onClick={() => setInstructionsReadAttempt(value => value + 1)}>Read instructions again</Button></div>}
-      <InstructionEditor
-        id="agent-settings-instructions"
-        label="Instructions"
-        value={instructions}
-        onChange={(text) => { if (!instructionsReadError && !isRunning) { setInstructions(text); setInstructionsDirty(true); } }}
-        disabled={isRunning || instructionsReadError !== null}
-      />
-      <div className="flex items-center gap-2 mt-2 text-xs text-ctp-overlay1 min-w-0">
-        <span className="flex-shrink-0">{worktreePath && worktreePath !== projectPath ? 'Written to the selected agent folder at' : 'Written to the shared project root at'}</span>
-        <span className="font-mono text-ctp-subtext1 truncate">{relativeWorktree}</span>
-        <Button kind="quiet" onClick={handleOpenAgentRoot} className="ml-auto">
-          Open in Finder
-        </Button>
-      </div>
-      <p className="mt-1 text-xs text-ctp-overlay1">Agents using this folder share this instructions file.</p>
-    </>
+  const instructionsEditor = (
+    <InstructionsPage
+      instructions={instructions}
+      disabled={isRunning}
+      ownFolder={!!worktreePath && worktreePath !== projectPath}
+      folderLabel={relativeWorktree}
+    />
   );
 
   const skillsSection = (
@@ -1353,125 +1001,25 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
         onRegisterSave={sectionCallbacks.mcpRegister}
         onCountChange={sectionCallbacks.mcpCount}
       />}
-      {mcpLoaded && mcpCatalog.length > 0 && (
-        <div data-testid="agent-settings-launch-wrapper">
-          <SectionHeading title="Launch wrapper" />
-          <p className="text-xs text-ctp-overlay1 mb-2">
-            Servers the launch wrapper adds when this agent starts. Expand one to set its parameters.
-          </p>
-          {mcpCatalog.map((entry) => (
-            <McpConfigRow
-              key={entry.id}
-              entry={{ ...entry, state: 'stable' as const }}
-              checked={agentMcpIds.includes(entry.id)}
-              configs={agentMcpConfigs[entry.id] || {}}
-              disabled={isRunning}
-              onToggle={() => handleToggleMcp(entry.id)}
-              onConfigChange={(flag, value) => handleMcpConfigChange(entry.id, flag, value)}
-            />
-          ))}
-        </div>
-      )}
+      <LaunchWrapperSection wrapper={wrapper} disabled={isRunning} />
     </>
   );
 
-  const permissionsEditor = conventions?.permissionRules === false ? (
-    <p>Allow and deny rules are not supported by this CLI. Use its native access controls.</p>
-  ) : permReadError ? <p role="alert">Permission rules are unavailable. Check the settings file and file access, then refresh before editing.</p> : permLoaded && (
-    <div className="mt-1.5">
-      <FieldLabel htmlFor="agent-settings-perm-allow">Allowed tools, one per line</FieldLabel>
-      <textarea
-        id="agent-settings-perm-allow"
-        value={permAllow}
-        onChange={(e) => { setPermAllow(e.target.value); setPermDirty(true); }}
-        disabled={isRunning}
-        placeholder={'Bash(git checkout:*)\nBash(git pull:*)\nBash(npm run:*)'}
-        className={`${textareaClass} h-[104px]`}
-        spellCheck={false}
-      />
-      <div className="h-3.5" />
-      <FieldLabel htmlFor="agent-settings-perm-deny">Denied tools, one per line</FieldLabel>
-      <textarea
-        id="agent-settings-perm-deny"
-        value={permDeny}
-        onChange={(e) => { setPermDeny(e.target.value); setPermDirty(true); }}
-        disabled={isRunning}
-        placeholder={'WebFetch\nBash(curl *)\nRead(./.env)'}
-        className={`${textareaClass} h-[82px]`}
-        spellCheck={false}
-      />
-    </div>
+  const permissionsEditor = (
+    <PermissionsPage supported={conventions?.permissionRules !== false} permissions={permissions} disabled={isRunning} />
   );
 
-  const quickDefaults = qadLoaded && (
-    <>
-      <p className="text-xs text-ctp-overlay1 mb-3">Used for quick runs launched from the desktop with {agent.name} selected as their parent. Helpers use their helper template and orchestration settings instead. Actions have their own launch settings. Remote quick runs may use only some of these defaults.</p>
-      <Field label="Model" htmlFor="agent-settings-qad-model">
-        {qadDefaultModel === 'custom' && (
-          <input
-            type="text"
-            aria-label="Custom quick agent model"
-            value={qadCustomModel}
-            onChange={(e) => { setQadCustomModel(e.target.value); setQadDirty(true); }}
-            placeholder="e.g. claude-opus-4-6"
-            disabled={isRunning}
-            spellCheck={false}
-            className={`${inputClass} w-44`}
-          />
-        )}
-        <select
-          id="agent-settings-qad-model"
-          value={qadDefaultModel}
-          onChange={(e) => { setQadDefaultModel(e.target.value); setQadDirty(true); }}
-          disabled={isRunning}
-          className={selectClass}
-        >
-          {MODEL_OPTIONS.map((opt) => (
-            <option key={opt.id} value={opt.id}>{opt.label}</option>
-          ))}
-          <option value="custom">Custom...</option>
-        </select>
-      </Field>
-      <Field
-        label="Access"
-        htmlFor="agent-settings-qad-access"
-        help={!permissionsSupported ? `Set by ${orchestratorName}.`
-          : qadNotSet ? `Not set, so quick agents start at the app's Default access. ${accessHelp(qadShown)}`
-            : `Quick agents start at this level. ${accessHelp(qadShown)}`}
-      >
-        <AccessSelect
-          id="agent-settings-qad-access"
-          aria-label="Quick agent access"
-          value={qadShown}
-          onChange={(level) => { setQadAccess(level); setQadDirty(true); }}
-          providerId={agentOrchestrator}
-          disabled={isRunning || !permissionsSupported}
-          className={selectClass}
-        />
-      </Field>
-      <div className="h-2.5" />
-      <FieldLabel htmlFor="agent-settings-qad-prompt">Extra instructions</FieldLabel>
-      <textarea
-        id="agent-settings-qad-prompt"
-        value={qadSystemPrompt}
-        onChange={(e) => { setQadSystemPrompt(e.target.value); setQadDirty(true); }}
-        disabled={isRunning}
-        placeholder="Extra instructions for desktop quick runs with this agent as parent"
-        className={`${textareaClass} h-[88px]`}
-        spellCheck={false}
-      />
-      <div className="h-3.5" />
-      <FieldLabel htmlFor="agent-settings-qad-tools">Allowed tools, one per line</FieldLabel>
-      <textarea
-        id="agent-settings-qad-tools"
-        value={qadAllowedTools}
-        onChange={(e) => { setQadAllowedTools(e.target.value); setQadDirty(true); }}
-        disabled={isRunning}
-        placeholder={'Bash(npm test:*)\nEdit\nWrite'}
-        className={`${textareaClass} h-[82px]`}
-        spellCheck={false}
-      />
-    </>
+  const quickDefaults = (
+    <QuickDefaultsPage
+      quick={quick}
+      agentName={agent.name}
+      agentAccess={access}
+      providerId={agentOrchestrator}
+      cliName={orchestratorName}
+      permissionsSupported={permissionsSupported}
+      models={MODEL_OPTIONS}
+      disabled={isRunning}
+    />
   );
 
   // Orchestration (#2232): saved by its own controls, like the Orchestration card.

@@ -10,7 +10,7 @@ import { remoteFederationController } from '../dispatcher-federation';
 import { getSatellite } from '../annex-client';
 import { getIdentity } from '../annex-identity';
 import { forwardPreparedAgentCall, getDelivery, isNetworkComputer } from '../annex-agent-calls';
-import { getConnectionDirection } from '../connection-grants-store';
+import { connectionAuthority } from '../connection-grants-store';
 import type { StepContext } from './engine';
 
 export function canonicalActionReference(id: string): string {
@@ -36,7 +36,7 @@ export function remoteMessageRefusal(sender: string, target: string): string | n
   if (!satellite || satellite.state !== 'connected' || !satellite.snapshot) return 'The target computer is offline. Reconnect it before starting this Action; already queued Annex deliveries remain durable.';
   if (remoteFederationController(machine)?.agentId === agentId || (satellite.snapshot as unknown as SatelliteSnapshot).dispatcher?.agent?.id === agentId) return 'Remote Dispatcher targets are unavailable for Actions.';
   if (!remoteActionAgent(target)) return 'The remote target is unknown or is not an ordinary durable agent.';
-  const direction = getConnectionDirection({ agentId: sender }, { agentId, machineId: machine });
+  const direction = connectionAuthority({ agentId: sender }, { agentId, machineId: machine });
   if (!direction || (!direction.link && !direction.cardLink && !activeAgentLinks(direction).length)) return 'This Action needs an active connection from its owner to the remote agent.';
   if (direction.disabledTools.includes('send_message')) return 'Enable send_message on the owner’s connection to the remote agent.';
   return null;

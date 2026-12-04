@@ -1,7 +1,7 @@
 /** Windows shared logic only: no native adapter, platform admission, or privilege adjustment. */
 import { createHash } from 'crypto';
 import { win32 as path } from 'path';
-import { ANNEX_FILE_LIMITS } from '../../shared/annex-files';
+import { ANNEX_FILE_LIMITS, WINDOWS_METADATA_RESTORE_FIELDS, WINDOWS_METADATA_RESTORE_MISMATCH, windowsSecurityControlDiff, type WindowsMetadataRestoreField } from '../../shared/annex-files';
 import { RemoteFileError } from './annex-file-identity';
 import type { StagedSaveMetadataBackend } from './staged-save-metadata';
 
@@ -15,6 +15,10 @@ export interface WindowsSaveStat {
 }
 export interface WindowsSaveSecurity {
   owner: Buffer; group: Buffer; dacl: Buffer | null; sacl: Buffer | null; control: number; saclVisible: boolean;
+}
+export function windowsAbsentDaclError(error: unknown): boolean {
+  const native = error as NodeJS.ErrnoException | undefined;
+  return native?.code === 'ENOTSUP' && native.message === 'security_absent_acl';
 }
 export interface WindowsSaveOpen {
   openReparsePoint: true; backupSemantics: true; access: 'inspect' | 'read' | 'stage' | 'write' | 'directoryWrite' | 'writeCheck' | 'delete';
@@ -42,6 +46,20 @@ export interface WindowsSaveSyscalls {
 
 }
 interface Capture { stat: WindowsSaveStat; security: WindowsSaveSecurity; metadata: string; }
+type ComparedMetadataField = Exclude<WindowsMetadataRestoreField, 'fingerprint'>;
+function metadataFields({ security, stat }: Pick<Capture, 'security' | 'stat'>): Record<ComparedMetadataField, string | number | boolean | null> {
+  return {
+    owner: security.owner.toString('base64'), group: security.group.toString('base64'),
+    dacl: security.dacl === null ? null : security.dacl.toString('base64'), sacl: security.sacl === null ? null : security.sacl.toString('base64'),
+    sacl_visible: security.saclVisible, control: security.control, attributes: stat.attributes,
+    creation_time: stat.times.creation, access_time: stat.times.access, write_time: stat.times.write,
+  };
+}
+/** Compare the same normalized fields as the existing fingerprint; expose names only. */
+export function windowsSaveMetadataMismatch(before: Pick<Capture, 'security' | 'stat'>, after: Pick<Capture, 'security' | 'stat'>): ComparedMetadataField | undefined {
+  const expected = metadataFields(before), actual = metadataFields(after);
+  return WINDOWS_METADATA_RESTORE_FIELDS.find((field): field is ComparedMetadataField => field !== 'fingerprint' && expected[field] !== actual[field]);
+}
 const fail = (code: string): never => { throw new RemoteFileError(code); };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const identity = (s: WindowsSaveStat) => JSON.stringify([s.volume, s.fileId, s.kind]);
@@ -182,9 +200,16 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
       if (this.stageIO) this.stageIO.flush(stage, replacement.handle); else this.sys.flushFile(replacement.handle);
       const after = this.capture(replacement), current = this.capture(original);
       if (current.metadata !== before.metadata || statWitness(current.stat) !== statWitness(before.stat)) fail('changed_since_read');
-      if (after.metadata !== before.metadata) fail('unsupported_windows_metadata_restore_mismatch');
+      if (after.metadata !== before.metadata) {
+        const field = windowsSaveMetadataMismatch(before, after) ?? 'fingerprint';
+        const bits = field === 'control' ? `[${windowsSecurityControlDiff(before.security.control, after.security.control)}]` : '';
+        fail(`${WINDOWS_METADATA_RESTORE_MISMATCH}_${field}${bits}`);
+      }
       if (this.digest(replacement, after.stat) !== digest) fail('windows_staging_content_changed');
-    } catch (error) { if (error instanceof RemoteFileError) throw error; fail('unsupported_windows_metadata_restore_failed'); }
+    } catch (error) {
+      if (error instanceof RemoteFileError) throw error;
+      fail(windowsAbsentDaclError(error) ? 'unsupported_windows_absent_dacl' : 'unsupported_windows_metadata_restore_failed');
+    }
     finally { try { replacement?.close(); } finally { original?.close(); } }
   }
 }

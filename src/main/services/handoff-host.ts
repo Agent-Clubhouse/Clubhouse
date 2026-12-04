@@ -33,7 +33,7 @@ import { agentConfigGeneration, onAgentConfigChanged, peekDurableConfigs, readDu
 import { onProjectsChanged, peekProjects } from './project-store';
 import { getDispatcherState, isDispatcherAgentId, onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { effectiveAgentGrants, effectiveAgentGrantsForInspection } from './agent-grants-service';
-import { getConnectionDirection, listConnectionDirectionsForInspection, localConnectionWakeOn, onConnectionGrantsChanged } from './connection-grants-store';
+import { connectionAuthority, listConnectionDirectionsForInspection, localConnectionWakeOn, onConnectionGrantsChanged } from './connection-grants-store';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { notifyToolGateChange, onOrchestrationGateChange, isOrchestrationEnabled, isCrossProjectEnabled, orchestrationControl } from './clubhouse-mcp/orchestration-gate';
 import { callerGrants } from './clubhouse-mcp/grant-check';
@@ -291,7 +291,10 @@ export async function resolveHandoffTarget(reference: string): Promise<HandoffTa
 }
 
 function hasConnection(from: HandoffAgent, to: HandoffAgent): boolean {
-  return !!getConnectionDirection(relative(from), relative(to))?.link
+  const direction = connectionAuthority(relative(from), relative(to));
+  // A saved direction switched off by an ended pairing vetoes the wire fallback too.
+  if (direction?.inactive) return false;
+  return !!direction?.link
     || from.machine === ownMachine() && bindingManager.getBindingsForAgent(from.agentId).some((wire) => wire.targetKind === 'agent' && wire.targetId === addressText(to));
 }
 
@@ -732,7 +735,7 @@ async function authorizeSelectedTarget(record: Handoff, by: HandoffAgent, target
   const grants = agentRegistry.get(by.agentId) ? callerGrants(by.agentId) : await effectiveAgentGrants(dispatcher.projectPath, by.agentId);
   const current = () => {
     if (stamp !== grantPolicyStamp([by, target]) || !getDispatcherState().enabled || !isDispatcherAgentId(by.agentId) || !hasConnection(by, target)) return false;
-    const direction = getConnectionDirection(relative(by), relative(target));
+    const direction = connectionAuthority(relative(by), relative(target));
     const binding = bindingManager.getBindingsForAgent(by.agentId).find((wire) => wire.targetKind === 'agent' && wire.targetId === target.agentId);
     const switches = localDirectionTools(direction, binding?.disabledTools, binding?.enabledTools);
     if (!localConnectionWakeOn(by.agentId, target.agentId) || !switches.allowed.includes('send_message')) return false;

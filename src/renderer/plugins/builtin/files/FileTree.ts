@@ -3,6 +3,8 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { PluginAPI } from '../../../../shared/plugin-types';
 import type { FileNode } from '../../../../shared/types';
 import { fileState } from './state';
+import { deleteEntries } from './delete-entries';
+import { useToastStore } from '../../../stores/toastStore';
 import { getFileIconColor } from './file-icons';
 import { fuzzyMatch } from '../../../features/command-palette/fuzzy-match';
 import { PopupMenu, type MenuEntry, type MenuItem } from '../../../components/PopupMenu';
@@ -89,6 +91,8 @@ function GitBadge({ status }: { status: string }) {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────
+
+const notifyDeleteFailure = (message: string) => useToastStore.getState().addToast(message, 'error');
 
 function getRelativePath(fullPath: string, projectPath: string): string {
   if (fullPath.startsWith(projectPath)) {
@@ -1018,24 +1022,14 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
         break;
       }
       case 'delete': {
-        const confirmed = await api.ui.showConfirm(`Delete "${node.name}"? This cannot be undone.`);
-        if (!confirmed) return;
-        await api.files.delete(getRelativePath(node.path, projectPath));
+        if (!await deleteEntries(api, [{ rel: getRelativePath(node.path, projectPath), name: node.name }], notifyDeleteFailure)) return;
         break;
       }
       case 'deleteSelected': {
         // Multi-select delete — includes the right-clicked node plus all multi-selected
-        const pathsToDelete = new Set([node.path, ...multiSelectedPaths]);
-        const count = pathsToDelete.size;
-        const confirmed = await api.ui.showConfirm(`Delete ${count} item${count === 1 ? '' : 's'}? This cannot be undone.`);
-        if (!confirmed) return;
-        for (const p of pathsToDelete) {
-          try {
-            await api.files.delete(getRelativePath(p, projectPath));
-          } catch {
-            // continue deleting others
-          }
-        }
+        const pathsToDelete = [...new Set([node.path, ...multiSelectedPaths])];
+        const entries = pathsToDelete.map((p) => ({ rel: getRelativePath(p, projectPath), name: p.split(/[\\/]/).pop() || p }));
+        if (!await deleteEntries(api, entries, notifyDeleteFailure)) return;
         setMultiSelectedPaths(new Set());
         break;
       }

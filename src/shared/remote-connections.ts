@@ -7,6 +7,8 @@ export interface RemoteConnection {
   agentId: string;
   machine: string;
   direction: 'two-way' | 'to' | 'from';
+  /** A direction in it was made under an earlier pairing with that computer, so it is off until turned back on. */
+  inactive?: boolean;
 }
 
 /** The same recorded target in both directions is one two-way relationship. */
@@ -24,8 +26,10 @@ export function remoteConnections(grants: readonly SavedDirection[], agentId: st
     const address = formatAgentAddress({ agentId: other.agentId, machine: other.machineId });
     const existing = rows.get(address);
     const direction = outgoing ? 'to' : 'from';
-    if (existing) existing.direction = mergeConnectionDirection(existing.direction, direction);
-    else rows.set(address, { address, agentId: other.agentId, machine: other.machineId!.toLowerCase(), direction });
+    if (existing) {
+      existing.direction = mergeConnectionDirection(existing.direction, direction);
+      if (d.inactive) existing.inactive = true;
+    } else rows.set(address, { address, agentId: other.agentId, machine: other.machineId!.toLowerCase(), direction, ...(d.inactive && { inactive: true }) });
   }
   return [...rows.values()];
 }

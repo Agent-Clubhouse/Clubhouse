@@ -429,6 +429,15 @@ export function describeChatLifecycleConformance(subject: ConformanceSubject, ex
     let run: Run | undefined;
     afterEach(async () => {
       await run?.runtime.stop().catch((): void => undefined);
+      // Every case, every driver: the runtime writes one session_started and
+      // at most one session_ended per session, whatever the driver sends (#4357).
+      if (run) {
+        for (const type of ['session_started', 'session_ended'] as const) {
+          const perSession = new Map<string, number>();
+          for (const e of run.of(type)) perSession.set(e.sessionId, (perSession.get(e.sessionId) ?? 0) + 1);
+          expect([...perSession.values()].every((n) => n === 1), `${type} per session: ${JSON.stringify([...perSession])}`).toBe(true);
+        }
+      }
       await run?.harness.dispose?.();
       run = undefined;
       permissionQueue.reset();

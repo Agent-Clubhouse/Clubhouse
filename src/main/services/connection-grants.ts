@@ -36,8 +36,9 @@ import {
   rebuildPersistedBindings,
   type PersistedBinding, type PersistedBindingSource,
 } from './persisted-bindings';
-import { clearUserRemovedAgentNetworkSources, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, removeCardDirection, removeConnectionDirection, removeConnectionDirections } from './connection-grants-store';
+import { clearUserRemovedAgentNetworkSources, connectionDirectionActive, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, removeCardDirection, removeConnectionDirection, removeConnectionDirections } from './connection-grants-store';
 import { formatAgentAddress, parseAgentAddress, routeOf } from '../../shared/agent-address';
+import { onPairingRetired } from './pairing-bindings';
 import type { ConnectionCommitPrecondition } from './connection-grants-store';
 import * as annexIdentity from './annex-identity';
 import { isNetworkComputer, remoteAgentName, rememberRemoteAgentName } from './annex-agent-calls';
@@ -332,7 +333,9 @@ function networkConnectionSource(id: string, agentSource: boolean): PersistedBin
     id,
     prune: true,
     async collect() {
-    const linked = listAllConnectionDirections().filter((d) => !d.from.machineId && (agentSource ? !!activeAgentLinks(d).length : !!d.to.machineId && !!d.link));
+    // A direction made under a pairing that has since ended is kept, but no wire is made from it.
+    const linked = listAllConnectionDirections().filter((d) => !d.from.machineId && connectionDirectionActive(d)
+      && (agentSource ? !!activeAgentLinks(d).length : !!d.to.machineId && !!d.link));
     if (linked.length === 0) return [];
     const names = await agentNames();
     for (const d of linked) for (const end of [d.from, d.to]) {
@@ -529,6 +532,8 @@ export function startConnectionGrants(options: { notify?: (from: string, to: str
     // A link to or from another machine comes and goes with the store, which another machine may write.
     if (to.machineId) void rebuildPersistedBindings().catch(() => {});
   });
+  // An ended pairing switches its directions off: drop the wires made from them (the directions stay saved).
+  const unwatchRetired = onPairingRetired(() => { void rebuildPersistedBindings().catch(() => {}); });
   // Names and deletions: the user's links follow agents and projects, as the other sources do.
   let pending: ReturnType<typeof setTimeout> | null = null;
   const changed = () => {
@@ -543,6 +548,7 @@ export function startConnectionGrants(options: { notify?: (from: string, to: str
     unregisterNetwork();
     unregisterNetworkAgent();
     unwatchQuick();
+    unwatchRetired();
     activeQuickEndpoints.clear();
     unwatchRemovals();
     unsubscribe();

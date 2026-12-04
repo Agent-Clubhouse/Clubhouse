@@ -8,6 +8,7 @@ import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel 
 import { COMPACTION_STARTED, type ChatEventDraft, type ChatMcpServerStatus, type ChatQuestionAnswers, type ContentBlock, type MessageDelivery, type TokenUsage } from '../../../shared/chat/events';
 import type { ChatDriver, ChatDriverProbe, ChatDriverSession, ChatDriverStartOptions, McpHttpEndpoint, PermissionResponseExtras } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
+import { copilotChildEnv } from './child-env';
 import { elicitationContent, elicitationQuestions } from './elicitation';
 import { CopilotLaunchError, launchCopilotServer, type CopilotServer } from './launch';
 import {
@@ -329,9 +330,9 @@ export class CopilotSdkChatSession implements ChatDriverSession {
 
   /** Create or resume the native session, then report what it started with. */
   async open(cliVersion: string | undefined): Promise<void> {
-    const { servers, skipped } = toSdkMcpServers(this.opts.mcpServers, { ...process.env, ...this.opts.env }, this.opts.mcpHttpEndpoints);
+    const env = copilotChildEnv(this.opts.env);
+    const { servers, skipped } = toSdkMcpServers(this.opts.mcpServers, env, this.opts.mcpHttpEndpoints);
     if (skipped.length) this.log('warn', 'MCP servers not expressible over the Copilot SDK', { skipped });
-    const env = { ...process.env, ...this.opts.env };
     const provider = copilotProviderFromEnv(env);
     const saved = this.opts.model && this.opts.model !== 'default' ? this.opts.model : undefined;
     // Saved model first, as `--model` beats COPILOT_MODEL in the CLI.
@@ -1215,7 +1216,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
       const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
       const { status, auth } = await withTimeout(Promise.race([handshake, untilExit(running)]), remaining, 'Copilot handshake');
       // A provider stands in for a login only because start() hands it to the session.
-      const ownProvider = !!copilotProviderFromEnv({ ...process.env, ...env });
+      const ownProvider = !!copilotProviderFromEnv(copilotChildEnv(env));
       const needsLogin = !auth.isAuthenticated && !ownProvider;
       this.log('info', 'Copilot SDK probe', { binary: binaryPath, cliVersion: status.version, protocolVersion: status.protocolVersion, authenticated: auth.isAuthenticated, authType: auth.authType, ownProvider, needsLogin, elapsedMs: Date.now() - startedAt });
       return {
@@ -1255,7 +1256,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
         const [status, auth] = await Promise.all([client.getStatus(), client.getAuthStatus()]);
         // The probe's answer can be cached from before a logout. Handshake and
         // createSession succeed logged out, so only the first send would say.
-        if (!auth.isAuthenticated && !copilotProviderFromEnv({ ...process.env, ...opts.env })) throw new Error(LOGIN_MESSAGE);
+        if (!auth.isAuthenticated && !copilotProviderFromEnv(copilotChildEnv(opts.env))) throw new Error(LOGIN_MESSAGE);
         const session = new CopilotSdkChatSession(client, server, opts, this.log, this.options.sessionOverrides, logRedactor, this.options.sessionDefaults);
         await session.open(status.version);
         return session;

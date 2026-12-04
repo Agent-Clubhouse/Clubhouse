@@ -437,10 +437,18 @@ export class ChatAgentRuntime implements AgentRuntime {
     // session_ended itself, from this, when the stream finishes (#4357).
     let reported: ChatEventDataMap['session_ended'] | undefined;
     try {
-      for await (const draft of session.events) {
+      for await (const incoming of session.events) {
         if (this.session !== session) break;
+        // The runtime wrote this run's session_started; a driver's own start
+        // carries facts learned at its handshake, written as session_info.
+        const draft = incoming.type === 'session_started' ? startFacts(incoming.data) : incoming;
+        if (!draft) continue;
         if (draft.type === 'session_ended') {
           reported = draft.data;
+          continue;
+        }
+        if (draft.type === 'session_state') {
+          await this.applyDriverState(draft.data.state);
           continue;
         }
         if (this.isEchoedAnswer(draft)) continue;
@@ -565,9 +573,6 @@ export class ChatAgentRuntime implements AgentRuntime {
           this.inFlightTools.delete(draft.data.toolCallId);
         }
         break;
-      case 'session_state':
-        this.state = draft.data.state;
-        break;
       case 'mode_changed':
         // The ceiling for this agent's helpers follows its live level (#2228).
         this.recordLevel(draft.data.level, 'report');
@@ -584,7 +589,6 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (draft.data.providerInventory) this.noteProviderInventory(draft.data.providerInventory);
         break;
     }
-    if (hasNativeSessionId(draft)) this.noteNativeSessionId(draft.data.nativeSessionId);
     if (!draft.turnId && this.turnId && TURN_SCOPED.has(draft.type)) {
       draft.turnId = this.turnId;
     }
@@ -1514,6 +1518,22 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.opts.onNativeSessionId?.(id);
   }
 
+  /**
+   * A driver's own report of the session state (Codex thread status). It goes
+   * through setState, so listeners hear it and the runtime writes the one
+   * session_state (#4357). An 'idle' while a turn is open is early: Codex
+   * reports the thread idle before turn/completed, and the turn's end is what
+   * sets idle, drains the queue and arms the idle timer. Until then the state
+   * stays as it is, so input still queues behind the turn.
+   */
+  private async applyDriverState(state: ChatSessionState): Promise<void> {
+    if (state === 'idle' && this.turnId !== undefined) return;
+    const changed = this.state !== state;
+    await this.setState(state);
+    // Idle outside a turn (recovered from an error, say): count from now.
+    if (changed && this.state === 'idle') this.armIdleTimer();
+  }
+
   private async setState(state: ChatSessionState): Promise<void> {
     if (this.state === state) return;
     this.state = state;
@@ -1708,8 +1728,21 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 }
 
-function hasNativeSessionId(draft: ChatEventDraft): draft is Extract<ChatEventDraft, { type: 'session_started' }> & { data: { nativeSessionId: string } } {
-  return draft.type === 'session_started' && typeof draft.data.nativeSessionId === 'string';
+/**
+ * A driver's session_started, as the session_info the runtime writes for it
+ * (#4357): one session_started per run, and the driver's handshake facts
+ * (native id, CLI version, model, the level the CLI reports, capabilities)
+ * as late facts. Nothing to say is nothing written.
+ */
+function startFacts(data: ChatEventDataMap['session_started']): ChatEventDraft | undefined {
+  const info: ChatEventDataMap['session_info'] = {
+    ...(data.nativeSessionId && { nativeSessionId: data.nativeSessionId }),
+    ...(data.cliVersion && { cliVersion: data.cliVersion }),
+    ...(data.model && { model: data.model }),
+    ...(data.level && { level: data.level }),
+    ...(data.capabilities && { capabilities: data.capabilities }),
+  };
+  return Object.keys(info).length ? { type: 'session_info', data: info } : undefined;
 }
 
 function decisionFor(option: PermissionOption | undefined): 'allow' | 'deny' | 'cancelled' {
