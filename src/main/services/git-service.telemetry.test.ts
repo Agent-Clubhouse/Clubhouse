@@ -32,7 +32,7 @@ vi.mock('../telemetry/facade', () => ({
 }));
 
 import { execFile } from 'child_process';
-import { checkout, commit, getGitInfo, listWorktrees, push } from './git-service';
+import { checkout, commit, getGitInfo, listWorktrees, push, pull } from './git-service';
 
 const DIR = path.join(path.sep, 'test', 'repo');
 
@@ -82,10 +82,21 @@ describe('git-service telemetry', () => {
   });
 
   it('reports a missing remote as no_remote without polling status', async () => {
-    mockGit((args) => ({ stdout: args[0] === 'rev-parse' && args[1] === '--is-inside-work-tree' ? 'true' : '' }));
+    mockGit((args) => ({ stdout: args[0] === 'rev-parse' ? args[1] === '--is-inside-work-tree' ? 'true' : 'main' : '' }));
     expect(await push(DIR)).toEqual({ ok: false, message: 'No remote configured' });
     expect(rec.flows[0]).toMatchObject({ name: 'clubhouse.git.push', classification: { error: 'no_remote' } });
     expect(rec.counts.some((c) => c.name === 'clubhouse.git.status.polls')).toBe(false);
+  });
+
+  it.each([push, pull])('classifies an unknown branch as validation before any mutation', async operation => {
+    mockGit(args => {
+      if (args[1] === '--is-inside-work-tree') return { stdout: 'true' };
+      if (args[0] === 'rev-parse') return { error: { code: 128, stderr: 'branch read failed' } };
+      return { stdout: args[0] === 'remote' ? 'origin' : '' };
+    });
+    expect((await operation(DIR)).ok).toBe(false);
+    expect(rec.flows[0].classification).toEqual({ error: 'validation' });
+    expect(vi.mocked(execFile).mock.calls.some(call => ['push', 'pull'].includes((call[1] as string[])[0]))).toBe(false);
   });
 
   it('classifies timeouts and auth failures', async () => {
