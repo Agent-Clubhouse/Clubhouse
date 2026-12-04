@@ -184,6 +184,20 @@ describe('versioned discovery through list_settings (#4142)', () => {
 });
 
 describe('versioned read semantics and single-block host responses (#4142 slice 2)', () => {
+  it('forwards passive Context/Effort keys and accepts only their bounded reported-fact envelope', async () => {
+    const select = ['agent.cli.context_window', 'agent.cli.effort'];
+    await callTool('a1', 'read_settings', { select, schema_version: 1 });
+    expect(mocks.readSettings).toHaveBeenCalledWith(expect.objectContaining({ scope: 'own' }), expect.objectContaining({ select, schemaVersion: 1 }));
+    const target = `target@${Array(16).fill('ab').join(':')}`;
+    bindingManager.bind('a1', { targetId: target, targetKind: 'agent', label: 'Remote' });
+    const setting = { source: 'default', effective: { next_start: { value: null, state: 'provider-default-unresolved' },
+      running: { state: 'provider-reported', value: 'low', is_default: true } }, semantics: { kind: 'configured-choice', provider_facts: 'reported' } };
+    const envelope = { schema_version: 1, targets: [{ target: 'agent', id: 'target', settings: { 'agent.cli.effort': setting } }], total: 1 };
+    const result = { content: [{ type: 'text' as const, text: JSON.stringify(envelope) }] };
+    mocks.forward.mockResolvedValueOnce(result);
+    expect(await callTool('a1', 'read_settings', { agent_ids: [target], select, schema_version: 1 })).toEqual(result);
+    expect(mocks.forward).toHaveBeenCalledWith('a1', target, 'That agent', 'read_settings', { select, schema_version: 1 });
+  });
   it('opts into local reads without changing ordinary request options', async () => {
     await callTool('a1', 'read_settings', { select: ['agent.cli'], schema_version: 1 });
     expect(mocks.readSettings).toHaveBeenCalledWith(expect.objectContaining({ scope: 'own' }), expect.objectContaining({ schemaVersion: 1 }));

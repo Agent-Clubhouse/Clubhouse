@@ -1,7 +1,8 @@
 /** Versioned annotations for existing generic values. No provider enforcement claim. */
 export type SettingsReadSemantics = {
   kind: 'configured-choice' | 'recorded-registration' | 'next-start-resolution' | 'unavailable' | 'uncertain' | 'inapplicable' | 'unclassified';
-  provider_facts: 'not-reported';
+  /** reported is bounded current-session display evidence, never enforcement. */
+  provider_facts: 'not-reported' | 'reported';
   resolution?: 'provider-default-unresolved';
 };
 
@@ -34,7 +35,8 @@ export interface SettingsReadV1 {
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const only = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
 export function isSettingsReadSemantics(value: unknown): value is SettingsReadSemantics {
-  return record(value) && only(value, ['kind', 'provider_facts', 'resolution']) && value.provider_facts === 'not-reported'
+  return record(value) && only(value, ['kind', 'provider_facts', 'resolution'])
+    && (value.provider_facts === 'not-reported' || value.provider_facts === 'reported' && value.kind === 'configured-choice')
     && ['configured-choice', 'recorded-registration', 'next-start-resolution', 'unavailable', 'uncertain', 'inapplicable', 'unclassified'].includes(value.kind as string)
     && (value.resolution === undefined || value.kind === 'configured-choice' && value.resolution === 'provider-default-unresolved');
 }
@@ -60,6 +62,7 @@ export function isSettingsReadV1(value: unknown, detail = true): value is Settin
         || !detail && 'stored' in setting || setting.applies !== undefined && setting.applies !== false
         || setting.reason !== undefined && !['dispatcher_off', 'classic_layout', 'experimental_off', 'switch_off'].includes(setting.reason as string)
         || !['agent', 'project', 'app', 'default', 'uncertain'].includes(setting.source as string) || !isSettingsReadSemantics(setting.semantics)) return false;
+      if (setting.semantics.provider_facts === 'reported' && !['agent.cli.context_window', 'agent.cli.effort'].includes(key)) return false;
     }
   }
   return JSON.stringify(value).length <= 8000;

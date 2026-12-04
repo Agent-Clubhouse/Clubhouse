@@ -64,7 +64,7 @@ Only the keys below ever come out. Each is read by name from its source, never b
 | Section | Keys |
 | --- | --- |
 | `agent.identity` | `name`, `color`, `emoji`, `has_image` |
-| `agent.cli` | `provider`, `model`, `runtime` |
+| `agent.cli` | `provider`, `model`, `runtime`, `context_window`, `effort` |
 | `agent.access` | `access`, `permission_mode` |
 | `agent.mcp` | `mcp_ids` (ids) |
 | `agent.idle` | `idle_sleep` |
@@ -262,7 +262,7 @@ This slice classifies only `agent.cli.provider`, `agent.cli.model` (and their al
 - Runtime is `next-start-resolution` without a registration, or `recorded-registration` when a consistent registration supports the returned runtime. A registration, including one still starting, is not proof that its provider is running. Changed/inconsistent records are `uncertain`; missing runtime evidence is `unavailable`.
 - Existing `source: uncertain` and `applies: false` take precedence as `uncertain` and `inapplicable`. Other keys remain `unclassified` in this read-semantics contract. This does not change whether those keys are readable.
 
-The existing `source` field retains its resolver-origin meaning; `recorded-registration` does not claim the current saved choice caused that registration. Every annotation says `provider_facts: not-reported`. No provider probe or enforcement inference is made. Per-key apply timing beyond these distinctions, running/provider model facts and Access/sandbox reporting remain separate work. Five-level Access behavior continues to be owned by #4141; provider-effective policy remains #3885.
+The existing `source` field retains its resolver-origin meaning; `recorded-registration` does not claim the current saved choice caused that registration. These existing-key annotations say `provider_facts: not-reported`. No provider probe or enforcement inference is made. Per-key apply timing beyond these distinctions, running/provider model facts and Access/sandbox reporting remain separate work. Five-level Access behavior continues to be owned by #4141; provider-effective policy remains #3885.
 
 Scope, grants, aliases, unknown-key refusals, pagination and detail-only stored values are preserved. Versioned pages include annotations and their envelope within the 8,000-character bound; truncation removes a setting and its annotation together. Remote negotiation must return exactly one expected text block with a valid versioned envelope. Unknown/legacy/malformed/multi-block success is refused, with no downgrade or local fallback; host error responses remain errors. No mutation or approval-scope changes are introduced.
 
@@ -309,3 +309,56 @@ This describes a configured cap, not current helper counts, available capacity o
 Version-1 reads additionally classify the existing `app.defaults.chat_enabled` and Dispatcher-only `app.system.experimental_chat` keys as the same configured graduated Chat gate. Missing means the declared default `true`; explicit saved booleans retain app provenance. This is configured policy, not evidence of a running Chat session, a provider driver, or restart/activation success.
 
 The canonical experimental-settings service supplies bounded passive evidence without store initialization, migration, recovery, temp sweeping or unrelated flag export. Invalid selected values are null/unavailable; unreadable, pending-save or changed evidence is null/uncertain. Stored booleans remain detail-only, and private final-assembly receipts never enter the wire. Ordinary reads, both existing scopes, key allowlist, receiving-host authority and all write/approval behavior are unchanged. Desktop/phone/paired-host/runtime acceptance remains deferred beyond static/unit evidence.
+
+
+## Passive agent Context and Effort (#4142)
+
+`agent.cli.context_window` and `agent.cli.effort` are readable locally and through
+the existing receiving-host route, in both ordinary and version-1 reads. Each
+returns an `effective` object with two separate parts:
+
+- `next_start`: `value` is the saved override with state `configured-choice`, or
+  null with state `provider-default-unresolved`. An unset choice inherits the
+  CLI's own default; there is no project/app Context or Effort default to invent.
+  The outer `source` is `agent` or `default` for this configured choice, and
+  `stored` remains detail-only. This is a next-start preference, not a claim that
+  the current session uses it, or that its model offers the choice.
+- `running`: `not-running` means no runtime or registration was observed;
+  `unavailable` means no usable current-session fact was recorded. A stale or
+  mismatched report is `uncertain`. A registration alone never proves provider
+  activation. Only bounded display evidence matching the agent, registration,
+  provider, current session, native session and run may contribute facts.
+
+Context additionally returns `running.requested` (the tier value sent on a
+successful SDK create/resume, plus its operation), `reported_tokens` (a numeric
+provider limit or context size, separately), and `activation`. A request alone is
+`recorded-request`, not a numeric provider report. The existing #4330
+`contextRequestState` semantics supply `waiting` when the saved choice differs
+from the matching request; a changed model or missing evidence stays
+`not confirmed`. No passive tier mapping is available on this path, so a numeric
+limit never establishes named-tier activation. This read neither guesses a tier
+from token counts nor queries a catalog to confirm it.
+
+Effort's current-session fact has `state: provider-reported`, `value` and
+`is_default` when available. A reported default marker is separate from the
+unresolved inherited next-start default, and the reported value may differ from
+the saved override. Offered effort levels remain the existing
+`list_models` per-model `efforts` capability. `read_settings` does not call that
+tool, query a provider, read its configuration or add another effort resolver.
+
+Version-1 annotations retain `kind: configured-choice` for these combined
+projections. Only these two keys may additionally say `provider_facts: reported`
+when an actual numeric Context or Effort fact is included. Existing keys retain
+`not-reported`; this does not claim enforcement. Malformed selected values are
+null/unavailable without echoing them, and changed or unreadable target evidence
+is null/uncertain. Session identifiers, catalog contents and unrelated report
+fields are not exported. Existing scopes, grants, detail handling and page limits
+remain unchanged.
+
+The selected-key path bypasses the mobile Settings builder. Mixed and whole
+section reads supply the builder's passive Context option so they cannot reach
+`contextWindowOptionsFor` either. Tests deny Context/model queries, snapshot host
+files, and cover local/receiving-host parity, defaults, saved overrides, running
+reports, create/resume requests and identity drift. No write, preview, mutation,
+approval, creation or template path is added. Live provider/device acceptance
+remains deferred.
