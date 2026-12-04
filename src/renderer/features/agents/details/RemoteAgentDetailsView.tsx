@@ -1,3 +1,4 @@
+import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { RemoteHelperRequests } from '../../annex/RemoteHelperRequests';
 import { createPortal } from 'react-dom';
 import { RemoteHelpersCard } from './RemoteHelpersCard';
@@ -63,27 +64,38 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
   const focus = useAgentDetailsStore((s) => s.focus);
   const transport = useRef({ connected, snapshotUnavailable, readEnabled: readAdmitted, generation: 0 });
   if (transport.current.connected !== connected || transport.current.snapshotUnavailable !== snapshotUnavailable || transport.current.readEnabled !== readAdmitted) transport.current = { connected, snapshotUnavailable, readEnabled: readAdmitted, generation: transport.current.generation + 1 };
-  const refreshKey = `${agent.id}:${agent.status}:${retry}:${chat?.sessionId ?? ''}:${chat?.nativeSessionId ?? ''}:${chat?.turnId ?? ''}:${chat?.workspaceRevision ?? 0}:${transport.current.generation}`;
+  const refreshKey = `${agent.id}:${agent.status}:${retry}:${chat?.sessionId ?? ''}:${chat?.nativeSessionId ?? ''}:${chat?.workspaceRevision ?? 0}:${transport.current.generation}`;
   // Equal snapshots keep their object across broadcasts, so a new receipt or epoch must start its own read.
   const admission = `${satellite?.connectionGeneration ?? 0}:${satellite?.snapshotReceipt ?? ''}`;
-  const [read, setRead] = useState<{ key: string; snapshot: typeof snapshot; admission: string; result: Result } | null>(null);
+  const lifecycle = agent.status === 'sleeping' || agent.status === 'error' ? agent.status : 'awake';
+  const boundary = `${agent.id}:${agent.kind}:${dispatcher}:${lifecycle}:${chat?.sessionId ?? ''}:${chat?.nativeSessionId ?? ''}:${transport.current.generation}:${admission}`;
+  const inFlight = useRef<Promise<unknown> | null>(null);
+  const queuedAt = useRef<number | null>(null);
+  const [read, setRead] = useState<{ boundary: string; key: string; snapshot: typeof snapshot; admission: string; result: Result } | null>(null);
   const satelliteId = address?.satelliteId;
   const agentId = address?.agentId;
   useEffect(() => {
     if (!readAdmitted || !connected || !satelliteId || !agentId) return;
     let active = true;
     // One visible Details or inline-helper surface owns this read. Coalesce rapid host snapshots/tool events.
-    const timer = setTimeout(() => {
-      Promise.resolve().then(() => window.clubhouse.annexClient.agentDetails(satelliteId, agentId)).then(
-        (result) => { if (active) setRead({ key: refreshKey, snapshot, admission, result }); },
+    queuedAt.current ??= Date.now();
+    const timer = setTimeout(async () => {
+      if (inFlight.current) await inFlight.current;
+      if (!active) return;
+      queuedAt.current = null;
+      const request = Promise.resolve().then(() => window.clubhouse.annexClient.agentDetails(satelliteId, agentId)).then(
+        (result) => { if (active) setRead({ boundary, key: refreshKey, snapshot, admission, result }); },
         // telemetry-exempt: a retryable display status, never host error text.
-        () => { if (active) setRead({ key: refreshKey, snapshot, admission, result: { status: 'error' } }); },
+        () => { if (active) setRead({ boundary, key: refreshKey, snapshot, admission, result: { status: 'error' } }); },
       );
-    }, 150);
+      inFlight.current = request;
+      await request;
+      if (inFlight.current === request) inFlight.current = null;
+    }, Math.min(150, Math.max(0, 1000 - (Date.now() - queuedAt.current))));
     return () => { active = false; clearTimeout(timer); };
-  }, [readAdmitted, connected, snapshotUnavailable, satelliteId, agentId, refreshKey, snapshot, admission]);
+  }, [readAdmitted, connected, snapshotUnavailable, satelliteId, agentId, refreshKey, snapshot, admission, boundary]);
   const received: Result = !readAdmitted ? { status: 'loading' } : !address ? { status: 'unavailable' } : !connected ? { status: 'offline' }
-    : read?.key === refreshKey && read.snapshot === snapshot && read.admission === admission ? read.result : { status: 'loading' };
+    : read?.boundary === boundary && !snapshotUnavailable ? read.result : { status: 'loading' };
   const result: Result = received.status === 'ok' && received.value.agentId !== agentId ? { status: 'error' } : received;
   const details = result.status === 'ok' ? result.value : null;
   const { openCards, setOpenCards, toggleCard } = useDetailsCardState(agent.id, helpersOnly && (details?.helperPage?.pendingCount ?? 0) > 0);
@@ -207,9 +219,11 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
       {details?.providerEvidenceState === 'unavailable' && <p>The host has no current runtime display report. Earlier session values are withheld. <Button kind="ghost" onClick={() => setRetry((n) => n + 1)}>Refresh CLI reports</Button></p>}
       {details?.providerEvidenceState === 'unsupported' && details.sessionId && <p>This host runtime does not share current CLI display reports.</p>}
       {hydrated.waiting && <p>{hydrated.loading ? 'Refreshing CLI evidence from the host…' : 'Current CLI evidence has not been refreshed. Retained session data is withheld.'}</p>}
+      <EvidenceDisclosure label="Source and freshness">
       {hydrated.partial && <p>{hydrated.evidence ? 'Only part of the host transcript is loaded. Display reports from this runtime open are read separately; earlier stream activity may be missing.' : 'Only part of the host transcript is loaded. Earlier CLI reports and subagent activity may be missing.'}</p>}
       {hydrated.evidence && <p>CLI facts observed on the host since this runtime opened, read at {new Date(hydrated.evidence.readAt).toLocaleTimeString()}. {hydrated.evidence.completeFromStart ? 'This runtime open was observed from its start; resumed session history is separate.' : 'A native session changed; earlier facts were cleared.'}</p>}
       {hydrated.evidence && <ProviderEvidenceNotes evidence={hydrated.evidence} />}
+      </EvidenceDisclosure>
       {['error', 'rate_limited', 'unavailable'].includes(result.status) && <Button kind="ghost" onClick={() => setRetry((n) => n + 1)}>Refresh</Button>}
     </div>
     {agent.kind === 'quick' ? <RemoteQuickSettingsCard card={card('settings')} session={session} runtimeUnconfirmed={runtimeUnconfirmed} message={resultMessage(result.status)} /> : <RemoteSettingsCard agent={{ ...agent, status }} chat={session} currentProvider={details?.providerLabel ? { id: details.providerId, label: details.providerLabel } : undefined} runtimeUnconfirmed={runtimeUnconfirmed} result={result.status === 'unavailable' ? undefined : settingsResult} onRetry={() => setRetry((n) => n + 1)}>{card('settings') && <Evidence card={card('settings')!} />}</RemoteSettingsCard>}
@@ -240,7 +254,9 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
     {!dispatcher && <DetailsCard id="session" title={asleep ? 'Last session' : 'Session'} summary={asleep ? lastSummary : sessionSummary} open={open('session')} onToggle={() => toggleCard('session')}>
       <CardRow label="Runs on">{provider}{session?.driver ? ` · ${DRIVER_LABELS[session.driver] ?? session.driver}${session.cliVersion ? ` ${session.cliVersion}` : ''}` : agent.executionMode === 'pty' ? ' · Terminal' : ''}</CardRow>
       {!asleep && <CardRow label="Usage">{cost !== null || tokens !== undefined ? [cost, tokens !== undefined ? `${formatTokens(tokens)} tokens` : null].filter(Boolean).join(' · ') : session ? 'Not reported in the loaded session snapshot' : agent.executionMode === 'pty' && details?.settings?.runtime === 'terminal' ? 'Not reported in the Terminal view' : 'Current usage is not available from the host'}</CardRow>}
+      {hydrated.evidence?.values.turnTotal && !hydrated.evidence.values.sessionUsage?.tokens && <EvidenceDisclosure>
       {hydrated.evidence?.values.turnTotal && !hydrated.evidence.values.sessionUsage?.tokens && <CardNote>Token sums cover completed turns observed since this runtime opened. Earlier resumed session usage is separate.</CardNote>}
+      </EvidenceDisclosure>}
       {runningFor !== null && <CardRow label="Running">{runningFor}</CardRow>}
       {ctx && ctxPct !== null && <section aria-label="Context window" data-testid="details-session-context"><CardRow label="Context window" labelWidth="wide">{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</CardRow><div className="pr-3.5 pl-[33px] py-1 text-xs"><UsageBar pct={ctxPct} /><p>{formatTokens(ctx.used)} of {formatTokens(ctx.size)} {ctx.window === 'input' ? 'input ' : ''}tokens</p>{ctx.window === 'input' && <p>{provider} reports the room left for input after its output reserve, so its own total can be larger.</p>}<p>{provider} compacts the session on its own near the limit.</p></div></section>}
       {limits.length > 0 && <CardRow label="Plan limits"><span className="flex flex-col gap-1">{limits.map((l) => <span key={l.window}>{limitName(l.window)} {limitLabel(l)}{l.resetsAt ? ` · resets ${new Date(l.resetsAt).toLocaleString()}` : ''}</span>)}</span></CardRow>}
