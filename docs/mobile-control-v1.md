@@ -2109,3 +2109,43 @@ Keep the existing explicit reset confirmation because defaults may broaden acces
 `execution-policy-v1.json` includes the fresh post-reset read with provenance.
 Reading this evidence does not write host settings, probe a CLI, answer approvals,
 or change grants.
+
+## Reviewed provider-local MCP editing (desktop and mobile contract)
+
+The selected-host MCP editor uses the existing human-only host-operation routes:
+`GET /api/v1/projects/:projectId/agents/:agentId/mcp-config`,
+`POST /api/v1/projects/:projectId/agents/:agentId/mcp-config/reviews`,
+`POST /api/v1/agent-provider-mcp/operations`, and
+`GET /api/v1/agent-provider-mcp/operations/:operation`.
+Shared shapes and validators are in `src/shared/remote-agent-provider-mcp.ts`.
+Targets contain registered project/agent IDs only; the host resolves the effective
+provider and its fixed relative file. No caller path or format is accepted.
+
+Alongside ordinary provider JSON, `provider: "codex-cli"` identifies existing
+`.codex/config.toml`. The wire shape/version remains unchanged: the read returns
+original `content` and an owner-sealed `revision`; review accepts `{target,
+revision,content}` and returns the existing `{operation,admission,summary}`.
+Controller IPC retains its original document-bound `readProof`. A human reviews
+the visible TOML diff and clicks Save; one original submit follows, with GET-only
+outcome checks after uncertainty. Older hosts may refuse TOML; never fall back to
+JSON or another host/file. This does not add a mobile UI or change approval answers,
+approvers, pairing, grants, permissions or their scopes.
+
+Codex uses the same `smol-toml` validation and value-splice planner as the local
+editor. Only existing supported MCP values may change; unrelated keys, comments
+and formatting must remain byte-for-byte intact. Missing or invalid TOML is
+refused, with no creation or repair fallback. Parsed TOML is never serialized over
+the source. All complete serialized messages retain the JSON editor's 256 KB cap.
+Symbolic/hard links and linked parent directories are refused. The host rechecks
+the target, authority, running state, file identity and exact original digest in
+the final synchronous turn before replacement. The existing owner-bound admission,
+receipt, partial-write and withheld-cleanup semantics remain unchanged.
+
+This edits only an ordinary agent's provider-local file for its next start.
+Launch catalogs, managed/global config and install settings remain out of scope;
+no server probing, provider startup or runtime-loaded claim is made. Coverage uses
+disposable files and inert runtime/authority fixtures in
+`agent-provider-mcp-registered.test.ts`, `agent-provider-mcp-files.test.ts`, and
+`RemoteAgentProviderMcp.test.tsx`. The prior JSON editor has no dedicated canonical
+mobile fixture; these contract tests cover both formats. Live paired-device,
+Windows-host and packaged acceptance remain deferred.

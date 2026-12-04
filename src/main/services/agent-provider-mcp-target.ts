@@ -2,6 +2,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { isDeepStrictEqual } from 'util';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { peekProjectsChecked, projectRegistryMutationState } from './project-store';
 import { peekCachedDurableConfig, peekDurableConfigsChecked, readDurableRegistrationLease } from './agent-config';
 import { captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
@@ -24,9 +25,11 @@ export async function captureAgentProviderMcpTarget(projectPath: string, agentId
   if (selected.selection.state !== 'ok' || !selected.provider) return fail();
   const provider = await resolveOrchestrator(project.path, agent.orchestrator);
   if (provider !== selected.provider || provider.id !== selected.selection.value) return fail();
-  const supported: Record<string, string> = { 'claude-code': '.mcp.json', 'copilot-cli': '.github/mcp.json', 'antigravity-cli': '.agents/mcp_config.json' };
+  const supported = providerDescriptor(provider.id)?.providerLocalMcpFile;
   const conventions = JSON.stringify([provider.conventions.mcpConfigFile, provider.conventions.settingsFormat]);
-  if (!supported[provider.id] || provider.conventions.mcpConfigFile !== supported[provider.id] || provider.conventions.settingsFormat && provider.conventions.settingsFormat !== 'json') return fail('unsupported_format');
+  if (!supported || provider.conventions.mcpConfigFile !== supported.relative
+    || (supported.format === 'toml' ? provider.conventions.settingsFormat !== supported.format
+      : provider.conventions.settingsFormat && provider.conventions.settingsFormat !== supported.format)) return fail('unsupported_format');
   const registration = await readDurableRegistrationLease(project.path, agent.id, agent.createdAt); if (!registration) return fail();
   let active = true;
   const publicationCurrent = () => {

@@ -1,6 +1,7 @@
 /** Full provider-local MCP definitions on the existing reviewed host-operation engine. */
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { parseMcpJson } from '../../shared/mcp-config';
+import { validateCodexMcpReplacement } from '../../shared/codex-mcp-edit';
 import { captureAgentProviderMcpFile, ProviderMcpWriteError } from './agent-provider-mcp-files';
 import { peekProjectsChecked } from './project-store';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter, type PreparedHostOperation } from './annex-host-operations';
@@ -77,7 +78,6 @@ export function createAnnexAgentProviderMcp(overrides: Partial<AgentProviderMcpH
       const candidate = box.raw as Partial<AgentProviderMcpChange> | null;
       if (candidate && !providerMcpMessageFits({ revision: candidate.revision, content: candidate.content })) return reject('too_large');
       if (!isAgentProviderMcpChange(box.raw)) return reject('invalid');
-      try { parseMcpJson(box.raw.content); } catch { return reject('invalid_json'); }
       return { ...structuredClone(box.raw), slot: box[ownerSlot]! };
     },
     async prepare(request, current) {
@@ -85,6 +85,8 @@ export function createAnnexAgentProviderMcp(overrides: Partial<AgentProviderMcpH
       try {
         if (!matches(request.slot.owner, source.revision, request.revision)) return reject('stale');
         if (!source.editable) return reject('agent_running');
+        if (source.provider === 'codex-cli') { try { validateCodexMcpReplacement(source.content, request.content); } catch { return reject('invalid_toml'); } }
+        else { try { parseMcpJson(request.content); } catch { return reject('invalid_json'); } }
         const summary: AgentProviderMcpSummary = { provider: source.provider, relative: source.relative, scope: source.scope, missing: source.missing,
           ...(source.warning && { warning: source.warning }), content: request.content };
         // Account for the real admission envelope before an intent or any native write is published.

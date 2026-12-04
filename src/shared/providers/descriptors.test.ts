@@ -85,6 +85,16 @@ describe('descriptors reproduce the former lists exactly', () => {
     ]);
   });
 
+  it('pins reviewed provider-local MCP editing to the same files and formats', () => {
+    expect(Object.fromEntries(providerIdsWhere(d => !!d.providerLocalMcpFile).map(id => [id, providerDescriptor(id)?.providerLocalMcpFile]))).toEqual({
+      'claude-code': { relative: '.mcp.json', format: 'json' },
+      'codex-cli': { relative: '.codex/config.toml', format: 'toml' },
+      'copilot-cli': { relative: '.github/mcp.json', format: 'json' },
+      'antigravity-cli': { relative: '.agents/mcp_config.json', format: 'json' },
+    });
+    for (const id of ['unknown-cli', '__proto__', 'constructor']) expect(providerDescriptor(id)?.providerLocalMcpFile).toBeUndefined();
+  });
+
   it('telemetry codes stay closed (attributes.ts and the six knownCli checks)', () => {
     for (const id of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) expect(providerTelemetryCode(id)).toBe(id);
     for (const id of ['gemini-cli', '', null, undefined, '__proto__', 'toString']) expect(providerTelemetryCode(id)).toBe('other');

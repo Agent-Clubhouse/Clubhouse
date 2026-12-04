@@ -85,3 +85,26 @@ it('retains the original intent after an uncertain submit and only checks its or
   await waitFor(() => expect(c.api.status).toHaveBeenCalledExactlyOnceWith('original-host', target, ticket.operation));
   expect(c.api.submit).toHaveBeenCalledOnce();
 });
+
+it.each(['\n', '\r\n'])('reviews a Codex TOML diff with %j line endings before the human save and submits the original read proof once', async eol => {
+  const c = controller(), toml = '# human comment\nmodel="keep"\n[mcp_servers.native]\ncommand="inert" # keep suffix\n'.replace(/\n/g, eol);
+  const next = toml.replace('"inert"', '"approved"');
+  c.api.read.mockResolvedValueOnce({ ...fullView(toml), provider: 'codex-cli', relative: '.codex/config.toml' })
+    .mockResolvedValue({ ...fullView(next), provider: 'codex-cli', relative: '.codex/config.toml' });
+  render(<AgentProviderMcpField {...c.props} />); await screen.findByLabelText('MCP TOML');
+  fireEvent.change(screen.getByLabelText('MCP TOML'), { target: { value: next } });
+  expect(screen.getByRole('region', { name: 'Review MCP changes' })).toHaveTextContent('- command="inert" # keep suffix');
+  expect(screen.getByRole('region', { name: 'Review MCP changes' })).toHaveTextContent('+ command="approved" # keep suffix');
+  expect(c.api.review).not.toHaveBeenCalled(); expect(c.api.submit).not.toHaveBeenCalled(); save();
+  await waitFor(() => expect(c.api.read).toHaveBeenCalledTimes(2));
+  expect(c.api.review).toHaveBeenCalledExactlyOnceWith('original-host', { target, revision: source.revision, content: next, readProof: 'b'.repeat(64) });
+  expect(c.api.submit).toHaveBeenCalledOnce();
+});
+it.each(['invalid', 'unrelated', 'comment'] as const)('refuses %s Codex draft edits without dispatching private parser errors', kind => {
+  const toml = '# keep comment\nmodel="saved"\n[mcp_servers.native]\ncommand="inert"\n', onSave = vi.fn();
+  render(<RemoteAgentProviderMcpDraft source={{ ...source, provider: 'codex-cli', relative: '.codex/config.toml', content: toml }} scopeId="original" active onDirty={vi.fn()} onSave={onSave} />);
+  const next = kind === 'invalid' ? toml + 'PRIVATE_VALUE = [' : kind === 'unrelated' ? toml.replace('saved', 'new model') : toml.replace('keep comment', 'changed comment');
+  fireEvent.change(screen.getByLabelText('MCP TOML'), { target: { value: next } });
+  expect(screen.getByRole('button', { name: 'Save MCP definition' })).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('Only existing MCP values may change'); save(); expect(onSave).not.toHaveBeenCalled();
+});
