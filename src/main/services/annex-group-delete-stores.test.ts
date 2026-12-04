@@ -54,7 +54,8 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const e of engines) e.operations.close(); engines.length = 0;
   groupProjectRegistry._resetForTesting(); _resetAllBoardsForTesting(); groupProjectHost._resetForTesting();
-  await fs.rm(fixture.home, { recursive: true, force: true });
+  // Retried: on Windows a store's folder can still be held open briefly after the run (ENOTEMPTY, #4086).
+  await fs.rm(fixture.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 it('remote execution removes exactly the local cascade stores while preserving unrelated data', async () => {
@@ -102,7 +103,9 @@ it('remote execution removes exactly the local cascade stores while preserving u
   expect(await groupProjectHost.get(project.id)).toBeNull();
   expect(await groupProjectHost.get(other.id)).not.toBeNull();
   await expect(fs.stat(path.join(fixture.home, '.clubhouse-dev', 'group-projects', project.id))).rejects.toMatchObject({ code: 'ENOENT' });
-});
+// The whole real cascade (board, membership, Actions, canvases, guidance), each store saved durably:
+// past the 15s default on hosted Windows (#4086).
+}, 60_000);
 
 
 it('a real membership change after review deletes zero stores, bindings or board data', async () => {
