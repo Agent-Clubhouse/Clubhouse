@@ -1,3 +1,4 @@
+import type { ContextWindowOptions } from '../context-window';
 import { hasAsciiControl } from '../ascii-control';
 /** What was sent on a successful SDK open, not provider activation evidence. */
 export interface ContextRequest {
@@ -15,8 +16,11 @@ export function isContextRequest(value: unknown): value is ContextRequest {
     && v.provider === 'copilot-cli' && (v.operation === 'create' || v.operation === 'resume') && text(v.model) && text(v.configuredModel) && text(v.tier);
 }
 
-/** Named tiers cannot be confirmed by a numeric token limit. */
-export function contextRequestState(saved: string | null, configuredModel: string | null, currentModel: string | null, request: ContextRequest | null): 'waiting' | 'not confirmed' {
+/** Confirm a named tier only with an unambiguous SDK catalog mapping for this model. */
+export function contextRequestState(saved: string | null, configuredModel: string | null, currentModel: string | null, request: ContextRequest | null, options?: ContextWindowOptions | null, tokenLimit?: number | null): 'active' | 'waiting' | 'not confirmed' {
   if (!request || request.configuredModel !== configuredModel || request.model !== currentModel) return 'not confirmed';
-  return saved !== request.tier ? 'waiting' : 'not confirmed';
+  if (saved !== request.tier) return 'waiting';
+  if (saved && options?.configurable && options.kind === 'tier' && tokenLimit && options.choices.filter(c => c.tokens === tokenLimit).length === 1
+    && options.choices.some(c => c.id === saved && c.tokens === tokenLimit)) return 'active';
+  return 'not confirmed';
 }

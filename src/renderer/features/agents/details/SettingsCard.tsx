@@ -26,7 +26,7 @@ import { Button } from '../../../components/Button';
 import { useEffectiveOrchestrators } from '../../../hooks/useEffectiveOrchestrators';
 import { useModelOptions } from '../../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../../hooks/useContextWindowOptions';
-import { ContextWindowSelect, contextSummary, contextWindowHelp, nowAndNextStart, pendingContextChoice, sessionModelLine } from '../ContextWindowField';
+import { ContextWindowSelect, contextSummary, contextWindowHelp, contextStatusLine, sessionModelLine } from '../ContextWindowField';
 import { useAgentSettingsPages } from '../agentSettingsPages';
 import { buildOrchestratorOptions } from '../orchestrator-options';
 import { useCliChangeConfirm } from '../useCliChangeConfirm';
@@ -223,8 +223,7 @@ function LocalSettingsCard(props: SettingsCardProps) {
   const savedModel = config ? config.model : agent.model;
   const model = sessionModelLine(session, modelNow, modelLabel(savedModel, session)) || modelNow;
   const runsOn = `${provider} · ${model}`;
-  const saved = pendingContextChoice(config?.contextWindow, session?.contextLimits);
-  const context = nowAndNextStart(session ? contextSummary(session.contextLimits, session.usage.context?.size) : null, saved);
+  const context = contextStatusLine(session ? contextSummary(session.contextLimits, session.usage.context?.size) : null, config?.contextWindow, session?.contextLimits);
   return <SetupCard agent={agent} projectPath={projectPath} setup={setup} runsOn={runsOn} context={context} autoSleep={autoSleep} />;
 }
 
@@ -323,7 +322,7 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
   const contextOptions = useContextWindowOptions(editing && open, projectPath, orchestrator, modelValue);
   // What the session reports now, kept apart from the saved next-start choice.
   const contextNow = !asleep && chat ? contextSummary(chat.contextLimits, chat.usage.context?.size) : null;
-  const contextRow = nowAndNextStart(contextNow, !asleep ? pendingContextChoice(saved?.contextWindow, chat?.contextLimits) : null);
+  const contextRow = contextStatusLine(contextNow, !asleep ? saved?.contextWindow : undefined, chat?.contextLimits);
 
   const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
   const { effectiveOrchestrators } = useEffectiveOrchestrators();

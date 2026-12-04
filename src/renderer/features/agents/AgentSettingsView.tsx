@@ -206,7 +206,7 @@ function LocalAgentSettingsView({ agent }: Props) {
       setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: false, text: 'Saved for the next start.' } }));
     } catch {
       // telemetry-exempt: keep the confirmed choice and show a fixed, retryable error.
-      if (choiceOwnerRef.current === choiceOwner) setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: false, text: 'Save not confirmed. The last confirmed choice is shown. Choose again to retry or refresh to read the saved value.' } }));
+      if (choiceOwnerRef.current === choiceOwner) setChoiceStatus(s => ({ ...s, [field]: { owner: choiceOwner, pending: false, text: 'Save failed or was not confirmed. The last confirmed choice is shown. Choose again to retry or refresh to read the saved value.' } }));
     } finally {
       choiceWrites.current.delete(key);
     }

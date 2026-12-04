@@ -67,13 +67,16 @@ function ContextControl({ agent, state, disabled, path }: Props & { path?: strin
       const result = await read();
       if (result.choice !== choice || saved.config && result.config?.createdAt !== saved.config.createdAt) throw new Error('Readback differs');
       if (alive.current) { setSaved(result); setNote('Saved for the next start or restart. The current session is unchanged.'); }
-    } catch { if (alive.current) setNote('Save not confirmed. Read the saved choice again before retrying.'); } // telemetry-exempt: fixed failure copy.
+    } catch { if (alive.current) setNote('Save failed or was not confirmed. Read the saved choice again before retrying.'); } // telemetry-exempt: fixed failure copy.
     finally { pending.current = false; if (alive.current) setBusy(false); }
   };
   if (agent.kind !== 'durable') return null;
   const field = saved?.remote?.settings.contextWindow;
   const canEdit = field && field.editable !== 'never' && (field.editable === 'always' || saved?.remote?.sleeping);
   const request = state.contextRequest;
+  const activation = saved?.config?.orchestrator === 'copilot-cli'
+    ? contextRequestState(saved.choice, saved.config.model ?? null, state.model, request, options, state.contextLimits?.effectiveTokens ?? state.usage.context?.size)
+    : 'not confirmed';
   return <div className="relative text-xs">
     <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>Context</button>
     {open && <div className="absolute bottom-full mb-2 w-80 rounded border border-surface-1 bg-ctp-mantle p-3 z-20">
@@ -82,9 +85,9 @@ function ContextControl({ agent, state, disabled, path }: Props & { path?: strin
         <tr><th className="text-left pr-3">Requested at {request?.operation === 'resume' ? 'resume' : 'start'}</th><td>{request ? request.tier ? formatContextChoice(request.tier) : 'CLI default' : 'Unknown'}</td></tr>
         <tr><th className="text-left pr-3">Requested model</th><td>{request?.model ?? 'Unknown'}</td></tr>
         <tr><th className="text-left pr-3">Reported limit</th><td>{state.contextLimits?.effectiveTokens ?? state.usage.context?.size ?? 'Unknown'}</td></tr>
-        <tr><th className="text-left pr-3">Tier activation</th><td>{saved?.config && saved.config.orchestrator === 'copilot-cli' ? contextRequestState(saved.choice, saved.config.model ?? null, state.model, request) === 'waiting' ? 'Waiting for next start or restart' : 'Not confirmed' : 'Not confirmed'}</td></tr>
+        <tr><th className="text-left pr-3">Tier activation</th><td>{activation === 'active' ? 'Active' : activation === 'waiting' ? 'Waiting for next start or restart' : 'Unknown (not confirmed)'}</td></tr>
       </tbody></table>
-      <p className="my-2">A Context change takes effect at the next start or restart.</p>
+      <p className="my-2">Persist for this agent. A Context change is saved for wake and restart. The current session is unchanged.</p>
       {saved?.config && <><ContextWindowSelect options={options} value={saved.choice ?? undefined} disabled={disabled || busy} className="w-full bg-ctp-base" onChange={choice => { void change(choice); }} /><p>{contextWindowHelp(options)}</p></>}
       {field && <select aria-label="Context" value={saved?.choice ?? ''} disabled={!canEdit || busy || disabled || !field.choices} onChange={e => { void change(e.target.value || null); }}><option value="">Host default</option>{field.choices?.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select>}
       <button type="button" disabled={busy} onClick={() => {

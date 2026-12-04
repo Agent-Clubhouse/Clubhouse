@@ -194,7 +194,7 @@ describe('AgentSettingsView', () => {
       expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Saving');
       await act(async () => reject(new Error('synthetic failure')));
       expect(picker).toHaveValue('ask'); expect(picker).not.toBeDisabled();
-      expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Save not confirmed');
+      expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Save failed or was not confirmed');
       fireEvent.change(picker, { target: { value: 'auto' } });
       await waitFor(() => expect(picker).toHaveValue('auto'));
       expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Saved for the next start');
@@ -207,7 +207,7 @@ describe('AgentSettingsView', () => {
       const picker = screen.getByRole('combobox', { name: 'Access' });
       await waitFor(() => expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalled());
       fireEvent.change(picker, { target: { value: 'auto' } });
-      await screen.findByText(/Save not confirmed/);
+      await screen.findByText(/Save failed or was not confirmed/);
       expect(picker).toHaveValue('ask');
       expect(screen.queryByText('Saved for the next start.')).not.toBeInTheDocument();
     });
@@ -220,7 +220,7 @@ describe('AgentSettingsView', () => {
       const picker = await screen.findByRole('combobox', { name: 'Working context' });
       await waitFor(() => expect(picker).toHaveValue('500000'));
       fireEvent.change(picker, { target: { value: '300000' } });
-      await screen.findByText(/Save not confirmed/);
+      await screen.findByText(/Save failed or was not confirmed/);
       expect(picker).toHaveValue('500000'); expect(picker).not.toBeDisabled();
     });
     it('reads external Access and Context changes without writing them back', async () => {
@@ -244,7 +244,7 @@ describe('AgentSettingsView', () => {
       window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ id: 'agent-1', access: 'ask' });
       renderSettings();
       fireEvent.change(screen.getByRole('combobox', { name: 'Access' }), { target: { value: 'full_access' } });
-      await screen.findByText(/Save not confirmed/);
+      await screen.findByText(/Save failed or was not confirmed/);
       expect(screen.getByRole('combobox', { name: 'Access' })).toHaveValue('ask');
     });
   });

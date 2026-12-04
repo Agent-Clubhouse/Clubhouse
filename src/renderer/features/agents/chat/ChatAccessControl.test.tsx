@@ -62,7 +62,7 @@ describe('explicit chat Access scope', () => {
     const ui = setup(); await open();
     vi.mocked(window.clubhouse.agent.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic refusal'));
     choose('Auto');
-    await screen.findByText(/Default save not confirmed/);
+    await screen.findByText(/Default save failed or was not confirmed/);
     ui.report({ level: 'auto' });
     expect(screen.getByTestId('chat-access-control')).toHaveTextContent('Current session: Auto. Saved default: Ask first');
     choose('Auto'); await screen.findByText('Default saved.');
@@ -76,7 +76,7 @@ describe('explicit chat Access scope', () => {
       config.access = 'auto'; // A normal cache read would now falsely match the request.
       throw new Error('synthetic disk full from flushAgentConfig');
     });
-    choose('Auto'); await screen.findByText(/Default save not confirmed/);
+    choose('Auto'); await screen.findByText(/Default save failed or was not confirmed/);
     ui.report({ level: 'auto' });
     expect(screen.queryByText('Default saved.')).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-access-control')).toHaveTextContent('Current session: Auto. Saved default: Ask first');
@@ -99,12 +99,12 @@ describe('explicit chat Access scope', () => {
     choose('Auto'); expect(screen.getByRole('status')).toHaveTextContent('Saving');
     expect(screen.getByRole('menuitemradio', { name: 'Auto' })).toBeDisabled();
     await act(async () => { pending.reject(new Error('synthetic')); });
-    expect(await screen.findByText(/Default save not confirmed/)).toBeInTheDocument();
+    expect(await screen.findByText(/Default save failed or was not confirmed/)).toBeInTheDocument();
   });
   it('refuses to claim persistence if readback disagrees or fails', async () => {
     setup(); await open();
     vi.mocked(window.clubhouse.agent.updateDurableConfig).mockResolvedValueOnce(undefined);
-    choose('Auto'); await screen.findByText(/Default save not confirmed/);
+    choose('Auto'); await screen.findByText(/Default save failed or was not confirmed/);
     expect(screen.queryByText('Default saved.')).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-access-control')).toHaveTextContent('Saved default: Ask first');
   });
@@ -173,7 +173,7 @@ describe('explicit chat Access scope', () => {
     vi.mocked(remoteRead).mockResolvedValue({ agentId: 'a', projectId: 'p', sleeping: false, settings: { access: { value: 'ask', editable: 'sleeping', startsAt: 'ask', choices: [{ id: 'auto' }] } } });
     vi.mocked(remoteCommand).mockRejectedValue(new Error('host refuses while running'));
     const ui = setup({ id: 'remote||host||a', projectId: 'remote||host||p' }); await open(); choose('Auto');
-    await screen.findByText(/Default save not confirmed/);
+    await screen.findByText(/Default save failed or was not confirmed/);
     expect(ui.live).toHaveBeenCalled();
     expect(screen.getByTestId('chat-access-control')).toHaveTextContent('Saved default: Ask first');
     expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();

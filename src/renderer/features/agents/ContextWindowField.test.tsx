@@ -81,3 +81,9 @@ describe('now and next start (#2790)', () => {
     expect(pendingContextChoice(undefined, null)).toBeNull();
   });
 });
+
+it('shows a named saved tier as unknown rather than pending from a numeric limit alone', async () => {
+  const { contextStatusLine, pendingContextChoice } = await import('./ContextWindowField');
+  expect(pendingContextChoice('long_context', { effectiveTokens: 200000, compactAtTokens: null, reservedTokens: null })).toBeNull();
+  expect(contextStatusLine('200K', 'long_context')).toBe('200K. Saved: Long context (activation unknown)');
+});
