@@ -104,6 +104,7 @@
     "network-list.json",
     "network-members.json",
     "network-pairing.json",
+    "paired-computer-controls-v1.json",
     "pairing-revoke.json",
     "pairing.json",
     "project-files-v1.json",

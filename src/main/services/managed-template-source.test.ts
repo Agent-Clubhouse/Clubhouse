@@ -201,14 +201,21 @@ it('confines a failed cross-project drain to that operation and permits later lo
   const rows = JSON.parse(await fsp.readFile(primary, 'utf8'));
   await fsp.writeFile(primary, JSON.stringify([rows[0]])); await fsp.writeFile(secondPrimary, JSON.stringify([rows[1]]));
   await fsp.writeFile(path.join(base, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01T00:00:00.000Z' }, { id: 'second-project', name: 'Second project', path: secondRoot, addedAt: '2026-01-01T00:00:00.000Z' }] }));
-  const source = await open(), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let attempts = 0;
+  const source = await open(), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  const before = await fsp.readFile(secondPrimary);
+  const failure = Object.assign(new Error('fixture cross-project write failure'), { code: 'EIO' });
+  const refusedRename = vi.fn(async () => { throw failure; });
   f.rename.mockImplementation(async (from, to) => {
-    if (String(to) === secondPrimary) { attempts++; throw Object.assign(new Error('fixture cross-project write failure'), { code: 'EIO' }); }
+    if (String(to) === secondPrimary) return refusedRename();
     await actual.rename(from, to);
   });
   const change = { ...request('push', { ...edited(), settings: { ...edited().settings, grants: [{ action: 'agent.read' as const, target: { kind: 'connected' as const }, mode: 'allow' as const }] } }), consumers: [{ projectId: 'project', agentId: 'one' }, { projectId: 'second-project', agentId: 'two' }] };
   expect(await source.apply(change, current, authority)).toMatchObject({ applied: true, result: { complete: false } });
-  expect(attempts).toBe(1); await source.close();
+  await source.close();
+  // EIO schedules normal background flush retries; their count is not the contract.
+  expect(refusedRename.mock.calls.length).toBeGreaterThanOrEqual(1);
+  expect(refusedRename.mock.settledResults).toEqual(refusedRename.mock.calls.map(() => ({ type: 'rejected', value: failure })));
+  expect(await fsp.readFile(secondPrimary)).toEqual(before);
   f.rename.mockImplementation(actual.rename);
   await updateDurableConfig(secondRoot, 'two', { mission: 'Local after cross-project drain' }); await flushAgentConfig(secondRoot);
   expect(JSON.parse(await fsp.readFile(secondPrimary, 'utf8'))[0]).toMatchObject({ model: 'old-model', mission: 'Local after cross-project drain' });

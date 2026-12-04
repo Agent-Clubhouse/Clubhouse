@@ -554,6 +554,7 @@ export const ATTR = {
     'list_projects',
     // models per CLI (#2569)
     'list_models',
+    'read_provider_usage',
     // helper questions (#2366)
     'answer_helper_question',
     // the Dispatcher (#2536)

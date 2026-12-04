@@ -146,6 +146,17 @@ describe('chat spawn', () => {
     expect(agentConfig.touchSessionEntry).toHaveBeenCalledWith('/p', 'agent-1', 'native-1', 'claude-code');
     if (disposition === 'failure') expect(appLog).toHaveBeenCalledWith('core:agent', 'warn', 'Failed to save sleep reason', expect.any(Object));
   });
+  it('records and broadcasts a crashed CLI as a crash, with its exit code (#4357)', async () => {
+    const driver = new FakeChatDriver(); registerChatDriver(driver);
+    await tryStartChatAgent(params, provider, undefined, null); await whenSessionCapturesSettled();
+    driver.last.emit({ type: 'session_ended', data: { reason: 'error', exitCode: 137 } });
+    driver.last.exit();
+    await vi.waitFor(() => expect(isChatAgent(params.agentId)).toBe(false));
+    await whenSessionCapturesSettled();
+    expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledExactlyOnceWith(params.agentId, 137);
+    expect(agentConfig.updateDurableConfig).toHaveBeenCalledWith('/p', 'agent-1', { lastSleep: { reason: 'crashed', at: expect.any(String), exitCode: 137 } });
+    expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.AGENT.AGENT_SLEEP_REASON, 'agent-1', expect.objectContaining({ reason: 'crashed', exitCode: 137 }));
+  });
   it('observes the specific newly started chat runtime while keeping observation failures out of launch behavior', async () => {
     const driver = new FakeChatDriver(); registerChatDriver(driver);
     const observed = vi.fn(() => { throw new Error('display failure'); });

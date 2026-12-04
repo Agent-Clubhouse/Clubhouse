@@ -283,7 +283,7 @@ describe('checkpoint tracker', () => {
     await settle(() => isRevertRunning('agent-1'));
     await reverting;
     expect(await isRevertRunning('agent-1')).toBe(false);
-  });
+  }, 15_000); // Windows CI took 6,350ms for the real Git turn/revert and drain.
 
   it('does not mark turns shared for agents in other worktrees', async () => {
     const other = retainDirectory(fs.mkdtempSync(path.join(os.tmpdir(), 'other-wt-')), { recursive: true, force: true });
