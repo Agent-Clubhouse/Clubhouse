@@ -19,9 +19,11 @@ const sharedTestConfig = {
   globals: true as const,
   mockReset: true,
   restoreMocks: true,
-  // Same on every platform. Real-fs and real-git tests run just past the 5s
-  // default on hosted Windows runners; a real hang still fails.
+  // Same on every platform. Real-fs and real-git tests and their hooks run
+  // just past the 5s/10s defaults on hosted Windows runners; a real hang
+  // still fails.
   testTimeout: 15_000,
+  hookTimeout: 30_000,
 };
 
 // Resolve the Azure exporter to its CommonJS build, as webpack does for the
