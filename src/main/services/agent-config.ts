@@ -4091,44 +4091,100 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   };
 }
 
+/** git's own explanation of a failed command: its stderr, else the error message. */
+function gitFailureText(err: unknown): string {
+  const stderr = (err as { stderr?: unknown } | null)?.stderr;
+  const text = (typeof stderr === 'string' && stderr.trim()) || (err instanceof Error ? err.message : String(err));
+  const trimmed = text.trim();
+  return trimmed.length > 600 ? `${trimmed.slice(0, 600)}…` : trimmed;
+}
+
+/** What saveWorktreeBeforeDelete did, so a caller can say what happened. */
+interface SavedBeforeDelete {
+  committed: boolean;
+  /** The branch was pushed; false only when there is no remote to push to. */
+  pushed: boolean;
+}
+
+/**
+ * Commits everything in the worktree and pushes it, before a delete that
+ * removes the worktree (#4348). Throws, leaving the worktree alone, unless the
+ * work is safe: "nothing to commit" is read from the index after `add -A`,
+ * never from a failed commit (a rejecting hook, no identity, a held
+ * index.lock and a full disk all fail the same way), and the tree must be
+ * clean afterwards. A failed push throws too, so the caller keeps the agent.
+ */
 async function saveWorktreeBeforeDelete(
   wt: string,
   agent: DurableAgentConfig,
   options: { commitMessage: string; branch?: string },
-): Promise<void> {
-  // Stage all and commit
-  await execGitFileAsync(['add', '-A'], wt);
-  try {
-    await execGitFileAsync(['commit', '-m', options.commitMessage], wt);
-  } catch {
-    // Nothing to commit is OK
+): Promise<SavedBeforeDelete> {
+  const stage = async (args: string[], failure: string): Promise<string> => {
+    try {
+      return await execGitFileAsync(args, wt, SAVE_MAX_BUFFER);
+    } catch (err) {
+      throw new Error(`${failure}: ${gitFailureText(err)}`);
+    }
+  };
+  await stage(['add', '-A'], "Couldn't stage the agent's changes");
+  const staged = await stage(['diff', '--cached', '--name-only', '-z'], "Couldn't read the agent's staged changes");
+  const committed = staged.length > 0;
+  if (committed) await stage(['commit', '-m', options.commitMessage], "Couldn't commit the agent's changes");
+
+  const left = await stage(['status', '--porcelain', '-z', '--untracked-files=all'], "Couldn't check the worktree after committing");
+  if (left.length > 0) {
+    const count = left.split('\0').filter(Boolean).length;
+    throw new Error(`${count === 1 ? '1 change was' : `${count} changes were`} still uncommitted after the commit`);
+  }
+  // A commit on a detached HEAD is on no branch and goes with the worktree.
+  if (committed) {
+    try {
+      await execGitFileAsync(['symbolic-ref', '--quiet', 'HEAD'], wt);
+    } catch {
+      throw new Error('The worktree is not on a branch, so the commit would be lost with it');
+    }
   }
 
-  // Push if remote exists
-  try {
-    const remoteOut = await execGitFileAsync(['remote'], wt);
-    const branch = options.branch ?? agent.branch;
-    // A branch read back from agents.json predates strict names; never let
-    // one be read as an option or a src:dst refspec.
-    if (remoteOut.trim() && branch && !branch.startsWith('-') && !branch.includes(':')) {
-      await execGitFileAsync(['push', '-u', '--', 'origin', branch], wt);
-    }
-  } catch (pushErr) {
-    const branch = options.branch ?? agent.branch;
-    const isCleanupBranch = options.branch !== undefined;
-    appLog(
-      'core:agent-config',
-      'warn',
-      `Push failed during ${isCleanupBranch ? 'cleanup-branch deletion' : 'delete-commit-push'}, work saved locally`,
-      {
-        meta: {
-          agentId: agent.id,
-          ...(isCleanupBranch ? { cleanupBranch: branch } : { branch }),
-          error: pushErr instanceof Error ? pushErr.message : String(pushErr),
-        },
-      },
-    );
+  const branch = options.branch ?? agent.branch;
+  const remoteOut = await stage(['remote'], "Couldn't list the worktree's remotes");
+  if (!remoteOut.trim()) return { committed, pushed: false };
+  // A branch read back from agents.json predates strict names; never let
+  // one be read as an option or a src:dst refspec.
+  if (!branch || branch.startsWith('-') || branch.includes(':')) {
+    throw new Error(`The work is committed locally, but ${branch ? `the branch name "${branch}"` : 'the agent has no branch name that'} can't be pushed`);
   }
+  try {
+    await execGitFileAsync(['push', '-u', '--', 'origin', branch], wt);
+  } catch (pushErr) {
+    const isCleanupBranch = options.branch !== undefined;
+    appLog('core:agent-config', 'warn', `Push failed during ${isCleanupBranch ? 'cleanup-branch deletion' : 'delete-commit-push'}; delete stopped`, {
+      meta: {
+        agentId: agent.id,
+        ...(isCleanupBranch ? { cleanupBranch: branch } : { branch }),
+        error: pushErr instanceof Error ? pushErr.message : String(pushErr),
+      },
+    });
+    throw new Error(`${committed ? `Committed to ${branch} locally, but the push failed` : `Pushing ${branch} failed`}: ${gitFailureText(pushErr)}`);
+  }
+  return { committed, pushed: true };
+}
+
+/** "Committed, pushed, and deleted" and its variants for what actually happened. */
+function savedDeleteMessage(saved: SavedBeforeDelete, cleanupBranch?: string): string {
+  if (cleanupBranch) {
+    if (!saved.committed) return `Nothing new to commit; ${cleanupBranch} kept${saved.pushed ? ' and pushed' : ''}, agent deleted`;
+    return `Saved to ${cleanupBranch}${saved.pushed ? '' : ' locally (no remote to push to)'} and deleted`;
+  }
+  if (!saved.committed) return saved.pushed ? 'Nothing to commit; pushed and deleted' : 'Nothing to commit; deleted';
+  return saved.pushed ? 'Committed, pushed, and deleted' : 'Committed locally (no remote to push to) and deleted';
+}
+
+/** Room for a long file list from `git add`/`status`; execFile's default is 1 MB. */
+const SAVE_MAX_BUFFER = 64 * 1024 * 1024;
+
+/** A save failure as the delete result's message: git's reason, then what was kept. */
+function saveRefusedMessage(reason: string, extra = ''): string {
+  return `${reason.replace(/[.\s]+$/, '')}. Nothing was deleted; the agent and its worktree files are kept.${extra}`;
 }
 
 async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
@@ -4147,17 +4203,18 @@ async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: str
     return { ok: true, message: 'Deleted (no worktree)' };
   }
 
+  let saved: SavedBeforeDelete;
   try {
-    await saveWorktreeBeforeDelete(wt, agent, { commitMessage: 'Save work before deletion' });
+    saved = await saveWorktreeBeforeDelete(wt, agent, { commitMessage: 'Save work before deletion' });
   } catch (err: any) {
     appLog('core:agent-config', 'error', 'Failed to commit during agent deletion', {
       meta: { agentId, error: err.message },
     });
-    return { ok: false, message: err.message || 'Failed to commit' };
+    return { ok: false, message: saveRefusedMessage(err.message || 'Failed to commit') };
   }
 
   await deleteDurable(projectPath, agentId);
-  return { ok: true, message: 'Committed, pushed, and deleted' };
+  return { ok: true, message: savedDeleteMessage(saved) };
 }
 
 /**
@@ -4193,16 +4250,23 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
 
   const cleanupBranch = cleanupBranchFor(agent);
 
+  let onCleanupBranch = false;
+  let saved: SavedBeforeDelete;
   try {
     // Create and checkout cleanup branch
     try {
       await execGitFileAsync(['checkout', '-b', cleanupBranch], wt);
     } catch {
       // Branch may exist, try just checking out
-      await execGitFileAsync(['checkout', cleanupBranch], wt);
+      try {
+        await execGitFileAsync(['checkout', cleanupBranch], wt);
+      } catch (err) {
+        throw new Error(`Couldn't switch to ${cleanupBranch}: ${gitFailureText(err)}`);
+      }
     }
+    onCleanupBranch = true;
 
-    await saveWorktreeBeforeDelete(wt, agent, {
+    saved = await saveWorktreeBeforeDelete(wt, agent, {
       commitMessage: 'Cleanup: save work before agent deletion',
       branch: cleanupBranch,
     });
@@ -4210,11 +4274,13 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
     appLog('core:agent-config', 'error', 'Failed to create cleanup branch during agent deletion', {
       meta: { agentId, error: err.message },
     });
-    return { ok: false, message: err.message || 'Failed to create cleanup branch' };
+    // Left on the cleanup branch: its files are intact there, and switching back could fail too.
+    const where = onCleanupBranch ? ` The worktree is now on ${cleanupBranch}.` : '';
+    return { ok: false, message: saveRefusedMessage(err.message || 'Failed to create cleanup branch', where) };
   }
 
   await deleteDurable(projectPath, agentId);
-  return { ok: true, message: `Saved to ${cleanupBranch} and deleted` };
+  return { ok: true, message: savedDeleteMessage(saved, cleanupBranch) };
 }
 
 interface LegacyPatchScope {
