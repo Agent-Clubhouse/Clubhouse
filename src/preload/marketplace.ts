@@ -22,14 +22,6 @@ export const marketplace = {
     ipcRenderer.invoke(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES),
   updatePlugin: (req: { pluginId: string }) =>
     ipcRenderer.invoke(IPC.MARKETPLACE.UPDATE_PLUGIN, req),
-  getPluginUpdatesStatus: (): PluginUpdatesStatus => ({
-    updates: [],
-    incompatibleUpdates: [],
-    checking: false,
-    lastCheck: null,
-    updating: {},
-    error: null,
-  }),
   onPluginUpdatesChanged: (callback: (status: PluginUpdatesStatus) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, s: PluginUpdatesStatus) => callback(s);
     ipcRenderer.on(IPC.MARKETPLACE.PLUGIN_UPDATES_CHANGED, listener);

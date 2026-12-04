@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { CanvasTabBar } from './CanvasTabBar';
 import { createCanvasStore } from './canvas-store';
 import type { CanvasInstance } from './canvas-types';
@@ -115,5 +115,92 @@ describe('CanvasTabBar — + button integration with real store', () => {
     fireEvent.click(screen.getByTestId('canvas-add-button'));
     expect(store.getState().canvases).toHaveLength(2);
     expect(getRenderedTabs(container).length).toBe(2);
+  });
+});
+
+// ── Deleting a canvas (#4467) ──────────────────────────────────────────
+
+describe('CanvasTabBar — deleting a canvas asks first when there is something on it', () => {
+  const withViews = (canvas: CanvasInstance): CanvasInstance => ({
+    ...canvas,
+    views: [
+      { id: 'v1', type: 'agent', position: { x: 0, y: 0 }, size: { width: 300, height: 200 }, title: 'Agent', displayName: 'Agent', zIndex: 0, metadata: {} },
+      { id: 'v2', type: 'plugin', pluginWidgetType: 'plugin:terminal:shell', pluginId: 'terminal', position: { x: 0, y: 0 }, size: { width: 300, height: 200 }, title: 'Terminal', displayName: 'Terminal', zIndex: 1, metadata: {} },
+    ] as CanvasInstance['views'],
+  });
+  function setup(empty = false, contentsKnown = true, onRemoveCanvas = vi.fn()) {
+    const describeDeletion = vi.fn(() => ({ connectionCount: 3, canUndo: contentsKnown, contentsKnown }));
+    const review = empty ? makeCanvas('c2', 'Review') : withViews(makeCanvas('c2', 'Review'));
+    render(<CanvasTabBar {...defaultProps} canvases={[makeCanvas('c1', 'Canvas 1'), review]} activeCanvasId="c2"
+      onRemoveCanvas={onRemoveCanvas} describeDeletion={describeDeletion} />);
+    return { onRemoveCanvas };
+  }
+  const reviewClose = () => screen.getByRole('button', { name: 'Delete Review' });
+
+  it('× on a non-empty canvas opens the dialog instead of calling the remove handler', () => {
+    const { onRemoveCanvas } = setup();
+    fireEvent.click(reviewClose());
+    expect(onRemoveCanvas).not.toHaveBeenCalled();
+    expect(screen.getByText('Delete Review?')).toBeDefined();
+    expect(screen.getByText(/removes 2 cards, closes 1 terminal and removes 3 connections/)).toBeDefined();
+    expect(screen.getByText(/closed terminals are not restored/)).toBeDefined();
+    expect(document.activeElement).toBe(screen.getByTestId('canvas-delete-cancel'));
+  });
+
+  it('Cancel and Escape leave the canvas; Delete canvas removes it', async () => {
+    const { onRemoveCanvas } = setup();
+    fireEvent.click(reviewClose());
+    fireEvent.click(screen.getByTestId('canvas-delete-cancel'));
+    expect(screen.queryByText('Delete Review?')).toBeNull();
+    fireEvent.click(reviewClose());
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(screen.queryByText('Delete Review?')).toBeNull();
+    expect(onRemoveCanvas).not.toHaveBeenCalled();
+    fireEvent.click(reviewClose());
+    fireEvent.click(screen.getByTestId('canvas-delete-confirm'));
+    expect(onRemoveCanvas).toHaveBeenCalledExactlyOnceWith('c2');
+    await waitFor(() => expect(screen.queryByText('Delete Review?')).toBeNull());
+  });
+
+  it('an empty canvas is deleted in one click', () => {
+    const { onRemoveCanvas } = setup(true);
+    fireEvent.click(reviewClose());
+    expect(onRemoveCanvas).toHaveBeenCalledExactlyOnceWith('c2');
+    expect(screen.queryByText('Delete Review?')).toBeNull();
+  });
+
+  it('a canvas whose cards this computer may not hold (a controller\'s unvisited tab) asks first even with no views', () => {
+    const { onRemoveCanvas } = setup(true, false);
+    fireEvent.click(reviewClose());
+    expect(onRemoveCanvas).not.toHaveBeenCalled();
+    expect(screen.getByText(/removes everything on it/)).toBeDefined();
+  });
+
+  it('with no way to tell whether the canvas is empty, it asks first', () => {
+    const onRemoveCanvas = vi.fn();
+    render(<CanvasTabBar {...defaultProps} canvases={[makeCanvas('c1', 'Canvas 1'), makeCanvas('c2', 'Review')]} activeCanvasId="c2" onRemoveCanvas={onRemoveCanvas} />);
+    fireEvent.click(reviewClose());
+    expect(onRemoveCanvas).not.toHaveBeenCalled();
+    expect(screen.getByText('Delete Review?')).toBeDefined();
+  });
+
+  it('when the Undo copy cannot be saved the dialog stays and offers Delete without undo', async () => {
+    const onRemoveCanvas = vi.fn(async (_id: string, options?: { withoutCopy?: boolean }) => (options?.withoutCopy ? 'deleted' as const : 'copy_failed' as const));
+    setup(false, true, onRemoveCanvas);
+    fireEvent.click(reviewClose());
+    fireEvent.click(screen.getByTestId('canvas-delete-confirm'));
+    expect(await screen.findByText(/couldn’t be saved, so nothing was deleted/)).toBeDefined();
+    expect(screen.getByText('Delete Review?')).toBeDefined();
+    fireEvent.click(screen.getByTestId('canvas-delete-without-undo'));
+    expect(onRemoveCanvas).toHaveBeenLastCalledWith('c2', { withoutCopy: true });
+    await waitFor(() => expect(screen.queryByText('Delete Review?')).toBeNull());
+  });
+
+  it('the tab menu item reads Delete canvas and asks first too', () => {
+    const { onRemoveCanvas } = setup();
+    fireEvent.contextMenu(screen.getByTestId('canvas-tab-c2'));
+    fireEvent.click(screen.getByText('Delete canvas'));
+    expect(onRemoveCanvas).not.toHaveBeenCalled();
+    expect(screen.getByText('Delete Review?')).toBeDefined();
   });
 });

@@ -26,6 +26,7 @@ import { openActionsSettings } from './features/actions/useActions';
 import { useQuickAgentStore } from './stores/quickAgentStore';
 import { handleShortcutKeydown } from './shortcut-dispatch';
 import { pluginEventBus } from './plugins/plugin-events';
+import { wasFoundRunning } from './stores/agent/agentUtils';
 import { useAppCanvasStore, getProjectCanvasStore, hasProjectCanvasStore, getKnownProjectIds } from './plugins/builtin/canvas/main';
 import { applyCanvasMutation } from './plugins/builtin/canvas/canvas-sync';
 import type { AgentHookEvent, AgentStatus, CanvasMutation, HelperDisposeRequest, SoundEvent, ResolvedProtocolAction } from '../shared/types';
@@ -554,14 +555,8 @@ function initHookEventListener(): () => void {
         useSoundStore.getState().playSound(soundEvent as SoundEvent, agent.projectId);
       }
 
-      // Emit plugin events for agent lifecycle
-      if (event.kind === 'stop') {
-        pluginEventBus.emit('agent:completed', { agentId, name });
-      } else {
-        pluginEventBus.emit('agent:spawned', { agentId, name, kind: event.kind });
-      }
-
-      // Emit agent:hook for all hook events
+      // Plugins get every hook event here, a turn's end ('stop') included. The
+      // start and exit events come from the status emitter and the exit listener.
       pluginEventBus.emit('agent:hook', {
         agentId,
         kind: event.kind,
@@ -698,7 +693,10 @@ function initAgentStateBroadcast(): () => void {
 // ─── Agent Status Change Emitter (plugin events) ───────────────────────────
 
 function initAgentStatusEmitter(): () => void {
-  let prevStatuses: Record<string, string> = {};
+  // Seeded from the store, so an agent that first appears as running can be told from one already here.
+  let prevStatuses: Record<string, string> = Object.fromEntries(
+    Object.entries(useAgentStore.getState().agents ?? {}).map(([id, agent]) => [id, agent.status]),
+  );
   const unsub = useAgentStore.subscribe((state) => {
     const next: Record<string, string> = {};
     for (const [id, agent] of Object.entries(state.agents)) {
@@ -725,6 +723,11 @@ function initAgentStatusEmitter(): () => void {
             }
           }
         }
+      }
+
+      // A start (#4505): an agent becomes running, or first appears that way (started by main or a phone).
+      if (agent.status === 'running' && prevStatuses[id] !== 'running' && !wasFoundRunning(agent)) {
+        pluginEventBus.emit('agent:spawned', { agentId: id, name: agent.name });
       }
     }
     prevStatuses = next;

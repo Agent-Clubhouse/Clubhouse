@@ -17,7 +17,7 @@
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { goobersService, validateInstanceRoot } from '../services/goobers-service';
-import { withValidatedArgs, stringArg, pathSegmentArg, numberArg, objectArg, ArgValidator } from './validation';
+import { withValidatedArgs, stringArg, objectArg, ArgValidator } from './validation';
 import type { RunListQuery } from '../../shared/goobers-types';
 
 type IpcHandlerFn<Args extends unknown[], Result> = (event: Electron.IpcMainInvokeEvent, ...args: Args) => Result;
@@ -73,57 +73,10 @@ export function registerGoobersHandlers(): void {
     return goobersService.disconnect();
   }));
 
-  ipcMain.handle(IPC.GOOBERS.LIST_GAGGLES, platformGated(() => {
-    return goobersService.notImplemented();
-  }));
-
-  ipcMain.handle(IPC.GOOBERS.LIST_WORKFLOWS, gatedHandler(
-    objectArg<{ gaggle: string }>({ validate: (v, argName) => { pathSegmentArg()(v.gaggle, `${argName}.gaggle`); } }),
-    () => goobersService.notImplemented(),
-  ));
-
   ipcMain.handle(IPC.GOOBERS.LIST_RUNS, gatedHandler(
     objectArg<RunListQuery>({ optional: true, validate: validateRunListQuery }),
     async (_event, args) => goobersService.listRuns(args ?? {}),
   ));
-
-  ipcMain.handle(IPC.GOOBERS.GET_RUN, gatedHandler(
-    objectArg<{ runId: string }>({ validate: (v, argName) => { pathSegmentArg()(v.runId, `${argName}.runId`); } }),
-    () => goobersService.notImplemented(),
-  ));
-
-  ipcMain.handle(IPC.GOOBERS.GET_RUN_EVENTS, gatedHandler(
-    objectArg<{ runId: string; cursor?: string; limit?: number }>({
-      validate: (v, argName) => {
-        pathSegmentArg()(v.runId, `${argName}.runId`);
-        stringArg({ optional: true })(v.cursor, `${argName}.cursor`);
-        numberArg({ optional: true, integer: true, min: 0 })(v.limit, `${argName}.limit`);
-      },
-    }),
-    // `cursor`/`limit` are validated but not forwarded — see the comment on
-    // GoobersService.getRunEvents() for why the daemon doesn't take them.
-    async (_event, args) => goobersService.getRunEvents(args.runId),
-  ));
-
-  ipcMain.handle(IPC.GOOBERS.GET_STAGE_ATTEMPTS, gatedHandler(
-    objectArg<{ runId: string; stage: string }>({
-      validate: (v, argName) => {
-        pathSegmentArg()(v.runId, `${argName}.runId`);
-        pathSegmentArg()(v.stage, `${argName}.stage`);
-      },
-    }),
-    () => goobersService.notImplemented(),
-  ));
-
-  ipcMain.handle(IPC.GOOBERS.CANCEL_RUN, gatedHandler(
-    objectArg<{ runId: string }>({ validate: (v, argName) => { pathSegmentArg()(v.runId, `${argName}.runId`); } }),
-    // Mutating — not-implemented until M3 wires POST /runs/{run}/cancel.
-    () => goobersService.notImplemented(),
-  ));
-
-  ipcMain.handle(IPC.GOOBERS.DAEMON_STATUS, platformGated(async () => {
-    return goobersService.daemonStatus();
-  }));
 
   ipcMain.handle(IPC.GOOBERS.DAEMON_START, platformGated(async () => {
     // Mutating — gated on `manageDaemon` inside daemonStart() itself.
@@ -133,19 +86,5 @@ export function registerGoobersHandlers(): void {
   ipcMain.handle(IPC.GOOBERS.DAEMON_STOP, platformGated(async () => {
     // Mutating — gated on `manageDaemon` inside daemonStop() itself.
     return goobersService.daemonStop();
-  }));
-
-  ipcMain.handle(IPC.GOOBERS.OPEN_RUN_DIR, gatedHandler(
-    objectArg<{ runId: string }>({ validate: (v, argName) => { pathSegmentArg()(v.runId, `${argName}.runId`); } }),
-    // Mutating — POST /runs/{run}/reveal lands with M3.
-    () => goobersService.notImplemented(),
-  ));
-
-  ipcMain.handle(IPC.GOOBERS.TELEMETRY_ERRORS, platformGated(async () => {
-    return goobersService.telemetryErrors();
-  }));
-
-  ipcMain.handle(IPC.GOOBERS.WORK_ITEMS, platformGated(async () => {
-    return goobersService.workItems();
   }));
 }
