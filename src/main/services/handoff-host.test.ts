@@ -84,7 +84,7 @@ vi.mock('./clubhouse-mcp/handoff-permissions', () => ({ handoffAgreementCallAppr
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({ defaultHelperTemplateId: async () => 'person-helper-template' }) }));
 import { setFederationHandoffObserver } from './dispatcher-federation-policy';
 import { listMobileHandoffs } from './mobile-handoff-reads';
-import { prepareNewHandoffHelper, handoffHost, localHandoffAgent, readHandoffTargets, receiveNetworkHandoff, resolveHandoffGrantTarget, resolveHandoffTarget, startHandoffs, stopHandoffs } from './handoff-host';
+import { prepareNewHandoffHelper, handoffHost, localHandoffAgent, readHandoffTargets, receiveHandoffTransfer, receiveNetworkHandoff, resolveHandoffGrantTarget, resolveHandoffTarget, startHandoffs, stopHandoffs } from './handoff-host';
 const offer = (): HandoffOffer => ({ to: localHandoffAgent('receiver'), task: { title: 'Continue task', brief: 'Goal and remaining checks.' }, mode: 'worktree' });
 function barrier() {
   let release!: () => void;
@@ -322,6 +322,16 @@ describe('advisory phone handoff choices', () => {
     expect(unavailable.response?.projects[0]).toMatchObject({ available: false, reason: 'manifest_unavailable' });
     expect(JSON.stringify(unavailable)).not.toMatch(/private|sha256|repo|worktree|base/);
     expect(state.create).not.toHaveBeenCalled();
+  });
+  it('returns manifest_unavailable for remote-source advisory targets without a transport POST', async () => {
+    const from = { agentId: 'remote-sender', machine: state.peer }, to = { machine: state.machine, via: 'dispatcher' as const }, at = Date.now();
+    const record: Handoff = { schemaVersion: 1, id: randomUUID(), createdAt: at, updatedAt: at, version: 1, from, to,
+      task: { title: 'Continue task', brief: 'Remaining work.' }, mode: 'worktree', state: 'offered', manifest: { fileCount: 0, totalBytes: 0, sha256: '0'.repeat(64) },
+      history: [{ state: 'offered', at, operationId: randomUUID(), by: { kind: 'agent', address: from } }] };
+    fs.writeFileSync(path.join(state.dir, 'handoffs.json'), JSON.stringify({ schemaVersion: 1, records: [record] }));
+    const targets = await readHandoffTargets('dispatcher', record.id, () => {});
+    expect(targets.response?.projects[0]).toMatchObject({ available: false, reason: 'manifest_unavailable' });
+    expect(state.post).not.toHaveBeenCalled();
   });
 });
 
@@ -627,4 +637,43 @@ it.each(['posted-operation', 'scheduled-operation', 'posted-rejection'] as const
     expect(state.send.mock.calls.some(([text]) => text.includes('State: accepted'))).toBe(false);
     expect(unhandled).not.toHaveBeenCalled();
   } finally { held.release(); vi.useRealTimers(); process.removeListener('unhandledRejection', unhandled); await offering; }
+});
+
+it('review: a passive source manifest lookup must not recover corrupt command metadata', async () => {
+  await stopHandoffs();
+  const primary = path.join(state.dir, 'handoff-commands.json');
+  fs.writeFileSync(primary, '{broken');
+  const before = fs.readdirSync(state.dir).sort();
+  await receiveHandoffTransfer(state.machine, { op: 'manifest', id: '17551191-93a4-4c8b-82d2-22629701d891' }, undefined, { advisory: true }).catch(() => {});
+  expect(fs.readdirSync(state.dir).sort()).toEqual(before);
+  expect(fs.readFileSync(primary, 'utf8')).toBe('{broken');
+});
+
+it('review: a cold source manifest request does not recover an unrelated incoming apply', async () => {
+  let record = await handoffHost().coordinator.offer({ ...offer(), manifest: { fileCount: 0, totalBytes: 0, sha256: '0'.repeat(64) } }, localHandoffAgent('sender'));
+  await stopHandoffs();
+  const receiver = localHandoffAgent('receiver');
+  const event = (fields: object, by: object) => {
+    record = transitionHandoff(record, { ...fields, by, operationId: randomUUID(), at: record.updatedAt + 1 } as Parameters<typeof transitionHandoff>[1], record.version);
+  };
+  event({ state: 'accepted', target: receiver }, { kind: 'agent', address: receiver });
+  event({ state: 'transferring', bytesDone: 0 }, { kind: 'machine', machine: state.machine });
+  event({ state: 'verifying' }, { kind: 'machine', machine: state.machine });
+  event({ state: 'applying', checkpoint: { projectId: 'project', worktree: '/synthetic/worktree', branch: 'handoff-review', stagingId: randomUUID() } }, { kind: 'machine', machine: state.machine });
+  const primary = path.join(state.dir, 'handoffs.json');
+  fs.writeFileSync(primary, JSON.stringify({ schemaVersion: 1, records: [record] }));
+  const before = fs.readFileSync(primary, 'utf8');
+  const recovery = vi.spyOn(HandoffService.prototype, 'recover');
+  await receiveHandoffTransfer(state.machine, { op: 'manifest', id: randomUUID() }, undefined, { advisory: true }).catch(() => {});
+  const started = recovery.mock.results.at(-1);
+  if (started?.type === 'return') await started.value;
+  await new Promise((resolve) => setImmediate(resolve));
+  expect.soft(JSON.parse(fs.readFileSync(primary, 'utf8')).records[0].state).toBe('applying');
+  expect(fs.readFileSync(primary, 'utf8') === before).toBe(true);
+  expect(recovery).not.toHaveBeenCalled();
+  await receiveHandoffTransfer(state.machine, { op: 'manifest', id: randomUUID() }).catch(() => {});
+  const transferRecovery = recovery.mock.results.at(-1);
+  if (transferRecovery?.type === 'return') await transferRecovery.value;
+  expect(recovery).toHaveBeenCalledOnce();
+  recovery.mockRestore();
 });

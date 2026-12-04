@@ -172,8 +172,8 @@ export async function readHandoffTargets(agentId: string, id: string | undefined
     if (!reason) {
       try {
         // A GET must never initialize the mutating host recovery/worker lifecycle.
-        if (record.from.machine === ownMachine() && !host) throw new Error('Source not active.');
-        manifest = await readHandoffTransferManifest(record);
+        if (record.from.machine !== ownMachine() || !host) throw new Error('Source not active.');
+        manifest = await readHandoffTransferManifest(record, undefined, { advisory: true });
       }
       catch { reason = 'manifest_unavailable'; /* telemetry-exempt: no remote diagnostic or snapshot internals */ }
       current();
@@ -1034,8 +1034,14 @@ export async function defaultHandoffReceivingAgent(agentId: string, id: string, 
 }
 
 /** Internal same-machine reads use this boundary too; the HTTP route supplies its pinned peer. */
-export async function receiveHandoffTransfer(machine: string, body: unknown, beforeRead?: () => void) {
+export async function receiveHandoffTransfer(machine: string, body: unknown, beforeRead?: () => void, options: { advisory?: true } = {}) {
   if (machine !== ownMachine() && !isNetworkComputer(machine)) throw new Error('Handoff transfer unavailable.');
+  if (options.advisory) {
+    const source = host;
+    if (!body || typeof body !== 'object' || !('op' in body) || body.op !== 'manifest'
+      || !source || source.stopping || source.machine !== ownMachine()) throw new Error('Handoff manifest unavailable.');
+    return source.transfer.receive(machine, body, beforeRead);
+  }
   return handoffHost().transfer.receive(machine, body, beforeRead);
 }
 
