@@ -448,13 +448,6 @@ export function registerGroupProjectHandlers(): void {
     window.current(); return result;
   });
 
-  ipcMain.handle(IPC.GROUP_PROJECT.GET_MESSAGE, withValidatedArgs(
-    [stringArg(), stringArg()],
-    async (_event, projectId, messageId) => {
-      return groupProjectHost.getMessage(projectId as string, messageId as string);
-    },
-  ));
-
   ipcMain.handle(IPC.GROUP_PROJECT.INJECT_MESSAGE, withValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, agentId, message) => {

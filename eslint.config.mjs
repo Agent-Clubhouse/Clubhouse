@@ -26,6 +26,8 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/canvas/WireInstructionsDialog.tsx',
   'src/renderer/plugins/builtin/canvas/WidgetPicker.tsx',
   'src/renderer/plugins/builtin/canvas/ZoneDeleteDialog.tsx',
+  // Same Modal/Button imports as ZoneDeleteDialog (#4467).
+  'src/renderer/plugins/builtin/canvas/CanvasDeleteDialog.tsx',
   'src/renderer/plugins/builtin/canvas/ZoneCard.tsx',
   'src/renderer/plugins/builtin/canvas/canvas-card-status.ts',
   'src/renderer/plugins/builtin/canvas/canvas-store.ts',
@@ -35,6 +37,8 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/canvas/useWiring.ts',
   // Split out of main.ts / canvas-store.ts; same McpBindingEntry type import.
   'src/renderer/plugins/builtin/canvas/wire-binding.ts',
+  'src/renderer/plugins/builtin/canvas/canvas-bindings.ts',
+  'src/renderer/plugins/builtin/canvas/canvas-deleted-copies.ts',
   'src/renderer/plugins/builtin/canvas/wire-reconcile.ts',
   'src/renderer/plugins/builtin/canvas/wire-render-contract.ts',
   'src/renderer/plugins/builtin/files/FileTree.ts',

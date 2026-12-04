@@ -1,3 +1,4 @@
+import type { Agent } from '../../../shared/types';
 import { AgentState } from './types';
 
 /** Detailed statuses older than this are considered stale and cleared */
@@ -7,6 +8,18 @@ export const COMPLETED_QUICK_AGENT_RETENTION_MS = 60_000;
 export const MAX_COMPLETED_QUICK_AGENTS = 20;
 export const ACTIVITY_UPDATE_THROTTLE_MS = 100;
 export const MAX_ACTIVITY_ENTRIES = 500;
+
+/** Records marked running because a window found them that way when it first loaded their project. */
+const foundRunning = new WeakSet<Agent>();
+
+/** Marks a record that shows an agent which was already running, so it isn't reported as a start (#4505). */
+export function markFoundRunning(agent: Agent): void {
+  foundRunning.add(agent);
+}
+
+export function wasFoundRunning(agent: Agent): boolean {
+  return foundRunning.has(agent);
+}
 
 /** Prefix of the temporary id a row shown while an agent is created takes; the real id replaces it. */
 const CREATING_PLACEHOLDER_PREFIX = 'creating_';

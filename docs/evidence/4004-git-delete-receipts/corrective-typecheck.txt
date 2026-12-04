@@ -1,6 +1,0 @@
-Source: cedf8a8be48d15cd14bbbd29f8dd965abd27028c
-Command: tsc --noEmit --pretty false
-Exit: 2
-Diagnostics: 107 inherited errors; none name changed receipt/Git/delete production files.
-Examples: Claude SDK Options rejects mcpServersDelivery; @microsoft/copilot-sdk is absent; ProseMirror and Azure dependencies are absent, with downstream type errors.
-This is not a full typecheck pass.
