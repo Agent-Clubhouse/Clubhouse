@@ -53,8 +53,8 @@ export interface StepDeps {
   };
   /**
    * Why the owner may not wake this agent, or null. A message step finds its
-   * agent asleep: it wakes it only if the owner may (D131), as send_message
-   * never wakes a sleeping agent. Unset: always may.
+   * agent asleep: it wakes it only if the owner may (D131). This check also
+   * applies before Dispatcher delivery. Unset: always may.
    */
   wakeRefusal?(owner: ActionOwner, agentId: string): string | null;
   groupPost?(groupProjectId: string, topic: string, text: string, chain: string[]): Promise<void>;

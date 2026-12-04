@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   sleepSeconds: 0,
   known: new Map<string, { projectPath: string; name: string; parentAgentId?: string }>(),
   dispatcherName: 'Rosie',
+  allowDispatcherSelf: false,
 }));
 
 vi.mock('electron', async () => {
@@ -74,7 +75,10 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../notification-service', () => ({ getSettings: () => ({ enabled: false }), sendNotification: vi.fn() }));
 vi.mock('../project-store', () => ({ list: async () => [], onProjectsChanged: () => () => undefined }));
 vi.mock('../quick-agent-service', () => ({ startQuickAgent: vi.fn() }));
-vi.mock('../agent-grants-service', () => ({ grantsFromFacts: () => [] }));
+vi.mock('../agent-grants-service', async () => {
+  const { defaultGrants } = await import('../../../shared/default-grants');
+  return { grantsFromFacts: () => h.allowDispatcherSelf ? defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }) : [] };
+});
 vi.mock('./actions-store', () => ({
   createActionsStorage: () => ({
     load: () => ({ actions: h.saved.actions, state: h.saved.state }),
@@ -168,6 +172,7 @@ beforeEach(async () => {
   h.runs.clear();
   h.known.clear();
   h.dispatcherName = 'Rosie';
+  h.allowDispatcherSelf = false;
   h.deliver.mockClear();
   h.note.mockClear();
   h.clear.mockClear();
@@ -359,6 +364,23 @@ it('cleans up presence listeners through repeated enable, disable and deletion',
     expect(app.listenerCount('browser-window-focus')).toBe(0);
     expect(app.listenerCount('browser-window-blur')).toBe(0);
   }
+});
+
+it('a scheduled Dispatcher-owned wake reaches deliverToDispatcher while it is asleep', async () => {
+  h.allowDispatcherSelf = true;
+  const at = Date.now() + 1_000;
+  const action = createAction({
+    name: 'Check in', trigger: { kind: 'once', at }, steps: [{ kind: 'wake', agentId: 'disp', prompt: 'Check in' }],
+  }, { kind: 'dispatcher' });
+  h.deliver.mockResolvedValueOnce({ delivered: true, woke: true });
+  expect(h.deliver).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await flush();
+  expect(h.deliver).toHaveBeenCalledTimes(1);
+  expect(h.deliver).toHaveBeenCalledWith(expect.objectContaining({
+    senderId: 'disp', targetId: 'disp', fromAction: true, text: expect.stringContaining('Check in'),
+  }));
+  expect(actionHistory(action.id)).toMatchObject([{ outcome: 'done', steps: [{ outcome: 'done', agentId: 'disp' }] }]);
 });
 
 describe('Clubhouse’s own actions (#3040)', () => {

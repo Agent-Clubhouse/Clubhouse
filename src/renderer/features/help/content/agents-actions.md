@@ -86,13 +86,15 @@ Agent-owned device actions require `device.read` set to Allow when admitted and 
 ## Steps
 
 - **Wake an agent**, with an optional **Task**. It resumes the agent's last session, the same as waking it by hand.
-- **Message an agent.** If it is busy, **Queue for the next turn** is the default. **Steer the current turn** uses the same mid-turn delivery path as your own messages. When the CLI cannot steer, it falls back to queue. A sleeping agent is woken with the message.
+- **Message an agent.** If it is busy, **Queue for the next turn** is the default. **Steer the current turn** uses the same mid-turn delivery path as your own messages. When the CLI cannot steer, it falls back to queue. A sleeping local agent is woken with the message only when the owner may wake it. Otherwise the step refuses and records the reason. Ask first is not enough for an unattended wake.
 - **Start a quick agent** in a project folder or in another agent's worktree. It shows in the sidebar named after the action. Agent steps run with Full access and without a window, even if the project starts quick agents in a terminal, so a scheduled run never stops to ask. An agent can have actions that start quick agents only if it runs with Full access itself and is allowed to start helpers. The Dispatcher's actions can't start them.
 - **Put an agent to sleep.** A chat agent in the middle of a turn gets up to 10 minutes to finish first.
 - **Notify me.** A Clubhouse notification, following Settings > Notifications & alerts.
 - **Post to the group board** and **Tap a group member**, for an action a group project owns.
 
 An action has at most three steps. Steps stop at the first one that couldn't run.
+
+The Dispatcher can schedule a wake or message to itself, including while asleep. Over MCP, its target can be `"self"` or its own agent id. The Dispatcher cannot be an event source, put itself to sleep or start a quick agent from an action.
 
 A message step can also go to a durable agent on another computer in your Annex Network, shown as the agent's name and its computer. That works for an action an agent or the Dispatcher owns, over an active connection that allows sending messages, with the owner's permission to message connected agents set to **Allow**. Steering, **Keep only the latest queued message** and a maximum wait aren't available for it, and the run records that the other computer accepted the message, not that the agent read it.
 

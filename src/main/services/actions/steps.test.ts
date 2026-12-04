@@ -178,8 +178,11 @@ describe('step runner', () => {
     expect((await createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, agentCtx)).outcome).toBe('done');
     // An owner that may wake it wakes it with the message.
     runtimes.clear();
-    const may = deps({ wakeRefusal: () => null });
+    const allowedWake = vi.fn(() => null);
+    const may = deps({ wakeRefusal: allowedWake });
     expect(await createStepRunner(may).run({ kind: 'message', agentId: 'pm', text: 'hi' }, agentCtx)).toMatchObject({ outcome: 'done', detail: 'Woke pm with the message' });
+    expect(allowedWake).toHaveBeenCalledWith(owner, 'pm');
+    expect(may.wake).toHaveBeenCalledWith(expect.objectContaining({ targetId: 'pm', mission: expect.stringContaining('hi') }));
   });
 
   it('fails plainly when the target is gone or can’t wake', async () => {

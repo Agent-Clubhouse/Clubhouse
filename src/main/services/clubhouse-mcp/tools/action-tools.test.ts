@@ -996,9 +996,22 @@ describe('action tools', () => {
       expect(r.body.error).toEqual({ code: 'invalid_input', message: 'More than one project is named "api". Name it by its path instead.' });
     });
 
-    it('"self" is the calling agent, and means nothing for the Dispatcher', async () => {
-      const r = await call('dispatcher', 'create_action', { trigger: DAILY, steps: [{ kind: 'wake', agentId: 'self' }] });
-      expect(r.body.error.code).toBe('invalid_input');
+    it.each(['self', 'dispatcher'])('resolves Dispatcher wake and message targets %s to its own id', async (agentId) => {
+      for (const kind of ['wake', 'message']) {
+        const r = await call('dispatcher', 'create_action', { trigger: DAILY, steps: [{ kind, agentId, text: 'Check in' }] });
+        expect(r.isError).toBe(false);
+        expect(r.body.action.owner).toEqual({ kind: 'dispatcher' });
+        expect(r.body.action.steps[0]).toMatchObject({ kind, agentId: 'dispatcher' });
+      }
+    });
+
+    it.each(['self', 'dispatcher'])('clearly refuses Dispatcher event source %s and self-sleep', async (agentId) => {
+      const source = await call('dispatcher', 'create_action', {
+        trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId } }, steps: [NOTIFY],
+      });
+      expect(source.body.error).toEqual({ code: 'invalid_input', message: 'The Dispatcher can’t be an event source. Choose an agent or another supported source.' });
+      const sleep = await call('dispatcher', 'create_action', { trigger: DAILY, steps: [{ kind: 'sleep', agentId }] });
+      expect(sleep.body.error).toEqual({ code: 'not_allowed', message: 'The Dispatcher’s actions can’t put it to sleep.' });
     });
   });
 
