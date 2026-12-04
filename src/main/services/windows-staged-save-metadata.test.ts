@@ -114,7 +114,7 @@ describe('Windows metadata restoration through handle syscalls', () => {
     source.security[field] = null; changed.security[field] = Buffer.alloc(0);
     expect(windowsSaveMetadataMismatch(source, changed)).toBe(field);
   });
-  it.each(metadataDifferences)('still refuses a restored %s mismatch, naming only that field', async (field, change) => {
+  it.each(metadataDifferences)('still refuses a restored %s mismatch, naming only the field and changed control bits', async (field, change) => {
     const { sys, backend, source, replacement, expected } = await fixture();
     if (field === 'sacl_visible') {
       // Keep the other normalized fields equal when visibility alone changes.
@@ -123,8 +123,17 @@ describe('Windows metadata restoration through handle syscalls', () => {
     }
     const before = copy(source);
     sys.hook = (operation, name) => { if (operation === 'flushFile' && name === stage) change(replacement); };
+    const reason = `${WINDOWS_METADATA_RESTORE_MISMATCH}_${field}${field === 'control' ? '[SE_DACL_AUTO_INHERIT_REQ=0>1]' : ''}`;
+    await expect(backend.prepare(original, stage, expected)).rejects.toMatchObject({ code: reason, message: reason });
+    expect(source).toEqual(before); expect(sys.handles.size).toBe(0);
+  });
+  it('reports lost and added inheritance flags while refusing publication and leaving the original unchanged', async () => {
+    const { sys, backend, source, replacement, expected } = await fixture();
+    source.security.control |= 0x400; expected.metadata = await backend.inspect(original);
+    const before = copy(source);
+    sys.hook = (operation, name) => { if (operation === 'flushFile' && name === stage) replacement.security.control ^= 0x1500; };
     await expect(backend.prepare(original, stage, expected)).rejects.toMatchObject({
-      code: `${WINDOWS_METADATA_RESTORE_MISMATCH}_${field}`, message: `${WINDOWS_METADATA_RESTORE_MISMATCH}_${field}`,
+      code: `${WINDOWS_METADATA_RESTORE_MISMATCH}_control[SE_DACL_AUTO_INHERIT_REQ=0>1,SE_DACL_AUTO_INHERITED=1>0,SE_DACL_PROTECTED=1>0]`,
     });
     expect(source).toEqual(before); expect(sys.handles.size).toBe(0);
   });

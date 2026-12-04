@@ -74,6 +74,36 @@ export interface RemoteFileResults {
 export const WINDOWS_METADATA_RESTORE_FIELDS = ['owner', 'group', 'dacl', 'sacl', 'sacl_visible', 'control', 'attributes', 'creation_time', 'access_time', 'write_time', 'fingerprint'] as const;
 export type WindowsMetadataRestoreField = (typeof WINDOWS_METADATA_RESTORE_FIELDS)[number];
 export const WINDOWS_METADATA_RESTORE_MISMATCH = 'unsupported_windows_metadata_restore_mismatch';
+/** Public flag names only; never serialize a security descriptor in a refusal. */
+export const WINDOWS_SECURITY_CONTROL_BITS = {
+  SE_OWNER_DEFAULTED: 0x0001, SE_GROUP_DEFAULTED: 0x0002, SE_DACL_PRESENT: 0x0004, SE_DACL_DEFAULTED: 0x0008,
+  SE_SACL_PRESENT: 0x0010, SE_SACL_DEFAULTED: 0x0020, SE_DACL_UNTRUSTED: 0x0040, SE_SERVER_SECURITY: 0x0080,
+  SE_DACL_AUTO_INHERIT_REQ: 0x0100, SE_SACL_AUTO_INHERIT_REQ: 0x0200, SE_DACL_AUTO_INHERITED: 0x0400, SE_SACL_AUTO_INHERITED: 0x0800,
+  SE_DACL_PROTECTED: 0x1000, SE_SACL_PROTECTED: 0x2000, SE_RM_CONTROL_VALID: 0x4000, SE_SELF_RELATIVE: 0x8000,
+} as const;
+export function windowsSecurityControlDiff(before: number, after: number): string {
+  return Object.entries(WINDOWS_SECURITY_CONTROL_BITS)
+    .filter(([, mask]) => (before & mask) !== (after & mask))
+    .map(([name, mask]) => `${name}=${before & mask ? 1 : 0}>${after & mask ? 1 : 0}`).join(',');
+}
+/** Validate the entire bounded diagnostic before showing it, including on an older peer. */
+export function windowsMetadataRestoreDiagnostic(reason: string): { field: WindowsMetadataRestoreField; controlDiff?: string } | undefined {
+  const prefix = `${WINDOWS_METADATA_RESTORE_MISMATCH}_`;
+  if (!reason.startsWith(prefix) || reason.length > 1024) return;
+  const suffix = reason.slice(prefix.length);
+  const field = WINDOWS_METADATA_RESTORE_FIELDS.find(name => suffix === name);
+  if (field) return { field };
+  const match = /^control\[([^\]]+)\]$/.exec(suffix);
+  if (!match) return;
+  const entries = match[1].split(','), names = new Set<string>();
+  if (entries.length > Object.keys(WINDOWS_SECURITY_CONTROL_BITS).length) return;
+  for (const entry of entries) {
+    const bit = /^(SE_[A-Z_]+)=([01])>([01])$/.exec(entry);
+    if (!bit || !Object.prototype.hasOwnProperty.call(WINDOWS_SECURITY_CONTROL_BITS, bit[1]) || bit[2] === bit[3] || names.has(bit[1])) return;
+    names.add(bit[1]);
+  }
+  return { field: 'control', controlDiff: match[1] };
+}
 const WINDOWS_METADATA_FIELD_LABELS: Record<WindowsMetadataRestoreField, string> = {
   owner: 'the file owner', group: 'the file group', dacl: 'the access permissions', sacl: 'the visible audit permissions',
   sacl_visible: 'audit-permission visibility', control: 'the security descriptor control flags', attributes: 'the file attributes',
@@ -96,8 +126,11 @@ export function remoteLargeSaveUnavailableReason(reason: string | undefined): st
   if (reason === 'unsupported_windows_reparse_point') return 'A Windows file path component cannot be safely opened without following reparse points';
   if (reason === 'unsupported_windows_metadata_capture_failed') return 'The Windows host could not read all visible file permissions and attributes';
   if (reason?.startsWith(`${WINDOWS_METADATA_RESTORE_MISMATCH}_`)) {
-    const field = WINDOWS_METADATA_RESTORE_FIELDS.find((name) => reason === `${WINDOWS_METADATA_RESTORE_MISMATCH}_${name}`);
-    if (field) return `The Windows host could not exactly preserve ${WINDOWS_METADATA_FIELD_LABELS[field]} (${field}). The original file was not replaced. Save it with an editor on the Windows host.`;
+    const diagnostic = windowsMetadataRestoreDiagnostic(reason);
+    if (diagnostic) {
+      const { field, controlDiff } = diagnostic;
+      return `The Windows host could not exactly preserve ${WINDOWS_METADATA_FIELD_LABELS[field]} (${field}${controlDiff ? `: ${controlDiff}` : ''}). The original file was not replaced. Save it with an editor on the Windows host.`;
+    }
     // Never echo an unrecognized suffix that might contain private descriptor data.
     return 'The Windows host could not preserve every visible permission and attribute';
   }

@@ -1,7 +1,7 @@
 /** Windows shared logic only: no native adapter, platform admission, or privilege adjustment. */
 import { createHash } from 'crypto';
 import { win32 as path } from 'path';
-import { ANNEX_FILE_LIMITS, WINDOWS_METADATA_RESTORE_FIELDS, WINDOWS_METADATA_RESTORE_MISMATCH, type WindowsMetadataRestoreField } from '../../shared/annex-files';
+import { ANNEX_FILE_LIMITS, WINDOWS_METADATA_RESTORE_FIELDS, WINDOWS_METADATA_RESTORE_MISMATCH, windowsSecurityControlDiff, type WindowsMetadataRestoreField } from '../../shared/annex-files';
 import { RemoteFileError } from './annex-file-identity';
 import type { StagedSaveMetadataBackend } from './staged-save-metadata';
 
@@ -196,7 +196,11 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
       if (this.stageIO) this.stageIO.flush(stage, replacement.handle); else this.sys.flushFile(replacement.handle);
       const after = this.capture(replacement), current = this.capture(original);
       if (current.metadata !== before.metadata || statWitness(current.stat) !== statWitness(before.stat)) fail('changed_since_read');
-      if (after.metadata !== before.metadata) fail(`${WINDOWS_METADATA_RESTORE_MISMATCH}_${windowsSaveMetadataMismatch(before, after) ?? 'fingerprint'}`);
+      if (after.metadata !== before.metadata) {
+        const field = windowsSaveMetadataMismatch(before, after) ?? 'fingerprint';
+        const bits = field === 'control' ? `[${windowsSecurityControlDiff(before.security.control, after.security.control)}]` : '';
+        fail(`${WINDOWS_METADATA_RESTORE_MISMATCH}_${field}${bits}`);
+      }
       if (this.digest(replacement, after.stat) !== digest) fail('windows_staging_content_changed');
     } catch (error) { if (error instanceof RemoteFileError) throw error; fail('unsupported_windows_metadata_restore_failed'); }
     finally { try { replacement?.close(); } finally { original?.close(); } }
