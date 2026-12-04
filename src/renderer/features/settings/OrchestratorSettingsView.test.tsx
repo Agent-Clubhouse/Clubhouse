@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -55,33 +55,33 @@ describe('OrchestratorSettingsView', () => {
   beforeEach(resetStores);
 
   describe('app-level settings (no projectId)', () => {
-    it('renders the Agents & CLIs heading', () => {
-      render(<OrchestratorSettingsView />);
+    it('renders the Agents & CLIs heading', async () => {
+      await renderSettled(<OrchestratorSettingsView />);
       expect(screen.getByText('Agents & CLIs')).toBeInTheDocument();
       expect(screen.getByText('Configure CLIs and agent behavior.')).toBeInTheDocument();
     });
 
-    it('renders Default quick agent mode dropdown', () => {
-      render(<OrchestratorSettingsView />);
+    it('renders Default quick agent mode dropdown', async () => {
+      await renderSettled(<OrchestratorSettingsView />);
       expect(screen.getByText('Default quick agent mode')).toBeInTheDocument();
     });
 
     it('offers a Default access picker with all five levels, saving the level (#2761)', async () => {
       const setDefaultAccess = vi.fn().mockResolvedValue(undefined);
-      useDefaultAccessStore.setState({ defaultAccess: 'ask', loadDefaultAccess: vi.fn().mockResolvedValue(undefined), setDefaultAccess });
-      render(<OrchestratorSettingsView />);
+      await act(async () => { useDefaultAccessStore.setState({ defaultAccess: 'ask', loadDefaultAccess: vi.fn().mockResolvedValue(undefined), setDefaultAccess }); });
+      await renderSettled(<OrchestratorSettingsView />);
       const picker = screen.getByLabelText('Default access') as HTMLSelectElement;
       expect(picker.value).toBe('ask');
       expect(Array.from(picker.options).map((o) => o.textContent)).toEqual(['Plan', 'Ask first', 'Auto-accept edits', 'Auto', 'Full access']);
       expect(screen.getByText(/The level new agents and quick agents start at\./)).toBeInTheDocument();
-      fireEvent.change(picker, { target: { value: 'auto' } });
+      await act(async () => { fireEvent.change(picker, { target: { value: 'auto' } }); });
       expect(setDefaultAccess).toHaveBeenCalledWith('auto');
       expect(screen.queryByText(/free agent/i)).toBeNull();
       expect(screen.queryByText(/skip all/i)).toBeNull();
     });
 
-    it('renders Quick Agent Mode dropdown with interactive and headless options', () => {
-      render(<OrchestratorSettingsView />);
+    it('renders Quick Agent Mode dropdown with interactive and headless options', async () => {
+      await renderSettled(<OrchestratorSettingsView />);
       const dropdown = screen.getByDisplayValue('Headless');
       expect(dropdown).toBeInTheDocument();
       const options = dropdown.querySelectorAll('option');
@@ -89,47 +89,47 @@ describe('OrchestratorSettingsView', () => {
       expect(optionValues).toEqual(['interactive', 'headless']);
     });
 
-    it('does not offer structured mode as a Quick Agent Mode option', () => {
-      render(<OrchestratorSettingsView />);
+    it('does not offer structured mode as a Quick Agent Mode option', async () => {
+      await renderSettled(<OrchestratorSettingsView />);
       const dropdown = screen.getByDisplayValue('Headless');
       const options = Array.from(dropdown.querySelectorAll('option'));
       expect(options.every((o) => o.getAttribute('value') !== 'structured')).toBe(true);
     });
 
-    it('renders Quick agents section before Durable agents', () => {
-      render(<OrchestratorSettingsView />);
+    it('renders Quick agents section before Durable agents', async () => {
+      await renderSettled(<OrchestratorSettingsView />);
       const quickAgents = screen.getByText('Quick agents');
       const clubhouse = screen.getByText('Durable agents');
       expect(quickAgents.compareDocumentPosition(clubhouse) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(0);
     });
 
-    it('renders the CLIs section', () => {
-      render(<OrchestratorSettingsView />);
+    it('renders the CLIs section', async () => {
+      await renderSettled(<OrchestratorSettingsView />);
       expect(screen.getByText('CLIs')).toBeInTheDocument();
       expect(screen.getByText('Claude Code')).toBeInTheDocument();
     });
 
     describe('orchestrator list', () => {
-      it('shows availability indicator', () => {
-        useOrchestratorStore.setState({
+      it('shows availability indicator', async () => {
+        await act(async () => { useOrchestratorStore.setState({
           availability: { 'claude-code': { available: true } },
-        });
-        render(<OrchestratorSettingsView />);
+        }); });
+        await renderSettled(<OrchestratorSettingsView />);
         // Green dot has bg-green-500
         const dot = screen.getByTitle('CLI found');
         expect(dot).toBeInTheDocument();
       });
 
-      it('shows error for unavailable orchestrator', () => {
-        useOrchestratorStore.setState({
+      it('shows error for unavailable orchestrator', async () => {
+        await act(async () => { useOrchestratorStore.setState({
           availability: { 'claude-code': { available: false, error: 'CLI not found at /usr/bin/claude' } },
-        });
-        render(<OrchestratorSettingsView />);
+        }); });
+        await renderSettled(<OrchestratorSettingsView />);
         expect(screen.getByText('CLI not found at /usr/bin/claude')).toBeInTheDocument();
       });
 
-      it('shows the status word and badge as plain meta text', () => {
-        useOrchestratorStore.setState({
+      it('shows the status word and badge as plain meta text', async () => {
+        await act(async () => { useOrchestratorStore.setState({
           allOrchestrators: [{
             id: 'claude-code',
             displayName: 'Claude Code',
@@ -137,36 +137,36 @@ describe('OrchestratorSettingsView', () => {
             badge: 'default',
             capabilities: { headless: true, structuredOutput: true, hooks: true, sessionResume: true, permissions: true },
           }],
-        });
-        render(<OrchestratorSettingsView />);
+        }); });
+        await renderSettled(<OrchestratorSettingsView />);
         expect(screen.getByText('· default')).toBeInTheDocument();
         expect(screen.getByText('Installed')).toBeInTheDocument();
       });
 
-      it('shows empty state when no orchestrators', () => {
-        useOrchestratorStore.setState({
+      it('shows empty state when no orchestrators', async () => {
+        await act(async () => { useOrchestratorStore.setState({
           allOrchestrators: [],
           enabled: [],
-        });
-        render(<OrchestratorSettingsView />);
+        }); });
+        await renderSettled(<OrchestratorSettingsView />);
         expect(screen.getByText('No CLIs registered.')).toBeInTheDocument();
       });
 
       describe('toggle disabled state when not installed', () => {
-        it('toggle is NOT disabled when orchestrator is enabled but not installed (can turn it off)', () => {
-          useOrchestratorStore.setState({
+        it('toggle is NOT disabled when orchestrator is enabled but not installed (can turn it off)', async () => {
+          await act(async () => { useOrchestratorStore.setState({
             enabled: ['claude-code'],
             availability: { 'claude-code': { available: false, error: 'CLI not found' } },
-          });
-          render(<OrchestratorSettingsView />);
+          }); });
+          await renderSettled(<OrchestratorSettingsView />);
           const orchToggle = screen.getByRole('switch', { name: 'Claude Code' });
           expect(orchToggle).toHaveAttribute('aria-checked', 'true');
           expect(orchToggle).toBeTruthy();
           expect(orchToggle).not.toBeDisabled();
         });
 
-        it('toggle IS disabled when orchestrator is disabled and not installed (cannot turn it on)', () => {
-          useOrchestratorStore.setState({
+        it('toggle IS disabled when orchestrator is disabled and not installed (cannot turn it on)', async () => {
+          await act(async () => { useOrchestratorStore.setState({
             enabled: ['other-cli'],
             allOrchestrators: [
               {
@@ -186,8 +186,8 @@ describe('OrchestratorSettingsView', () => {
               'claude-code': { available: false, error: 'CLI not found' },
               'other-cli': { available: true },
             },
-          });
-          render(<OrchestratorSettingsView />);
+          }); });
+          await renderSettled(<OrchestratorSettingsView />);
           // Not-installed orchestrators show the error under their name.
           expect(screen.getByText('CLI not found')).toBeInTheDocument();
           const claudeToggle = screen.getByRole('switch', { name: 'Claude Code' });
@@ -196,24 +196,24 @@ describe('OrchestratorSettingsView', () => {
           expect(screen.getByTestId('orchestrator-toggle-claude-code')).toHaveAttribute('title', 'CLI not found. Install it to enable.');
         });
 
-        it('toggle is NOT disabled for last enabled orchestrator when it is not installed', () => {
+        it('toggle is NOT disabled for last enabled orchestrator when it is not installed', async () => {
           // The "only enabled + not installed" case: isOnlyEnabled && notInstalled → should allow turning off
-          useOrchestratorStore.setState({
+          await act(async () => { useOrchestratorStore.setState({
             enabled: ['claude-code'],
             availability: { 'claude-code': { available: false, error: 'CLI not found' } },
-          });
-          render(<OrchestratorSettingsView />);
+          }); });
+          await renderSettled(<OrchestratorSettingsView />);
           const orchToggle = screen.getByRole('switch', { name: 'Claude Code' });
           expect(orchToggle).toHaveAttribute('aria-checked', 'true');
           expect(orchToggle).not.toBeDisabled();
         });
 
-        it('toggle IS disabled for last enabled orchestrator when it IS installed', () => {
-          useOrchestratorStore.setState({
+        it('toggle IS disabled for last enabled orchestrator when it IS installed', async () => {
+          await act(async () => { useOrchestratorStore.setState({
             enabled: ['claude-code'],
             availability: { 'claude-code': { available: true } },
-          });
-          render(<OrchestratorSettingsView />);
+          }); });
+          await renderSettled(<OrchestratorSettingsView />);
           const orchToggle = screen.getByRole('switch', { name: 'Claude Code' });
           expect(orchToggle).toHaveAttribute('aria-checked', 'true');
           expect(orchToggle).toBeDisabled();
@@ -244,11 +244,11 @@ describe('OrchestratorSettingsView', () => {
       const save = vi.fn().mockResolvedValue(undefined);
       window.clubhouse.settings.get = vi.fn().mockImplementation(async (key: string) => (key === 'chat_idle' ? { idleTimeoutMinutes: 30 } : null));
       window.clubhouse.settings.save = save;
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       const select = await screen.findByTestId('chat-idle-timeout');
       await waitFor(() => expect(select).toHaveValue('30'));
       expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['15 minutes', '30 minutes', '1 hour', '4 hours', 'Never']);
-      fireEvent.change(select, { target: { value: '0' } });
+      await act(async () => { fireEvent.change(select, { target: { value: '0' } }); });
       await waitFor(() => expect(save).toHaveBeenCalledWith('chat_idle', { idleTimeoutMinutes: 0 }));
     });
 
@@ -256,7 +256,7 @@ describe('OrchestratorSettingsView', () => {
       setChatFlag(true);
       window.clubhouse.settings.get = vi.fn().mockImplementation(async (key: string) => (key === 'chat_idle' ? { idleTimeoutMinutes: 45 } : null));
       window.clubhouse.settings.save = vi.fn().mockResolvedValue(undefined);
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       const select = await screen.findByTestId('chat-idle-timeout');
       await waitFor(() => expect(select).toHaveValue('45'));
       expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['15 minutes', '30 minutes', '45 minutes', '1 hour', '4 hours', 'Never']);
@@ -264,7 +264,7 @@ describe('OrchestratorSettingsView', () => {
 
     it('hides the chat idle timeout when chat is off (#2104)', async () => {
       setChatFlag(false);
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       await screen.findByRole('switch', { name: 'Chat view' });
       expect(screen.queryByTestId('chat-idle-timeout')).not.toBeInTheDocument();
     });
@@ -272,7 +272,7 @@ describe('OrchestratorSettingsView', () => {
     it('is hidden when Chat is saved off, whatever is saved for the provider', async () => {
       setChatFlag(false);
       getRuntimeSettings.mockResolvedValue({ 'claude-code': { mode: 'chat' } });
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       await screen.findByRole('switch', { name: 'Chat view' });
       expect(screen.getByText('Hook server')).toBeInTheDocument();
       expect(screen.queryByText('View')).not.toBeInTheDocument();
@@ -283,10 +283,10 @@ describe('OrchestratorSettingsView', () => {
         setChatFlag(false);
         window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ chat: false, goobers: true });
         getRuntimeSettings.mockResolvedValue({ 'claude-code': { mode: 'terminal' } });
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         const toggle = await screen.findByRole('switch', { name: 'Chat view' });
         expect(toggle).toHaveAttribute('aria-checked', 'false');
-        fireEvent.click(toggle);
+        await act(async () => { fireEvent.click(toggle); });
         await waitFor(() => expect(window.clubhouse.app.saveExperimentalSettings).toHaveBeenCalledWith({ chat: true, goobers: true }));
         expect(toggle).toHaveAttribute('aria-checked', 'true');
         const row = await screen.findByTestId('runtime-mode-claude-code');
@@ -296,21 +296,21 @@ describe('OrchestratorSettingsView', () => {
 
       it('reads both flags as on when nothing is saved, and a change saves only that flag', async () => {
         setChatFlag(true);
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         const rich = await screen.findByRole('switch', { name: 'Rich chat content' });
         expect(rich).toHaveAttribute('aria-checked', 'true');
         expect(screen.getByRole('switch', { name: 'Chat view' })).toHaveAttribute('aria-checked', 'true');
-        fireEvent.click(rich);
+        await act(async () => { fireEvent.click(rich); });
         await waitFor(() => expect(window.clubhouse.app.saveExperimentalSettings).toHaveBeenCalledWith({ richChatContent: false }));
       });
 
       it('shows a saved-off rich content setting, even with Chat off, so it can be changed', async () => {
         window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ chat: false, richChatContent: false });
         window.clubhouse.app.saveExperimentalSettings = vi.fn().mockResolvedValue(undefined);
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         const rich = await screen.findByRole('switch', { name: 'Rich chat content' });
         expect(rich).toHaveAttribute('aria-checked', 'false');
-        fireEvent.click(rich);
+        await act(async () => { fireEvent.click(rich); });
         await waitFor(() => expect(window.clubhouse.app.saveExperimentalSettings).toHaveBeenCalledWith({ chat: false, richChatContent: true }));
       });
 
@@ -324,16 +324,16 @@ describe('OrchestratorSettingsView', () => {
         const save = vi.fn().mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined);
         window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue(saved);
         window.clubhouse.app.saveExperimentalSettings = save;
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         const toggle = await screen.findByRole('switch', { name });
         expect(toggle).toHaveAttribute('aria-checked', String(was));
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
-        fireEvent.click(toggle);
+        await act(async () => { fireEvent.click(toggle); });
         expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save that setting, so it wasn't changed. Try again.");
         expect(toggle).toHaveAttribute('aria-checked', String(was));
 
-        fireEvent.click(toggle);
+        await act(async () => { fireEvent.click(toggle); });
         await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', String(!was)));
         await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
         expect(save).toHaveBeenLastCalledWith({ ...saved, [key]: !was });
@@ -346,9 +346,9 @@ describe('OrchestratorSettingsView', () => {
           .mockResolvedValueOnce({})
           .mockRejectedValueOnce(new Error('unreadable'))
           .mockResolvedValue({});
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         const toggle = await screen.findByRole('switch', { name: 'Chat view' });
-        fireEvent.click(toggle);
+        await act(async () => { fireEvent.click(toggle); });
         expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save that setting");
         expect(toggle).toHaveAttribute('aria-checked', 'true');
         expect(window.clubhouse.app.saveExperimentalSettings).not.toHaveBeenCalled();
@@ -361,9 +361,9 @@ describe('OrchestratorSettingsView', () => {
         resetRichChatContentFlag();
         expect(await loadChatFlag()).toBe(false);
         expect(await loadRichChatContentFlag()).toBe(false);
-        render(<OrchestratorSettingsView />);
-        fireEvent.click(await screen.findByRole('switch', { name: 'Chat view' }));
-        fireEvent.click(screen.getByRole('switch', { name: 'Rich chat content' }));
+        await renderSettled(<OrchestratorSettingsView />);
+        await act(async () => { fireEvent.click(await screen.findByRole('switch', { name: 'Chat view' })); });
+        await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Rich chat content' })); });
         await screen.findByRole('alert');
 
         // Still the answers loaded above: nothing was forgotten, so main isn't asked again.
@@ -377,7 +377,7 @@ describe('OrchestratorSettingsView', () => {
 
       it('says what the rich content setting lets paired phones do', async () => {
         setChatFlag(true);
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         expect(await screen.findByText(/paired phones \(Clubhouse Go\) can also read any file your user account can read on this computer, up to a size limit/)).toBeInTheDocument();
       });
     });
@@ -401,17 +401,17 @@ describe('OrchestratorSettingsView', () => {
       it('is not offered with its flag off, even with the SDK saved, and the choice stays saved', async () => {
         setChatFlag(true);
         getRuntimeSettings.mockResolvedValue({ 'copilot-cli': { mode: 'chat', driver: 'copilot_sdk' } });
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         const row = await screen.findByTestId('runtime-mode-copilot-cli');
         await waitFor(() => expect(within(row).getByRole('radio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true'));
         expect(screen.queryByTestId('chat-driver-copilot-cli')).not.toBeInTheDocument();
-        fireEvent.click(within(row).getByRole('radio', { name: 'Terminal' }));
+        await act(async () => { fireEvent.click(within(row).getByRole('radio', { name: 'Terminal' })); });
         await waitFor(() => expect(saveRuntimeSettings).toHaveBeenCalledWith({ 'copilot-cli': { mode: 'terminal', driver: 'copilot_sdk' } }));
       });
 
       it('does not offer a second driver selector even when SDK is enabled', async () => {
         setSdkFlag();
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         await screen.findByTestId('runtime-mode-copilot-cli');
         expect(screen.queryByTestId('chat-driver-copilot-cli')).not.toBeInTheDocument();
       });
@@ -420,22 +420,22 @@ describe('OrchestratorSettingsView', () => {
         const saved = { 'claude-code': { mode: 'terminal' as const }, 'copilot-cli': { mode: 'chat' as const } };
         getRuntimeSettings.mockResolvedValue(saved);
         saveRuntimeSettings.mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined);
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         const row = await screen.findByTestId('runtime-mode-copilot-cli');
         const cli = within(row).getByRole('radio', { name: 'Terminal' });
-        fireEvent.click(cli);
+        await act(async () => { fireEvent.click(cli); });
         expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save that setting");
         expect(within(row).getByRole('radio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true');
-        fireEvent.click(cli);
+        await act(async () => { fireEvent.click(cli); });
         await waitFor(() => expect(cli).not.toBeDisabled());
         expect(saveRuntimeSettings).toHaveBeenLastCalledWith({ ...saved, 'copilot-cli': { mode: 'terminal' } });
       });
 
       it('does not write after a refresh read fails', async () => {
         getRuntimeSettings.mockResolvedValueOnce({ 'copilot-cli': { mode: 'chat' } }).mockRejectedValueOnce(new Error('refused'));
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         const row = await screen.findByTestId('runtime-mode-copilot-cli');
-        fireEvent.click(within(row).getByRole('radio', { name: 'Terminal' }));
+        await act(async () => { fireEvent.click(within(row).getByRole('radio', { name: 'Terminal' })); });
         expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save that setting");
         expect(within(row).getByRole('radio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true');
         expect(saveRuntimeSettings).not.toHaveBeenCalled();
@@ -446,12 +446,12 @@ describe('OrchestratorSettingsView', () => {
         getRuntimeSettings.mockResolvedValue({ 'copilot-cli': { mode: 'chat', driver: 'copilot_sdk' } });
         let reject!: (error: Error) => void;
         saveRuntimeSettings.mockImplementationOnce(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         const row = await screen.findByTestId('runtime-mode-copilot-cli');
-        fireEvent.click(within(row).getByRole('radio', { name: 'Terminal' }));
+        await act(async () => { fireEvent.click(within(row).getByRole('radio', { name: 'Terminal' })); });
         await waitFor(() => expect(saveRuntimeSettings).toHaveBeenCalledTimes(1));
         expect(within(row).getByRole('radio', { name: 'Chat' })).toBeDisabled();
-        fireEvent.click(within(row).getByRole('radio', { name: 'Chat' }));
+        await act(async () => { fireEvent.click(within(row).getByRole('radio', { name: 'Chat' })); });
         expect(saveRuntimeSettings).toHaveBeenCalledTimes(1);
         reject(new Error('synthetic failure'));
         expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save that setting");
@@ -462,12 +462,12 @@ describe('OrchestratorSettingsView', () => {
       it('is hidden when the agent opens in the CLI, and when chat is off', async () => {
         setSdkFlag();
         getRuntimeSettings.mockResolvedValue({ 'copilot-cli': { mode: 'terminal' } });
-        const { unmount } = render(<OrchestratorSettingsView />);
+        const { unmount } = await renderSettled(<OrchestratorSettingsView />);
         await screen.findByTestId('runtime-mode-copilot-cli');
         await waitFor(() => expect(screen.queryByTestId('chat-driver-copilot-cli')).not.toBeInTheDocument());
         unmount();
         setChatFlag(false);
-        render(<OrchestratorSettingsView />);
+        await renderSettled(<OrchestratorSettingsView />);
         await screen.findByRole('switch', { name: 'Chat view' });
         expect(screen.queryByTestId('chat-driver-copilot-cli')).not.toBeInTheDocument();
       });
@@ -475,7 +475,7 @@ describe('OrchestratorSettingsView', () => {
 
     it('shows Chat selected by default when the flag is on and nothing is saved', async () => {
       setChatFlag(true);
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       const row = await screen.findByTestId('runtime-mode-claude-code');
       expect(within(row).getByText('View')).toBeInTheDocument();
       expect(within(row).getByText(/Agents on this CLI open in Chat/)).toBeInTheDocument();
@@ -488,7 +488,7 @@ describe('OrchestratorSettingsView', () => {
     it('reflects a saved Terminal setting', async () => {
       setChatFlag(true);
       getRuntimeSettings.mockResolvedValue({ 'claude-code': { mode: 'terminal' } });
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       const row = await screen.findByTestId('runtime-mode-claude-code');
       await waitFor(() => {
         expect(within(row).getByRole('radio', { name: 'Terminal' })).toHaveAttribute('aria-checked', 'true');
@@ -501,9 +501,9 @@ describe('OrchestratorSettingsView', () => {
         'codex-cli': { mode: 'terminal' },
         'claude-code': { mode: 'chat', driver: 'claude_agent_sdk' },
       });
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       const row = await screen.findByTestId('runtime-mode-claude-code');
-      fireEvent.click(within(row).getByRole('radio', { name: 'Terminal' }));
+      await act(async () => { fireEvent.click(within(row).getByRole('radio', { name: 'Terminal' })); });
 
       await waitFor(() => {
         expect(saveRuntimeSettings).toHaveBeenCalledWith({
@@ -516,7 +516,7 @@ describe('OrchestratorSettingsView', () => {
 
     it('shows for enabled orchestrators without hook support, without a hook server toggle', async () => {
       setChatFlag(true);
-      useOrchestratorStore.setState({
+      await act(async () => { useOrchestratorStore.setState({
         enabled: ['github-copilot'],
         allOrchestrators: [{
           id: 'github-copilot',
@@ -525,8 +525,8 @@ describe('OrchestratorSettingsView', () => {
           capabilities: { headless: false, structuredOutput: false, hooks: false, sessionResume: false, permissions: false },
         }],
         availability: { 'github-copilot': { available: true } },
-      } as any);
-      render(<OrchestratorSettingsView />);
+      } as any); });
+      await renderSettled(<OrchestratorSettingsView />);
       expect(await screen.findByTestId('runtime-mode-github-copilot')).toBeInTheDocument();
       expect(screen.queryByText('Hook server')).not.toBeInTheDocument();
     });
@@ -536,7 +536,7 @@ describe('OrchestratorSettingsView', () => {
       const scrollIntoView = vi.fn();
       Element.prototype.scrollIntoView = scrollIntoView;
       useUIStore.getState().openRuntimeSettings('claude-code');
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       const row = await screen.findByTestId('runtime-mode-claude-code');
       await waitFor(() => expect(row).toHaveAttribute('data-highlighted', 'true'));
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
@@ -546,14 +546,14 @@ describe('OrchestratorSettingsView', () => {
     it('drops the deep-link focus when chat is off, so it cannot fire later', async () => {
       setChatFlag(false);
       useUIStore.getState().openRuntimeSettings('claude-code');
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       await waitFor(() => expect(useUIStore.getState().settingsFocus).toBeNull());
     });
 
     it('drops the deep-link focus for an unknown provider', async () => {
       setChatFlag(true);
       useUIStore.getState().openRuntimeSettings('no-such-cli');
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       await screen.findByTestId('runtime-mode-claude-code');
       await waitFor(() => expect(useUIStore.getState().settingsFocus).toBeNull());
     });
@@ -562,7 +562,7 @@ describe('OrchestratorSettingsView', () => {
       setChatFlag(true);
       window.clubhouse.app.getExperimentalSettings = vi.fn(() => new Promise(() => {})) as never;
       useUIStore.getState().openRuntimeSettings('claude-code');
-      const { unmount } = render(<OrchestratorSettingsView />);
+      const { unmount } = await renderSettled(<OrchestratorSettingsView />);
       expect(useUIStore.getState().settingsFocus).toBe('runtime:claude-code');
       unmount();
       expect(useUIStore.getState().settingsFocus).toBeNull();
@@ -570,14 +570,14 @@ describe('OrchestratorSettingsView', () => {
 
     it('is not shown for disabled orchestrators', async () => {
       setChatFlag(true);
-      useOrchestratorStore.setState({
+      await act(async () => { useOrchestratorStore.setState({
         enabled: ['claude-code'],
         allOrchestrators: [
           { id: 'claude-code', displayName: 'Claude Code', shortName: 'CC', capabilities: { headless: true, structuredOutput: true, hooks: true, sessionResume: true, permissions: true } },
           { id: 'codex-cli', displayName: 'Codex CLI', shortName: 'CX', capabilities: { headless: true, structuredOutput: false, hooks: true, sessionResume: false, permissions: false } },
         ],
-      } as any);
-      render(<OrchestratorSettingsView />);
+      } as any); });
+      await renderSettled(<OrchestratorSettingsView />);
       expect(await screen.findByTestId('runtime-mode-claude-code')).toBeInTheDocument();
       expect(screen.queryByTestId('runtime-mode-codex-cli')).not.toBeInTheDocument();
     });
@@ -591,49 +591,49 @@ describe('OrchestratorSettingsView', () => {
       });
     });
 
-    it('renders project-level description', () => {
-      render(<OrchestratorSettingsView projectId="proj-1" />);
+    it('renders project-level description', async () => {
+      await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
       expect(screen.getByText('Configure the CLI and agent behavior for this project.')).toBeInTheDocument();
     });
 
-    it('renders Quick Agent Mode dropdown', () => {
-      render(<OrchestratorSettingsView projectId="proj-1" />);
+    it('renders Quick Agent Mode dropdown', async () => {
+      await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
       expect(screen.getByText('Quick agent mode')).toBeInTheDocument();
     });
 
-    it('renders ProjectAgentDefaultsSection', () => {
-      render(<OrchestratorSettingsView projectId="proj-1" />);
+    it('renders ProjectAgentDefaultsSection', async () => {
+      await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
       expect(screen.getByTestId('project-agent-defaults')).toBeInTheDocument();
     });
 
-    it('does not show orchestrator picker with single orchestrator', () => {
-      render(<OrchestratorSettingsView projectId="proj-1" />);
+    it('does not show orchestrator picker with single orchestrator', async () => {
+      await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
       expect(screen.queryByText('Runs on')).not.toBeInTheDocument();
     });
 
-    it('shows orchestrator picker with multiple orchestrators', () => {
-      useOrchestratorStore.setState({
+    it('shows orchestrator picker with multiple orchestrators', async () => {
+      await act(async () => { useOrchestratorStore.setState({
         enabled: ['claude-code', 'codex-cli'],
         allOrchestrators: [
           { id: 'claude-code', displayName: 'Claude Code', shortName: 'CC', capabilities: { headless: true, structuredOutput: true, hooks: true, sessionResume: true, permissions: true } },
           { id: 'codex-cli', displayName: 'Codex CLI', shortName: 'CX', capabilities: { headless: true, structuredOutput: false, hooks: true, sessionResume: false, permissions: false } },
         ],
-      });
-      render(<OrchestratorSettingsView projectId="proj-1" />);
+      }); });
+      await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
       expect(screen.getByText('Runs on')).toBeInTheDocument();
       expect(screen.queryByText('Default orchestrator')).not.toBeInTheDocument();
     });
 
-    it('returns null for invalid project', () => {
-      const { container: _container } = render(<OrchestratorSettingsView projectId="nonexistent" />);
+    it('returns null for invalid project', async () => {
+      const { container: _container } = await renderSettled(<OrchestratorSettingsView projectId="nonexistent" />);
       // Should still render the outer wrapper but ProjectAgentSettings returns null
       expect(screen.getByText('Agents & CLIs')).toBeInTheDocument();
       expect(screen.queryByText('Clubhouse Mode')).not.toBeInTheDocument();
     });
 
     describe('project override dropdowns clickability', () => {
-      it('all override dropdowns are enabled', () => {
-        render(<OrchestratorSettingsView projectId="proj-1" />);
+      it('all override dropdowns are enabled', async () => {
+        await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
 
         const selects = screen.getAllByRole('combobox');
         for (const select of selects) {
@@ -641,21 +641,21 @@ describe('OrchestratorSettingsView', () => {
         }
       });
 
-      it('each project override select is labelled by its row', () => {
-        render(<OrchestratorSettingsView projectId="proj-1" />);
+      it('each project override select is labelled by its row', async () => {
+        await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
         for (const name of ['Quick agent mode', 'Session name when an agent sleeps']) {
           expect(screen.getByLabelText(name).tagName).toBe('SELECT');
         }
       });
 
-      it('has no per-project access override (#2761)', () => {
-        render(<OrchestratorSettingsView projectId="proj-1" />);
+      it('has no per-project access override (#2761)', async () => {
+        await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
         expect(screen.queryByText(/free agent/i)).toBeNull();
         expect(screen.queryByLabelText('Default access')).toBeNull();
       });
 
-      it('has no MCP override: the Clubhouse MCP always runs', () => {
-        render(<OrchestratorSettingsView projectId="proj-1" />);
+      it('has no MCP override: the Clubhouse MCP always runs', async () => {
+        await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
         expect(screen.queryByLabelText('MCP override')).toBeNull();
       });
     });
@@ -668,8 +668,8 @@ describe('OrchestratorSettingsView', () => {
         updateProject: vi.fn(),
       });
     });
-    it('offers no Clubhouse Mode switch or wildcards app-wide', () => {
-      render(<OrchestratorSettingsView />);
+    it('offers no Clubhouse Mode switch or wildcards app-wide', async () => {
+      await renderSettled(<OrchestratorSettingsView />);
       expect(screen.getByText('Prompt for session name when an agent sleeps')).toBeInTheDocument();
       expect(screen.queryByRole('switch', { name: 'Clubhouse Mode' })).not.toBeInTheDocument();
       expect(screen.queryByText('.clubhouse/clubhouse-mode.md')).not.toBeInTheDocument();
@@ -679,17 +679,24 @@ describe('OrchestratorSettingsView', () => {
       const save = vi.fn().mockResolvedValue(undefined);
       window.clubhouse.settings.get = vi.fn().mockImplementation(async (key: string) => (key === 'source_control' ? { provider: 'azure-devops' } : null));
       window.clubhouse.settings.save = save;
-      render(<OrchestratorSettingsView />);
+      await renderSettled(<OrchestratorSettingsView />);
       const select = screen.getByLabelText('Source control provider');
       await waitFor(() => expect(select).toHaveValue('azure-devops'));
-      fireEvent.change(select, { target: { value: 'github' } });
+      await act(async () => { fireEvent.change(select, { target: { value: 'github' } }); });
       await waitFor(() => expect(save).toHaveBeenCalledWith('source_control', { provider: 'github' }));
     });
 
-    it('offers no Clubhouse Mode choice for a project', () => {
-      render(<OrchestratorSettingsView projectId="proj-1" />);
+    it('offers no Clubhouse Mode choice for a project', async () => {
+      await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
       expect(screen.getByText('Quick agent mode')).toBeInTheDocument();
       expect(screen.queryByLabelText('Clubhouse Mode')).not.toBeInTheDocument();
     });
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
