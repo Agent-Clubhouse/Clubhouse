@@ -23,6 +23,7 @@ const attempts: Array<{ text: unknown; commandId: string }> = [];
 const sent: Array<{ text: unknown; commandId: string }> = [];
 let connect: ((machine: string) => void) | undefined;
 let live = true;
+let loseReply = false;
 const woken: Array<{ text: unknown; commandId: string }> = [];
 let wakeReply: (message: string) => unknown = () => ({ status: 'completed', result: { started: true } });
 const receipts = new Map<string, { payload: string; receipt: unknown }>();
@@ -36,20 +37,22 @@ function leadReceipt(commandId: string, command: Record<string, unknown>, run: (
 }
 
 beforeEach(() => {
-  saves.afterSave = undefined; attempts.length = 0;
+  saves.afterSave = undefined; attempts.length = 0; loseReply = false;
   files.clear(); sent.length = 0; woken.length = 0; live = true; receipts.clear();
   wakeReply = () => ({ status: 'completed', result: { started: true } });
   connected = false; agentId = 'lead-chat';
   reply = () => ({ status: 'completed', result: { delivery: 'prompt' } });
   _resetLeadOutboxForTesting();
   startLeadOutbox({
+    epoch: async () => 'original-epoch',
+    receipt: async (_machine, _epoch, commandId) => (receipts.get(commandId)?.receipt ?? null) as import('../../shared/mobile-control').MobileReceipt | null,
     connected: () => connected,
     dispatcherAgentId: () => agentId,
     chatSession: async () => ({ sessionId: 'sess', live }),
     // Like the lead's MobileCommandService: a command id's receipt is kept, refusals included,
     // and the same id with other content is command_conflict.
-    send: async (_machine, command, commandId) => { attempts.push({ text: command.text, commandId }); return leadReceipt(commandId, command, () => { sent.push({ text: command.text, commandId }); return reply(command); }); },
-    wake: async (_machine, agentId, message, commandId) => leadReceipt(commandId, { type: 'agent.start', agentId, message }, () => { woken.push({ text: message, commandId }); return wakeReply(message); }),
+    send: async (_machine, command, commandId) => { attempts.push({ text: command.text, commandId }); const receipt = leadReceipt(commandId, command, () => { sent.push({ text: command.text, commandId }); return reply(command); }); if (loseReply) throw new Error('lost reply'); return receipt; },
+    wake: async (_machine, agentId, message, commandId) => { const receipt = leadReceipt(commandId, { type: 'agent.start', agentId, message }, () => { woken.push({ text: message, commandId }); return wakeReply(message); }); if (loseReply) throw new Error('lost reply'); return receipt; },
     onConnected: (listener) => { connect = listener; return () => { connect = undefined; }; },
   });
 });
@@ -72,15 +75,36 @@ describe('the lead outbox (#3353)', () => {
     expect(sent).toHaveLength(2);
   });
 
-  it('keeps one command id across tries, so the lead takes a message once', async () => {
-    await queueForLead('laptop', 'hello', NOW);
+  it.each(['chat.send', 'agent.start'])('does not redeliver %s after a lost reply and lead restart (#4375)', async kind => {
+    live = kind === 'chat.send';
+    const delivered = live ? sent : woken;
+    const original = await queueForLead('laptop', 'same instruction', NOW);
+    connected = true; loseReply = true;
+    await flushLeadOutbox('laptop', NOW);
+    expect(delivered).toHaveLength(1);
+    // The lead loses its per-launch receipt cache. Its real delivery already happened.
+    receipts.clear(); loseReply = false;
+    await flushLeadOutbox('laptop', NOW);
+    expect(delivered).toHaveLength(1);
+    expect(leadOutboxState('laptop')).toMatchObject({ waiting: 0, failed: expect.stringContaining('may have been delivered') });
+    expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [{ id: original.id, text: 'same instruction' }] });
+    // Identical text with a distinct delivery identity is a new instruction.
+    connected = false;
+    await queueForLead('laptop', 'same instruction', NOW + 1);
     connected = true;
-    reply = () => { throw new Error('socket closed'); };
+    await flushLeadOutbox('laptop', NOW + 1);
+    expect(delivered).toHaveLength(2);
+    expect(delivered[1].commandId).not.toBe(original.id);
+  });
+
+  it('recovers a lost reply by reading the original receipt without another send', async () => {
+    await queueForLead('laptop', 'hello', NOW);
+    connected = true; loseReply = true;
     await flushLeadOutbox('laptop', NOW);
-    reply = () => ({ status: 'completed' });
+    loseReply = false;
     await flushLeadOutbox('laptop', NOW);
-    expect(sent).toHaveLength(2);
-    expect(sent[0].commandId).toBe(sent[1].commandId);
+    expect(sent).toHaveLength(1);
+    expect(attempts).toHaveLength(1);
     expect(leadOutboxState('laptop').waiting).toBe(0);
   });
 
@@ -159,7 +183,7 @@ describe('the lead outbox (#3353)', () => {
       expect(leadOutboxState('laptop').waiting).toBe(1);
       receipts.get(item.id)!.receipt = { status: 'completed' };
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(attempts.map(attempt => attempt.commandId)).toEqual([item.id, item.id]);
+      expect(attempts.map(attempt => attempt.commandId)).toEqual([item.id]);
       expect(sent).toHaveLength(1);
       expect(leadOutboxState('laptop').waiting).toBe(0);
     } finally { vi.useRealTimers(); }

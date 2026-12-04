@@ -3919,6 +3919,33 @@ export async function requestRemoteAppUpdate(fingerprint: string): Promise<unkno
   return receipt.result;
 }
 
+/** The lead outbox persists this epoch before its one dispatch attempt. */
+export function leadOutboxEpoch(fingerprint: string): Promise<string> {
+  return currentEpoch(fingerprint, true);
+}
+
+/** One POST to the saved host incarnation. Never refresh or replay an ambiguous delivery. */
+export async function sendLeadOutboxCommand(fingerprint: string, command: Record<string, unknown>, commandId: string, epoch: string): Promise<unknown> {
+  if (command.type !== 'chat.send' && command.type !== 'agent.start') throw new Error('Unsupported lead delivery');
+  const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId });
+  const receipt = response.body as import('../../shared/mobile-control').MobileReceipt | null;
+  // An explicit stale-epoch refusal proves this POST did not execute.
+  if (receipt?.status === 'rejected' && receipt.commandId === commandId && receipt.error?.code === 'epoch_mismatch') return receipt;
+  return validLeadReceipt(receipt, commandId, epoch) ? receipt : null;
+}
+
+function validLeadReceipt(value: unknown, commandId: string, epoch: string): value is import('../../shared/mobile-control').MobileReceipt {
+  const receipt = value as import('../../shared/mobile-control').MobileReceipt | null;
+  return receipt?.version === 1 && receipt.commandId === commandId && receipt.epoch === epoch
+    && ['completed', 'pending', 'failed', 'rejected'].includes(receipt.status);
+}
+
+/** Missing or retired receipts are uncertain, never permission to send again. */
+export async function readLeadOutboxReceipt(fingerprint: string, epoch: string, commandId: string): Promise<import('../../shared/mobile-control').MobileReceipt | null> {
+  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/command-receipt?epoch=${encodeURIComponent(epoch)}&commandId=${encodeURIComponent(commandId)}`);
+  return (response.status === 200 || response.status === 202) && validLeadReceipt(response.body, commandId, epoch) ? response.body : null;
+}
+
 export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, message: string, commandId: string): Promise<unknown> {
   return postMobileCommand(fingerprint, { type: 'agent.start', agentId, resume: true, message }, commandId);
 }
