@@ -2,10 +2,15 @@ name: Validate
 
 # How this workflow spends runners, and why: docs/ci.md.
 #
+# Linux gates PRs: lint, typecheck, sharded unit tests, and E2E sharded over
+# one build. Windows runs the same jobs on every push to main, the daily run,
+# manual runs, `full-ci` PRs, and PRs whose diff is Windows-relevant (CI files,
+# dependencies, or changed lines naming Windows behaviour). A failed job on
+# main or the daily run is reported on one open `ci-main-failure` issue.
+#
 # macOS runners are capped at 5 concurrent jobs on this plan, while Linux and
-# Windows have ~60. Every PR is validated on Linux and Windows (lint,
-# typecheck, sharded unit tests, and E2E sharded over a single build per OS).
-# macOS gets at most two short jobs per PR, neither on the critical path:
+# Windows have ~60. macOS gets at most two short jobs per PR, neither on the
+# critical path:
 #
 # - macOS unit: every code PR. The unit tests for code that behaves
 #   differently on macOS, plus the tests related to the change, on a real Mac.
@@ -85,6 +90,8 @@ jobs:
   #   e2e          build the app and run E2E (false for unit-test-only changes)
   #   macos_build  run the macOS build job
   #   macos        any macOS job may run ('false' while macOS is paused)
+  #   windows      the Windows jobs run (not on ordinary PRs; see the header)
+  #   os_unit, os_build, os_lw   runner lists for the matrix jobs
   changes:
     needs: dependency-preflight
     if: ${{ always() && (needs.dependency-preflight.result == 'success' || needs.dependency-preflight.result == 'skipped') && !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') }}
@@ -97,6 +104,10 @@ jobs:
       e2e: ${{ steps.plan.outputs.e2e }}
       macos_build: ${{ steps.plan.outputs.macos_build }}
       macos: ${{ steps.plan.outputs.macos }}
+      windows: ${{ steps.plan.outputs.windows }}
+      os_unit: ${{ steps.plan.outputs.os_unit }}
+      os_build: ${{ steps.plan.outputs.os_build }}
+      os_lw: ${{ steps.plan.outputs.os_lw }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -125,8 +136,10 @@ jobs:
           out() { printf '%s\n' "$@" | tee -a "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"; }
           if [ "$MACOS_INPUT" = "true" ] || [ "$MACOS_PAUSED" != "true" ]; then
             out macos=true
+            MACOS_ON=true
           else
             out macos=false
+            MACOS_ON=false
             echo "macOS jobs are paused for this run: they are skipped, not passed. Run Validate manually with 'Run macOS jobs' for a macOS check (docs/ci.md)." >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$EVENT" = "workflow_dispatch" ] || [ "$FULL_CI" = "true" ]; then
@@ -153,6 +166,35 @@ jobs:
               out e2e=true macos_build=true macos_build_reason=no-base
             fi
           fi
+          # Linux gates PRs. Windows runs on pushes to main, the daily run,
+          # manual runs, `full-ci` PRs and Windows-relevant PRs (docs/ci.md,
+          # "Where Windows and macOS run").
+          # A PR still runs Windows when its diff is Windows-relevant: CI files,
+          # dependencies, or changed lines that name Windows behaviour.
+          WIN_PR=false
+          if [ "$EVENT" = "pull_request" ] && [ "$FULL_CI" != "true" ]; then
+            if ! git rev-parse --verify --quiet "$PR_BASE^{commit}" > /dev/null; then
+              WIN_PR=true
+            elif git diff --name-only "$PR_BASE...$PR_HEAD" | grep -qE '^(\.github/workflows/|scripts/ci/|package(-lock)?\.json$|forge\.config\.ts$|vitest[^/]*\.ts$)'; then
+              WIN_PR=true
+            elif git diff -U0 "$PR_BASE...$PR_HEAD" | grep -E '^[+-][^+-]' | grep -qiE "\b(win32|windows|powershell|crlf|squirrel|EBUSY|EPERM)\b|cmd\.exe|\.cmd\b"; then
+              WIN_PR=true
+            fi
+            echo "windows_reason=$([ "$WIN_PR" = true ] && echo windows-relevant-diff || echo linux-gates-prs)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$EVENT" = "pull_request" ] && [ "$FULL_CI" != "true" ] && [ "$WIN_PR" != "true" ]; then
+            out windows=false
+            WIN_UNIT=''; WIN_BUILD=''
+          else
+            out windows=true
+            WIN_UNIT=',"windows-latest"'; WIN_BUILD=',"windows-2022"'
+          fi
+          # The complete macOS matrix: full-ci and manual runs, when macOS isn't paused.
+          MAC=''
+          if { [ "$EVENT" = "workflow_dispatch" ] || [ "$FULL_CI" = "true" ]; } && [ "$MACOS_ON" = "true" ]; then
+            MAC=',"macos-latest"'
+          fi
+          out "os_unit=[\"ubuntu-latest\"${WIN_UNIT}${MAC}]" "os_build=[\"ubuntu-latest\"${WIN_BUILD}${MAC}]" "os_lw=[\"ubuntu-latest\"${WIN_BUILD}]"
 
   lint:
     needs: changes
@@ -263,7 +305,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.complete == 'true' && needs.changes.outputs.macos == 'true' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.os_unit) }}
         shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
@@ -296,7 +338,7 @@ jobs:
         # breaking the node-pty rebuild during `electron-forge package`.
         # Track this pin in #1652 and revisit when the upstream fix lands or
         # GitHub announces windows-2022 deprecation, whichever comes first.
-        os: ${{ fromJSON(needs.changes.outputs.complete == 'true' && needs.changes.outputs.macos == 'true' && '["ubuntu-latest","windows-2022","macos-latest"]' || '["ubuntu-latest","windows-2022"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.os_build) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -397,7 +439,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.complete == 'true' && needs.changes.outputs.macos == 'true' && '["ubuntu-latest","windows-2022","macos-latest"]' || '["ubuntu-latest","windows-2022"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.os_build) }}
         # One explicit list per shard (e2e/e2e-shards.mjs), balanced by hand
         # from measured times. Playwright's own sharding splits by test count.
         shard: [1, 2, 3]
@@ -456,7 +498,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.complete == 'true' && needs.changes.outputs.macos == 'true' && '["ubuntu-latest","windows-2022","macos-latest"]' || '["ubuntu-latest","windows-2022"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.os_build) }}
         # Every Annex spec launches two apps, so one job was the run's long
         # pole. One explicit list per shard, in e2e/e2e-shards.mjs.
         shard: [1, 2, 3, 4, 5, 6]
@@ -521,7 +563,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-2022]
+        os: ${{ fromJSON(needs.changes.outputs.os_lw) }}
         shard: [1, 2, 3]
     env:
       PLAYWRIGHT_CHAT_SHARD: ${{ matrix.shard }}
@@ -581,7 +623,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-2022]
+        os: ${{ fromJSON(needs.changes.outputs.os_lw) }}
     env:
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
     steps:
@@ -638,7 +680,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-2022]
+        os: ${{ fromJSON(needs.changes.outputs.os_lw) }}
         # One explicit list per shard (e2e/classic-specs.mjs), balanced by hand
         # from measured times so no shard outlasts the E2E shards.
         shard: [1]
@@ -698,7 +740,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.complete == 'true' && needs.changes.outputs.macos == 'true' && '["ubuntu-latest","windows-2022","macos-latest"]' || '["ubuntu-latest","windows-2022"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.os_build) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -880,3 +922,38 @@ jobs:
           done
       - name: Check the glibc floor of native modules
         run: scripts/ci/check-linux-glibc.sh 2.36
+
+  # Windows and macOS don't gate ordinary PRs, so pushes to main and the daily
+  # run are where they're checked. Any failed job there is reported on one open
+  # tracking issue (labelled ci-main-failure), so it gets seen and fixed.
+  report-main-failure:
+    needs: [changes, lint, actionlint, codex-schema-drift, typecheck, unit-and-component, build, e2e, e2e-annex, e2e-chat, e2e-stable, e2e-classic, copilot-sdk-chunk, macos-unit, macos-build, make-linux]
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule') && contains(needs.*.result, 'failure') }}
+    name: Report main failure
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" -q '.jobs[] | select(.conclusion == "failure") | "- " + .name' || true)
+          body=$(printf 'Validate failed on `%s` (%s) at %s.\n\n%s\n\nRun: %s\n' "$EVENT" "${SHA:0:12}" "$(date -u +%Y-%m-%dT%H:%MZ)" "${failed:-"- (job list unavailable)"}" "$RUN_URL")
+          gh label create ci-main-failure --color B60205 --description "Validate failed on main or the daily run" 2>/dev/null || true
+          n=$(gh issue list --state open --label ci-main-failure --limit 1 --json number -q '.[0].number // empty')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "$body"
+          else
+            gh issue create --title "Validate is failing on main" --label ci-main-failure --body "$body
+
+          Close this issue once main and the daily run are green again. docs/ci.md, \"Where Windows and macOS run\"."
+          fi
