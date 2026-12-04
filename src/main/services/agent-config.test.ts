@@ -1375,6 +1375,7 @@ describe('deleteCommitAndPush', () => {
     vi.mocked(execFile).mockImplementation((_file: any, args: any, _opts: any, cb: any) => {
       const argsStr = args.join(' ');
       if (argsStr.includes('remote')) cb(null, 'origin\n', '');
+      else if (argsStr.startsWith('diff --cached')) cb(null, 'changed.txt\0', '');
       else cb(null, '', '');
       return {} as any;
     });

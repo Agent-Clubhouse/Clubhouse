@@ -48,7 +48,7 @@ export async function flowClassifyingThrows<T>(
 }
 
 export interface GitFailure {
-  errorType: Extract<ErrorType, 'timeout' | 'not_a_repo' | 'validation' | 'nonzero_exit' | 'no_remote' | 'conflict' | 'auth'>;
+  errorType: Extract<ErrorType, 'timeout' | 'max_buffer' | 'not_a_repo' | 'validation' | 'nonzero_exit' | 'no_remote' | 'conflict' | 'auth'>;
   exitCode?: number;
   timedOut: boolean;
 }
@@ -70,6 +70,7 @@ const NOT_A_REPO_RE = /not a git repository/i;
 export function classifyGitFailure(err: unknown): GitFailure {
   const e = (err ?? {}) as ExecErrorLike;
   const exitCode = typeof e.code === 'number' ? e.code : undefined;
+  if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { errorType: 'max_buffer', exitCode, timedOut: false };
   const timedOut = e.killed === true && (e.signal === 'SIGTERM' || e.signal === 'SIGKILL') || e.code === 'ETIMEDOUT';
   if (timedOut) return { errorType: 'timeout', exitCode, timedOut: true };
   const text = `${typeof e.stderr === 'string' ? e.stderr : ''}\n${typeof e.message === 'string' ? e.message : ''}`;

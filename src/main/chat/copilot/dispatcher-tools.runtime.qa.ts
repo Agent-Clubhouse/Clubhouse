@@ -36,6 +36,7 @@ import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/
 import { COPILOT_OPTION_DENY } from './normalizer';
 import { COPILOT_EAGER_TOOL_CEILING, CopilotSdkChatDriver } from './driver';
 import { startFakeModel, type FakeModel } from './__fixtures__/fake-model';
+import { runtimeSystemEnv } from './test-env';
 import * as bridge from '../../services/clubhouse-mcp/bridge-server';
 import { agentRegistry } from '../../services/agent-registry';
 import { bindingManager } from '../../services/clubhouse-mcp/binding-manager';
@@ -116,6 +117,7 @@ describe('the Dispatcher\'s tools on the real runtime (#3615)', () => {
   const options = (overrides: Partial<ChatDriverStartOptions> = {}, agentId = 'dispatcher'): ChatDriverStartOptions => ({
     agentId, provider: 'copilot-cli', cwd: PROJECT, binaryPath: runtime, level: 'full_access',
     env: {
+      ...runtimeSystemEnv(process.env),
       HOME: tmp, USERPROFILE: tmp, COPILOT_HOME: path.join(tmp, '.copilot'), XDG_CONFIG_HOME: path.join(tmp, 'config'), XDG_STATE_HOME: path.join(tmp, 'state'),
       COPILOT_GITHUB_TOKEN: invalid, GH_TOKEN: invalid, GITHUB_TOKEN: invalid,
       COPILOT_PROVIDER_BASE_URL: model.baseUrl, COPILOT_PROVIDER_TYPE: 'openai', COPILOT_PROVIDER_API_KEY: 'fake-key', COPILOT_MODEL: 'fake-model',

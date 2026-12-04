@@ -574,12 +574,25 @@ export interface ApprovalDialogOptions {
   actions: ApprovalDialogAction[];
 }
 
+/** Optional presentation for `showConfirm`. Both fields are optional; omit the object to keep the default look. */
+export interface ConfirmDialogOptions {
+  /**
+   * Shows the confirm button in the danger style, focuses Cancel, and confirms on Enter
+   * only from the confirm button. Without it, a message containing the word "delete" is
+   * treated as destructive.
+   */
+  destructive?: boolean;
+  /** Text of the confirm button. Defaults to "Delete" for destructive dialogs, otherwise "Confirm". */
+  confirmLabel?: string;
+}
+
 export interface UIAPI {
   /** Render the host's consistent empty-state presentation in plugin panels. */
   EmptyState: React.ComponentType<EmptyStateProps>;
   showNotice(message: string): void;
   showError(message: string): void;
-  showConfirm(message: string): Promise<boolean>;
+  /** @param options Optional since 1.0; additive. */
+  showConfirm(message: string, options?: ConfirmDialogOptions): Promise<boolean>;
   showInput(prompt: string, defaultValue?: string): Promise<string | null>;
   /**
    * Show a rich approval dialog with a title, summary, and multiple action buttons.

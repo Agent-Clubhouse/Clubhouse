@@ -76,6 +76,18 @@ describe('readGlobalMcpServerNames', () => {
     await put(mcpFile(), 'nope');
     expect(await readGlobalMcpServerNames(home)).toMatchObject({ status: 'unreadable' });
   });
+
+  it('treats an empty or whitespace-only file as no servers, and still rejects invalid JSON', async () => {
+    for (const text of ['', '   \n\t\r\n', '\uFEFF']) {
+      await put(mcpFile(), text);
+      expect(await readGlobalMcpServerNames(home)).toEqual({ status: 'ok', names: [] });
+      expect(fs.readFileSync(mcpFile(), 'utf8')).toBe(text);
+    }
+    await put(mcpFile(), '{"mcpServers": {"a": {"command": "c"}}}');
+    expect(await readGlobalMcpServerNames(home)).toEqual({ status: 'ok', names: ['a'] });
+    await put(mcpFile(), '{"mcpServers": ');
+    expect(await readGlobalMcpServerNames(home)).toEqual({ status: 'unreadable', reason: 'not valid JSON' });
+  });
 });
 
 describe('listInheritedProfilePaths', () => {

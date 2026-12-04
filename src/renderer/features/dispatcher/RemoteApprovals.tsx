@@ -124,9 +124,9 @@ export function RemoteApprovals({ reviewsOnly = false }: { reviewsOnly?: boolean
   return (
     <div className="flex flex-col gap-1" data-testid="dispatcher-remote-approvals">
       {/* Always here, so a screen reader hears the count change; seen only when there is something to say. */}
-      <p ref={status} tabIndex={-1} role="status" className={`outline-none ${open.length > 1 || notice || waitingOn ? 'flex flex-wrap gap-x-2 text-xs text-ctp-overlay1' : 'sr-only'}`} data-testid="dispatcher-remote-approval-count">
+      <p ref={status} tabIndex={-1} role="status" className={`outline-none ${open.length > 1 || notice || waitingOn ? 'flex flex-wrap gap-x-2 text-xs text-ctp-overlay1' : 'sr-only'}`}>
         {notice && <span data-testid="dispatcher-remote-approval-answered">Previous request answered.</span>}
-        {count && <span>{count}</span>}
+        {count && <span role="group" aria-label="Remote approval request counter" data-testid="dispatcher-remote-approval-count">{count}</span>}
         {waitingOn && <span data-testid="dispatcher-remote-approval-elsewhere">{waitingOn}</span>}
       </p>
       {head && !head.request && (

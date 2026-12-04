@@ -1,0 +1,291 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every global and template, including tools hidden by runtime grants and groups 1`] = `
+{
+  "agent:change_provider": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "agent:check_connectivity": [
+    "$.properties: empty object",
+  ],
+  "agent:clear_agent": [
+    "$.properties: empty object",
+  ],
+  "agent:compact_agent": [
+    "$.properties: empty object",
+  ],
+  "agent:get_status": [
+    "$.properties: empty object",
+  ],
+  "agent:preview_provider": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "browser:screenshot": [
+    "$.properties: empty object",
+  ],
+  "global:add_group_project_member": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:answer_group_project_auto_join_offer": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:answer_helper_question": [
+    "$.answers.properties: empty object",
+  ],
+  "global:call_wire_tool": [
+    "$.arguments.properties: empty object",
+  ],
+  "global:check_handoff": [
+    "$.include.additionalProperties: unsupported keyword",
+  ],
+  "global:clear_group_project_board": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:confirm_group_project_unlinked_members": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:create_action": [
+    "$.trigger.afterLocalTime.pattern: unsupported keyword",
+    "$.trigger.at.type: needs one concrete type",
+    "$.endsAt.anyOf: unsupported keyword",
+    "$.endsAt.type: needs one concrete type",
+    "$.maxRuns.anyOf: unsupported keyword",
+    "$.maxRuns.type: needs one concrete type",
+  ],
+  "global:create_agent_part": [
+    "$.content.properties: empty object",
+  ],
+  "global:create_group_project": [
+    "$.additionalProperties: unsupported keyword",
+    "$.scope.additionalProperties: unsupported keyword",
+    "$.scope.level.type: needs one concrete type",
+    "$.scope.level.enum: needs nonempty strings",
+    "$.scope.reach.type: needs one concrete type",
+    "$.scope.reach.enum: needs nonempty strings",
+    "$.membership.additionalProperties: unsupported keyword",
+  ],
+  "global:create_managed_agent": [
+    "$.settings.effort.type: needs one concrete type",
+    "$.settings.contextWindow.type: needs one concrete type",
+    "$.settings.orchestration.properties: empty object",
+    "$.settings.idleSleep.anyOf: unsupported keyword",
+    "$.settings.idleSleep.type: needs one concrete type",
+    "$.settings.helperTemplateId.type: needs one concrete type",
+  ],
+  "global:delete_group_project": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:dismiss_group_project_refusals": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:exclude_group_project_member": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:fetch_annex_peer_report": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:get_annex_link_health": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:get_annex_network_settings": [
+    "$.properties: empty object",
+  ],
+  "global:get_annex_peer": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:get_annex_peer_report_cached": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:get_annex_status": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
+  "global:get_annex_versions": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
+  "global:get_group_project_management": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:keep_projects_separate": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:link_projects": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:list_abilities": [
+    "$.properties: empty object",
+  ],
+  "global:list_agent_templates": [
+    "$.properties: empty object",
+  ],
+  "global:list_annex_discovered": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
+  "global:list_annex_links": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
+  "global:list_annex_peers": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
+  "global:list_devices": [
+    "$.properties: empty object",
+  ],
+  "global:list_group_projects": [
+    "$.properties: empty object",
+  ],
+  "global:list_helpers": [
+    "$.properties: empty object",
+  ],
+  "global:list_other_dispatchers": [
+    "$.properties: empty object",
+  ],
+  "global:list_project_links": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
+  "global:list_remote_requests": [
+    "$.properties: empty object",
+  ],
+  "global:list_settings": [
+    "$.schema_version.enum: needs nonempty strings",
+  ],
+  "global:offer_handoff": [
+    "$.manifest.properties: empty object",
+  ],
+  "global:offer_handoff_to_remote_dispatcher": [
+    "$.manifest.properties: empty object",
+  ],
+  "global:open_group_project_directory": [
+    "$.properties: empty object",
+  ],
+  "global:prepare_handoff": [
+    "$.include.additionalProperties: unsupported keyword",
+  ],
+  "global:preview_delete_group_project": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:preview_group_project_create": [
+    "$.additionalProperties: unsupported keyword",
+    "$.scope.additionalProperties: unsupported keyword",
+    "$.scope.level.type: needs one concrete type",
+    "$.scope.level.enum: needs nonempty strings",
+    "$.scope.reach.type: needs one concrete type",
+    "$.scope.reach.enum: needs nonempty strings",
+    "$.membership.additionalProperties: unsupported keyword",
+  ],
+  "global:preview_group_project_retention": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:preview_group_project_scope": [
+    "$.additionalProperties: unsupported keyword",
+    "$.scope.additionalProperties: unsupported keyword",
+    "$.scope.level.type: needs one concrete type",
+    "$.scope.level.enum: needs nonempty strings",
+    "$.scope.reach.type: needs one concrete type",
+    "$.scope.reach.enum: needs nonempty strings",
+  ],
+  "global:push_agent_template": [
+    "$.settings.properties: empty object",
+  ],
+  "global:read_helper_auto_rules": [
+    "$.properties: empty object",
+  ],
+  "global:read_helper_presets": [
+    "$.properties: empty object",
+  ],
+  "global:read_provider_usage": [
+    "$.additionalProperties: unsupported keyword",
+    "$.days.enum: needs nonempty strings",
+  ],
+  "global:read_settings": [
+    "$.schema_version.enum: needs nonempty strings",
+  ],
+  "global:save_agent_template": [
+    "$.settings.properties: empty object",
+  ],
+  "global:send_file_to_computer": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:set_agent_context_window": [
+    "$.additionalProperties: unsupported keyword",
+    "$.allOf: unsupported keyword",
+    "$.context_window.anyOf: unsupported keyword",
+    "$.context_window.type: needs one concrete type",
+  ],
+  "global:set_group_project_automatic_membership": [
+    "$.additionalProperties: unsupported keyword",
+    "$.membership.additionalProperties: unsupported keyword",
+  ],
+  "global:set_group_project_default_tools": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:set_group_project_member_settings": [
+    "$.additionalProperties: unsupported keyword",
+    "$.instructions.additionalProperties: unsupported keyword",
+    "$.instructions.properties: empty object",
+  ],
+  "global:set_group_project_own_grant": [
+    "$.additionalProperties: unsupported keyword",
+    "$.grant.type: needs one concrete type",
+    "$.grant.enum: needs nonempty strings",
+    "$.mode.type: needs one concrete type",
+    "$.mode.enum: needs nonempty strings",
+  ],
+  "global:set_group_project_retention": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:set_group_project_role": [
+    "$.additionalProperties: unsupported keyword",
+    "$.role.type: needs one concrete type",
+    "$.role.enum: needs nonempty strings",
+    "$.mode.type: needs one concrete type",
+    "$.mode.enum: needs nonempty strings",
+  ],
+  "global:set_group_project_scope": [
+    "$.additionalProperties: unsupported keyword",
+    "$.scope.additionalProperties: unsupported keyword",
+    "$.scope.level.type: needs one concrete type",
+    "$.scope.level.enum: needs nonempty strings",
+    "$.scope.reach.type: needs one concrete type",
+    "$.scope.reach.enum: needs nonempty strings",
+  ],
+  "global:set_group_project_topic_protection": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:set_helper_presets": [
+    "$.cells.items.properties: empty object",
+    "$.reset.properties: empty object",
+    "$.autoRule.additionalProperties: unsupported keyword",
+  ],
+  "global:start_adding_device": [
+    "$.properties: empty object",
+  ],
+  "global:subscribe": [
+    "$.afterLocalTime.pattern: unsupported keyword",
+  ],
+  "global:unlink_project": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:update_action": [
+    "$.trigger.afterLocalTime.pattern: unsupported keyword",
+    "$.trigger.at.type: needs one concrete type",
+    "$.endsAt.anyOf: unsupported keyword",
+    "$.endsAt.type: needs one concrete type",
+    "$.maxRuns.anyOf: unsupported keyword",
+    "$.maxRuns.type: needs one concrete type",
+  ],
+  "global:update_agent_part": [
+    "$.content.properties: empty object",
+  ],
+  "global:update_group_project": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "group-project:list_members": [
+    "$.properties: empty object",
+  ],
+}
+`;

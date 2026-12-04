@@ -32,7 +32,6 @@ vi.mock('./config-pipeline', () => ({
 // Mock pty-manager
 const mockPtySpawn = vi.fn();
 const mockPtyGracefulKill = vi.fn();
-const mockStopCreatedProcess = vi.fn((..._args: unknown[]) => false);
 const mockPtyIsRunning = vi.fn((..._args: unknown[]) => false);
 const mockPtyProcessIdentity = vi.fn((..._args: unknown[]): string | undefined => undefined);
 const mockPtyKill = vi.fn();
@@ -40,7 +39,6 @@ vi.mock('./pty-manager', () => ({
   spawn: (...args: unknown[]) => mockPtySpawn(...args),
   kill: (...args: unknown[]) => mockPtyKill(...args),
   gracefulKill: (...args: unknown[]) => mockPtyGracefulKill(...args),
-  stopCreatedProcessIfCurrent: (...args: unknown[]) => mockStopCreatedProcess(...args),
   isRunning: (...args: unknown[]) => mockPtyIsRunning(...args),
   processIdentity: (...args: unknown[]) => mockPtyProcessIdentity(...args),
 }));

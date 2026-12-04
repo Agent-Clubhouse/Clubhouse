@@ -684,7 +684,8 @@ export function handleHelperChatEvent(event: ChatEvent): void {
         existing.forecastUsable = false;
         return;
       }
-      const forecastUsable = !d.resumed && !entry.forecastRun && d.provider === entry.provider && d.model === entry.model;
+      // The runtime's start may not know the model yet; a session_info that names another one clears this (#4357).
+      const forecastUsable = !d.resumed && !entry.forecastRun && d.provider === entry.provider && (d.model === undefined || d.model === entry.model);
       const run = ledger.beginRun(agentId, event.ts, d.resumed === true);
       ledger.setForecastRun(agentId, { runId: run.runId, startedMs: event.ts, usageSamples: 0, usable: forecastUsable });
       runs.set(agentId, {

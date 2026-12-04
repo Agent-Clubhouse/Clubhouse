@@ -77,6 +77,7 @@ async function connectedAgents(project: Project, includeUnconnected = false): Pr
 async function currentBranch(agent: DurableAgentConfig, projectPath: string): Promise<string | null> {
   try {
     const git = await getGitInfo(agent.worktreePath || projectPath);
+    if (git.statusError) return agent.branch ?? null;
     return git.hasGit ? git.branch || agent.branch || null : null;
   } catch {
     // telemetry-exempt: the agent is listed without a branch

@@ -22,7 +22,6 @@ export const IPC = {
     PREVIEW_DRAFT: 'managed:preview-draft',
     MODEL_EFFORTS: 'managed:model-efforts',
     LIST_TEMPLATES: 'managed:list-templates',
-    GET_TEMPLATE: 'managed:get-template',
     SAVE_TEMPLATE: 'managed:save-template',
     DELETE_TEMPLATE: 'managed:delete-template',
     TEMPLATE_FROM_AGENT: 'managed:template-from-agent',
@@ -74,12 +73,6 @@ export const IPC = {
     PREVIEW_COPY: 'legacy-defaults:preview-copy',
     COPY: 'legacy-defaults:copy',
     PREVIEW_COPY_NEW: 'legacy-defaults:preview-copy-new',
-  },
-  CATALOG_SKILL_BUNDLE: {
-    LIST: 'catalog-skill-bundle:list',
-    READ: 'catalog-skill-bundle:read',
-    PREVIEW: 'catalog-skill-bundle:preview',
-    SAVE: 'catalog-skill-bundle:save',
   },
   PTY: {
     SPAWN_SHELL: 'pty:spawn-shell',
@@ -319,6 +312,7 @@ export const IPC = {
     SHOW_IN_FOLDER: 'file:show-in-folder',
     MKDIR: 'file:mkdir',
     DELETE: 'file:delete',
+    TRASH: 'file:trash',
     RENAME: 'file:rename',
     COPY: 'file:copy',
     STAT: 'file:stat',
@@ -418,8 +412,6 @@ export const IPC = {
     GET_PENDING_RELEASE_NOTES: 'app:get-pending-release-notes',
     CLEAR_PENDING_RELEASE_NOTES: 'app:clear-pending-release-notes',
     GET_VERSION_HISTORY: 'app:get-version-history',
-    GET_CLIPBOARD_SETTINGS: 'app:get-clipboard-settings',
-    SAVE_CLIPBOARD_SETTINGS: 'app:save-clipboard-settings',
     CONTENT_CONTEXT_MENU: 'app:content-context-menu',
     READ_CLIPBOARD_TEXT: 'app:read-clipboard-text',
     READ_CLIPBOARD_IMAGE: 'app:read-clipboard-image',
@@ -438,7 +430,6 @@ export const IPC = {
     SAVE_EXPERIMENTAL_SETTINGS: 'app:save-experimental-settings',
     // Session resume on update
     GET_PENDING_RESUMES: 'app:get-pending-resumes',
-    RESUME_MANUAL_AGENT: 'app:resume-manual-agent',
     GET_LIVE_AGENTS_FOR_UPDATE: 'app:get-live-agents-for-update',
     RESOLVE_WORKING_AGENT: 'app:resolve-working-agent',
     CONFIRM_UPDATE_RESTART: 'app:confirm-update-restart',
@@ -594,7 +585,6 @@ export const IPC = {
     FILE_READ: 'annex-client:file-read',
     PTY_SPAWN_SHELL: 'annex-client:pty-spawn-shell',
     PTY_CLOSE_SHELL: 'annex-client:pty-close-shell',
-    PTY_REATTACH_SHELL: 'annex-client:pty-reattach-shell',
     CLIPBOARD_IMAGE: 'annex-client:clipboard-image',
     GIT_OPERATION: 'annex-client:git-operation',
     OPERATION_RECEIPT: 'annex-client:operation-receipt',
@@ -719,7 +709,6 @@ export const IPC = {
     REMOTE_SCOPE_PREVIEW: 'group-project:remote-scope-preview',
     REMOTE_SCOPE_APPLY: 'group-project:remote-scope-apply',
     REMOTE_DELETE: 'group-project:remote-delete',
-    GET_MESSAGE: 'group-project:get-message',
     INJECT_MESSAGE: 'group-project:inject-message',
     /** Members, exclusions and the auto-join offer, from the membership record (#3357). */
     LIST_MEMBERS: 'group-project:list-members',
@@ -889,8 +878,6 @@ export const IPC = {
     INSPECT_MEMORY_ACCESS: 'dispatcher:inspect-memory-access',
   },
   HOOK_SERVER: {
-    /** Main → renderer: a list of agentIds whose hook config was changed and need restart for the change to take full effect. */
-    AGENTS_NEED_RESTART: 'hook-server:agents-need-restart',
   },
   /** Settings → Logging → Telemetry export (spec §6.8). Masked status only. */
   TELEMETRY_SETTINGS: {

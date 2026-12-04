@@ -658,9 +658,12 @@ describe('AgentSettingsView', () => {
     });
 
     it('rolls back a failed runtime save, prevents overlap, and permits retry', async () => {
-      window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ runtimeMode: 'terminal' } as never);
+      // The save is read back, so the fake keeps what was written (#4352).
+      let runtimeMode = 'terminal';
+      window.clubhouse.agent.getDurableConfig = vi.fn(async () => ({ id: 'agent-1', runtimeMode }) as never);
       let reject!: (error: Error) => void;
-      const update = vi.fn().mockImplementationOnce(() => new Promise<void>((_resolve, fail) => { reject = fail; })).mockResolvedValue(undefined);
+      const update = vi.fn().mockImplementationOnce(() => new Promise<void>((_resolve, fail) => { reject = fail; }))
+        .mockImplementation(async (_path, _id, updates) => { runtimeMode = updates.runtimeMode; });
       window.clubhouse.agent.updateDurableConfig = update;
       renderSettings();
       const select = await screen.findByLabelText('View');

@@ -5,7 +5,7 @@ import { LogRedactor } from '../../../shared/log-redaction';
  */
 
 import * as http from 'http';
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { randomUUID } from 'crypto';
 import { appLog } from '../log-service';
 import { getAgentNonce, agentRegistry } from '../agent-registry';
 import { getScopedToolList, callTool, parseToolName, buildToolKey, isGlobalTool, refusalReasonOf, agentsWiredTo } from './tool-registry';
@@ -13,12 +13,15 @@ import { bindingManager } from './binding-manager';
 import { onOrchestrationGateChange } from './orchestration-gate';
 import { emitAgentMcpConnected } from './connection-events';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
+import { nonceMatches } from '../../util/nonce-match';
 import { IPC } from '../../../shared/ipc-channels';
 import type { JsonRpcRequest, JsonRpcResponse } from './types';
 import type { AgentMcpConnection } from '../../../shared/types';
 import { recordMcpToolCall } from '../../telemetry/agent-signals';
 import { recordToolsList } from '../../telemetry/feature-events';
 import { trackOperation } from '../main-stall-monitor';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { sanitizeGeminiToolSchema } from './gemini-tool-schema';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB
 const MCP_PROTOCOL_VERSION = '2024-11-05';
@@ -135,14 +138,6 @@ function parseRoute(url: string): { agentId: string; action: string } | null {
   return { agentId: parts[0], action: parts.length > 1 ? parts.slice(1).join('/') : '' };
 }
 
-/** Constant-time string comparison; a length mismatch fails before comparing. */
-function nonceMatches(received: string | undefined, expected: string): boolean {
-  if (typeof received !== 'string') return false;
-  const a = Buffer.from(received, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
 function validateNonce(agentId: string, req: http.IncomingMessage, expectedNonce: string | undefined): boolean {
   const receivedNonce = req.headers[NONCE_HEADER.toLowerCase()] as string | undefined;
   if (!expectedNonce || !nonceMatches(receivedNonce, expectedNonce)) {
@@ -189,7 +184,10 @@ function handleInitialize(id: number | string | null): JsonRpcResponse {
 
 /** Handle tools/list request. */
 function handleToolsList(agentId: string, id: number | string | null, admittedNonce: string): JsonRpcResponse {
-  const tools = getScopedToolList(agentId);
+  const original = getScopedToolList(agentId);
+  const tools = agentRegistry.get(agentId)?.orchestrator === ANTIGRAVITY_PROVIDER_ID
+    ? original.map(tool => ({ ...tool, inputSchema: sanitizeGeminiToolSchema(tool.inputSchema) }))
+    : original;
   // §12 H8: an empty list here is the "tools missing until canvas renders" bug (#1544).
   recordToolsList(tools.length);
   const conn = getCurrentAgentConnection(agentId);

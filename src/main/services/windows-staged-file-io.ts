@@ -3,7 +3,7 @@ import { constants, Stats } from 'fs';
 import { win32 as path } from 'path';
 import { RemoteFileError, fileVersion } from './annex-file-identity';
 import { loadNativeFileSaveBinding } from './native-file-save-binding';
-import { PinnedWindowsPath, WindowsStagedSaveMetadata, type WindowsSaveStat, type WindowsSaveSyscalls, type WindowsSaveOpen, type WindowsSaveSecurity } from './windows-staged-save-metadata';
+import { PinnedWindowsPath, WindowsStagedSaveMetadata, windowsAbsentDaclError, type WindowsSaveStat, type WindowsSaveSyscalls, type WindowsSaveOpen, type WindowsSaveSecurity } from './windows-staged-save-metadata';
 import type { StagedAsyncFiles, StagedSyncFiles, StagedStat, StagedHandle } from './staged-file-io';
 
 export interface NativeWindowsStat extends WindowsSaveStat {
@@ -23,6 +23,7 @@ interface OpenFile { name: string; path?: PinnedWindowsPath; identity: string; r
 const fail = (code: string): never => { throw new RemoteFileError(code); };
 export function windowsSaveError(error: unknown): RemoteFileError {
   if (error instanceof RemoteFileError) return error;
+  if (windowsAbsentDaclError(error)) return new RemoteFileError('unsupported_windows_absent_dacl');
   const code = (error as NodeJS.ErrnoException)?.code;
   if (code === 'ELOOP' || code === 'ENOTDIR') return new RemoteFileError('unsupported_windows_reparse_point');
   if (code === 'ENOTSUP' || code === 'ENOSYS') return new RemoteFileError('unsupported_windows_native_filesystem');

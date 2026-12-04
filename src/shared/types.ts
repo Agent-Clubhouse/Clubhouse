@@ -1785,6 +1785,8 @@ export interface GitInfo {
   branch: string;
   branches: string[];
   status: GitStatusFile[];
+  /** The status or current branch could not be read; an empty status is not clean. */
+  statusError?: 'timeout' | 'too_large' | 'failed';
   log: GitLogEntry[];
   hasGit: boolean;
   ahead: number;

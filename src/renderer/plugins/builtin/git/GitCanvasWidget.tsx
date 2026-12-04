@@ -5,6 +5,7 @@ import { createGitOps } from './remote-git';
 import { evaluateSelectionPersistence } from './selection';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { Spinner } from '../../../components/Spinner';
+import { GitStatusReadError } from './GitStatusReadError';
 import { WidgetPicker, projectRows } from '../canvas/WidgetPicker';
 
 const GIT_POLL_INTERVAL_MS = 3000;
@@ -60,6 +61,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   // Consecutive polls in which the selected file was absent from a non-empty
   // status. Used to avoid dropping the selection on a single transient read.
   const selectionMissesRef = useRef(0);
+  const retryInfo = useRef<() => void>(() => {});
 
   const git = useMemo(
     () => effectivePath && !(projectId && isRemoteProjectId(projectId) && worktreePath && !metadata.agentId) ? createGitOps(effectivePath, projectId, metadata.agentId as string | undefined) : null,
@@ -77,6 +79,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
       if (document.hidden) return;
       git.info().then((info: GitInfo) => { if (active) setGitInfo(info); }).catch(() => {});
     };
+    retryInfo.current = fetch;
     fetch();
     const id = setInterval(fetch, GIT_POLL_INTERVAL_MS);
     const onVis = () => { if (!document.hidden) fetch(); };
@@ -87,7 +90,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   // Clear selection when the file genuinely disappears from status — but tolerate
   // transient/empty poll results so a flaky read doesn't reset the diff view.
   useEffect(() => {
-    if (!selectedFile || !gitInfo) return;
+    if (!selectedFile || !gitInfo || gitInfo.statusError) return;
     const { drop, misses } = evaluateSelectionPersistence(
       gitInfo.status,
       selectedFile,
@@ -167,6 +170,8 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
       </div>
     );
   }
+
+  if (gitInfo.statusError) return <GitStatusReadError reason={gitInfo.statusError} onRetry={() => retryInfo.current()} />;
 
   if (!gitInfo.hasGit) {
     return (

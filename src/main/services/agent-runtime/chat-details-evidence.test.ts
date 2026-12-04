@@ -80,6 +80,12 @@ describe('passive current-runtime display recorder', () => {
     expect(r.read(3)).toMatchObject({ runId: 'replacement-native', nativeSessionId: 'n2', startSeq: 2, completeFromStart: false, values: { cliVersion: 'NEW_VERSION' } });
     expect(r.read(3)!.values.level).toBeUndefined();
   });
+  it('records the level from session_info as from session_started (#4357)', () => {
+    const r = new ChatDetailsRecorder('level');
+    r.observe({ v: 2, agentId: 'a', sessionId: 's', seq: 1, ts: 1, type: 'session_started', data: { provider: 'claude-code', driver: 'claude_agent_sdk', resumed: false, cwd: '/host', level: 'ask', capabilities: MINIMAL_CHAT_CAPABILITIES } });
+    r.observe({ v: 2, agentId: 'a', sessionId: 's', seq: 2, ts: 2, type: 'session_info', data: { level: 'plan' } });
+    expect(r.read(3)!.values.level).toBe('plan');
+  });
   it('aggregates turn tokens without adding child usage to the main total or double-counting a turn report', () => {
     const { emit, read } = recorder();
     emit({ type: 'turn_started', data: { trigger: 'prompt' } });

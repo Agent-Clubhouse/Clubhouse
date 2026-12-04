@@ -138,6 +138,16 @@ describe('reduceChatEvent', () => {
     expect(s.cliVersion).toBe('2.0.0');
   });
 
+  it('takes the level from session_info, and still from an older transcript\'s second session_started (#4357)', () => {
+    let s = fold([sessionStarted(ev, 's1', { level: 'ask' })]);
+    s = fold([ev('session_info', { cliVersion: '2.1.0' })], s);
+    expect(s.level).toBe('ask');
+    s = fold([ev('session_info', { level: 'plan' })], s);
+    expect(s.level).toBe('plan');
+    const old = fold([sessionStarted(ev, 's1', { level: 'ask' }), sessionStarted(ev, 's1', { level: 'plan' })]);
+    expect(old.level).toBe('plan');
+  });
+
   it('accumulates thoughts the same way and keeps durationMs', () => {
     const s = fold([
       sessionStarted(ev),

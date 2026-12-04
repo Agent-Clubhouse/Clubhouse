@@ -12,3 +12,13 @@ export function fakeCopilotEnv(parent: NodeJS.ProcessEnv, home: string): NodeJS.
   }
   return env;
 }
+
+/** A launch env is the child's whole env. This is the part of it a test running the real runtime still needs from the system. */
+export function runtimeSystemEnv(parent: NodeJS.ProcessEnv): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'TMPDIR', 'TMP', 'TEMP']) {
+    const value = parent[key];
+    if (value) env[key] = value;
+  }
+  return env;
+}

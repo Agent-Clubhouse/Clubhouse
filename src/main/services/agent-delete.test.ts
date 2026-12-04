@@ -79,6 +79,16 @@ beforeEach(() => {
 });
 
 describe('deleteAgent (#3182)', () => {
+  it.each([
+    ['commit-push', 'deleteCommitAndPush'],
+    ['cleanup-branch', 'deleteWithCleanupBranch'],
+  ] as const)('%s: a failed save reaches the caller as a refusal, not a delete (#4348)', async (mode, fn) => {
+    const message = "Couldn't commit the agent's changes: hook failed. Nothing was deleted; the agent and its worktree files are kept.";
+    vi.mocked(agentConfig[fn]).mockResolvedValueOnce({ ok: false, message });
+    const result = await deleteAgent(PROJECT, 'orch', { mode });
+    expect(result).toEqual({ ok: false, message });
+  });
+
   it('deletes an agent with no helpers in the chosen mode, under its lock', async () => {
     const result = await deleteAgent(PROJECT, 'orch', { mode: 'force' });
     expect(result).toEqual({ ok: true, message: 'Deleted the agent and its worktree', deleted: true });

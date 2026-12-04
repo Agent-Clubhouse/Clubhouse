@@ -12,6 +12,7 @@ afterEach(() => {
 
 describe('classifyGitFailure', () => {
   it.each([
+    [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true, signal: 'SIGTERM' }, 'max_buffer'],
     [{ killed: true, signal: 'SIGTERM' }, 'timeout'],
     [{ code: 'ETIMEDOUT' }, 'timeout'],
     [{ code: 128, stderr: 'fatal: not a git repository (or any parent)' }, 'not_a_repo'],

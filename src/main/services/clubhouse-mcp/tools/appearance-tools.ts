@@ -69,7 +69,7 @@ export function registerAppearanceTools(): void {
         properties: {
           project: { type: 'string', description: 'Project name, path or id. Defaults to your own project.' },
           display_name: { type: 'string', description: 'The name to show. Empty goes back to the folder name.' },
-          color: { type: 'string', enum: [...COLOR_IDS, ''], description: 'The project color. Empty removes it.' },
+          color: { type: 'string', enum: [...COLOR_IDS, 'none'], description: 'The project color. Use none to remove it.' },
           emoji: { type: 'string', description: EMOJI_DESCRIPTION },
           image_path: { type: 'string', description: IMAGE_DESCRIPTION },
           ...REMOTE_MANAGEMENT_PROPERTIES,
@@ -80,7 +80,7 @@ export function registerAppearanceTools(): void {
       assertOnly(args, PROJECT_FIELDS);
       const project = await updateProjectAppearance(actorFor(agentId), optionalString(args, 'project'), {
         displayName: optionalString(args, 'display_name'),
-        color: optionalString(args, 'color'),
+        color: args.color === 'none' ? '' : optionalString(args, 'color'),
         emoji: optionalString(args, 'emoji'),
         imagePath: optionalString(args, 'image_path'),
       });

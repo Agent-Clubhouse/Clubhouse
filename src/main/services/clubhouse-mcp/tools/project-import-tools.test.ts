@@ -9,7 +9,7 @@ import { app, ipcMain } from 'electron';
 import type { ImportPlan, ImportStatus } from '../../../../shared/project-import';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import { CheckpointFixtureLifetime } from '../../../../../test/checkpoint-fixture-lifetime';
-import { ownedRegistration } from '../../../../../test/dispatcher-work-owner';
+import { ownedRegistration, preservingFailure } from '../../../../../test/dispatcher-work-owner';
 
 const lifetime = vi.hoisted(() => ({
   current: undefined as CheckpointFixtureLifetime | undefined,
@@ -334,23 +334,29 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  lifetime.closing = true;
-  for (const controller of lifetime.controllers) controller.abort();
-  for (const release of lifetime.releases) release();
-  await owner().close(() => agentConfig.settleAgentsFileChecksForTests(), () => {
+  const caseOwner = owner();
+  const caseDestination = destination;
+  let cleanupDone = false;
+  await preservingFailure(async () => {
+    lifetime.closing = true;
+    for (const controller of lifetime.controllers) controller.abort();
+    for (const release of lifetime.releases) release();
+  }, () => caseOwner.close(async () => {
+    // Stop watcher/timer producers before draining. Cleanup itself can still
+    // admit work, so it belongs inside the settling epoch, before retirement.
     agentConfig.clearAgentConfigCache();
-  });
-  // All owned work has settled. Reset this fixture's registry in place, so
-  // later guards do not scan prior checkouts and teardown adds no atomic
-  // registry replacements of its own. Registration in each test stays real.
-  const emptyRegistry = JSON.stringify({ version: 1, projects: [] });
-  for (const file of ['projects.json', 'projects.json.bak']) {
-    fs.writeFileSync(path.join(fixture.base, file), emptyRegistry);
-  }
-  owner().assertRetired();
-  // Retire each real checkout now instead of accumulating worktrees for one
-  // large synchronous final hook under host load.
-  await fsPromises.rm(destination, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    if (!cleanupDone) {
+      // Reset only this fixture's registry in place; registration stays real.
+      const emptyRegistry = JSON.stringify({ version: 1, projects: [] });
+      for (const file of ['projects.json', 'projects.json.bak']) {
+        fs.writeFileSync(path.join(fixture.base, file), emptyRegistry);
+      }
+      await fsPromises.rm(caseDestination, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      cleanupDone = true;
+    }
+    await agentConfig.settleAgentsFileChecksForTests();
+  }, () => {}));
+  caseOwner.assertRetired();
 });
 
 afterAll(async () => {
@@ -373,6 +379,23 @@ const REAL_GIT_FLOW_BUDGET_MS = 20_000;
 describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW_BUDGET_MS }, () => {
   let imported: Awaited<ReturnType<typeof completeImport>>;
   const prepareImportedProject = async () => { imported = await completeImport(); };
+
+  it('keeps asynchronous checkout cleanup inside its own fixture retirement', (context) => {
+    const caseOwner = owner();
+    const remove = fsPromises.rm;
+    let cleanupRan = false;
+    vi.spyOn(fsPromises, 'rm').mockImplementationOnce(async (...params) => {
+      cleanupRan = true;
+      expect(caseOwner.evidence().teardown.retired).toBe(false);
+      // A cleanup continuation can still admit owned work before removal ends.
+      await caseOwner.observeDirect(Promise.resolve());
+      await remove(...params);
+    });
+    context.onTestFinished(() => {
+      expect(cleanupRan).toBe(true);
+      caseOwner.assertRetired();
+    });
+  });
 
   it('registers the complete public composition: preview -> exact Needs you -> real UI answer -> start -> progress -> real project, once', async () => {
     const catalog = await getScopedToolList('dispatcher');
@@ -684,9 +707,12 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
       await rename(from, to);
       if (String(to) === path.join(fixture.base, 'projects.json') && fault === 'provenance-after-commit') throw new Error('modeled postcommit refusal');
     });
-    await expect(current.service!.retireForUser(review.id)).rejects.toBeDefined();
-    refused.mockRestore();
-    vi.mocked(store.update).mockImplementation(write);
+    try {
+      await expect(current.service!.retireForUser(review.id)).rejects.toBeDefined();
+    } finally {
+      refused.mockRestore();
+      vi.mocked(store.update).mockImplementation(write);
+    }
     const durable = (await store.get()).receipts[0];
     expect(durable.retirement?.phase).toBe(fault === 'journal' ? undefined : 'pending');
     expect(await projectStore.projectImportMembership(project)).toEqual(['completion', 'provenance-after-commit'].includes(fault) ? 'ordinary' : expect.objectContaining({ importId: receipt.id }));

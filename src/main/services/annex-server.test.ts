@@ -15720,6 +15720,8 @@ describe('annex-server', () => {
         const qs = new URLSearchParams(target);
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: 'selected' } });
         expect(info).toHaveBeenCalledWith(folder);
+        info.mockResolvedValueOnce({ branch: '', status: [], hasGit: true, statusError: 'timeout' } as any);
+        expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: '', status: [], hasGit: true, statusError: 'timeout' } });
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/branch-changes?${qs}&counts=true`)).toMatchObject({ status: 200 });
         expect(branch).toHaveBeenCalledWith(folder, undefined, true);
         expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, path: 'agent.txt' })).toMatchObject({ status: 200, body: { ok: true } });

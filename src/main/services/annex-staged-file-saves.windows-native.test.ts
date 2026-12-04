@@ -4,6 +4,8 @@ import { constants } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { StagedFileSaves } from './annex-staged-file-saves';
 import { WindowsStagedFileIO, nativeWindowsSyscalls, type NativeWindowsSyscalls } from './windows-staged-file-io';
@@ -77,6 +79,33 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
     expect(masks.length).toBeGreaterThan(0); expect(masks.every(mask => !(mask & 0x8))).toBe(true);
     expect(await fs.readFile(target)).toEqual(draft); const identity = io.rawStat(target).identity;
     expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' }); expect(io.rawStat(target).identity).toBe(identity);
+  });
+  it('names the control-bit refusal under a protected owner-only parent and preserves the original (#4339)', async () => {
+    const parent = path.join(root, 'protected'); await fs.mkdir(parent);
+    await promisify(execFile)('icacls.exe', [parent, '/inheritance:r', '/grant:r', `${os.userInfo().username}:(OI)(CI)F`]);
+    target = path.join(parent, 'file.txt'); await fs.writeFile(target, original);
+    const before = withFile(target, handle => api.security(handle, 256 * 1024));
+    expect(withFile(parent, handle => api.security(handle, 256 * 1024)).control & 0x1000).toBe(0x1000);
+    expect(before.control & 0x1000).toBe(0); expect(before.control & 0x400).toBe(0x400);
+    const metadata = await io.metadata.inspect(target), session = await begin(); await upload(session);
+    await expect(call({ op: 'saveCommit', session })).rejects.toMatchObject({
+      code: expect.stringMatching(/^unsupported_windows_metadata_restore_mismatch_control\[/),
+    });
+    const after = withFile(target, handle => api.security(handle, 256 * 1024));
+    expect(after.control).toBe(before.control);
+    expect(after.owner.equals(before.owner) && after.group.equals(before.group) && after.dacl?.equals(before.dacl!) === true,
+      'Visible owner, group and inherited DACL bytes must remain exact').toBe(true);
+    expect(await io.metadata.inspect(target) === metadata, 'Visible metadata must remain exact').toBe(true);
+    expect(await fs.readFile(target)).toEqual(original);
+  });
+  it('refuses an absent DACL representation before changing security', () => {
+    const before = withFile(target, handle => api.security(handle, 256 * 1024));
+    expect(() => withFile(target, handle => api.setSecurity(handle, { ...before, control: before.control & ~0x4 }), 'write'))
+      .toThrow('security_absent_acl');
+    const after = withFile(target, handle => api.security(handle, 256 * 1024));
+    expect(after.control).toBe(before.control);
+    expect(after.owner.equals(before.owner) && after.group.equals(before.group) && after.dacl?.equals(before.dacl!) === true,
+      'Refused unrepresentable security must leave owner, group and DACL unchanged').toBe(true);
   });
   it('preserves primary filename casing when the request differs only by case', async () => {
     const actual = target; target = path.join(root, 'FILE.TXT');

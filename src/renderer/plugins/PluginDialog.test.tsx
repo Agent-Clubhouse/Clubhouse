@@ -280,6 +280,67 @@ describe('showConfirmDialog', () => {
     expect(confirmBtn.textContent).toBe('Confirm');
   });
 
+  describe('destructive dialogs (#4513)', () => {
+    it('focuses Cancel on open, so Enter with focus left where it was does not confirm', async () => {
+      // Focus starts outside the dialog, as on the Files tab's tree.
+      const tree = document.createElement('div');
+      tree.tabIndex = 0;
+      document.body.appendChild(tree);
+      tree.focus();
+      let result!: ReturnType<typeof showConfirmDialog>;
+      act(() => { result = showConfirmDialog('Delete "src"? This cannot be undone.'); });
+      expect(document.activeElement).toBe(screen.getByTestId('plugin-dialog-cancel'));
+      act(() => { fireEvent.keyDown(tree, { key: 'Enter' }); });
+      act(() => { fireEvent.keyDown(document, { key: 'Enter' }); });
+      expect(screen.getByTestId('plugin-dialog')).toBeInTheDocument();
+      act(() => { result.cleanup(); });
+      expect(await result.promise).toBe(false);
+      tree.remove();
+    });
+
+    it('confirms when the user tabs to the confirm button and presses Enter', async () => {
+      let result!: ReturnType<typeof showConfirmDialog>;
+      act(() => { result = showConfirmDialog('Move "a.ts" to the Trash?', { destructive: true, confirmLabel: 'Move to Trash' }); });
+      const user = userEvent.setup();
+      expect(document.activeElement).toBe(screen.getByTestId('plugin-dialog-cancel'));
+      await user.keyboard('{Enter}');
+      // Enter on the focused Cancel cancels.
+      expect(await result.promise).toBe(false);
+
+      let second!: ReturnType<typeof showConfirmDialog>;
+      act(() => { second = showConfirmDialog('Move "a.ts" to the Trash?', { destructive: true, confirmLabel: 'Move to Trash' }); });
+      await user.tab();
+      expect(document.activeElement).toBe(screen.getByTestId('plugin-dialog-confirm'));
+      await user.keyboard('{Enter}');
+      expect(await second.promise).toBe(true);
+    });
+
+    it('renders the destructive button when the option says so, whatever the wording', () => {
+      act(() => { showConfirmDialog('Remove it?', { destructive: true }); });
+      const confirmBtn = screen.getByTestId('plugin-dialog-confirm');
+      expect(confirmBtn.className).toContain('bg-ctp-error');
+      expect(confirmBtn.textContent).toBe('Delete');
+    });
+
+    it('keeps the word match as the fallback when no option is given', () => {
+      act(() => { showConfirmDialog('Delete it?'); });
+      const confirmBtn = screen.getByTestId('plugin-dialog-confirm');
+      expect(confirmBtn.className).toContain('bg-ctp-error');
+      expect(document.activeElement).toBe(screen.getByTestId('plugin-dialog-cancel'));
+    });
+
+    it('lets the option turn the word match off and set the label', async () => {
+      let result!: ReturnType<typeof showConfirmDialog>;
+      act(() => { result = showConfirmDialog('Delete the draft and start again?', { destructive: false, confirmLabel: 'Start again' }); });
+      const confirmBtn = screen.getByTestId('plugin-dialog-confirm');
+      expect(confirmBtn.className).toContain('bg-ctp-accent');
+      expect(confirmBtn.textContent).toBe('Start again');
+      // Non-destructive: Enter keeps confirming.
+      act(() => { fireEvent.keyDown(document, { key: 'Enter' }); });
+      expect(await result.promise).toBe(true);
+    });
+  });
+
   it('cleanup resolves with false', async () => {
     let result: { promise: Promise<boolean>; cleanup: () => void };
 

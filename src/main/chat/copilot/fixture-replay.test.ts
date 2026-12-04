@@ -56,11 +56,13 @@ function derivedFixture(name: string, from: string, to: string): string {
 
 // The fixtures were recorded logged out, with a provider standing in for a login.
 const LOGIN_STAND_IN = { COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:0/v1', COPILOT_MODEL: 'fake-model' };
+/** A launch env is the child's whole env: the test's synthetic one, plus the stand-in. */
+const standInEnv = () => ({ ...process.env, ...LOGIN_STAND_IN }) as Record<string, string>;
 
 async function start(name: string, overrides: Partial<ChatDriverStartOptions> = {}) {
   const { fake, binary } = await fakeCopilot(name);
   const session = await new CopilotSdkChatDriver().start({
-    agentId: 'a1', provider: 'copilot-cli', cwd: os.tmpdir(), binaryPath: binary, level: 'ask', env: LOGIN_STAND_IN, ...overrides,
+    agentId: 'a1', provider: 'copilot-cli', cwd: os.tmpdir(), binaryPath: binary, level: 'ask', env: standInEnv(), ...overrides,
   });
   cleanups.push(() => session.close());
   return { fake, session, drafts: EventLog.fromAsyncIterable(session.events) };
@@ -104,7 +106,7 @@ describe('fake child environment', { timeout: 30_000 }, () => {
 describe('CopilotSdkChatDriver probe against fake Copilot', { timeout: 30_000 }, () => {
   const probe = async (name: string, env: Record<string, string> = {}, probeTimeoutMs?: number) => {
     const { fake, binary } = await fakeCopilot(name);
-    return { fake, result: await new CopilotSdkChatDriver({ probeTimeoutMs }).probe(binary, env) };
+    return { fake, result: await new CopilotSdkChatDriver({ probeTimeoutMs }).probe(binary, { ...process.env, ...env } as Record<string, string>) };
   };
 
   it('launches --headless --port 0, reads status and login, and opens no session', async () => {
@@ -150,12 +152,12 @@ describe('CopilotSdkChatDriver probe against fake Copilot', { timeout: 30_000 },
   it('cleans up when a successful v4 probe is followed by a protocol-3 start on the same executable', async () => {
     const { fake, binary } = await fakeCopilot('handshake');
     const driver = new CopilotSdkChatDriver();
-    expect((await driver.probe(binary, LOGIN_STAND_IN)).handshakeOk).toBe(true);
+    expect((await driver.probe(binary, standInEnv())).handshakeOk).toBe(true);
     await expectStopped(fake);
     const mismatch = await createFakeCli(chatFixturePath('copilot-sdk', 'protocol-v3'));
     cleanups.push(() => mismatch.dispose());
     await writeFakeCliShims(path.dirname(binary), { copilot: { fixture: chatFixturePath('copilot-sdk', 'protocol-v3'), report: mismatch.reportPath } });
-    await expect(driver.start({ agentId: 'a1', provider: 'copilot-cli', cwd: os.tmpdir(), binaryPath: binary, level: 'ask', env: LOGIN_STAND_IN }))
+    await expect(driver.start({ agentId: 'a1', provider: 'copilot-cli', cwd: os.tmpdir(), binaryPath: binary, level: 'ask', env: standInEnv() }))
       .rejects.toMatchObject({ code: 'protocol_error', message: expect.stringContaining('SDK supports versions 4-4, but server reports version 3') });
     await expectStopped(mismatch);
   });
