@@ -58,14 +58,15 @@ on:
         default: false
 
 # PRs: a newer push supersedes the running validation. main/nightly: let every
-# run finish so each merged commit gets a full result. Each push to main gets
-# its own group, because a shared group still cancels the queued run when a
-# third push arrives, and main is where Windows is checked (#4527).
+# run finish. A newer push replaces a still-queued main run (GitHub keeps one
+# pending run per group), so the newest commit always gets a full Linux and
+# Windows result that covers the commits merged before it. One run per push
+# queued enough Windows work to starve PR runs (#4527, #4529).
 #
 # Only the `full-ci` label should start a run. Any other label gets a group of
 # its own, so it can't cancel the real run, and stops at the `changes` job.
 concurrency:
-  group: validate-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && format('-{0}', github.sha) || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
+  group: validate-${{ github.ref }}-${{ github.event_name }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -959,6 +960,10 @@ jobs:
     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule') && contains(needs.*.result, 'failure') }}
     name: Report main failure
     runs-on: ubuntu-latest
+    # One reporter at a time, so two runs finishing together can't both open an issue.
+    concurrency:
+      group: report-main-failure
+      cancel-in-progress: false
     timeout-minutes: 5
     permissions:
       issues: write
