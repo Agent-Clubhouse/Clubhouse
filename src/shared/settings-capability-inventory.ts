@@ -119,7 +119,8 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   ],
   "reviewRoots": [
     "src/renderer/features/settings",
-    "src/renderer/features/managed"
+    "src/renderer/features/managed",
+    "src/renderer/features/agents/settings"
   ],
   "surfaceSources": [
     {"file":"src/renderer/features/settings/HtmlPreviewPermissions.tsx","sha256":"eef436ccdfc6ff26dfbe6e5f123f236a4fae19196901a3dc1ab8cc2346bf7486"},
@@ -133,7 +134,22 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/RemoteManagedMcpParts.tsx","sha256":"fb33ccf0b5152775090325bb25388a06d2f8eb5c07429431adc8df39ba47fd24","disposition":"human-only-remote-builder","reason":"Native managed MCP through its original paired human window, shared private staging admission, sealed review, one submit and GET-only outcome; no provider/agent routes or remote-only MCP content limit."},
     {"file":"src/renderer/features/managed/ManagedMcpEditor.tsx","sha256":"e8c4a550387d5601f137ba0cd442a2e260726dd084105ed5ff1a988055b6df86","disposition":"shared-pure-managed-editor","reason":"Controlled literal native MCP fields shared by local and paired-human editors; owns no API hooks, effects, probes or approval answers."},
     {"file":"src/renderer/features/agents/AgentGrantsSettings.tsx","sha256":"8485d77f5b234694014bbc851ccf52dae3958872ed1239aa94ea09fa3fe0aa5f"},
-    {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"9ab66765c246fad286ee20aad0d7bc0dfb75b02e3af8d55cb7dc4b4a7f09baae"},
+    {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"56553af83b90c05f7b12e2e2bab33a208002b7e279346b243dee2a7fa5a9d0c1"},
+    {"file":"src/renderer/features/agents/settings/InstructionsPage.tsx","sha256":"f1fc7f7d3cca2643a071f849e1a9dc66cc8a2774ad16bd1be6b7f531d437afb3"},
+    {"file":"src/renderer/features/agents/settings/LaunchWrapperSection.tsx","sha256":"dcb5c6563b0912bfd5b0f8dabde6000380a8ef0bb693ce8252c43a5d007734a4"},
+    {"file":"src/renderer/features/agents/settings/PermissionsPage.tsx","sha256":"0bbab76b78d92b21b28e1a4ffe4d66e145d4260c46ee0a78075841e8c2ae80b4"},
+    {"file":"src/renderer/features/agents/settings/QuickDefaultsPage.tsx","sha256":"721e8a994bbb1f1596ceac32ca357df5ee6c71fed0d34227882db433e6f01a71"},
+    {"file":"src/renderer/features/agents/settings/SaveErrorLine.tsx","sha256":"a3214f69f95a5d915fac91359f5ebb325479bf0773ee5f307ded7221424dae3e"},
+    {"file":"src/renderer/features/agents/settings/confirmedWrite.ts","sha256":"f925e1019a90c52ec379efadb577c5a634ba3dc4a82ca2a1175071f47fe6050d"},
+    {"file":"src/renderer/features/agents/settings/quickDefaultsDraft.ts","sha256":"7e809e1daa1208a3656d9fafd21b52091135bbe7262876c4fb5e5c9adfe69e45"},
+    {"file":"src/renderer/features/agents/settings/sameSaved.ts","sha256":"c9e902835343f29b80ccc35132333a480b636d1ba1e8169e1cafeb2b4057a0c2"},
+    {"file":"src/renderer/features/agents/settings/useAgentConfigRead.ts","sha256":"395dd76c4ae0d42eeed9d719c27be8a10e8437691dea890b63ab6928997a3e99"},
+    {"file":"src/renderer/features/agents/settings/useConfirmedSave.ts","sha256":"7a39632a2886d0e2850dae84c49b6ebb883a9b1ae42594523b8256feda9f299c"},
+    {"file":"src/renderer/features/agents/settings/useDraft.ts","sha256":"3ec50f082d7a20031e5cc2df73c5624200892d1b83d95ba2ce29bbcbbfb8b31f"},
+    {"file":"src/renderer/features/agents/settings/useInstructionsSettings.ts","sha256":"76f298e3722203034067759e5b24c98d96c9f1301dcaf7c0780e5506c07584fe"},
+    {"file":"src/renderer/features/agents/settings/useLaunchWrapper.ts","sha256":"ea5f18a92f947bac3b2421b297ffd3d25c8b943a89eee53b6bac8d0ce6bb728d"},
+    {"file":"src/renderer/features/agents/settings/usePermissionRules.ts","sha256":"532ec6a1542f09e7a53b4b31532b63de02ef505f9f72fdf014bfb9ffa5d2f080"},
+    {"file":"src/renderer/features/agents/settings/useQuickDefaults.ts","sha256":"51b7a29b46ee00f105f11c33273e8fa427a0ab907adf28e5bbb04ffc7e338462"},
     {"file":"src/main/services/cli-config-scopes.ts","sha256":"e2214e8670e6e5ca9dc14a5e4d0138a3c21747bb05019930336118bc04c86979"},
     {"file":"src/renderer/features/agents/CliConfigScopesSection.tsx","sha256":"46c91c0415c86c9d5cabf05ac1546e05874a4bc8c12603e2277d6c8e34eb1ba7"},
     {"file":"src/renderer/features/agents/agentSettingsPages.ts","sha256":"0a31cbfce9452dcdc0c46de7e5631c77845b4f15f039da6e0ae13fdbfc20f99d"},
