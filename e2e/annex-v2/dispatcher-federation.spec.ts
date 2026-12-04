@@ -108,7 +108,11 @@ test('membership creates two-way controller links and presence, pauses offline, 
 
 async function mcp(env: Record<string, string | null>) {
   const client = await connectMcp(env);
-  return { names: () => client.toolNames(), call: (name: string, args: Record<string, unknown> = {}) => client.callText(name, args) };
+  return {
+    names: () => client.toolNames(),
+    call: (name: string, args: Record<string, unknown> = {}) => client.callText(name, args),
+    callWithRefusalCategory: (name: string, args: Record<string, unknown> = {}) => client.callTextWithRefusalCategory(name, args),
+  };
 }
 /** A report belongs to this agent, and the current bridge must accept a real handshake. */
 async function readyMcp(cli: FakeClis, agentId: string, timeout = 45_000, previousPid?: number) {
@@ -242,9 +246,9 @@ test('remote requests triage locally, send correlated outcomes and wait once acr
   const approval = (await here.window.evaluate(() => window.clubhouse.agent.listGrantRequests())).find((r) => r.agentId === sender && r.toolName === 'offer_handoff');
   expect(approval).toBeTruthy();
   expect(await here.window.evaluate((id) => window.clubhouse.agent.answerGrantRequest(id, true), approval!.requestId)).toMatchObject({ ok: true });
-  const offeredAgreement = await direct.call('offer_handoff_to_remote_dispatcher', handoff);
-  // This client exposes only isError/text, with no structured code. Never print the raw private reply.
-  expect(offeredAgreement.isError, 'handoff_error_code_unavailable').toBe(false);
+  const offeredAgreement = await direct.callWithRefusalCategory('offer_handoff_to_remote_dispatcher', handoff);
+  // Only a closed category reaches this assertion's message; error reply text is discarded.
+  expect(offeredAgreement.isError, `handoff_refusal:${offeredAgreement.refusalCategory}`).toBe(false);
   const agreement = JSON.parse(offeredAgreement.text);
   expect(agreement).toMatchObject({ state: 'offered', from: { agentId: sender, machine: a.ids.machine }, to: { machine: b.ids.machine, via: 'dispatcher' } });
   await expect.poll(async () => {

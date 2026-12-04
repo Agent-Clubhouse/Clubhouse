@@ -12,6 +12,7 @@
  */
 import { expect, type Page } from '@playwright/test';
 import type { ListedMcpTool } from '../test/mcp-target-tools';
+import { mcpCallDiagnostic, mcpCallFailure, type McpCallDiagnostic } from '../test/mcp-refusal-category';
 
 export type McpEnv = Record<string, string | null | undefined>;
 
@@ -20,6 +21,7 @@ export interface McpAgent {
   toolNames(): Promise<string[]>;
   call(name: string, args?: Record<string, unknown>): Promise<{ isError: boolean; body: unknown }>;
   callText(name: string, args?: Record<string, unknown>): Promise<{ isError: boolean; text: string }>;
+  callTextWithRefusalCategory(name: string, args?: Record<string, unknown>): Promise<McpCallDiagnostic>;
 }
 
 /** A minimal MCP client over the bridge, as the agent the credentials belong to. */
@@ -27,7 +29,7 @@ export async function connectMcp(env: McpEnv): Promise<McpAgent> {
   const url = `http://127.0.0.1:${env.CLUBHOUSE_MCP_PORT}/mcp/${env.CLUBHOUSE_AGENT_ID}`;
   let sessionId: string | null = null;
   let id = 0;
-  const rpc = async (method: string, params: Record<string, unknown> = {}) => {
+  const request = async (method: string, params: Record<string, unknown> = {}) => {
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -38,8 +40,9 @@ export async function connectMcp(env: McpEnv): Promise<McpAgent> {
       body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }),
     });
     sessionId = res.headers.get('mcp-session-id') ?? sessionId;
-    return (await res.json()).result;
+    return await res.json();
   };
+  const rpc = async (method: string, params: Record<string, unknown> = {}) => (await request(method, params)).result;
   await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } });
   const tools = async (): Promise<ListedMcpTool[]> => (await rpc('tools/list')).tools;
   const toolNames = async (): Promise<string[]> => (await tools()).map((t) => t.name);
@@ -51,7 +54,11 @@ export async function connectMcp(env: McpEnv): Promise<McpAgent> {
     const { isError, text } = await callText(name, args);
     return { isError, body: JSON.parse(text) };
   };
-  return { tools, toolNames, call, callText };
+  const callTextWithRefusalCategory = async (name: string, args: Record<string, unknown> = {}): Promise<McpCallDiagnostic> => {
+    try { return mcpCallDiagnostic(await request('tools/call', { name, arguments: args })); }
+    catch (error) { return mcpCallFailure(error instanceof SyntaxError ? 'malformed_response' : 'transport_error'); }
+  };
+  return { tools, toolNames, call, callText, callTextWithRefusalCategory };
 }
 
 export interface AskFirstRequest {
