@@ -10,7 +10,6 @@ import { registerAgentHandlers } from './agent-handlers';
 import { registerChatHandlers } from './chat-handlers';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
 import { registerLegacyDefaultsHandlers } from './legacy-defaults-handlers';
-import { registerSkillBundleHandlers } from './skill-bundle-handlers';
 import { registerManagedAgentsHandlers } from './managed-agents-handlers';
 import { registerAppHandlers } from './app-handlers';
 import { registerPluginHandlers } from './plugin-handlers';
@@ -88,7 +87,6 @@ export function registerAllHandlers(): void {
   registerAgentSettingsHandlers();
   registerCliConfigScopesHandlers();
   registerLegacyDefaultsHandlers();
-  registerSkillBundleHandlers();
   registerManagedAgentsHandlers();
   registerAppHandlers();
   registerContentContextMenu();

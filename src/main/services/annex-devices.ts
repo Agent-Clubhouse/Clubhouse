@@ -183,12 +183,17 @@ function reachFor(peer: AnnexPeer, sat: annexClient.SatelliteConnection | undefi
   const outbound = direction('outbound', annexPeers.controlledFromHere(peer), sources.clientOn,
     directOutbound || !!control?.acceptedHere, !!sat && sat.state !== 'connected' && !!sat.problem);
   const inbound = direction('inbound', annexPeers.controlsThisMachine(peer), sources.serverOn ?? true,
-    directInbound || !!control?.openedHere, false);
+    directInbound || !!control?.openedHere, !!control?.refusedThere);
   if (outbound.state === 'up' && !directOutbound && control?.acceptedHere) outbound.via = 'reverse';
   if (inbound.state === 'up' && !directInbound && control?.openedHere) inbound.via = 'reverse';
   const name = peer.alias || 'That computer';
   let notice: AnnexDeviceReach['notice'];
-  if (peer.role === 'member' && outbound.state === 'up' && inbound.state === 'down') {
+  if (control?.refusedThere && inbound.state === 'down') {
+    notice = {
+      message: `${name} is refusing the connection that lets it reach this computer.`,
+      action: control.refusedThere === 'unpaired' ? 'Pair the two computers again.' : `On ${name}, check that Annex Network is on and that this computer is confirmed.`,
+    };
+  } else if (peer.role === 'member' && outbound.state === 'up' && inbound.state === 'down') {
     notice = {
       message: `You can reach ${name}, but it can't reach this computer.`,
       action: `On ${name}, open Annex Network in Settings and add an address for this computer.${sources.ownPort ? ` A forward there must reach port ${sources.ownPort} on this computer.` : ''}`,

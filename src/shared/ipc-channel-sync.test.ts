@@ -135,9 +135,6 @@ const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
   // Command palette bridge: REQUEST is main→renderer push, RESULT is handled in command-palette-bridge.ts
   'IPC.CMD_PALETTE.REQUEST',
   'IPC.CMD_PALETTE.RESULT',
-  // Hook server toggle: AGENTS_NEED_RESTART is broadcast main→renderer when
-  // the user flips the global hook server toggle (see hook-server-toggle.ts).
-  'IPC.HOOK_SERVER.AGENTS_NEED_RESTART',
   // Durable-agent permission queue: both are broadcast main→renderer from
   // hook-server.ts as requests are created and settled. The renderer's
   // approve/deny travels back over IPC.AGENT.RESOLVE_PENDING_PERMISSION.
