@@ -35,6 +35,7 @@ group-project:clear_agent readOnly=false destructive=true openWorld=false
 group-project:compact_agent readOnly=false destructive=true openWorld=false
 group-project:delete_messages readOnly=false destructive=true openWorld=false
 group-project:set_project_info readOnly=false destructive=false openWorld=false
+global:read_provider_usage readOnly=true destructive=false openWorld=true
 global:set_agent_context_window readOnly=false destructive=false openWorld=false
 global:probe_capacity readOnly=true destructive=false openWorld=true
 global:check_handoff readOnly=true destructive=false openWorld=false

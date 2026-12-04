@@ -55,3 +55,16 @@ pins, along with the reused Context and bounded display-evidence contracts.
 
 This classifies read support only. It establishes no new write, preview, creation,
 template, grant or approval capability. Runtime/device acceptance remains separate.
+
+## Dispatcher quota and usage read (#4344)
+
+`app.usage.provider-summary` classifies only the `read_provider_usage` read path.
+It joins the Dispatcher/Dispatcher chat groups and existing `settings.app.read`
+app grant to the bounded `ProviderUsageReport` projection and the Usage summary's
+normal quota cache/backoff reader. Weekly all-model and reported model limits
+remain separate from numeric local logged usage. Unknown states and timestamps
+retain their provenance, including a closed, four-category incomplete-window
+indication that does not infer why a previously reported window is unusable. The contract pins the DTO, tool, registry and reused
+services. It creates no generic settings key, write, remote-host access, polling,
+credential reader or routing behavior. Live provider acceptance and independent
+credentials-adjacent review remain separate.
