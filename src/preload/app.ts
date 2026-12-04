@@ -158,8 +158,6 @@ export const app = {
     ipcRenderer.on(IPC.APP.PROTOCOL_ACTION, listener);
     return () => { ipcRenderer.removeListener(IPC.APP.PROTOCOL_ACTION, listener); };
   },
-  resumeManualAgent: (agentId: string, projectPath: string, sessionId?: string) =>
-    ipcRenderer.invoke(IPC.APP.RESUME_MANUAL_AGENT, agentId, projectPath, sessionId),
   resolveWorkingAgent: (agentId: string, action: UpdateAgentAction): Promise<UpdateAgentActionResult> =>
     ipcRenderer.invoke(IPC.APP.RESOLVE_WORKING_AGENT, agentId, action),
   confirmUpdateRestart: (data: { agentNames: Record<string, string>; agentMeta?: Record<string, unknown> }) =>
@@ -180,10 +178,6 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.CLEAR_PENDING_RELEASE_NOTES),
   getVersionHistory: () =>
     ipcRenderer.invoke(IPC.APP.GET_VERSION_HISTORY),
-  getClipboardSettings: () =>
-    ipcRenderer.invoke(IPC.APP.GET_CLIPBOARD_SETTINGS),
-  saveClipboardSettings: (settings: { clipboardCompat: boolean }) =>
-    ipcRenderer.invoke(IPC.APP.SAVE_CLIPBOARD_SETTINGS, settings),
   readClipboardText: (): Promise<string> =>
     ipcRenderer.invoke(IPC.APP.READ_CLIPBOARD_TEXT),
   readClipboardImage: (): Promise<{ base64: string; mimeType: string } | null> =>

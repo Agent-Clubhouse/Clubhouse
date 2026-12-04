@@ -1,8 +1,0 @@
-
-/private/tmp/mini4011-actions-read/src/main/ipc/annex-handlers.test.ts
-  100:39  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
-  100:49  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
-  105:77  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
-
-✖ 3 problems (0 errors, 3 warnings)
-

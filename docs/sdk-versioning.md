@@ -151,3 +151,19 @@ To migrate, update your `manifest.json`:
 2. Update SDK import paths (e.g. `sdk/v0.7` to `sdk/v0.8`)
 3. Review the version's changelog for any removed APIs (e.g. `HubAPI.refresh()` was removed in v0.7)
 4. Rebuild and run validation
+
+---
+
+## 6. Agent Lifecycle Events
+
+What `api.events.on(...)` sends for agents, in every supported version:
+
+| Event | Payload | When it fires |
+|-------|---------|---------------|
+| `agent:spawned` | `{ agentId, name }` | Once each time an agent starts, when it becomes running. Not for an agent a reopened window finds already running. |
+| `agent:completed` | `{ agentId, exitCode, name }` | Once when the agent's process exits. |
+| `agent:status-changed` | `{ agentId, status, prevStatus, name }` | On every status change. |
+| `agent:hook` | `{ agentId, kind, toolName, timestamp }` | On every hook event. `kind: 'stop'` is the end of a turn. |
+
+**Changed in Clubhouse 1.0 ([#4505](https://github.com/Agent-Clubhouse/Clubhouse/issues/4505)).** Before, `agent:spawned` also fired for every hook event other than `stop` (with the hook's `kind`), and `agent:completed` also fired at the end of every turn (without `exitCode`). A plugin that used either as a per-tool or per-turn signal should use `agent:hook`.
+

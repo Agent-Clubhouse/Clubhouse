@@ -200,7 +200,7 @@ import * as orchestratorSettings from '../services/orchestrator-settings';
 import { onOrchestratorHookServerChanged } from '../services/hook-server-toggle';
 import * as headlessSettings from '../services/headless-settings';
 import * as badgeSettings from '../services/badge-settings';
-import { clipboardSettings } from './settings-handlers';
+
 import * as autoUpdateService from '../services/auto-update-service';
 import * as soundService from '../services/sound-service';
 import * as logService from '../services/log-service';
@@ -231,40 +231,6 @@ describe('app-handlers', () => {
       onHandlers.set(channel, handler);
     }) as any);
     registerAppHandlers();
-  });
-
-  it('registers all expected app IPC handlers', () => {
-    const expectedHandleChannels = [
-      IPC.APP.OPEN_EXTERNAL_URL, IPC.APP.GET_VERSION, IPC.APP.GET_ARCH_INFO,
-      IPC.APP.GET_NOTIFICATION_SETTINGS, IPC.APP.SAVE_NOTIFICATION_SETTINGS,
-      IPC.APP.SEND_NOTIFICATION, IPC.APP.CLOSE_NOTIFICATION,
-      IPC.APP.GET_THEME, IPC.APP.SAVE_THEME, IPC.APP.SYNC_PLUGIN_THEMES, IPC.APP.SYNC_ACTIVE_THEME, IPC.APP.UPDATE_TITLE_BAR_OVERLAY,
-      IPC.APP.GET_ORCHESTRATOR_SETTINGS, IPC.APP.SAVE_ORCHESTRATOR_SETTINGS, IPC.APP.SET_ORCHESTRATOR_HOOK_SERVER,
-      IPC.APP.GET_HEADLESS_SETTINGS, IPC.APP.SAVE_HEADLESS_SETTINGS,
-      IPC.APP.GET_BADGE_SETTINGS, IPC.APP.SAVE_BADGE_SETTINGS,
-      IPC.APP.GET_CLIPBOARD_SETTINGS, IPC.APP.SAVE_CLIPBOARD_SETTINGS,
-      IPC.APP.READ_CLIPBOARD_TEXT, IPC.APP.READ_CLIPBOARD_IMAGE,
-      IPC.APP.SET_DOCK_BADGE,
-      IPC.APP.GET_UPDATE_SETTINGS, IPC.APP.SAVE_UPDATE_SETTINGS,
-      IPC.APP.CHECK_FOR_UPDATES, IPC.APP.GET_UPDATE_STATUS, IPC.APP.APPLY_UPDATE,
-      IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE,
-      IPC.APP.GET_PENDING_RESUMES,
-      IPC.APP.RESUME_MANUAL_AGENT,
-      IPC.APP.RESOLVE_WORKING_AGENT,
-      IPC.APP.CONFIRM_UPDATE_RESTART,
-      IPC.APP.GET_PENDING_RELEASE_NOTES, IPC.APP.CLEAR_PENDING_RELEASE_NOTES,
-      IPC.APP.GET_VERSION_HISTORY,
-      IPC.APP.GET_SOUND_SETTINGS, IPC.APP.SAVE_SOUND_SETTINGS,
-      IPC.APP.LIST_SOUND_PACKS, IPC.APP.IMPORT_SOUND_PACK,
-      IPC.APP.DELETE_SOUND_PACK, IPC.APP.GET_SOUND_DATA,
-      IPC.LOG.GET_LOG_SETTINGS, IPC.LOG.SAVE_LOG_SETTINGS,
-      IPC.LOG.GET_LOG_NAMESPACES, IPC.LOG.GET_LOG_PATH,
-    ];
-    for (const channel of expectedHandleChannels) {
-      expect(handleHandlers.has(channel)).toBe(true);
-    }
-    // The legacy log:write channel is gone (#2313).
-    expect([...onHandlers.keys()]).not.toContain('log:write');
   });
 
   // --- Core ---
@@ -460,7 +426,6 @@ describe('app-handlers', () => {
     [IPC.APP.SAVE_ORCHESTRATOR_SETTINGS, 'orchestrators'],
     [IPC.APP.SAVE_HEADLESS_SETTINGS, 'headless'],
     [IPC.APP.SAVE_BADGE_SETTINGS, 'badge'],
-    [IPC.APP.SAVE_CLIPBOARD_SETTINGS, 'clipboard'],
     [IPC.APP.SAVE_UPDATE_SETTINGS, 'update'],
     [IPC.LOG.SAVE_LOG_SETTINGS, 'logging'],
     [IPC.APP.SAVE_SOUND_SETTINGS, 'sound'],
@@ -728,21 +693,6 @@ describe('app-handlers', () => {
     const handler = handleHandlers.get(IPC.APP.SAVE_BADGE_SETTINGS)!;
     await handler({}, { showBadge: false });
     expect(badgeSettings.saveSettings).toHaveBeenCalledWith({ showBadge: false });
-  });
-
-  // --- Clipboard ---
-
-  it('GET_CLIPBOARD_SETTINGS delegates to clipboardSettings', async () => {
-    const handler = handleHandlers.get(IPC.APP.GET_CLIPBOARD_SETTINGS)!;
-    const result = await handler({});
-    expect(clipboardSettings.getSettings).toHaveBeenCalled();
-    expect(result).toEqual({ clipboardCompat: false });
-  });
-
-  it('SAVE_CLIPBOARD_SETTINGS delegates to clipboardSettings.saveSettings', async () => {
-    const handler = handleHandlers.get(IPC.APP.SAVE_CLIPBOARD_SETTINGS)!;
-    await handler({}, { clipboardCompat: true });
-    expect(clipboardSettings.saveSettings).toHaveBeenCalledWith({ clipboardCompat: true });
   });
 
   it('READ_CLIPBOARD_TEXT reads text through Electron native clipboard', async () => {

@@ -32,6 +32,23 @@ function emit(type: string, data: unknown, turnId?: string): void {
 }
 
 describe('usage log to rollup', () => {
+  it('reads existing saved and exported cache-only totals without rewriting them', () => {
+    const file = path.join(tmp, 'telemetry-historical.jsonl');
+    const record = {
+      t: 'diag', ts: '2026-11-24T10:00:00.000Z', ns: 'core:usage', level: 'info', msg: 'Usage turn',
+      meta: { kind: 'run', driver: 'terminal', provider: 'claude-code', agentId: 'a', sessionId: 's', turnId: 'old', input: 7, cachedInput: 7, source: 'summed_calls' },
+    };
+    const bytes = `${JSON.stringify(record)}\n`;
+    fs.writeFileSync(file, bytes);
+    const exported = JSON.parse(JSON.stringify([...usageRecords([file])]));
+    for (const records of [usageRecords([file]), exported]) {
+      expect(rollupUsage(records, { groupBy: ['provider'] }).rows).toEqual([
+        expect.objectContaining({ provider: 'claude-code', turns: 1, input: 7, cachedInput: 7, output: null }),
+      ]);
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe(bytes);
+  });
+
   it('sums the turns a resumed session logged, without its lifetime total', () => {
     const file = path.join(tmp, 'telemetry-2026-11-24T10-00-00.000.jsonl');
     const out: string[] = [JSON.stringify({ t: 'signal', name: 'other' })];
