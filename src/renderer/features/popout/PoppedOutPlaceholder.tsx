@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import { useAgentStore } from '../../stores/agentStore';
+import { useShallow } from 'zustand/react/shallow';
 import { useChatStore, type ChatViewState } from '../../stores/chatStore';
+import { useHoldChatItems } from '../agents/chat/useChatSession';
 import { AgentAvatar } from '../agents/AgentAvatar';
 import { agentDot, chatDot, DOT_LABEL, StatusDot } from '../agents/agent-status';
 
@@ -47,7 +49,7 @@ function latestLine(chat: ChatViewState | undefined, hookMessage: string | undef
 }
 
 /** What a chat agent's session changed so far, from Clubhouse's checkpoints. */
-function useSessionChanges(agentId: string, chat: ChatViewState | undefined) {
+function useSessionChanges(agentId: string, chat: Pick<ChatViewState, 'sessionId' | 'turnId' | 'state'> | undefined) {
   const [changes, setChanges] = useState<{ files: number; added: number; removed: number } | null>(null);
   const sessionId = chat?.sessionId ?? null;
   const refreshKey = `${chat?.turnId ?? 'idle'}:${chat?.state ?? ''}`;
@@ -72,11 +74,18 @@ function useSessionChanges(agentId: string, chat: ChatViewState | undefined) {
 
 function AgentSummary({ agent }: { agent: Agent }) {
   const detailed = useAgentStore((s) => s.agentDetailedStatus[agent.id]);
-  const chat = useChatStore((s) => s.agents[agent.id]);
+  // The fields shown, not the whole state, so a streamed chunk re-renders only when the latest line changes (#4463).
+  const chat = useChatStore(useShallow((s) => {
+    const c = s.agents[agent.id];
+    return c ? { sessionId: c.sessionId, turnId: c.turnId, state: c.state } : undefined;
+  }));
+  // The summary reads the latest reply from the items, so it holds them while shown.
+  useHoldChatItems(agent.id);
+  const chatLine = useChatStore((s) => latestLine(s.agents[agent.id], undefined));
   // Chat state counts only while chat runs the agent, not left over from an earlier session (#2208).
   const inChat = useChatStore((s) => s.live[agent.id] === true);
   const dot = inChat && chat?.sessionId && agent.status === 'running' ? chatDot(chat.state) : agentDot(agent, detailed);
-  const line = latestLine(chat, agent.status === 'running' ? detailed?.message : agent.errorMessage);
+  const line = chatLine ?? (agent.status === 'running' ? detailed?.message : agent.errorMessage) ?? null;
   const changes = useSessionChanges(agent.id, chat);
   return (
     <>

@@ -13,7 +13,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { AgentRuntimePane } from '../agents/chat/AgentRuntimePane';
 import { ChatStream } from '../agents/chat/ChatStream';
 import { formatWhen } from '../agents/chat/MessageBlocks';
-import { useChatLoading, useChatState, useChatTranscript } from '../agents/chat/useChatSession';
+import { CHAT_TRANSCRIPT_TAIL, useChatLoading, useChatState, useChatTranscript, useEarlierHistory, useHoldChatItems } from '../agents/chat/useChatSession';
 import { groupChatState } from './group-chat';
 import type { FollowedLead } from './leadStore';
 import { RemoteApprovals } from './RemoteApprovals';
@@ -166,6 +166,8 @@ function LocalNewsNotice({ news, onShow, onError }: { news: { count: number; nee
 
 /** The lead's chat as last loaded, read-only, with a box whose messages wait for the lead. */
 function OfflineLeadChat({ agent, machine, onError }: { agent: Agent; machine: string; onError: (error: string | null) => void }) {
+  // Shown as last loaded, without reading again: hold what's in memory (#4463).
+  useHoldChatItems(agent.id);
   const stored = useChatState(agent.id);
   const empty = useMemo(() => createChatViewState(agent.id), [agent.id]);
   const [text, setText] = useState('');
@@ -211,7 +213,8 @@ function OfflineLeadChat({ agent, machine, onError }: { agent: Agent; machine: s
 
 /** This computer's own Dispatcher chat, read-only, as its group chat shows it. */
 function EarlierChat({ agentId, name }: { agentId: string; name: string }) {
-  useChatTranscript(agentId);
+  useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
+  const earlier = useEarlierHistory(agentId);
   const stored = useChatState(agentId);
   const loading = useChatLoading(agentId);
   const empty = useMemo(() => createChatViewState(agentId), [agentId]);
@@ -219,7 +222,8 @@ function EarlierChat({ agentId, name }: { agentId: string; name: string }) {
   const state = useMemo(() => groupChatState(stored ?? empty, ctx), [stored, empty, ctx]);
   return (
     <div className="flex-1 min-h-0 flex flex-col" data-testid="follower-earlier-chat">
-      <ChatStream state={state} agentName={name} announce={false} emptyMessage={loading && !stored ? 'Loading' : 'This computer’s Dispatcher has no earlier chat.'} />
+      <ChatStream state={state} agentName={name} announce={false} onShowEarlier={earlier.partial ? earlier.loadAll : undefined}
+        emptyMessage={loading && !stored ? 'Loading' : 'This computer’s Dispatcher has no earlier chat.'} />
     </div>
   );
 }

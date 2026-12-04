@@ -6,7 +6,7 @@ import type { RemoteAgentSettings } from '../../../../shared/remote-agent-settin
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
 import { admittedProviderLabel, hasSeparateNextProvider } from '../../../../shared/provider-display';
 import { accessLabel } from '../../../../shared/agent-access';
-import type { ChatViewState } from '../../../stores/chatStore';
+import type { ChatSessionView } from '../../../stores/chatStore';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { parseNamespacedId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { contextSummary } from '../ContextWindowField';
@@ -30,7 +30,7 @@ const message = (result: Result): string | null => {
 };
 
 /** A separate remote surface keeps every local setup, filesystem and editing hook out of this path. */
-export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, runtimeUnconfirmed, currentProvider, children }: { agent: Agent; chat?: ChatViewState; result?: Result; onRetry?: () => void; runtimeUnconfirmed?: boolean; currentProvider?: { id: string; label: string }; children?: ReactNode }) {
+export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, runtimeUnconfirmed, currentProvider, children }: { agent: Agent; chat?: ChatSessionView; result?: Result; onRetry?: () => void; runtimeUnconfirmed?: boolean; currentProvider?: { id: string; label: string }; children?: ReactNode }) {
   const open = useAgentDetailsStore((s) => s.settingsOpen);
   const setOpen = useAgentDetailsStore((s) => s.setSettingsOpen);
   const address = parseNamespacedId(agent.id);

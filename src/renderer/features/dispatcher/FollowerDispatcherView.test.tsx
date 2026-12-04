@@ -17,7 +17,8 @@ vi.mock('../agents/chat/ChatStream', () => ({
   ),
 }));
 vi.mock('../agents/chat/useChatSession', () => ({
-  useChatTranscript: vi.fn(), useChatState: () => undefined, useChatLoading: () => false,
+  CHAT_TRANSCRIPT_TAIL: 1500, useChatTranscript: vi.fn(), useChatState: () => undefined, useChatLoading: () => false,
+  useEarlierHistory: () => ({ partial: false, loadAll: () => {} }), useHoldChatItems: () => {},
 }));
 
 import { FollowerDispatcherView, localNewsLine, outboxLines } from './FollowerDispatcherView';

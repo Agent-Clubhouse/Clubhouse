@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { initChatRelease } from '../../stores/chatRelease';
 import { useThemeStore } from '../../stores/themeStore';
 import { isRemoteAgentId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { initAnnexClientListener } from '../../stores/annexClientStore';
@@ -109,6 +110,7 @@ function useAgentStateSync() {
 
     // 5. Chat events, for agents running in the chat runtime.
     const removeChatListener = initChatEventListener();
+    const removeChatRelease = initChatRelease();
     const removeAnnexListener = initAnnexClientListener();
 
     // 6. Detect sleeping → running transitions via PTY data.
@@ -143,6 +145,7 @@ function useAgentStateSync() {
     return () => {
       cancelled = true;
       removeChatListener();
+      removeChatRelease();
       removeAnnexListener();
       removeHookListener();
       removeExitListener();

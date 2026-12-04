@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent, DurableAgentConfig } from '../../../../shared/types';
 import { ACCESS_DESCRIPTIONS, accessLabel, accessLevelsFor, isAccessLevel, isLegacyFreeAgent, startableAccess, type AccessLevel } from '../../../../shared/agent-access';
 import { PERMISSION_LEVELS } from '../../../../shared/chat';
-import type { ChatViewState } from '../../../stores/chatStore';
+import type { ChatSessionView } from '../../../stores/chatStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
@@ -13,7 +13,7 @@ import { remoteCommand, remoteRead } from '../../../services/remote-commands';
 import { useRemoteHumanLifetime } from '../../actions/remoteHumanLifetime';
 import type { ChatActions } from './useChatSession';
 
-type Props = { agent: Agent; state: ChatViewState; actions: ChatActions; disabled?: boolean };
+type Props = { agent: Agent; state: ChatSessionView; actions: ChatActions; disabled?: boolean };
 type RemoteSaved = { agentId: string; projectId: string; sleeping: boolean; settings: { access: { value: unknown; editable: 'always' | 'sleeping' | 'never'; choices: { id: AccessLevel }[]; startsAt: AccessLevel } } };
 type Saved = { access: AccessLevel; config?: DurableAgentConfig; remote?: RemoteSaved };
 

@@ -714,6 +714,21 @@ export interface AgentMap {
   nodes: AgentMapNode[];
 }
 
+/**
+ * The same map, field by field and item by item: a streamed chunk of the
+ * agent's own reply rebuilds the map without changing it, and a view that
+ * keeps the old one skips a redraw (#4463).
+ */
+export function sameAgentMap(a: AgentMap, b: AgentMap): boolean {
+  if (a.mode !== b.mode || a.nodes.length !== b.nodes.length) return false;
+  return a.nodes.every((n, i) => {
+    const m = b.nodes[i];
+    return n.subagentId === m.subagentId && n.label === m.label && n.description === m.description && n.status === m.status
+      && n.toolCount === m.toolCount && n.tokens === m.tokens && n.startTs === m.startTs && n.durationMs === m.durationMs
+      && n.activity === m.activity && n.items.length === m.items.length && n.items.every((item, j) => item === m.items[j]);
+  });
+}
+
 function lastTool(items: ChatItem[]): ToolCallItem | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];

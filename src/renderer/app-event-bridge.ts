@@ -10,6 +10,7 @@
  * function on unmount.
  */
 
+import { initChatRelease } from './stores/chatRelease';
 import { useAgentStore, consumeCancelled } from './stores/agentStore';
 import { useProjectStore } from './stores/projectStore';
 import { applyDurableCreationEvent } from './features/agents/durable-creation-events';
@@ -972,6 +973,8 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initToolActivityListener());
   cleanups.push(initProtocolActionListener());
   cleanups.push(initChatEventListener());
+  // Releases chat state for agents that are gone or that nobody views (#4463).
+  cleanups.push(initChatRelease());
 
   const teardown = () => {
     for (const cleanup of cleanups) {

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { ChatDriverId, UsageLimit } from '../../../../shared/chat';
-import type { ChatViewState } from '../../../stores/chatStore';
+import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
 import { chatDot, dispatcherDot, dispatcherWorkingText } from '../agent-status';
 import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
 import { AgentPaneToolbar, type PaneUsage, type ReviewView } from '../pane/AgentPaneToolbar';
@@ -27,16 +27,12 @@ function useNow(active: boolean): number {
 }
 
 /** The toolbar's activity line for a chat agent: elapsed time and the running tool, or what it waits on. */
-export function chatActivity(state: ChatViewState, now: number): string {
+export function chatActivity(state: ChatSessionView & { items?: readonly ChatItem[] }, now: number, tool: string | null = runningToolTitle(state.items ?? [])): string {
   if (state.state === 'running') {
     const parts: string[] = [];
     if (state.turnStartedAt !== null) parts.push(formatElapsed(now - state.turnStartedAt));
     if (state.compactionItemId !== null) return [...parts, 'Compacting context'].join(' · ');
-    for (let i = state.items.length - 1; i >= 0; i--) {
-      const it = state.items[i];
-      if (it.kind === 'tool_call' && (it.status === 'in_progress' || it.status === 'pending')) { parts.push(it.title); break; }
-      if (it.kind === 'user_message') break;
-    }
+    if (tool) parts.push(tool);
     return parts.join(' · ');
   }
   if (state.state === 'waiting_permission') return state.pendingPermissions[0]?.title ?? 'Waiting for approval';
@@ -75,7 +71,7 @@ export function limitLabel(l: UsageLimit): string {
 }
 
 /** Session details for the orchestrator glyph's tooltip, which the old 52px header showed inline. */
-export function chatDetails(agent: Agent, state: ChatViewState): string[] {
+export function chatDetails(agent: Agent, state: ChatSessionView): string[] {
   const out: string[] = [];
   const runtime = [state.driver ? DRIVER_LABELS[state.driver] ?? state.driver : null, state.cliVersion].filter(Boolean).join(' · ');
   if (runtime) out.push(runtime);
@@ -106,7 +102,7 @@ function worstLimit(limits: UsageLimit[]): UsageLimit | undefined {
  * when one is at warning or above (amber, red once reached), or when there is
  * no context to show. The tooltip lists context and every limit with its reset.
  */
-export function chatUsage(state: ChatViewState): PaneUsage | null {
+export function chatUsage(state: ChatSessionView): PaneUsage | null {
   const caps = state.capabilities;
   const ctx = caps && caps.usage !== 'none' ? state.usage.context : null;
   const limits = caps?.limits ? state.usage.limits : [];
@@ -145,9 +141,22 @@ export function chatUsage(state: ChatViewState): PaneUsage | null {
 
 export { RuntimeSwitch, type RuntimeView } from '../pane/AgentPaneToolbar';
 
+/** The tool the current turn is running, newest first, back to the message that started the turn. */
+export function runningToolTitle(items: readonly ChatItem[]): string | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === 'tool_call' && (it.status === 'in_progress' || it.status === 'pending')) return it.title;
+    if (it.kind === 'user_message') break;
+  }
+  return null;
+}
+
 interface ChatHeaderProps {
   agent: Agent;
-  state: ChatViewState;
+  /** The session; with `items` the header finds the running tool itself, else pass `runningTool`. */
+  state: ChatSessionView & { items?: readonly ChatItem[] };
+  /** The running tool's title (runningToolTitle), so the header needn't read the transcript. */
+  runningTool?: string | null;
   onSwitchToTerminal?: () => void;
   switching?: boolean;
   /** The Agent details toggle (#2032), in the toolbar's slot for it. */
@@ -161,7 +170,7 @@ interface ChatHeaderProps {
 }
 
 /** The chat runtime's pane toolbar: AgentPaneToolbar fed from the chat session. */
-export function ChatHeader({ agent, state, onSwitchToTerminal, switching, detailsToggle, review, showMenu, showName }: ChatHeaderProps) {
+export function ChatHeader({ agent, state, runningTool, onSwitchToTerminal, switching, detailsToggle, review, showMenu, showName }: ChatHeaderProps) {
   const now = useNow(state.state === 'running' && state.turnStartedAt !== null);
   // The Dispatcher shows working while a request is under way, as its sidebar row does (#3220).
   const requestsUnderWay = useDispatcherStore((s) => (s.state?.chatAgentId === agent.id ? s.state.requestsUnderWay : 0));
@@ -172,7 +181,7 @@ export function ChatHeader({ agent, state, onSwitchToTerminal, switching, detail
       agent={agent}
       orchestrator={state.provider}
       dot={dot}
-      activity={dot === ownDot ? chatActivity(state, now) : dispatcherWorkingText(requestsUnderWay)}
+      activity={dot === ownDot ? chatActivity(state, now, runningTool !== undefined ? runningTool : runningToolTitle(state.items ?? [])) : dispatcherWorkingText(requestsUnderWay)}
       model={headerModel(state.model ?? agent.model, state.models)}
       details={chatDetails(agent, state)}
       usage={chatUsage(state)}

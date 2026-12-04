@@ -19,7 +19,7 @@ import { useNow } from './useNow';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Project } from '../../../../shared/types';
 import type { BranchChanges } from '../../../../shared/git-branch';
-import type { ChatViewState } from '../../../stores/chatStore';
+import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
@@ -32,7 +32,7 @@ import { CanvasMembershipList } from './CanvasMembershipList';
 import { getOrchestratorLabel } from '../orchestrator-colors';
 import { DRIVER_LABELS, limitLabel, limitName } from '../chat/ChatHeader';
 import { SubagentList, subagentSummary } from '../chat/AgentMapPanel';
-import { buildAgentMap, formatCost, formatDuration, formatTokens } from '../chat/view-model';
+import { buildAgentMap, formatCost, formatDuration, formatTokens, type AgentMap } from '../chat/view-model';
 import { ChangesCard, type ChangesScope } from './ChangesCard';
 import { AgentActionsCard, DispatcherActionsCard } from '../../actions/AgentActionsPage';
 import { CardNote, CardRow, DetailsCard, UsageBar } from './DetailsCard';
@@ -159,8 +159,13 @@ function sentence(text: string): string {
 
 export interface AgentDetailsProps {
   agent: Agent;
-  /** The chat session, when the agent runs in chat. */
-  chat?: ChatViewState;
+  /** The chat session, when the agent runs in chat. With `items`, the subagent map is built from them. */
+  chat?: ChatSessionView & { items?: ChatItem[] };
+  /**
+   * The subagent map, when the caller already builds it from the transcript:
+   * the chat pane passes it so a streamed chunk doesn't re-render the panel (#4463).
+   */
+  agentMap?: AgentMap | null;
   /** Jump the conversation to a subagent ("Show in session"). */
   onShowInStream?: (subagentId: string) => void;
   /** The subagent the last jump couldn't find in the loaded conversation. */
@@ -180,7 +185,7 @@ export function AgentDetails(props: AgentDetailsProps) {
   return isRemoteProjectId(props.agent.projectId) ? <RemoteAgentDetailsView {...props} /> : <LocalAgentDetails {...props} />;
 }
 
-function LocalAgentDetails({ agent, chat, onShowInStream, missedSubagentId, onReviewAll, branch: givenBranch, lastSession }: AgentDetailsProps) {
+function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubagentId, onReviewAll, branch: givenBranch, lastSession }: AgentDetailsProps) {
   const setOpen = useAgentDetailsStore((s) => s.setOpen);
   const focus = useAgentDetailsStore((s) => s.focus);
   const [scope, setScope] = useState<ChangesScope>('branch');
@@ -210,8 +215,9 @@ function LocalAgentDetails({ agent, chat, onShowInStream, missedSubagentId, onRe
 
   const { items, subagents, capabilities, state: runState } = chat ?? {};
   const map = useMemo(
-    () => (chat ? buildAgentMap({ items: items ?? [], subagents: subagents ?? {}, capabilities: capabilities ?? null, state: runState ?? null }) : null),
-    [chat, items, subagents, capabilities, runState],
+    () => (agentMap !== undefined ? agentMap
+      : chat ? buildAgentMap({ items: items ?? [], subagents: subagents ?? {}, capabilities: capabilities ?? null, state: runState ?? null }) : null),
+    [agentMap, chat, items, subagents, capabilities, runState],
   );
   const canvases = useAgentCanvases(agent);
   const showCanvases = !dispatcher && canvases.length > 0;

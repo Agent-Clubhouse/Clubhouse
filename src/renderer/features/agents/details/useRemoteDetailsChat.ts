@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef } from 'react';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import { refreshRemoteTranscript, remoteTranscriptRevision, useChatStore } from '../../../stores/chatStore';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../../shared/chat';
+import { useHoldChatItems } from '../chat/useChatSession';
 
 /** Session ids alone do not prove freshness after reconnect; require a successful new hydration. */
 export function useRemoteDetailsChat(agentId: string, details: RemoteAgentDetails | null, connected: boolean, snapshot: unknown, generation: number) {
+  // These details read the transcript's items for the run's evidence, so they hold them while shown (#4463).
+  useHoldChatItems(agentId);
   const receipt = useChatStore((s) => s.remoteReadReceipts[agentId]);
   const chat = useChatStore((s) => s.agents[agentId]);
   const loading = useChatStore((s) => s.loading[agentId]);

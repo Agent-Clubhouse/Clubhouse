@@ -1,6 +1,6 @@
 import type { Agent } from '../../../../shared/types';
 import { GRANT_GATED_SKILL_IDS } from '../../../../shared/managed-agents-types';
-import type { ChatViewState } from '../../../stores/chatStore';
+import type { ChatSessionView } from '../../../stores/chatStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { CardNote, CardRow, DetailsCard } from './DetailsCard';
 import { useManagedParts, useManagedSetup, useManagedStatus } from '../../managed/managedApi';
@@ -9,7 +9,7 @@ import { reportedSkillsFor } from './reported-skills';
 /** Renders provider snapshots and Clubhouse setup/delivery metadata. No provider requests. */
 export function ProviderSkillsCard({ agent, chat, open, onToggle, embedded }: {
   agent: Agent;
-  chat: ChatViewState;
+  chat: ChatSessionView;
   open: boolean;
   onToggle: () => void;
   embedded?: boolean;

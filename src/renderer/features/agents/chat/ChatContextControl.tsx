@@ -6,7 +6,7 @@ import { contextRequestState } from '../../../../shared/chat/context-request';
 import { useEffect, useRef, useState } from 'react';
 import type { Agent, DurableAgentConfig } from '../../../../shared/types';
 import { formatContextChoice } from '../../../../shared/context-window';
-import type { ChatViewState } from '../../../stores/chatStore';
+import type { ChatSessionView } from '../../../stores/chatStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { remoteCommand, remoteRead } from '../../../services/remote-commands';
@@ -14,7 +14,7 @@ import { useRemoteHumanLifetime } from '../../actions/remoteHumanLifetime';
 import { useContextWindowOptions } from '../../../hooks/useContextWindowOptions';
 import { ContextWindowSelect, contextWindowHelp } from '../ContextWindowField';
 
-type Props = { agent: Agent; state: ChatViewState; disabled?: boolean };
+type Props = { agent: Agent; state: ChatSessionView; disabled?: boolean };
 type RemoteSaved = { agentId: string; projectId: string; sleeping: boolean; settings: Record<string, { value: string | number | null; editable: 'always' | 'sleeping' | 'never'; choices?: { id: string; label: string }[] }> };
 type Saved = { choice: string | null; config?: DurableAgentConfig; remote?: RemoteSaved };
 export function ChatContextControl(props: Props) {
