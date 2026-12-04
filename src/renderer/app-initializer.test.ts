@@ -104,10 +104,6 @@ vi.mock('./stores/updateStore', () => ({
   initUpdateListener: vi.fn(() => vi.fn()),
 }));
 
-vi.mock('./stores/annexStore', () => ({
-  initAnnexListener: vi.fn(() => vi.fn()),
-}));
-
 vi.mock('./stores/pluginUpdateStore', () => ({
   initPluginUpdateListener: vi.fn(() => vi.fn()),
 }));
@@ -127,7 +123,6 @@ vi.mock('./plugins/plugin-loader', () => ({
 
 import { initApp } from './app-initializer';
 import { initUpdateListener } from './stores/updateStore';
-import { initAnnexListener } from './stores/annexStore';
 import { initPluginUpdateListener } from './stores/pluginUpdateStore';
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
@@ -146,7 +141,6 @@ describe('initApp', () => {
     });
     mockInitializePluginSystem.mockResolvedValue(undefined);
     (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
-    (initAnnexListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
     (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
     (window.clubhouse.app.getPendingResumes as ReturnType<typeof vi.fn>).mockResolvedValue(null);
     cleanup = await initApp();
@@ -181,9 +175,8 @@ describe('initApp', () => {
     expect(mockInitializePluginSystem).toHaveBeenCalled();
   });
 
-  it('should start update, annex, and plugin-update listeners', () => {
+  it('should start update and plugin-update listeners', () => {
     expect(initUpdateListener).toHaveBeenCalled();
-    expect(initAnnexListener).toHaveBeenCalled();
     expect(initPluginUpdateListener).toHaveBeenCalled();
   });
 
@@ -236,7 +229,6 @@ describe('initApp – ordering', () => {
     });
 
     (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
-    (initAnnexListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
     (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
     (window.clubhouse.app.getPendingResumes as ReturnType<typeof vi.fn>).mockResolvedValue(null);
 
