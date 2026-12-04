@@ -43,6 +43,7 @@ vi.mock('../services/agent-system', () => ({
 
 vi.mock('../services/agent-config', () => ({
   getDurableConfig: vi.fn(() => ({ id: 'a1', name: 'Bot', orchestrator: 'claude-code' })),
+  peekCachedDurableConfig: vi.fn(() => null),
   updateDurableConfig: vi.fn(async () => undefined),
 }));
 
@@ -160,6 +161,36 @@ describe('agent-settings-handlers', () => {
   });
 
   // --- Instructions ---
+
+  it.each([false, true])('reads instructions across cache eviction with strict primary evidence (changed=%s)', async changed => {
+    const fs = await import('fs/promises'), os = await import('os');
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'instruction-cache-'));
+    const row = { id: 'a1', name: 'Bot', color: 'blue', createdAt: 'fixture', orchestrator: 'claude-code' as const, worktreePath: folder };
+    const primary = path.join(folder, '.clubhouse', 'agents.json');
+    let cached: typeof row | null = row, reads = 0;
+    const event = { sender: { isDestroyed: () => false, on: vi.fn(), once: vi.fn() }, senderFrame: { processId: 1, routingId: 1 } };
+    try {
+      await fs.mkdir(path.dirname(primary)); await fs.writeFile(primary, JSON.stringify([row]));
+      await fs.writeFile(path.join(folder, 'CLAUDE.md'), 'original');
+      vi.mocked(agentConfig.peekCachedDurableConfig).mockImplementation(() => cached);
+      vi.mocked(agentConfig.getDurableConfig).mockImplementation(async () => {
+        if (++reads === 2) {
+          cached = null;
+          if (changed) await fs.writeFile(primary, JSON.stringify([{ ...row, orchestrator: 'codex-cli' }]));
+        }
+        return row;
+      });
+      const read = handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, folder, folder, row.id);
+      if (changed) await expect(read).rejects.toThrow('local_instructions_stale');
+      else {
+        const view = await read;
+        expect(view).toMatchObject({ text: 'original', token: expect.any(String) });
+        expect(await handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, view.token, 'saved')).toMatchObject({ status: 'saved', view: { text: 'saved' } });
+      }
+      expect(cached).toBeNull();
+      expect(await fs.readFile(path.join(folder, 'CLAUDE.md'), 'utf8')).toBe(changed ? 'original' : 'saved');
+    } finally { await fs.rm(folder, { recursive: true, force: true }); }
+  });
 
   it.each([false, true])('pairs folder reads and token-only saves with project=%s', async withProject => {
     const fs = await import('fs/promises'), os = await import('os'), path = await import('path');

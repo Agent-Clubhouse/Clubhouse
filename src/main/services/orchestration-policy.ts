@@ -370,6 +370,7 @@ export async function setOrchestrationPolicy(
     if (options.agentPrecondition) {
       const authorization = options.agentPrecondition;
       const guarded: agentConfig.ManagedSetupCommitPrecondition = {
+        ...(authorization.accepted && { accepted: authorization.accepted }),
         prepare: () => authorization.prepare(),
         check: (currentAgent) => {
           // A fresh permission read cannot authorize overwriting an external policy edit.

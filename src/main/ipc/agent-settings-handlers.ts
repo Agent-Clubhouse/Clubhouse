@@ -101,9 +101,17 @@ function instructionsSelectionMetadata(projectPath: string | undefined, agentId:
     const row = record(agent);
     return [row?.id, row?.createdAt, row?.orchestrator, row?.worktreePath, row?.creation, row?.disposedAt];
   };
+  const primary = agentId && read(path.join(projectPath, '.clubhouse', 'agents.json'), raw => {
+    const rows = Array.isArray(raw) ? raw.filter(agent => record(agent)?.id === agentId) : [];
+    return rows.length === 1 ? fields(rows[0]) : { unavailable: true };
+  });
+  const cached = agentId && peekCachedDurableConfig(projectPath, agentId);
+  // Cache eviction alone is not selection drift when the unique primary row
+  // supplies the same metadata. Pending cache differences still retire the read.
+  const cacheFields = agentId && (cached ? fields(cached) : Array.isArray(primary) ? primary : fields(undefined));
   return JSON.stringify([
-    agentId && fields(peekCachedDurableConfig(projectPath, agentId)),
-    agentId && read(path.join(projectPath, '.clubhouse', 'agents.json'), raw => fields(Array.isArray(raw) ? raw.find(agent => record(agent)?.id === agentId) : undefined)),
+    cacheFields,
+    primary,
     read(path.join(projectPath, '.clubhouse', 'settings.json'), raw => record(raw)?.orchestrator),
     read(path.join(getBaseDirPath(), 'projects.json'), raw => {
       const projects = record(raw)?.projects;

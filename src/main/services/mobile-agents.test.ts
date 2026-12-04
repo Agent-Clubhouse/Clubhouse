@@ -964,6 +964,46 @@ describe('PHONE16 mobile service guarded acceptance', () => {
     });
     return { original, saved, policy };
   }
+  it.each([false, true])('confirms mobile native settings after deterministic cache eviction (orchestration=%s)', async orchestration => {
+    const { original, saved, policy } = setup();
+    const accept = (guard?: import('./agent-config').ManagedSetupCommitPrecondition) => {
+      guard?.accepted?.(structuredClone(saved));
+      vi.mocked(agentConfig.peekCachedDurableConfig).mockReturnValue(null);
+    };
+    if (orchestration) vi.mocked(setOrchestrationPolicy).mockImplementationOnce(async (_root, _id, patch, options) => {
+      await options?.agentPrecondition?.prepare(); options?.agentPrecondition?.check(saved);
+      Object.assign(saved, options?.settingsUpdates, options?.identityUpdates, { orchestration: patch });
+      accept(options?.agentPrecondition); return { ok: true, message: 'Saved' };
+    });
+    else {
+      const write = vi.mocked(agentConfig.updateDurableConfig).getMockImplementation()!;
+      vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(async (...args) => { await write(...args); accept(args[4]); });
+    }
+    const result = await updateMobileAgent(project, original, { agentId: original.id, sandbox: 'workspace-write', name: 'human-named', ...(orchestration && { orchestration: { maxHelpers: 2 } }) }, { ...live, policy });
+    expect(result.settings).toMatchObject({ name: { value: 'human-named' } });
+    expect(agentConfig.flushAgentConfig).toHaveBeenCalledOnce();
+    expect(agentConfig.peekDurableConfigsChecked).toHaveBeenCalledWith(project.path, { strict: true });
+    expect(saved).toMatchObject({ sandbox: 'workspace-write', name: 'human-named' });
+    expect(policy.assertAuthorized).toHaveBeenCalled();
+  });
+  it('keeps evicted-cache confirmation unknown when the accepted patch is absent from the primary', async () => {
+    const { original, saved, policy } = setup();
+    vi.mocked(agentConfig.updateDurableConfig).mockImplementationOnce(async (_root, _id, updates, _before, guard, _persisted, identity) => {
+      await guard?.prepare(); guard?.check(saved); Object.assign(saved, updates, identity);
+      guard?.accepted?.(structuredClone(saved));
+      vi.mocked(agentConfig.peekCachedDurableConfig).mockReturnValue(null);
+      vi.mocked(agentConfig.peekDurableConfigsChecked).mockResolvedValueOnce({ readable: true, agents: [{ ...saved, name: 'not-saved' }] });
+    });
+    await expect(updateMobileAgent(project, original, { agentId: original.id, sandbox: 'workspace-write', name: 'human-named' }, { ...live, policy }))
+      .rejects.toMatchObject({ code: 'execution_policy_outcome_unknown' });
+    expect(agentConfig.peekDurableConfigsChecked).toHaveBeenCalledWith(project.path, { strict: true });
+  });
+  it('keeps confirmation unknown without an acceptance receipt or a cached row', async () => {
+    const { original, policy } = setup();
+    vi.mocked(agentConfig.peekCachedDurableConfig).mockReturnValue(null);
+    await expect(updateMobileAgent(project, original, { agentId: original.id, sandbox: 'workspace-write' }, { ...live, policy }))
+      .rejects.toMatchObject({ code: 'execution_policy_outcome_unknown' });
+  });
   it('puts mixed identity, Access and axis in one guarded call, retaining an omitted axis', async () => {
     const { original, saved, policy } = setup();
     await updateMobileAgent(project, original, { agentId: original.id, sandbox: 'workspace-write', name: 'human-named', access: 'ask' }, { ...live, policy });
