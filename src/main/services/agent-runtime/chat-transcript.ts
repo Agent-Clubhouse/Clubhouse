@@ -1,4 +1,4 @@
-/** Session transcripts and a small per-agent index. Legacy agent logs are kept after migration. */
+/** Session transcripts and a small per-agent index. Legacy agent logs are kept after migration, while the agent exists. */
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -63,6 +63,8 @@ const MIGRATION_RETRY_MS = 10_000;
 const chains = new Map<string, Promise<unknown>>();
 const states = new Map<string, AgentState>();
 const migrationRetryAt = new Map<string, number>();
+/** Folders removed with their deleted agent. A late write or read must not bring one back. */
+const removedDirs = new Set<string>();
 let stagingCleanup: Promise<void> | undefined;
 
 /** Run once at startup, before any migration can create a new staging folder. */
@@ -383,6 +385,12 @@ async function loadState(agentId: string): Promise<AgentState> {
   return state;
 }
 
+/** The agent's index, without creating anything for an agent whose transcripts were removed. */
+async function readIndex(agentId: string): Promise<SessionIndex> {
+  if (removedDirs.has(sessionDir(agentId))) return { version: 1, currentSessionId: null, sessions: [] };
+  return (await loadState(agentId)).index;
+}
+
 async function saveDirtyIndex(state: AgentState): Promise<void> {
   const dir = sessionDir(state.agentId);
   if (!state.dirty || states.get(dir) !== state) return;
@@ -410,6 +418,12 @@ function scheduleIndexSave(state: AgentState): void {
 export function appendChatEvent(event: ChatEvent): Promise<void> {
   const dir = sessionDir(event.agentId);
   return serialized(dir, async () => {
+    if (removedDirs.has(dir)) {
+      // A new session means the agent is running again. Anything else is the
+      // removed one's last words.
+      if (event.type !== 'session_started') return;
+      removedDirs.delete(dir);
+    }
     let state: AgentState | undefined;
     // After a failure, don't retry the whole migration on every event: the
     // event is saved below, and the next attempt includes it.
@@ -458,6 +472,86 @@ export async function flushAllTranscripts(): Promise<void> {
   } while ([...states.values()].some((state) => state.timer));
 }
 
+/**
+ * Removes an entry of the transcript root, and only from there. A link is
+ * refused rather than followed or removed, as is anything that isn't the
+ * expected kind. False when it was refused; a missing entry is already removed.
+ */
+async function removeFromRoot(target: string, kind: 'folder' | 'file'): Promise<boolean> {
+  if (path.dirname(path.resolve(target)) !== path.resolve(transcriptDir())) return false;
+  let stat: fs.Stats;
+  try {
+    stat = await fsp.lstat(target);
+  } catch (error) {
+    // telemetry-exempt: nothing there is already removed; anything else is the caller's to report.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw error;
+  }
+  if (kind === 'folder' ? !stat.isDirectory() : !stat.isFile()) return false;
+  await fsp.rm(target, { recursive: kind === 'folder', force: true, maxRetries: 3 });
+  return true;
+}
+
+/**
+ * Whether anything of this agent's may be removed: its id is a plain name, and
+ * its folder is an ordinary folder or isn't there. A linked folder is refused,
+ * since removing anything inside it would remove it from wherever it points.
+ * Check this before removing any of the agent's files.
+ */
+export async function isRemovableAgentFolder(agentId: string): Promise<boolean> {
+  if (!agentId || agentId === '.' || agentId === '..' || /[\\/\0]/.test(agentId)) return false;
+  try {
+    return (await fsp.lstat(sessionDir(agentId))).isDirectory();
+  } catch (error) {
+    // telemetry-exempt: no folder has nothing to protect; anything else is the caller's to report.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw error;
+  }
+}
+
+/**
+ * Removes a deleted agent's transcript folder (media included) and its legacy
+ * log (#4485). Waits for the agent's queued writes first, and drops any later
+ * ones. Never throws: a failure is logged and the agent is still deleted.
+ */
+export async function removeAgentTranscripts(agentId: string): Promise<void> {
+  try {
+    const dir = sessionDir(agentId);
+    await serialized(dir, async () => {
+      if (!await isRemovableAgentFolder(agentId)) {
+        appLog('core:chat', 'warn', 'Not removing chat transcripts: the agent id isn\'t a plain name, or its folder isn\'t an ordinary folder', { meta: { agentId } });
+        return;
+      }
+      // Set here, in the queue: only what was queued after the removal is
+      // fenced off, so a start queued before it can't lift the fence.
+      removedDirs.add(dir);
+      discardState(dir);
+      migrationRetryAt.delete(dir);
+      const refused: string[] = [];
+      if (!await removeFromRoot(dir, 'folder')) refused.push('folder');
+      // The legacy name replaces other characters, so it is only this agent's
+      // when nothing was replaced.
+      const legacy = transcriptPath(agentId);
+      if (path.basename(legacy) === `${agentId}.jsonl` && !await removeFromRoot(legacy, 'file')) refused.push('legacy log');
+      if (refused.length) {
+        appLog('core:chat', 'warn', 'Left a deleted agent\'s chat transcripts that aren\'t ordinary files', { meta: { agentId, refused } });
+      }
+    });
+  } catch (error) {
+    // telemetry-exempt: best-effort cleanup; the agent is deleted either way.
+    appLog('core:chat', 'warn', 'Could not remove a deleted agent\'s chat transcripts', { meta: { agentId, error: error instanceof Error ? error.message : String(error) } });
+  }
+}
+
+/**
+ * Removes one transcript folder the one-time cleanup found no agent for. Left
+ * alone when this run has used it, or when it is no longer an ordinary folder.
+ */
+export function removeOrphanTranscripts(agentId: string): Promise<boolean> {
+  const dir = sessionDir(agentId);
+  return serialized(dir, async () => !states.has(dir) && removeFromRoot(dir, 'folder'));
+}
+
 export interface ReadTranscriptOptions {
   /** Omitted means the most recently started or resumed session. */
   sessionId?: string;
@@ -498,7 +592,7 @@ async function readTailText(file: string, tail: number): Promise<string> {
 
 export function readChatTranscript(agentId: string, opts: ReadTranscriptOptions = {}): Promise<ChatEvent[]> {
   return serialized(sessionDir(agentId), async () => {
-    const { index } = await loadState(agentId);
+    const index = await readIndex(agentId);
     const id = opts.sessionId ?? index.currentSessionId;
     if (!id) return [];
     const file = transcriptPath(agentId, id);
@@ -511,19 +605,19 @@ export function readChatTranscript(agentId: string, opts: ReadTranscriptOptions 
   });
 }
 export function listChatSessions(agentId: string): Promise<ChatSessionSummary[]> {
-  return serialized(sessionDir(agentId), async () => (await loadState(agentId)).index.sessions
+  return serialized(sessionDir(agentId), async () => (await readIndex(agentId)).sessions
     .map(({ bytes: _bytes, lastStartedAt: _lastStartedAt, ...entry }) => entry).sort((a, b) => b.lastActiveAt - a.lastActiveAt));
 }
 /** Cached index metadata, without reading or parsing transcript lines. */
 export function chatTranscriptHead(agentId: string, sessionId?: string): Promise<{ sessionId: string | null; lastSeq: number }> {
   return serialized(sessionDir(agentId), async () => {
-    const { index } = await loadState(agentId);
+    const index = await readIndex(agentId);
     const id = sessionId ?? index.currentSessionId;
     return { sessionId: id, lastSeq: index.sessions.find((s) => s.sessionId === id)?.lastSeq ?? 0 };
   });
 }
 export async function lastSeqFor(agentId: string, sessionId: string): Promise<number> {
-  return serialized(sessionDir(agentId), async () => (await loadState(agentId)).index.sessions.find((s) => s.sessionId === sessionId)?.lastSeq ?? 0);
+  return serialized(sessionDir(agentId), async () => (await readIndex(agentId)).sessions.find((s) => s.sessionId === sessionId)?.lastSeq ?? 0);
 }
 export function transcriptExists(agentId: string): boolean {
   return fs.existsSync(transcriptPath(agentId)) || (fs.existsSync(sessionDir(agentId))
@@ -540,5 +634,6 @@ export function resetTranscriptCache({ crash = false }: { crash?: boolean } = {}
   }
   states.clear();
   migrationRetryAt.clear();
+  removedDirs.clear();
   stagingCleanup = undefined;
 }

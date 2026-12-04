@@ -38,6 +38,7 @@ import { CLUBHOUSE_MCP_PART_ID, type ManagedAgentSetup, type ManagedMigration, t
 import { noteManagedSettingsChanged } from './managed-agents/changed-notice';
 import { forgetDelivery } from './managed-agents/delivery-records';
 import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
+import { removeAgentTranscripts } from './agent-runtime/chat-transcript';
 import { legacyClubhouseModeEnabled } from './managed-agents/legacy-migration';
 import { trackOperation } from './main-stall-monitor';
 import { dropGrantRequestsFor } from './grant-requests';
@@ -3967,9 +3968,11 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
   if (!legacy) await releaseForeignHelpersOf(projectPath, agentId, progress);
-  // Its chat can't be opened any more, so nothing can show its images (#2828).
+  // Its chat can't be opened any more, so nothing can show its images (#2828)
+  // or its conversations (#4485).
   assertRemoteManagementAuthority();
   await removeAgentChatMedia(agentId);
+  await removeAgentTranscripts(agentId);
   stillCurrent?.(); progress?.finished();
   if (branch) report?.(branch);
 }
@@ -4566,8 +4569,11 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
   await releaseForeignHelpersOf(projectPath, agentId);
-  // Only when it was in this project: media is keyed by agent id alone (#2828).
-  if (filtered.length < agents.length) await removeAgentChatMedia(agentId);
+  // Only when it was in this project: chat files are keyed by agent id alone (#2828, #4485).
+  if (filtered.length < agents.length) {
+    await removeAgentChatMedia(agentId);
+    await removeAgentTranscripts(agentId);
+  }
   const agent = agents.find((a) => a.id === agentId);
   return { ok: true, message: 'Removed from agents list (files left on disk)', ...(agent?.branch && { branch: { status: 'kept' as const, reason: 'worktree kept' } }) };
 }

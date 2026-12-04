@@ -22,7 +22,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { isMediaRef } from '../../../shared/chat';
-import { agentMediaDir, chatTranscriptRoot } from './chat-transcript';
+import { agentMediaDir, chatTranscriptRoot, isRemovableAgentFolder } from './chat-transcript';
 import { appLog } from '../log-service';
 
 export const CHAT_MEDIA_TOTAL_CAP_BYTES = 1024 * 1024 * 1024;
@@ -129,9 +129,13 @@ export async function touchChatMedia(file: string): Promise<boolean> {
   }
 }
 
-/** Remove a deleted agent's media. Its transcripts are left as they are. */
+/** Remove a deleted agent's media. Its transcripts go with removeAgentTranscripts. */
 export async function removeAgentChatMedia(agentId: string): Promise<void> {
   try {
+    if (!await isRemovableAgentFolder(agentId)) {
+      appLog('core:chat', 'warn', 'Not removing chat media: the agent id isn\'t a plain name, or its folder isn\'t an ordinary folder', { meta: { agentId } });
+      return;
+    }
     await fsp.rm(agentMediaDir(agentId), { recursive: true, force: true, maxRetries: 3 });
   } catch (error) {
     // telemetry-exempt: best-effort cleanup; the size cap removes it later.
