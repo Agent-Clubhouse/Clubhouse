@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import * as tls from 'tls';
 import { Socket as NetSocket } from 'net';
-import { WebSocket } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import type { AnnexPeer } from '../../shared/types';
 import { CONTROL_CLOSE_REVOKED } from '../../shared/annex-control-protocol';
 import * as control from './annex-control';
@@ -560,7 +560,7 @@ describe('mixed versions and eligibility', () => {
     expect(sockets).toHaveLength(7);
   });
 
-  it.each([401, 403, 404, 405, 426])('does not loop after a terminal HTTP refusal %s', (statusCode) => {
+  it.each([404, 405, 426])('does not loop after a terminal HTTP refusal %s', (statusCode) => {
     maintain();
     const resume = vi.fn();
     sockets[0].emit('unexpected-response', {}, { statusCode, resume });
@@ -606,6 +606,153 @@ describe('mixed versions and eligibility', () => {
   });
 });
 
+
+describe('a link the other computer refused (#4351)', () => {
+  const PROBE_MS = 600_000;
+
+  /** The other computer answers the upgrade with `status`, and `error` in its JSON body. */
+  async function refuse(status = 403, error = 'peer_role_not_allowed', socket = latest()): Promise<void> {
+    const res = Object.assign(new EventEmitter(), { statusCode: status, resume: vi.fn() });
+    socket.emit('unexpected-response', {}, res);
+    res.emit('data', Buffer.from(JSON.stringify({ error })));
+    res.emit('end');
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  const refusedThere = () => control.getLinkReadiness(REMOTE).refusedThere;
+  const burst = () => { for (let i = 0; i < 20; i++) control.refreshConnections(); };
+  const directHandshake = () => control.connectTo(REMOTE, 'studio.local', 9443, {}, PIN);
+
+  /** The other computer dials this one, and is accepted. */
+  function acceptFromThere(): void {
+    vi.mocked(WebSocketServer).mockImplementation(function () {
+      return {
+        on: vi.fn(), close: vi.fn(),
+        handleUpgrade: (_req: unknown, _socket: unknown, _head: unknown, done: (ws: unknown) => void) => done(new Socket('in', {})),
+      } as never;
+    });
+    control.setInboundAuthority({ accept: () => ({ ok: true, fingerprint: REMOTE, pin: PIN }), stillAllowed: () => true });
+    control.handleControlUpgrade({ socket: {} } as never, {} as never, Buffer.alloc(0));
+  }
+
+  it.each([[403, 'peer_role_not_allowed'], [401, 'unauthorized'], [401, undefined]])('recovers by itself once a computer that answered %s %s allows it', async (status, error) => {
+    maintain();
+    await refuse(status, error as string);
+    expect(sockets[0].terminate).toHaveBeenCalled();
+    expect(refusedThere()).toBe('for-now');
+    burst();
+    vi.advanceTimersByTime(PROBE_MS - 1);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+    open();
+    expect(sockets[1].sent).toHaveLength(1);
+    expect(control.getLinkReadiness(REMOTE).openedHere).toBe(true);
+    expect(refusedThere()).toBeUndefined();
+  });
+
+  it('stays refused while the other computer keeps saying no, one probe per interval', async () => {
+    maintain();
+    await refuse();
+    for (let probe = 2; probe <= 5; probe++) {
+      burst();
+      vi.advanceTimersByTime(PROBE_MS - 1);
+      expect(sockets).toHaveLength(probe - 1);
+      vi.advanceTimersByTime(1);
+      expect(sockets).toHaveLength(probe);
+      expect(refusedThere()).toBe('for-now');
+      await refuse();
+    }
+    expect(sockets.every((socket) => socket.sent.length === 0)).toBe(true);
+    expect(control.getLinkReadiness(REMOTE)).toEqual({ acceptedHere: false, openedHere: false, refusedThere: 'for-now' });
+  });
+
+  it('probes a link the other computer closed as revoked slowly, not on the fast backoff', () => {
+    maintain();
+    open();
+    sockets[0].close(CONTROL_CLOSE_REVOKED);
+    expect(refusedThere()).toBe('for-now');
+    burst();
+    vi.advanceTimersByTime(PROBE_MS - 1);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+    open();
+    expect(refusedThere()).toBeUndefined();
+  });
+
+  it.each(['a new direct connection to it', 'a connection from it', 'a new route to it'])('checks again at once on %s', async (event) => {
+    maintain();
+    await refuse();
+    if (event === 'a new direct connection to it') directHandshake();
+    if (event === 'a connection from it') acceptFromThere();
+    if (event === 'a new route to it') {
+      plans = [plan(peers[0], [{ fingerprint: REMOTE, host: 'new.local', port: 9443, source: 'announced' }])];
+      control.refreshConnections();
+    }
+    expect(sockets.filter((socket) => socket.url !== 'in')).toHaveLength(2);
+    await refuse(403, 'peer_role_not_allowed', sockets.filter((socket) => socket.url !== 'in')[1]);
+    expect(refusedThere()).toBe('for-now');
+    burst();
+    vi.advanceTimersByTime(PROBE_MS - 1);
+    expect(sockets.filter((socket) => socket.url !== 'in')).toHaveLength(2);
+  });
+
+  it('goes back to the usual backoff when a probe gets no answer', async () => {
+    maintain();
+    await refuse();
+    vi.advanceTimersByTime(PROBE_MS);
+    fail();
+    expect(refusedThere()).toBeUndefined();
+    vi.advanceTimersByTime(2000);
+    expect(sockets).toHaveLength(3);
+  });
+
+  it('does not probe with autoReconnect off, but still checks on a new direct connection', async () => {
+    autoReconnect = false;
+    maintain();
+    await refuse();
+    burst();
+    vi.advanceTimersByTime(PROBE_MS * 3);
+    expect(sockets).toHaveLength(1);
+    directHandshake();
+    expect(sockets).toHaveLength(2);
+  });
+
+  it.each(['peer_not_paired', 'needs_pairing'])('stays stopped after 401 %s until pairing changes', async (error) => {
+    maintain();
+    await refuse(401, error);
+    expect(refusedThere()).toBe('unpaired');
+    burst();
+    directHandshake();
+    acceptFromThere();
+    vi.advanceTimersByTime(PROBE_MS * 3);
+    expect(sockets.filter((socket) => socket.url !== 'in')).toHaveLength(1);
+    peers[0] = peer({ pairingId: 'new-pairing' });
+    plans = [plan()];
+    control.refreshConnections();
+    expect(sockets.filter((socket) => socket.url !== 'in')).toHaveLength(2);
+    expect(refusedThere()).toBeUndefined();
+  });
+
+  it('allows explicit Retry after 401 peer_not_paired', async () => {
+    maintain();
+    await refuse(401, 'peer_not_paired');
+    control.retryConnection(REMOTE);
+    expect(sockets).toHaveLength(2);
+    expect(refusedThere()).toBeUndefined();
+  });
+
+  it('forgets the refusal when the connection is closed from here', async () => {
+    maintain();
+    await refuse();
+    control.closeFor(REMOTE, 'out');
+    expect(refusedThere()).toBeUndefined();
+    vi.advanceTimersByTime(PROBE_MS * 3);
+    expect(sockets).toHaveLength(1);
+  });
+});
 
 describe('control health observations (#3961)', () => {
   it('retains code-only pre-upgrade timeout/reconnect evidence after the link disappears', async () => {
