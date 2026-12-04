@@ -1504,7 +1504,8 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
     expect(remote).not.toHaveAttribute('aria-current');
     expect(within(screen.getByTestId('dispatcher-row')).getByTestId('agent-item-disp')).toHaveAttribute('data-active', 'true');
     expect(useRemoteDispatcherSelection.getState().machine).toBeNull();
-    await waitFor(() => expect(wake).toHaveBeenCalled());
+    // Returning to the local surface is navigation, not an explicit runtime action.
+    expect(wake).not.toHaveBeenCalled();
     presence.mockRestore(); getLead.mockRestore(); takeBack.mockRestore(); wake.mockRestore();
   });
 
@@ -1709,7 +1710,8 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
     act(() => useAnnexClientStore.setState({ satellites: [satelliteFor(null, { snapshot: { grantRequests: [] } })] }));
     expect(wake).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByTestId('dispatcher-row')).getByTestId('agent-item-disp'));
-    await waitFor(() => expect(wake).toHaveBeenCalledOnce());
+    // Opening chat after reviewing grants remains a UI-only action.
+    expect(wake).not.toHaveBeenCalled();
   });
 
   describe('when its agent fails to load (#2572)', () => {

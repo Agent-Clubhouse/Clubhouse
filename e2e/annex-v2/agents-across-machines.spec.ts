@@ -259,7 +259,7 @@ test('an agent messages an agent on another computer through the connection the 
   const senderId = await startAgent(here, path.join(scratch, 'here-project'), `sender-${Date.now()}`);
   const receiverName = `receiver-${Date.now()}`;
   const receiverId = await startAgent(there, path.join(scratch, 'there-project'), receiverName);
-  await expect.poll(async () => (await fakesHere!.report('claude').catch((): undefined => undefined))?.env.CLUBHOUSE_AGENT_ID, { timeout: 20_000 }).toBe(senderId);
+  await expect.poll(async () => (await fakesHere!.report('claude', senderId).catch((): undefined => undefined))?.env.CLUBHOUSE_AGENT_ID, { timeout: 20_000 }).toBe(senderId);
 
   // The first computer pairs with the second.
   await enableAnnexViaPreload(there.window);
@@ -288,9 +288,12 @@ test('an agent messages an agent on another computer through the connection the 
   }, { timeout: 30_000 }).toBe(true);
 
   // As the sender: the wire's tools are listed, and its message reaches the other computer.
-  const mcp = await connectMcp((await fakesHere.report('claude')).env);
+  const mcp = await connectMcp((await waitForFakeCliRegistration(here, fakesHere, senderId)).env);
   let sendTool: string | undefined;
-  await expect.poll(async () => { sendTool = (await mcp.toolNames()).find((n) => n.endsWith('__send_message')); return !!sendTool; }, { timeout: 20_000 }).toBe(true);
+  await expect.poll(async () => {
+    try { sendTool = requireAgentToolForTarget(await mcp.tools(), address, 'send_message'); return true; }
+    catch { return false; }
+  }, { timeout: 20_000 }).toBe(true);
   const sent = await mcp.call(sendTool!, { message: 'hello from the other desk', task_id: 'across1' });
   expect(sent.isError).toBe(false);
   // #3656: remote callers get target-specific reply guidance, never local read_output polling.
@@ -298,7 +301,7 @@ test('an agent messages an agent on another computer through the connection the 
   expect(sent.text).not.toContain('poll read_output');
 
   await expect.poll(async () => {
-    const report = await fakesThere!.report('claude').catch((): undefined => undefined);
+    const report = await fakesThere!.report('claude', receiverId).catch((): undefined => undefined);
     const prompts = JSON.stringify(report?.unexpected ?? []);
     return prompts.includes('hello from the other desk') && prompts.includes('on Desk') && prompts.includes('[TASK:across1]');
   }, { timeout: 30_000 }).toBe(true);
@@ -449,9 +452,9 @@ test('a sender crash after a durable200 replays the same identity once, then pre
     return events.filter((event) => event.type === 'user_message' && event.data.source === 'mcp')
       .map((event) => event.type === 'user_message' ? event.data.content.filter((block) => block.type === 'text').map((block) => block.type === 'text' ? block.text : '').join('') : '');
   }).toEqual([expect.stringContaining('[TASK:durable-first]'), expect.stringContaining('[TASK:durable-second]'), expect.stringContaining('[TASK:durable-file]')]);
-  await expect.poll(async () => (await fakesThere!.report('claude')).complete).toBe(true);
-  expect((await fakesThere.report('claude')).unexpected).toEqual([]);
-  expect((await fakesThere.report('claude')).mismatch).toBeNull();
+  await expect.poll(async () => (await fakesThere!.report('claude', receiverId)).complete).toBe(true);
+  expect((await fakesThere.report('claude', receiverId)).unexpected).toEqual([]);
+  expect((await fakesThere.report('claude', receiverId)).mismatch).toBeNull();
   const ids = (await fs.promises.readFile(requestsPath, 'utf8')).trim().split('\n').map((line) => (JSON.parse(line) as { callId: string }).callId);
   expect(ids.slice(0, 3)).toEqual([firstId, firstId, secondId]);
   expect(ids.filter((id) => id === firstId)).toHaveLength(2);
@@ -535,7 +538,7 @@ test('capacity probes require device.read and return coarse results for both des
   const senderId = await startAgent(here, senderProject, 'capacity-sender');
   const receiverId = await startAgent(there, receiverProject, 'capacity-receiver');
   const { senderFingerprint, receiverFingerprint } = await pairDesktops(here, there, senderId, receiverId);
-  const mcp = await connectMcp((await fakesHere.report('claude')).env);
+  const mcp = await connectMcp((await waitForFakeCliRegistration(here, fakesHere, senderId)).env);
   expect((await mcp.toolNames()).some((name) => name.endsWith('probe_capacity'))).toBe(false);
   await here.window.evaluate(async ({ project, id }) => {
     await window.clubhouse.agent.setGrant(project, id, { action: 'device.read', target: { kind: 'app' }, mode: 'allow' });
@@ -594,8 +597,8 @@ test('accepted handoff transfers a selected ignored file over 512 KiB and publis
   const senderId = await startAgent(here, senderProject, 'handoff-sender');
   const receiverId = await startAgent(there, receiverProject, 'handoff-receiver');
   const { senderFingerprint, receiverFingerprint } = await pairDesktops(here, there, senderId, receiverId);
-  const senderMcp = await connectMcp((await fakesHere.report('claude')).env);
-  const receiverMcp = await connectMcp((await fakesThere.report('claude')).env);
+  const senderMcp = await connectMcp((await waitForFakeCliRegistration(here, fakesHere, senderId)).env);
+  const receiverMcp = await connectMcp((await waitForFakeCliRegistration(there, fakesThere, receiverId)).env);
   expect((await senderMcp.toolNames()).some((name) => name.endsWith('offer_handoff'))).toBe(false);
   for (const [app, project, agentId, action] of [[here, senderProject, senderId, 'handoff.offer'], [there, receiverProject, receiverId, 'handoff.accept']] as const) {
     await app.window.evaluate(async ({ project, agentId, action }) => {
@@ -672,7 +675,7 @@ test('accepted handoff transfers a selected ignored file over 512 KiB and publis
   expect(fs.existsSync(path.join(applied!.result!.worktree, 'fixtures', 'excluded.bin'))).toBe(false);
   expect(await fs.promises.readFile(path.join(receiverProject, 'work.txt'), 'utf8')).toBe('person dirty work');
   expect((await git(applied!.result!.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(preview.manifest.repo.base);
-  await expect.poll(async () => JSON.stringify((await fakesThere!.report('claude')).unexpected)).toContain('Continue in fresh worktree');
+  await expect.poll(async () => JSON.stringify((await fakesThere!.report('claude', receiverId)).unexpected)).toContain('Continue in fresh worktree');
   await expect.poll(() => fs.readdirSync(path.join(there!.userDataDir, 'handoff-data', 'received'))).toEqual([]);
   await here.window.evaluate(async ({ project, id }) => window.clubhouse.agent.setGrant(project, id, { action: 'handoff.offer', target: { kind: 'any' }, mode: 'off' }), { project: senderProject, id: senderId });
   expect((await senderMcp.call(offerTool, { to: `${receiverId}@${receiverFingerprint}`, task: 'Refused', brief: 'No grant.', mode: 'worktree' })).isError).toBe(true);
