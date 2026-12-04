@@ -314,6 +314,11 @@ describe('a queue of approvals from other computers answers the one acted on (#3
     // Its computer's snapshot hasn't dropped it, and the next request is already the head, still open.
     await waitFor(() => expect(rows()[0].textContent).toContain('much longer call'));
     expect(screen.getByTestId('dispatcher-remote-approval-answered')).toBeInTheDocument();
+    const counter = screen.getByRole('group', { name: 'Remote approval request counter' });
+    expect(counter.textContent).toBe('1 of 1');
+    expect(counter).not.toHaveTextContent('Previous request answered.');
+    expect(screen.getByRole('status')).toContainElement(counter);
+    expect(screen.getByRole('status')).toContainElement(screen.getByTestId('dispatcher-remote-approval-answered'));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('status')));
     expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledExactlyOnceWith('laptop', 'gr_1', 'allow_once');
   });
