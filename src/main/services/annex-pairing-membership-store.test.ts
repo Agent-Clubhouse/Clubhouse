@@ -13,7 +13,8 @@ vi.mock('./settings-store', async original => ({ ...await original<typeof import
 }));
 vi.mock('./annex-settings', () => ({ networkEnabled: () => true, getSettings: () => ({ enableClient: false }) }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: 'self' }), computeFingerprint: (key: string) => key.replace('key:', '') }));
-vi.mock('./annex-tls', () => ({ certificateFingerprint: (pem: string) => pem.replace('PEM:', ''), sameCertificateFingerprint: (a: string, b: string) => a === b }));
+vi.mock('./annex-tls', () => ({ certificateFingerprint: (pem: string) => pem.replace('PEM:', ''), sameCertificateFingerprint: (a: string, b: string) => a === b,
+  certificateNamesIdentity: () => true }));
 vi.mock('./annex-network-channel', () => ({ localMember: () => null, broadcast: vi.fn() }));
 import * as peers from './annex-peers';
 import * as membership from './annex-network-membership';
