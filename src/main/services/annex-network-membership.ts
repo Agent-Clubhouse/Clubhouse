@@ -58,6 +58,12 @@ interface MembershipState {
   selfPairing?: { id: string; joinedAt: string };
   /** Removal traffic from an unconfirmed sender, bound to its current pin and pairing. */
   deferredRemovals?: Record<string, { certFingerprint?: string; pairingId?: string; removals: NetworkRemoval[] }>;
+  /**
+   * The certificate each identity was last pinned to here, kept after its pairing ends (never
+   * pruned), so a network join can't bind an identity this computer knew to a different
+   * certificate. Only a local pairing changes it.
+   */
+  knownCertificates?: Record<string, string>;
 }
 
 const EMPTY: MembershipState = { removals: [], confirmations: {}, renamedAt: {}, removedNames: {} };
@@ -70,7 +76,57 @@ function state(): MembershipState {
     ...(s.selfJoinedAt && { selfJoinedAt: s.selfJoinedAt }),
     ...(s.selfPairing && { selfPairing: s.selfPairing }),
     ...(s.deferredRemovals && { deferredRemovals: s.deferredRemovals }),
+    ...(s.knownCertificates && { knownCertificates: s.knownCertificates }),
   };
+}
+
+/**
+ * The saved row for an identity, whatever the case it was saved in (rows keep their
+ * original spelling). More than one spelling of the same identity is ambiguous: refused.
+ */
+function savedRowFor(fingerprint: string): { peer?: AnnexPeer; ambiguous: boolean } {
+  const fp = lower(fingerprint);
+  const spellings = annexPeers.listPeers()
+    .filter((p) => typeof p.fingerprint === 'string' && lower(p.fingerprint) === fp)
+    .map((p) => p.fingerprint);
+  if (spellings.length > 1) return { ambiguous: true };
+  return { peer: spellings.length ? annexPeers.getPeer(spellings[0]) : undefined, ambiguous: false };
+}
+
+/** Keeps the certificate a saved identity is pinned to, before its row can end. */
+function rememberCertificate(s: MembershipState, fingerprint: string, certificate: string | undefined, replace = false): void {
+  if (!certificate) return;
+  const fp = lower(fingerprint);
+  if (!replace && s.knownCertificates?.[fp]) return;
+  s.knownCertificates = { ...s.knownCertificates, [fp]: certificate };
+}
+
+/**
+ * Keeps every saved row's certificate, so a row ended by any path leaves its pin behind. A saved
+ * row's certificate is current: only a local pairing sets or changes one, and a network join
+ * passed the check against this record. An identity saved under more than one spelling keeps
+ * what was recorded before.
+ */
+function rememberSavedCertificates(s: MembershipState): void {
+  const rows = new Map<string, AnnexPeer[]>();
+  for (const peer of annexPeers.listPeers()) {
+    if (typeof peer.fingerprint !== 'string') continue;
+    rows.set(lower(peer.fingerprint), [...(rows.get(lower(peer.fingerprint)) ?? []), peer]);
+  }
+  for (const [fp, peers] of rows) {
+    for (const peer of peers) rememberCertificate(s, fp, peer.tlsCertificateFingerprint, peers.length === 1);
+  }
+}
+
+/** Records the saved rows' certificates now, saving only when that changed what's kept. */
+function keepSavedCertificates(): void {
+  const s = state();
+  const before = JSON.stringify(s.knownCertificates ?? {});
+  rememberSavedCertificates(s);
+  if (JSON.stringify(s.knownCertificates ?? {}) === before) return;
+  void Promise.resolve(store.save(s)).catch((err: unknown) => {
+    appLog('core:annex', 'warn', 'Could not save Annex Network state', { meta: { error: err instanceof Error ? err.message : String(err) } });
+  });
 }
 
 /** Removals kept. A view must stay well under the protocol's limit (NETWORK_MEMBERS_MAX * 4). */
@@ -85,6 +141,7 @@ export function onMembershipChanged(listener: () => void): () => void {
 }
 
 function save(next: MembershipState): void {
+  rememberSavedCertificates(next);
   if (next.removals.length > REMOVALS_KEPT) {
     next.removals = [...next.removals].sort((x, y) => Date.parse(y.removedAt) - Date.parse(x.removedAt)).slice(0, REMOVALS_KEPT);
   }
@@ -116,6 +173,8 @@ let unsubscribe: (() => void) | null = null;
 /** Starts listening on the membership channel. Called once at startup. */
 export function initNetworkMembership(h: Hooks): void {
   hooks = h;
+  // Pins saved before this record existed: kept now, before any row can end.
+  keepSavedCertificates();
   networkChannel.setMembersProvider(currentView);
   networkChannel.setSelfPairingProvider(() => state().selfPairing);
   networkChannel.setUnknownPeerReasonProvider(unknownPeerReason);
@@ -430,7 +489,12 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
   if (stale && !endsPairing(stale, member)) {
     s.removals = s.removals.filter((r) => r !== stale);
   }
-  const existing = annexPeers.getPeer(member.fingerprint);
+  const saved = savedRowFor(member.fingerprint);
+  if (saved.ambiguous) {
+    appLog('core:annex', 'warn', 'Ignored a network member saved here under more than one spelling', { meta: { fingerprint: member.fingerprint, from } });
+    return !!stale;
+  }
+  const existing = saved.peer;
   if (existing) {
     // One-to-one pairings keep working as they are until they're paired again.
     if (existing.role !== 'member') return !!stale;
@@ -482,6 +546,14 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
     appLog('core:annex', 'warn', 'Ignored a network member whose record does not prove itself', { meta: { fingerprint: member.fingerprint, from } });
     return false;
   }
+  // An identity pinned here before keeps that certificate: only a local pairing binds it to another.
+  rememberSavedCertificates(s);
+  const known = s.knownCertificates?.[lower(member.fingerprint)];
+  if (known && !annexTls.sameCertificateFingerprint(known, member.certFingerprint)) {
+    appLog('core:annex', 'warn', 'Ignored a network member whose certificate differs from the one pinned here before', { meta: { fingerprint: member.fingerprint, from } });
+    return !!stale;
+  }
+  rememberCertificate(s, member.fingerprint, member.certFingerprint);
   annexPeers.addPeer({
     fingerprint: lower(member.fingerprint),
     publicKey: member.publicKey,
@@ -546,6 +618,7 @@ function leaveNetwork(from: string, s: MembershipState): void {
   appLog('core:annex', 'warn', 'This computer was removed from its Annex Network', { meta: { from } });
   // Ending its pairings here is leaving, not removing anyone: nothing is recorded or told to the others.
   // Otherwise a member that hadn't heard of this machine's removal yet would be told to remove itself.
+  rememberSavedCertificates(s);
   leaving = true;
   try {
     for (const peer of memberPeers()) hooks?.endDevice(peer.fingerprint);
@@ -768,6 +841,8 @@ export function noteLocalJoin(fingerprint: string): void {
  * included, before its connections are cut. Members that are off hear later.
  */
 export function noteLocalRemoval(fingerprint: string): void {
+  // Every pairing ending here passes through this first: its pin is kept, whatever its role.
+  keepSavedCertificates();
   if (leaving) return;
   const peer = annexPeers.getPeer(fingerprint);
   if (peer?.role !== 'member') return;

@@ -32,20 +32,28 @@ vi.mock('./annex-peers', async () => {
   const actual = await vi.importActual<typeof import('./annex-peers')>('./annex-peers');
   return {
     controlsThisMachine: actual.controlsThisMachine,
+    // As the real store: rows keep their spelling, lookups and removals are exact,
+    // and adding replaces the row with the same identity in any case.
     listPeers: vi.fn(() => [...peers.values()]),
-    getPeer: vi.fn((f: string) => peers.get(f.toLowerCase())),
-    addPeer: vi.fn((p: AnnexPeer) => { peers.set(p.fingerprint.toLowerCase(), JSON.parse(JSON.stringify(p))); }),
+    getPeer: vi.fn((f: string) => peers.get(f)),
+    addPeer: vi.fn((p: AnnexPeer) => {
+      for (const key of [...peers.keys()]) if (key.toLowerCase() === p.fingerprint.toLowerCase()) peers.delete(key);
+      peers.set(p.fingerprint, JSON.parse(JSON.stringify(p)));
+    }),
+    removePeer: vi.fn((f: string) => peers.delete(f)),
     peerNeedsPairing: vi.fn((p: AnnexPeer) => !p.role || !p.tlsCertificateFingerprint),
   };
 });
 vi.mock('./annex-network-channel', () => ({
   setUnknownPeerReasonProvider: vi.fn(), setMembersProvider: vi.fn(), setSelfPairingProvider: vi.fn(),
-  localMember: vi.fn(() => undefined),
+  localMember: vi.fn((): NetworkMember | undefined => undefined),
   onNetworkMessage: vi.fn((l: (from: string, message: NetworkMessage) => void) => { listener = l; return () => { listener = null; }; }),
   broadcast: vi.fn(() => 0),
 }));
 
 import * as membership from './annex-network-membership';
+import * as annexPeers from './annex-peers';
+import * as networkChannel from './annex-network-channel';
 import { computeFingerprint } from './annex-identity';
 import { certificateFingerprint, certificateNamesIdentity, randomCertificateSerial } from './annex-tls';
 import { authorize } from './annex-authorizer';
@@ -91,8 +99,14 @@ function savedPeer(m: NetworkMember, extra: Partial<AnnexPeer> = {}): AnnexPeer 
   };
 }
 const view = (members: NetworkMember[]): NetworkMessage => ({ v: 1, type: 'members', members, removals: [] });
-const deps = { findPeer: (f: string) => peers.get(f.toLowerCase()), isSessionOnly: () => false, networkEnabled: () => true };
+const deps = { findPeer: (f: string) => peers.get(f), isSessionOnly: () => false, networkEnabled: () => true };
 const accepts = (fp: string, pin: string, via: 'direct' | 'reverse') => authorize({ fingerprint: fp, pin, via }, deps).ok;
+
+/** What the real endDevice does (annexServer.revokePeer): note the removal here, then delete the row by its exact spelling. */
+function revoke(fingerprint: string): void {
+  membership.noteLocalRemoval(fingerprint);
+  annexPeers.removePeer(fingerprint);
+}
 
 let sender: NetworkMember;
 let phone: NetworkMember;
@@ -117,7 +131,8 @@ beforeEach(() => {
   peers.clear();
   stored = {};
   membership.resetMembershipForTests();
-  membership.initNetworkMembership({ connect: vi.fn(), endDevice: vi.fn() });
+  vi.mocked(networkChannel.localMember).mockImplementation(() => undefined);
+  membership.initNetworkMembership({ connect: vi.fn(), endDevice: revoke });
   peers.set(sender.fingerprint, savedPeer(sender));
   peers.set(phone.fingerprint, savedPeer(phone));
 });
@@ -248,5 +263,133 @@ describe('network data never replaces a saved certificate or changes how a peer 
     peers.set(savedId.fingerprint, before);
     listener!(sender.fingerprint, view([{ ...saved, hosts: before.knownHosts!, port: before.mainPort }]));
     expectUnchanged(before);
+  });
+});
+
+describe('an identity keeps its certificate after its pairing ends', () => {
+  const removed = (m: NetworkMember) => ({ fingerprint: m.fingerprint, removedAt: '2030-01-01T00:00:00.000Z', pairingId: m.pairingId, joinedAt: m.joinedAt });
+  const later = { pairingId: 'pairing-later-0003', joinedAt: '2035-01-01T00:00:00.000Z' };
+  const withViewRemovals = (members: NetworkMember[], removals: ReturnType<typeof removed>[]): NetworkMessage => ({ v: 1, type: 'members', members, removals });
+  const pinOf = (fp = savedId.fingerprint) => peers.get(fp)?.tlsCertificateFingerprint;
+
+  it('refuses another certificate re-introduced in the same view that removed it', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    listener!(sender.fingerprint, withViewRemovals([record(savedId, otherCert, later)], [removed(saved)]));
+    expect(pinOf()).toBeUndefined();
+  });
+
+  it('refuses another certificate re-introduced after the removal, and on a replay of both', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    listener!(sender.fingerprint, withViewRemovals([], [removed(saved)]));
+    expect(peers.has(savedId.fingerprint)).toBe(false);
+    for (let i = 0; i < 2; i++) {
+      listener!(sender.fingerprint, { v: 1, type: 'member-joined', member: record(savedId, otherCert, later) });
+      listener!(sender.fingerprint, withViewRemovals([record(savedId, otherCert, later)], [removed(saved)]));
+      membership.vouchFromPhone(phone.fingerprint, [record(savedId, otherCert, later)]);
+      expect(pinOf()).toBeUndefined();
+    }
+  });
+
+  it('refuses another certificate after a deferred removal is replayed on confirmation', () => {
+    const pendingId = identity();
+    const pending = record(pendingId, certFor(pendingId.fingerprint), { pairingId: 'pairing-pending-01' });
+    peers.set(pendingId.fingerprint, savedPeer(pending, { networkPending: true, addedBy: phone.fingerprint }));
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    listener!(pendingId.fingerprint, { v: 1, type: 'member-removed', removal: removed(saved) });
+    expect(pinOf()).toBe(savedCert.fingerprint);
+    const self: NetworkMember = { ...record(identity(), certFor(SELF)), fingerprint: SELF };
+    vi.mocked(networkChannel.localMember).mockImplementation(() => self);
+    listener!(pendingId.fingerprint, view([self]));
+    expect(peers.get(pendingId.fingerprint)?.networkPending).toBeUndefined();
+    expect(peers.has(savedId.fingerprint)).toBe(false);
+    listener!(sender.fingerprint, view([record(savedId, otherCert, later)]));
+    listener!(pendingId.fingerprint, view([record(savedId, otherCert, later)]));
+    expect(pinOf()).toBeUndefined();
+  });
+
+  it('refuses another certificate for a removed phone', () => {
+    const phoneId = identity();
+    const savedPhone = record(phoneId, certFor(phoneId.fingerprint), { kind: 'phone', hosts: [], port: undefined, pairingId: 'pairing-phone-002' });
+    peers.set(phoneId.fingerprint, savedPeer(savedPhone));
+    listener!(sender.fingerprint, withViewRemovals([], [removed(savedPhone)]));
+    expect(peers.has(phoneId.fingerprint)).toBe(false);
+    listener!(sender.fingerprint, view([record(phoneId, certFor(phoneId.fingerprint), { ...later, kind: 'phone', hosts: [], port: undefined })]));
+    expect(peers.has(phoneId.fingerprint)).toBe(false);
+  });
+
+  it('refuses another certificate after this computer removed the member or a one-to-one pairing', () => {
+    for (const extra of [{}, { role: 'controller' as const }]) {
+      peers.set(savedId.fingerprint, savedPeer(saved, extra));
+      revoke(savedId.fingerprint);
+      expect(peers.has(savedId.fingerprint)).toBe(false);
+      listener!(sender.fingerprint, view([record(savedId, otherCert, later)]));
+      expect(pinOf()).toBeUndefined();
+    }
+  });
+
+  it('keeps a pin saved before this record existed, even when the row is deleted outside membership', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    stored = {};
+    membership.resetMembershipForTests();
+    membership.initNetworkMembership({ connect: vi.fn(), endDevice: revoke });
+    annexPeers.removePeer(savedId.fingerprint);
+    listener!(sender.fingerprint, view([record(savedId, otherCert, later)]));
+    expect(pinOf()).toBeUndefined();
+  });
+
+  it('takes the same certificate back through the network', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    listener!(sender.fingerprint, withViewRemovals([], [removed(saved)]));
+    listener!(sender.fingerprint, view([record(savedId, savedCert, later)]));
+    expect(peers.get(savedId.fingerprint)).toMatchObject({ tlsCertificateFingerprint: savedCert.fingerprint, pairingId: later.pairingId, networkPending: true });
+  });
+
+  it('follows a local pairing to another certificate', () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    revoke(savedId.fingerprint);
+    // Paired again here, with another certificate: the person's decision.
+    annexPeers.addPeer(savedPeer(record(savedId, otherCert, later)));
+    membership.noteLocalJoin(savedId.fingerprint);
+    revoke(savedId.fingerprint);
+    const latest = { pairingId: 'pairing-latest-004', joinedAt: '2036-01-01T00:00:00.000Z' };
+    listener!(sender.fingerprint, view([record(savedId, savedCert, latest)]));
+    expect(pinOf()).toBeUndefined();
+    listener!(sender.fingerprint, view([record(savedId, otherCert, latest)]));
+    expect(pinOf()).toBe(otherCert.fingerprint);
+  });
+});
+
+describe('a saved row matches its identity in any case', () => {
+  const later = { pairingId: 'pairing-later-0003', joinedAt: '2035-01-01T00:00:00.000Z' };
+  const upper = () => savedId.fingerprint.toUpperCase();
+
+  it('keeps a row saved in another case: no second row, no new certificate', () => {
+    peers.set(upper(), { ...savedPeer(saved), fingerprint: upper() });
+    for (const send of [
+      () => listener!(sender.fingerprint, view([record(savedId, otherCert, later)])),
+      () => listener!(sender.fingerprint, { v: 1, type: 'member-joined', member: record(savedId, otherCert, later) }),
+      () => membership.vouchFromPhone(phone.fingerprint, [record(savedId, otherCert, later)]),
+    ]) {
+      send();
+      expect(peers.has(savedId.fingerprint)).toBe(false);
+      expect(peers.get(upper())?.tlsCertificateFingerprint).toBe(savedCert.fingerprint);
+    }
+  });
+
+  it('updates where a row saved in another case is reached, in its own spelling', () => {
+    peers.set(upper(), { ...savedPeer(saved), fingerprint: upper() });
+    listener!(sender.fingerprint, view([{ ...saved, hosts: ['10.0.0.77'] }]));
+    expect(peers.has(savedId.fingerprint)).toBe(false);
+    expect(peers.get(upper())).toMatchObject({ tlsCertificateFingerprint: savedCert.fingerprint, knownHosts: expect.arrayContaining(['10.0.0.77']) });
+  });
+
+  it('refuses an identity saved under two spellings, leaving both rows as they are', () => {
+    const lowerRow = savedPeer(saved);
+    const upperRow = { ...savedPeer(saved), fingerprint: upper(), knownHosts: ['10.0.0.3'] };
+    peers.set(savedId.fingerprint, lowerRow);
+    peers.set(upper(), upperRow);
+    listener!(sender.fingerprint, view([{ ...saved, hosts: ['10.0.0.77'] }, record(savedId, otherCert, later)]));
+    expect(peers.get(savedId.fingerprint)).toEqual(lowerRow);
+    expect(peers.get(upper())).toEqual(upperRow);
   });
 });
