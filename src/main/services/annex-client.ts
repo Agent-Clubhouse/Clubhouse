@@ -3843,13 +3843,6 @@ export function requestChatImageUpload(machine: string, agentId: string, data: U
   return uploadRemoteChatImage(requestSatelliteRaw, machine, agentId, data);
 }
 
-/** A satellite chat agent's sessions, for its history. */
-export async function requestChatSessions(fingerprint: string, agentId: string): Promise<unknown> {
-  const res = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/agents/${encodeURIComponent(agentId)}/chat/sessions`);
-  if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-  return res.body;
-}
-
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
   const known = satelliteEpochs.get(fingerprint);
   if (known && !fresh) return known;
@@ -3917,6 +3910,33 @@ export async function requestRemoteAppUpdate(fingerprint: string): Promise<unkno
   const receipt = await postMobileCommand(fingerprint.toLowerCase(), { type: 'app.update.request' }) as import('../../shared/mobile-control').MobileReceipt;
   if (receipt?.status !== 'completed') throw new Error('The target computer did not confirm an update approval request. Check its update status before retrying.');
   return receipt.result;
+}
+
+/** The lead outbox persists this epoch before its one dispatch attempt. */
+export function leadOutboxEpoch(fingerprint: string): Promise<string> {
+  return currentEpoch(fingerprint, true);
+}
+
+/** One POST to the saved host incarnation. Never refresh or replay an ambiguous delivery. */
+export async function sendLeadOutboxCommand(fingerprint: string, command: Record<string, unknown>, commandId: string, epoch: string): Promise<unknown> {
+  if (command.type !== 'chat.send' && command.type !== 'agent.start') throw new Error('Unsupported lead delivery');
+  const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId });
+  const receipt = response.body as import('../../shared/mobile-control').MobileReceipt | null;
+  // An explicit stale-epoch refusal proves this POST did not execute.
+  if (response.status === 409 && receipt?.version === 1 && receipt.status === 'rejected' && receipt.commandId === commandId && receipt.error?.code === 'epoch_mismatch') return receipt;
+  return validLeadReceipt(receipt, commandId, epoch) ? receipt : null;
+}
+
+function validLeadReceipt(value: unknown, commandId: string, epoch: string): value is import('../../shared/mobile-control').MobileReceipt {
+  const receipt = value as import('../../shared/mobile-control').MobileReceipt | null;
+  return receipt?.version === 1 && receipt.commandId === commandId && receipt.epoch === epoch
+    && ['completed', 'pending', 'failed', 'rejected'].includes(receipt.status);
+}
+
+/** Missing or retired receipts are uncertain, never permission to send again. */
+export async function readLeadOutboxReceipt(fingerprint: string, epoch: string, commandId: string): Promise<import('../../shared/mobile-control').MobileReceipt | null> {
+  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/command-receipt?epoch=${encodeURIComponent(epoch)}&commandId=${encodeURIComponent(commandId)}`);
+  return (response.status === 200 || response.status === 202) && validLeadReceipt(response.body, commandId, epoch) ? response.body : null;
 }
 
 export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, message: string, commandId: string): Promise<unknown> {

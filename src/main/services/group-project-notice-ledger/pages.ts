@@ -27,6 +27,8 @@ export interface NoticePageOptions {
   /** Branch/descriptor controls only; not application configuration. */
   testPlatform?: NodeJS.Platform;
   testOpenPage?: (location: string, flags: number) => Promise<import('fs/promises').FileHandle>;
+  /** Smaller split fanout for bulk fixtures (2..NOTICE_INDEX_FANOUT); pages stay valid at the production bound. */
+  testFanout?: number;
 }
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const digest = (body: Buffer) => createHash('sha256').update(body).digest('hex');
@@ -94,7 +96,11 @@ export class NoticePageIndex {
   private maxPageReadBytes = 0;
   private peakLeafEntries = 0;
   private readonly directoryFlusher = new NoticeDirectoryFlusher();
-  private constructor(private readonly directory: string, private readonly options: NoticePageOptions) {}
+  private readonly fanout: number;
+  private constructor(private readonly directory: string, private readonly options: NoticePageOptions) {
+    this.fanout = options.testFanout ?? NOTICE_INDEX_FANOUT;
+    if (!Number.isSafeInteger(this.fanout) || this.fanout < 2 || this.fanout > NOTICE_INDEX_FANOUT) throw new Error('Invalid notice index fanout');
+  }
   static async open(directory: string, options: NoticePageOptions = {}): Promise<NoticePageIndex> {
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
     const index = new NoticePageIndex(directory, options);
@@ -258,7 +264,7 @@ export class NoticePageIndex {
     const push = async (root: NoticePageRoot, level = 0): Promise<void> => {
       if (level > 32) throw new Error('Notice baseline index is too deep');
       (levels[level] ??= []).push(root);
-      if (levels[level].length === NOTICE_INDEX_FANOUT) {
+      if (levels[level].length === this.fanout) {
         const children = levels[level]; levels[level] = [];
         await push(await this.put({ schemaVersion: 1, minWriterVersion: 1, kind: 'index', children }, false), level + 1);
       }
@@ -269,7 +275,7 @@ export class NoticePageIndex {
       previous = entry.key;
       const row = { key: entry.key, value: json(entry.value) };
       const page = { schemaVersion: 1 as const, minWriterVersion: 1 as const, kind: 'leaf' as const, entries: [...batch, row] };
-      if (batch.length && (page.entries.length > NOTICE_INDEX_FANOUT || Buffer.byteLength(JSON.stringify(page)) > NOTICE_INDEX_PAGE_BYTES)) {
+      if (batch.length && (page.entries.length > this.fanout || Buffer.byteLength(JSON.stringify(page)) > NOTICE_INDEX_PAGE_BYTES)) {
         await push(await this.put({ ...page, entries: batch }, false)); batch = [];
       }
       batch.push(row);
@@ -278,8 +284,8 @@ export class NoticePageIndex {
     let frontier = levels.flat().sort((a, b) => a.first < b.first ? -1 : a.first > b.first ? 1 : 0);
     while (frontier.length > 1) {
       const parents: NoticePageRoot[] = [];
-      for (let offset = 0; offset < frontier.length; offset += NOTICE_INDEX_FANOUT) {
-        const children = frontier.slice(offset, offset + NOTICE_INDEX_FANOUT);
+      for (let offset = 0; offset < frontier.length; offset += this.fanout) {
+        const children = frontier.slice(offset, offset + this.fanout);
         parents.push(children.length === 1 ? children[0] : await this.put({ schemaVersion: 1, minWriterVersion: 1, kind: 'index', children }, false));
       }
       frontier = parents;
@@ -354,14 +360,14 @@ export class NoticePageIndex {
       const entries = page.entries.filter((e) => e.key !== entry.key);
       entries.push(entry); entries.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
       const candidate = { ...page, entries };
-      if (entries.length <= NOTICE_INDEX_FANOUT && Buffer.byteLength(JSON.stringify(candidate)) <= NOTICE_INDEX_PAGE_BYTES) return [await this.put(candidate)];
+      if (entries.length <= this.fanout && Buffer.byteLength(JSON.stringify(candidate)) <= NOTICE_INDEX_PAGE_BYTES) return [await this.put(candidate)];
       const roots: NoticePageRoot[] = [];
       let batch: NoticePageEntry[] = [];
       // Fanout64 limits this split to at most65 rows. Repeated JSON sizing
       // copies bounded batches (quadratic row work per split), not a whole
       // build/heap/latency guarantee for caller-supplied values.
       for (const item of entries) {
-        if (batch.length && (batch.length === NOTICE_INDEX_FANOUT || Buffer.byteLength(JSON.stringify({ ...page, entries: [...batch, item] })) > NOTICE_INDEX_PAGE_BYTES)) {
+        if (batch.length && (batch.length === this.fanout || Buffer.byteLength(JSON.stringify({ ...page, entries: [...batch, item] })) > NOTICE_INDEX_PAGE_BYTES)) {
           roots.push(await this.put({ ...page, entries: batch })); batch = [];
         }
         batch.push(item);
@@ -373,7 +379,7 @@ export class NoticePageIndex {
     const index = entry.key > page.children[page.children.length - 1].last ? page.children.length - 1 : slot;
     const replacement = await this.insert(page.children[index], entry);
     const children = [...page.children.slice(0, index), ...replacement, ...page.children.slice(index + 1)];
-    if (children.length <= NOTICE_INDEX_FANOUT) return [await this.put({ ...page, children })];
+    if (children.length <= this.fanout) return [await this.put({ ...page, children })];
     const mid = Math.floor(children.length / 2);
     return [await this.put({ ...page, children: children.slice(0, mid) }), await this.put({ ...page, children: children.slice(mid) })];
   }

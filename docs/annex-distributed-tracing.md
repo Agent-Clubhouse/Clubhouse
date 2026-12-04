@@ -109,8 +109,7 @@ adapter/query remain unverified. A green draft is not evidence those gaps closed
 Feedback upload and tracing remain separate configurations. The feedback adapter
 keeps its own telemetry disabled. Desktop vendors the canonical Framebriar Node
 SDK at release `v0.9.0` (`b2976ce33ea1df57c24a72eb501e07a989e95b37`), with
-unchanged upstream files and SHA-256 provenance in `VENDORED.json`. See
-`docs/framebriar-sdk-drop-20261104.md`.
+unchanged upstream files and SHA-256 provenance in `VENDORED.json`.
 
 Desktop snapshots references synchronously at feedback opening, before async
 SDK startup or screenshot capture. A bounded memory-only window keeps up to 32

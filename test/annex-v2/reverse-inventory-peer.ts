@@ -541,7 +541,9 @@ export async function createInventoryPeer(alias: string) {
     },
     async chatSessions() {
       if (!remote) throw new Error('Inventory peer is not configured');
-      return client.requestChatSessions(remote.fingerprint, remote.agentId);
+      const response = await this.wire({ method: 'GET', path: `/api/v1/mobile/agents/${encodeURIComponent(remote.agentId)}/chat/sessions` });
+      if (response.status !== 200) throw new Error('Session fixture read failed');
+      return JSON.parse(Buffer.from(response.body, 'base64').toString('utf8'));
     },
     openRequests() {
       const grant = recordGrantRequest(`inventory-${agent.id}`, {

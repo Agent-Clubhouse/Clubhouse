@@ -118,6 +118,7 @@
     "received-artifact-previews-v1.json",
     "replay.json",
     "rest-catalog.json",
+    "retired-http-routes.json",
     "reviewed-grant-answers.json",
     "sender-identity.json",
     "snapshot-app-update-approval.json",
