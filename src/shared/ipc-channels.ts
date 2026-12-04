@@ -22,7 +22,6 @@ export const IPC = {
     PREVIEW_DRAFT: 'managed:preview-draft',
     MODEL_EFFORTS: 'managed:model-efforts',
     LIST_TEMPLATES: 'managed:list-templates',
-    GET_TEMPLATE: 'managed:get-template',
     SAVE_TEMPLATE: 'managed:save-template',
     DELETE_TEMPLATE: 'managed:delete-template',
     TEMPLATE_FROM_AGENT: 'managed:template-from-agent',
@@ -418,8 +417,6 @@ export const IPC = {
     GET_PENDING_RELEASE_NOTES: 'app:get-pending-release-notes',
     CLEAR_PENDING_RELEASE_NOTES: 'app:clear-pending-release-notes',
     GET_VERSION_HISTORY: 'app:get-version-history',
-    GET_CLIPBOARD_SETTINGS: 'app:get-clipboard-settings',
-    SAVE_CLIPBOARD_SETTINGS: 'app:save-clipboard-settings',
     CONTENT_CONTEXT_MENU: 'app:content-context-menu',
     READ_CLIPBOARD_TEXT: 'app:read-clipboard-text',
     READ_CLIPBOARD_IMAGE: 'app:read-clipboard-image',
@@ -438,7 +435,6 @@ export const IPC = {
     SAVE_EXPERIMENTAL_SETTINGS: 'app:save-experimental-settings',
     // Session resume on update
     GET_PENDING_RESUMES: 'app:get-pending-resumes',
-    RESUME_MANUAL_AGENT: 'app:resume-manual-agent',
     GET_LIVE_AGENTS_FOR_UPDATE: 'app:get-live-agents-for-update',
     RESOLVE_WORKING_AGENT: 'app:resolve-working-agent',
     CONFIRM_UPDATE_RESTART: 'app:confirm-update-restart',
@@ -548,13 +544,11 @@ export const IPC = {
     AGENT_UPDATED: 'annex:agent-updated',
     LIST_PEERS: 'annex:list-peers',
     REMOVE_PEER: 'annex:remove-peer',
-    REMOVE_ALL_PEERS: 'annex:remove-all-peers',
     UNLOCK_PAIRING: 'annex:unlock-pairing',
     PEERS_CHANGED: 'annex:peers-changed',
     LIST_DEVICES: 'annex:list-devices',
     REMOVE_DEVICE: 'annex:remove-device',
     DEVICES_CHANGED: 'annex:devices-changed',
-    LIST_NETWORK_MEMBERS: 'annex:list-network-members',
     RENAME_DEVICE: 'annex:rename-device',
     LOCK_STATE_CHANGED: 'annex:lock-state-changed',
     NOTIFY_PAUSE: 'annex:notify-pause',
@@ -603,7 +597,6 @@ export const IPC = {
     FILE_READ: 'annex-client:file-read',
     PTY_SPAWN_SHELL: 'annex-client:pty-spawn-shell',
     PTY_CLOSE_SHELL: 'annex-client:pty-close-shell',
-    PTY_REATTACH_SHELL: 'annex-client:pty-reattach-shell',
     CLIPBOARD_IMAGE: 'annex-client:clipboard-image',
     GIT_OPERATION: 'annex-client:git-operation',
     OPERATION_RECEIPT: 'annex-client:operation-receipt',
@@ -728,7 +721,6 @@ export const IPC = {
     REMOTE_SCOPE_PREVIEW: 'group-project:remote-scope-preview',
     REMOTE_SCOPE_APPLY: 'group-project:remote-scope-apply',
     REMOTE_DELETE: 'group-project:remote-delete',
-    GET_MESSAGE: 'group-project:get-message',
     INJECT_MESSAGE: 'group-project:inject-message',
     /** Members, exclusions and the auto-join offer, from the membership record (#3357). */
     LIST_MEMBERS: 'group-project:list-members',
@@ -786,8 +778,6 @@ export const IPC = {
     CONNECTION_GRANTS_CHANGED: 'mcp-binding:connection-grants-changed',
     /** The user's own link for the other direction of a one-way connection (#2972). */
     MAKE_TWO_WAY: 'mcp-binding:make-two-way',
-    /** Connect an agent here with one on another machine, one way or both (#3064). */
-    CONNECT_ACROSS_MACHINES: 'mcp-binding:connect-across-machines',
     /** Set the tools turned off on one direction with an agent on another machine (#3064). */
     SET_TOOLS_ACROSS_MACHINES: 'mcp-binding:set-tools-across-machines',
     /** Turn Wake it on or off for one direction between two agents on this computer (#3215). */
@@ -898,8 +888,6 @@ export const IPC = {
     INSPECT_MEMORY_ACCESS: 'dispatcher:inspect-memory-access',
   },
   HOOK_SERVER: {
-    /** Main → renderer: a list of agentIds whose hook config was changed and need restart for the change to take full effect. */
-    AGENTS_NEED_RESTART: 'hook-server:agents-need-restart',
   },
   /** Settings → Logging → Telemetry export (spec §6.8). Masked status only. */
   TELEMETRY_SETTINGS: {

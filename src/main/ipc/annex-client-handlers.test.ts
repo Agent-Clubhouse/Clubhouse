@@ -724,7 +724,7 @@ describe('annex-client-handlers', () => {
     await expect(handler({}, 'sat', 'shell', 'project', 'agent')).rejects.toThrow('Host refused');
   });
 
-  it.each([IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, IPC.ANNEX_CLIENT.PTY_REATTACH_SHELL])('propagates host failure and success for %s', async (channel) => {
+  it.each([IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL])('propagates host failure and success for %s', async (channel) => {
     await handlers.get(channel)!({}, 'sat', 'shell');
     vi.mocked(requestRemoteShell).mockRejectedValueOnce(new Error('Host refused'));
     await expect(handlers.get(channel)!({}, 'sat', 'shell')).rejects.toThrow('Host refused');

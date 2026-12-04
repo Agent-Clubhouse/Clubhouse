@@ -31,16 +31,12 @@ import * as agentConfig from './agent-config';
 import { agentRegistry } from './agent-registry';
 import { mcpCallerKind } from './clubhouse-mcp/mcp-call-gate';
 import * as projectStore from './project-store';
-import {
-  clearBindingRemovedByUser, clearSourceRemovedByUser, collectSourcesByPair, isBindingRemovedByUser, listPairsWithoutTools, listStartingTools, markBindingRemovedByUser, markSourceRemovedByUser, onBindingRemovedByUser, persistedPairKey, registerPersistedBindingSource,
-  rebuildPersistedBindings,
-  type PersistedBinding, type PersistedBindingSource,
-} from './persisted-bindings';
-import { clearUserRemovedAgentNetworkSources, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, removeCardDirection, removeConnectionDirection, removeConnectionDirections } from './connection-grants-store';
+import { clearBindingRemovedByUser, collectSourcesByPair, isBindingRemovedByUser, listPairsWithoutTools, listStartingTools, markBindingRemovedByUser, markSourceRemovedByUser, onBindingRemovedByUser, persistedPairKey, registerPersistedBindingSource, rebuildPersistedBindings, type PersistedBinding, type PersistedBindingSource } from './persisted-bindings';
+import { markNetworkDirectionRemovedByUser, removeAgentNetworkSources, removeCardDirection, removeConnectionDirection, removeConnectionDirections } from './connection-grants-store';
 import { formatAgentAddress, parseAgentAddress, routeOf } from '../../shared/agent-address';
 import type { ConnectionCommitPrecondition } from './connection-grants-store';
 import * as annexIdentity from './annex-identity';
-import { isNetworkComputer, remoteAgentName, rememberRemoteAgentName } from './annex-agent-calls';
+import { remoteAgentName } from './annex-agent-calls';
 
 export const USER_CONNECTION_SOURCE_ID = 'user-connections';
 /** The user's links to agents on other machines (#3064). */
@@ -356,28 +352,6 @@ function networkConnectionSource(id: string, agentSource: boolean): PersistedBin
     });
     },
   };
-}
-
-/**
- * Connect an agent here with an agent on another machine (#3064): the user's
- * link from here to there, and with `twoWay` the one back, saved together.
- * Saved switches stay; only absent directions start like a new connection.
- * The other machine gets both when it's next connected.
- */
-export async function connectAcrossMachines(agentId: string, address: string, options: { twoWay?: boolean; name?: string } = {}): Promise<void> {
-  const other = connectionEnd(address);
-  if (!other.machineId) throw new Error('That agent is on this computer.');
-  if (!isNetworkComputer(other.machineId)) throw new Error('Agents connect only with computers in this Annex Network.');
-  if (options.name) await rememberRemoteAgentName(bindingTargetOf(other), options.name);
-  await linkConnectionDirections([
-    { from: local(agentId), to: other },
-    ...(options.twoWay ? [{ from: other, to: local(agentId) }] : []),
-  ]);
-  await clearUserRemovedAgentNetworkSources(local(agentId), other);
-  if (options.twoWay) await clearUserRemovedAgentNetworkSources(other, local(agentId));
-  clearSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, agentId, bindingTargetOf(other));
-  if (options.twoWay) clearSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, bindingTargetOf(other), agentId);
-  await rebuildPersistedBindings();
 }
 
 /**

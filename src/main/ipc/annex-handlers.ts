@@ -16,7 +16,7 @@ import * as annexPeers from '../services/annex-peers';
 import * as annexIdentity from '../services/annex-identity';
 import * as annexTls from '../services/annex-tls';
 import * as annexDevices from '../services/annex-devices';
-import * as networkChannel from '../services/annex-network-channel';
+
 import * as membership from '../services/annex-network-membership';
 import { devicesChanged, onDevicesChanged } from '../services/annex-device-signal';
 import { appLog } from '../services/log-service';
@@ -175,9 +175,6 @@ export function registerAnnexHandlers(): void {
 
   ipcMain.handle(IPC.ANNEX.LIST_DEVICES, () => annexDevices.listDevices());
 
-  // Who this machine has heard from on the Annex Network channel (#3060).
-  ipcMain.handle(IPC.ANNEX.LIST_NETWORK_MEMBERS, () => networkChannel.listMembers());
-
   // Renames a network member everywhere (#3067).
   ipcMain.handle(IPC.ANNEX.RENAME_DEVICE, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 200 })],
@@ -232,15 +229,6 @@ export function registerAnnexHandlers(): void {
       return removed;
     },
   ));
-
-  ipcMain.handle(IPC.ANNEX.REMOVE_ALL_PEERS, () => {
-    const fingerprints = new Set([...annexPeers.listPeers().map((peer) => peer.fingerprint), ...annexClient.getSatellites().map((peer) => peer.fingerprint)]);
-    try { annexServer.revokeAllPeers(); }
-    finally {
-      for (const fingerprint of fingerprints) annexClient.forgetSatellite(fingerprint);
-      broadcastPeersChanged();
-    }
-  });
 
   // Reopens pairing after too many wrong PINs paused it, with a fresh PIN.
   ipcMain.handle(IPC.ANNEX.UNLOCK_PAIRING, () => {

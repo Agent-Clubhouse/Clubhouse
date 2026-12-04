@@ -65,7 +65,7 @@ import { listConnectionSources, removeConnectionSource } from '../services/conne
 import type { ConnectionSourceKind } from '../../shared/connection-sources';
 import { migrateDispatcherLinkTools } from '../services/dispatcher-controls';
 import {
-  applyConnectionTools, connectAcrossMachines, makeTwoWay, migrateAutomaticConnectionTools, removeSourceAcrossMachines, setLocalWake, setToolsAcrossMachines, startConnectionGrants,
+  applyConnectionTools, makeTwoWay, migrateAutomaticConnectionTools, removeSourceAcrossMachines, setLocalWake, setToolsAcrossMachines, startConnectionGrants,
 } from '../services/connection-grants';
 import { listConnectionDirectionsForInspection } from '../services/connection-grants-store';
 import { isNetworkComputer, syncDirectionsWith, startAgentCalls } from '../services/annex-agent-calls';
@@ -296,19 +296,6 @@ export function registerMcpBindingHandlers(): void {
     assertCallerIsAppWindow(event);
     return listDispatcherLinksForUser({ strict: true });
   });
-
-  // Agents across machines (#3064): the user connects an agent here with one on another machine.
-  ipcMain.handle(IPC.MCP_BINDING.CONNECT_ACROSS_MACHINES, withValidatedArgs(
-    [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), objectArg({ optional: true })],
-    async (event, agentId, address, options) => {
-      assertCallerIsAppWindow(event);
-      const o = (options ?? {}) as { twoWay?: unknown; name?: unknown };
-      await connectAcrossMachines(agentId as string, address as string, {
-        twoWay: o.twoWay === true,
-        ...(typeof o.name === 'string' && o.name.length <= 200 && { name: o.name }),
-      });
-    },
-  ));
   ipcMain.handle(IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES, withValidatedArgs(
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), booleanArg(), arrayArg(stringArg({ maxLength: 100 }), { maxLength: 50 })],
     async (event, agentId, address, outgoing, tools) => {

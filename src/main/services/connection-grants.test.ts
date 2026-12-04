@@ -15,13 +15,10 @@ vi.mock('./agent-config', () => ({ peekDurableConfigs: async () => [{ id: 'a', n
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'connection-grants-'));
 
 import { bindingManager } from './clubhouse-mcp/binding-manager';
-import {
-  connectionMigrationDone, deniedConnectionTools, getConnectionDirection, listConnectionDirections, localConnectionWakeOn, onConnectionGrantsChanged,
-  putConnectionDirection, updateAgentNetworkLinks, removeAgentNetworkSources, clearUserRemovedAgentNetworkSources, removeConnectionDirections, setConnectionDirections, setConnectionTools, _forgetConnectionMigrationForTesting, _setConnectionGrantsVersionForTesting,
-} from './connection-grants-store';
+import { connectionMigrationDone, deniedConnectionTools, getConnectionDirection, listConnectionDirections, localConnectionWakeOn, linkConnectionDirections, putConnectionDirection, updateAgentNetworkLinks, removeAgentNetworkSources, clearUserRemovedAgentNetworkSources, removeConnectionDirections, setConnectionDirections, setConnectionTools, _forgetConnectionMigrationForTesting, _setConnectionGrantsVersionForTesting } from './connection-grants-store';
 import { appLog } from './log-service';
 import {
-  AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION, applyConnectionTools, connectAcrossMachines, forgetConnectionAgent, makeTwoWay,
+  AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION, applyConnectionTools, forgetConnectionAgent, makeTwoWay,
   migrateAutomaticConnectionTools, readLocalDirectionTools, removeSourceAcrossMachines, removeUserLink, setLocalWake, setToolsAcrossMachines, startConnectionGrants,
   _resetConnectionFileWarningForTesting,
 } from './connection-grants';
@@ -261,18 +258,9 @@ describe('connections with agents on other machines (#3064)', () => {
     expect(readLocalDirectionTools('a', 'b').allowed).toContain('wake_agent');
   });
 
-  it('connects an agent here with one there: a link each way, new-connection tools, and a binding to its address with its name', async () => {
-    await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true, name: 'Zed' });
-    expect(getConnectionDirection(A, far)).toMatchObject({ link: expect.anything(), disabledTools: ['clear_agent', 'compact_agent'], enabledTools: ['wake_agent'] });
-    expect(getConnectionDirection(far, A)).toMatchObject({ link: expect.anything(), disabledTools: ['clear_agent', 'compact_agent'], enabledTools: ['wake_agent'] });
-    const binding = bindingManager.getBindingsForAgent('a').find((b) => b.targetId === `z@${FAR}`);
-    expect(binding).toMatchObject({ targetKind: 'agent', targetName: 'Zed', agentName: 'alpha', disabledTools: ['clear_agent', 'compact_agent'] });
-    // The other machine's agent holds the way back: nothing is bound here for it.
-    expect(bindingManager.getBindingsForAgent(`z@${FAR}`)).toHaveLength(0);
-  });
-
   it('a card edit on a wire to another machine saves under its machine, and the wire follows', async () => {
-    await connectAcrossMachines('a', `z@${FAR}`);
+    await linkConnectionDirections([{ from: A, to: far }]);
+    await rebuildPersistedBindings();
     await applyConnectionTools('a', `z@${FAR}`, ['send_file']);
     expect(deniedConnectionTools(A, far)).toEqual(['send_file']);
     expect(deniedConnectionTools(A, { agentId: 'z' })).toBeUndefined();
@@ -280,7 +268,8 @@ describe('connections with agents on other machines (#3064)', () => {
   });
 
   it('removes the user link in both directions, and the binding goes', async () => {
-    await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true });
+    await linkConnectionDirections([{ from: A, to: far }, { from: far, to: A }]);
+    await rebuildPersistedBindings();
     await removeSourceAcrossMachines('a', `z@${FAR}`, 'user_link');
     expect(getConnectionDirection(A, far)?.link).toBeFalsy();
     expect(getConnectionDirection(far, A)?.link).toBeFalsy();
@@ -312,7 +301,8 @@ describe('connections with agents on other machines (#3064)', () => {
   });
 
   it('switches tools on either direction with an agent there, and refuses a direction that isn\'t linked', async () => {
-    await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true });
+    await linkConnectionDirections([{ from: A, to: far }, { from: far, to: A }]);
+    await rebuildPersistedBindings();
     await setToolsAcrossMachines('a', `z@${FAR}`, false, ['wake_agent']);
     expect(deniedConnectionTools(far, A)).toEqual(['wake_agent']);
     await setToolsAcrossMachines('a', `z@${FAR}`, true, []);
@@ -321,95 +311,9 @@ describe('connections with agents on other machines (#3064)', () => {
     await expect(setToolsAcrossMachines('a', `z@${FAR}`, true, [])).rejects.toThrow('not connected');
   });
 
-  it('refuses an address on this machine', async () => {
-    await expect(connectAcrossMachines('a', `b@${Array(16).fill('aa').join(':')}`)).rejects.toThrow('this computer');
-    await expect(connectAcrossMachines('a', 'b')).rejects.toThrow('this computer');
-  });
-
-  it('connects only with a computer in the network (D238)', async () => {
-    await expect(connectAcrossMachines('a', `z@${Array(16).fill('cc').join(':')}`)).rejects.toThrow('Annex Network');
-  });
-
-  it('a second connect keeps a linked direction as it is, so the other machine\'s newer edits stand', async () => {
-    await connectAcrossMachines('a', `z@${FAR}`);
-    await applyConnectionTools('a', `z@${FAR}`, []);
-    const before = getConnectionDirection(A, far)!;
-    await connectAcrossMachines('a', `z@${FAR}`);
-    expect(getConnectionDirection(A, far)).toEqual(before);
-    await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true });
-    expect(getConnectionDirection(A, far)).toEqual(before);
-    expect(getConnectionDirection(far, A)).toMatchObject({ disabledTools: ['clear_agent', 'compact_agent'], enabledTools: ['wake_agent'], link: expect.anything() });
-  });
-
-  it('remote two-way promotion retains both saved switch maps and commits both links before notifying', async () => {
-    await setConnectionTools(A, far, ['send_message', 'future_denied'], ['future_enabled']);
-    await setConnectionTools(far, A, ['wake_agent'], []);
-    const before = [getConnectionDirection(A, far)!, getConnectionDirection(far, A)!];
-    markBindingRemovedByUser('a', `z@${FAR}`);
-    const observations: boolean[][] = [];
-    const unsubscribe = onConnectionGrantsChanged(() => observations.push([
-      !!getConnectionDirection(A, far)?.link, !!getConnectionDirection(far, A)?.link,
-    ]));
-    const rename = fs.promises.rename;
-    const writes: unknown[] = [];
-    const observe = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === grantsPath()) writes.push(JSON.parse(fs.readFileSync(String(from), 'utf-8')));
-      return rename(from, to);
-    });
-    try {
-      await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true });
-      expect.soft([getConnectionDirection(A, far), getConnectionDirection(far, A)].map((d) => ({
-        disabledTools: d?.disabledTools, enabledTools: d?.enabledTools,
-      }))).toEqual(before.map((d) => ({ disabledTools: d.disabledTools, enabledTools: d.enabledTools })));
-      expect.soft(writes).toHaveLength(1);
-      expect.soft(writes[0]).toMatchObject({
-        directions: expect.arrayContaining([
-          expect.objectContaining({ from: A, to: far, link: expect.anything() }),
-          expect.objectContaining({ from: far, to: A, link: expect.anything() }),
-        ]),
-      });
-      expect.soft(observations).toEqual([[true, true], [true, true]]);
-      expect.soft(isBindingRemovedByUser('a', `z@${FAR}`)).toBe(true);
-    } finally {
-      observe.mockRestore();
-      unsubscribe();
-    }
-  });
-
-  it('remote two-way persistence failure cannot expose a half-link, overwrite switches or clear a removal', async () => {
-    await setConnectionTools(A, far, ['send_file', 'future_denied'], ['future_enabled']);
-    await setConnectionTools(far, A, ['send_message'], []);
-    markBindingRemovedByUser('a', `z@${FAR}`);
-    const before = [getConnectionDirection(A, far), getConnectionDirection(far, A)];
-    const bytes = savedGrants();
-    const observations: boolean[][] = [];
-    const unsubscribe = onConnectionGrantsChanged(() => observations.push([
-      !!getConnectionDirection(A, far)?.link, !!getConnectionDirection(far, A)?.link,
-    ]));
-    const rename = fs.promises.rename;
-    const fault = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === grantsPath()) {
-        const next = JSON.parse(fs.readFileSync(String(from), 'utf-8')) as { directions: Array<{ from: { machineId?: string }; disabledTools: string[]; link?: unknown }> };
-        const reverse = next.directions.find((d) => d.from.machineId === FAR);
-        if (reverse?.link || reverse?.disabledTools.join(',') !== 'send_message') throw new Error('ENOSPC: injected reverse-link failure');
-      }
-      return rename(from, to);
-    });
-    try {
-      await expect(connectAcrossMachines('a', `z@${FAR}`, { twoWay: true })).rejects.toThrow('ENOSPC');
-      expect.soft([getConnectionDirection(A, far), getConnectionDirection(far, A)]).toEqual(before);
-      expect.soft(savedGrants()).toBe(bytes);
-      expect.soft(observations).toEqual([]);
-      expect.soft(isBindingRemovedByUser('a', `z@${FAR}`)).toBe(true);
-      expect.soft(toolsOf('a', `z@${FAR}`)).toBeUndefined();
-    } finally {
-      fault.mockRestore();
-      unsubscribe();
-    }
-  });
-
   it('deleting an agent turns its links with other machines off rather than dropping them, so they hear', async () => {
-    await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true });
+    await linkConnectionDirections([{ from: A, to: far }, { from: far, to: A }]);
+    await rebuildPersistedBindings();
     await setConnectionTools(A, B, []);
     await forgetConnectionAgent('a');
     expect(getConnectionDirection(A, far)).toMatchObject({ disabledTools: expect.any(Array) });

@@ -1,7 +1,7 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type { AnnexAgentUpdate } from '../shared/mobile-control';
-import type { AnnexDevice, AnnexNetworkMemberListing, AnnexPeerListing } from '../shared/types';
+import type { AnnexDevice, AnnexPeerListing } from '../shared/types';
 
 export const annex = {
   annex: {
@@ -55,9 +55,6 @@ export const annex = {
   /** Renames a network member everywhere; false for a device that isn't a member (#3067). */
   renameDevice: (fingerprint: string, name: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.ANNEX.RENAME_DEVICE, fingerprint, name),
-  /** Devices heard from on the Annex Network channel (#3060). */
-  listNetworkMembers: (): Promise<AnnexNetworkMemberListing[]> =>
-    ipcRenderer.invoke(IPC.ANNEX.LIST_NETWORK_MEMBERS),
   /** Removes a device and ends its connections, whichever way it's paired. */
   removeDevice: (fingerprint: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.ANNEX.REMOVE_DEVICE, fingerprint),
@@ -70,8 +67,6 @@ export const annex = {
     ipcRenderer.invoke(IPC.ANNEX.LIST_PEERS),
   removePeer: (fingerprint: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.ANNEX.REMOVE_PEER, fingerprint),
-  removeAllPeers: () =>
-    ipcRenderer.invoke(IPC.ANNEX.REMOVE_ALL_PEERS),
   unlockPairing: () =>
     ipcRenderer.invoke(IPC.ANNEX.UNLOCK_PAIRING),
   onPeersChanged: (callback: (peers: AnnexPeerListing[]) => void) => {
