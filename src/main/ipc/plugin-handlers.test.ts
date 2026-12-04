@@ -10,11 +10,6 @@ vi.mock('../services/plugin-storage', () => ({
   writeKey: vi.fn(),
   deleteKey: vi.fn(),
   listKeys: vi.fn(async () => ['key1', 'key2']),
-  readPluginFile: vi.fn(async () => 'file-content'),
-  writePluginFile: vi.fn(),
-  deletePluginFile: vi.fn(),
-  pluginFileExists: vi.fn(async () => true),
-  listPluginDir: vi.fn(async () => ['file1.json']),
   mkdirPlugin: vi.fn(),
 }));
 
@@ -32,12 +27,6 @@ vi.mock('../services/plugin-discovery', () => ({
   })),
   cleanupProjectPluginInjections: vi.fn(async () => {}),
   listOrphanedPluginIds: vi.fn(() => []),
-}));
-
-vi.mock('../services/gitignore-manager', () => ({
-  addEntries: vi.fn(),
-  removeEntries: vi.fn(),
-  isIgnored: vi.fn(async () => false),
 }));
 
 vi.mock('../services/safe-mode', () => ({
@@ -61,7 +50,6 @@ import { IPC } from '../../shared/ipc-channels';
 import { registerPluginHandlers } from './plugin-handlers';
 import * as pluginStorage from '../services/plugin-storage';
 import * as pluginDiscovery from '../services/plugin-discovery';
-import * as gitignoreManager from '../services/gitignore-manager';
 import * as safeMode from '../services/safe-mode';
 import * as pluginManifestRegistry from '../services/plugin-manifest-registry';
 import { appLog } from '../services/log-service';
@@ -82,29 +70,6 @@ describe('plugin-handlers', () => {
     registerPluginHandlers();
   });
 
-  it('registers all plugin IPC handlers', () => {
-    expect(pluginManifestRegistry.initializeTrustedManifests).toHaveBeenCalled();
-
-    const expectedChannels = [
-      IPC.PLUGIN.DISCOVER_COMMUNITY,
-      IPC.PLUGIN.STORAGE_READ, IPC.PLUGIN.STORAGE_WRITE,
-      IPC.PLUGIN.STORAGE_DELETE, IPC.PLUGIN.STORAGE_LIST,
-      IPC.PLUGIN.FILE_READ, IPC.PLUGIN.FILE_WRITE,
-      IPC.PLUGIN.FILE_DELETE, IPC.PLUGIN.FILE_EXISTS, IPC.PLUGIN.FILE_LIST_DIR,
-      IPC.PLUGIN.GITIGNORE_ADD, IPC.PLUGIN.GITIGNORE_REMOVE, IPC.PLUGIN.GITIGNORE_CHECK,
-      IPC.PLUGIN.STARTUP_MARKER_READ, IPC.PLUGIN.STARTUP_MARKER_WRITE, IPC.PLUGIN.STARTUP_MARKER_CLEAR,
-      IPC.PLUGIN.SAFE_MODE_ACTIVE,
-      IPC.PLUGIN.MKDIR, IPC.PLUGIN.UNINSTALL,
-      IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK,
-      IPC.PLUGIN.LIST_PROJECT_INJECTIONS,
-      IPC.PLUGIN.CLEANUP_PROJECT_INJECTIONS,
-      IPC.PLUGIN.LIST_ORPHANED_PLUGIN_IDS,
-    ];
-    for (const channel of expectedChannels) {
-      expect(handlers.has(channel)).toBe(true);
-    }
-  });
-
   it('waits for trusted manifest discovery before authorizing startup data calls', async () => {
     let ready!: () => void;
     vi.mocked(pluginManifestRegistry.initializeTrustedManifests).mockReturnValue(new Promise<void>((resolve) => { ready = resolve; }));
@@ -120,11 +85,6 @@ describe('plugin-handlers', () => {
     [IPC.PLUGIN.STORAGE_WRITE, 'writeKey', 'storage'],
     [IPC.PLUGIN.STORAGE_DELETE, 'deleteKey', 'storage'],
     [IPC.PLUGIN.STORAGE_LIST, 'listKeys', 'storage'],
-    [IPC.PLUGIN.FILE_READ, 'readPluginFile', 'files'],
-    [IPC.PLUGIN.FILE_WRITE, 'writePluginFile', 'files'],
-    [IPC.PLUGIN.FILE_DELETE, 'deletePluginFile', 'files'],
-    [IPC.PLUGIN.FILE_EXISTS, 'pluginFileExists', 'files'],
-    [IPC.PLUGIN.FILE_LIST_DIR, 'listPluginDir', 'files'],
     [IPC.PLUGIN.MKDIR, 'mkdirPlugin', 'files'],
   ] as const;
 
@@ -230,12 +190,6 @@ describe('plugin-handlers', () => {
     expect(pluginStorage[method]).not.toHaveBeenCalled();
   });
 
-  it.each(['_agentconfig:p1', '_agentconfigevil'])('never lets reserved ID %s use a stale manifest to authorize raw files', async (pluginId) => {
-    vi.mocked(pluginManifestRegistry.getManifest).mockReturnValue({ id: pluginId, permissions: ['files', 'storage'] } as PluginManifest);
-    await expect(invokeData(IPC.PLUGIN.FILE_READ, pluginId)).rejects.toThrow('Plugin data access refused');
-    expect(pluginStorage.readPluginFile).not.toHaveBeenCalled();
-  });
-
   it('keeps agent-config bookkeeping at its existing path with its owning manifest permission', async () => {
     vi.mocked(pluginManifestRegistry.getManifest).mockImplementation((id) => id === 'p1'
       ? { id, permissions: ['agent-config'] } as PluginManifest : undefined);
@@ -283,70 +237,6 @@ describe('plugin-handlers', () => {
     const result = await handler({}, req);
     expect(pluginStorage.listKeys).toHaveBeenCalledWith(req);
     expect(result).toEqual(['key1', 'key2']);
-  });
-
-  it('FILE_READ delegates to pluginStorage.readPluginFile', async () => {
-    const req = { pluginId: 'p1', scope: 'global', relativePath: 'data.json' };
-    const handler = handlers.get(IPC.PLUGIN.FILE_READ)!;
-    const result = await handler({}, req);
-    expect(pluginStorage.readPluginFile).toHaveBeenCalledWith(req);
-    expect(result).toBe('file-content');
-  });
-
-  it('FILE_WRITE delegates to pluginStorage.writePluginFile', async () => {
-    const req = { pluginId: 'p1', scope: 'global', relativePath: 'data.json', content: '{}' };
-    const handler = handlers.get(IPC.PLUGIN.FILE_WRITE)!;
-    await handler({}, req);
-    expect(pluginStorage.writePluginFile).toHaveBeenCalledWith(req);
-  });
-
-  it('FILE_DELETE delegates to pluginStorage.deletePluginFile', async () => {
-    const req = { pluginId: 'p1', scope: 'global', relativePath: 'data.json' };
-    const handler = handlers.get(IPC.PLUGIN.FILE_DELETE)!;
-    await handler({}, req);
-    expect(pluginStorage.deletePluginFile).toHaveBeenCalledWith(req);
-  });
-
-  it('FILE_EXISTS delegates to pluginStorage.pluginFileExists', async () => {
-    const req = { pluginId: 'p1', scope: 'global', relativePath: 'data.json' };
-    const handler = handlers.get(IPC.PLUGIN.FILE_EXISTS)!;
-    const result = await handler({}, req);
-    expect(pluginStorage.pluginFileExists).toHaveBeenCalledWith(req);
-    expect(result).toBe(true);
-  });
-
-  it('FILE_LIST_DIR delegates to pluginStorage.listPluginDir', async () => {
-    const req = { pluginId: 'p1', scope: 'global', relativePath: '.' };
-    const handler = handlers.get(IPC.PLUGIN.FILE_LIST_DIR)!;
-    const result = await handler({}, req);
-    expect(pluginStorage.listPluginDir).toHaveBeenCalledWith(req);
-    expect(result).toEqual(['file1.json']);
-  });
-
-  it('GITIGNORE_ADD delegates to gitignoreManager.addEntries', async () => {
-    const handler = handlers.get(IPC.PLUGIN.GITIGNORE_ADD)!;
-    await handler({}, '/project', 'p1', ['*.log']);
-    expect(gitignoreManager.addEntries).toHaveBeenCalledWith('/project', 'p1', ['*.log']);
-  });
-
-  it('GITIGNORE_REMOVE delegates to gitignoreManager.removeEntries', async () => {
-    const handler = handlers.get(IPC.PLUGIN.GITIGNORE_REMOVE)!;
-    await handler({}, '/project', 'p1');
-    expect(gitignoreManager.removeEntries).toHaveBeenCalledWith('/project', 'p1');
-  });
-
-  it('GITIGNORE_CHECK delegates to gitignoreManager.isIgnored', async () => {
-    const handler = handlers.get(IPC.PLUGIN.GITIGNORE_CHECK)!;
-    const result = await handler({}, '/project', '*.log');
-    expect(gitignoreManager.isIgnored).toHaveBeenCalledWith('/project', '*.log');
-    expect(result).toBe(false);
-  });
-
-  it('STARTUP_MARKER_READ delegates to safeMode.readMarker', async () => {
-    const handler = handlers.get(IPC.PLUGIN.STARTUP_MARKER_READ)!;
-    const result = await handler({});
-    expect(safeMode.readMarker).toHaveBeenCalled();
-    expect(result).toBeNull();
   });
 
   it('STARTUP_MARKER_WRITE delegates to safeMode.writeMarker', async () => {

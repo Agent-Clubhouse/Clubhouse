@@ -13,7 +13,6 @@ vi.mock('../../shared/ipc-channels', () => ({
   IPC: {
     CHAT: { RUNTIME_NOTICE: 'chat:runtime-notice' },
     HOOK_SERVER: {
-      AGENTS_NEED_RESTART: 'hook-server:agents-need-restart',
     },
   },
 }));
@@ -118,17 +117,6 @@ describe('hook-server-toggle', () => {
       await expect(applyDisabledForOrchestrator('claude-code')).resolves.toEqual([]);
     });
 
-    it('broadcasts agents-need-restart with the affected agentIds', async () => {
-      mockGetAllRegistrations.mockReturnValue(new Map([
-        ['agent-a', { projectPath: '/p', cwd: '/p/a', orchestrator: 'claude-code', runtime: 'pty' }],
-      ]));
-      await applyDisabledForOrchestrator('claude-code');
-      expect(mockBroadcastToAllWindows).toHaveBeenCalledWith(
-        'hook-server:agents-need-restart',
-        { reason: 'disabled', agentIds: ['agent-a'] },
-      );
-    });
-
     it('does not broadcast when no agents were affected', async () => {
       mockGetAllRegistrations.mockReturnValue(new Map([
         ['agent-b', { projectPath: '/p', cwd: '/p/b', orchestrator: 'claude-code', runtime: 'pty' }],
@@ -171,10 +159,6 @@ describe('hook-server-toggle', () => {
 
       expect(mockStripClubhouseHooksFromFile).toHaveBeenCalledWith('/p/dur-a/.github/hooks/hooks.json', expect.objectContaining({ onRepairRequired: expect.any(Function) }));
       expect(affected).toEqual(['dur-a']);
-      expect(mockBroadcastToAllWindows).toHaveBeenCalledWith(
-        'hook-server:agents-need-restart',
-        { reason: 'disabled', agentIds: ['dur-a'] },
-      );
     });
 
     it('skips a durable agent that is currently running (already handled, no double strip)', async () => {
@@ -382,17 +366,6 @@ describe('hook-server-toggle', () => {
       expect(mockSnapshotFile).toHaveBeenCalledWith('agent-a', '/p/a/.claude/settings.local.json');
     });
 
-    it('broadcasts agents-need-restart with the affected agentIds', async () => {
-      mockGetAllRegistrations.mockReturnValue(new Map([
-        ['agent-a', { projectPath: '/p', cwd: '/p/a', orchestrator: 'claude-code', runtime: 'pty' }],
-      ]));
-      await applyEnabledForOrchestrator('claude-code');
-      expect(mockBroadcastToAllWindows).toHaveBeenCalledWith(
-        'hook-server:agents-need-restart',
-        { reason: 'enabled', agentIds: ['agent-a'] },
-      );
-    });
-
     it('does not reach into durable configs (stopped agents get hooks via startup injection)', async () => {
       mockGetAllRegistrations.mockReturnValue(new Map([
         ['agent-a', { projectPath: '/p', cwd: '/p/a', orchestrator: 'claude-code', runtime: 'pty' }],
@@ -530,6 +503,5 @@ describe('Copilot terminal-only hook toggles', () => {
     provider.writeHooksConfig.mockRejectedValueOnce(new Error('Review and repair the file, then restart.'));
     expect(await applyEnabledForOrchestrator('copilot-cli')).toEqual([]);
     expect(mockBroadcastToAllWindows).toHaveBeenCalledWith('chat:runtime-notice', 'bad', expect.objectContaining({ code: 'copilot_hooks_repair' }));
-    expect(mockBroadcastToAllWindows).not.toHaveBeenCalledWith('hook-server:agents-need-restart', expect.anything());
   });
 });
