@@ -3,7 +3,6 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { IPC } from '../../shared/ipc-channels';
 import type {
-  PluginFileRequest,
   PluginPermission,
   PluginStorageDeleteRequest,
   PluginStorageListRequest,
@@ -12,7 +11,6 @@ import type {
 } from '../../shared/plugin-types';
 import * as pluginStorage from '../services/plugin-storage';
 import * as pluginDiscovery from '../services/plugin-discovery';
-import * as gitignoreManager from '../services/gitignore-manager';
 import * as safeMode from '../services/safe-mode';
 import * as pluginManifestRegistry from '../services/plugin-manifest-registry';
 import { appLog } from '../services/log-service';
@@ -138,91 +136,6 @@ export function registerPluginHandlers(): void {
     assertPluginDataAccess(req, 'storage', 'list');
     return pluginStorage.listKeys(req);
   }));
-
-  // ── File Storage ─────────────────────────────────────────────────────
-  ipcMain.handle(IPC.PLUGIN.FILE_READ, withValidatedArgs([objectArg<PluginFileRequest>({
-    validate: (req, argName) => {
-      stringArg()(req.pluginId, `${argName}.pluginId`);
-      pluginScopeArg(req.scope, `${argName}.scope`);
-      stringArg()(req.relativePath, `${argName}.relativePath`);
-      optional(stringArg())(req.projectPath, `${argName}.projectPath`);
-    },
-  })], async (_event, req) => {
-    await manifestsReady;
-    assertPluginDataAccess(req, 'files', 'read');
-    return pluginStorage.readPluginFile(req);
-  }));
-
-  ipcMain.handle(IPC.PLUGIN.FILE_WRITE, withValidatedArgs([objectArg<PluginFileRequest & { content: string }>({
-    validate: (req, argName) => {
-      stringArg()(req.pluginId, `${argName}.pluginId`);
-      pluginScopeArg(req.scope, `${argName}.scope`);
-      stringArg()(req.relativePath, `${argName}.relativePath`);
-      stringArg({ minLength: 0 })(req.content, `${argName}.content`);
-      optional(stringArg())(req.projectPath, `${argName}.projectPath`);
-    },
-  })], async (_event, req) => {
-    await manifestsReady;
-    assertPluginDataAccess(req, 'files', 'write');
-    await pluginStorage.writePluginFile(req);
-  }));
-
-  ipcMain.handle(IPC.PLUGIN.FILE_DELETE, withValidatedArgs([objectArg<PluginFileRequest>({
-    validate: (req, argName) => {
-      stringArg()(req.pluginId, `${argName}.pluginId`);
-      pluginScopeArg(req.scope, `${argName}.scope`);
-      stringArg()(req.relativePath, `${argName}.relativePath`);
-      optional(stringArg())(req.projectPath, `${argName}.projectPath`);
-    },
-  })], async (_event, req) => {
-    await manifestsReady;
-    assertPluginDataAccess(req, 'files', 'delete');
-    await pluginStorage.deletePluginFile(req);
-  }));
-
-  ipcMain.handle(IPC.PLUGIN.FILE_EXISTS, withValidatedArgs([objectArg<PluginFileRequest>({
-    validate: (req, argName) => {
-      stringArg()(req.pluginId, `${argName}.pluginId`);
-      pluginScopeArg(req.scope, `${argName}.scope`);
-      stringArg()(req.relativePath, `${argName}.relativePath`);
-      optional(stringArg())(req.projectPath, `${argName}.projectPath`);
-    },
-  })], async (_event, req) => {
-    await manifestsReady;
-    assertPluginDataAccess(req, 'files', 'exists');
-    return pluginStorage.pluginFileExists(req);
-  }));
-
-  ipcMain.handle(IPC.PLUGIN.FILE_LIST_DIR, withValidatedArgs([objectArg<PluginFileRequest>({
-    validate: (req, argName) => {
-      stringArg()(req.pluginId, `${argName}.pluginId`);
-      pluginScopeArg(req.scope, `${argName}.scope`);
-      stringArg()(req.relativePath, `${argName}.relativePath`);
-      optional(stringArg())(req.projectPath, `${argName}.projectPath`);
-    },
-  })], async (_event, req) => {
-    await manifestsReady;
-    assertPluginDataAccess(req, 'files', 'list');
-    return pluginStorage.listPluginDir(req);
-  }));
-
-  // ── Gitignore ────────────────────────────────────────────────────────
-  ipcMain.handle(IPC.PLUGIN.GITIGNORE_ADD, withValidatedArgs([stringArg(), stringArg(), arrayArg(stringArg())], async (_event, projectPath: string, pluginId: string, patterns: string[]) => {
-    return gitignoreManager.addEntries(projectPath, pluginId, patterns);
-  }));
-
-  ipcMain.handle(IPC.PLUGIN.GITIGNORE_REMOVE, withValidatedArgs([stringArg(), stringArg()], async (_event, projectPath: string, pluginId: string) => {
-    return gitignoreManager.removeEntries(projectPath, pluginId);
-  }));
-
-  ipcMain.handle(IPC.PLUGIN.GITIGNORE_CHECK, withValidatedArgs([stringArg(), stringArg()], async (_event, projectPath: string, pattern: string) => {
-    return gitignoreManager.isIgnored(projectPath, pattern);
-  }));
-
-  // ── Safe Mode / Startup Marker ───────────────────────────────────────
-  ipcMain.handle(IPC.PLUGIN.STARTUP_MARKER_READ, () => {
-    return safeMode.readMarker();
-  });
 
   ipcMain.handle(IPC.PLUGIN.STARTUP_MARKER_WRITE, withValidatedArgs([arrayArg(stringArg())], (_event, enabledPlugins: string[]) => {
     safeMode.writeMarker(enabledPlugins);

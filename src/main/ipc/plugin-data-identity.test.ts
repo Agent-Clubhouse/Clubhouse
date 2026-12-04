@@ -68,7 +68,7 @@ describe('real disk discovery/refresh to plugin data IPC', () => {
     expect(await invoke(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK, 'fixture')).toBeNull();
     expect(registry.getManifest('fixture')).toBeUndefined();
     await expect(invoke(IPC.PLUGIN.STORAGE_READ, { pluginId: 'fixture', scope: 'global', key: 'private' })).rejects.toThrow('Plugin data access refused');
-    await expect(invoke(IPC.PLUGIN.FILE_READ, { pluginId: 'fixture', scope: 'global', relativePath: 'kv/private.json' })).rejects.toThrow('Plugin data access refused');
+    await expect(invoke(IPC.PLUGIN.STORAGE_READ, { pluginId: 'fixture', scope: 'global', key: 'private' })).rejects.toThrow('Plugin data access refused');
   });
 
   it('uses the persisted external switch when enabling and disabling support without a restart', async () => {
@@ -90,7 +90,7 @@ describe('real disk discovery/refresh to plugin data IPC', () => {
     expect(registry.getManifest(id)).toBeUndefined();
     expect(await invoke(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK, id)).toBeNull();
     expect(registry.getManifest(id)).toBeUndefined();
-    await expect(invoke(IPC.PLUGIN.FILE_READ, { pluginId: id, scope: 'global', relativePath: 'kv/private.json' })).rejects.toThrow('Plugin data access refused');
+    await expect(invoke(IPC.PLUGIN.STORAGE_READ, { pluginId: id, scope: 'global', key: 'private' })).rejects.toThrow('Plugin data access refused');
     expect(await fs.readFile(path.join(home, '.clubhouse', 'plugin-data', '_system', 'kv', 'private.json'), 'utf-8')).toBe('"private-value"');
   });
 
@@ -107,10 +107,10 @@ describe('real disk discovery/refresh to plugin data IPC', () => {
     await writeManifest(manifest('fixture'));
     await boot(true);
     await invoke(IPC.PLUGIN.STORAGE_WRITE, { pluginId: 'fixture', scope: 'global', key: 'saved', value: 'retained' });
-    expect(await invoke(IPC.PLUGIN.FILE_READ, { pluginId: 'fixture', scope: 'global', relativePath: 'kv/saved.json' })).toBe('"retained"');
-    await writeManifest(manifest('fixture', ['storage']));
+    expect(await invoke(IPC.PLUGIN.STORAGE_READ, { pluginId: 'fixture', scope: 'global', key: 'saved' })).toBe('retained');
+    await writeManifest(manifest('fixture', ['files']));
     await invoke(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK, 'fixture');
-    await expect(invoke(IPC.PLUGIN.FILE_READ, { pluginId: 'fixture', scope: 'global', relativePath: 'kv/saved.json' })).rejects.toThrow('Plugin data access refused');
+    await expect(invoke(IPC.PLUGIN.STORAGE_READ, { pluginId: 'fixture', scope: 'global', key: 'saved' })).rejects.toThrow('Plugin data access refused');
     await writeManifest({ id: 'fixture', permissions: ['storage', 'files'] });
     await invoke(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK, 'fixture');
     expect(registry.getManifest('fixture')).toBeUndefined();
