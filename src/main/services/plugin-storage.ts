@@ -6,7 +6,6 @@ import type {
   PluginStorageWriteRequest,
   PluginStorageDeleteRequest,
   PluginStorageListRequest,
-  PluginFileRequest,
 } from '../../shared/plugin-types';
 import { appLog } from './log-service';
 import { persist } from '../telemetry/persist';
@@ -236,58 +235,6 @@ export async function listKeys(req: PluginStorageListRequest): Promise<string[]>
     return entries
       .filter((f) => f.endsWith('.json'))
       .map((f) => f.slice(0, -5));
-  } catch {
-    return [];
-  }
-}
-
-// ── Raw File Operations ────────────────────────────────────────────────
-
-export async function readPluginFile(req: PluginFileRequest): Promise<string> {
-  const base = getStorageDir(req.pluginId, req.scope, req.projectPath);
-  await assertSafePath(base, req.relativePath);
-  const filePath = path.join(base, req.relativePath);
-  return fs.readFile(filePath, 'utf-8');
-}
-
-export async function writePluginFile(req: PluginFileRequest & { content: string }): Promise<void> {
-  const base = getStorageDir(req.pluginId, req.scope, req.projectPath);
-  await assertSafePath(base, req.relativePath);
-  const filePath = path.join(base, req.relativePath);
-  await ensureDir(path.dirname(filePath));
-  await fs.writeFile(filePath, req.content, 'utf-8');
-}
-
-export async function deletePluginFile(req: PluginFileRequest): Promise<void> {
-  const base = getStorageDir(req.pluginId, req.scope, req.projectPath);
-  await assertSafePath(base, req.relativePath);
-  const filePath = path.join(base, req.relativePath);
-  try {
-    await fs.unlink(filePath);
-  } catch {
-    // File doesn't exist
-  }
-}
-
-export async function pluginFileExists(req: PluginFileRequest): Promise<boolean> {
-  const base = getStorageDir(req.pluginId, req.scope, req.projectPath);
-  await assertSafePath(base, req.relativePath);
-  const filePath = path.join(base, req.relativePath);
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function listPluginDir(req: PluginFileRequest): Promise<Array<{ name: string; isDirectory: boolean }>> {
-  const base = getStorageDir(req.pluginId, req.scope, req.projectPath);
-  await assertSafePath(base, req.relativePath);
-  const dirPath = path.join(base, req.relativePath);
-  try {
-    const entries = await fs.readdir(dirPath, { withFileTypes: true });
-    return entries.map((e) => ({ name: e.name, isDirectory: e.isDirectory() }));
   } catch {
     return [];
   }

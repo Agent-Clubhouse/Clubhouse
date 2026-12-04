@@ -1,21 +1,21 @@
 import { randomUUID } from 'crypto';
 import type { StreamJsonEvent } from './jsonl-parser';
 import type { SessionEvent, SessionSummary, SessionTranscriptPage } from '../../shared/session-types';
+import { tokenCount } from '../../shared/provider-usage';
 
 type EventUsage = NonNullable<SessionEvent['usage']>;
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
-const reported = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
 
 /** A message's usage as the transcript reported it. A field the transcript left out stays absent: it is not zero. */
 function readEventUsage(raw: unknown): EventUsage | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const u = raw as Record<string, unknown>;
   const usage: EventUsage = {
-    inputTokens: reported(u.input_tokens),
-    outputTokens: reported(u.output_tokens),
-    cacheReadTokens: reported(u.cache_read_input_tokens),
-    cacheWriteTokens: reported(u.cache_creation_input_tokens),
+    inputTokens: tokenCount(u.input_tokens),
+    outputTokens: tokenCount(u.output_tokens),
+    cacheReadTokens: tokenCount(u.cache_read_input_tokens),
+    cacheWriteTokens: tokenCount(u.cache_creation_input_tokens),
   };
   for (const key of Object.keys(usage) as Array<keyof EventUsage>) if (usage[key] === undefined) delete usage[key];
   return Object.keys(usage).length > 0 ? usage : undefined;

@@ -288,6 +288,8 @@ interface CacheEntry {
   acceptedSnapshot?: Map<string, DurableAgentConfig>;
   /** Filesystem identity of the project directory (see projectIdentity). */
   identity?: string;
+  /** Loaded when neither agents.json nor its backup was there; until a write, its empty list proves nothing (#4350). */
+  unfiled?: boolean;
 }
 
 /** Track acceptance, including explicit same-value local saves. Retirement never infers ownership from values. */
@@ -741,7 +743,7 @@ async function readConfigFileIfPresent(filePath: string, uncertain?: () => void)
 const chatTipUncertainProjects = new Set<string>();
 export function isChatTipAgentReadUncertain(): boolean { return chatTipUncertainProjects.size > 0; }
 
-async function readAgentsFromDisk(projectPath: string): Promise<{ agents: DurableAgentConfig[]; uncertain: boolean }> {
+async function readAgentsFromDisk(projectPath: string): Promise<{ agents: DurableAgentConfig[]; uncertain: boolean; unfiled?: boolean }> {
   const configPath = agentsConfigPath(projectPath);
   const backupPath = agentsBackupPath(projectPath);
 
@@ -809,7 +811,7 @@ async function readAgentsFromDisk(projectPath: string): Promise<{ agents: Durabl
 
   if (!agents) {
     appLog('core:agent-config', 'info', 'No agent configs found on disk', { meta: { projectPath } });
-    return { agents: [], uncertain };
+    return { agents: [], uncertain, unfiled: true };
   }
 
   // Validate loaded configs
@@ -1456,6 +1458,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
       flushFailures: 0,
       flushBarriers: 0,
       identity,
+      ...(disk.unfiled && { unfiled: true }),
     };
     configCache.set(projectPath, entry);
     if (disk.uncertain) chatTipUncertainProjects.add(projectPath);
@@ -1745,6 +1748,15 @@ export async function listDurable(projectPath: string): Promise<DurableAgentConf
   const agents = [...await peekDurableConfigs(projectPath)];
   ensureConfigWatcher(projectPath); // Watching for changes is read-only; loading/repair is not.
   return agents;
+}
+
+/** listDurable, also saying whether an agent it doesn't list is really gone (#4350). */
+export async function listDurableChecked(projectPath: string): Promise<{ agents: readonly DurableAgentConfig[]; source: DurableSource }> {
+  await projectInitializations.get(projectPath)?.catch(() => {});
+  const { agents, source } = await inspectDurableConfigs(projectPath);
+  if (source === 'uncertain') chatTipUncertainProjects.add(projectPath);
+  ensureConfigWatcher(projectPath);
+  return { agents: [...agents], source };
 }
 
 /**
@@ -2211,13 +2223,30 @@ export async function peekDurableConfigs(projectPath: string): Promise<readonly 
 export async function peekDurableConfigsChecked(
   projectPath: string, options: { strict?: boolean } = {},
 ): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean }> {
+  const { agents, readable } = await inspectDurableConfigs(projectPath, options);
+  return { agents, readable };
+}
+
+/**
+ * Where a checked read's agents came from. 'cache' and 'primary' are complete:
+ * an agent they don't list is gone. 'none' is a readable folder with no agents
+ * file. 'uncertain' covers everything else, such as an unreadable folder, the
+ * backup, or a primary with rows that can't be used.
+ */
+export type DurableSource = 'cache' | 'primary' | 'none' | 'uncertain';
+
+async function inspectDurableConfigs(
+  projectPath: string, options: { strict?: boolean } = {},
+): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean; source: DurableSource }> {
   const entry = configCache.get(projectPath);
-  if (entry && !options.strict) return { agents: entry.agents, readable: true };
+  if (entry && !options.strict) {
+    return { agents: entry.agents, readable: true, source: entry.unfiled && entry.revision === 0 ? 'none' : 'cache' };
+  }
   try {
-    if (!(await fsp.stat(projectPath)).isDirectory()) return { agents: [], readable: false };
+    if (!(await fsp.stat(projectPath)).isDirectory()) return { agents: [], readable: false, source: 'uncertain' };
   } catch {
     // telemetry-exempt: the caller is told the project couldn't be read
-    return { agents: [], readable: false };
+    return { agents: [], readable: false, source: 'uncertain' };
   }
   let present = false;
   const primary = agentsConfigPath(projectPath);
@@ -2229,17 +2258,17 @@ export async function peekDurableConfigsChecked(
       // telemetry-exempt: no file is no agents; any other error means it couldn't be read, which the caller is told
       const missing = options.strict ? (err as NodeJS.ErrnoException)?.code === 'ENOENT' : isMissingFileError(err);
       if (!missing) {
-        if (options.strict) return { agents: [], readable: false };
+        if (options.strict) return { agents: [], readable: false, source: 'uncertain' };
         present = true;
       }
       continue;
     }
     present = true;
-    if (options.strict && file !== primary) return { agents: [], readable: false };
+    if (options.strict && file !== primary) return { agents: [], readable: false, source: 'uncertain' };
     try {
       const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) {
-        if (options.strict) return { agents: [], readable: false };
+        if (options.strict) return { agents: [], readable: false, source: 'uncertain' };
         continue;
       }
       const valid = parsed.filter(isAgentRecord);
@@ -2247,15 +2276,17 @@ export async function peekDurableConfigsChecked(
         || valid.some((agent) => typeof agent.name !== 'string')
         || validateAgentConfigs(valid).some((issue) => issue.severity === 'error')
         || normalizeHelperFields(valid.map((agent) => ({ ...agent }))) > 0)) {
-        return { agents: [], readable: false };
+        return { agents: [], readable: false, source: 'uncertain' };
       }
-      if (valid.length > 0 || parsed.length === 0) return { agents: valid, readable: true };
+      if (valid.length > 0 || parsed.length === 0) {
+        return { agents: valid, readable: true, source: file === primary && valid.length === parsed.length ? 'primary' : 'uncertain' };
+      }
     } catch {
       // telemetry-exempt: a file that doesn't parse; the caller is told it couldn't be read
-      if (options.strict) return { agents: [], readable: false };
+      if (options.strict) return { agents: [], readable: false, source: 'uncertain' };
     }
   }
-  return { agents: [], readable: !present };
+  return { agents: [], readable: !present, source: present ? 'uncertain' : 'none' };
 }
 
 /** What the catalog said about a saved context choice, checked before an update touches the agent. */

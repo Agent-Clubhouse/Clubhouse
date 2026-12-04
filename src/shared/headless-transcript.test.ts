@@ -150,7 +150,7 @@ describe('summarizeHeadlessTranscript', () => {
     expect(outputOnly).not.toHaveProperty('inputTokens');
     // A per-message figure for one side and none for the other: the other stays absent.
     const cacheOnly = summarizeHeadlessTranscript([{ type: 'assistant', message: { id: 'm', usage: { cache_read_input_tokens: 7 } } }]);
-    expect(cacheOnly).toMatchObject({ inputTokens: 7 });
+    expect(cacheOnly).not.toHaveProperty('inputTokens');
     expect(cacheOnly).not.toHaveProperty('outputTokens');
   });
 

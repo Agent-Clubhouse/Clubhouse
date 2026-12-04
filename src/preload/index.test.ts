@@ -41,7 +41,6 @@ import { plugin } from './plugin';
 import { marketplace } from './marketplace';
 import { file } from './file';
 import { agentSettings } from './agentSettings';
-import { skillBundle } from './skillBundle';
 import { managedAgents } from './managedAgents';
 import { legacyDefaults } from './legacyDefaults';
 import { pty } from './pty';
@@ -56,6 +55,18 @@ describe('preload IPC bridge', () => {
     invoke.mockClear();
     send.mockClear();
     invoke.mockResolvedValue('bridge-result');
+  });
+
+  it('keeps Annex discovery and E2E network helpers on the composed bridge (#4540)', async () => {
+    expect(typeof api.annexClient.getSatellites).toBe('function');
+    await api.annexClient.getSatellites();
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:get-satellites');
+    await api.annex.listNetworkMembers();
+    expect(invoke).toHaveBeenLastCalledWith('annex:list-network-members');
+    await api.annex.removeAllPeers();
+    expect(invoke).toHaveBeenLastCalledWith('annex:remove-all-peers');
+    await api.mcpBinding.connectAcrossMachines('agent', 'other@host', { twoWay: false });
+    expect(invoke).toHaveBeenLastCalledWith('mcp-binding:connect-across-machines', 'agent', 'other@host', { twoWay: false });
   });
 
   it('returns the paired local read and sends only its token and proposed text on save', async () => {
@@ -124,7 +135,6 @@ describe('preload IPC bridge', () => {
       agent,
       git,
       agentSettings,
-      skillBundle,
       managedAgents,
       legacyDefaults,
       file,

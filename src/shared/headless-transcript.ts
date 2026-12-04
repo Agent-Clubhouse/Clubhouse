@@ -8,6 +8,9 @@
  * module has no Node or Electron imports.
  */
 
+import type { TokenUsage } from './chat';
+import { addTokenUsage, readClaudeUsage, readCodexUsage } from './provider-usage';
+
 export interface HeadlessTranscriptSummary {
   /** The `result` event's text, else the last assistant text truncated to 500 chars. */
   summary: string | null;
@@ -148,29 +151,6 @@ export function extractModifiedFiles(events: unknown[]): string[] {
   return files;
 }
 
-/** Token figures; a side no event reported is absent, and a reported 0 stays 0. */
-interface Usage { input?: number; output?: number }
-
-const count = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
-
-function readUsage(usage: unknown): Usage | null {
-  if (!isRec(usage)) return null;
-  const parts = [count(usage.input_tokens), count(usage.cache_read_input_tokens), count(usage.cache_creation_input_tokens)];
-  const out: Usage = {};
-  if (parts.some((p) => p !== undefined)) out.input = parts.reduce<number>((a, p) => a + (p ?? 0), 0);
-  const output = count(usage.output_tokens);
-  if (output !== undefined) out.output = output;
-  return out.input === undefined && out.output === undefined ? null : out;
-}
-
-/** Sum per side: a side is present when either addend reported it. */
-function addUsage(a: Usage, b: Usage): Usage {
-  const out: Usage = {};
-  if (a.input !== undefined || b.input !== undefined) out.input = (a.input ?? 0) + (b.input ?? 0);
-  if (a.output !== undefined || b.output !== undefined) out.output = (a.output ?? 0) + (b.output ?? 0);
-  return out;
-}
-
 /**
  * Summarize a headless transcript: summary text, files written, cost, duration,
  * tools, tool call count and token usage.
@@ -195,11 +175,11 @@ export function summarizeHeadlessTranscript(events: unknown[]): HeadlessTranscri
   const toolIds = new Set<string>();
   let anonymousToolCalls = 0;
 
-  const usageByMessage = new Map<string, Usage>();
-  let anonymousUsage: Usage = {};
-  let resultMessageUsage: Usage = {};
+  const usageByMessage = new Map<string, TokenUsage>();
+  let anonymousUsage: TokenUsage = {};
+  let resultMessageUsage: TokenUsage = {};
   let sawMessageUsage = false;
-  let resultTotalUsage: Usage | null = null;
+  let resultTotalUsage: TokenUsage | undefined;
 
   const addTool = (name: string) => {
     if (!toolNames.has(name)) {
@@ -218,25 +198,25 @@ export function summarizeHeadlessTranscript(events: unknown[]): HeadlessTranscri
       if (event.duration_ms != null) durationMs = num(event.duration_ms);
 
       const message = event.message;
-      const usage = isRec(message) ? readUsage(message.usage) : null;
+      const usage = isRec(message) ? readCodexUsage(message.usage) : undefined;
       if (usage) {
         sawMessageUsage = true;
-        resultMessageUsage = addUsage(resultMessageUsage, usage);
+        resultMessageUsage = addTokenUsage(resultMessageUsage, usage);
       }
-      const total = readUsage(event.usage);
+      const total = readClaudeUsage(event.usage);
       if (total) resultTotalUsage = total;
     }
 
     if (event.type === 'assistant') {
       const message = event.message;
       if (isRec(message)) {
-        const usage = readUsage(message.usage);
+        const usage = readClaudeUsage(message.usage);
         if (usage) {
           sawMessageUsage = true;
           if (typeof message.id === 'string' && message.id) {
             usageByMessage.set(message.id, usage);
           } else {
-            anonymousUsage = addUsage(anonymousUsage, usage);
+            anonymousUsage = addTokenUsage(anonymousUsage, usage);
           }
         }
       }
@@ -276,8 +256,8 @@ export function summarizeHeadlessTranscript(events: unknown[]): HeadlessTranscri
     summary = text.length > SUMMARY_FALLBACK_MAX ? text.slice(0, SUMMARY_FALLBACK_MAX - 3) + '...' : text;
   }
 
-  let tokens = addUsage(anonymousUsage, resultMessageUsage);
-  for (const usage of usageByMessage.values()) tokens = addUsage(tokens, usage);
+  let tokens = addTokenUsage(anonymousUsage, resultMessageUsage);
+  for (const usage of usageByMessage.values()) tokens = addTokenUsage(tokens, usage);
   if (!sawMessageUsage && resultTotalUsage) tokens = resultTotalUsage;
 
   const result: HeadlessTranscriptSummary = {
