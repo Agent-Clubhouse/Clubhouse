@@ -1,4 +1,5 @@
 import type { StreamJsonEvent } from '../services/jsonl-parser';
+import { tokenCount } from '../../shared/provider-usage';
 
 /**
  * Translate `codex exec --json` output into the stream-json shape the shared
@@ -142,10 +143,10 @@ export function createCodexHeadlessNormalizer(): (raw: StreamJsonEvent) => Strea
         // A figure Codex left out stays out: a turn that reported no usage is not a zero-token turn.
         const usage = (raw.usage ?? {}) as Record<string, unknown>;
         // Codex's input_tokens already includes cached input; reasoning is part of output.
-        const reported: { input_tokens?: number; output_tokens?: number; cached_input_tokens?: number; reasoning_output_tokens?: number } = {};
-        for (const key of ['input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens'] as const) {
-          const value = usage[key];
-          if (isCount(value)) reported[key] = value;
+        const reported: { input_tokens?: number; output_tokens?: number; cached_input_tokens?: number; cache_write_input_tokens?: number; reasoning_output_tokens?: number } = {};
+        for (const key of ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens', 'reasoning_output_tokens'] as const) {
+          const value = tokenCount(usage[key]);
+          if (value !== undefined) reported[key] = value;
         }
         return [{
           type: 'result',
@@ -170,8 +171,4 @@ export function createCodexHeadlessNormalizer(): (raw: StreamJsonEvent) => Strea
         return [];
     }
   };
-}
-
-function isCount(n: unknown): n is number {
-  return typeof n === 'number' && Number.isFinite(n) && n >= 0;
 }
