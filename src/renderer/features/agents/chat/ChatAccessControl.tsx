@@ -106,7 +106,7 @@ function AccessControl({ agent, state, actions, disabled, path }: Props & { path
           });
         } catch {
           // telemetry-exempt: preserve the last confirmed default; do not expose native errors.
-          if (alive.current) setSaveNote('Default save not confirmed. Read the saved default or choose the level again to retry.');
+          if (alive.current) setSaveNote('Default save failed or was not confirmed. Read the saved default or choose the level again to retry.');
         }
       })(),
       (async () => {
