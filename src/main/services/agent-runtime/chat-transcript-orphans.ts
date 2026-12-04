@@ -27,7 +27,7 @@ import { isMediaRef } from '../../../shared/chat';
 import { peekDurableConfigs } from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { getDispatcherFolders } from '../dispatcher/dispatcher-paths';
-import { areFinishedQuickAgentsWhole, getFinishedQuickAgents, isFinishedQuickAgentsReady } from '../finished-quick-agents-store';
+import { getFinishedQuickAgents, isFinishedQuickAgentsReady, wholeFinishedQuickAgentIds } from '../finished-quick-agents-store';
 import { appLog } from '../log-service';
 import { peekProjectsChecked } from '../project-store';
 import { chatTranscriptRoot, removeOrphanTranscripts, transcriptPath } from './chat-transcript';
@@ -136,7 +136,9 @@ async function existingAgents(): Promise<{ ids: Set<string>; quickWhole: boolean
   const finished = getFinishedQuickAgents();
   if (!isFinishedQuickAgentsReady()) return { reason: 'finished quick agents not loaded' };
   for (const list of Object.values(finished)) for (const record of list) ids.add(record.id);
-  return { ids, quickWhole: await areFinishedQuickAgentsWhole() };
+  const whole = await wholeFinishedQuickAgentIds();
+  for (const id of whole ?? []) ids.add(id);
+  return { ids, quickWhole: whole !== undefined };
 }
 
 /** The folder as a candidate, when it holds transcript files and nothing else. */
@@ -320,6 +322,9 @@ export async function sweepOrphanChatTranscripts(): Promise<OrphanSweepResult> {
   for (const orphan of orphans) {
     // Started since the agents were read.
     if (agentRegistry.get(orphan.agentId)) continue;
+    // Reading transcripts takes a while: the finished lists are read again, and
+    // a quick agent is removed only if they are still whole and don't name it.
+    if (orphan.agentId.startsWith('quick_') && (await wholeFinishedQuickAgentIds())?.has(orphan.agentId) !== false) continue;
     try {
       if (!await removeOrphanTranscripts(orphan.agentId)) continue;
       removed.push(orphan.agentId);

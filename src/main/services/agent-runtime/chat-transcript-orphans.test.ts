@@ -306,6 +306,36 @@ describe('orphan transcript cleanup', () => {
     expect(fs.existsSync(folder(FINISHED))).toBe(true);
   });
 
+  /** Another build sharing this profile saves its lists; this process keeps its own copy. */
+  const saveElsewhere = (ids: string[]) => fs.writeFileSync(finishedFile(),
+    JSON.stringify({ version: 1, migrated: true, projects: { p0: ids.map(finishedRecord) } }));
+
+  it('keeps a quick agent listed in the saved file but not in this process\'s copy', async () => {
+    expect(getFinishedQuickAgents().p0.map((r) => r.id)).toEqual([FINISHED]);
+    saveElsewhere([FINISHED, QUICK_GONE]);
+    await expectRun([HELPER_GONE]);
+    expect(fs.existsSync(folder(QUICK_GONE))).toBe(true);
+  });
+
+  it('keeps a quick agent listed only in this process\'s copy', async () => {
+    getFinishedQuickAgents();
+    saveElsewhere([QUICK_GONE]);
+    await expectRun([HELPER_GONE]);
+    expect(fs.existsSync(folder(FINISHED))).toBe(true);
+    expect(fs.existsSync(folder(QUICK_GONE))).toBe(true);
+  });
+
+  it.each([
+    ['names it', () => saveElsewhere([FINISHED, QUICK_GONE])],
+    ['can\'t be read', () => fs.writeFileSync(finishedFile(), '{')],
+  ])('keeps a quick agent when the saved file %s by the time it would be removed', async (_name, change) => {
+    vi.mocked(appLog).mockImplementation((_ns, _level, message) => {
+      if (message === 'Chat transcripts to remove') change();
+    });
+    await expectRun([HELPER_GONE]);
+    expect(fs.existsSync(folder(QUICK_GONE))).toBe(true);
+  });
+
   it('keeps folders that hold anything but transcripts', async () => {
     for (const name of ['durable_16_extra', 'durable_17_sub', 'durable_18_media']) transcript(name, project);
     fs.writeFileSync(path.join(folder('durable_16_extra'), 'notes.txt'), 'mine');

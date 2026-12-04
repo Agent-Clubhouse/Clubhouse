@@ -69,23 +69,27 @@ export function isFinishedQuickAgentsReady(): boolean {
 }
 
 /**
- * Whether the lists name every finished quick agent they should, for a caller
- * that deletes what they don't list (#4485). Not when a load dropped records,
- * an unreadable file was ever set aside here, or the saved file can't be read
- * and kept whole now.
+ * The id of every finished quick agent, for a caller that deletes what isn't
+ * among them (#4485): from the saved file as it is now, which another build
+ * sharing this profile may have written since this process loaded it, and from
+ * this process's copy. Undefined when the lists aren't known to be whole: a
+ * load dropped records, an unreadable file was ever set aside here, or the
+ * saved file can't be read and kept whole now.
  */
-export async function areFinishedQuickAgentsWhole(): Promise<boolean> {
+export async function wholeFinishedQuickAgentIds(): Promise<Set<string> | undefined> {
   await lastWrite;
   const current = store.get();
-  if (!current.migrated || current.incomplete) return false;
+  if (!current.migrated || current.incomplete) return undefined;
   try {
     const dir = app.getPath('userData');
-    if ((await fsp.readdir(dir)).some((name) => name.startsWith(`${FILE}.unreadable`))) return false;
+    if ((await fsp.readdir(dir)).some((name) => name.startsWith(`${FILE}.unreadable`))) return undefined;
     const saved = JSON.parse(await fsp.readFile(path.join(dir, FILE), 'utf-8')) as Partial<StoredFinishedQuickAgents> | null;
-    return saved?.migrated === true && !saved.incomplete && keptWhole(saved.version, saved.projects);
+    if (saved?.migrated !== true || saved.incomplete || !keptWhole(saved.version, saved.projects)) return undefined;
+    const lists = [sanitizeFinishedQuickAgents(saved.projects), store.get().projects];
+    return new Set(lists.flatMap((projects) => Object.values(projects).flatMap((list) => list.map((record) => record.id))));
   } catch {
     // telemetry-exempt: the caller keeps what it can't check.
-    return false;
+    return undefined;
   }
 }
 
