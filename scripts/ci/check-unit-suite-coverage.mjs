@@ -9,12 +9,17 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const cli = path.join(root, 'node_modules/vitest/vitest.mjs');
 const scratch = mkdtempSync(path.join(tmpdir(), 'unit-suite-coverage-'));
-const expectedHeavy = [
-  'src/main/services/annex-server.test.ts',
-  'src/main/services/handoff-git-receive.test.ts',
-  'src/main/services/handoff-host-transfer.test.ts',
-  'src/main/services/handoff-snapshot.test.ts',
-].map(file => `main:${file}`).sort();
+const expectedHeavy = {
+  transfer: [
+    'main:src/main/services/handoff-host-transfer.test.ts',
+    'main:src/main/services/handoff-snapshot.test.ts',
+  ],
+  producer: [
+    'integration:test/annex-v2/handoff-producer-admission.test.ts',
+    'main:src/main/services/annex-server.test.ts',
+    'main:src/main/services/handoff-git-receive.test.ts',
+  ],
+};
 
 function keys(entries) {
   assert.ok(Array.isArray(entries), 'Vitest must return a file list');
@@ -48,11 +53,14 @@ try {
   }
   const original = [1, 2].map(shard => list(`original-${shard}`, [`--shard=${shard}/2`]));
   const pooled = [1, 2].map(shard => list(`pool-${shard}`, ['--mode=unit-pool', `--shard=${shard}/2`]));
-  const heavy = list('heavy', ['--mode=unit-heavy']);
+  const heavy = Object.entries(expectedHeavy).map(([suite, expected]) => {
+    const files = list(`heavy-${suite}`, [`--mode=unit-heavy-${suite}`]);
+    assert.deepEqual(files, expected, `The ${suite} suite must retain the reviewed files in their original projects`);
+    return files;
+  });
   assertPartition(all, original, 'Original shards');
-  assert.deepEqual(heavy, expectedHeavy, 'The isolated suite must contain exactly the four reviewed files');
-  assertPartition(all, [...pooled, heavy], 'Pooled shards plus isolated suite');
-  console.log(`PASS: ${all.length} current project/files; original=${original.map(files => files.length).join('+')}; pooled=${pooled.map(files => files.length).join('+')}; isolated=${heavy.length}; no omissions or overlaps.`);
+  assertPartition(all, [...pooled, ...heavy], 'Pooled shards plus isolated suites');
+  console.log(`PASS: ${all.length} current project/files; original=${original.map(files => files.length).join('+')}; pooled=${pooled.map(files => files.length).join('+')}; isolated=${heavy.map(files => files.length).join('+')}; no omissions or overlaps.`);
 } finally {
   rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
 }

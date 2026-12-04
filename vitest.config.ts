@@ -51,12 +51,15 @@ const integrationAliases = {
 
 // Explicit modes partition files, independently of the host platform. The default
 // selection is unchanged; Validate chooses these modes only for Windows units.
-const heavyUnitFiles = [
+const heavyTransferFiles = [
   'src/main/services/handoff-host-transfer.test.ts',
   'src/main/services/handoff-snapshot.test.ts',
+];
+const heavyProducerMainFiles = [
   'src/main/services/handoff-git-receive.test.ts',
   'src/main/services/annex-server.test.ts',
 ];
+const producerAdmissionFile = 'test/annex-v2/handoff-producer-admission.test.ts';
 
 export default defineConfig(({ mode }) => ({
   plugins: [rawMarkdown()],
@@ -78,8 +81,9 @@ export default defineConfig(({ mode }) => ({
         test: {
           name: 'main',
           ...sharedTestConfig,
-          include: mode === 'unit-heavy' ? heavyUnitFiles : ['src/main/**/*.test.ts', 'scripts/**/*.test.ts'],
-          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? heavyUnitFiles : [])],
+          include: mode === 'unit-heavy-transfer' ? heavyTransferFiles
+            : mode === 'unit-heavy-producer' ? heavyProducerMainFiles : ['src/main/**/*.test.ts', 'scripts/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? [...heavyTransferFiles, ...heavyProducerMainFiles] : [])],
           setupFiles: ['./test/standard-runtime-boundary.ts'],
           environment: 'node',
         },
@@ -124,12 +128,14 @@ export default defineConfig(({ mode }) => ({
         test: {
           name: 'integration',
           ...sharedTestConfig,
-          include: ['test/**/*.test.ts'],
+          include: mode === 'unit-heavy-producer' ? [producerAdmissionFile] : ['test/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? [producerAdmissionFile] : [])],
           environment: 'node',
         },
         resolve: { alias: integrationAliases },
       },
-    ].filter(project => mode !== 'unit-heavy' || project.test.name === 'main'),
+    ].filter(project => mode === 'unit-heavy-transfer' ? project.test.name === 'main'
+      : mode === 'unit-heavy-producer' ? ['main', 'integration'].includes(project.test.name) : true),
   },
   resolve: { alias: aliases },
 }));
