@@ -10,7 +10,7 @@ import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
 import { getIdentity } from './annex-identity';
 import { appLog } from './log-service';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
-import { bindCreatedRecords, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
+import { bindCreatedRecords, onPairingRetired, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
 
 interface Saved { version: 1; records: ProjectLinkRecord[]; migrated: string[] }
 export interface ProjectLinksChange { source?: string; recordsChanged: boolean }
@@ -44,6 +44,15 @@ export class ProjectLinksStore {
   private get(): Saved { return this.state ??= this.options.read(); }
   /** Every saved record, inactive ones included. */
   records(): ProjectLinkRecord[] { return structuredClone(this.get().records); }
+  /** Which links act changed without any record changing, as when a pairing ends: views read again; records stay. */
+  activityChanged(): void {
+    for (const listener of this.listeners) {
+      try { listener({ recordsChanged: false }); }
+      catch (error) { // telemetry-exempt: committed settings survive a failed observer
+        appLog('core:annex', 'warn', 'Project link observer failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
+      }
+    }
+  }
   /** A link that acts: Keep separate always does; a link only while its pairings are current. */
   private acts = (record: ProjectLinkRecord) => !record.linked || (this.options.active?.(record) ?? true);
   private acting(): ProjectLinkRecord[] { return this.get().records.filter(this.acts); }
@@ -164,7 +173,13 @@ function bindProjectLinks(created: readonly ProjectLinkRecord[], relinked: reado
   bindCreatedRecords('project-link', created.map((r) => ({ key: linkKey(r), peers: linkPeers(r) })));
   for (const record of relinked) {
     const peers = linkPeers(record);
-    if (peers.length) rebindRecord('project-link', linkKey(record), peers, { wherePaired: true });
+    if (!peers.length) continue;
+    // Refused, before anything is saved, while a computer it names isn't paired now.
+    try { rebindRecord('project-link', linkKey(record), peers); }
+    catch (error) {
+      if (error instanceof Error && error.message === 'pairing_not_current') throw new Error('A computer in this link isn’t paired now. Pair it again, then link these projects again.');
+      throw error;
+    }
   }
 }
 
@@ -197,6 +212,9 @@ export function projectLinksStore(): ProjectLinksStore {
       }
     },
   });
+  const created = store;
+  // A pairing that ends switches its links off: windows showing them read the view again.
+  onPairingRetired(() => created.activityChanged());
   return store;
 }
 export function hydrateProjectLinks(legacy?: unknown): Promise<ProjectLinksView> { return projectLinksStore().migrate(legacy); }

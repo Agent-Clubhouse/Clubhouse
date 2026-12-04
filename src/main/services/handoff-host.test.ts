@@ -11,7 +11,7 @@ import { parseHandoff, transitionHandoff, type Handoff } from '../../shared/hand
 import type { HandoffOffer } from '../../shared/handoffs';
 const state = vi.hoisted(() => ({
   dir: '', machine: Array(16).fill('ab').join(':'), peer: Array(16).fill('cd').join(':'),
-  allowed: true, connected: true, inactive: false, online: true, member: true, accepting: true, running: true, ask: false, manifestAvailable: true, matchingProject: true,
+  allowed: true, connected: true, inactive: false, recordsOff: false, online: true, member: true, accepting: true, running: true, ask: false, manifestAvailable: true, matchingProject: true,
   reverseReady: false, revision: 1, snapshot: true, server: true,
   grantRevision: 0, generation: 0,
   lookup: undefined as (() => Promise<void>) | undefined,
@@ -62,6 +62,11 @@ vi.mock('./agent-grants-service', () => { const read = async () => {
   await state.lookup?.();
   return state.allowed ? [{ action: 'handoff.offer', target: { kind: 'any' }, mode: state.ask ? 'ask' : 'allow' }, { action: 'handoff.accept', target: { kind: 'any' }, mode: 'allow' }, { action: 'agent.wake', target: { kind: 'any' }, mode: 'allow' }, { action: 'agent.message', target: { kind: 'any' }, mode: 'allow' }] : [];
 }; return { effectiveAgentGrants: read, effectiveAgentGrantsForInspection: read }; });
+// Stands in for a pairing that ended after a record was saved under it.
+vi.mock('./pairing-bindings', async (original) => {
+  const m = await original<typeof import('./pairing-bindings')>();
+  return { ...m, recordActive: (...args: Parameters<typeof m.recordActive>) => !state.recordsOff && m.recordActive(...args) };
+});
 vi.mock('./connection-grants-store', () => { const m = {
   listConnectionDirectionsForInspection: (agentId: string) => state.connected || agentId === 'dispatcher' ? [{ from: { agentId }, to: { agentId: agentId === 'sender' ? 'receiver' : 'sender' }, link: true, disabledTools: [], enabledTools: ['wake_agent'] }] : [],
   onConnectionGrantsChanged: (listener: () => void) => { state.connectionListeners.add(listener); return () => { state.unsubscribed('connection'); state.connectionListeners.delete(listener); }; },
@@ -101,7 +106,7 @@ function acceptedCopy(record: Handoff): Handoff {
 beforeEach(() => {
   state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-host-'));
   state.allowed = state.connected = state.online = state.member = state.accepting = state.running = true;
-  state.ask = state.inactive = false; state.manifestAvailable = state.matchingProject = true;
+  state.ask = state.inactive = state.recordsOff = false; state.manifestAvailable = state.matchingProject = true;
   state.reverseReady = false; state.revision = 1; state.snapshot = state.server = true;
   state.grantRevision = state.generation = 0; state.lookup = state.projectLookup = state.beforeOperation = undefined;
   state.connectionListeners.clear(); state.bindingListeners.clear(); state.bindings = [];
@@ -454,6 +459,30 @@ it('sends nothing when a never-attempted offer is cancelled after its grant or c
   expect((await handoffHost().coordinator.cancel(record.id, localHandoffAgent('sender'))).state).toBe('cancelled');
   state.online = true; await handoffHost().coordinator.flush();
   expect(state.post).not.toHaveBeenCalled(); expect(handoffHost().commands.list()).toEqual([]);
+});
+
+it('publishes no waiting offer once the pairing it was saved under has ended', async () => {
+  state.online = false;
+  state.post.mockImplementation(async (_peer, _route, body) => ({ status: 200, body: body.record }));
+  const record = await handoffHost().coordinator.offer({ ...offer(), to: { machine: state.peer, via: 'dispatcher' } }, localHandoffAgent('sender'));
+  expect(handoffHost().commands.isUndelivered(record.id)).toBe(true);
+  state.recordsOff = true; state.online = true;
+  await handoffHost().coordinator.flush().catch(() => {});
+  expect(state.post).not.toHaveBeenCalled();
+  expect(handoffHost().store.get(record.id)).toEqual(record);
+});
+
+it('publishes no history or cancellation saved under a pairing that has since ended', async () => {
+  state.post.mockImplementation(async (_peer, _route, body) => ({ status: 200, body: body.record }));
+  const record = await handoffHost().coordinator.offer({ ...offer(), to: { machine: state.peer, via: 'dispatcher' } }, localHandoffAgent('sender'));
+  expect(state.post).toHaveBeenCalledTimes(1);
+  state.post.mockClear(); state.online = false;
+  const cancelled = await handoffHost().coordinator.cancel(record.id, localHandoffAgent('sender'));
+  expect(handoffHost().commands.list().some((command) => command.id === record.id)).toBe(true);
+  state.recordsOff = true; state.online = true;
+  await handoffHost().coordinator.flush().catch(() => {});
+  expect(state.post).not.toHaveBeenCalled();
+  expect(handoffHost().store.get(record.id)).toEqual(cancelled);
 });
 
 it('synchronizes an offered agreement through the original host with reverse readiness but no direct connection or snapshot', async () => {

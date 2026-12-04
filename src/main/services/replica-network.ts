@@ -111,7 +111,14 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
         // Push the durable full set, including tombstones, in bounded pages.
         const records = store.publishable?.() ?? store.records();
         for (let i = 0; i < records.length; i += spec.pageSize) {
-          const response = await post(spec.syncPath, { version: 1, read: false, records: records.slice(i, i + spec.pageSize) });
+          let page = records.slice(i, i + spec.pageSize);
+          // A record can stop being shareable while an earlier page is awaited: ask again for each page.
+          if (store.publishable) {
+            const still = new Set(store.publishable().map((record) => spec.keyOf(record)));
+            page = page.filter((record) => still.has(spec.keyOf(record)));
+            if (page.length === 0) continue;
+          }
+          const response = await post(spec.syncPath, { version: 1, read: false, records: page });
           if (response.status !== 200) throw new Error(`${Noun} publication answered ${response.status}.`);
         }
         // Then pull: an offline member may have newer choices this computer hasn't seen.

@@ -137,3 +137,29 @@ describe('project links saved before bindings existed', () => {
     expect(linkedHere()).toBe(false);
   });
 });
+
+describe('when a pairing ends or is missing', () => {
+  it('tells windows to read the links again, without changing any record', async () => {
+    await asPerson(linkOp);
+    const saved = projectLinksStore().records();
+    const changes: unknown[] = [];
+    const off = projectLinksStore().onChange((change) => changes.push(change));
+    try {
+      pairAgain();
+      expect(changes).toEqual([{ recordsChanged: false }]);
+      expect(projectLinksStore().records()).toEqual(saved);
+    } finally { off(); }
+  });
+
+  it('refuses Link again while the computer is not paired, and saves nothing', async () => {
+    await asPerson(linkOp);
+    setPeers([]);
+    const saved = projectLinksStore().records();
+    const ledger = fs.readFileSync(path.join(state.base, 'pairing-bindings.json'), 'utf8');
+    await expect(asPerson(linkOp)).rejects.toThrow('isn’t paired now');
+    expect(projectLinksStore().records()).toEqual(saved);
+    _resetProjectLinksStoreForTesting();
+    expect(projectLinksStore().records()).toEqual(saved);
+    expect(fs.readFileSync(path.join(state.base, 'pairing-bindings.json'), 'utf8')).toBe(ledger);
+  });
+});

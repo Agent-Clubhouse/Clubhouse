@@ -395,6 +395,14 @@ export function readHandoffState() {
     isDispatcher: agent => isDispatcherAgentId(agent.agentId) }), commands: { list: () => structuredClone(commands) } };
 }
 
+/** Whether a sync body's handoff may still be sent: one switched off by an ended pairing is never published. */
+function handoffBodyActive(body: Record<string, unknown>, saved: (id: string) => Handoff | undefined): boolean {
+  const named = body.record as Pick<Handoff, 'id' | 'from' | 'to'> | undefined;
+  const id = named?.id ?? (body.command as { id?: unknown } | undefined)?.id;
+  const record = named ?? (typeof id === 'string' ? saved(id) : undefined);
+  return !record || recordActive('handoff', record.id, handoffPeers(record));
+}
+
 async function authorize(request: HandoffAuthorization): Promise<boolean> {
   const { record, actor, action, stage } = request;
   // A handoff saved under a pairing that has since ended stays, shown as it was, and admits nothing more.
@@ -834,6 +842,8 @@ export function handoffHost(): Host {
       return owner;
     },
     post: async (peer, body, admission) => {
+      // Nothing saved under a pairing that has since ended goes out, under a new pairing or otherwise.
+      if (!handoffBodyActive(body, (id) => store.list().find((r) => r.id === id))) throw new HandoffAuthorizationChanged();
       const release = admission?.holdPost();
       const response = await withCapacityDeadline(async (signal) => {
         try {
@@ -850,7 +860,7 @@ export function handoffHost(): Host {
     },
     authorizeOutgoing: async (record) => {
       const peer = record.from.machine === machine ? record.to.machine : record.from.machine;
-      if (!isNetworkComputer(peer)) return false;
+      if (!isNetworkComputer(peer) || !recordActive('handoff', record.id, handoffPeers(record))) return false;
       // Authoritative history remains queryable after revocation. A sender's
       // not-yet-delivered offer still needs its current grant and connection.
       if (record.from.machine !== machine || record.state !== 'offered') return true;
