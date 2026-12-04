@@ -88,7 +88,7 @@ export function registerSettingsReadTools(): void {
       inputSchema: {
         type: 'object',
         properties: {
-          select: { type: 'array', items: { type: 'string' }, description: 'Sections or keys from list_settings.' },
+          select: { type: 'array', items: { type: 'string' }, description: 'Listed sections or keys; Context/Effort.' },
           agent_ids: { type: 'array', items: { type: 'string' }, description: 'Defaults to you.' },
           project: { type: 'string', description: 'Name, path or id. Defaults to your own.' },
           all_agents: { type: 'boolean', description: 'Every agent in project.' },

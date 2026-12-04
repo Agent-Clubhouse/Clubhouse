@@ -334,7 +334,7 @@ export async function buildAgentSettings(
   project: MobileAgentProject,
   config: DurableAgentConfig,
   live: 'running' | 'starting' | undefined,
-  { dispatcher = false, policyRead = false, passiveIdle }: { dispatcher?: boolean; policyRead?: boolean; passiveIdle?: { minutes: number | null } } = {},
+  { dispatcher = false, policyRead = false, passiveIdle, passiveContext = false }: { dispatcher?: boolean; policyRead?: boolean; passiveIdle?: { minutes: number | null }; passiveContext?: boolean } = {},
 ) {
   if (policyRead) validateStoredExecutionPolicy(config);
   const state = stateOf(config, live);
@@ -390,7 +390,10 @@ export async function buildAgentSettings(
       access: mobileAccess(config, project.path, orchestrator, runtime, spawn),
       // Only chat agents idle-sleep; the value is kept either way.
       idleSleep: { ...field(idle, 'always'), minutes: resolved.minutes, source: resolved.source, applies: runtime === 'chat' },
-      contextWindow: mobileContextWindow(config, await contextWindowOptionsFor(project.path, orchestrator, config.model), spawn),
+      // Generic settings reads project selected context facts separately and must never query a catalog.
+      contextWindow: mobileContextWindow(config, passiveContext
+        ? { configurable: false, state: 'unavailable', label: 'Context', reason: 'Catalog not queried by passive settings reads.' }
+        : await contextWindowOptionsFor(project.path, orchestrator, config.model), spawn),
     },
     /** Changes at any time, as on the Orchestration card; agent.update's `orchestration`. Null for the Dispatcher. */
     orchestration,

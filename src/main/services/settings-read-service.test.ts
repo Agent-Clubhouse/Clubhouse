@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from 'electron';
 import { ACCESS_LEVELS, legacyLaunchFor } from '../../shared/agent-access';
 import type { DurableAgentConfig } from '../../shared/types';
+import type { AgentRuntime, ChatDetailsEvidence, ChatDetailsValues } from '../../shared/chat';
+import * as contextCatalog from './context-window';
+import { getAllProviders, registerBuiltinProviders } from '../orchestrators';
 
 const dirs = vi.hoisted(() => ({ userData: '', base: '' }));
 
@@ -14,6 +17,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 const spawnAgent = vi.hoisted(() => vi.fn());
 const getModelOptions = vi.hoisted(() => vi.fn());
 const checkAvailability = vi.hoisted(() => vi.fn());
+const choices = vi.hoisted(() => ({ runtime: undefined as import('../../shared/chat').AgentRuntime | undefined }));
 vi.mock('./agent-system', () => ({
   spawnAgent,
   checkAvailability,
@@ -31,12 +35,14 @@ vi.mock('./agent-system', () => ({
 }));
 vi.mock('./agent-creation', () => ({ parseStartCreationParams: vi.fn(), startDurableCreation: vi.fn() }));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
-vi.mock('./agent-runtime', () => ({ isChatAgent: () => false }));
+vi.mock('./agent-runtime', () => ({ isChatAgent: () => false, getAgentRuntime: () => choices.runtime }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(), getBranchChanges: vi.fn() }));
 vi.mock('./mobile-control', () => ({ MobileControlError: class extends Error {} }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
 vi.mock('./dispatcher/dispatcher-service', () => ({
   isDispatcherAgentId: (id: string) => id === 'dispatcher',
+  getDispatcherAgentId: () => 'dispatcher',
+  getDispatcherChatAgentId: () => null,
   isDispatcherChatAgentId: () => false,
   isDispatcherIdentityAgentId: (id: string) => id === 'dispatcher',
   getDispatcherState: () => ({ enabled: true, flagOn: true, agentId: 'dispatcher', path: path.join(dirs.base, 'dispatcher'), config: null }),
@@ -112,6 +118,7 @@ const read = async (actor: SettingsActor, request: ReadSettingsRequest) => {
 };
 
 beforeEach(() => {
+  choices.runtime = undefined;
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-read-'));
   dirs.userData = path.join(root, 'user-data');
   dirs.base = path.join(root, 'base');
@@ -179,7 +186,7 @@ describe('the allowlist', () => {
     const { sections } = await listSettings(dispatcher);
     expect(Object.fromEntries(sections.map((s) => [s.section, s.keys.map((k) => k.slice(s.section.length + 1))]))).toEqual({
       'agent.identity': ['name', 'color', 'emoji', 'has_image'],
-      'agent.cli': ['provider', 'model', 'runtime'],
+      'agent.cli': ['provider', 'model', 'runtime', 'context_window', 'effort'],
       'agent.access': ['access', 'permission_mode'],
       'agent.mcp': ['mcp_ids'],
       'agent.idle': ['idle_sleep'],
@@ -1263,5 +1270,136 @@ describe('versioned passive Chat gate (#4142 slice 7)', () => {
     for (const schemaVersion of [undefined, 1]) await expect(readSettings(ordinary(), { select: [keys[1]], schemaVersion })).rejects.toMatchObject({ code: 'invalid', message: `Unknown setting: ${keys[1]}. list_settings shows what you can read.` });
     expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled(); expect(spawnAgent).not.toHaveBeenCalled();
     expect(JSON.stringify(result).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+  });
+});
+
+/** Saved metadata and synthetic display evidence only: no provider discovery or session startup. */
+describe('passive Context and Effort catalog reads (#4142)', () => {
+  const select = ['agent.cli.context_window', 'agent.cli.effort'];
+  const readChoices = (extra: Partial<ReadSettingsRequest> = {}) => readSettings(ordinary(), { select, schemaVersion: 1, detail: true, ...extra }) as Promise<{
+    targets: Array<{ settings: Record<string, { stored?: unknown; source: string; effective: { next_start: { value: string | null; state: string }; running: Record<string, unknown> }; semantics?: { kind: string; provider_facts: string } }> }>;
+  }>;
+  function live(values: ChatDetailsValues) {
+    agentRegistry.register('a1', { projectPath: one, orchestrator: 'copilot-cli', runtime: 'chat' });
+    const evidence: ChatDetailsEvidence = { version: 1, agentId: 'a1', sessionId: 'private-session', runId: 'private-run', nativeSessionId: 'private-native',
+      providerId: 'copilot-cli', driver: 'copilot_sdk', startedAt: 100, startSeq: 1, readAt: 200, lastSeq: 3, completeFromStart: true,
+      values, observedAt: Object.fromEntries(Object.keys(values).map(key => [key, 200])), omitted: {} };
+    const runtime = { kind: 'chat', agentId: 'a1', isRunning: () => true, getSessionId: () => 'private-session',
+      getDisplayRunId: () => 'private-run', getNativeSessionId: () => 'private-native', getDetailsEvidence: vi.fn(() => evidence) };
+    choices.runtime = runtime as unknown as AgentRuntime;
+    return { evidence, runtime };
+  }
+  beforeEach(() => {
+    registerBuiltinProviders();
+    vi.spyOn(contextCatalog, 'contextWindowOptionsFor').mockRejectedValue(new Error('Catalog query forbidden'));
+    for (const provider of getAllProviders()) {
+      vi.spyOn(provider, 'getModelOptions').mockRejectedValue(new Error('Provider query forbidden'));
+      if (provider.listModels) vi.spyOn(provider, 'listModels').mockRejectedValue(new Error('Provider query forbidden'));
+      if (provider.getContextWindowOptions) vi.spyOn(provider, 'getContextWindowOptions').mockRejectedValue(new Error('Provider query forbidden'));
+    }
+  });
+  afterEach(() => {
+    expect(contextCatalog.contextWindowOptionsFor).not.toHaveBeenCalled();
+    for (const provider of getAllProviders()) {
+      expect(provider.getModelOptions).not.toHaveBeenCalled();
+      if (provider.listModels) expect(provider.listModels).not.toHaveBeenCalled();
+      if (provider.getContextWindowOptions) expect(provider.getContextWindowOptions).not.toHaveBeenCalled();
+    }
+    expect(spawnAgent).not.toHaveBeenCalled(); expect(getModelOptions).not.toHaveBeenCalled(); expect(checkAvailability).not.toHaveBeenCalled();
+  });
+  it('lists both keys and distinguishes saved next-start overrides from unresolved inherited CLI defaults', async () => {
+    expect((await listSettings(ordinary())).sections.flatMap(section => section.keys)).toEqual(expect.arrayContaining(select));
+    let settings = (await readChoices()).targets[0].settings;
+    for (const key of select) expect(settings[key]).toEqual({ stored: null, source: 'default', effective: {
+      next_start: { value: null, state: 'provider-default-unresolved' },
+      running: key.endsWith('context_window') ? { state: 'not-running', requested: null, reported_tokens: null, activation: 'not confirmed' } : { state: 'not-running' },
+    }, semantics: { kind: 'configured-choice', provider_facts: 'not-reported' } });
+    writeAgents(one, [agent('a1', { contextWindow: 'long_context', effort: 'high', mcpConfigs: { private: { token: CANARY } } })]);
+    const before = snapshot(root);
+    settings = (await readChoices()).targets[0].settings;
+    expect(settings[select[0]]).toMatchObject({ stored: 'long_context', source: 'agent', effective: { next_start: { value: 'long_context', state: 'configured-choice' } } });
+    expect(settings[select[1]]).toMatchObject({ stored: 'high', source: 'agent', effective: { next_start: { value: 'high', state: 'configured-choice' } } });
+    expect(snapshot(root)).toEqual(before); expect(JSON.stringify(settings)).not.toContain(CANARY);
+  });
+  it.each(['create', 'resume'] as const)('separates requested tier, numeric report and saved choice at %s without inferring activation', async operation => {
+    writeAgents(one, [agent('a1', { orchestrator: 'copilot-cli', model: 'm', contextWindow: 'long_context', effort: 'high' })]);
+    live({ model: 'm', contextRequest: { provider: 'copilot-cli', configuredModel: 'm', model: 'm', tier: 'long_context', operation },
+      contextLimits: { effectiveTokens: 200000, compactAtTokens: null, reservedTokens: null }, effort: { value: 'low', isDefault: false },
+      models: [{ id: CANARY, label: CANARY }] });
+    const before = snapshot(root), result = await readChoices(), settings = result.targets[0].settings;
+    expect(settings[select[0]]).toMatchObject({ stored: 'long_context', source: 'agent', effective: { running: {
+      state: 'provider-reported', provider: 'copilot-cli', requested: { value: 'long_context', operation }, reported_tokens: 200000, activation: 'not confirmed',
+    } }, semantics: { provider_facts: 'reported' } });
+    expect(settings[select[1]]).toMatchObject({ stored: 'high', source: 'agent', effective: {
+      next_start: { value: 'high' }, running: { state: 'provider-reported', value: 'low', is_default: false },
+    }, semantics: { provider_facts: 'reported' } });
+    const raw = JSON.stringify(result); for (const privateValue of [CANARY, 'private-session', 'private-run', 'private-native']) expect(raw).not.toContain(privateValue);
+    expect(snapshot(root)).toEqual(before);
+  });
+  it('reuses the Context waiting state and keeps reported effort defaults distinct from inherited defaults', async () => {
+    writeAgents(one, [agent('a1', { orchestrator: 'copilot-cli', model: 'm', contextWindow: 'default' })]);
+    const { evidence } = live({ model: 'm', contextRequest: { provider: 'copilot-cli', configuredModel: 'm', model: 'm', tier: 'long_context', operation: 'resume' },
+      context: { used: 20, size: 200000 }, effort: { value: 'medium', isDefault: true } });
+    let settings = (await readChoices()).targets[0].settings;
+    expect(settings[select[0]].effective.running).toMatchObject({ activation: 'waiting', reported_tokens: 200000 });
+    expect(settings[select[1]]).toMatchObject({ stored: null, source: 'default', effective: {
+      next_start: { value: null, state: 'provider-default-unresolved' }, running: { value: 'medium', is_default: true },
+    } });
+    evidence.values.model = 'different-running-model';
+    settings = (await readChoices()).targets[0].settings;
+    expect(settings[select[0]].effective.running.activation).toBe('not confirmed');
+  });
+  it('marks missing terminal evidence unavailable without promoting a registration to provider facts', async () => {
+    agentRegistry.register('a1', { projectPath: one, orchestrator: 'claude-code', runtime: 'pty' });
+    const settings = (await readChoices()).targets[0].settings;
+    for (const key of select) expect(settings[key]).toMatchObject({ effective: { running: { state: 'unavailable' } }, semantics: { provider_facts: 'not-reported' } });
+  });
+  it('keeps a successful SDK open request separate from a provider-reported limit', async () => {
+    writeAgents(one, [agent('a1', { orchestrator: 'copilot-cli', model: 'm', contextWindow: 'long_context' })]);
+    live({ model: 'm', contextRequest: { provider: 'copilot-cli', configuredModel: 'm', model: 'm', tier: 'long_context', operation: 'create' } });
+    expect((await readChoices()).targets[0].settings[select[0]]).toMatchObject({ effective: { running: {
+      state: 'recorded-request', requested: { value: 'long_context', operation: 'create' }, reported_tokens: null, activation: 'not confirmed',
+    } }, semantics: { provider_facts: 'not-reported' } });
+  });
+  it('does not infer a tier from a numeric limit alone or confuse a retained stopped runtime with drift', async () => {
+    const { evidence, runtime } = live({ contextLimits: { effectiveTokens: 200000, compactAtTokens: null, reservedTokens: null } });
+    expect((await readChoices()).targets[0].settings[select[0]]).toMatchObject({ effective: { running: {
+      state: 'provider-reported', requested: null, reported_tokens: 200000, activation: 'not confirmed',
+    } } });
+    runtime.isRunning = () => false;
+    evidence.values = {};
+    const settings = (await readChoices()).targets[0].settings;
+    for (const field of select) expect(settings[field]).toMatchObject({ source: 'default', effective: { running: { state: 'unavailable' } } });
+  });
+  it.each(['agentId', 'sessionId', 'runId', 'nativeSessionId', 'providerId'] as const)('refuses a mismatched %s report without exporting it', async key => {
+    const { evidence } = live({ effort: { value: 'low', isDefault: false } });
+    evidence[key] = 'wrong-identity';
+    const settings = (await readChoices()).targets[0].settings;
+    for (const field of select) expect(settings[field]).toMatchObject({ effective: { running: { state: 'uncertain' } }, semantics: { provider_facts: 'not-reported' } });
+    expect(JSON.stringify(settings)).not.toContain('wrong-identity');
+  });
+  it('withholds both fields when the current run changes during display capture', async () => {
+    const { runtime } = live({ effort: { value: 'low', isDefault: false } });
+    runtime.getDetailsEvidence.mockImplementationOnce(() => { choices.runtime = undefined; return undefined; });
+    const settings = (await readChoices()).targets[0].settings;
+    for (const field of select) expect(settings[field]).toEqual({ stored: null, effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } });
+  });
+  it('refuses invalid selected values without echoing them or silently inheriting', async () => {
+    writeAgents(one, [agent('a1', { contextWindow: { secret: CANARY }, effort: CANARY + '; invalid' } as unknown as Partial<DurableAgentConfig>)]);
+    const settings = (await readChoices()).targets[0].settings;
+    for (const field of select) expect(settings[field]).toEqual({ stored: null, effective: null, source: 'agent', semantics: { kind: 'unavailable', provider_facts: 'not-reported' } });
+    expect(JSON.stringify(settings)).not.toContain(CANARY);
+  });
+  it('stays passive for mixed/whole-section reads and preserves detail, host parity and scope', async () => {
+    writeAgents(one, [agent('a1', { contextWindow: 'long_context', effort: 'high' })]);
+    const before = snapshot(root);
+    for (const schemaVersion of [undefined, 1]) {
+      const local = await readChoices({ select: ['agent.cli'], detail: false, schemaVersion });
+      for (const field of select) expect(local.targets[0].settings[field]).not.toHaveProperty('stored');
+      const remote = await readRemoteSettings('a1', 'read_settings', { select: ['agent.cli'], ...(schemaVersion && { schema_version: schemaVersion }) });
+      expect(remote).toEqual(local);
+    }
+    await expect(readSettings(ordinary(), { select, agentIds: ['peer'] })).rejects.toMatchObject({ code: 'out_of_scope' });
+    expect(snapshot(root)).toEqual(before);
   });
 });
