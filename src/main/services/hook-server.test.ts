@@ -456,6 +456,21 @@ describe('hook-server', () => {
       expect(mockSend).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['of the same length', `${VALID_NONCE.slice(0, -1)}x`],
+      ['that is only a prefix', VALID_NONCE.slice(0, -1)],
+      ['that is empty', ''],
+    ])('rejects a wrong nonce %s', async (_case, nonce) => {
+      const status = await postToServer(port, '/hook/agent-1', {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+      }, { 'X-Clubhouse-Nonce': nonce });
+      await new Promise(r => setTimeout(r, 50));
+
+      expect(status).toBe(200);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
     it('rejects events with missing nonce', async () => {
       const status = await postToServer(port, '/hook/agent-1', {
         hook_event_name: 'PreToolUse',
