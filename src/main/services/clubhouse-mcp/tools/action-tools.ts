@@ -176,13 +176,19 @@ type Obj = Record<string, unknown>;
 const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 interface InputContext {
-  /** The calling agent's id, or undefined for the Dispatcher. */
+  /** The calling ordinary agent's id, used for its own project too. */
   agentId?: string;
+  dispatcherId?: string;
 }
 
-function agentRef(value: unknown, ctx: InputContext): unknown {
+function agentRef(value: unknown, ctx: InputContext, use: 'target' | 'source' | 'worktree' = 'target'): unknown {
+  if (ctx.dispatcherId && (value === SELF || value === ctx.dispatcherId)) {
+    if (use === 'source') throw new ActionError('invalid_input', 'The Dispatcher can’t be an event source. Choose an agent or another supported source.');
+    if (use === 'worktree') throw new ActionError('invalid_input', 'The Dispatcher’s actions can’t start quick agents.');
+    return ctx.dispatcherId;
+  }
   if (value !== SELF) return value;
-  if (!ctx.agentId) throw new ActionError('invalid_input', '"self" means the calling agent, and the Dispatcher can’t be a step’s target or an event source. Name an agent by id.');
+  if (!ctx.agentId) throw new ActionError('invalid_input', '"self" means the calling agent. Name an agent by id for this action.');
   return ctx.agentId;
 }
 
@@ -239,7 +245,7 @@ function prepareTrigger(raw: unknown, ctx: InputContext): unknown {
     const source: Obj = { ...t.source };
     // App and project events take no source, or may name one project.
     const appEvent = typeof t.event === 'string' && (t.event.startsWith('app.') || t.event.startsWith('project.'));
-    if (source.kind === 'agent') source.agentId = agentRef(source.agentId, ctx);
+    if (source.kind === 'agent') source.agentId = agentRef(source.agentId, ctx, 'source');
     if (source.kind === 'project' && (!appEvent || typeof source.projectId === 'string')) {
       source.projectId = projectRef(source.projectId, ctx, 'The event source’s projectId');
     }
@@ -255,7 +261,7 @@ function prepareSteps(raw: unknown, ctx: InputContext): unknown {
     const s: Obj = { ...step };
     if ('agentId' in s) s.agentId = agentRef(s.agentId, ctx);
     if (s.kind === 'quick') {
-      if ('worktreeAgentId' in s) s.worktreeAgentId = agentRef(s.worktreeAgentId, ctx);
+      if ('worktreeAgentId' in s) s.worktreeAgentId = agentRef(s.worktreeAgentId, ctx, 'worktree');
       // A step in another agent's worktree runs in that agent's project.
       const worktreeProject = typeof s.worktreeAgentId === 'string' && !s.projectId ? actions.projectIdOfAgent(s.worktreeAgentId) : undefined;
       s.projectId = worktreeProject ?? projectRef(s.projectId, ctx, 'A quick agent step’s projectId');
@@ -265,7 +271,8 @@ function prepareSteps(raw: unknown, ctx: InputContext): unknown {
 }
 
 function contextFor(scope: ActionScope): InputContext {
-  return scope.owner.kind === 'agent' ? { agentId: scope.owner.agentId } : {};
+  if (scope.owner.kind === 'agent') return { agentId: scope.owner.agentId };
+  return scope.owner.kind === 'dispatcher' ? { dispatcherId: scope.callerId } : {};
 }
 
 const INPUT_FIELDS = ['name', 'trigger', 'steps', 'overlap', 'enabled', 'endsAt', 'maxRuns'] as const;
@@ -425,7 +432,7 @@ const TRIGGER_SCHEMA = {
     event: { type: 'string', enum: [...ACTION_EVENT_KINDS], description: 'Events: what should happen.' },
     source: {
       type: 'object',
-      description: 'Agent: agentId/self. Project: projectId/name/path. App: kind app. Any: turns/quick finishes, needs agent.watch and agent.read. Device: optional deviceId/deviceKind, needs device.read.',
+      description: 'Agent: id/self, never Dispatcher. Project: id/name/path. App: kind app. Any: turns/quick finishes, needs agent.watch and agent.read. Device: optional deviceId/deviceKind, needs device.read.',
       properties: {
         kind: { type: 'string', enum: ['agent', 'project', 'group_project', 'app', 'any', 'device'] },
         agentId: { type: 'string' },
@@ -450,13 +457,14 @@ const STEPS_SCHEMA = {
   maxItems: MAX_ACTION_STEPS,
   items: {
     type: 'object',
+    description: 'The Dispatcher can target itself by id or "self" with wake or message. It cannot put itself to sleep or start quick agents.',
     properties: {
       kind: { type: 'string', enum: [...ACTION_STEP_KINDS] },
-      agentId: { type: 'string', description: 'Agent id or "self". Message only: id@machine for connected ordinary agents; agent/Dispatcher owner needs agent.message Allow. Unattended Ask first refuses. No remote wake/sleep or Dispatcher target.' },
+      agentId: { type: 'string', description: 'Agent id or "self". Message only: id@machine for connected ordinary agents; agent/Dispatcher owner needs agent.message Allow. Ask first refuses. No remote wake/sleep or remote Dispatcher target.' },
       prompt: { type: 'string', description: 'wake: optional first message. quick: the quick agent\'s task.' },
       text: { type: 'string', description: 'message: the message. notify: the notice text.' },
       topic: { type: 'string', description: 'group_post: the board topic.' },
-      delivery: { type: 'string', enum: ['queue', 'steer'], description: 'message: queue for the next turn (default), or steer like a user mid-turn message. Steer falls back to queue when unsupported. A sleeping target wakes with the message.' },
+      delivery: { type: 'string', enum: ['queue', 'steer'], description: 'message: queue (default) or steer the current turn, falling back to queue if unsupported. A sleeping local target wakes with the message only if the owner may wake it. Otherwise refuses with a reason.' },
       latestOnly: { type: 'boolean', description: 'message: replace older queued messages from this Action with its newest queued message. Default off. Does not replace user messages or messages from other Actions.' },
       maxWaitMinutes: { type: 'number', minimum: 1, maximum: MAX_DELAY_MINUTES, description: 'message: maximum whole minutes undelivered in the queue, up to one week. Default no limit. On expiry the message is removed, logged and recorded as expired in run history.' },
       projectId: { type: 'string', description: 'quick: the project to run in, by id, name or path. Left out: the worktree agent\'s project, or your own.' },
