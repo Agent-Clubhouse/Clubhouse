@@ -40,6 +40,14 @@ beforeEach(() => {
 });
 
 describe('appearance tools', () => {
+  it.each(['none', ''])('clears the project color with %j, while advertising only none', async (color) => {
+    const schema = getScopedToolList('a1').find(t => t.name === 'update_project')!.inputSchema;
+    expect(schema.properties?.color).toMatchObject({ enum: expect.arrayContaining(['none']) });
+    expect((schema.properties?.color as { enum: string[] }).enum).not.toContain('');
+    await callTool('a1', 'update_project', { color });
+    expect(mocks.updateProjectAppearance).toHaveBeenLastCalledWith(expect.anything(), undefined, expect.objectContaining({ color: '' }));
+  });
+
   it('lists both tools for any agent', () => {
     const tools = getScopedToolList('a1');
     expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['update_project', 'update_agent']));

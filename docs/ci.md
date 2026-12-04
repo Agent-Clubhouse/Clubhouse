@@ -3,16 +3,17 @@
 How Validate spends runners, and why. The constraint: this plan has about 60 concurrent Linux and Windows runners but only **5 macOS** runners. When every PR also ran macOS, the macOS queue became the bottleneck for the whole repository.
 
 The rules, in short:
-- Every behaviour is tested on every PR, on Linux and Windows.
+- Linux gates every code PR. Windows runs everything on every push to `main` and daily, and on a PR when its diff is Windows-relevant or it carries `full-ci`.
+- A failed job on `main` or the daily run is reported on one open `ci-main-failure` issue, and fixed from there.
 - macOS runs only what genuinely differs on macOS: at most **2 short macOS jobs per PR**, neither of them the long pole.
 - The complete macOS matrix is still available with the `full-ci` label or a manual run.
 
 ## What runs when
 
-| Trigger | Linux + Windows | macOS |
+| Trigger | Linux (and Windows where noted) | macOS |
 |---|---|---|
 | PR, docs only | nothing (`paths-ignore`) | nothing |
-| PR, code | lint; workflow lint (actionlint); Codex schema drift; typecheck + API surface (one Linux job); unit tests (2 shards per OS); Copilot SDK chunk (one job per OS); **one build per OS, then E2E (3 shards per OS), Annex E2E (2 shards), Chat E2E (3 shards), Stable-mode E2E and Classic layout E2E (1 shard) from that build** | **macOS unit** (~2.5 min), plus **macOS build + E2E smoke** (~9 min) only if the change touches packaging, dependencies or window/keyboard chrome |
+| PR, code | Linux only, unless Windows-relevant (below). lint; workflow lint (actionlint); Codex schema drift; typecheck + API surface (one Linux job); unit tests (2 shards per OS); Copilot SDK chunk (one job per OS); **one build per OS, then E2E (3 shards per OS), Annex E2E (2 shards), Chat E2E (3 shards), Stable-mode E2E and Classic layout E2E (1 shard) from that build** | **macOS unit** (~2.5 min), plus **macOS build + E2E smoke** (~9 min) only if the change touches packaging, dependencies or window/keyboard chrome |
 | PR touching only unit tests | lint, workflow lint, typecheck, unit | macOS unit |
 | Dependabot PR | as a code PR, plus the Linux package smoke test | as a code PR. Electron and native-module bumps trigger macOS build |
 | `full-ci` label, manual dispatch | everything | everything (unit, build, sharded E2E, Annex E2E), except Chat E2E, Stable-mode E2E and Classic layout E2E, which stay on Linux and Windows |
@@ -21,6 +22,24 @@ The rules, in short:
 | `stable-candidate.yml`, dispatched by hand | Linux and Windows package and launch | macOS package and launch. Nothing else runs, and nothing in Validate starts it |
 
 **Pushes to main are an accepted tradeoff toward the macOS cut.** They run the same reduced macOS set as a PR: macOS unit, plus macOS build when the merged diff is macOS-relevant. The complete macOS matrix doesn't run on merges. Together with the daily run of both macOS jobs, that's the deliberate trade for the cut in macOS minutes.
+
+## Where Windows and macOS run
+
+Windows was 2 to 4 times slower than Linux on the same unit and E2E work, and runner stalls of about 3 minutes turned real-I/O tests into timeouts that had nothing to do with the PR. Gating every PR on it held up the whole queue. So Linux gates PRs, and Windows works like a final validation:
+
+| When | Windows | macOS |
+|---|---|---|
+| Ordinary code PR | no | as above (paused, see "Pausing macOS") |
+| PR whose diff is Windows-relevant | everything, gating | as above |
+| `full-ci` label, manual run | everything | everything, unless paused |
+| Push to `main` | everything | macOS unit, plus build if macOS-relevant |
+| Daily, 07:00 UTC | everything | macOS unit and build |
+
+A PR is **Windows-relevant** when it changes `.github/workflows/`, `scripts/ci/`, `package.json`, the lockfile, `forge.config.ts` or a Vitest config, or when a changed line names `win32`, `Windows`, PowerShell, `.cmd`, `cmd.exe`, CRLF, Squirrel, `EBUSY` or `EPERM`. The Plan step prints `windows_reason`. Add `full-ci` to any other PR you suspect behaves differently on Windows.
+
+**Failures:** the `report-main-failure` job runs on pushes to `main` and the daily run. When any job fails, it comments on the open issue labelled `ci-main-failure`, or opens one, with the failed jobs and the run link. Fix the failure, or revert the change that caused it, and close the issue once `main` is green again. A Windows-only failure on `main` is a real failure, not a flake to rerun past.
+
+**Merging:** the `main` ruleset requires no status checks, so the merge rule is "every reported check passed". Skipped Windows jobs on an ordinary PR don't count against it.
 
 **Labels:** only the `full-ci` label starts a run. Any other label gets its own concurrency group, so it can't cancel a run in progress, and it stops at the `changes` job.
 
@@ -86,6 +105,8 @@ Before it classifies anything, the `changes` job runs `node scripts/ci/check-win
 ## Coverage map
 
 The table below shows where every behaviour the old macOS legs tested is covered now. "Before" is the PR matrix before #1984, which ran typecheck, unit, E2E and Annex E2E on macOS for every PR.
+
+Where a row says Windows runs "every PR", read it as: on every push to `main`, daily, and on Windows-relevant or `full-ci` PRs ("Where Windows and macOS run").
 
 | Previously tested on macOS, on every PR | Now covered by | Why that's equivalent |
 |---|---|---|

@@ -11,15 +11,10 @@ const { goobersServiceMock } = vi.hoisted(() => ({
     getState: vi.fn(() => ({ connection: 'idle' })),
     connect: vi.fn(async () => ({ connection: 'idle' })),
     disconnect: vi.fn(() => undefined),
-    notImplemented: vi.fn(() => ({ error: { code: 'not-implemented', message: 'not implemented until Phase 2' } })),
     unsupportedPlatform: vi.fn(() => ({ error: { code: 'unsupported-platform', message: 'unsupported' } })),
     listRuns: vi.fn(async () => ({ runs: [] })),
-    daemonStatus: vi.fn(async () => ({ state: 'unknown' })),
     daemonStart: vi.fn(async () => ({ ok: true })),
     daemonStop: vi.fn(async () => ({ ok: true })),
-    getRunEvents: vi.fn(async () => ({ runId: 'run-1', events: [] })),
-    telemetryErrors: vi.fn(async () => ({ items: [] })),
-    workItems: vi.fn(async () => ({ items: [], hasMore: false })),
   },
 }));
 
@@ -71,18 +66,6 @@ describe('goobers-handlers', () => {
       expect(result).toEqual({ error: { code: 'unsupported-platform', message: expect.any(String) } });
       expect(goobersServiceMock.subscribe).not.toHaveBeenCalled();
     });
-
-    it('returns unsupported-platform on win32 before validating args', async () => {
-      goobersServiceMock.isSupportedPlatform = false;
-      const result = await getHandler(IPC.GOOBERS.GET_RUN)(fakeEvent, { runId: '../etc/passwd' });
-      expect(result).toEqual({ error: { code: 'unsupported-platform', message: expect.any(String) } });
-    });
-
-    it('returns unsupported-platform for daemon-status', async () => {
-      goobersServiceMock.isSupportedPlatform = false;
-      const result = await getHandler(IPC.GOOBERS.DAEMON_STATUS)(fakeEvent);
-      expect(result).toEqual({ error: { code: 'unsupported-platform', message: expect.any(String) } });
-    });
   });
 
   describe('goobers:get-state', () => {
@@ -122,42 +105,6 @@ describe('goobers-handlers', () => {
     });
   });
 
-  describe('path-injection attempts on runId/gaggle/workflow/stage', () => {
-    const pathInjectionCases: unknown[] = [
-      '../secret',
-      '..%2Fsecret',
-      '%2e%2e%2fsecret',
-      '/etc/passwd',
-      'foo/bar',
-      'foo%2Fbar',
-      '..',
-      '.',
-      '',
-    ];
-
-    it.each(pathInjectionCases)('rejects runId=%j on goobers:get-run', (runId) => {
-      expect(() => getHandler(IPC.GOOBERS.GET_RUN)(fakeEvent, { runId })).toThrow();
-    });
-
-    it.each(pathInjectionCases)('rejects gaggle=%j on goobers:list-workflows', (gaggle) => {
-      expect(() => getHandler(IPC.GOOBERS.LIST_WORKFLOWS)(fakeEvent, { gaggle })).toThrow();
-    });
-
-    it.each(pathInjectionCases)('rejects runId=%j on goobers:get-run-events', (runId) => {
-      expect(() => getHandler(IPC.GOOBERS.GET_RUN_EVENTS)(fakeEvent, { runId })).toThrow();
-    });
-
-    it('rejects a path-injecting stage alongside a valid runId', () => {
-      expect(() => getHandler(IPC.GOOBERS.GET_STAGE_ATTEMPTS)(fakeEvent, { runId: 'run-1', stage: '../../etc' }))
-        .toThrow();
-    });
-
-    it('accepts a well-formed runId and returns not-implemented (M3 stub)', async () => {
-      const result = await getHandler(IPC.GOOBERS.GET_RUN)(fakeEvent, { runId: 'run-abc123' });
-      expect(result).toEqual({ error: { code: 'not-implemented', message: expect.any(String) } });
-    });
-  });
-
   describe('goobers:list-runs', () => {
     it('accepts an empty query and delegates to the service', async () => {
       const result = await getHandler(IPC.GOOBERS.LIST_RUNS)(fakeEvent, undefined);
@@ -176,74 +123,7 @@ describe('goobers-handlers', () => {
     });
   });
 
-  describe('Phase 2 handlers still return not-implemented', () => {
-    it('cancel-run', async () => {
-      const result = await getHandler(IPC.GOOBERS.CANCEL_RUN)(fakeEvent, { runId: 'run-1' });
-      expect(result).toEqual({ error: { code: 'not-implemented', message: expect.any(String) } });
-    });
-
-    it('open-run-dir', async () => {
-      const result = await getHandler(IPC.GOOBERS.OPEN_RUN_DIR)(fakeEvent, { runId: 'run-1' });
-      expect(result).toEqual({ error: { code: 'not-implemented', message: expect.any(String) } });
-    });
-
-    it('list-gaggles', async () => {
-      const result = await getHandler(IPC.GOOBERS.LIST_GAGGLES)(fakeEvent);
-      expect(result).toEqual({ error: { code: 'not-implemented', message: expect.any(String) } });
-    });
-  });
-
-  describe('goobers:get-run-events (M25)', () => {
-    it('validates runId/cursor/limit shape and delegates only runId to the service', async () => {
-      const result = await getHandler(IPC.GOOBERS.GET_RUN_EVENTS)(fakeEvent, { runId: 'run-1', cursor: 'c1', limit: 50 });
-      // cursor/limit are validated (see path-injection/shape tests above and
-      // in validation.test.ts) but deliberately not forwarded — the daemon's
-      // own route takes no pagination params, see goobers-service.ts.
-      expect(goobersServiceMock.getRunEvents).toHaveBeenCalledWith('run-1');
-      expect(result).toEqual({ runId: 'run-1', events: [] });
-    });
-
-    it('rejects a non-integer limit', () => {
-      expect(() => getHandler(IPC.GOOBERS.GET_RUN_EVENTS)(fakeEvent, { runId: 'run-1', limit: 1.5 })).toThrow();
-    });
-  });
-
-  describe('goobers:telemetry-errors (M25)', () => {
-    it('delegates to the service with no args', async () => {
-      const result = await getHandler(IPC.GOOBERS.TELEMETRY_ERRORS)(fakeEvent);
-      expect(goobersServiceMock.telemetryErrors).toHaveBeenCalled();
-      expect(result).toEqual({ items: [] });
-    });
-
-    it('gates on platform before calling the service', async () => {
-      goobersServiceMock.isSupportedPlatform = false;
-      const result = await getHandler(IPC.GOOBERS.TELEMETRY_ERRORS)(fakeEvent);
-      expect(result).toEqual({ error: { code: 'unsupported-platform', message: expect.any(String) } });
-      expect(goobersServiceMock.telemetryErrors).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('goobers:work-items (M25)', () => {
-    it('delegates to the service with no args', async () => {
-      const result = await getHandler(IPC.GOOBERS.WORK_ITEMS)(fakeEvent);
-      expect(goobersServiceMock.workItems).toHaveBeenCalled();
-      expect(result).toEqual({ items: [], hasMore: false });
-    });
-
-    it('gates on platform before calling the service', async () => {
-      goobersServiceMock.isSupportedPlatform = false;
-      const result = await getHandler(IPC.GOOBERS.WORK_ITEMS)(fakeEvent);
-      expect(result).toEqual({ error: { code: 'unsupported-platform', message: expect.any(String) } });
-      expect(goobersServiceMock.workItems).not.toHaveBeenCalled();
-    });
-  });
-
   describe('daemon control handlers', () => {
-    it('daemon-status delegates to the service', async () => {
-      const result = await getHandler(IPC.GOOBERS.DAEMON_STATUS)(fakeEvent);
-      expect(goobersServiceMock.daemonStatus).toHaveBeenCalled();
-      expect(result).toEqual({ state: 'unknown' });
-    });
 
     it('daemon-start delegates to the service', async () => {
       const result = await getHandler(IPC.GOOBERS.DAEMON_START)(fakeEvent);

@@ -59,7 +59,6 @@ const managed = {
   /** Effort levels by model id for a CLI; `default` is its default model's. */
   modelEfforts: (cli: string, projectPath?: string) => call<Record<string, string[]>>(IPC.MANAGED.MODEL_EFFORTS, cli, projectPath),
   listTemplates: () => call<Array<ManagedTemplate & { usedBy: number }>>(IPC.MANAGED.LIST_TEMPLATES),
-  getTemplate: (id: string) => call<ManagedTemplate>(IPC.MANAGED.GET_TEMPLATE, id),
   saveTemplate: (input: Omit<ManagedTemplate, 'builtin' | 'updatedAt' | 'id'> & { id?: string }) => call<ManagedTemplate>(IPC.MANAGED.SAVE_TEMPLATE, input),
   deleteTemplate: (id: string) => call<void>(IPC.MANAGED.DELETE_TEMPLATE, id),
   templateFromAgent: (projectPath: string, agentId: string, name: string, description?: string) => call<ManagedTemplate>(IPC.MANAGED.TEMPLATE_FROM_AGENT, projectPath, agentId, name, description),
