@@ -8,14 +8,10 @@ import { activateLocalCausalInput, withLocalCausalInput } from './dispatcher-fed
 import { captureFederationInputs, prepareFederationInputs } from './dispatcher-federation-context';
 import { redactSpawnArgs } from '../../shared/log-redaction';
 import { readCopilotHooksConfig } from '../orchestrators/copilot-hooks-config';
-import { AgentResumeError, assertProviderSelection } from './agent-transition';
-import { withManagedActivationLaunch } from './managed-activation';
+import { AgentResumeError, assertProviderSelection, withAgentActivity } from './agent-transition';
 import { managedProviderStartGuard } from './managed-provider-transition';
 import { MobileControlError } from './mobile-control';
 import { resolveRuntimeMode } from './chat-runtime-settings';
-import type { ManagedLaunchLease } from './managed-activation/service';
-import { ManagedActivationError, ProcessStartedReceiptError } from './managed-activation/types';
-import { cleanupManagedReceiptFailure, recordManagedProcessStart } from './managed-activation/runtime-start';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { getProvider, getAllProviders, OrchestratorId, OrchestratorProvider, isHookCapable, isHeadlessCapable, isSessionCapable } from '../orchestrators';
@@ -366,9 +362,10 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
     assertLaunchesOpen();
     if (!isAgentRunning(params.agentId)) noteAgentStarting(params.agentId, params.kind === 'quick');
     quickRun = params.kind === 'quick' ? beginQuickAgentRun(params) : undefined;
-    return withManagedActivationLaunch(params, () => isAgentRunning(params.agentId), (managed) => {
+    // Reserved before the first await, so a start can't overlap a config transition.
+    return withAgentActivity(params.agentId, () => {
       assertProviderSelection(params.agentId, params.orchestrator);
-      return withLocalCausalInput(params.agentId, params.causalTaskId, params.mission, () => spawnAgentTracked(params, managed, quickRun), !params.mission);
+      return withLocalCausalInput(params.agentId, params.causalTaskId, params.mission, () => spawnAgentTracked(params, quickRun), !params.mission);
     });
   };
   // Invoke synchronously to preserve existing entry timing on supported hosts.
@@ -377,7 +374,7 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
     await spawn;
   } catch (error) {
     if (!isAgentRunning(params.agentId)) noteAgentWakeFailed(params.agentId, error);
-    if (quickRun && !(error instanceof ProcessStartedReceiptError)) finishQuickAgentRun(quickRun, 'failed');
+    if (quickRun) finishQuickAgentRun(quickRun, 'failed');
     throw error;
   } finally {
     inflightSpawns.delete(spawn);
@@ -385,7 +382,7 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
   }
 }
 
-async function spawnAgentTracked(params: SpawnAgentParams, managed: ManagedLaunchLease | null, quickRun?: QuickAgentRun): Promise<void> {
+async function spawnAgentTracked(params: SpawnAgentParams, quickRun?: QuickAgentRun): Promise<void> {
   const facts: SpawnFacts = { model: params.model };
   const startMs = Date.now();
   await tel.flow(
@@ -393,10 +390,10 @@ async function spawnAgentTracked(params: SpawnAgentParams, managed: ManagedLaunc
     { attrs: [ATTR.agentKind(params.kind), ATTR.agentResume(params.resume === true)] },
     async (span) => {
       try {
-        await spawnAgentInner(params, facts, managed, quickRun);
+        await spawnAgentInner(params, facts, quickRun);
       } catch (err) {
         try {
-          if (!(err instanceof ProcessStartedReceiptError)) clearSpawnKind(params.agentId);
+          clearSpawnKind(params.agentId);
           recordSpawn(params.kind, facts, startMs, err);
           span.set(...spawnAttrs(facts));
         } catch {
@@ -440,7 +437,7 @@ function assertDispatcherCanStart({ kind, projectPath }: SpawnAgentParams): void
   throw tagError(new Error('The Dispatcher is turned off.'), 'preflight_failed');
 }
 
-async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, managed: ManagedLaunchLease | null, quickRun?: QuickAgentRun): Promise<void> {
+async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, quickRun?: QuickAgentRun): Promise<void> {
   let recoveryAttempt: string | undefined;
   let params = inParams;
   assertDispatcherCanStart(params);
@@ -482,7 +479,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
   }
   let assertReadOnlyManaged: (() => void) | undefined;
   if (firstConfig?.providerTransition || (params.strictManagedDelivery && firstConfig?.managed)) {
-    if (!firstConfig?.providerTransition || managed || params.systemPrompt || params.agentFile || params.agentSource) throw new MobileControlError('managed_delivery_unsupported');
+    if (!firstConfig?.providerTransition || params.systemPrompt || params.agentFile || params.agentSource) throw new MobileControlError('managed_delivery_unsupported');
     if ((params.model !== undefined && params.model !== firstConfig.model)
       || (params.effort !== undefined && params.effort !== firstConfig.effort)) throw new MobileControlError('managed_transition_stale');
     const selected = await resolveOrchestrator(params.projectPath, params.orchestrator ?? firstConfig.orchestrator);
@@ -584,12 +581,12 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
     // before every start. An agent that used Clubhouse Mode or a
     // persona switches to managed first, keeping what it has, and this start is
     // its first managed one (D59). A failed switch starts it as it is.
-    if (params.kind === 'durable' && !managed && firstConfig && !firstConfig.managed) {
+    if (params.kind === 'durable' && firstConfig && !firstConfig.managed) {
       const { migrateAtSpawn } = await import('./managed-agents/auto-migrate');
       const migrated = await migrateAtSpawn(params.projectPath, firstConfig);
       if (migrated) firstConfig = migrated;
     }
-    if (params.kind === 'durable' && !managed) {
+    if (params.kind === 'durable') {
       const config = firstConfig;
       if (config?.managed && !assertReadOnlyManaged) {
         try {
@@ -861,7 +858,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
         throw err;
       }
     };
-    chatStart = managed ? 'terminal' : await startChat(params);
+    chatStart = await startChat(params);
 
     // Chat couldn't resume because the session is gone: don't let anything
     // retry the same dead id (#2086). The chat runtime still works, so start a
@@ -1042,14 +1039,13 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, ma
         agentRegistry.reportLaunchAccess(params.agentId, { ...lowered, access: startable });
       }
     }
-    await spawnPtyAgent(params, provider, allowedTools, commandPrefix, wrapperConfig, resolvedMcpIds, resolvedMcpConfigs, facts, managed, quickManaged,
+    await spawnPtyAgent(params, provider, allowedTools, commandPrefix, wrapperConfig, resolvedMcpIds, resolvedMcpConfigs, facts, quickManaged,
       quickRun ? (identity) => observeQuickRuntime(() => !!identity && ptyManager.processIdentity(params.agentId) === identity) : undefined, recoveryAttempt);
-    if (!managed || ptyManager.isRunning(params.agentId)) announceAwake(params.agentId);
+    announceAwake(params.agentId);
   } catch (err) {
     if (recoveryAttempt && agentRegistry.get(params.agentId) === spawnRegistration) noteProviderRecovery(params.agentId, recoveryAttempt, ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_failed');
-    if (!(err instanceof ProcessStartedReceiptError)
-      && (!params.beforeCreate || (agentRegistry.get(params.agentId) === spawnRegistration
-        && !isAgentRunning(params.agentId) && getAgentRuntime(params.agentId)?.kind !== 'chat'))) untrackAgent(params.agentId);
+    if (!params.beforeCreate || (agentRegistry.get(params.agentId) === spawnRegistration
+      && !isAgentRunning(params.agentId) && getAgentRuntime(params.agentId)?.kind !== 'chat')) untrackAgent(params.agentId);
     throw err;
   }
 }
@@ -1119,7 +1115,6 @@ async function spawnPtyAgent(
   mcpIds?: string[],
   mcpConfigs?: Record<string, Record<string, string>>,
   facts: SpawnFacts = {},
-  managed: ManagedLaunchLease | null = null,
   quickManaged: QuickManagedLaunch | null = null,
   observeCreated?: (identity: string) => void,
   recoveryAttempt?: string,
@@ -1135,7 +1130,7 @@ async function spawnPtyAgent(
   const hookConfigPath = configPipeline.getHooksConfigPath(provider, params.cwd);
   // Hooks that go in as launch flags (Codex) leave no file to restore, and a
   // snapshot would put back the old entries writeHooksConfig strips.
-  if (hookConfigPath && !managed && !(isHookCapable(provider) && provider.buildHookArgs)) {
+  if (hookConfigPath && !(isHookCapable(provider) && provider.buildHookArgs)) {
     configPipeline.snapshotFile(params.agentId, hookConfigPath);
   }
 
@@ -1167,7 +1162,7 @@ async function spawnPtyAgent(
       throw err;
     });
   }
-  if (!managed && injectMcpFile) {
+  if (injectMcpFile) {
     configPipeline.snapshotFile(params.agentId, mcpJsonPath);
   }
 
@@ -1179,20 +1174,20 @@ async function spawnPtyAgent(
   let mcpPort = 0;
   let hookArgs: string[] = [];
   const [, , spawnCmd] = await tel.step('clubhouse.agent.prepare_pty', () => Promise.all([
-    managed ? Promise.resolve() : waitHookServerReady().then((port) => tel.step('clubhouse.hooks.configure', async () => {
+    waitHookServerReady().then((port) => tel.step('clubhouse.hooks.configure', async () => {
       // Inject Clubhouse hooks only when the provider supports them AND the
       // user has opted this orchestrator into the hook server (app-level).
       // Default: on for Claude Code, off for every other orchestrator.
       facts.hooksEnabled = false;
       // An unmanaged agent with Clubhouse features off (#2893) is a plain CLI: no Clubhouse hooks.
-      if (!managed && durableConfig?.clubhouseFeatures !== false && isHookCapable(provider) && orchestratorSettings.isHookServerEnabled(provider.id)) {
+      if (durableConfig?.clubhouseFeatures !== false && isHookCapable(provider) && orchestratorSettings.isHookServerEnabled(provider.id)) {
         facts.hooksEnabled = true;
         const hookUrl = `http://127.0.0.1:${port}/hook`;
         await provider.writeHooksConfig(params.cwd, hookUrl);
         hookArgs = provider.buildHookArgs?.(hookUrl) ?? [];
       }
     })),
-    managed ? Promise.resolve() : waitMcpBridgeReady().then((port) => tel.step('clubhouse.mcp.inject', async () => {
+    waitMcpBridgeReady().then((port) => tel.step('clubhouse.mcp.inject', async () => {
       mcpPort = port;
       if (injectMcpFile) await injectClubhouseMcp(params.cwd, params.agentId, port, provider.conventions);
     })).catch((err) => {
@@ -1231,13 +1226,6 @@ async function spawnPtyAgent(
   // Inject MCP args for providers that need CLI-based MCP config (e.g. Copilot CLI)
   let { binary, args } = spawnCmd;
   const { env } = spawnCmd;
-  if (managed) {
-    if (params.systemPrompt || args.some((arg) => ['--continue', '--resume', '--system-prompt', '--append-system-prompt', '--system-prompt-file', '--append-system-prompt-file', '--plugin-dir', '--bare', '--settings', '--setting-sources'].includes(arg))) {
-      throw new ManagedActivationError('activation_unsupported');
-    }
-    args = [...args, '--append-system-prompt-file', managed.instructionFile,
-      ...(managed.pluginDir ? ['--plugin-dir', managed.pluginDir] : [])];
-  }
   // Every agent gets the bridge (the Clubhouse MCP always runs) and its MCP
   // servers: the project's, a managed agent's setup (#2896), or a quick agent's
   // template servers in place of the project's (D25).
@@ -1330,24 +1318,13 @@ async function spawnPtyAgent(
   noteSpawnKind(params.agentId, params.kind);
   const spawnedAt = Date.now();
   let createdIdentity: string | undefined;
-  let managedExitConfirmed = false;
-  if (managed) {
-    await managed.beforeStart(binary);
-    // Freeze PATH/symlink resolution to the exact installed binary that supplied flag evidence.
-    binary = managed.binary;
-  }
   const spawnArgs: Parameters<typeof ptyManager.spawn> = [params.agentId, params.cwd, binary, args, spawnEnv, (exitAgentId, exitCode, buffer, killed, replaced) => outsideRemoteManagementCall(() => {
     reportRecovery('terminal_closed');
     // Replaced by a second start (#4354): the registration, bindings, config
     // files, kill request and sleep state under this id are that start's now.
     // Only this run's session id is still this run's to save.
-    if (managed) {
-      void managed.exited().catch(() => {
-        // telemetry-exempt: failed receipt bookkeeping cannot change the observed runtime exit.
-        appLog('core:agent', 'warn', 'Could not record managed process exit', { meta: { agentId: exitAgentId } });
-      });
-    } else if (!replaced) configPipeline.restoreForAgent(exitAgentId);
     if (!replaced) {
+      configPipeline.restoreForAgent(exitAgentId);
       if (params.kind !== 'durable') bindingManager.unbindAgent(exitAgentId);
       untrackAgent(exitAgentId);
     }
@@ -1364,10 +1341,9 @@ async function spawnPtyAgent(
       if (capture) trackSessionCapture(exitAgentId, capture);
     }
   }), commandPrefix];
-  if (managed || params.beforeCreate || params.beforeInput || params.onRuntimeCreated) spawnArgs.push({
-    beforeCreate: () => { assertRemoteManagementAuthority(); assertLaunchesOpen(); managed?.assertCanCreate(); params.beforeCreate?.(); if (params.mission) params.beforeInput?.(); },
+  if (params.beforeCreate || params.beforeInput || params.onRuntimeCreated) spawnArgs.push({
+    beforeCreate: () => { assertRemoteManagementAuthority(); assertLaunchesOpen(); params.beforeCreate?.(); if (params.mission) params.beforeInput?.(); },
     onCreated: (identity: string) => { createdIdentity = identity; params.onRuntimeCreated?.(identity); },
-    onObservedExit: () => { managedExitConfirmed = true; },
   });
   if (observeCreated) {
     // Keep the managed lifecycle option absent for a plain quick run: an
@@ -1403,29 +1379,8 @@ async function spawnPtyAgent(
     for (const context of federation) context?.refused();
     if (!createdIdentity) await rollbackAssignment?.();
     // Refused before a process existed (the Dispatcher turned off, #3110): no exit will restore the files injected above.
-    if (!managed && !createdIdentity && !isAgentRunning(params.agentId)) void configPipeline.restoreForAgent(params.agentId);
-    if (managed && !createdIdentity) {
-      try { await managed.notCreated(); } catch {
-        // telemetry-exempt: preserve the known pre-creation error; unresolved durable intent stays fail-closed.
-        appLog('core:agent', 'warn', 'Could not record managed pre-creation rejection', { meta: { agentId: params.agentId } });
-      }
-    }
-    if (managed && createdIdentity) {
-      await cleanupManagedReceiptFailure(managed, new ProcessStartedReceiptError(managed.attemptId, createdIdentity), {
-        requestIfCurrent: (identity) => ptyManager.stopCreatedProcessIfCurrent(params.agentId, identity),
-        waitForExit: async () => { await waitForAgentStopped(params.agentId); },
-        exitConfirmed: () => managedExitConfirmed,
-      });
-    }
+    if (!createdIdentity && !isAgentRunning(params.agentId)) void configPipeline.restoreForAgent(params.agentId);
     throw err;
-  }
-  if (managed) {
-    if (!createdIdentity) throw new ManagedActivationError('activation_start_failed');
-    await recordManagedProcessStart(managed, createdIdentity, {
-      requestIfCurrent: (identity) => ptyManager.stopCreatedProcessIfCurrent(params.agentId, identity),
-      waitForExit: async () => { await waitForAgentStopped(params.agentId); },
-      exitConfirmed: () => managedExitConfirmed,
-    });
   }
 }
 
