@@ -4758,6 +4758,11 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     cases.largeSaves = { declaration: caps.largeSaves, phoneFileOperations: caps.projectFiles.operations, note: 'Large-save operations are undeclared for phones; this fixture makes no staged-save request.' };
     const opaque = new Map<string, string>();
     const normalize = (value: unknown, key?: string): unknown => {
+      if (key === 'expiresInMs') {
+        // Real monotonic stage clocks elapse across HTTP requests; fixtures use an illustrative full TTL.
+        expect(Number.isSafeInteger(value)).toBe(true); expect(value).toBeGreaterThan(0); expect(value).toBeLessThanOrEqual(300_000);
+        return 300_000;
+      }
       if ((key === 'revision' || key === 'admission') && typeof value === 'string') {
         if (!opaque.has(value)) opaque.set(value, (opaque.size + 1).toString(16).padStart(64, '0'));
         return opaque.get(value);
@@ -4765,7 +4770,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       if (Array.isArray(value)) return value.map(v => normalize(v));
       return value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalize(v, k)])) : value;
     };
-    fixtures.set('paired-computer-controls-v1.json', normalize({ note: 'Real pinned-mTLS handlers, host-operation engines, helper protocols and skill staging; native source/apply/session/runtime/Details leaves are synthetic. Opaque revisions/admissions normalized consistently. No live device or native save proof. Human review/Save remains required; read or admission is not a write.', declarations: MOBILE_PAIRED_CONTROLS, cases }));
+    fixtures.set('paired-computer-controls-v1.json', normalize({ note: 'Real pinned-mTLS handlers, host-operation engines, helper protocols and skill staging; native source/apply/session/runtime/Details leaves are synthetic. Opaque revisions/admissions normalized consistently; skill-stage expiresInMs is fixed at an illustrative 300000 (clients use the actual response expiry). No live device or native save proof. Human review/Save remains required; read or admission is not a write.', declarations: MOBILE_PAIRED_CONTROLS, cases }));
   });
 
   it('every command type has a truthful request and receipt', () => {

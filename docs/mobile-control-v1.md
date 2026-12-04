@@ -2251,8 +2251,9 @@ In the table, `A` means `/api/v1/projects/{projectId}/agents/{agentId}`. IDs and
 query values must be URL-encoded individually. The canonical
 `test/fixtures/annex-mobile/paired-computer-controls-v1.json` records real mTLS
 handler exchanges, with synthetic native leaves and normalized opaque handles.
-It includes the existing review engines and private skill staging. It is wire
-contract evidence, not live phone or native-save acceptance.
+Skill-stage expiry is illustrated as 300000 ms; clients must use each actual
+response's `expiresInMs`, which decreases with elapsed time. The fixture includes
+the existing review engines and private skill staging. It is wire contract evidence, not live phone or native-save acceptance.
 
 | Capability | Existing phone-allowed routes | View/change DTO |
 | --- | --- | --- |

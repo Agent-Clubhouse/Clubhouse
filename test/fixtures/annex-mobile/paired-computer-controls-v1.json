@@ -928,7 +928,7 @@
           "body": {
             "bytes": 168,
             "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
-            "expiresInMs": 299998,
+            "expiresInMs": 300000,
             "mode": "read",
             "offset": 168,
             "session": "00000000-0000-4000-8000-400000000007",
@@ -1059,7 +1059,7 @@
           "body": {
             "bytes": 168,
             "digest": "6acb3faf6b049efd860fda0b11671914140298ae469807b6fc165a6b3a97612f",
-            "expiresInMs": 299998,
+            "expiresInMs": 300000,
             "mode": "write",
             "offset": 168,
             "session": "00000000-0000-4000-8000-400000000006",
@@ -1788,5 +1788,5 @@
       "version": 1
     }
   },
-  "note": "Real pinned-mTLS handlers, host-operation engines, helper protocols and skill staging; native source/apply/session/runtime/Details leaves are synthetic. Opaque revisions/admissions normalized consistently. No live device or native save proof. Human review/Save remains required; read or admission is not a write."
+  "note": "Real pinned-mTLS handlers, host-operation engines, helper protocols and skill staging; native source/apply/session/runtime/Details leaves are synthetic. Opaque revisions/admissions normalized consistently; skill-stage expiresInMs is fixed at an illustrative 300000 (clients use the actual response expiry). No live device or native save proof. Human review/Save remains required; read or admission is not a write."
 }
