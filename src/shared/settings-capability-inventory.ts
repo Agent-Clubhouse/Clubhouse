@@ -133,7 +133,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/RemoteManagedMcpParts.tsx","sha256":"fb33ccf0b5152775090325bb25388a06d2f8eb5c07429431adc8df39ba47fd24","disposition":"human-only-remote-builder","reason":"Native managed MCP through its original paired human window, shared private staging admission, sealed review, one submit and GET-only outcome; no provider/agent routes or remote-only MCP content limit."},
     {"file":"src/renderer/features/managed/ManagedMcpEditor.tsx","sha256":"e8c4a550387d5601f137ba0cd442a2e260726dd084105ed5ff1a988055b6df86","disposition":"shared-pure-managed-editor","reason":"Controlled literal native MCP fields shared by local and paired-human editors; owns no API hooks, effects, probes or approval answers."},
     {"file":"src/renderer/features/agents/AgentGrantsSettings.tsx","sha256":"8485d77f5b234694014bbc851ccf52dae3958872ed1239aa94ea09fa3fe0aa5f"},
-    {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"e65114211fabb82afeeb8b6a88a09d52449b4ccdc682c661eb1f57680c230e67"},
+    {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"48f630386490e1c1724f8cc5926da4b0ef4656a9dd6d86d40958b7098e702405"},
     {"file":"src/main/services/cli-config-scopes.ts","sha256":"e2214e8670e6e5ca9dc14a5e4d0138a3c21747bb05019930336118bc04c86979"},
     {"file":"src/renderer/features/agents/CliConfigScopesSection.tsx","sha256":"46c91c0415c86c9d5cabf05ac1546e05874a4bc8c12603e2277d6c8e34eb1ba7"},
     {"file":"src/renderer/features/agents/agentSettingsPages.ts","sha256":"0a31cbfce9452dcdc0c46de7e5631c77845b4f15f039da6e0ae13fdbfc20f99d"},
