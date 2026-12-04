@@ -1,3 +1,4 @@
+import { codexTerminalSettings } from '../../shared/codex-policy-settings';
 import { PassiveSessionLookup } from './passive-session-lookup';
 import { assertExecutionPolicy, hasExecutionPolicy } from '../../shared/execution-policy';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
@@ -234,10 +235,11 @@ const EVENT_NAME_MAP: Record<string, NormalizedHookEvent['kind']> = {
  * (sandboxed, but never stops to ask).
  */
 function codexAutonomyArgs(permissionMode: SpawnOpts['permissionMode']): string[] {
-  if (permissionMode === 'skip-all') {
+  const policy = codexTerminalSettings({ freeAgentMode: true, permissionMode });
+  if (policy.sandbox === 'danger-full-access') {
     return ['--dangerously-bypass-approvals-and-sandbox'];
   }
-  return ['--sandbox', 'workspace-write', '--ask-for-approval', 'never'];
+  return ['--sandbox', policy.sandbox!, '--ask-for-approval', policy.approvalPolicy!];
 }
 
 export class CodexCliProvider extends BaseProvider implements HeadlessCapable, HookCapable, SessionCapable {
@@ -432,10 +434,9 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     assertExecutionPolicy(this.id, 'terminal', opts, opts.resume);
     if (hasExecutionPolicy(opts)) {
       // Never use bypass when a sandbox was explicitly requested, even at Full access.
-      const sandbox = opts.sandbox ?? (opts.freeAgentMode ? (opts.permissionMode === 'skip-all' ? 'danger-full-access' : 'workspace-write') : undefined);
+      const { sandbox, approvalPolicy } = codexTerminalSettings(opts);
       if (sandbox) args.push('--sandbox', sandbox);
-      if (opts.approvalPolicy) args.push('--ask-for-approval', opts.approvalPolicy);
-      else if (opts.freeAgentMode) args.push('--ask-for-approval', 'never');
+      if (approvalPolicy) args.push('--ask-for-approval', approvalPolicy);
     } else if (opts.freeAgentMode) {
       args.push(...codexAutonomyArgs(opts.permissionMode));
     }

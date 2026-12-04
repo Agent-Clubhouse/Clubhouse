@@ -2064,3 +2064,32 @@ outcome. An Ask is answered only through the existing human `grant.answer` flow;
 then retry the same intent with a **new commandId**. Never auto-answer an Ask.
 Retries with the original commandId return the original receipt without repeating
 work. Competing/stale responses are resolved by the host agreement state machine.
+
+### Resolved execution policy evidence (#4326)
+
+A fresh phone agent Settings GET may include `executionPolicy.resolved` with
+`version: 1`. Its presence and exact nested version gate this read-only slice;
+older hosts omit it. It adds no mutation capability or authority and does not
+change the original `expectedState` handle or reset rules.
+
+`sandbox` and `approvalPolicy` each contain `state`, `value`, `source` and
+`applies: "next_start"`. `state: "known"` carries a policy enum value;
+`unknown` or `unavailable` carries null. Sources are `agent_override` for an
+explicit axis, `agent_access` for the desktop mapping of the agent's saved
+Access, `project_default` or `app_default` for inherited desktop Access defaults,
+and `provider_default` for an axis left to native Codex configuration. An
+unreadable desktop input uses `unavailable`. These sources describe the next
+launch inputs, not authorization or proof of provider enforcement.
+
+The host reuses its launch resolvers. In Terminal, an unset axis can remain
+provider-owned and unknown; the host does not parse or guess native settings.
+`runningSession.state: "unavailable"` explicitly says no verified running-session
+policy evidence is available. Never present next-start intent as the current
+session's effective policy. Saved overrides still appear separately in
+`settings.sandbox` and `settings.approvalPolicy`.
+
+After resetting an override, fetch Settings again to display the inherited result.
+Keep the existing explicit reset confirmation because defaults may broaden access.
+`execution-policy-v1.json` includes the fresh post-reset read with provenance.
+Reading this evidence does not write host settings, probe a CLI, answer approvals,
+or change grants.
