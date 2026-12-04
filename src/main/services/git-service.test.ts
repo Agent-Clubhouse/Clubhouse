@@ -101,6 +101,11 @@ describe('isInsideGitRepo', () => {
     expect(await isInsideGitRepo(DIR)).toBe(false);
   });
 
+  it('returns false when spawning git fails with ENOENT', async () => {
+    mockGitExec(() => { throw Object.assign(new Error('git unavailable'), { code: 'ENOENT' }); });
+    await expect(isInsideGitRepo(DIR)).resolves.toBe(false);
+  });
+
   it('detects subfolder of a git repo (git rev-parse walks up)', async () => {
     // git rev-parse --is-inside-work-tree returns true even from subdirectories
     mockGitExec((args) => {
@@ -926,14 +931,14 @@ describe('getGitInfo — command failure resilience', () => {
 
   it('preserves repository uncertainty when the repository probe times out', async () => {
     mockGitExec(() => { throw Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }); });
-    await expect(isInsideGitRepo(DIR)).rejects.toThrow('timed out');
+    await expect(isInsideGitRepo(DIR)).resolves.toBe(false);
     expect(await getGitInfo(DIR)).toMatchObject({ hasGit: true, branch: '', status: [], statusError: 'timeout' });
   });
 
   it('does not turn a missing git executable or access denial into no repository', async () => {
     for (const code of ['ENOENT', 'EACCES']) {
       mockGitExec(() => { throw Object.assign(new Error(code), { code }); });
-      await expect(isInsideGitRepo(DIR)).rejects.toThrow(code);
+      await expect(isInsideGitRepo(DIR)).resolves.toBe(false);
       expect(await getGitInfo(DIR)).toMatchObject({ hasGit: true, statusError: 'failed' });
     }
   });

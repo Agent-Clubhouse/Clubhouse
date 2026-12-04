@@ -150,9 +150,20 @@ export async function isInsideGitRepo(dirPath: string): Promise<boolean> {
   try {
     const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath);
     return out.trim() === 'true';
+  } catch {
+    // telemetry-exempt: existing callers use this as a best-effort boolean check.
+    return false;
+  }
+}
+
+/** Status reads must distinguish a missing repository from an unavailable probe. */
+async function probeGitRepo(dirPath: string): Promise<{ inside: boolean } | { error: GitFailure }> {
+  try {
+    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath);
+    return { inside: out.trim() === 'true' };
   } catch (error) {
-    if (classifyGitFailure(error).errorType === 'not_a_repo') return false;
-    throw error;
+    const failure = classifyGitFailure(error);
+    return failure.errorType === 'not_a_repo' ? { inside: false } : { error: failure };
   }
 }
 
@@ -250,12 +261,11 @@ function statusReadError(failure?: GitFailure): NonNullable<GitInfo['statusError
 const emptyGitInfo = (hasGit: boolean): GitInfo => ({ branch: '', branches: [], status: [], log: [], hasGit, ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false });
 
 async function readGitInfo(dirPath: string): Promise<GitInfo> {
-  let hasGit: boolean;
-  try {
-    hasGit = await isInsideGitRepo(dirPath);
-  } catch (error) {
-    return { ...emptyGitInfo(true), statusError: statusReadError(classifyGitFailure(error)) };
+  const probe = await probeGitRepo(dirPath);
+  if ('error' in probe) {
+    return { ...emptyGitInfo(true), statusError: statusReadError(probe.error) };
   }
+  const hasGit = probe.inside;
   if (!hasGit) {
     return emptyGitInfo(false);
   }
