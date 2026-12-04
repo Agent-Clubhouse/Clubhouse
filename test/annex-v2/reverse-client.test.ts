@@ -102,7 +102,7 @@ describe.each(['A', 'B'] as const)('one forward opened by %s', (opener) => {
       frame: { type: 'snapshot', payload: { projects: [{ name: opener }] } },
     });
     expect((await status(opener)).received).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: '/api/v1/status', caller: requester === 'A' ? a.info.fingerprint : bInfo.fingerprint, via: 'reverse' }),
+      expect.objectContaining({ path: '/api/v1/identity', caller: requester === 'A' ? a.info.fingerprint : bInfo.fingerprint, via: 'reverse' }),
     ]));
   });
 

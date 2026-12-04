@@ -1,7 +1,7 @@
 import { Agent, DurableAgentConfig } from '../../../shared/types';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { AgentCrudSlice, AgentState, GetAgentState, SetAgentState } from './types';
-import { isCreatingPlaceholderId, removeAgentsFromState } from './agentUtils';
+import { isCreatingPlaceholderId, markFoundRunning, removeAgentsFromState } from './agentUtils';
 import { clearPendingActivityTimer } from './activityTimers';
 import { parentLinkFields } from './parentLink';
 
@@ -67,6 +67,8 @@ export function replaceCreatingPlaceholder(state: AgentState, projectId: string,
 }
 
 export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCrudSlice {
+  /** Projects whose live agents this window has already read. */
+  const reconciledProjects = new Set<string>();
   return {
     agents: {},
     pendingRecovery: null,
@@ -122,6 +124,7 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
     },
 
     loadDurableAgents: async (projectId, projectPath) => {
+      const firstLoad = !reconciledProjects.has(projectId);
       const allConfigs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath);
       for (const config of allConfigs) {
         if (config.creation?.requestId) set((s) => replaceCreatingPlaceholder(s, projectId, config));
@@ -180,12 +183,15 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
               const agent = next[id];
               if (agent && agent.status === 'sleeping') {
                 next[id] = { ...agent, status: 'running' };
+                // Running before this window first read the project: found, not started.
+                if (firstLoad) markFoundRunning(next[id]);
                 changed = true;
               }
             }
             return changed ? { agents: next } : s;
           });
         }
+        reconciledProjects.add(projectId);
       } catch {
         // Non-fatal — status self-corrects on the next poll tick / hook event.
       }
