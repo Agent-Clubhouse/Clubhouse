@@ -10,8 +10,8 @@ import * as annexPeers from './annex-peers';
 import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection, onFederationStatusChanged } from './dispatcher-federation-policy';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
-import { getDispatcherAgentId, isDispatcherEnabled, onDispatcherChanged } from './dispatcher/dispatcher-service';
-import { buildToolName, callTool, refusalReasonOf, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
+import { getDispatcherAgentId, isDispatcherEnabled, onDispatcherChanged, wakeDispatcherController } from './dispatcher/dispatcher-service';
+import { buildToolName, callTool, preflightDispatcherTool, refusalReasonOf, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { observeAskOutcomes } from './clubhouse-mcp/ask-outcome-observer';
 import { runOwnDispatcherControl, type OwnControlTool } from './federation-own-control';
@@ -42,6 +42,21 @@ function dispatcherNotReady(dispatcherId: string): 'dispatcher_off' | 'dispatche
 }
 const notReadyText = (reason: 'dispatcher_off' | 'dispatcher_asleep') => reason === 'dispatcher_off' ? DISPATCHER_OFF_TEXT : DISPATCHER_ASLEEP_TEXT;
 import { isForwardedNewsCall, receiveFollowerNews } from './dispatcher-follower-news';
+
+const pendingWakes = new Map<string, Promise<void>>();
+async function wakeForDemand(id: string): Promise<boolean> {
+  let pending = pendingWakes.get(id);
+  if (!pending) {
+    pending = wakeDispatcherController();
+    pendingWakes.set(id, pending);
+    void pending.finally(() => { if (pendingWakes.get(id) === pending) pendingWakes.delete(id); }).catch(() => {}); // telemetry-exempt: caller returns the existing not-ready refusal
+  }
+  try { await pending; } catch {
+    // telemetry-exempt: caller returns the existing not-ready refusal
+    return false;
+  }
+  return !dispatcherNotReady(id);
+}
 
 export const federationReceiver: DispatcherAgentCallReceiver = {
   duplicate: countFederatedDuplicate,
@@ -107,6 +122,16 @@ export async function readForController(request: DispatcherReadRequest, assertAu
   if (remoteFederationController(request.machine)?.agentId !== request.callerId) return { status: 403, error: 'not_dispatcher', message: 'Only the other computer\'s Dispatcher can read here.' };
   if (!federationDirection(caller, { agentId: dispatcherId })) return { status: 403, error: 'not_connected', message: 'That controller is not connected through this computer\'s Annex Network membership.' };
   if (!admitted()) return { status: 400, error: 'invalid_read', message: 'The read was not in a form this computer reads.' };
+  assertAuthorized();
+  if (dispatcherNotReady(dispatcherId) === 'dispatcher_asleep') {
+    const revision = getAgentGrantRevision(dispatcherId);
+    const allowed = await preflightDispatcherTool(dispatcherId, request.tool, structuredClone(request.args));
+    assertAuthorized();
+    if (!admitted() || getAgentGrantRevision(dispatcherId) !== revision) throw new Error('dispatcher_read_retired');
+    if (!allowed || !await wakeForDemand(dispatcherId)) return { status: 503, error: 'dispatcher_asleep', message: DISPATCHER_ASLEEP_TEXT };
+    assertAuthorized();
+    if (!admitted() || getAgentGrantRevision(dispatcherId) !== revision) throw new Error('dispatcher_read_retired');
+  }
   // A grant change after the read withholds its result: the final publication runs under the same policy.
   const policy = JSON.stringify(callerGrants(dispatcherId)), revision = getAgentGrantRevision(dispatcherId);
   const current = () => {
@@ -132,6 +157,34 @@ async function runManagement(targetId: string, tool: string, args: Record<string
   if (!FEDERATION_DISPATCHER_RUN_TOOLS.has(tool) || targetId !== getDispatcherAgentId()) return {
     content: [{ type: 'text', text: 'That is not available on this computer\'s Dispatcher.' }], isError: true, annexDelivery: { state: 'refused', reason: 'not_dispatcher' },
   };
+  if (dispatcherNotReady(targetId) === 'dispatcher_asleep') {
+    const publication = captureControllerPublication(caller.machineId), revision = getAgentGrantRevision(targetId);
+    const current = () => publication.current() && targetId === getDispatcherAgentId() && isDispatcherEnabled()
+      && getAgentGrantRevision(targetId) === revision
+      && remoteFederationController(caller.machineId)?.agentId === caller.agentId
+      && !!federationDirection(caller, { agentId: targetId })
+      && federatedRequests()?.allowed(caller.machineId, args, tool) !== false;
+    const { machine: _machine, idempotency_key: _key, ...local } = args;
+    const own = OWN_CONTROLS[tool];
+    let allowed = false;
+    if (current()) {
+      if (own) {
+        const ref = typeof local.agent === 'string' ? local.agent.trim() : '';
+        const wires = bindingManager.getBindingsForAgent(targetId).filter(b => b.targetKind === 'agent' && !remoteMachineOf(b.targetId));
+        const exact = wires.filter(b => b.targetId === ref);
+        const matches = exact.length ? exact : wires.filter(b => b.label === ref || b.targetName === ref);
+        const { agent: _agent, ...toolArgs } = local;
+        if (ref && matches.length === 1 && !matches[0].disabledTools?.includes('sleep_agent')
+          && !Object.entries(toolArgs).some(([key, value]) => !Object.prototype.hasOwnProperty.call(own.args, key) || typeof value !== own.args[key] || (typeof value === 'string' && !value))
+          && !own.required.some(key => toolArgs[key] === undefined)) {
+          allowed = await preflightDispatcherTool(targetId, own.tool, toolArgs, matches[0]);
+        }
+      } else allowed = await preflightDispatcherTool(targetId, tool, local);
+    }
+    if (!current() || !allowed || !await wakeForDemand(targetId) || !current()) return {
+      content: [{ type: 'text', text: DISPATCHER_ASLEEP_TEXT }], isError: true, annexDelivery: { state: 'refused', reason: 'dispatcher_asleep' },
+    };
+  }
   const notReady = dispatcherNotReady(targetId);
   if (notReady) return { content: [{ type: 'text', text: notReadyText(notReady) }], isError: true, annexDelivery: { state: 'refused', reason: notReady } };
   // The calling controller is checked again just before anything runs (#4149): admission came before awaits.

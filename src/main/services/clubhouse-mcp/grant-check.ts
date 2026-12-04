@@ -240,14 +240,18 @@ function hasAnyAgentSource(args: Record<string, unknown>): boolean {
  * can't) is let through.
  */
 export function checkToolGrant(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false): GrantCheck {
+  return checkToolGrantWithEvidence(agentId, grant, args, { caller: callerOf(agentId), grants: callerGrants(agentId) }, wire, argTargets, listing);
+}
+
+/** The same evaluator with main-owned caller evidence, for passive admission before a runtime exists. */
+export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, evidence: { caller: GrantCaller; grants: Grant[] }, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false): GrantCheck {
   if (!grant) return OK;
   const declarations = toolGrantDeclarations(grant)
     .filter((d) => (!d.ifArgs || d.ifArgs.some((a) => args[a] !== undefined && args[a] !== null))
       && (!d.ifTrue || d.ifTrue.some((a) => args[a] === true)))
     .filter((d) => !d.ifAnyAgentSource || hasAnyAgentSource(args));
   if (declarations.length === 0) return OK;
-  const caller = callerOf(agentId);
-  const grants = callerGrants(agentId);
+  const { caller, grants } = evidence;
   // A refusal wins over an ask: there's no point asking the user for a call that would fail anyway.
   const asks: AskedAction[] = [];
   for (const d of declarations) {
