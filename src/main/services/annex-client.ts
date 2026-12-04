@@ -3843,13 +3843,6 @@ export function requestChatImageUpload(machine: string, agentId: string, data: U
   return uploadRemoteChatImage(requestSatelliteRaw, machine, agentId, data);
 }
 
-/** A satellite chat agent's sessions, for its history. */
-export async function requestChatSessions(fingerprint: string, agentId: string): Promise<unknown> {
-  const res = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/agents/${encodeURIComponent(agentId)}/chat/sessions`);
-  if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-  return res.body;
-}
-
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
   const known = satelliteEpochs.get(fingerprint);
   if (known && !fresh) return known;

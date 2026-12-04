@@ -67,7 +67,6 @@ vi.mock('../services/annex-client', () => ({
   requestControllerChatSessions: vi.fn(async () => ({ status: 'offline' })),
   setOwnListenerPortsProvider: vi.fn(),
   requestChatPage: vi.fn(async () => ({ events: [] })),
-  requestChatSessions: vi.fn(async () => []),
   sendChatCommand: vi.fn(async () => ({ status: 'completed' })),
   respondPermission: vi.fn(async () => ({ status: 'resolved' })),
   getSatellites: vi.fn(() => []),

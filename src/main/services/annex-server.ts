@@ -2836,185 +2836,6 @@ async function handleAttachWs(ws: WebSocket, payload: Record<string, unknown>): 
   } }));
 }
 
-async function handleSpawnQuickAgent(
-  res: http.ServerResponse,
-  projectId: string,
-  parentAgentId: string | null,
-  body: Record<string, unknown>,
-): Promise<void> {
-  const prompt = body.prompt as string | undefined;
-  if (!prompt) {
-    sendJson(res, 400, { error: 'missing_prompt' });
-    return;
-  }
-
-  const project = await findProjectById(projectId);
-  if (!project) {
-    sendJson(res, 404, { error: 'project_not_found' });
-    return;
-  }
-
-  // Resolve defaults from parent agent if applicable
-  let cwd = project.path;
-  let defaultOrchestrator = project.orchestrator || 'claude-code';
-  let defaultModel: string | undefined;
-  let defaultAccess: AccessLevel = 'ask';
-  let systemPrompt: string | undefined;
-
-  if (parentAgentId) {
-    const parentInfo = await findAgentAcrossProjects(parentAgentId);
-    if (!parentInfo) {
-      sendJson(res, 404, { error: 'agent_not_found' });
-      return;
-    }
-    cwd = parentInfo.config.worktreePath || project.path;
-    defaultOrchestrator = parentInfo.config.orchestrator || defaultOrchestrator;
-    defaultModel = parentInfo.config.quickAgentDefaults?.defaultModel || parentInfo.config.model;
-    defaultAccess = quickAgentAccess(parentInfo.config, parentInfo.project.path);
-    systemPrompt = (body.systemPrompt as string | undefined) || parentInfo.config.quickAgentDefaults?.systemPrompt;
-  }
-
-  const model = (body.model as string | undefined) || defaultModel;
-  const orchestrator = (body.orchestrator as string | undefined) || defaultOrchestrator;
-  // Access (#2761): a phone's on/off maps to a level; otherwise the parent's quick agent level.
-  const access = typeof body.freeAgentMode === 'boolean' ? accessFromLegacy(body.freeAgentMode, getPermissionMode(project.path)) : defaultAccess;
-  const freeAgentMode = legacyFreeAgentMode(access);
-
-  // Tracked and announced to phones by the quick agent observer (see observeQuickAgents below).
-  try {
-    const entry = await startQuickAgent({
-      project: { id: projectId, path: project.path },
-      cwd,
-      prompt,
-      model,
-      orchestrator,
-      freeAgentMode,
-      systemPrompt,
-      access,
-      parentAgentId,
-    });
-    sendJson(res, 201, { ...quickAgentWireFields(entry), status: 'starting' });
-  } catch (err) {
-    appLog('core:annex', 'error', 'Failed to spawn quick agent', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
-    sendJson(res, 500, { error: 'spawn_failed' });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Wake sleeping agent (Issue 7)
-// ---------------------------------------------------------------------------
-
-async function handleWakeAgent(
-  res: http.ServerResponse,
-  agentId: string,
-  body: Record<string, unknown>,
-): Promise<void> {
-  const message = body.message as string | undefined;
-
-  const agentInfo = await findAgentAcrossProjects(agentId);
-  if (!agentInfo) {
-    sendJson(res, 404, { error: 'agent_not_found' });
-    return;
-  }
-
-  // Check if already running (process-level check)
-  if (isAgentRunning(agentId)) {
-    sendJson(res, 409, { error: 'agent_already_running' });
-    return;
-  }
-
-  // Guard: check if already registered in agent registry (stale registration from crashed spawn)
-  const existingRegistration = agentRegistry.get(agentId);
-  if (existingRegistration) {
-    appLog('core:annex', 'warn', 'Stale agent registration found during wake — cleaning up before respawn', {
-      meta: { agentId, existingRegistration: { projectPath: existingRegistration.projectPath, runtime: existingRegistration.runtime } },
-    });
-    agentRegistry.untrack(agentId);
-  }
-
-  const { config, project } = agentInfo;
-  // Resume only an agent with a session to resume: a never-run agent would
-  // get the CLI's resume-latest form and exit at once.
-  const resume = !!body.resume && !!config.lastSessionId;
-  const model = (body.model as string | undefined) || config.model;
-  const cwd = config.worktreePath || project.path;
-
-  // Validate agent config before spawn
-  if (!config.name || config.name === config.id) {
-    appLog('core:annex', 'warn', 'Agent config has missing or ghost name — using disk config name as-is', {
-      meta: { agentId, configName: config.name, configId: config.id },
-    });
-  }
-
-  appLog('core:annex', 'info', 'Waking durable agent', {
-    meta: {
-      agentId,
-      agentName: config.name,
-      projectId: project.id,
-      projectPath: project.path,
-      cwd,
-      model: model || 'default',
-      orchestrator: config.orchestrator || 'default',
-      resume,
-      hasWorktree: !!config.worktreePath,
-    },
-  });
-
-  try {
-    await spawnAgent({
-      agentId: config.id,
-      projectPath: project.path,
-      cwd,
-      kind: 'durable',
-      model,
-      mission: message,
-      orchestrator: config.orchestrator,
-      freeAgentMode: config.freeAgentMode,
-      resume,
-      sessionId: resume ? config.lastSessionId : undefined,
-    });
-
-    appLog('core:annex', 'info', 'Agent spawn completed successfully', {
-      meta: { agentId, agentName: config.name },
-    });
-
-    // Broadcast agent:woken event immediately
-    noteAgentActivity(config.id);
-    broadcastAndBuffer('agent:woken', {
-      agentId: config.id,
-      message,
-      source: 'annex',
-    });
-
-    // Wait for the agent to be registered as running before refreshing the
-    // snapshot.  spawnAgent() resolves after the process is launched, but the
-    // PTY / headless session may not yet be registered, causing
-    // mapDurableAgent() to report 'sleeping' instead of 'running'.
-    await waitForAgentRunning(config.id);
-    broadcastSnapshotRefresh();
-
-    sendJson(res, 200, {
-      id: config.id,
-      name: config.name,
-      kind: 'durable',
-      status: 'starting',
-      message,
-      model: model || null,
-      orchestrator: config.orchestrator || null,
-      color: config.color,
-      branch: config.branch || null,
-      freeAgentMode: config.freeAgentMode ?? false,
-    });
-  } catch (err) {
-    appLog('core:annex', 'error', 'Failed to wake agent', {
-      meta: { agentId, agentName: config.name, error: err instanceof Error ? err.message : String(err) },
-    });
-    sendJson(res, 500, { error: 'wake_failed' });
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Permission response (Issue 4)
 // ---------------------------------------------------------------------------
@@ -3449,23 +3270,6 @@ async function handleAnnexStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) return;
   if (!agentCallPeer(ctx)) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
   sendJson(ctx.res, 200, getAnnexStatus({ debug: query.get('debug') === '1' }));
-}
-
-async function handleStatusRoute(ctx: AnnexRouteContext): Promise<void> {
-  const { res } = ctx;
-  const settings = annexSettings.getSettings();
-  const projects = await projectStore.list();
-  let agentCount = 0;
-  for (const p of projects) {
-    const durables = await agentConfig.listDurable(p.path);
-    agentCount += durables.filter((d) => !isDisposedAgent(d)).length;
-  }
-  sendJson(res, 200, {
-    version: '1',
-    deviceName: settings.deviceName,
-    agentCount,
-    orchestratorCount: getAvailableOrchestrators().length,
-  });
 }
 
 async function handleProjectsRoute(ctx: AnnexRouteContext): Promise<void> {
@@ -4810,29 +4614,6 @@ async function handleSessionSummaryRoute(ctx: AnnexRouteContext, match: RegExpMa
   }
 }
 
-async function handleQuickProjectAgentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const projectId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, (body) => handleSpawnQuickAgent(ctx.res, projectId, null, body));
-}
-
-async function handleQuickChildAgentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const parentAgentId = decodeURIComponent(match[1]);
-  const parentInfo = await findAgentAcrossProjects(parentAgentId);
-  if (!parentInfo) {
-    sendJson(ctx.res, 404, { error: 'agent_not_found' });
-    return;
-  }
-  readJsonBody(ctx, (body) => handleSpawnQuickAgent(ctx.res, parentInfo.project.id, parentAgentId, body));
-}
-
-async function handleWakeAgentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const agentId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, (body) => handleWakeAgent(ctx.res, agentId, body));
-}
-
 /** Whole queued request, fetched over the same authenticated pinned route as its answer. */
 async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -4857,44 +4638,6 @@ async function handlePermissionResponseRoute(ctx: AnnexRouteContext, match: RegE
   if (ctx.requireMtls()) return;
   const agentId = decodeURIComponent(match[1]);
   readJsonBody(ctx, (body) => handlePermissionResponse(ctx.res, agentId, body, ctx.mobilePrincipal));
-}
-
-async function handleAgentMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const agentId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, async (body) => {
-    const message = body.message as string | undefined;
-    if (!message || typeof message !== 'string') {
-      sendJson(ctx.res, 400, { error: 'message is required' });
-      return;
-    }
-    if (message.length > MAX_PTY_INPUT_SIZE) {
-      sendJson(ctx.res, 400, { error: 'message exceeds 64KB limit' });
-      return;
-    }
-    const mode = getAgentExecutionMode(agentId);
-    try {
-      const runtime = getAgentRuntime(agentId);
-      if (runtime?.kind === 'chat') {
-        await runtime.sendMessage(message, { source: 'annex' });
-      } else if (mode === 'pty' && ptyManager.isStopping(agentId)) {
-        // The process is exiting and would swallow the text.
-        sendJson(ctx.res, 409, { error: 'agent_stopping', message: new AgentStoppingError(agentId).message });
-        return;
-      } else if (mode === 'pty' && ptyManager.isRunning(agentId)) {
-        ptyManager.write(agentId, message);
-      } else {
-        sendJson(ctx.res, 400, { error: `cannot send message to agent in '${mode}' mode` });
-        return;
-      }
-      sendJson(ctx.res, 200, { ok: true, agentId, mode });
-    } catch (err) {
-      appLog('core:annex', 'error', 'Failed to send message to agent', {
-        meta: { agentId, mode, error: err instanceof Error ? err.message : String(err) },
-      });
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'send_failed' });
-    }
-  });
 }
 
 async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -4982,11 +4725,6 @@ async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMa
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'status_failed' });
   }
-}
-
-async function handleGroupProjectsListRoute(ctx: AnnexRouteContext): Promise<void> {
-  const projects = await groupProjectRegistry.list();
-  sendJson(ctx.res, 200, projects);
 }
 
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -5337,27 +5075,6 @@ async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<vo
       sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'inject_failed' });
     }
   });
-}
-
-async function handleGroupProjectMembersRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const gpId = decodeURIComponent(match[1]);
-  const project = await groupProjectRegistry.get(gpId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    return;
-  }
-  let members: Array<{ agentId: string; agentName: string; status: string }> = [];
-  try {
-    const allBindings = bindingManager.getAllBindings();
-    members = allBindings
-      .filter(b => b.targetKind === 'group-project' && b.targetId === gpId)
-      .map(b => ({
-        agentId: b.agentId,
-        agentName: b.agentName || b.agentId,
-        status: isAgentRunning(b.agentId) ? 'connected' : 'sleeping',
-      }));
-  } catch { /* ignore */ }
-  sendJson(ctx.res, 200, members);
 }
 
 async function handleGroupProjectDeleteMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -7751,7 +7468,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/marketplace\/operations$/, handler: handleMarketplaceRoute },
   { method: 'GET', pattern: /^\/api\/v1\/identity$/, handler: handleIdentityRoute },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/status(\?.*)?$/, handler: handleAnnexStatusRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/status$/, handler: handleStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects$/, handler: handleProjectsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents$/, handler: handleProjectAgentsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/runtime$/, handler: handleAgentRuntimeRoute },
@@ -7779,15 +7495,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/resume$/, handler: handleSessionResumeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/transcript(\?.*)?$/, handler: handleSessionTranscriptRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/summary(\?.*)?$/, handler: handleSessionSummaryRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/quick$/, handler: handleQuickProjectAgentRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/agents\/quick$/, handler: handleQuickChildAgentRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/wake$/, handler: handleWakeAgentRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/permission-response$/, handler: handlePermissionResponseRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/message$/, handler: handleAgentMessageRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/durable$/, handler: handleDurableCreationRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/delete$/, handler: handleDurableDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/group-projects$/, handler: handleGroupProjectsListRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },
@@ -7802,7 +7513,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)$/, handler: handleGroupProjectDeleteTopicRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/]+)\/protection$/, handler: handleGroupProjectBulletinProtectionRoute },
   { method: 'POST', pattern: /^\/api\/v1\/inject-message$/, handler: handleGroupProjectInjectRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/members$/, handler: handleGroupProjectMembersRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/group-projects\/([^/]+?)$/, handler: handleGroupProjectPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/icons\/agent\/([^/?]+)(\?.*)?$/, handler: handleAgentIconRoute },
   { method: 'GET', pattern: /^\/api\/v1\/icons\/project\/([^/?]+)(\?.*)?$/, handler: handleProjectIconRoute },

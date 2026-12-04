@@ -438,11 +438,11 @@ describe('full-server audit inventory over one A to B forward', () => {
     await vi.waitFor(async () => { expect((await receiver()).incoming?.disabledTools).toEqual([]); });
   });
 
-  it.each(['A', 'B'] as const)('R22 %s: server-only status uses the production route table', async (who) => {
-    const request = { method: 'GET' as const, path: '/api/v1/status' };
+  it.each(['A', 'B'] as const)('R22 %s: identity read uses the production route table', async (who) => {
+    const request = { method: 'GET' as const, path: '/api/v1/identity' };
     const answer: WireAnswer = who === 'A' ? await a.wire(request) : await b.call('wire', request);
     expect(answer.status).toBe(200);
-    expect(JSON.parse(Buffer.from(answer.body, 'base64').toString())).toMatchObject({ deviceName: target(who).alias });
+    expect(JSON.parse(Buffer.from(answer.body, 'base64').toString())).toMatchObject({ alias: target(who).alias });
   });
 
   it.each(['A', 'B'] as const)('R17 %s: links, shared Pin and Mark inactive replicate into the real project state', async (who) => {
@@ -765,7 +765,6 @@ describe('full-server audit inventory over one A to B forward', () => {
     const peer = target(who);
     for (const [url, expected] of [
       ['/api/v1/identity', { fingerprint: peer.fingerprint }],
-      ['/api/v1/status', { version: '1' }],
       ['/api/v1/mobile/agents/state', { version: 1 }],
       [`/api/v1/mobile/projects/${peer.projectId}/create-options`, { version: 1 }],
       [`/api/v1/mobile/agents/${peer.agentId}/settings`, { version: 1 }],
@@ -1108,9 +1107,9 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(await read).toEqual({ code: 'cancelled', indeterminate: false });
       await vi.waitFor(() => { expect(outgoing.size).toBe(0); });
       resume();
-      const next = await b.call<WireAnswer>('wire', { method: 'GET', path: '/api/v1/status' });
+      const next = await b.call<WireAnswer>('wire', { method: 'GET', path: '/api/v1/identity' });
       expect(next.status).toBe(200);
-      expect(JSON.parse(Buffer.from(next.body, 'base64').toString())).toMatchObject({ deviceName: 'A' });
+      expect(JSON.parse(Buffer.from(next.body, 'base64').toString())).toMatchObject({ alias: 'A' });
       expect((await status('B')).readiness?.acceptedHere).toBe(true);
     } finally { resume(); sent.mockRestore(); }
   }, 20_000);
