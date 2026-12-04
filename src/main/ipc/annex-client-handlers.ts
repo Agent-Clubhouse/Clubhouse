@@ -410,10 +410,6 @@ export function registerAnnexClientHandlers(): void {
     [stringArg(), stringArg()],
     async (_event, satelliteId, sessionId) => { await requestRemoteShell(satelliteId, 'pty:close', { sessionId }, annexClient.sendToSatellite); },
   ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_REATTACH_SHELL, withValidatedArgs(
-    [stringArg(), stringArg()],
-    (_event, satelliteId, sessionId) => requestRemoteShell(satelliteId, 'pty:reattach-shell', { sessionId }, annexClient.sendToSatellite),
-  ));
 
   // Git proxy: execute git operation on satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, withValidatedArgs(
