@@ -230,6 +230,8 @@ export async function readGlobalMcpServerNames(home?: string): Promise<GlobalMcp
 
 /** `mcpServers` member names of a JSONC MCP config text. */
 export function serverNamesOf(text: string): GlobalMcpNamesRead {
+  // Antigravity's own setup can leave the file empty: that's a config with no servers.
+  if (text.replace(/^\uFEFF/, '').trim() === '') return { status: 'ok', names: [] };
   let root: JsoncNode;
   try { root = parseJsonc(text); }
   catch { return { status: 'unreadable', reason: 'not valid JSON' }; }
