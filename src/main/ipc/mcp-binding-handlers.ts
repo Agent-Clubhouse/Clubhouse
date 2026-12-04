@@ -67,7 +67,8 @@ import { migrateDispatcherLinkTools } from '../services/dispatcher-controls';
 import {
   applyConnectionTools, connectAcrossMachines, makeTwoWay, migrateAutomaticConnectionTools, removeSourceAcrossMachines, setLocalWake, setToolsAcrossMachines, startConnectionGrants,
 } from '../services/connection-grants';
-import { listConnectionDirectionsForInspection } from '../services/connection-grants-store';
+import { listConnectionDirectionsForInspection, reenableRemoteConnection } from '../services/connection-grants-store';
+import { humanRoleWindow } from '../services/human-role-window';
 import { isNetworkComputer, syncDirectionsWith, startAgentCalls } from '../services/annex-agent-calls';
 import { startHandoffs } from '../services/handoff-host';
 import { addCardConnection, listConnectionPickerTargets, startCardConnections } from '../services/connection-card';
@@ -314,6 +315,18 @@ export function registerMcpBindingHandlers(): void {
     async (event, agentId, address, outgoing, tools) => {
       assertCallerIsAppWindow(event);
       await setToolsAcrossMachines(agentId as string, address as string, outgoing as boolean, tools as string[]);
+    },
+  ));
+  // Only a person in this computer's own window turns a connection back on after its computer was removed or paired again.
+  ipcMain.handle(IPC.MCP_BINDING.REENABLE_ACROSS_MACHINES, withValidatedArgs(
+    [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 })],
+    (event, agentId, address) => {
+      assertCallerIsAppWindow(event);
+      humanRoleWindow(event).current();
+      const { agentId: remoteAgentId, machine } = parseAgentAddress(address as string);
+      if (!machine) throw new Error('That connection is not with another computer.');
+      reenableRemoteConnection(agentId as string, machine, remoteAgentId);
+      void auditChanged('agent', 'agent.mcp_binding.link', agentId as string);
     },
   ));
   // Connection permissions (D129, #2972): the user's own surface.

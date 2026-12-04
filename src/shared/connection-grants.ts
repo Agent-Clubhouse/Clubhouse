@@ -52,6 +52,12 @@ export interface ConnectionDirection {
   /** Agent-created network sources, identified by creator and its machine. */
   agentLinks?: Array<{ agentId: string; machineId: string; createdAt: string; name?: string; removedAt?: string; removedByUser?: boolean }>;
   updatedAt: string;
+  /**
+   * On reads only, never saved or sent: the pairing with the other computer
+   * this direction was made under has ended (removed, or paired again), so it
+   * gives no authority until the person turns it back on.
+   */
+  inactive?: true;
 }
 
 /** Agent sources still holding a direction; removed sources are retained as sync tombstones. */

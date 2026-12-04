@@ -11,7 +11,7 @@ import type { DeliveryOutboxItem } from './annex-delivery-store';
 import { effectiveAgentGrants } from './agent-grants-service';
 import { agentRegistry } from './agent-registry';
 import { getDurableConfig, peekDurableConfigs } from './agent-config';
-import { getConnectionDirection } from './connection-grants-store';
+import { connectionAuthority } from './connection-grants-store';
 import { getDispatcherPath, getDispatcherState, isDispatcherAgentId, isDispatcherChatAgentId } from './dispatcher/dispatcher-service';
 import { peekProjects, peekProjectsChecked, projectRegistryMutationState } from './project-store';
 import type { AnnexDeliveryFailure } from '../../shared/annex-delivery';
@@ -92,7 +92,7 @@ export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promis
     }
     return refuse('The receiving Dispatcher or its controller connection is unavailable.');
   }
-  const direction = getConnectionDirection({ agentId: callerId }, { agentId: item.body.to, machineId: item.machine });
+  const direction = connectionAuthority({ agentId: callerId }, { agentId: item.body.to, machineId: item.machine });
   if (!direction && isDispatcherAgentId(callerId) && isNetworkComputer(item.machine) && !remoteFederationController(item.machine)?.agentId
     && !!federatedRequests()?.namesController(item.machine, item.body.to)) {
     // This Dispatcher's controller link to a member that hasn't published its controller yet: a restart (#3829).
@@ -189,7 +189,7 @@ export async function readConfigForRemoteCaller(machine: string, agentId: string
   };
   const allowed = () => {
     if (!isNetworkComputer(machine)) return false;
-    const direction = getConnectionDirection({ agentId, machineId: machine }, { agentId: targetId });
+    const direction = connectionAuthority({ agentId, machineId: machine }, { agentId: targetId });
     const connected = !!(direction?.link || direction?.cardLink || activeAgentLinks(direction).length);
     const dispatcher = isConfigDispatcher(machine, agentId);
     if ((settingsRead && !dispatcher) || (!connected && !dispatcher) || direction?.disabledTools.includes(tool)) return false;

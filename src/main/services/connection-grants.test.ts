@@ -30,6 +30,9 @@ import {
   type PersistedBinding,
 } from './persisted-bindings';
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
+import type { AnnexPeer } from '../../shared/types';
+import { freshSavedPairing } from './annex-pairing-incarnation';
+import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 import { NEW_AGENT_WIRE_DISABLED_TOOLS } from '../../shared/wire-defaults';
 
 const A = { agentId: 'a' };
@@ -40,6 +43,8 @@ const savedGrants = () => fs.readFileSync(grantsPath(), 'utf-8');
 let stop: () => void = () => {};
 
 beforeEach(async () => {
+  // These fixtures' peers carry no saved pairing; the ended-pairing case configures its own.
+  _resetPairingBindingsForTesting();
   bindingManager._resetForTesting?.();
   _resetPersistedBindingSourcesForTesting();
   await removeConnectionDirections('a');
@@ -269,6 +274,19 @@ describe('connections with agents on other machines (#3064)', () => {
     expect(binding).toMatchObject({ targetKind: 'agent', targetName: 'Zed', agentName: 'alpha', disabledTools: ['clear_agent', 'compact_agent'] });
     // The other machine's agent holds the way back: nothing is bound here for it.
     expect(bindingManager.getBindingsForAgent(`z@${FAR}`)).toHaveLength(0);
+  });
+
+  it('makes no wire from a connection to another machine whose pairing has since ended, and keeps the connection saved', async () => {
+    const farPeer = () => freshSavedPairing({ fingerprint: FAR, publicKey: 'k', alias: 'Far', pairedAt: '2026-12-01T00:00:00.000Z', role: 'member', kind: 'desktop', tlsCertificateFingerprint: 't' } as AnnexPeer);
+    let peer = farPeer();
+    configurePairingBindings({ peer: (fp) => fp === FAR.toLowerCase() ? peer : undefined, approved: () => true, self: () => 'self', file: () => undefined });
+    try {
+      await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true, name: 'Zed' });
+      expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === `z@${FAR}`)).toBe(true);
+      const next = farPeer(); const ended = retireEndedPairings([peer], [next]); peer = next; announceEndedPairings(ended);
+      await vi.waitFor(() => expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === `z@${FAR}`)).toBe(false));
+      expect(getConnectionDirection(A, far)?.link).toBeTruthy();
+    } finally { _resetPairingBindingsForTesting(); }
   });
 
   it('a card edit on a wire to another machine saves under its machine, and the wire follows', async () => {

@@ -4,7 +4,7 @@ import { canonical } from '../../shared/canonical';
 import { activeAgentLinks } from '../../shared/connection-grants';
 import { captureRemoteCallAdmission, currentRemoteCaller, isNetworkComputer } from './annex-agent-calls';
 import { agentRegistry } from './agent-registry';
-import { getConnectionDirection } from './connection-grants-store';
+import { connectionAuthority } from './connection-grants-store';
 import { remoteFederationController } from './dispatcher-federation';
 import { takeOwnDispatcherControl } from './federation-own-control';
 import { MobileControlError } from './mobile-control';
@@ -54,7 +54,7 @@ export function captureRecipientDispatcherControl(callerId: string, targetId: st
     const current = controller();
     return current?.enabled === true && current.agentId === caller.agentId;
   };
-  const direction = () => getConnectionDirection({ agentId: caller.agentId, machineId: caller.machineId }, { agentId: targetId });
+  const direction = () => connectionAuthority({ agentId: caller.agentId, machineId: caller.machineId }, { agentId: targetId });
   const originalDirection = canonical(direction());
   const target = agentRegistry.get(targetId);
   const originalNonce = target?.nonce;

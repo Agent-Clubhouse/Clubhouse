@@ -29,7 +29,7 @@ import { resolveArgTargets, resolveGroupProjectArgs, type ArgTargets } from './a
 import { recordGrantDecision } from '../grant-telemetry';
 import { recordDispatcherControl } from '../../telemetry/dispatcher-telemetry';
 import { CONNECTION_TOOLS, WAKE_TOOL } from '../../../shared/connection-grants';
-import { getConnectionDirection, localConnectionWakeOn } from '../connection-grants-store';
+import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
 import { localizeAgentArgs } from './agent-addresses';
 import { forwardAgentCall, forwardDispatcherRead, forwardGroupAgentCall, groupCallFollowUpRefusal, forwardWakeAgentCall, wakeCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection } from '../dispatcher-federation-policy';
@@ -524,7 +524,7 @@ function connectionWakeOn(binding: McpBinding): boolean {
   const machine = remoteMachineOf(binding.targetId);
   if (!machine) return localConnectionWakeOn(binding.agentId, binding.targetId);
   const address = parseAgentAddress(binding.targetId);
-  const direction = getConnectionDirection({ agentId: binding.agentId }, { agentId: address.agentId, machineId: machine });
+  const direction = connectionAuthority({ agentId: binding.agentId }, { agentId: address.agentId, machineId: machine });
   // Existing cross-computer directions express Wake it through disabledTools (D232).
   // A binding is only a fallback when no saved direction exists; arbitrary wakeOn fields are never authority.
   return !(direction?.disabledTools ?? binding.disabledTools ?? []).includes(WAKE_TOOL);
@@ -1327,7 +1327,7 @@ export async function callTool(
         const policy = canonical(callerGrants(agentId)), revision = getAgentGrantRevision(agentId), approvalVersion = callApprovalVersion(agentId);
         const stableArgs = structuredClone(args);
         const context = grantApprovalContext(agentId, toolName, stableArgs, template.grant, targets, wireOf(binding));
-        const connection = getConnectionDirection({ agentId }, { agentId: address.agentId, machineId: address.machine });
+        const connection = connectionAuthority({ agentId }, { agentId: address.agentId, machineId: address.machine });
         const connectionBasis = canonical(connection);
         const current = () => agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
           && getAgentGrantRevision(agentId) === revision && canonical(callerGrants(agentId)) === policy
@@ -1335,7 +1335,7 @@ export async function callTool(
           && bindingManager.getBindingsForAgent(agentId).find(value => value.targetKind === binding.targetKind && value.targetId === binding.targetId) === binding
           && !binding.disabledTools?.includes('send_message')
           && callApprovalVersion(agentId) === approvalVersion
-          && canonical(getConnectionDirection({ agentId }, { agentId: address.agentId, machineId: address.machine })) === connectionBasis
+          && canonical(connectionAuthority({ agentId }, { agentId: address.agentId, machineId: address.machine })) === connectionBasis
           && approvedCall.run({ key: callKey(agentId, toolName, stableArgs), approval: wireApproval }, () =>
             callGrantIsApproved(agentId, toolName, stableArgs, checkToolGrant(agentId, template.grant, stableArgs, wireOf(binding), targets), context));
         const approval = wireApproval && await heldMessageApprovalFactory({ approval: wireApproval, context, callerId: agentId, projectPath: originalCaller!.projectPath,

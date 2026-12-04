@@ -47,6 +47,9 @@ import { authorizeQueuedAnnexCall } from './annex-agent-call-host';
 import { currentSettingsOrigin } from './settings-audit';
 import { devicesChanged } from './annex-device-signal';
 import { notePairingRenewed } from './annex-pairing-renewal';
+import { freshSavedPairing } from './annex-pairing-incarnation';
+import { _resetPairingBindingsForTesting, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
+import type { AnnexPeer } from '../../shared/types';
 
 const ok = (text: string): McpToolResult => ({ content: [{ type: 'text', text }] });
 const textOf = (r: McpToolResult) => (r.content[0] as { text: string }).text;
@@ -3459,5 +3462,45 @@ describe('held messages: pinned receiver queue and source recovery', () => {
       expect(posts.filter(post => post.path === '/api/v1/network/held-message-cancel')).toHaveLength(1);
       expect(getDelivery('here', item.id)).toMatchObject({ state: 'refused', reason: 'sender_cancelled' });
     });
+  });
+});
+
+describe('a connection made under a pairing that has since ended', () => {
+  let peer: AnnexPeer;
+  const studio = () => freshSavedPairing({ fingerprint: OTHER.toUpperCase(), publicKey: 'peer-key', alias: 'Studio', pairedAt: '2026-12-01T00:00:00.000Z', role: 'member', kind: 'desktop', tlsCertificateFingerprint: 'peer-pin' } as AnnexPeer);
+  beforeEach(() => {
+    peer = studio();
+    configurePairingBindings({ peer: (fingerprint) => fingerprint === OTHER ? peer : undefined, approved: () => true, self: () => SELF, file: () => undefined });
+  });
+  afterEach(() => { _resetPairingBindingsForTesting(); });
+  /** The same computer paired again: the old incarnation ends, as the peer file sink records it. */
+  const pairAgain = () => { const next = studio(); retireEndedPairings([peer], [next]); peer = next; };
+
+  it('admits no call and is not shared, while its saved contents stay', async () => {
+    await setConnectionLink(inbound.from, inbound.to, true);
+    expect(await receiveAgentCall(OTHER, call(), now)).toMatchObject({ delivery: { state: 'delivered' } });
+    expect((await shareForAnswer(OTHER)).length).toBeGreaterThan(0);
+    pairAgain();
+    expect(await receiveAgentCall(OTHER, call(), now)).toMatchObject({ status: 403, error: 'not_connected' });
+    expect(seen).toHaveLength(1);
+    expect(await shareForAnswer(OTHER)).toEqual([]);
+    expect(getConnectionDirection(inbound.from, inbound.to)?.link).toBeTruthy();
+  });
+
+  it('stops an admitted call whose pairing ends while it is being claimed', async () => {
+    await setConnectionLink(inbound.from, inbound.to, true);
+    stop();
+    stop = startFixture(createAnnexDeliveryStore(), { describeLocalAgent: async () => { pairAgain(); return { name: 'Builder' }; } });
+    const result = await receiveAgentCall(OTHER, call(), now);
+    expect(seen).toHaveLength(0);
+    expect(result).toMatchObject({ delivery: { state: 'refused', reason: 'authorization_revoked' } });
+  });
+
+  it('sends nothing from here over a direction made under the ended pairing', async () => {
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+    pairAgain();
+    const result = await forwardAgentCall('here', `there@${OTHER}`, 'There', 'send_message', { message: 'hi' }, now);
+    expect(result.isError).toBe(true);
+    expect(posts.filter((p) => p.path.includes('/agent-call'))).toEqual([]);
   });
 });

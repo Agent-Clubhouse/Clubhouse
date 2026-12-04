@@ -285,7 +285,8 @@ import { AgentHelperTemplateError } from './annex-agent-helper-template';
 import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-template';
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
-import { freshSavedPairing } from './annex-pairing-incarnation';
+import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
+import { onPairingRetired } from './pairing-bindings';
 import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
 import { createAnnexAgentInstructions } from './annex-agent-instructions-host';
@@ -435,6 +436,33 @@ const statusConnections = new WeakMap<WebSocket, { epoch: number; connectedAt: s
 const wsPeerFingerprints = new WeakMap<WebSocket, string>();
 /** The certificate each WebSocket authenticated with; its messages count only while the peer still pins it. */
 const wsPeerPins = new WeakMap<WebSocket, string>();
+/**
+ * The effective pairing a socket was admitted under, as {@link pairingIncarnationNow} named it then
+ * ('' when its device had no pairing then).
+ */
+const wsPeerIncarnations = new WeakMap<WebSocket, string>();
+/** A session-only pairing's own token: it never shares a saved row's incarnation. */
+const sessionPairingTokens = new WeakMap<AnnexPeer, string>();
+/**
+ * The pairing that admits `fingerprint` now, as {@link findPairedPeer} picks it: a session-only
+ * pairing first (its own token), else the saved row's incarnation; '' when there is neither.
+ */
+function pairingIncarnationNow(fingerprint: string): string {
+  const session = mobileSessionPeers.get(fingerprint);
+  if (session) {
+    let token = sessionPairingTokens.get(session);
+    if (!token) { token = `session:${randomUUID()}`; sessionPairingTokens.set(session, token); }
+    return token;
+  }
+  const row = annexPeers.getPeer(fingerprint);
+  return row ? savedPairingIncarnation(row) ?? '' : '';
+}
+/** The socket's admitting pairing is still the one in effect (a socket admitted with none is governed by its own checks). */
+function admittedPairingCurrent(ws: WebSocket): boolean {
+  const fingerprint = wsPeerFingerprints.get(ws);
+  const admittedUnder = wsPeerIncarnations.get(ws);
+  return !fingerprint || !admittedUnder || admittedUnder === pairingIncarnationNow(fingerprint);
+}
 /**
  * Virtual /ws clients serving a reverse subscription (#3613 P4): a member this
  * machine opened a control connection to, receiving this machine's stream over
@@ -2383,7 +2411,8 @@ function controlStillAllowed(ws: WebSocket): boolean {
   if (reverseSockets.has(ws)) return socketStillPaired(ws);
   if (wsAuthTypes.get(ws) !== 'mtls') return false;
   const fingerprint = wsPeerFingerprints.get(ws);
-  return !!fingerprint && authorize({ fingerprint, pin: wsPeerPins.get(ws), via: 'direct' }, authorizerDeps).ok;
+  // Also after an await: a same-certificate re-pair replaces the pairing this socket was admitted under.
+  return !!fingerprint && admittedPairingCurrent(ws) && authorize({ fingerprint, pin: wsPeerPins.get(ws), via: 'direct' }, authorizerDeps).ok;
 }
 
 /**
@@ -2433,16 +2462,18 @@ function isOtherControllersShell(ws: WebSocket, id: string): boolean {
  * connection this machine opened (#3613). It picks the authorization a detached shell is
  * fenced by; ownership is the device itself, whichever route it comes back on.
  */
-interface ShellDevice { fingerprint: string; pin: string | undefined; via?: 'direct' | 'reverse' }
+interface ShellDevice { fingerprint: string; pin: string | undefined; via?: 'direct' | 'reverse'; incarnation?: string }
 
 function deviceOf(ws: WebSocket): ShellDevice | null {
   if (wsAuthTypes.get(ws) !== 'mtls') return null;
   const fingerprint = wsPeerFingerprints.get(ws);
-  return fingerprint ? { fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' } : null;
+  return fingerprint ? { fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct', ...(wsPeerIncarnations.get(ws) && { incarnation: wsPeerIncarnations.get(ws) }) } : null;
 }
 
 /** Whether `device` is still allowed here, as it came: a closed socket's own state plays no part. */
 function deviceStillAllowed(device: ShellDevice): boolean {
+  // Admitted under a saved pairing that has since ended or been replaced: never again, even by the same certificate.
+  if (device.incarnation && device.incarnation !== pairingIncarnationNow(device.fingerprint)) return false;
   return authorize({ fingerprint: device.fingerprint, pin: device.pin, via: device.via ?? 'direct' }, authorizerDeps).ok;
 }
 
@@ -2451,7 +2482,8 @@ function deviceStillAllowed(device: ShellDevice): boolean {
  * Both sides must name a certificate: two unknown pins are not a match.
  */
 function sameDevice(a: ShellDevice | null, b: ShellDevice | null): boolean {
-  return !!a && !!b && !!a.fingerprint && !!a.pin && !!b.pin && a.fingerprint === b.fingerprint && a.pin === b.pin;
+  return !!a && !!b && !!a.fingerprint && !!a.pin && !!b.pin && a.fingerprint === b.fingerprint && a.pin === b.pin
+    && (a.incarnation ?? '') === (b.incarnation ?? '');
 }
 
 /**
@@ -2530,18 +2562,20 @@ function endDetachedShell(sessionId: string): void {
 }
 
 /** Every shell of a device whose pairing ended or was cut from the desktop, attached or detached: none waits for it (#3843). */
-function endShellsOfPeer(fingerprint: string): void {
+/** With `incarnation`: only the shells admitted under that saved pairing, sparing a newer one's. */
+function endShellsOfPeer(fingerprint: string, incarnation?: string): void {
+  const under = (device: ShellDevice | null | undefined) => device?.fingerprint === fingerprint && (incarnation === undefined || (device.incarnation ?? '') === incarnation);
   for (const [sessionId, detached] of [...detachedShells]) {
-    if (detached.device.fingerprint === fingerprint) endDetachedShell(sessionId);
+    if (under(detached.device)) endDetachedShell(sessionId);
   }
   for (const [sessionId, owner] of [...shellOwners]) {
-    if (deviceOf(owner)?.fingerprint !== fingerprint) continue;
+    if (!under(deviceOf(owner))) continue;
     shellOwners.delete(sessionId);
     shellReservations.delete(sessionId);
     ptyManager.killShell(sessionId);
   }
   for (const [key, tombstone] of [...shellTombstones]) {
-    if (tombstone.device.fingerprint === fingerprint) shellTombstones.delete(key);
+    if (under(tombstone.device)) shellTombstones.delete(key);
   }
 }
 
@@ -7903,6 +7937,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
   wsClientKinds.set(ws, 'desktop');
   wsPeerFingerprints.set(ws, principal.fingerprint);
   wsPeerPins.set(ws, principal.pin);
+  wsPeerIncarnations.set(ws, pairingIncarnationNow(principal.fingerprint));
   wsSnapshotVersions.set(ws, selected);
   wsApprovalFeatures.set(ws, features);
   if (features.includes(ANNEX_STREAM_SCOPE_FEATURE)) streamScopeRequested.add(ws);
@@ -7991,6 +8026,8 @@ function socketStillPaired(ws: WebSocket): boolean {
   if (ws.readyState !== WebSocket.OPEN) return false;
   if (wsAuthTypes.get(ws) !== 'mtls') return true; // Never mTLS, so control is refused below anyway.
   const fingerprint = wsPeerFingerprints.get(ws);
+  // Admitted under a pairing that has since ended or been replaced: its frames are not taken.
+  if (!admittedPairingCurrent(ws)) return false;
   // `/ws` is only ever opened by the caller, so its frames are direct (#3613). A reverse subscription's
   // virtual client came over a connection this machine opened, so it is checked as reverse (P4).
   return !!fingerprint && authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps).ok;
@@ -8683,6 +8720,7 @@ function startServer(strict = false): Promise<void> {
       if (clientKind === 'mobile' || clientKind === 'desktop') wsClientKinds.set(ws, clientKind);
       wsPeerFingerprints.set(ws, peerFingerprintForWs);
       wsPeerPins.set(ws, auth.principal.pin);
+      wsPeerIncarnations.set(ws, pairingIncarnationNow(peerFingerprintForWs));
       statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress), host: req.socket.remoteAddress, port: req.socket.remotePort });
       observeInboundEventSocket(ws, peerFingerprintForWs);
       websocketServer.emit('connection', ws, req);
@@ -9880,12 +9918,14 @@ export function regeneratePin(): void {
 /** Grace for a close frame to reach a well-behaved client before the socket is cut. */
 const REVOKED_SOCKET_GRACE_MS = 250;
 
-function closePeerSockets(fingerprint: string, code: number, reason: string, hard = false): void {
+/** With `incarnation`: only `/ws` sockets admitted under that saved pairing, and control links are left to the caller. */
+function closePeerSockets(fingerprint: string, code: number, reason: string, hard = false, incarnation?: string): void {
   // Its control connections too: a revoked peer loses both directions, and pending requests fail as revoked.
-  annexControl.closeFor(fingerprint, hard ? 'both' : 'in', hard);
+  if (incarnation === undefined) annexControl.closeFor(fingerprint, hard ? 'both' : 'in', hard);
   if (!wss) return;
   for (const client of wss.clients) {
     if (wsPeerFingerprints.get(client) !== fingerprint) continue;
+    if (incarnation !== undefined && (wsPeerIncarnations.get(client) ?? '') !== incarnation) continue;
     try { client.close(code, reason); } catch (err) {
       appLog('core:annex', 'debug', 'Failed to close peer WebSocket connection', {
         meta: { fingerprint, error: err instanceof Error ? err.message : String(err) },
@@ -9949,6 +9989,33 @@ export function revokePeer(fingerprint: string): boolean {
   appLog('core:annex', 'info', 'Peer pairing removed', { meta: { fingerprint, removed } });
   return removed;
 }
+
+/**
+ * A saved pairing ended, by any path: a removal here or by another member,
+ * Forget, Retry, Reset Annex, a never-connected pairing dropped, or the same
+ * computer paired again. Runs after the peer file changed. With no pairing
+ * left, everything admitted under the old one is cut, as a revoke does. Paired
+ * again, only connections it opened to this computer under the ended pairing
+ * close: the new pairing's own connections come after and are left alone. A
+ * phone's session-only pairing is its own lifetime and is not touched here.
+ */
+export function endConnectionsOfEndedPairing(fingerprint: string, incarnation: string): void {
+  if (annexPeers.getPeer(fingerprint)) {
+    // Paired again: end what was admitted under the old pairing only. The new pairing's sockets and shells stay.
+    // A row that had no saved pairing gaining one ends nothing that was admitted.
+    if (!incarnation) return;
+    annexControl.closeFor(fingerprint, 'in', true);
+    endShellsOfPeer(fingerprint, incarnation);
+    closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true, incarnation);
+    return;
+  }
+  if (mobileSessionPeers.has(fingerprint)) return;
+  awaitingFirstConnection.delete(fingerprint);
+  endShellsOfPeer(fingerprint);
+  closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
+  networkChannel.closeFor(fingerprint);
+}
+onPairingRetired(({ fingerprint, incarnation }) => endConnectionsOfEndedPairing(fingerprint, incarnation));
 
 /**
  * Cuts a peer's open sockets if it is no longer a paired controller here, for
@@ -10058,6 +10125,7 @@ export const _testing = {
     wsAuthTypes.set(ws, 'mtls');
     wsPeerFingerprints.set(ws, fingerprint);
     wsPeerPins.set(ws, pin);
+    wsPeerIncarnations.set(ws, pairingIncarnationNow(fingerprint));
   },
   socketStillPaired,
   subscribeReverse,

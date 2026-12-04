@@ -634,6 +634,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "mcp-binding:remove-remote-source": legacy,
   "mcp-binding:bind": legacy,
   "mcp-binding:unbind": legacy,
+  "mcp-binding:reenable-across-machines": {"kind":"host-only","reason":"Turns a connection back on after its computer was removed or paired again; only a person in a window on this computer may, never a remote controller or phone."},
   "mcp-binding:bindings-changed": {"kind":"host-only","reason":"Main-to-renderer binding snapshot notification; this IPC is not a bind operation."},
   "mcp-binding:register-webview": {"kind":"host-only","reason":"Registers a native Electron webContents ID only after checking its webview type and Browser session partition on this host."},
   "mcp-binding:unregister-webview": {"kind":"host-only","reason":"Removes this host\u2019s native webview registration and detaches its debugger/evaluations."},
