@@ -6,7 +6,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ home: '', service: null as unknown }));
 
@@ -29,10 +29,31 @@ import { createManagedStateStore } from './state-store';
 import { createManagedAgentsService } from './service';
 import { convertToManaged } from './agents';
 
-let root: string, project: string, worktree: string;
+let root: string, project: string, worktree: string, template: string;
+
+// Installing every built-in writes each one durably, which ran past the 30s hook
+// timeout on hosted Windows (#4086). Install them once; each test copies the
+// catalog, where ensureBuiltins below only checks and skips.
+beforeAll(async () => {
+  template = fs.mkdtempSync(path.join(os.tmpdir(), 'convert-legacy-template-'));
+  h.home = path.join(template, 'home');
+  fs.mkdirSync(h.home, { recursive: true });
+  await createManagedAgentsService({
+    catalog: createAssetCatalogStore({ dir: path.join(template, 'catalog') }),
+    state: createManagedStateStore(path.join(template, 'managed')),
+    listProjects: async () => [],
+    listAgents: async () => [],
+    getAgent: async () => null,
+    setManagedSetup: async () => undefined,
+    isRunning: () => false,
+  }).ensureBuiltins();
+}, 60_000);
+afterAll(() => { fs.rmSync(template, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
 beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'convert-legacy-'));
+  fs.cpSync(path.join(template, 'catalog'), path.join(root, 'catalog'), { recursive: true });
+  if (fs.existsSync(path.join(template, 'managed'))) fs.cpSync(path.join(template, 'managed'), path.join(root, 'managed'), { recursive: true });
   h.home = path.join(root, 'home');
   project = path.join(root, 'project');
   worktree = path.join(project, 'wt');
@@ -62,7 +83,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await agentConfig.flushAgentConfig(project).catch(() => undefined);
   agentConfig.clearAgentConfigCache();
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe('switching to managed keeps saved legacy values (#2855)', () => {
