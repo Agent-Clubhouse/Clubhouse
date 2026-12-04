@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, cleanup } from '@testing-library/react';
 import { foldChatEvents, reduceChatEvent, type ChatViewState } from '../../../stores/chatStore';
 import { CHAT_STREAM_WINDOW_SIZE, ChatStream } from './ChatStream';
 import { chatFixture, ChatFixture, FIXTURE_AGENT_ID, PROFILES } from './fixtures';
@@ -21,15 +21,16 @@ function longStream(turns: number): { state: ChatViewState; fixture: ChatFixture
 
 describe('ChatStream with a long transcript', () => {
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  it('mounts only the bounded tail of a 5,000-item transcript', () => {
+  it('mounts only the bounded tail of a 5,000-item transcript', async () => {
     const { state } = longStream(1000);
     expect(state.items.length).toBeGreaterThanOrEqual(5000);
 
-    render(<ChatStream state={state} />);
+    await renderSettled(<ChatStream state={state} />);
 
     expect(screen.getAllByTestId('chat-stream-block')).toHaveLength(CHAT_STREAM_WINDOW_SIZE);
     expect(screen.getAllByTestId('chat-agent-message').at(-1)).toHaveTextContent('Done with step 1000. Everything passes and npm test is green.');
@@ -37,52 +38,52 @@ describe('ChatStream with a long transcript', () => {
     expect(screen.getAllByTestId('chat-agent-message')[0]).toHaveTextContent('Done with step 938.');
   }, 30_000);
 
-  it('navigates older windows and returns directly to the latest tail', () => {
+  it('navigates older windows and returns directly to the latest tail', async () => {
     const { state } = longStream(100);
-    render(<ChatStream state={state} onShowEarlier={vi.fn()} />);
+    await renderSettled(<ChatStream state={state} onShowEarlier={vi.fn()} />);
 
     expect(screen.queryByTestId('chat-show-earlier')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('chat-window-older'));
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-window-older')); });
     expect(screen.getAllByTestId('chat-stream-block')).toHaveLength(CHAT_STREAM_WINDOW_SIZE);
     expect(screen.getByTestId('chat-show-earlier')).toBeInTheDocument();
     expect(screen.getByTestId('chat-window-later')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('chat-window-latest'));
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-window-latest')); });
     expect(screen.queryByTestId('chat-window-later')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('chat-agent-message').at(-1)).toHaveTextContent('Done with step 100. Everything passes and npm test is green.');
   });
 
-  it('resets window navigation when the transcript identity changes', () => {
+  it('resets window navigation when the transcript identity changes', async () => {
     const { state } = longStream(100);
     const { state: nextState } = longStream(101);
-    const { rerender } = render(<ChatStream state={state} />);
+    const { rerender } = await renderSettled(<ChatStream state={state} />);
 
-    fireEvent.click(screen.getByTestId('chat-window-older'));
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-window-older')); });
     expect(screen.getByTestId('chat-window-later')).toBeInTheDocument();
 
-    rerender(<ChatStream state={{ ...nextState, agentId: 'another-agent', sessionId: 'another-session' }} />);
+    await act(async () => { rerender(<ChatStream state={{ ...nextState, agentId: 'another-agent', sessionId: 'another-session' }} />); });
 
     expect(screen.getAllByTestId('chat-agent-message').at(-1)).toHaveTextContent('Done with step 101. Everything passes and npm test is green.');
     expect(screen.queryByTestId('chat-window-later')).not.toBeInTheDocument();
     expect(screen.queryByTestId('chat-window-latest')).not.toBeInTheDocument();
   });
 
-  it('preserves transcript expansion state across window navigation', () => {
+  it('preserves transcript expansion state across window navigation', async () => {
     const { state } = longStream(100);
-    render(<ChatStream state={state} />);
-    fireEvent.click(screen.getByTestId('chat-window-older'));
+    await renderSettled(<ChatStream state={state} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-window-older')); });
 
-    fireEvent.click(screen.getAllByTestId('chat-group-toggle')[0]);
+    await act(async () => { fireEvent.click(screen.getAllByTestId('chat-group-toggle')[0]); });
     const firstCommand = screen.getAllByTestId('chat-command-card')[0];
-    fireEvent.click(within(firstCommand).getByRole('button', { expanded: false }));
+    await act(async () => { fireEvent.click(within(firstCommand).getByRole('button', { expanded: false })); });
     expect(firstCommand).toHaveAttribute('data-open', 'true');
 
-    fireEvent.click(screen.getByTestId('chat-window-latest'));
-    fireEvent.click(screen.getByTestId('chat-window-older'));
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-window-latest')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-window-older')); });
     expect(screen.getAllByTestId('chat-command-card')[0]).toHaveAttribute('data-open', 'true');
   });
 
-  it('moves the window for an out-of-window subagent jump', () => {
+  it('moves the window for an out-of-window subagent jump', async () => {
     const base = longStream(100).state;
     const subagent = foldChatEvents(undefined, FIXTURE_AGENT_ID, chatFixture('claude', 'subagents'));
     const state = {
@@ -93,14 +94,14 @@ describe('ChatStream with a long transcript', () => {
     };
     const onJumpResult = vi.fn();
 
-    render(<ChatStream state={state} jump={{ subagentId: 'sub-1', nonce: 1 }} onJumpResult={onJumpResult} />);
+    await renderSettled(<ChatStream state={state} jump={{ subagentId: 'sub-1', nonce: 1 }} onJumpResult={onJumpResult} />);
 
     expect(screen.getByTestId('chat-subagent')).toHaveAttribute('data-jump-highlight', 'true');
     expect(onJumpResult).toHaveBeenCalledWith({ subagentId: 'sub-1', nonce: 1 }, true);
     expect(screen.getAllByTestId('chat-stream-block').length).toBeLessThanOrEqual(CHAT_STREAM_WINDOW_SIZE);
   });
 
-  it('retries a missed jump when its target becomes available', () => {
+  it('retries a missed jump when its target becomes available', async () => {
     const state = foldChatEvents(undefined, FIXTURE_AGENT_ID, chatFixture('claude', 'subagents'));
     const initial = {
       ...state,
@@ -109,17 +110,17 @@ describe('ChatStream with a long transcript', () => {
     };
     const jump = { subagentId: 'sub-1', nonce: 1 };
     const onJumpResult = vi.fn();
-    const { rerender } = render(<ChatStream state={initial} jump={jump} onJumpResult={onJumpResult} />);
+    const { rerender } = await renderSettled(<ChatStream state={initial} jump={jump} onJumpResult={onJumpResult} />);
 
     expect(onJumpResult).toHaveBeenLastCalledWith(jump, false);
 
-    rerender(<ChatStream state={state} jump={jump} onJumpResult={onJumpResult} />);
+    await act(async () => { rerender(<ChatStream state={state} jump={jump} onJumpResult={onJumpResult} />); });
 
     expect(onJumpResult).toHaveBeenLastCalledWith(jump, true);
     expect(screen.getAllByTestId('chat-subagent')[0]).toHaveAttribute('data-jump-highlight', 'true');
 
     const resultCount = onJumpResult.mock.calls.length;
-    rerender(<ChatStream state={{ ...state, capabilities: { ...state.capabilities! } }} jump={jump} onJumpResult={onJumpResult} />);
+    await act(async () => { rerender(<ChatStream state={{ ...state, capabilities: { ...state.capabilities! } }} jump={jump} onJumpResult={onJumpResult} />); });
     expect(onJumpResult).toHaveBeenCalledTimes(resultCount);
   });
 
@@ -134,7 +135,7 @@ describe('ChatStream with a long transcript', () => {
     vi.stubGlobal('requestAnimationFrame', requestFrame);
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
 
-    const { rerender } = render(<ChatStream state={state} />);
+    const { rerender } = await renderSettled(<ChatStream state={state} />);
 
     fixture.prompt('turn-x', 'One more thing');
     fixture.emit('agent_message_chunk', { messageId: 'm-x', text: 'Working on' }, { turnId: 'turn-x' });
@@ -168,3 +169,10 @@ describe('ChatStream with a long transcript', () => {
     expect(screen.getAllByTestId('chat-stream-block').length).toBeLessThanOrEqual(CHAT_STREAM_WINDOW_SIZE);
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
