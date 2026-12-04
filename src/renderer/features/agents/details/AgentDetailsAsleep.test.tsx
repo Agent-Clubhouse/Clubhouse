@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within, act, cleanup } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useChatIdleSettingsStore } from '../../../stores/chatIdleSettingsStore';
@@ -56,6 +56,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+
+  cleanup();
   useProjectStore.setState({ projects: [] });
 });
 
@@ -93,22 +95,22 @@ describe('CLI row (#2593)', () => {
   });
 
   it('offers the enabled CLIs with the current one selected', async () => {
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     await waitFor(() => expect(cli()).toBeInTheDocument());
     expect(cli()!.value).toBe('claude-code');
     expect(optionLabels(cli()!)).toEqual(['Claude Code', 'Codex']);
   });
 
-  it('offers Change CLI directly in a failed agent details view', () => {
-    render(<AgentDetails agent={{ ...sleeping, status: 'error', errorMessage: 'CLI unavailable' }} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Change CLI' }));
+  it('offers Change CLI directly in a failed agent details view', async () => {
+    await renderSettled(<AgentDetails agent={{ ...sleeping, status: 'error', errorMessage: 'CLI unavailable' }} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Change CLI' })); });
     expect(useAgentStore.getState().agentSettingsOpenFor).toBe(sleeping.id);
     expect(useAgentSettingsPages.getState().requestedPage).toEqual({ agentId: sleeping.id, page: 'runtime' });
   });
 
   it('keeps the current CLI on offer when it has been turned off', async () => {
     offer(['claude-code', 'codex-cli']);
-    render(<AgentDetails agent={{ ...sleeping, orchestrator: 'github-copilot' }} />);
+    await renderSettled(<AgentDetails agent={{ ...sleeping, orchestrator: 'github-copilot' }} />);
     await waitFor(() => expect(cli()).toBeInTheDocument());
     expect(cli()!.value).toBe('github-copilot');
     expect(optionLabels(cli()!)).toEqual(['GitHub Copilot (disabled)', 'Claude Code', 'Codex']);
@@ -117,13 +119,13 @@ describe('CLI row (#2593)', () => {
   it('offers every enabled CLI, whatever an old saved profileId says (#2749)', async () => {
     offer(['claude-code', 'codex-cli', 'github-copilot']);
     window.clubhouse.agentSettings.readProjectAgentDefaults = vi.fn(async () => ({ profileId: 'work' })) as never;
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     await waitFor(() => expect(cli() && optionLabels(cli()!)).toEqual(['Claude Code', 'Codex', 'GitHub Copilot']));
   });
 
   it('stays read-only with only one CLI on offer', async () => {
     offer(['claude-code']);
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     await settings().findByRole('combobox', { name: 'Model' });
     expect(cli()).toBeNull();
     expect(settings().getByTestId('details-setting-cli')).not.toHaveAttribute('data-locked');
@@ -131,10 +133,10 @@ describe('CLI row (#2593)', () => {
 
   it('saves the CLI and resets the model, in the config and the agent store', async () => {
     saved.model = 'opus';
-    useAgentStore.setState({ agents: { a1: { ...sleeping, model: 'opus' } } } as never);
-    render(<AgentDetails agent={{ ...sleeping, model: 'opus' }} />);
+    await act(async () => { useAgentStore.setState({ agents: { a1: { ...sleeping, model: 'opus' } } } as never); });
+    await renderSettled(<AgentDetails agent={{ ...sleeping, model: 'opus' }} />);
     await waitFor(() => expect(cli()).toBeInTheDocument());
-    fireEvent.change(cli()!, { target: { value: 'codex-cli' } });
+    await act(async () => { fireEvent.change(cli()!, { target: { value: 'codex-cli' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { orchestrator: 'codex-cli', model: 'default' }));
     await waitFor(() => expect(useAgentStore.getState().agents.a1).toMatchObject({ orchestrator: 'codex-cli', model: undefined }));
     expect(saved.orchestrator).toBe('codex-cli');
@@ -143,23 +145,23 @@ describe('CLI row (#2593)', () => {
   });
 
   it('asks for the new CLI\'s models and runtime once it changes', async () => {
-    const { rerender } = render(<AgentDetails agent={sleeping} />);
+    const { rerender } = await renderSettled(<AgentDetails agent={sleeping} />);
     await waitFor(() => expect(cli()).toBeInTheDocument());
-    fireEvent.change(cli()!, { target: { value: 'codex-cli' } });
+    await act(async () => { fireEvent.change(cli()!, { target: { value: 'codex-cli' } }); });
     await waitFor(() => expect(useAgentStore.getState().agents.a1.orchestrator).toBe('codex-cli'));
-    rerender(<AgentDetails agent={useAgentStore.getState().agents.a1} />);
+    await act(async () => { rerender(<AgentDetails agent={useAgentStore.getState().agents.a1} />); });
     await waitFor(() => expect(window.clubhouse.agent.getModelOptions).toHaveBeenCalledWith('/work/proj', 'codex-cli'));
     await waitFor(() => expect(window.clubhouse.chat.getAgentRuntime).toHaveBeenCalledWith('a1', 'codex-cli', expect.anything()));
   });
 
   it('leaves the CLI and model as saved when the save fails', async () => {
     saved.model = 'opus';
-    useAgentStore.setState({ agents: { a1: { ...sleeping, model: 'opus' } } } as never);
+    await act(async () => { useAgentStore.setState({ agents: { a1: { ...sleeping, model: 'opus' } } } as never); });
     window.clubhouse.agent.updateDurableConfig = vi.fn(async () => { throw new Error('disk full'); }) as never;
-    render(<AgentDetails agent={{ ...sleeping, model: 'opus' }} />);
+    await renderSettled(<AgentDetails agent={{ ...sleeping, model: 'opus' }} />);
     await waitFor(() => expect(cli()).toBeInTheDocument());
     await loadedModelSelect('opus');
-    fireEvent.change(cli()!, { target: { value: 'codex-cli' } });
+    await act(async () => { fireEvent.change(cli()!, { target: { value: 'codex-cli' } }); });
     await waitFor(() => expect(settings().getByTestId('details-setting-cli-error')).toHaveTextContent('Couldn’t save'));
     expect(cli()!.value).toBe('claude-code');
     expect(useAgentStore.getState().agents.a1).toMatchObject({ orchestrator: 'claude-code', model: 'opus' });
@@ -170,29 +172,29 @@ describe('CLI row (#2593)', () => {
     const dialog = () => screen.queryByText(/starts a new session on Codex the next time it wakes/);
     const pick = async () => {
       await waitFor(() => expect(cli()).toBeInTheDocument());
-      fireEvent.change(cli()!, { target: { value: 'codex-cli' } });
+      await act(async () => { fireEvent.change(cli()!, { target: { value: 'codex-cli' } }); });
     };
 
     beforeEach(() => { saved.lastSessionId = 's1'; saved.model = 'opus'; });
 
     it('warns and saves nothing until confirmed', async () => {
-      render(<AgentDetails agent={sleeping} />);
+      await renderSettled(<AgentDetails agent={sleeping} />);
       await pick();
       await waitFor(() => expect(dialog()).toHaveTextContent('faithful-urchin starts a new session on Codex the next time it wakes. Its current session can’t move to another CLI.'));
       expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
       expect(cli()!.value).toBe('claude-code');
 
-      fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+      await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
       await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { orchestrator: 'codex-cli', model: 'default' }));
       await waitFor(() => expect(useAgentStore.getState().agents.a1.orchestrator).toBe('codex-cli'));
       expect(dialog()).not.toBeInTheDocument();
     });
 
     it('keeps everything when cancelled', async () => {
-      render(<AgentDetails agent={sleeping} />);
+      await renderSettled(<AgentDetails agent={sleeping} />);
       await pick();
       await waitFor(() => expect(dialog()).toBeInTheDocument());
-      fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+      await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-cancel')); });
       expect(dialog()).not.toBeInTheDocument();
       expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
       expect(cli()!.value).toBe('claude-code');
@@ -201,7 +203,7 @@ describe('CLI row (#2593)', () => {
 
     it('sees a session saved after the card read the config', async () => {
       delete saved.lastSessionId;
-      render(<AgentDetails agent={sleeping} />);
+      await renderSettled(<AgentDetails agent={sleeping} />);
       await waitFor(() => expect(cli()).toBeInTheDocument());
       saved.lastSessionId = 's2';
       await pick();
@@ -209,7 +211,7 @@ describe('CLI row (#2593)', () => {
     });
 
     it('warns when it can\'t tell whether there is a session', async () => {
-      render(<AgentDetails agent={sleeping} />);
+      await renderSettled(<AgentDetails agent={sleeping} />);
       await waitFor(() => expect(cli()).toBeInTheDocument());
       window.clubhouse.agent.getDurableConfig = vi.fn(async () => { throw new Error('locked'); }) as never;
       await pick();
@@ -218,71 +220,71 @@ describe('CLI row (#2593)', () => {
     });
 
     it('drops the question if the agent wakes while it is open', async () => {
-      const { rerender } = render(<AgentDetails agent={sleeping} />);
+      const { rerender } = await renderSettled(<AgentDetails agent={sleeping} />);
       await pick();
       await waitFor(() => expect(dialog()).toBeInTheDocument());
-      rerender(<AgentDetails agent={{ ...sleeping, status: 'running' }} />);
+      await act(async () => { rerender(<AgentDetails agent={{ ...sleeping, status: 'running' }} />); });
       expect(dialog()).not.toBeInTheDocument();
       expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
     });
   });
 
   it('asks nothing when there is no saved session', async () => {
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     await waitFor(() => expect(cli()).toBeInTheDocument());
-    fireEvent.change(cli()!, { target: { value: 'codex-cli' } });
+    await act(async () => { fireEvent.change(cli()!, { target: { value: 'codex-cli' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalled());
     expect(screen.queryByTestId('confirm-destructive-confirm')).not.toBeInTheDocument();
   });
 
   it('locks while awake and shows no select', async () => {
-    render(<AgentDetails agent={{ ...sleeping, status: 'running' }} />);
+    await renderSettled(<AgentDetails agent={{ ...sleeping, status: 'running' }} />);
     const row = settings().getByTestId('details-setting-cli');
     expect(row).toHaveAttribute('data-locked', 'true');
     expect(cli()).toBeNull();
   });
 
-  it('has no select for an agent on another machine', () => {
-    useRemoteProjectStore.setState({ satelliteProjects: { 'sat-1': [{ id: 'remote||sat-1||p1', name: 'proj', path: '/x', remote: true, satelliteId: 'sat-1', satelliteName: 'studio-mac' }] } } as never);
-    render(<AgentDetails agent={{ ...sleeping, id: 'remote||sat-1||a1', projectId: 'remote||sat-1||p1' }} />);
+  it('has no select for an agent on another machine', async () => {
+    await act(async () => { useRemoteProjectStore.setState({ satelliteProjects: { 'sat-1': [{ id: 'remote||sat-1||p1', name: 'proj', path: '/x', remote: true, satelliteId: 'sat-1', satelliteName: 'studio-mac' }] } } as never); });
+    await renderSettled(<AgentDetails agent={{ ...sleeping, id: 'remote||sat-1||a1', projectId: 'remote||sat-1||p1' }} />);
     expect(cli()).toBeNull();
   });
 });
 
 describe('Agent details for a sleeping agent (#2281)', () => {
-  it('shows Settings, Changes, Actions and the last session, without empty or live-only cards', () => {
-    render(<AgentDetails agent={sleeping} lastSession={last} />);
+  it('shows Settings, Changes, Actions and the last session, without empty or live-only cards', async () => {
+    await renderSettled(<AgentDetails agent={sleeping} lastSession={last} />);
     for (const id of ['settings', 'changes', 'actions', 'session']) expect(screen.getByTestId(`details-card-${id}`)).toBeInTheDocument();
     for (const id of ['subagents', 'context', 'mcp', 'canvases', 'skills-mcp']) {
       expect(screen.queryByTestId(`details-card-${id}`)).not.toBeInTheDocument();
     }
   });
 
-  it('shows the last session with when, how long, cost and why it slept', () => {
-    render(<AgentDetails agent={sleeping} lastSession={last} />);
+  it('shows the last session with when, how long, cost and why it slept', async () => {
+    await renderSettled(<AgentDetails agent={sleeping} lastSession={last} />);
     expect(screen.getByTestId('details-card-session-summary')).toHaveTextContent('2h ago · 45m · $1.25');
-    fireEvent.click(screen.getByTestId('details-card-session-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-session-toggle')); });
     const card = within(screen.getByTestId('details-card-session'));
     expect(card.getByText('Last session')).toBeInTheDocument();
     expect(card.getByText('Slept after 30 min idle')).toBeInTheDocument();
     expect(card.getByText('$1.25')).toBeInTheDocument();
   });
 
-  it('shows the sleep reason at once and the last session when it arrives', () => {
-    const { rerender } = render(<AgentDetails agent={sleeping} lastSession={null} />);
+  it('shows the sleep reason at once and the last session when it arrives', async () => {
+    const { rerender } = await renderSettled(<AgentDetails agent={sleeping} lastSession={null} />);
     expect(screen.getByTestId('details-card-session-summary')).toHaveTextContent('2h ago');
     expect(screen.getByTestId('details-card-session-summary')).not.toHaveTextContent('$');
     // The session id is known first; the summary fills in later.
-    rerender(<AgentDetails agent={sleeping} lastSession={{ ...last, loading: true, durationMs: 0, costUsd: 0 }} />);
-    fireEvent.click(screen.getByTestId('details-card-session-toggle'));
+    await act(async () => { rerender(<AgentDetails agent={sleeping} lastSession={{ ...last, loading: true, durationMs: 0, costUsd: 0 }} />); });
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-session-toggle')); });
     expect(screen.getByTestId('details-last-session-loading')).toBeInTheDocument();
-    rerender(<AgentDetails agent={sleeping} lastSession={last} />);
+    await act(async () => { rerender(<AgentDetails agent={sleeping} lastSession={last} />); });
     expect(screen.getByTestId('details-card-session-summary')).toHaveTextContent('$1.25');
     expect(screen.queryByTestId('details-last-session-loading')).not.toBeInTheDocument();
   });
 
   it('makes the spawn settings editable, with no lock hint and the next-wake note', async () => {
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     await waitFor(() => expect(settings().getByRole('combobox', { name: 'Model' })).toBeInTheDocument());
     expect(settings().getByRole('combobox', { name: 'Access' })).toBeInTheDocument();
     expect(settings().queryByRole('switch', { name: /free agent/i })).not.toBeInTheDocument();
@@ -296,19 +298,19 @@ describe('Agent details for a sleeping agent (#2281)', () => {
   });
 
   it('saves each setting to the agent config and keeps the agent store in step', async () => {
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     const model = await loadedModelSelect('opus');
-    fireEvent.change(model, { target: { value: 'opus' } });
+    await act(async () => { fireEvent.change(model, { target: { value: 'opus' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { model: 'opus' }));
     await waitFor(() => expect(useAgentStore.getState().agents.a1.model).toBe('opus'));
 
-    fireEvent.change(settings().getByRole('combobox', { name: 'Access' }), { target: { value: 'full_access' } });
+    await act(async () => { fireEvent.change(settings().getByRole('combobox', { name: 'Access' }), { target: { value: 'full_access' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { access: 'full_access' }));
     await waitFor(() => expect((settings().getByRole('combobox', { name: 'Access' }) as HTMLSelectElement).value).toBe('full_access'));
     await waitFor(() => expect(useAgentStore.getState().agents.a1).toMatchObject({ access: 'full_access', freeAgentMode: true }));
 
     const runsIn = await settings().findByRole('combobox', { name: 'View' });
-    fireEvent.change(runsIn, { target: { value: 'terminal' } });
+    await act(async () => { fireEvent.change(runsIn, { target: { value: 'terminal' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { runtimeMode: 'terminal' }));
     expect(saved).toMatchObject({ model: 'opus', access: 'full_access', runtimeMode: 'terminal' });
     // Waking into the terminal: no idle sleep, so the Auto-sleep row goes.
@@ -317,18 +319,18 @@ describe('Agent details for a sleeping agent (#2281)', () => {
 
   it('rolls a failed save back and says so on that row', async () => {
     window.clubhouse.agent.updateDurableConfig = vi.fn(async () => { throw new Error('disk full'); }) as never;
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     const select = await settings().findByRole('combobox', { name: 'Access' }) as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: 'auto' } });
+    await act(async () => { fireEvent.change(select, { target: { value: 'auto' } }); });
     await waitFor(() => expect(settings().getByTestId('details-setting-access-error')).toHaveTextContent('Couldn’t save'));
     expect(select.value).toBe('ask');
     expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent('Ask first');
   });
 
   it('keeps an edit across a wake: saved for the spawn, then locked and shown while it runs', async () => {
-    const { rerender } = render(<AgentDetails agent={sleeping} />);
+    const { rerender } = await renderSettled(<AgentDetails agent={sleeping} />);
     const model = await loadedModelSelect('sonnet');
-    fireEvent.change(model, { target: { value: 'sonnet' } });
+    await act(async () => { fireEvent.change(model, { target: { value: 'sonnet' } }); });
     const save = vi.mocked(window.clubhouse.agent.updateDurableConfig);
     expect(save).toHaveBeenCalledTimes(1);
     expect(save).toHaveBeenCalledWith('/work/proj', 'a1', { model: 'sonnet' });
@@ -337,7 +339,7 @@ describe('Agent details for a sleeping agent (#2281)', () => {
     await waitFor(() => expect(useAgentStore.getState().agents.a1.model).toBe('sonnet'));
     // The wake reads agents.json; then the agent runs with it.
     const awake = { ...useAgentStore.getState().agents.a1, status: 'running' as const };
-    rerender(<AgentDetails agent={awake} />);
+    await act(async () => { rerender(<AgentDetails agent={awake} />); });
     const row = settings().getByTestId('details-setting-model');
     expect(row).toHaveTextContent('sonnet');
     expect(row).toHaveAttribute('data-locked', 'true');
@@ -351,11 +353,11 @@ describe('Agent details for a sleeping agent (#2281)', () => {
     saved.model = 'opus';
     let list!: (v: unknown) => void;
     window.clubhouse.agent.getModelOptions = vi.fn(() => new Promise((r) => { list = r; })) as never;
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     const model = await settings().findByRole('combobox', { name: 'Model' }) as HTMLSelectElement;
     expect(model).toBeDisabled();
-    fireEvent.change(model, { target: { value: 'sonnet' } });
-    fireEvent.change(model, { target: { value: 'default' } });
+    await act(async () => { fireEvent.change(model, { target: { value: 'sonnet' } }); });
+    await act(async () => { fireEvent.change(model, { target: { value: 'default' } }); });
     expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
     expect(saved.model).toBe('opus');
 
@@ -369,34 +371,34 @@ describe('Agent details for a sleeping agent (#2281)', () => {
 
   it('saves nothing for a model the CLI did not list', async () => {
     saved.model = 'opus';
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     const model = await loadedModelSelect('sonnet');
     // A value with no option (here a model the list dropped) reads back as ''.
-    fireEvent.change(model, { target: { value: 'haiku' } });
+    await act(async () => { fireEvent.change(model, { target: { value: 'haiku' } }); });
     expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
     expect(saved.model).toBe('opus');
   });
 
   it('shows the terminal and no Runs in control with the Chat flag off', async () => {
     chatFlag = false;
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     await waitFor(() => expect(settings().getByTestId('details-setting-runs-in')).toHaveTextContent('Terminal'));
     expect(settings().queryByRole('combobox', { name: 'View' })).not.toBeInTheDocument();
     expect(settings().queryByTestId('details-setting-auto-sleep')).not.toBeInTheDocument();
   });
 
   it('keeps auto-sleep for an agent that wakes into chat', async () => {
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     const select = await settings().findByTestId('details-auto-sleep') as HTMLSelectElement;
     await waitFor(() => expect(select).not.toBeDisabled());
-    fireEvent.change(select, { target: { value: '15' } });
+    await act(async () => { fireEvent.change(select, { target: { value: '15' } }); });
     await waitFor(() => expect(saved.idleSleep).toBe(15));
   });
 
-  it('is read-only for an agent on another machine', () => {
-    useRemoteProjectStore.setState({ satelliteProjects: { 'sat-1': [{ id: 'remote||sat-1||p1', name: 'proj', path: '/x', remote: true, satelliteId: 'sat-1', satelliteName: 'studio-mac' }] } } as never);
+  it('is read-only for an agent on another machine', async () => {
+    await act(async () => { useRemoteProjectStore.setState({ satelliteProjects: { 'sat-1': [{ id: 'remote||sat-1||p1', name: 'proj', path: '/x', remote: true, satelliteId: 'sat-1', satelliteName: 'studio-mac' }] } } as never); });
     const remote: Agent = { ...sleeping, id: 'remote||sat-1||a1', projectId: 'remote||sat-1||p1' };
-    render(<AgentDetails agent={remote} />);
+    await renderSettled(<AgentDetails agent={remote} />);
     expect(settings().queryByRole('combobox')).not.toBeInTheDocument();
     expect(settings().queryByRole('switch')).not.toBeInTheDocument();
     expect(settings().getByTestId('details-settings-remote')).toHaveTextContent('Edit settings on studio-mac');
@@ -407,10 +409,10 @@ describe('Agent details for a sleeping agent (#2281)', () => {
   it('keeps the Runs in select and row while main re-answers after a change', async () => {
     saved.runtimeMode = 'chat';
     let answer!: (v: unknown) => void;
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     const select = await settings().findByRole('combobox', { name: 'View' }) as HTMLSelectElement;
     window.clubhouse.chat.getAgentRuntime = vi.fn(() => new Promise((r) => { answer = r; })) as never;
-    fireEvent.change(select, { target: { value: '' } });
+    await act(async () => { fireEvent.change(select, { target: { value: '' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { runtimeMode: null }));
     // Still asking main which runtime the provider default means: the control stays put.
     await waitFor(() => expect(window.clubhouse.chat.getAgentRuntime).toHaveBeenCalled());
@@ -423,19 +425,19 @@ describe('Agent details for a sleeping agent (#2281)', () => {
   it('rolls a failed select back to the saved value', async () => {
     saved.model = 'sonnet';
     window.clubhouse.agent.updateDurableConfig = vi.fn(async () => { throw new Error('disk full'); }) as never;
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     const model = await loadedModelSelect('opus');
     expect(model.value).toBe('sonnet');
-    fireEvent.change(model, { target: { value: 'opus' } });
+    await act(async () => { fireEvent.change(model, { target: { value: 'opus' } }); });
     await waitFor(() => expect(settings().getByTestId('details-setting-model-error')).toHaveTextContent('Couldn’t save'));
     expect(model.value).toBe('sonnet');
     expect(useAgentStore.getState().agents.a1.model).toBeUndefined();
   });
 
   it('is editable for an agent that failed to start, and locked while one wakes', async () => {
-    const { rerender } = render(<AgentDetails agent={{ ...sleeping, status: 'error' }} />);
+    const { rerender } = await renderSettled(<AgentDetails agent={{ ...sleeping, status: 'error' }} />);
     expect(await settings().findByRole('combobox', { name: 'Model' })).toBeInTheDocument();
-    rerender(<AgentDetails agent={{ ...sleeping, status: 'waking' }} />);
+    await act(async () => { rerender(<AgentDetails agent={{ ...sleeping, status: 'waking' }} />); });
     expect(settings().queryByRole('combobox', { name: 'Model' })).not.toBeInTheDocument();
     expect(settings().getByTestId('details-setting-model')).toHaveAttribute('data-locked', 'true');
     expect(settings().getByText(LOCKED_HINT)).toBeInTheDocument();
@@ -443,7 +445,7 @@ describe('Agent details for a sleeping agent (#2281)', () => {
 
   it('offers no controls when the config couldn\'t be read', async () => {
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => { throw new Error('locked'); }) as never;
-    render(<AgentDetails agent={sleeping} />);
+    await renderSettled(<AgentDetails agent={sleeping} />);
     expect(await settings().findByTestId('details-settings-unreadable')).toBeInTheDocument();
     expect(settings().queryByRole('combobox', { name: 'Model' })).not.toBeInTheDocument();
     expect(settings().queryByRole('switch')).not.toBeInTheDocument();
@@ -455,13 +457,13 @@ describe('Agent details for a sleeping agent (#2281)', () => {
       ? new Promise<void>((r) => { finishA = r; })
       : new Promise<void>(() => { /* b2 stays saving */ }))) as never;
     const b2: Agent = { ...sleeping, id: 'b2', name: 'other' };
-    useAgentStore.setState({ agents: { a1: sleeping, b2 } } as never);
-    const { rerender } = render(<AgentDetails agent={sleeping} />);
-    fireEvent.change(await settings().findByRole('combobox', { name: 'Access' }), { target: { value: 'auto' } });
-    rerender(<AgentDetails agent={b2} />);
+    await act(async () => { useAgentStore.setState({ agents: { a1: sleeping, b2 } } as never); });
+    const { rerender } = await renderSettled(<AgentDetails agent={sleeping} />);
+    await act(async () => { fireEvent.change(await settings().findByRole('combobox', { name: 'Access' }), { target: { value: 'auto' } }); });
+    await act(async () => { rerender(<AgentDetails agent={b2} />); });
     const toggleB = await settings().findByRole('combobox', { name: 'Access' });
     await waitFor(() => expect(toggleB).not.toBeDisabled());
-    fireEvent.change(toggleB, { target: { value: 'auto' } });
+    await act(async () => { fireEvent.change(toggleB, { target: { value: 'auto' } }); });
     expect(toggleB).toBeDisabled();
     finishA();
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(2));
@@ -470,3 +472,10 @@ describe('Agent details for a sleeping agent (#2281)', () => {
   });
 });
 
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

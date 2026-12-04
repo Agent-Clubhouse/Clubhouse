@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import { useState } from 'react';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import type { Agent, DurableAgentConfig, HelperDisposeChecks, HelperInProject } from '../../../../shared/types';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
@@ -81,6 +81,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+
+  cleanup();
   useHelperStartRequestStore.setState({ requests: {} });
   useAgentStore.setState({ agents: {} } as never);
   useProjectStore.setState({ projects: [] });
@@ -107,7 +109,7 @@ function Harness({ orchestrating = true, agentOverride }: { orchestrating?: bool
 }
 
 async function renderCard(orchestrating = true) {
-  render(<Harness orchestrating={orchestrating} />);
+  await renderSettled(<Harness orchestrating={orchestrating} />);
   return await screen.findByTestId('details-card-helpers');
 }
 
@@ -150,35 +152,35 @@ describe('Helpers card (#2232)', () => {
 
   it('opens a helper in the main pane', async () => {
     await renderCard();
-    fireEvent.click(within(screen.getByTestId('helper-row-h2')).getByTestId('helper-open'));
+    await act(async () => { fireEvent.click(within(screen.getByTestId('helper-row-h2')).getByTestId('helper-open')); });
     expect(useAgentStore.getState().activeAgentId).toBe('h2');
     expect(useUIStore.getState().explorerTab).toBe('agents');
   });
 
   it('sleeps a running helper and wakes a sleeping one', async () => {
     const spawn = vi.fn(async () => 'h2');
-    useAgentStore.setState({ spawnDurableAgent: spawn } as never);
+    await act(async () => { useAgentStore.setState({ spawnDurableAgent: spawn } as never); });
     await renderCard();
     const sleep = within(screen.getByTestId('helper-row-h1')).getByTestId('helper-sleep-wake');
     expect(sleep).toHaveTextContent('Sleep');
-    fireEvent.click(sleep);
+    await act(async () => { fireEvent.click(sleep); });
     await waitFor(() => expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('h1', PROJECT, undefined));
 
     const wake = within(screen.getByTestId('helper-row-h2')).getByTestId('helper-sleep-wake');
     expect(wake).toHaveTextContent('Wake');
-    fireEvent.click(wake);
+    await act(async () => { fireEvent.click(wake); });
     await waitFor(() => expect(spawn).toHaveBeenCalledWith('p1', PROJECT, expect.objectContaining({ id: 'h2' }), false));
     expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith(PROJECT, 'h2', true);
   });
 
   it('deletes through the delete dialog, not the delete dialog', async () => {
     await renderCard();
-    fireEvent.click(within(screen.getByTestId('helper-row-h2')).getByTestId('helper-dispose'));
+    await act(async () => { fireEvent.click(within(screen.getByTestId('helper-row-h2')).getByTestId('helper-dispose')); });
     const dialog = await screen.findByTestId('dispose-helper-dialog');
     expect(useAgentStore.getState().deleteDialogAgent).toBeFalsy();
     expect(dialog).toHaveTextContent('Delete qa-settings?');
     await waitFor(() => expect(screen.getByTestId('dispose-confirm')).not.toBeDisabled());
-    fireEvent.click(screen.getByTestId('dispose-confirm'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispose-confirm')); });
     await waitFor(() => expect(screen.queryByTestId('dispose-helper-dialog')).not.toBeInTheDocument());
     expect(window.clubhouse.agent.disposeHelper).toHaveBeenCalledWith(PROJECT, 'h2', undefined, { dirty: 0, unpushed: 0, unmerged: 0 });
     // It moves to Disposed.
@@ -189,17 +191,17 @@ describe('Helpers card (#2232)', () => {
   it('shows deleted helpers on request and removes one for good after a confirm', async () => {
     await renderCard();
     expect(screen.queryByTestId('helpers-disposed')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('helpers-disposed-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('helpers-disposed-toggle')); });
     const row = screen.getByTestId('disposed-row-d1');
     expect(row).toHaveTextContent('merge-1');
 
-    fireEvent.click(within(row).getByTestId('disposed-remove'));
+    await act(async () => { fireEvent.click(within(row).getByTestId('disposed-remove')); });
     expect(screen.getByText('Remove merge-1 for good?')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-cancel')); });
     expect(window.clubhouse.agent.removeDisposed).not.toHaveBeenCalled();
 
-    fireEvent.click(within(screen.getByTestId('disposed-row-d1')).getByTestId('disposed-remove'));
-    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    await act(async () => { fireEvent.click(within(screen.getByTestId('disposed-row-d1')).getByTestId('disposed-remove')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
     await waitFor(() => expect(window.clubhouse.agent.removeDisposed).toHaveBeenCalledWith(PROJECT, 'd1'));
     await waitFor(() => expect(screen.queryByTestId('helpers-disposed-toggle')).not.toBeInTheDocument());
   });
@@ -207,9 +209,9 @@ describe('Helpers card (#2232)', () => {
   it('shows a refused remove', async () => {
     window.clubhouse.agent.removeDisposed = vi.fn(async () => ({ ok: false, message: 'merge-1 isn\'t deleted' }));
     await renderCard();
-    fireEvent.click(screen.getByTestId('helpers-disposed-toggle'));
-    fireEvent.click(within(screen.getByTestId('disposed-row-d1')).getByTestId('disposed-remove'));
-    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    await act(async () => { fireEvent.click(screen.getByTestId('helpers-disposed-toggle')); });
+    await act(async () => { fireEvent.click(within(screen.getByTestId('disposed-row-d1')).getByTestId('disposed-remove')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
     expect(await screen.findByTestId('helpers-error')).toHaveTextContent('merge-1 isn\'t deleted');
   });
 
@@ -225,7 +227,7 @@ describe('Helpers card (#2232)', () => {
     expect(within(screen.getByTestId('helper-row-h2')).getByTestId('helper-state')).toHaveTextContent('Handed off');
     const ready = screen.getByTestId('helpers-ready');
     expect(ready).toHaveTextContent('qa-settings is handed off and ready to delete');
-    fireEvent.click(within(ready).getByRole('button', { name: 'Review' }));
+    await act(async () => { fireEvent.click(within(ready).getByRole('button', { name: 'Review' })); });
     expect(await screen.findByTestId('dispose-helper-dialog')).toHaveTextContent('Delete qa-settings?');
   });
 });
@@ -271,7 +273,7 @@ describe('Helpers card start approvals (#2234)', () => {
   it('approves through main with only the project and request id, then drops the row', async () => {
     window.clubhouse.agent.approveHelperStart = vi.fn(async () => ({ ok: true, message: 'Starting impl-api', helperId: 'h9' }));
     await renderCard();
-    fireEvent.click(within(screen.getByTestId('helper-request-hstart_a')).getByTestId('helper-approve'));
+    await act(async () => { fireEvent.click(within(screen.getByTestId('helper-request-hstart_a')).getByTestId('helper-approve')); });
     await waitFor(() => expect(screen.queryByTestId('helper-request-hstart_a')).not.toBeInTheDocument());
     expect(window.clubhouse.agent.approveHelperStart).toHaveBeenCalledWith(PROJECT, 'hstart_a');
     expect(useHelperStartRequestStore.getState().requests.hstart_a).toBeUndefined();
@@ -280,7 +282,7 @@ describe('Helpers card start approvals (#2234)', () => {
   it('declines through main', async () => {
     window.clubhouse.agent.declineHelperStart = vi.fn(async () => ({ ok: true, message: 'Declined' }));
     await renderCard();
-    fireEvent.click(within(screen.getByTestId('helper-request-hstart_a')).getByTestId('helper-decline'));
+    await act(async () => { fireEvent.click(within(screen.getByTestId('helper-request-hstart_a')).getByTestId('helper-decline')); });
     await waitFor(() => expect(screen.queryByTestId('helper-request-hstart_a')).not.toBeInTheDocument());
     expect(window.clubhouse.agent.declineHelperStart).toHaveBeenCalledWith(PROJECT, 'hstart_a');
   });
@@ -288,17 +290,17 @@ describe('Helpers card start approvals (#2234)', () => {
   it('shows why an approved start was refused', async () => {
     window.clubhouse.agent.approveHelperStart = vi.fn(async () => ({ ok: false, message: 'Couldn’t start impl-api because this agent already has 5 of 5 helpers.' }));
     await renderCard();
-    fireEvent.click(within(screen.getByTestId('helper-request-hstart_a')).getByTestId('helper-approve'));
+    await act(async () => { fireEvent.click(within(screen.getByTestId('helper-request-hstart_a')).getByTestId('helper-approve')); });
     expect(await screen.findByTestId('helpers-error')).toHaveTextContent('5 of 5 helpers');
   });
 
   it('keeps Approve off until the orchestrator is running', async () => {
     window.clubhouse.agent.approveHelperStart = vi.fn(async () => ({ ok: true, message: 'Starting' }));
-    render(<Harness agentOverride={{ ...lead, status: 'sleeping' }} />);
+    await renderSettled(<Harness agentOverride={{ ...lead, status: 'sleeping' }} />);
     const row = await screen.findByTestId('helper-request-hstart_a');
     expect(within(row).getByTestId('helper-approve-blocked')).toHaveTextContent('Wake epic-lead to approve');
     expect(within(row).getByTestId('helper-approve')).toBeDisabled();
-    fireEvent.click(within(row).getByTestId('helper-approve'));
+    await act(async () => { fireEvent.click(within(row).getByTestId('helper-approve')); });
     expect(window.clubhouse.agent.approveHelperStart).not.toHaveBeenCalled();
     expect(within(row).getByTestId('helper-decline')).not.toBeDisabled();
   });
@@ -320,7 +322,7 @@ describe('HelpersCard row text', () => {
 
   it('says why a helper couldn’t start in words, with git’s output in the tooltip', async () => {
     const raw = "Command failed: git worktree add\nfatal: 'impl-docs/work' is already checked out";
-    useAgentStore.setState((s) => ({ agents: { ...s.agents, h4: { ...s.agents.h4, errorMessage: raw } } }));
+    await act(async () => { useAgentStore.setState((s) => ({ agents: { ...s.agents, h4: { ...s.agents.h4, errorMessage: raw } } })); });
     await renderCard();
     const line = within(screen.getByTestId('helper-row-h4')).getByTestId('helper-work-line');
     expect(line).toHaveTextContent('couldn’t make its folder');
@@ -341,9 +343,9 @@ describe('HelpersCard stays current when the configs change', () => {
   });
 
   it('drops kept helpers once "Keep helpers as normal agents" clears their parent link', async () => {
-    useAgentStore.setState((s) => ({
+    await act(async () => { useAgentStore.setState((s) => ({
       agents: Object.fromEntries(Object.entries(s.agents).map(([id, a]) => [id, id === 'lead' ? a : { ...a, parentAgentId: 'lead' }])),
-    }));
+    })); });
     await renderCard();
     expect(screen.getByTestId('helper-row-h1')).toBeInTheDocument();
     // Keep clears parentAgentId in agents.json; the rail reloads with it gone and no status change.
@@ -398,9 +400,9 @@ describe('HelpersCard with a helper in another project (#2514)', () => {
 
   it('sleeps, wakes, opens and deletes it in its own project', async () => {
     const spawn = vi.fn(async () => 'x1');
-    useAgentStore.setState({ spawnDurableAgent: spawn } as never);
+    await act(async () => { useAgentStore.setState({ spawnDurableAgent: spawn } as never); });
     await renderCard();
-    fireEvent.click(within(screen.getByTestId('helper-row-x1')).getByTestId('helper-sleep-wake'));
+    await act(async () => { fireEvent.click(within(screen.getByTestId('helper-row-x1')).getByTestId('helper-sleep-wake')); });
     await waitFor(() => expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('x1', OTHER, undefined));
 
     act(() => {
@@ -411,28 +413,28 @@ describe('HelpersCard with a helper in another project (#2514)', () => {
       expect(button).toHaveTextContent('Wake');
       return button;
     });
-    fireEvent.click(wake);
+    await act(async () => { fireEvent.click(wake); });
     await waitFor(() => expect(spawn).toHaveBeenCalledWith('p2', OTHER, expect.objectContaining({ id: 'x1' }), false));
     expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith(OTHER, 'x1', true);
 
-    fireEvent.click(within(screen.getByTestId('helper-row-x1')).getByTestId('helper-open'));
+    await act(async () => { fireEvent.click(within(screen.getByTestId('helper-row-x1')).getByTestId('helper-open')); });
     expect(useAgentStore.getState().activeAgentId).toBe('x1');
     expect(useProjectStore.getState().activeProjectId).toBe('p2');
 
-    fireEvent.click(within(screen.getByTestId('helper-row-x1')).getByTestId('helper-dispose'));
+    await act(async () => { fireEvent.click(within(screen.getByTestId('helper-row-x1')).getByTestId('helper-dispose')); });
     await screen.findByTestId('dispose-helper-dialog');
     await waitFor(() => expect(screen.getByTestId('dispose-confirm')).not.toBeDisabled());
-    fireEvent.click(screen.getByTestId('dispose-confirm'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispose-confirm')); });
     await waitFor(() => expect(window.clubhouse.agent.disposeHelper).toHaveBeenCalledWith(OTHER, 'x1', undefined, expect.anything()));
   });
 
   it('removes a deleted helper from its own project', async () => {
     await renderCard();
-    fireEvent.click(screen.getByTestId('helpers-disposed-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('helpers-disposed-toggle')); });
     const row = screen.getByTestId('disposed-row-x2');
     expect(within(row).getByTestId('helper-project')).toHaveTextContent('in Annex');
-    fireEvent.click(within(row).getByTestId('disposed-remove'));
-    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    await act(async () => { fireEvent.click(within(row).getByTestId('disposed-remove')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
     await waitFor(() => expect(window.clubhouse.agent.removeDisposed).toHaveBeenCalledWith(OTHER, 'x2'));
   });
 });
@@ -440,8 +442,15 @@ describe('HelpersCard with a helper in another project (#2514)', () => {
 describe('Helpers card when the agent doesn\'t orchestrate', () => {
   it('says orchestration is off, never Clubhouse MCP, when it has none', async () => {
     configs = [];
-    render(<Harness orchestrating={false} />);
+    await renderSettled(<Harness orchestrating={false} />);
     expect(await screen.findByText('Orchestration is off, so epic-lead can’t start helpers.')).toBeInTheDocument();
     expect(screen.queryByText(/Clubhouse MCP is off/)).not.toBeInTheDocument();
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

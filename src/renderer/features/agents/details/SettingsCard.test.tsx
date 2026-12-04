@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
 import { createChatViewState, type ChatViewState } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -56,11 +56,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+
+  cleanup();
   useProjectStore.setState({ projects: [] });
 });
 
-function openSettings() {
-  fireEvent.click(screen.getByTestId('details-card-settings-toggle'));
+async function openSettings() {
+  await act(async () => { fireEvent.click(screen.getByTestId('details-card-settings-toggle')); });
   return within(screen.getByTestId('details-card-settings'));
 }
 
@@ -112,7 +114,8 @@ describe('settings helpers', () => {
 });
 
 describe('Managed Settings card auto-sleep (#3283)', () => {
-  afterEach(() => { vi.restoreAllMocks(); resetChatFlag(); });
+  afterEach(() => {
+    cleanup(); vi.restoreAllMocks(); resetChatFlag(); });
 
   it.each(['running', 'sleeping'] as const)('keeps one Settings card with editable auto-sleep for a managed %s agent', async (status) => {
     const projectPath = 'managed-project';
@@ -126,16 +129,16 @@ describe('Managed Settings card auto-sleep (#3283)', () => {
     vi.spyOn(window.clubhouse.managed, 'status').mockResolvedValue({
       ok: true, value: { managed: true, running: status === 'running', waiting: false, changes: [], cliChanged: false },
     });
-    render(<SettingsCard agent={{ ...agent, status }} chat={status === 'running' ? chatState() : undefined} projectPath={projectPath} provider="Claude Code" />);
+    await renderSettled(<SettingsCard agent={{ ...agent, status }} chat={status === 'running' ? chatState() : undefined} projectPath={projectPath} provider="Claude Code" />);
     await waitFor(() => expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent(/^Managed/));
     expect(screen.getAllByRole('region', { name: 'Settings' })).toHaveLength(1);
     expect(screen.queryByRole('region', { name: 'Setup' })).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent('Sleeps after 30 min'));
-    const card = openSettings();
+    const card = (await openSettings());
     const select = card.getByTestId('details-auto-sleep');
     expect(select).not.toBeDisabled();
     expect(within(select).getByRole('option', { name: /App default/ })).toBeInTheDocument();
-    fireEvent.change(select, { target: { value: 'never' } });
+    await act(async () => { fireEvent.change(select, { target: { value: 'never' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith(projectPath, 'a1', { idleSleep: 'never' }));
     await waitFor(() => expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent('Never sleeps'));
   });
@@ -143,7 +146,7 @@ describe('Managed Settings card auto-sleep (#3283)', () => {
 
 describe('Settings card (#2280)', () => {
   it('is the first card, collapsed, with a summary of the current values', async () => {
-    render(<AgentDetails agent={agent} chat={chatState()} />);
+    await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
     const cards = screen.getAllByTestId(/^details-card-[a-z]+$/);
     expect(cards[0]).toHaveAttribute('data-testid', 'details-card-settings');
     expect(cards[0]).not.toHaveAttribute('data-open');
@@ -151,20 +154,20 @@ describe('Settings card (#2280)', () => {
       .toHaveTextContent('Chat · Opus 5.5 · Full access · Sleeps after 30 min'));
   });
 
-  it('remembers whether it is open in the details store', () => {
-    const { unmount } = render(<AgentDetails agent={agent} chat={chatState()} />);
-    openSettings();
+  it('remembers whether it is open in the details store', async () => {
+    const { unmount } = await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+    (await openSettings());
     expect(useAgentDetailsStore.getState().settingsOpen).toBe(true);
     expect(localStorage.getItem('clubhouse.agentDetails.settingsOpen')).toBe('1');
     unmount();
-    render(<AgentDetails agent={{ ...agent, id: 'a2' }} chat={chatState()} />);
+    await renderSettled(<AgentDetails agent={{ ...agent, id: 'a2' }} chat={chatState()} />);
     expect(screen.getByTestId('details-card-settings')).toHaveAttribute('data-open', 'true');
   });
 
   it('lists the chat agent\'s settings, read-only while running except auto-sleep', async () => {
     saved = { idleSleep: 30, mcpIds: ['github'], persona: 'project-manager' };
-    render(<AgentDetails agent={agent} chat={chatState()} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+    const card = (await openSettings());
     expect(card.getByTestId('details-setting-cli')).toHaveTextContent('Claude Code 2.1.0');
     expect(card.getByTestId('details-setting-runs-in')).toHaveTextContent('Chat');
     expect(card.getByTestId('details-setting-model')).toHaveTextContent('Opus 5.5');
@@ -193,23 +196,23 @@ describe('Settings card (#2280)', () => {
   });
 
   it('keeps auto-sleep editable while running and applies it live', async () => {
-    render(<AgentDetails agent={agent} chat={chatState()} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+    const card = (await openSettings());
     const select = card.getByTestId('details-auto-sleep') as HTMLSelectElement;
     await waitFor(() => expect(select).not.toBeDisabled());
     expect(select.value).toBe('30');
-    fireEvent.change(select, { target: { value: 'never' } });
+    await act(async () => { fireEvent.change(select, { target: { value: 'never' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenLastCalledWith('/work/proj', 'a1', { idleSleep: 'never' }));
     await waitFor(() => expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent('Never sleeps'));
   });
 
   it('rolls auto-sleep and the summary back when the save fails', async () => {
     window.clubhouse.agent.updateDurableConfig = vi.fn(async () => { throw new Error('disk full'); }) as never;
-    render(<AgentDetails agent={agent} chat={chatState()} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+    const card = (await openSettings());
     const select = card.getByTestId('details-auto-sleep') as HTMLSelectElement;
     await waitFor(() => expect(select).not.toBeDisabled());
-    fireEvent.change(select, { target: { value: '240' } });
+    await act(async () => { fireEvent.change(select, { target: { value: '240' } }); });
     await waitFor(() => expect(card.getByTestId('details-auto-sleep-source')).toHaveTextContent('Couldn’t save'));
     expect(select.value).toBe('30');
     expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent('Sleeps after 30 min');
@@ -218,10 +221,10 @@ describe('Settings card (#2280)', () => {
   it('shows a terminal agent on a CLI without permissions, falling back to the project MCP defaults', async () => {
     saved = { model: 'gpt-5.5', freeAgentMode: true };
     const codex: Agent = { ...agent, orchestrator: 'codex-cli' };
-    render(<AgentDetails agent={codex} />);
+    await renderSettled(<AgentDetails agent={codex} />);
     await waitFor(() => expect(screen.getByTestId('details-card-settings-summary'))
       .toHaveTextContent('Terminal · gpt-5.5 · Set by the CLI'));
-    const card = openSettings();
+    const card = (await openSettings());
     expect(card.getByTestId('details-setting-cli')).toHaveTextContent('Codex');
     expect(card.queryByTestId('details-setting-effort')).not.toBeInTheDocument();
     // Only chat agents idle-sleep.
@@ -234,34 +237,34 @@ describe('Settings card (#2280)', () => {
 
   it('shows the saved level for a terminal Claude agent', async () => {
     saved = { access: 'auto', freeAgentMode: true };
-    render(<AgentDetails agent={agent} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} />);
+    const card = (await openSettings());
     await waitFor(() => expect(card.getByTestId('details-setting-access')).toHaveTextContent(/^AccessAuto$/));
   });
 
   it('shows both levels when the composer changed the session\'s level', async () => {
     saved = { idleSleep: 30, access: 'ask' };
-    render(<AgentDetails agent={agent} chat={chatState({ level: 'auto' })} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} chat={chatState({ level: 'auto' })} />);
+    const card = (await openSettings());
     await waitFor(() => expect(card.getByTestId('details-setting-access')).toHaveTextContent('Auto now, starts at Ask first'));
     expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent('Chat · Opus 5.5 · Auto ·');
   });
 
   it('shows one level when the session runs at the saved one', async () => {
     saved = { idleSleep: 30, access: 'full_access', freeAgentMode: true };
-    render(<AgentDetails agent={agent} chat={chatState()} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+    const card = (await openSettings());
     await waitFor(() => expect(card.getByTestId('details-setting-access')).toHaveTextContent(/^AccessFull access$/));
   });
 
   it('saves a level from the Access picker while asleep', async () => {
     saved = { access: 'ask' };
-    render(<AgentDetails agent={{ ...agent, status: 'sleeping' }} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={{ ...agent, status: 'sleeping' }} />);
+    const card = (await openSettings());
     const select = await card.findByTestId('details-access-select') as HTMLSelectElement;
     expect(select.value).toBe('ask');
     expect(card.queryByText(/free/i)).not.toBeInTheDocument();
-    fireEvent.change(select, { target: { value: 'full_access' } });
+    await act(async () => { fireEvent.change(select, { target: { value: 'full_access' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { access: 'full_access' }));
   });
 
@@ -269,31 +272,31 @@ describe('Settings card (#2280)', () => {
     saved = { access: 'ask' };
     window.clubhouse.agent.updateDurableConfig = vi.fn().mockRejectedValueOnce(new Error('synthetic refusal'))
       .mockImplementation(async (_path, _id, patch) => { Object.assign(saved, patch); });
-    render(<AgentDetails agent={{ ...agent, status: 'sleeping' }} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={{ ...agent, status: 'sleeping' }} />);
+    const card = (await openSettings());
     const picker = await card.findByTestId('details-access-select');
-    fireEvent.change(picker, { target: { value: 'auto' } });
+    await act(async () => { fireEvent.change(picker, { target: { value: 'auto' } }); });
     await card.findByTestId('details-setting-access-error');
     expect(picker).toHaveValue('ask');
-    fireEvent.change(picker, { target: { value: 'auto' } });
+    await act(async () => { fireEvent.change(picker, { target: { value: 'auto' } }); });
     await waitFor(() => expect(card.queryByTestId('details-setting-access-error')).not.toBeInTheDocument());
     expect(picker).toHaveValue('auto');
   });
 
   it('has no hint and no locked rows when the agent isn\'t running', async () => {
-    render(<AgentDetails agent={{ ...agent, status: 'sleeping' }} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={{ ...agent, status: 'sleeping' }} />);
+    const card = (await openSettings());
     await waitFor(() => expect(card.getByTestId('details-setting-mcp')).not.toHaveTextContent('Loading'));
     expect(card.queryByTestId('details-settings-locked-hint')).not.toBeInTheDocument();
     expect(card.getByTestId('details-setting-model')).not.toHaveAttribute('data-locked');
   });
 
-  it('opens the full settings on General from "All settings"', () => {
+  it('opens the full settings on General from "All settings"', async () => {
     const openAgentSettings = vi.fn();
-    useAgentStore.setState({ openAgentSettings } as never);
+    await act(async () => { useAgentStore.setState({ openAgentSettings } as never); });
     act(() => { useAgentSettingsPages.getState().setPage('mcp'); });
-    render(<AgentDetails agent={agent} chat={chatState()} />);
-    fireEvent.click(openSettings().getByTestId('details-all-settings'));
+    await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+    await act(async () => { fireEvent.click((await openSettings()).getByTestId('details-all-settings')); });
     expect(openAgentSettings).toHaveBeenCalledWith('a1');
     expect(useAgentSettingsPages.getState().page).toBe('general');
   });
@@ -302,8 +305,8 @@ describe('Settings card (#2280)', () => {
 describe('Settings card edge cases', () => {
   it('counts only .mcp.json servers when the project has no launch wrapper', async () => {
     window.clubhouse.project.readLaunchWrapper = vi.fn(async () => undefined) as never;
-    render(<AgentDetails agent={agent} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} />);
+    const card = (await openSettings());
     await waitFor(() => expect(card.getByTestId('details-setting-mcp')).toHaveTextContent('1 configured'));
     expect(window.clubhouse.project.readDefaultMcps).not.toHaveBeenCalled();
   });
@@ -311,16 +314,16 @@ describe('Settings card edge cases', () => {
   it('says it couldn\'t read rather than loading forever', async () => {
     window.clubhouse.agentSettings.readMcpConfig = vi.fn(async () => { throw new Error('nope'); }) as never;
     window.clubhouse.agentSettings.readInstructions = vi.fn(async () => { throw new Error('nope'); }) as never;
-    render(<AgentDetails agent={agent} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} />);
+    const card = (await openSettings());
     await waitFor(() => expect(card.getByTestId('details-setting-mcp')).toHaveTextContent('Couldn’t read'));
     await waitFor(() => expect(card.getByTestId('details-setting-instructions')).toHaveTextContent('Couldn’t read'));
   });
 
-  it('reads nothing for a quick agent and offers no All settings', () => {
+  it('reads nothing for a quick agent and offers no All settings', async () => {
     const quick: Agent = { ...agent, kind: 'quick' };
-    render(<AgentDetails agent={quick} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={quick} />);
+    const card = (await openSettings());
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
     expect(card.queryByTestId('details-all-settings')).not.toBeInTheDocument();
     expect(card.queryByTestId('details-setting-mcp')).not.toBeInTheDocument();
@@ -332,19 +335,19 @@ describe('Settings card edge cases', () => {
     vi.spyOn(m, 'listTemplates').mockResolvedValue({ ok: true, value: [{ id: 'tpl', name: 'Release', description: '', builtin: false, setup: { blocks: [], skills: [], mcps: [] }, settings: {}, usedBy: 0 }] } as never);
     vi.spyOn(m, 'listParts').mockImplementation(async (kind: string) => ({ ok: true, value: kind === 'block' ? [{ id: 'p-a', name: 'Extra', kind: 'block' }, { id: 'p-b', name: 'Tone', kind: 'block' }] : [] }) as never);
     const quick: Agent = { ...agent, kind: 'quick', managedTemplateId: 'tpl', managedQuickChanges: { added: ['p-a'], removed: ['p-b'] } };
-    const { unmount } = render(<AgentDetails agent={quick} />);
-    openSettings();
+    const { unmount } = await renderSettled(<AgentDetails agent={quick} />);
+    (await openSettings());
     await waitFor(() => expect(screen.getByTestId('details-setting-template')).toHaveTextContent('Release template, plus Extra, minus ToneFor this run only'));
     unmount();
-    render(<AgentDetails agent={{ ...quick, managedQuickChanges: undefined }} />);
+    await renderSettled(<AgentDetails agent={{ ...quick, managedQuickChanges: undefined }} />);
     await waitFor(() => expect(screen.getByTestId('details-setting-template')).toHaveTextContent('Release'));
     expect(screen.getByTestId('details-setting-template')).not.toHaveTextContent('For this run only');
   });
 
-  it('reads no config for an agent on another machine and leaves out local-only rows', () => {
+  it('reads no config for an agent on another machine and leaves out local-only rows', async () => {
     const remote: Agent = { ...agent, projectId: 'remote||sat-1||p1' };
-    render(<AgentDetails agent={remote} chat={chatState()} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={remote} chat={chatState()} />);
+    const card = (await openSettings());
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
     expect(card.queryByTestId('details-setting-auto-sleep')).not.toBeInTheDocument();
     expect(card.queryByTestId('details-setting-clubhouse-mode')).not.toBeInTheDocument();
@@ -355,19 +358,19 @@ describe('Settings card edge cases', () => {
 
   it('shows the CLI\'s own access for a chat driver without levels', async () => {
     const codex: Agent = { ...agent, orchestrator: 'codex-cli' };
-    render(<AgentDetails agent={codex} chat={chatState({ provider: 'codex-cli', level: null, model: 'gpt-5.5', models: [], effortReported: false })} />);
+    await renderSettled(<AgentDetails agent={codex} chat={chatState({ provider: 'codex-cli', level: null, model: 'gpt-5.5', models: [], effortReported: false })} />);
     await waitFor(() => expect(screen.getByTestId('details-card-settings-summary'))
       .toHaveTextContent('Chat · gpt-5.5 · Set by the CLI · Sleeps after 30 min'));
-    expect(openSettings().queryByTestId('details-setting-effort')).not.toBeInTheDocument();
+    expect((await openSettings()).queryByTestId('details-setting-effort')).not.toBeInTheDocument();
   });
 
   it('keeps an auto-sleep change when the config couldn\'t be read', async () => {
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => { throw new Error('locked'); }) as never;
-    render(<AgentDetails agent={agent} chat={chatState()} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+    const card = (await openSettings());
     const select = card.getByTestId('details-auto-sleep') as HTMLSelectElement;
     await waitFor(() => expect(select).not.toBeDisabled());
-    fireEvent.change(select, { target: { value: '15' } });
+    await act(async () => { fireEvent.change(select, { target: { value: '15' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { idleSleep: 15 }));
     await waitFor(() => expect(select).not.toBeDisabled());
     expect(select.value).toBe('15');
@@ -376,8 +379,8 @@ describe('Settings card edge cases', () => {
   it('never shows the previous agent\'s config after switching agents', async () => {
     const pending: Record<string, (v: unknown) => void> = {};
     window.clubhouse.agent.getDurableConfig = vi.fn((_p: string, id: string) => new Promise((r) => { pending[id] = r; })) as never;
-    const { rerender } = render(<AgentDetails agent={agent} />);
-    rerender(<AgentDetails agent={{ ...agent, id: 'a2' }} />);
+    const { rerender } = await renderSettled(<AgentDetails agent={agent} />);
+    await act(async () => { rerender(<AgentDetails agent={{ ...agent, id: 'a2' }} />); });
     await waitFor(() => expect(pending.a2).toBeDefined());
     await act(async () => { pending.a1({ id: 'a1', model: 'from-a1' }); });
     expect(screen.getByTestId('details-card-settings-summary')).not.toHaveTextContent('from-a1');
@@ -388,6 +391,7 @@ describe('Settings card edge cases', () => {
 
 describe('Settings card for legacy configuration (#2901)', () => {
   afterEach(() => {
+    cleanup();
     useAgentSettingsPages.getState().reset();
   });
 
@@ -395,26 +399,26 @@ describe('Settings card for legacy configuration (#2901)', () => {
     saved = { idleSleep: 30, persona: 'qa' };
     const open = vi.fn();
     const real = useAgentStore.getState().openAgentSettings;
-    useAgentStore.setState({ openAgentSettings: open });
+    await act(async () => { useAgentStore.setState({ openAgentSettings: open }); });
     try {
-      render(<AgentDetails agent={agent} chat={chatState()} />);
-      const card = openSettings();
+      await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+      const card = (await openSettings());
       expect(await card.findByTestId('details-settings-legacy')).toHaveTextContent('faithful-urchin uses the Quality Assurance persona.');
       expect(card.queryByTestId('details-setting-clubhouse-mode')).not.toBeInTheDocument();
       useAgentSettingsPages.getState().setPage('helpers');
-      fireEvent.click(card.getByRole('button', { name: 'Switch to managed…' }));
+      await act(async () => { fireEvent.click(card.getByRole('button', { name: 'Switch to managed…' })); });
       expect(open).toHaveBeenCalledWith('a1');
       expect(useAgentSettingsPages.getState().page).toBe('general');
     } finally {
-      useAgentStore.setState({ openAgentSettings: real });
+      await act(async () => { useAgentStore.setState({ openAgentSettings: real }); });
     }
   });
 
   it('says why the automatic switch failed beside the switch offer, for an agent that used Clubhouse Mode too (D59)', async () => {
     const status = vi.spyOn(window.clubhouse.managed, 'status').mockResolvedValue({ ok: true, value: { managed: false, running: false, waiting: false, changes: [], cliChanged: false, migrationFailed: 'It was changing state at the time.' } } as never);
     try {
-      render(<AgentDetails agent={agent} chat={chatState()} />);
-      const card = openSettings();
+      await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+      const card = (await openSettings());
       expect(await card.findByTestId('details-settings-migration-failed')).toHaveTextContent("Clubhouse couldn't switch it when it updated. It was changing state at the time.");
       expect(card.getByTestId('details-settings-legacy')).not.toHaveTextContent('uses');
       expect(card.getByRole('button', { name: 'Switch to managed…' })).toBeTruthy();
@@ -425,12 +429,12 @@ describe('Settings card for legacy configuration (#2901)', () => {
 
   it('names the persona, and says nothing for a plain agent, whatever an old Clubhouse Mode field says', async () => {
     saved = { idleSleep: 30, persona: 'qa' };
-    const { unmount } = render(<AgentDetails agent={agent} chat={chatState()} />);
-    expect(await openSettings().findByTestId('details-settings-legacy')).toHaveTextContent('faithful-urchin uses the Quality Assurance persona.');
+    const { unmount } = await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+    expect(await (await openSettings()).findByTestId('details-settings-legacy')).toHaveTextContent('faithful-urchin uses the Quality Assurance persona.');
     unmount();
 
     saved = { idleSleep: 30, clubhouseModeOverride: false };
-    render(<AgentDetails agent={agent} chat={chatState()} />);
+    await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
     // The card stays open from before.
     const card = within(screen.getByTestId('details-card-settings'));
     await waitFor(() => expect(card.getByTestId('details-setting-instructions')).toHaveTextContent('Custom, 3 lines'));
@@ -439,9 +443,9 @@ describe('Settings card for legacy configuration (#2901)', () => {
 });
 
 describe('Session card after #2280', () => {
-  it('keeps live stats only', () => {
-    render(<AgentDetails agent={agent} chat={chatState()} />);
-    fireEvent.click(screen.getByTestId('details-card-session-toggle'));
+  it('keeps live stats only', async () => {
+    await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-session-toggle')); });
     const session = within(screen.getByTestId('details-card-session'));
     expect(session.queryByTestId('details-auto-sleep')).not.toBeInTheDocument();
     expect(session.queryByText('Model')).not.toBeInTheDocument();
@@ -458,30 +462,32 @@ describe('Settings card context row (#2660)', () => {
   });
 
   it('asks for nothing while the card is closed or the agent awake', async () => {
-    useAgentDetailsStore.setState({ settingsOpen: false });
+    await act(async () => { useAgentDetailsStore.setState({ settingsOpen: false }); });
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => ({ id: 'a1', model: 'opus' })) as never;
-    const { rerender } = render(<SettingsCard agent={{ ...agent, status: 'sleeping' }} projectPath="/p" provider="Claude Code" />);
+    const { rerender } = await renderSettled(<SettingsCard agent={{ ...agent, status: 'sleeping' }} projectPath="/p" provider="Claude Code" />);
     await act(async () => {});
     expect(read()).not.toHaveBeenCalled();
-    useAgentDetailsStore.setState({ settingsOpen: true });
-    rerender(<SettingsCard agent={{ ...agent, status: 'running' }} projectPath="/p" provider="Claude Code" />);
+    await act(async () => {
+      useAgentDetailsStore.setState({ settingsOpen: true });
+      rerender(<SettingsCard agent={{ ...agent, status: 'running' }} projectPath="/p" provider="Claude Code" />);
+    });
     await act(async () => {});
     expect(read()).not.toHaveBeenCalled();
   });
 
   it('asks once open and asleep, for this CLI and model', async () => {
-    useAgentDetailsStore.setState({ settingsOpen: true });
+    await act(async () => { useAgentDetailsStore.setState({ settingsOpen: true }); });
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => ({ id: 'a1', model: 'opus' })) as never;
-    render(<SettingsCard agent={{ ...agent, status: 'sleeping' }} projectPath="/p" provider="Claude Code" />);
+    await renderSettled(<SettingsCard agent={{ ...agent, status: 'sleeping' }} projectPath="/p" provider="Claude Code" />);
     await waitFor(() => expect(read()).toHaveBeenCalledWith('/p', 'claude-code', 'opus'));
     expect(read()).toHaveBeenCalledTimes(1);
   });
 
   it('keeps what a running session reports apart from the saved next start', async () => {
-    useAgentDetailsStore.setState({ settingsOpen: true });
+    await act(async () => { useAgentDetailsStore.setState({ settingsOpen: true }); });
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => ({ id: 'a1', contextWindow: '500000' })) as never;
     const chat = { ...createChatViewState('a1'), contextLimits: { effectiveTokens: 300000, compactAtTokens: 267000, reservedTokens: 33000 } };
-    render(<SettingsCard agent={{ ...agent, status: 'running' }} chat={chat} projectPath="/p" provider="Claude Code" />);
+    await renderSettled(<SettingsCard agent={{ ...agent, status: 'running' }} chat={chat} projectPath="/p" provider="Claude Code" />);
     // One Context row beside Model and Effort (#2790): what runs now, then what waits for the next start.
     await waitFor(() => expect(screen.getByTestId('details-setting-context').textContent).toContain('300K, compacts at 267K, 33K in reserve. Next start: 500K'));
     expect(screen.queryByTestId('details-setting-context-now')).toBeNull();
@@ -490,32 +496,39 @@ describe('Settings card context row (#2660)', () => {
   });
 
   it('shows only what runs now when nothing is waiting, and no row when neither is known (#2790)', async () => {
-    useAgentDetailsStore.setState({ settingsOpen: true });
+    await act(async () => { useAgentDetailsStore.setState({ settingsOpen: true }); });
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => ({ id: 'a1' })) as never;
     const chat = { ...createChatViewState('a1'), contextLimits: { effectiveTokens: 200000, compactAtTokens: null, reservedTokens: null } };
-    const { rerender } = render(<SettingsCard agent={{ ...agent, status: 'running' }} chat={chat} projectPath="/p" provider="Claude Code" />);
+    const { rerender } = await renderSettled(<SettingsCard agent={{ ...agent, status: 'running' }} chat={chat} projectPath="/p" provider="Claude Code" />);
     await waitFor(() => expect(screen.getByTestId('details-setting-context').textContent).toContain('200K'));
     expect(screen.getByTestId('details-setting-context').textContent).not.toContain('Next start');
-    rerender(<SettingsCard agent={{ ...agent, status: 'running' }} chat={createChatViewState('a1')} projectPath="/p" provider="Claude Code" />);
+    await act(async () => { rerender(<SettingsCard agent={{ ...agent, status: 'running' }} chat={createChatViewState('a1')} projectPath="/p" provider="Claude Code" />); });
     await act(async () => {});
     expect(screen.queryByTestId('details-setting-context')).toBeNull();
   });
 
   it('says when a model changed in the session differs from the saved one the next start uses (#2790)', async () => {
-    useAgentDetailsStore.setState({ settingsOpen: true });
+    await act(async () => { useAgentDetailsStore.setState({ settingsOpen: true }); });
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => ({ id: 'a1', model: 'sonnet' })) as never;
     const chat = { ...createChatViewState('a1'), model: 'opus', startModel: 'sonnet' };
-    render(<SettingsCard agent={{ ...agent, status: 'running' }} chat={chat} projectPath="/p" provider="Claude Code" />);
+    await renderSettled(<SettingsCard agent={{ ...agent, status: 'running' }} chat={chat} projectPath="/p" provider="Claude Code" />);
     await waitFor(() => expect(screen.getByTestId('details-setting-model').textContent).toContain('opus. Next start: sonnet'));
   });
 
   it('says nothing extra when the session runs the model it started on, whatever the saved id looks like (#2790)', async () => {
-    useAgentDetailsStore.setState({ settingsOpen: true });
+    await act(async () => { useAgentDetailsStore.setState({ settingsOpen: true }); });
     window.clubhouse.agent.getDurableConfig = vi.fn(async () => ({ id: 'a1', model: 'claude-opus-5-5' })) as never;
     const chat = { ...createChatViewState('a1'), model: 'opus', startModel: 'opus' };
-    render(<SettingsCard agent={{ ...agent, status: 'running' }} chat={chat} projectPath="/p" provider="Claude Code" />);
+    await renderSettled(<SettingsCard agent={{ ...agent, status: 'running' }} chat={chat} projectPath="/p" provider="Claude Code" />);
     await waitFor(() => expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalled());
     await act(async () => {});
     expect(screen.getByTestId('details-setting-model').textContent).not.toContain('Next start');
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
