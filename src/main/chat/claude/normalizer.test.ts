@@ -368,6 +368,13 @@ describe('ClaudeNormalizer', () => {
     expect(n.normalize({ type: 'assistant', message: { id: 's', content: [], usage }, parent_tool_use_id: 'toolu_task' })).toHaveLength(0);
   });
 
+  it('keeps numeric defaults for absent or invalid token counts', () => {
+    const [event] = new ClaudeNormalizer().normalize({
+      type: 'assistant', message: { id: 'm', content: [], usage: { input_tokens: -1, output_tokens: '2', cache_read_input_tokens: 7, cache_creation_input_tokens: Infinity } },
+    });
+    expect(event).toMatchObject({ kind: 'assistant_usage', usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 7, cacheCreationInputTokens: 0 } });
+  });
+
   it('keeps extra usage on a rate_limit_event', () => {
     const [ev] = new ClaudeNormalizer().normalize({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', overageStatus: 'allowed_warning', overageResetsAt: 1_760_000_000 } });
     expect(ev).toMatchObject({ kind: 'rate_limit', rateLimitType: 'five_hour', overageStatus: 'allowed_warning', overageResetsAt: 1_760_000_000 });

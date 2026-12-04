@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createCodexHeadlessNormalizer } from '../orchestrators/codex-headless-events';
 import type { StreamJsonEvent } from './jsonl-parser';
-import { HeadlessUsageAccumulator, readStreamUsage } from './headless-usage';
+import { HeadlessUsageAccumulator } from './headless-usage';
+import { readClaudeUsage } from '../../shared/provider-usage';
+import { summarizeHeadlessTranscript } from '../../shared/headless-transcript';
+import { TimelineBuilder, type TranscriptEventLike } from '../../renderer/features/agents/states/timeline';
 
 function feed(events: unknown[]): HeadlessUsageAccumulator {
   const acc = new HeadlessUsageAccumulator();
@@ -39,9 +42,38 @@ describe('headless run usage', () => {
     const normalize = createCodexHeadlessNormalizer();
     expect(feed(([{ type: 'turn.completed', usage: {} }] as unknown as StreamJsonEvent[]).flatMap(normalize)).result()).toBeUndefined();
     expect(feed([{ type: 'result', message: { usage: { input_tokens: 0, output_tokens: 0 } } }]).result()?.tokens).toEqual({ input: 0, output: 0 });
-    expect(readStreamUsage({ output_tokens: 3 })).toEqual({ output: 3 });
+    expect(readClaudeUsage({ output_tokens: 3 })).toEqual({ output: 3 });
     // Cache parts without input_tokens: the total input isn't known, only its parts.
-    expect(readStreamUsage({ cache_read_input_tokens: 7, output_tokens: 1 })).toEqual({ cachedInput: 7, output: 1 });
-    expect(readStreamUsage({ input_tokens: -1, output_tokens: 'x' })).toBeUndefined();
+    expect(readClaudeUsage({ cache_read_input_tokens: 7, output_tokens: 1 })).toEqual({ cachedInput: 7, output: 1 });
+    expect(readClaudeUsage({ input_tokens: -1, output_tokens: 'x' })).toBeUndefined();
+  });
+
+  it.each(['claude', 'codex'] as const)('keeps cache-only input unknown across the accumulator, summary and timeline (%s)', provider => {
+    const raw = { cached_input_tokens: 7, cache_write_input_tokens: 2, output_tokens: 1 };
+    const events = provider === 'claude'
+      ? [{ type: 'assistant', message: { id: 'm', content: [], usage: { cache_read_input_tokens: 7, cache_creation_input_tokens: 2, output_tokens: 1 } } }]
+      : createCodexHeadlessNormalizer()({ type: 'turn.completed', usage: raw } as unknown as StreamJsonEvent);
+    expect(feed(events).result()?.tokens).toEqual({ cachedInput: 7, cacheWrite: 2, output: 1 });
+    const summary = summarizeHeadlessTranscript(events);
+    const timeline = new TimelineBuilder();
+    timeline.push(events as TranscriptEventLike[]);
+    for (const totals of [summary, timeline.totals]) {
+      expect(totals.outputTokens).toBe(1);
+      expect(totals).not.toHaveProperty('inputTokens');
+    }
+  });
+
+  it('does not replace a cache-only message with a result total on replay', () => {
+    const events = [
+      { type: 'assistant', message: { id: 'm', content: [], usage: { cache_read_input_tokens: 7 } } },
+      { type: 'result', usage: { input_tokens: 999, output_tokens: 999 } },
+    ];
+    expect(feed(events).result()?.tokens).toEqual({ cachedInput: 7 });
+    const timeline = new TimelineBuilder();
+    timeline.push(events);
+    for (const totals of [summarizeHeadlessTranscript(events), timeline.totals]) {
+      expect(totals).not.toHaveProperty('inputTokens');
+      expect(totals).not.toHaveProperty('outputTokens');
+    }
   });
 });
