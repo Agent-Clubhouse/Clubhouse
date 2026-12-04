@@ -959,6 +959,10 @@ jobs:
     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule') && contains(needs.*.result, 'failure') }}
     name: Report main failure
     runs-on: ubuntu-latest
+    # One reporter at a time, so two runs finishing together can't both open an issue.
+    concurrency:
+      group: report-main-failure
+      cancel-in-progress: false
     timeout-minutes: 5
     permissions:
       issues: write
