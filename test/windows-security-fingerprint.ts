@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 const STAGES = ['input', 'acl_read', 'descriptor', 'hash', 'output'] as const;
 type Stage = (typeof STAGES)[number] | 'unknown';
 const REASONS = ['empty_input', 'bom_input', 'line_ending_input', 'input_mismatch', 'access_denied', 'not_found', 'invalid_argument', 'invalid_input', 'path_too_long', 'read_error', 'unavailable', 'unknown'] as const;
+export type WindowsSecuritySnapshotPhase = 'initial' | 'after_refusal';
 type Reason = (typeof REASONS)[number];
 type Category = 'spawn_failed' | 'timeout' | 'parse_failed' | `exit_${number}`;
 export interface WindowsSecuritySnapshotFailure { category: Category; stage: Stage; reason: Reason }
@@ -28,12 +29,13 @@ export function windowsSecuritySnapshotFailure(error: unknown): WindowsSecurityS
   } catch { return { category: 'parse_failed', stage: 'unknown', reason: 'unknown' }; }
 }
 
-function failureError(failure: WindowsSecuritySnapshotFailure) {
-  return new Error(`Windows visible-security snapshot failed (category=${failure.category}, stage=${failure.stage}, reason=${failure.reason})`);
+export function windowsSecuritySnapshotError(failure: WindowsSecuritySnapshotFailure, phase?: WindowsSecuritySnapshotPhase): Error {
+  const snapshot = phase === 'initial' || phase === 'after_refusal' ? `, snapshot=${phase}` : '';
+  return new Error(`Windows visible-security snapshot failed (category=${failure.category}, stage=${failure.stage}, reason=${failure.reason}${snapshot})`);
 }
 
-export function parseWindowsSecurityFingerprint(stdout: unknown): string {
-  if (typeof stdout !== 'string' || stdout.length > 128 || !/^[A-Za-z0-9+/]{43}=$/.test(stdout.trim())) throw failureError({ category: 'parse_failed', stage: 'output', reason: 'unknown' });
+export function parseWindowsSecurityFingerprint(stdout: unknown, phase?: WindowsSecuritySnapshotPhase): string {
+  if (typeof stdout !== 'string' || stdout.length > 128 || !/^[A-Za-z0-9+/]{43}=$/.test(stdout.trim())) throw windowsSecuritySnapshotError({ category: 'parse_failed', stage: 'output', reason: 'unknown' }, phase);
   return stdout.trim();
 }
 
@@ -85,9 +87,9 @@ try {
 }
 
 /** Compare visible security without putting descriptor bytes, SIDs or paths in failures. */
-export async function windowsSecurityFingerprint(target: string): Promise<string> {
+export async function windowsSecurityFingerprint(target: string, phase: WindowsSecuritySnapshotPhase): Promise<string> {
   const pending = promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', windowsSecuritySnapshotCommand(target)]);
   pending.child.stdin!.end(target);
-  const result = await pending.catch(error => { throw failureError(windowsSecuritySnapshotFailure(error)); });
-  return parseWindowsSecurityFingerprint(result.stdout);
+  const result = await pending.catch(error => { throw windowsSecuritySnapshotError(windowsSecuritySnapshotFailure(error), phase); });
+  return parseWindowsSecurityFingerprint(result.stdout, phase);
 }

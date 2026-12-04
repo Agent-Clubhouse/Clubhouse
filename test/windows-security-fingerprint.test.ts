@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { parseWindowsSecurityFingerprint, windowsSecuritySnapshotFailure, windowsSecuritySnapshotCommand } from './windows-security-fingerprint';
+import { parseWindowsSecurityFingerprint, windowsSecuritySnapshotFailure, windowsSecuritySnapshotCommand, windowsSecuritySnapshotError } from './windows-security-fingerprint';
 
 const PRIVATE = 'PRIVATE-SID-ACL-TOKEN-PATH';
 it.each(['ENOENT', 'EACCES', 'EPERM', 'ENOEXEC', 'EINVAL'])('reports a bounded spawn failure for %s', code => {
@@ -64,3 +64,18 @@ it.each(['C:\\fake path\\file.txt', "C:\\fake\\雪';throw 'PRIVATE'\\file.txt", 
     expect(command).not.toContain('-Audit');
   },
 );
+
+it.each(['initial', 'after_refusal'] as const)('names the closed %s snapshot phase without private error fields', phase => {
+  const failure = windowsSecuritySnapshotFailure({ code: 1, message: PRIVATE, stdout: PRIVATE,
+    stderr: '[clubhouse-security-stage:acl_read]\n[clubhouse-security-reason:not_found]\n' });
+  const error = windowsSecuritySnapshotError(failure, phase);
+  expect(error.message).toBe(`Windows visible-security snapshot failed (category=exit_1, stage=acl_read, reason=not_found, snapshot=${phase})`);
+  expect(error.message).not.toContain(PRIVATE);
+  expect(() => parseWindowsSecurityFingerprint(PRIVATE, phase)).toThrow(`snapshot=${phase}`);
+});
+it('does not expose an unknown snapshot phase', () => {
+  const failure = windowsSecuritySnapshotFailure({ code: 1 });
+  const error = windowsSecuritySnapshotError(failure, PRIVATE as never);
+  expect(error.message).not.toContain(PRIVATE);
+  expect(error.message).not.toContain('snapshot=');
+});
