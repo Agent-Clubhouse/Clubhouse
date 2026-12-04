@@ -26,6 +26,7 @@ let live = true;
 let loseReply = false;
 const woken: Array<{ text: unknown; commandId: string }> = [];
 let wakeReply: (message: string) => unknown = () => ({ status: 'completed', result: { started: true } });
+const receiptReads: Array<{ epoch: string; commandId: string }> = [];
 const receipts = new Map<string, { payload: string; receipt: unknown }>();
 function leadReceipt(commandId: string, command: Record<string, unknown>, run: () => unknown): unknown {
   const payload = JSON.stringify(command);
@@ -37,7 +38,7 @@ function leadReceipt(commandId: string, command: Record<string, unknown>, run: (
 }
 
 beforeEach(() => {
-  saves.afterSave = undefined; attempts.length = 0; loseReply = false;
+  saves.afterSave = undefined; attempts.length = 0; loseReply = false; receiptReads.length = 0;
   files.clear(); sent.length = 0; woken.length = 0; live = true; receipts.clear();
   wakeReply = () => ({ status: 'completed', result: { started: true } });
   connected = false; agentId = 'lead-chat';
@@ -45,7 +46,7 @@ beforeEach(() => {
   _resetLeadOutboxForTesting();
   startLeadOutbox({
     epoch: async () => 'original-epoch',
-    receipt: async (_machine, _epoch, commandId) => (receipts.get(commandId)?.receipt ?? null) as import('../../shared/mobile-control').MobileReceipt | null,
+    receipt: async (_machine, epoch, commandId) => { receiptReads.push({ epoch, commandId }); return (receipts.get(commandId)?.receipt ?? null) as import('../../shared/mobile-control').MobileReceipt | null; },
     connected: () => connected,
     dispatcherAgentId: () => agentId,
     chatSession: async () => ({ sessionId: 'sess', live }),
@@ -86,6 +87,7 @@ describe('the lead outbox (#3353)', () => {
     receipts.clear(); loseReply = false;
     await flushLeadOutbox('laptop', NOW);
     expect(delivered).toHaveLength(1);
+    expect(receiptReads).toEqual([{ epoch: 'original-epoch', commandId: original.id }]);
     expect(leadOutboxState('laptop')).toMatchObject({ waiting: 0, failed: expect.stringContaining('may have been delivered') });
     expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [{ id: original.id, text: 'same instruction' }] });
     // Identical text with a distinct delivery identity is a new instruction.
@@ -106,6 +108,66 @@ describe('the lead outbox (#3353)', () => {
     expect(sent).toHaveLength(1);
     expect(attempts).toHaveLength(1);
     expect(leadOutboxState('laptop').waiting).toBe(0);
+  });
+
+  it('retains an unconfirmed attempt across local restart, expiry and the existing cap until dismissed', async () => {
+    const original = await queueForLead('laptop', 'check this message', NOW);
+    connected = true; loseReply = true;
+    await flushLeadOutbox('laptop', NOW);
+    const persisted = structuredClone(files.get('dispatcher-lead-outbox.json'));
+    _resetLeadOutboxForTesting();
+    connected = false;
+    files.set('dispatcher-lead-outbox.json', persisted);
+    // Simulate app restart with new hooks and no receipt after the lead also restarted.
+    startLeadOutbox({
+      connected: () => connected, dispatcherAgentId: () => 'lead-chat',
+      chatSession: async () => ({ sessionId: 'new-session', live: true }),
+      epoch: async () => 'new-epoch', receipt: async () => null,
+      send: async () => { throw new Error('must not POST'); },
+      wake: async () => { throw new Error('must not wake'); },
+      onConnected: () => () => {},
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    connected = true;
+    await flushLeadOutbox('laptop', NOW + LEAD_OUTBOX_EXPIRY_MS + 1);
+    expect(sent).toHaveLength(1);
+    expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [{ id: original.id, uncertain: true, attemptEpoch: 'original-epoch' }] });
+    connected = false;
+    for (let i = 1; i < LEAD_OUTBOX_MAX; i++) await queueForLead('laptop', `new ${i}`, NOW + LEAD_OUTBOX_EXPIRY_MS + 1);
+    await expect(queueForLead('laptop', 'full', NOW + LEAD_OUTBOX_EXPIRY_MS + 1)).rejects.toThrow('20 messages');
+    await dismissLeadOutboxNotice();
+    expect((files.get('dispatcher-lead-outbox.json') as { items: unknown[] }).items).toHaveLength(19);
+    await queueForLead('laptop', 'space after dismissal', NOW + LEAD_OUTBOX_EXPIRY_MS + 1);
+  });
+
+  it('saves the attempt to disk before sending', async () => {
+    const original = await queueForLead('laptop', 'never duplicate', NOW);
+    let release!: () => void, entered!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const saving = new Promise<void>(resolve => { entered = resolve; });
+    saves.afterSave = async value => {
+      const attempt = (value as { items: Array<{ attemptEpoch?: string }> }).items[0];
+      if (!attempt?.attemptEpoch) return;
+      saves.afterSave = undefined; entered(); await held;
+    };
+    connected = true;
+    const delivery = flushLeadOutbox('laptop', NOW);
+    try {
+      await saving;
+      expect(sent).toEqual([]);
+      expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [{ id: original.id, attemptEpoch: 'original-epoch', unsent: false }] });
+    } finally { release(); }
+    await delivery;
+    expect(sent).toHaveLength(1);
+  });
+
+  it('keeps pre-upgrade entries uncertain because their original outcome is unavailable', async () => {
+    files.set('dispatcher-lead-outbox.json', { items: [{ id: 'old-id', machine: 'laptop', text: 'old instruction', queuedAt: new Date(NOW - LEAD_OUTBOX_EXPIRY_MS - 1).toISOString() }], expired: 0, failed: null });
+    connected = true;
+    await flushLeadOutbox('laptop', NOW);
+    expect(sent).toEqual([]);
+    expect(leadOutboxState('laptop')).toMatchObject({ waiting: 0, expired: 0, failed: expect.stringContaining('may have been delivered') });
+    expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [{ id: 'old-id', uncertain: true }] });
   });
 
   it('waits while the lead’s Dispatcher is off there', async () => {

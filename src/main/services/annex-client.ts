@@ -3930,7 +3930,7 @@ export async function sendLeadOutboxCommand(fingerprint: string, command: Record
   const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId });
   const receipt = response.body as import('../../shared/mobile-control').MobileReceipt | null;
   // An explicit stale-epoch refusal proves this POST did not execute.
-  if (receipt?.status === 'rejected' && receipt.commandId === commandId && receipt.error?.code === 'epoch_mismatch') return receipt;
+  if (response.status === 409 && receipt?.version === 1 && receipt.status === 'rejected' && receipt.commandId === commandId && receipt.error?.code === 'epoch_mismatch') return receipt;
   return validLeadReceipt(receipt, commandId, epoch) ? receipt : null;
 }
 

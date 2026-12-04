@@ -4,12 +4,15 @@
  * A follower's pane is the lead's chat (#3352). While the lead is offline,
  * what the person types waits here, in order, and goes to the lead's chat when
  * its computer is back, as a `chat.send` like any other. A message keeps its
- * command id while a try's outcome is unknown, and original host epoch before dispatch. Unknown outcomes are reconciled by receipt reads only; after a
- * refusal that means "not now", the next try is a new command with a new id. A lead chat that
- * is asleep there is woken with the message as its first, as a phone does. A
- * pending message waits at most a day. A failed command keeps its message, id and receipt here,
- * outside the delivery queue but within the same cap, until the person dismisses the failure notice.
- * Unconfirmed attempts are also retained with a visible uncertainty notice. Neither is retried automatically. Expiry and refusals are also shown until dismissed.
+ * command id and host epoch before dispatch. Unknown outcomes are reconciled
+ * by receipt reads only, including across restarts. An explicit "not now"
+ * refusal permits a new command with a new id. A sleeping lead chat is woken
+ * with the message as its first, as a phone does.
+ *
+ * Unsent messages wait at most a day. Failed and unconfirmed attempts keep
+ * their message and identity outside the delivery queue, within the same cap,
+ * until the person dismisses the notice. Neither is retried automatically.
+ * Expiry and refusals are also shown until dismissed.
  *
  * Messages go to the computer they were written for, even if the lead changes
  * or this computer takes back meanwhile: they were written to that chat.
@@ -82,7 +85,7 @@ async function save(next: OutboxFile): Promise<void> {
 /** Drops what has waited too long, counting it. */
 async function expire(now: number): Promise<OutboxFile> {
   const file = read();
-  const kept = file.items.filter((item) => (item.failure || item.uncertain || item.attemptEpoch) || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
+  const kept = file.items.filter((item) => item.failure || item.uncertain || item.attemptEpoch || item.unsent !== true || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
   if (kept.length === file.items.length) return file;
   const next = { ...file, items: kept, expired: file.expired + file.items.length - kept.length };
   await save(next);
@@ -92,9 +95,9 @@ async function expire(now: number): Promise<OutboxFile> {
 
 export function leadOutboxState(machine: string | null, now = Date.now()): LeadOutboxState {
   const file = read();
-  const live = file.items.filter((item) => !item.failure && !item.uncertain && now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
+  const live = file.items.filter((item) => !item.failure && !item.uncertain && (item.attemptEpoch || item.unsent !== true || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS));
   const mine = machine ? live.filter((item) => item.machine === machine) : live;
-  return { waiting: mine.length, oldestAt: mine[0]?.queuedAt ?? null, expired: file.expired, failed: file.failed };
+  return { waiting: mine.length, oldestAt: mine[0]?.queuedAt ?? null, expired: file.expired, failed: file.items.some(item => item.uncertain) ? UNCERTAIN : file.failed === UNCERTAIN ? null : file.failed };
 }
 
 /** A message for the lead's chat on `machine`, kept until that computer is back. */
@@ -137,33 +140,42 @@ function retrySoon(machine: string): void {
   retries.set(machine, { timer, count: (prior?.count ?? 0) + 1 });
 }
 
-/** Sends what waits for `machine`, in order, while it's connected. Stops at the first message that doesn't go. */
+/** Sends waiting messages in order; unconfirmed attempts only get receipt reads and never block distinct messages. */
 export async function flushLeadOutbox(machine: string, now = Date.now()): Promise<void> {
   const fp = machine.toLowerCase();
   if (!hooks || flushing.has(fp)) return;
   flushing.add(fp);
   try {
     await expire(now);
+    const checked = new Set<string>();
     for (;;) {
-      const item = read().items.find((i) => i.machine === fp && !i.failure && !i.uncertain);
+      const item = read().items.find((i) => i.machine === fp && !i.failure && !checked.has(i.id));
       if (!item || !hooks.connected(fp)) return;
+      checked.add(item.id);
       let receipt: MobileReceipt | null;
-      if (item.attemptEpoch) {
-        // A GET cannot execute the message, even after the lead restarts or its receipt expires.
-        receipt = await hooks.receipt(fp, item.attemptEpoch, item.id);
-      } else if (!item.unsent) {
-        // Pre-upgrade entries have no proof that a send was never attempted.
+      try {
+        if (item.attemptEpoch) {
+          // A GET cannot execute the message, even after the lead restarts or its receipt expires.
+          receipt = await hooks.receipt(fp, item.attemptEpoch, item.id);
+        } else if (!item.unsent) {
+          // Pre-upgrade entries have no proof that a send was never attempted.
+          receipt = null;
+        } else {
+          const agentId = hooks.dispatcherAgentId(fp);
+          if (!agentId) return;
+          const { sessionId, live } = await hooks.chatSession(fp, agentId);
+          const epoch = await hooks.epoch(fp);
+          const before = read();
+          await save({ ...before, items: before.items.map(i => i.id === item.id ? { ...i, unsent: false, attemptEpoch: epoch } : i) });
+          receipt = (live && sessionId
+            ? await hooks.send(fp, { type: 'chat.send', agentId, sessionId, text: item.text, delivery: 'auto' }, item.id, epoch)
+            : await hooks.wake(fp, agentId, item.text, item.id, epoch)) as MobileReceipt | null;
+        }
+      } catch (error) {
+        // telemetry-exempt: an ambiguous delivery remains visible and only its receipt may be read later.
+        appLog('core:dispatcher', 'warn', 'Lead delivery outcome is unconfirmed', { meta: { error: error instanceof Error ? error.message : String(error) } });
+        if (!read().items.find(i => i.id === item.id)?.attemptEpoch && item.unsent) return;
         receipt = null;
-      } else {
-        const agentId = hooks.dispatcherAgentId(fp);
-        if (!agentId) return;
-        const { sessionId, live } = await hooks.chatSession(fp, agentId);
-        const epoch = await hooks.epoch(fp);
-        const before = read();
-        await save({ ...before, items: before.items.map(i => i.id === item.id ? { ...i, unsent: false, attemptEpoch: epoch } : i) });
-        receipt = (live && sessionId
-          ? await hooks.send(fp, { type: 'chat.send', agentId, sessionId, text: item.text, delivery: 'auto' }, item.id, epoch)
-          : await hooks.wake(fp, agentId, item.text, item.id, epoch)) as MobileReceipt | null;
       }
       const file = read();
       const rest = file.items.filter((i) => i.id !== item.id);
@@ -175,7 +187,7 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
       if (receipt?.status === 'failed') {
         // A failed command may already have had a partial effect. Never retry it under a new id.
         clearRetry(fp);
-        await save({ ...file, items: file.items.map(i => i.id === item.id ? { ...i, failure: receipt } : i),
+        await save({ ...file, items: file.items.map(i => i.id === item.id ? { ...i, uncertain: false, failure: receipt } : i),
           failed: receipt.error?.message || 'The lead’s Dispatcher could not deliver a waiting message.' });
         appLog('core:dispatcher', 'warn', 'The lead Dispatcher failed a waiting message', { meta: { code: receipt.error?.code ?? null } });
         continue;
@@ -184,7 +196,7 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
       // The lead keeps each command id's receipt for an hour, a refusal included, so the next try is a new
       // command with a new id. An unknown or pending outcome keeps the id and epoch for read-only receipt reconciliation.
       if (receipt?.status === 'rejected' && RETRY_CODES.has(receipt.error?.code ?? '')) {
-        await save({ ...file, items: file.items.map((i) => (i.id === item.id ? { ...i, id: randomUUID(), unsent: true, attemptEpoch: undefined } : i)) });
+        await save({ ...file, items: file.items.map((i) => (i.id === item.id ? { ...i, id: randomUUID(), unsent: true, uncertain: false, attemptEpoch: undefined } : i)) });
         retrySoon(fp);
         return;
       }
@@ -200,6 +212,11 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
       continue;
     }
   } catch (err) {
+    const file = read();
+    if (file.items.some(i => i.machine === fp && i.attemptEpoch && !i.failure && !i.uncertain)) {
+      await save({ ...file, failed: UNCERTAIN });
+      retrySoon(fp);
+    }
     // telemetry-exempt: logged; a persisted attempt is reconciled by receipt GET on the next connect.
     appLog('core:dispatcher', 'warn', 'Could not send waiting messages to the lead Dispatcher', { meta: { error: err instanceof Error ? err.message : String(err) } });
   } finally {
