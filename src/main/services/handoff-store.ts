@@ -1,3 +1,4 @@
+import { readHandoffMetadata } from './handoff-metadata-read';
 import { assertHandoffControlAuthority, handoffControlPrecondition } from './handoff-control-authority';
 import { isDeepStrictEqual } from 'util';
 import { HANDOFF_LIMITS, parseHandoff, type Handoff } from '../../shared/handoffs';
@@ -50,6 +51,13 @@ export function assertHandoffExtension(current: Handoff, next: Handoff): void {
  * Reads expose only the last committed snapshot, never the settings store's
  * optimistic cache. A failed disk write cannot acknowledge an agreement.
  */
+/** Passive committed read: no temp sweep, corrupt-file backup, recovery or writes. */
+export function inspectHandoffRecords(): Handoff[] {
+  const raw = readHandoffMetadata('handoffs.json', HANDOFF_LIMITS.records * HANDOFF_LIMITS.encodedBytes);
+  if (raw === undefined) return [];
+  return parseFile(raw).records;
+}
+
 export class HandoffStore implements HandoffStorage {
   private readonly disk: SettingsStore<HandoffFile>;
   private committed: HandoffFile | undefined;

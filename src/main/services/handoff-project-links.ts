@@ -1,5 +1,5 @@
-import { sharedHandoffProjectsLinked } from './project-links-store';
-import { createSettingsStore, type SettingsStore } from './settings-store';
+import { sharedHandoffProjectsLinked, inspectSharedHandoffProjectsLinked } from './project-links-store';
+import { createSettingsStore, peekStoredSettingsSync, type SettingsStore } from './settings-store';
 import { currentSettingsOrigin, auditChanged } from './settings-audit';
 function parse(raw: unknown): string[][] {
   if (!Array.isArray(raw) || raw.length > 200 || Buffer.byteLength(JSON.stringify(raw)) > 128 * 1024) throw new Error('Invalid linked projects.');
@@ -37,6 +37,17 @@ export function handoffProjectsLinked(localProject: string, sourceMachine: strin
   if (!committed) { const value = store().get(); if (unreadable) return false; committed = parse(value.groups); }
   const remote = `remote||${sourceMachine}||${sourceProject}`;
   return committed.some((group) => group.includes(localProject) && (group.includes(remote) || localSource && group.includes(sourceProject)));
+}
+/** Passive committed hints only. Corrupt routing cannot make a project eligible. */
+export function inspectHandoffProjectsLinked(localProject: string, sourceMachine: string, sourceProject: string, localSource = false): boolean {
+  try {
+    const shared = inspectSharedHandoffProjectsLinked(localProject, sourceMachine, sourceProject, localSource);
+    if (shared !== undefined) return shared;
+    const raw = peekStoredSettingsSync('handoff-project-links.json', { maxBytes: 1024 * 1024 });
+    if (raw === 'missing' || raw === 'unreadable') return false;
+    const remote = `remote||${sourceMachine}||${sourceProject}`;
+    return parse(raw.groups).some(group => group.includes(localProject) && (group.includes(remote) || localSource && group.includes(sourceProject)));
+  } catch { return false; /* telemetry-exempt: unreadable routing hints never select a receiving project */ }
 }
 /** Mirrors the person's existing #3066 project groups, never an agent or peer claim. */
 export async function setHandoffProjectLinks(raw: unknown): Promise<void> {

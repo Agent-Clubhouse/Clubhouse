@@ -6,7 +6,7 @@ import {
   parseProjectLinksOp, parseIncomingProjectLinkRecords, PROJECT_LINKS_MAX_RECORDS, projectLinkGroups, projectLinkPairKey, projectLinksView, PROJECT_LINKS_PAGE_SIZE,
   type ProjectLinkRecord, type ProjectLinksView,
 } from '../../shared/project-links';
-import { createSettingsStore } from './settings-store';
+import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
 import { getIdentity } from './annex-identity';
 import { appLog } from './log-service';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
@@ -160,5 +160,16 @@ export function sharedHandoffProjectsLinked(local: string, sourceMachine: string
   if (!self || !shared.ready()) return undefined;
   return shared.groups().some((group) => group.some((p) => p.machine === self && p.projectId === local)
     && group.some((p) => p.machine === (localSource ? self : sourceMachine.toLowerCase()) && p.projectId === sourceProject));
+}
+/** Passive native-primary equivalent for phone target inspection; no replica migration or recovery. */
+export function inspectSharedHandoffProjectsLinked(local: string, sourceMachine: string, sourceProject: string, localSource: boolean): boolean | undefined {
+  const self = getIdentity()?.fingerprint.toLowerCase();
+  const raw = peekStoredSettingsSync('network-project-links.json', { maxBytes: 1024 * 1024 });
+  if (!self || raw === 'missing') return undefined;
+  if (raw === 'unreadable') throw new Error('Project links unreadable.');
+  const saved = parseSaved(raw);
+  if (!saved.migrated.includes(`${self}/mirror`)) return undefined;
+  return projectLinkGroups(saved.records).some(group => group.some(p => p.machine === self && p.projectId === local)
+    && group.some(p => p.machine === (localSource ? self : sourceMachine.toLowerCase()) && p.projectId === sourceProject));
 }
 export function _resetProjectLinksStoreForTesting(): void { store = undefined; }

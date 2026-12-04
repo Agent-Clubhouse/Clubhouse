@@ -40,6 +40,28 @@ import tls from 'tls';
 import { EventEmitter } from 'events';
 
 const richContent = vi.hoisted(() => ({ enabled: true }));
+const handoffReads = vi.hoisted(() => ({ list: vi.fn(), targets: vi.fn() }));
+vi.mock('./mobile-handoff-reads', () => ({ listMobileHandoffs: handoffReads.list, mobileHandoffTargets: handoffReads.targets }));
+// Real role protocol/state machine with only native capture/apply leaves replaced.
+const roleLeaf = vi.hoisted(() => ({ mode: 'off' as 'allow' | 'ask' | 'off', generation: 0, beforeCapture: undefined as undefined | (() => void) }));
+vi.mock('./human-group-roles', async original => {
+  const actual = await original<typeof import('./human-group-roles')>();
+  return { ...actual, humanGroupRoles: actual.createHumanGroupRoles({
+    capture: async id => {
+      roleLeaf.beforeCapture?.();
+      const generation = roleLeaf.generation;
+      return { key: String(generation), view: { groupProjectId: id, own: { deliver: 'off', wake: 'off', actions: 'off' },
+        holders: [{ agentId: 'durable_sleepy', lead: roleLeaf.mode, admin: 'off' }] }, members: ['durable_sleepy'],
+      check: () => { if (roleLeaf.generation !== generation) throw new actual.HumanGroupRolesError('group_roles_stale'); },
+      prepare: async () => {}, preparedRevision: () => {} };
+    },
+    exclusive: async (_id, work) => work(),
+    apply: async (change, prepared, precondition) => {
+      await precondition.prepare?.(); precondition.check(); prepared('native-grants-v2'); roleLeaf.mode = change.mode;
+    },
+    observed: () => ({ lead: roleLeaf.mode, admin: 'off', revision: 'native-grants-v2' }),
+  }) };
+});
 const W = vi.hoisted(() => ({
   projects: [] as Array<Record<string, unknown>>,
   durables: {} as Record<string, Array<Record<string, any>>>,
@@ -914,6 +936,8 @@ function withoutDispatcherOffFields(value: unknown): unknown {
 
 function render(): Map<string, string> {
   const ids = new Map<string, string>();
+  const roleIds = new Map<string, string>();
+  const handoffIds = new Map<string, string>();
   const routingIds = new Map<string, string>(), routingCommands = new Map<string, string>();
   const routingRevisions: number[] = [];
   const collect = (value: unknown, key?: string): void => {
@@ -964,6 +988,15 @@ function render(): Map<string, string> {
     const text = `${JSON.stringify(stable(DISPATCHER_OFF_FIXTURES.has(name) ? value : withoutDispatcherOffFields(value)), null, 2)}\n`.replace(UUID, (id) => {
       if (name === 'file-attachments-v1.json' || name === 'received-artifact-previews-v1.json') return id; // Its independently tested opaque examples must not renumber older fixtures.
       const key = id.toLowerCase();
+      if (name === 'group-roles-v1.json') {
+        // A new protocol fixture keeps its own opaque examples without renumbering vendored pairings/receipts.
+        if (!roleIds.has(key)) roleIds.set(key, `00000000-0000-4000-8000-${String(roleIds.size + 1).padStart(12, '0')}`);
+        return roleIds.get(key)!;
+      }
+      if (name === 'handoffs-v1.json' && !ids.has(key)) {
+        if (!handoffIds.has(key)) handoffIds.set(key, `00000000-0000-4000-8000-${900000000001 + handoffIds.size}`);
+        return handoffIds.get(key)!;
+      }
       if (!ids.has(key)) ids.set(key, `00000000-0000-4000-8000-${String(ids.size + 1).padStart(12, '0')}`);
       if (ROUTING_FILES.has(name)) {
         if (!routingIds.has(key)) routingIds.set(key, `00000000-0000-4000-8000-${String(routingIds.size + 1).padStart(12, '0')}`);
@@ -1260,6 +1293,8 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const res = await send('GET', '/api/v1/mobile/capabilities');
     expect(res.status).toBe(200);
     expect(res.body.controlAvailable).toBe(true);
+    expect(res.body.handoffs).toMatchObject({ version: 1, enabled: true, commands: ['handoff.offer', 'handoff.respond', 'handoff.cancel'] });
+    expect(res.body.groupRoles).toMatchObject({ phoneAllowed: true, methods: ['GET', 'POST'], outcomeMethod: 'GET' });
     expect(res.body.managedCreate).toEqual({ version: 1 });
     expect(res.body.providerControl).toEqual({ version: 1, preview: 'agent.providerPreview', change: 'agent.providerChange', stoppedAcknowledgment: true, strictStart: true });
     expect(res.body.providerControlV2).toMatchObject({ version: 2, requestContractVersion: 2, applyStartsAgent: false });
@@ -4549,6 +4584,83 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await command('reject target on decline', { type: 'handoff.respond', ...actor, id, accept: false, target_agent: 'new_helper' });
     const cancelled = await command('synthetic service leaf: cancellation queued, not receiver-confirmed', { type: 'handoff.cancel', ...actor, id });
     expect(JSON.parse(cancelled.body.result.content[0].text).cancellation_pending).toBe(true);
+  });
+
+  it('records phone handoff reads, command availability, and original pairing refusals', async () => {
+    const id = '17551191-93a4-4c8b-82d2-22629701d891', agentId = 'durable_sleepy';
+    const incomingId = '27551191-93a4-4c8b-82d2-22629701d891';
+    const address = { agentId, machine: Array(16).fill('ab').join(':') }, counterpart = { agentId: 'receiver', machine: Array(16).fill('cd').join(':') };
+    handoffReads.list.mockImplementation(async (_agent, _project, _query, current) => {
+      current(); return { revision: 'a'.repeat(64), handoffs: [{ id, direction: 'outgoing', from: address, to: counterpart, counterpart,
+        task: { title: 'Continue task', brief: 'Remaining work and checks.' }, mode: 'worktree', state: 'offered', cancellation_pending: true, blockers: [], transfer: { fileCount: 2, totalBytes: 50 },
+        createdAt: NOW - 60_000, updatedAt: NOW }, { id: incomingId, direction: 'incoming', from: counterpart, to: address, counterpart,
+        task: { title: 'Review incoming task', brief: 'Continue from the saved offer.' }, mode: 'branch', state: 'offered', cancellation_pending: false, blockers: [],
+        createdAt: NOW - 120_000, updatedAt: NOW - 120_000 }], review: { limits: { totalBytes: 1073741824, perFileBytes: 268435456, maxFiles: 10000 }, secretExceptions: { count: 1, reviewOnDesktop: true } } };
+    });
+    handoffReads.targets.mockImplementation(async (_agent, _query, current) => {
+      current(); return { revision: 'b'.repeat(64), offers: [{ value: 'receiver', label: 'Receiver', available: true, requiresApproval: true },
+        { value: 'unconnected', label: 'Unconnected', available: false, requiresApproval: false, reason: 'connection_required' }],
+      response: { id: incomingId, agents: [{ value: agentId, label: 'Sleepy', available: true, requiresApproval: false }], projects: [] } };
+    });
+    const paths = [`/api/v1/mobile/agents/${agentId}/handoffs`, `/api/v1/mobile/agents/${agentId}/handoff-targets?id=${incomingId}`];
+    const exchange = async (path: string, opts = {}) => ({ request: { method: 'GET', path }, response: await send('GET', path, undefined, opts)
+      .then(({ status, body, headers }) => ({ status, body, headers: { 'cache-control': headers?.['cache-control'] } })) });
+    const list = await exchange(paths[0]), targets = await exchange(paths[1]);
+    expect(list.response.status).toBe(200); expect(targets.response.status).toBe(200);
+    expect(list.response.headers['cache-control']).toBe('no-store');
+    const originalRich = richContent.enabled;
+    richContent.enabled = false;
+    try {
+      expect((await send('GET', paths[0])).status).toBe(200);
+      const caps = (await send('GET', '/api/v1/mobile/capabilities')).body;
+      expect(caps.handoffs.enabled).toBe(true); expect(caps.commands).toEqual(expect.arrayContaining(caps.handoffs.commands));
+    } finally { richContent.enabled = originalRich; }
+    const missing = await exchange('/api/v1/mobile/agents/no_such_agent/handoffs'); expect(missing.response.status).toBe(404);
+    const unauthenticated = await exchange(paths[0], { client: null }); expect(unauthenticated.response.status).toBe(403);
+    const fingerprint = 'mobile-fixture-identity', original = W.peers.get(fingerprint)!;
+    let revoked: Awaited<ReturnType<typeof exchange>>;
+    try {
+      handoffReads.list.mockImplementationOnce(async (_agent, _project, _query, current) => {
+        W.peers.set(fingerprint, { ...original, pairedAt: 'renewed-equal-pin' }); current(); return { private: 'never-published' };
+      });
+      revoked = await exchange(paths[0]); expect(revoked.response).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+    } finally { W.peers.set(fingerprint, original); }
+    fixtures.set('handoffs-v1.json', { note: 'Real pinned-mTLS handlers; synthetic handoff read leaf. Native projections, participant filtering and advisory grants have separate unit tests. Poll from a fresh list when its revision changes. No live phone/runtime evidence.', list, targets, missing, unauthenticated, revoked });
+  });
+
+  it('records the real phone role view, acknowledgement, GET outcome, stale revision and revoked authority', async () => {
+    roleLeaf.mode = 'off'; roleLeaf.generation = 0;
+    const path = '/api/v1/group-projects/phone_roles/roles';
+    const exchange = async (method: string, route: string, body?: object) => ({ request: { method, path: route, ...(body && { body }) }, response: await send(method, route, body)
+      .then(({ status, body, headers }) => ({ status, body, headers: { 'cache-control': headers?.['cache-control'] } })) });
+    const view = await exchange('GET', path); expect(view.response.status).toBe(200);
+    const change = { version: 1, operation: '43221191-93a4-4c8b-82d2-22629701d891', groupProjectId: 'phone_roles', agentId: 'durable_sleepy',
+      role: 'lead', mode: 'ask', revision: view.response.body.revision };
+    const acknowledgement = await exchange('POST', path, change);
+    expect(acknowledgement.response).toMatchObject({ status: 202, body: { state: 'submitted' } });
+    expect(acknowledgement.response.body).not.toHaveProperty('applied');
+    const outcome = await exchange('GET', `${path}/operations/${change.operation}`);
+    expect(outcome.response.body).toMatchObject({ state: 'settled', applied: true, observed: { lead: 'ask' } });
+    roleLeaf.generation++;
+    const staleChange = { ...change, operation: '53221191-93a4-4c8b-82d2-22629701d891', mode: 'allow' };
+    const staleAcknowledgement = await exchange('POST', path, staleChange);
+    const staleOutcome = await exchange('GET', `${path}/operations/${staleChange.operation}`);
+    expect(staleAcknowledgement.response.status).toBe(202);
+    expect(staleOutcome.response.body).toMatchObject({ applied: false, error: 'group_roles_stale' });
+    expect(roleLeaf.mode).toBe('ask');
+    const fingerprint = 'mobile-fixture-identity', original = W.peers.get(fingerprint)!;
+    let revoked: Awaited<ReturnType<typeof exchange>>;
+    try {
+      roleLeaf.beforeCapture = () => W.peers.set(fingerprint, { ...original, pairedAt: 'role-pairing-retired' });
+      revoked = await exchange('GET', path);
+      expect(revoked.response).toMatchObject({ status: 403, body: { error: 'group_roles_authorization_revoked' } });
+    } finally { roleLeaf.beforeCapture = undefined; W.peers.set(fingerprint, original); }
+    // Opaque HMAC revisions are random per host lifetime; retain their shape and reuse relationship.
+    const normalizeRevision = (value: unknown): unknown => typeof value === 'string' ? value === change.revision ? 'a'.repeat(64) : value
+      : Array.isArray(value) ? value.map(normalizeRevision) : value && typeof value === 'object'
+        ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeRevision(v)])) : value;
+    fixtures.set('group-roles-v1.json', normalizeRevision({ note: 'Real pinned-mTLS role handlers and role protocol; only native capture/apply leaves are synthetic. Ask remains Ask. POST acknowledgement never implies success; stale revision is reported by the original operation GET. Random view revision normalized consistently.',
+      view, acknowledgement, outcome, staleAcknowledgement, staleOutcome, revoked }));
   });
 
   it('every command type has a truthful request and receipt', () => {

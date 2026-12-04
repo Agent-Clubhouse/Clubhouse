@@ -1,0 +1,160 @@
+{
+  "acknowledgement": {
+    "request": {
+      "body": {
+        "agentId": "durable_sleepy",
+        "groupProjectId": "phone_roles",
+        "mode": "ask",
+        "operation": "00000000-0000-4000-8000-000000000001",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "role": "lead",
+        "version": 1
+      },
+      "method": "POST",
+      "path": "/api/v1/group-projects/phone_roles/roles"
+    },
+    "response": {
+      "body": {
+        "operation": "00000000-0000-4000-8000-000000000001",
+        "state": "submitted",
+        "version": 1
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 202
+    }
+  },
+  "note": "Real pinned-mTLS role handlers and role protocol; only native capture/apply leaves are synthetic. Ask remains Ask. POST acknowledgement never implies success; stale revision is reported by the original operation GET. Random view revision normalized consistently.",
+  "outcome": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/group-projects/phone_roles/roles/operations/00000000-0000-4000-8000-000000000001"
+    },
+    "response": {
+      "body": {
+        "applied": true,
+        "change": {
+          "agentId": "durable_sleepy",
+          "groupProjectId": "phone_roles",
+          "mode": "ask",
+          "operation": "00000000-0000-4000-8000-000000000001",
+          "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "role": "lead",
+          "version": 1
+        },
+        "observed": {
+          "admin": "off",
+          "lead": "ask",
+          "revision": "native-grants-v2"
+        },
+        "operation": "00000000-0000-4000-8000-000000000001",
+        "state": "settled",
+        "version": 1
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 200
+    }
+  },
+  "revoked": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/group-projects/phone_roles/roles"
+    },
+    "response": {
+      "body": {
+        "error": "group_roles_authorization_revoked"
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 403
+    }
+  },
+  "staleAcknowledgement": {
+    "request": {
+      "body": {
+        "agentId": "durable_sleepy",
+        "groupProjectId": "phone_roles",
+        "mode": "allow",
+        "operation": "00000000-0000-4000-8000-000000000002",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "role": "lead",
+        "version": 1
+      },
+      "method": "POST",
+      "path": "/api/v1/group-projects/phone_roles/roles"
+    },
+    "response": {
+      "body": {
+        "operation": "00000000-0000-4000-8000-000000000002",
+        "state": "submitted",
+        "version": 1
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 202
+    }
+  },
+  "staleOutcome": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/group-projects/phone_roles/roles/operations/00000000-0000-4000-8000-000000000002"
+    },
+    "response": {
+      "body": {
+        "applied": false,
+        "change": {
+          "agentId": "durable_sleepy",
+          "groupProjectId": "phone_roles",
+          "mode": "allow",
+          "operation": "00000000-0000-4000-8000-000000000002",
+          "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "role": "lead",
+          "version": 1
+        },
+        "error": "group_roles_stale",
+        "operation": "00000000-0000-4000-8000-000000000002",
+        "state": "settled",
+        "version": 1
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 200
+    }
+  },
+  "view": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/group-projects/phone_roles/roles"
+    },
+    "response": {
+      "body": {
+        "capability": "human-group-roles-v1",
+        "groupProjectId": "phone_roles",
+        "holders": [
+          {
+            "admin": "off",
+            "agentId": "durable_sleepy",
+            "lead": "off"
+          }
+        ],
+        "own": {
+          "actions": "off",
+          "deliver": "off",
+          "wake": "off"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "version": 1
+      },
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "status": 200
+    }
+  }
+}

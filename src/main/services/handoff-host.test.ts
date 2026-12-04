@@ -11,7 +11,7 @@ import { parseHandoff, transitionHandoff, type Handoff } from '../../shared/hand
 import type { HandoffOffer } from '../../shared/handoffs';
 const state = vi.hoisted(() => ({
   dir: '', machine: Array(16).fill('ab').join(':'), peer: Array(16).fill('cd').join(':'),
-  allowed: true, connected: true, online: true, member: true, accepting: true, running: true,
+  allowed: true, connected: true, online: true, member: true, accepting: true, running: true, ask: false, manifestAvailable: true, matchingProject: true,
   reverseReady: false, revision: 1, snapshot: true, server: true,
   grantRevision: 0, generation: 0,
   lookup: undefined as (() => Promise<void>) | undefined,
@@ -29,9 +29,12 @@ vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: (_
 vi.mock('./handoff-worker', async (original) => ({ ...await original<typeof import('./handoff-worker')>(),
   HandoffWorker: class { async run() {} async flush() {} stop() {} },
 }));
-vi.mock('./handoff-transfer-transport', () => ({ readHandoffTransferManifest: async () => ({ repo: { remote: 'https://example.invalid/project.git', base: 'a'.repeat(40) } }), requestHandoffTransfer: vi.fn() }));
+vi.mock('./handoff-transfer-transport', () => ({ readHandoffTransferManifest: async () => {
+  if (!state.manifestAvailable) throw new Error('/private/snapshot');
+  return { repo: { remote: 'https://example.invalid/project.git', base: 'a'.repeat(40) }, files: [] };
+}, requestHandoffTransfer: vi.fn() }));
 vi.mock('./handoff-snapshot', async (original) => ({ ...await original<typeof import('./handoff-snapshot')>(),
-  openHandoffRepository: async () => ({ repo: { remote: 'https://example.invalid/project.git' }, read: async () => Buffer.from('commit') }),
+  openHandoffRepository: async () => ({ repo: { remote: state.matchingProject ? 'https://example.invalid/project.git' : 'https://example.invalid/other.git' }, read: async () => Buffer.from('commit') }),
 }));
 vi.mock('./handoff-preparations', () => ({ bindPreparedHandoff: async () => {}, settleHandoffPreparationBinding: () => {}, pruneHandoffPreparations: async () => {}, preparedSourceForRecord: async () => { throw new Error('No prepared bytes in authorization fixture'); } }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: state.machine }), getOrCreateIdentity: () => ({ fingerprint: state.machine }) }));
@@ -55,11 +58,12 @@ vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherState: () => ({
   onDispatcherChanged: (listener: () => void) => { state.dispatcherListeners.add(listener); return () => { state.dispatcherListeners.delete(listener); }; },
 }));
 vi.mock('./agent-grants-store', () => ({ getAgentGrantChanges: () => state.grantRevision, getAgentGrantRevision: () => state.grantRevision }));
-vi.mock('./agent-grants-service', () => ({ effectiveAgentGrants: async () => {
+vi.mock('./agent-grants-service', () => { const read = async () => {
   await state.lookup?.();
-  return state.allowed ? [{ action: 'handoff.offer', target: { kind: 'any' }, mode: 'allow' }, { action: 'handoff.accept', target: { kind: 'any' }, mode: 'allow' }, { action: 'agent.wake', target: { kind: 'any' }, mode: 'allow' }, { action: 'agent.message', target: { kind: 'any' }, mode: 'allow' }] : [];
-} }));
+  return state.allowed ? [{ action: 'handoff.offer', target: { kind: 'any' }, mode: state.ask ? 'ask' : 'allow' }, { action: 'handoff.accept', target: { kind: 'any' }, mode: 'allow' }, { action: 'agent.wake', target: { kind: 'any' }, mode: 'allow' }, { action: 'agent.message', target: { kind: 'any' }, mode: 'allow' }] : [];
+}; return { effectiveAgentGrants: read, effectiveAgentGrantsForInspection: read }; });
 vi.mock('./connection-grants-store', () => ({
+  listConnectionDirectionsForInspection: (agentId: string) => state.connected || agentId === 'dispatcher' ? [{ from: { agentId }, to: { agentId: agentId === 'sender' ? 'receiver' : 'sender' }, link: true, disabledTools: [], enabledTools: ['wake_agent'] }] : [],
   onConnectionGrantsChanged: (listener: () => void) => { state.connectionListeners.add(listener); return () => { state.unsubscribed('connection'); state.connectionListeners.delete(listener); }; },
   localConnectionWakeOn: () => true, getConnectionDirection: (from: { agentId: string }): { link: boolean; disabledTools: string[]; enabledTools: string[] } | undefined => state.connected || from.agentId === 'dispatcher' ? { link: true, disabledTools: [], enabledTools: ['wake_agent'] } : undefined,
 }));
@@ -79,7 +83,8 @@ vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: (...args: unknown[])
 vi.mock('./clubhouse-mcp/handoff-permissions', () => ({ handoffAgreementCallApproved: async () => state.allowed }));
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({ defaultHelperTemplateId: async () => 'person-helper-template' }) }));
 import { setFederationHandoffObserver } from './dispatcher-federation-policy';
-import { prepareNewHandoffHelper, handoffHost, localHandoffAgent, receiveNetworkHandoff, resolveHandoffGrantTarget, resolveHandoffTarget, startHandoffs, stopHandoffs } from './handoff-host';
+import { listMobileHandoffs } from './mobile-handoff-reads';
+import { prepareNewHandoffHelper, handoffHost, localHandoffAgent, readHandoffTargets, receiveNetworkHandoff, resolveHandoffGrantTarget, resolveHandoffTarget, startHandoffs, stopHandoffs } from './handoff-host';
 const offer = (): HandoffOffer => ({ to: localHandoffAgent('receiver'), task: { title: 'Continue task', brief: 'Goal and remaining checks.' }, mode: 'worktree' });
 function barrier() {
   let release!: () => void;
@@ -96,6 +101,7 @@ function acceptedCopy(record: Handoff): Handoff {
 beforeEach(() => {
   state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-host-'));
   state.allowed = state.connected = state.online = state.member = state.accepting = state.running = true;
+  state.ask = false; state.manifestAvailable = state.matchingProject = true;
   state.reverseReady = false; state.revision = 1; state.snapshot = state.server = true;
   state.grantRevision = state.generation = 0; state.lookup = state.projectLookup = state.beforeOperation = undefined;
   state.connectionListeners.clear(); state.bindingListeners.clear(); state.bindings = [];
@@ -255,6 +261,68 @@ it('resolves named agents and computer Dispatcher targets, requiring a connectio
   expect(await resolveHandoffGrantTarget('sender', { to: 'dispatcher' })).toMatchObject({ isDispatcher: true });
   expect(await resolveHandoffGrantTarget('sender', { to: 'machine:other-computer' })).toMatchObject({ remoteDispatcher: true, isDispatcher: true });
   await expect(resolveHandoffTarget('missing')).rejects.toThrow('unavailable');
+});
+
+describe('advisory phone handoff choices', () => {
+  it('lists retained handoffs after a cold host read and uses their ids for respond and cancel', async () => {
+    const incoming = await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+    await stopHandoffs();
+    const cold = await listMobileHandoffs('receiver', undefined, new URLSearchParams(), () => {});
+    expect(cold.handoffs).toMatchObject([{ id: incoming.id, direction: 'incoming', state: 'offered' }]);
+    await handoffHost().coordinator.respond(cold.handoffs[0].id, localHandoffAgent('receiver'), false);
+    expect((await listMobileHandoffs('receiver', undefined, new URLSearchParams(), () => {})).handoffs[0].state).toBe('declined');
+    const outgoing = await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+    const sent = await listMobileHandoffs('sender', undefined, new URLSearchParams(), () => {});
+    await handoffHost().coordinator.cancel(sent.handoffs.find(h => h.id === outgoing.id)!.id, localHandoffAgent('sender'));
+    expect((await listMobileHandoffs('sender', undefined, new URLSearchParams(), () => {})).handoffs.find(h => h.id === outgoing.id)?.state).toBe('cancelled');
+  });
+  it('returns stable command values and reasons from real connection and saved grant checks without executing tools', async () => {
+    state.ask = true;
+    const result = await readHandoffTargets('sender', undefined, () => {});
+    expect(result.offers.find(c => c.value === 'sender')).toMatchObject({ available: false, reason: 'self' });
+    expect(result.offers.find(c => c.value === 'receiver')).toMatchObject({ available: true, requiresApproval: true });
+    expect(result.offers.find(c => c.value === `machine:${state.peer}`)).toMatchObject({ available: true, requiresApproval: true });
+    expect(state.create).not.toHaveBeenCalled(); expect(state.post).not.toHaveBeenCalled();
+    state.connected = false;
+    expect((await readHandoffTargets('sender', undefined, () => {})).offers.find(c => c.value === 'receiver')).toMatchObject({ available: false, reason: 'connection_required' });
+    state.connected = true; state.allowed = false;
+    expect((await readHandoffTargets('sender', undefined, () => {})).offers.find(c => c.value === 'receiver')).toMatchObject({ available: false, reason: 'permission_denied' });
+  });
+  it('offers only the addressed non-Dispatcher receiver as its response target and observes external state changes', async () => {
+    const record = await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+    const current = vi.fn();
+    const response = (await readHandoffTargets('receiver', record.id, current)).response!;
+    expect(response).toEqual({ id: record.id, agents: [{ value: 'receiver', label: 'Receiver', available: true, requiresApproval: false }], projects: [] });
+    state.connected = false;
+    expect((await readHandoffTargets('receiver', record.id, current)).response?.agents[0]).toMatchObject({ reason: 'connection_required', available: false });
+    state.connected = true;
+    expect((await readHandoffTargets('sender', record.id, current)).response?.agents[0]).toMatchObject({ reason: 'not_receiver', available: false });
+    await handoffHost().coordinator.respond(record.id, localHandoffAgent('receiver'), false);
+    expect((await readHandoffTargets('receiver', record.id, current)).response?.agents[0]).toMatchObject({ reason: 'handoff_not_offered', available: false });
+    expect(current).toHaveBeenCalled(); expect(state.create).not.toHaveBeenCalled();
+  });
+  it('never returns a result after original read authority retires during an awaited grant read', async () => {
+    let active = true; state.lookup = async () => { active = false; };
+    await expect(readHandoffTargets('sender', undefined, () => { if (!active) throw new Error('retired'); })).rejects.toThrow('retired');
+    expect(state.create).not.toHaveBeenCalled();
+  });
+  it('provides Dispatcher project reasons without creating helpers or exposing manifests', async () => {
+    const record = await handoffHost().coordinator.offer({ ...offer(), to: { machine: state.machine, via: 'dispatcher' },
+      manifest: { fileCount: 2, totalBytes: 20, sha256: '0'.repeat(64) } }, localHandoffAgent('sender'));
+    const read = () => readHandoffTargets('dispatcher', record.id, () => {});
+    // Existing actor lacks separate helper-creation grants; full command review remains required.
+    expect((await read()).response?.projects).toMatchObject([{ value: 'project', available: false, reason: 'permission_denied' }]);
+    state.matchingProject = false;
+    expect((await read()).response?.projects[0]).toMatchObject({ available: false, reason: 'project_mismatch' });
+    state.matchingProject = true;
+    fs.writeFileSync(path.join(state.dir, 'handoff-transfer-settings.json'), JSON.stringify({ v: 1, projects: { project: { totalBytes: 10, perFileBytes: 10, maxFiles: 1 } } }));
+    expect((await read()).response?.projects[0]).toMatchObject({ available: false, reason: 'size_limit' });
+    state.manifestAvailable = false;
+    const unavailable = await read();
+    expect(unavailable.response?.projects[0]).toMatchObject({ available: false, reason: 'manifest_unavailable' });
+    expect(JSON.stringify(unavailable)).not.toMatch(/private|sha256|repo|worktree|base/);
+    expect(state.create).not.toHaveBeenCalled();
+  });
 });
 
 it('checks metadata before asking for approval and refuses a secret before any durable write', async () => {

@@ -1098,6 +1098,8 @@ export const ATTR = {
     'POST /api/v1/mobile/projects/:id/settings',
     'GET /api/v1/mobile/projects/:id/create-options',
     'GET /api/v1/mobile/agents/:id/settings',
+    'GET /api/v1/mobile/agents/:id/handoffs',
+    'GET /api/v1/mobile/agents/:id/handoff-targets',
     'GET /api/v1/mobile/helper-routing',
     'GET /api/v1/mobile/dispatcher/settings',
     'GET /api/v1/marketplace/catalog',

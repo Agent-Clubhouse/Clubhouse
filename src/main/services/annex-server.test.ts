@@ -12,6 +12,8 @@ const appDefaultsReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-agent-app-defaults-host', () => ({ createAnnexAgentAppDefaultsRead: () => appDefaultsReadFixture.read }));
 import { runMobileHandoff } from './mobile-handoffs';
 vi.mock('./mobile-handoffs', () => ({ runMobileHandoff: vi.fn() }));
+const mobileHandoffReadFixture = vi.hoisted(() => ({ list: vi.fn(), targets: vi.fn() }));
+vi.mock('./mobile-handoff-reads', () => ({ listMobileHandoffs: mobileHandoffReadFixture.list, mobileHandoffTargets: mobileHandoffReadFixture.targets }));
 const launchCatalogFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-agent-launch-catalog-host', () => ({ createAnnexAgentLaunchCatalog: () => launchCatalogFixture }));
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
@@ -6843,6 +6845,24 @@ describe('annex-server', () => {
     expect((await request(port, 'GET', '/api/v1/mobile/agents/missing/settings', undefined, authHeaders(token))).status).toBe(404);
   });
 
+  it('gates handoff reads by paired authority and saved agent, with bounded refusal codes', async () => {
+    vi.mocked(projectStore.list).mockResolvedValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
+    vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'sleeping', name: 'Sleeping', createdAt: '2026-01-01' },
+      { id: 'disposed', name: 'Disposed', createdAt: '2026-01-01', disposedAt: '2026-01-02' }] as never);
+    const { port, token } = await startAndPair();
+    for (const surface of ['handoffs', 'handoff-targets']) {
+      expect((await request(port, 'GET', `/api/v1/mobile/agents/missing/${surface}`, undefined, authHeaders(token))).status).toBe(404);
+      expect((await request(port, 'GET', `/api/v1/mobile/agents/disposed/${surface}`, undefined, authHeaders(token))).status).toBe(404);
+    }
+    mobileHandoffReadFixture.list.mockImplementationOnce(async (_agent, _project, _query, current) => { current(); return { revision: 'a'.repeat(64), handoffs: [] }; });
+    const good = await request(port, 'GET', '/api/v1/mobile/agents/sleeping/handoffs', undefined, authHeaders(token));
+    expect(good.status).toBe(200); // Real TLS contract fixtures verify the no-store header.
+    expect(JSON.parse(good.body)).toMatchObject({ version: 1, agentId: 'sleeping', handoffs: [] });
+    mobileHandoffReadFixture.targets.mockRejectedValueOnce(new Error('/private/snapshot/internal'));
+    const failed = await request(port, 'GET', '/api/v1/mobile/agents/sleeping/handoff-targets', undefined, authHeaders(token));
+    expect(failed.status).toBe(503); expect(JSON.parse(failed.body)).toEqual({ error: 'handoffs_unavailable' });
+  });
+
   it('paired remote Context update persists a sleeping target without lifecycle effects and prepares its next-wake tier (#4297)', async () => {
     const native = await vi.importActual<typeof import('./agent-config')>('./agent-config');
     const mobile = await vi.importActual<typeof import('./mobile-agents')>('./mobile-agents');
@@ -7938,6 +7958,27 @@ describe('annex-server', () => {
     });
 
     describe('PHONE14 original human handoff authority', () => {
+      it.each(['session', 'saved'] as const)('retires equal-scalar %s renewal during a handoff read', async mode => {
+        annexServer.stop(); await startServer();
+        const phone = device(), saved = mode === 'saved';
+        expect((await pair(phone, { pairingMode: saved ? 'persistent' : 'session' })).status).toBe(200);
+        const effective = () => annexServer.sessionOnlyPeers().find(peer => peer.fingerprint === phone.fingerprint) ?? peers.get(phone.fingerprint)!;
+        const original = effective();
+        vi.mocked(projectStore.list).mockResolvedValue([{ id: 'p', name: 'P', path: '/test/project' }] as never);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'sleeping', name: 'Sleeping', createdAt: '2026-01-01' }] as never);
+        let release!: () => void, entered!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; }), admitted = new Promise<void>(resolve => { entered = resolve; });
+        mobileHandoffReadFixture.list.mockImplementationOnce(async (_agent, _project, _query, current) => {
+          entered(); await held; current(); return { revision: 'a'.repeat(64), handoffs: [{ private: 'never published' }] };
+        });
+        const pending = call('GET', '/api/v1/mobile/agents/sleeping/handoffs', phone);
+        try {
+          await admitted; annexServer.regeneratePin();
+          expect((await pair(phone, { pairingMode: saved ? 'persistent' : 'session' })).status).toBe(200);
+          effective().pairedAt = original.pairedAt;
+          release(); expect(await pending).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+        } finally { release(); await pending; }
+      });
       it.each(['session', 'saved'] as const)('retires equal-scalar %s renewal across receiving-helper preparation', async mode => {
         annexServer.stop(); await startServer();
         const phone = device(), saved = mode === 'saved';

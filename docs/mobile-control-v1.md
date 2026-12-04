@@ -2035,6 +2035,13 @@ The command inventory advertises `handoff.offer`, `handoff.respond`, and
 `POST /api/v1/mobile/commands` route; the envelope and retry receipts are unchanged.
 Phone UI is separate from the host command implementation.
 
+`capabilities.handoffs` declares `mobile-handoffs-v1`, version 1, `enabled`, the
+three commands, `commandPath`, `listPath`, `targetsPath`, `pageSize: 50`,
+`refresh: "poll"`, and `targetsAdvisory: true`. Its availability is the same as
+the authenticated handoff command inventory. Rich chat content being off does
+not disable handoff reads or commands. Missing capability means no declared
+read support; never guess another endpoint or fall back to MCP.
+
 All three name `agentId`: the original agent on the controlled host. The phone
 never supplies an actor machine or substitutes its own identity. Commands use the
 dedicated handoff-only host service with the saved actor’s effective grants, exact-call
@@ -2064,3 +2071,111 @@ outcome. An Ask is answered only through the existing human `grant.answer` flow;
 then retry the same intent with a **new commandId**. Never auto-answer an Ask.
 Retries with the original commandId return the original receipt without repeating
 work. Competing/stale responses are resolved by the host agreement state machine.
+
+### Handoff reads v1 (#4302)
+
+The following GET routes use the existing mobile router and the same pinned
+pairing, controller role, original human lifetime and host epoch as handoff
+commands. The agent must be a saved, non-disposed agent on this host (including
+the enabled Dispatcher); sleeping agents work. Both responses are private,
+`Cache-Control: no-store`, and carry `{version: 1, epoch, agentId, revision, ...}`.
+The opaque revision is a change detector, never authority to act. No approval is
+requested, consumed or answered by either read.
+
+| Route | Request | Response fields |
+| --- | --- | --- |
+| `GET /api/v1/mobile/agents/{agentId}/handoffs` | Optional `cursor` from the previous page; no other query fields | `handoffs`, optional `nextCursor`, optional `review` |
+| `GET /api/v1/mobile/agents/{agentId}/handoff-targets` | Optional handoff UUID `id` for response choices; no other query fields | `offers`, optional `response: {id, agents, projects}` |
+
+The list contains only handoffs the selected agent sent, received, or was
+explicitly selected to receive. Each row has `id`, `direction` (`incoming` or
+`outgoing`), `from`, `to`, `counterpart`, `task: {title, brief}`, `mode`, native
+`state`, `cancellation_pending`, `createdAt` and `updatedAt` (Unix milliseconds),
+`blockers`, and optional `transfer: {fileCount, totalBytes}`. Agent addresses are
+`{agentId, machine}`; a computer's Dispatcher target is `{machine, via: "dispatcher"}`.
+Native states are `offered`, `accepted`, `transferring`, `verifying`, `applying`,
+`applied`, `declined`, `cancelled`, `failed`. Render `cancellation_pending: true`
+as pending cancellation over the retained native state; it does not confirm
+receiver cancellation. IDs remain usable with `handoff.respond` and
+`handoff.cancel` after the phone restarts, subject to the command's participant
+and current-state checks.
+
+Rows are sorted by descending creation time then id. Fetch subsequent pages with
+`nextCursor`; when the data or policy changes, an old cursor returns HTTP 409
+`handoffs_changed`. Discard accumulated pages and restart the list. Poll the first
+page to observe offers, responses, cancellations and policy changes made elsewhere;
+no re-pairing is needed. The endpoint reads current retained storage, not a phone
+session cache. A page contains at most 50 rows; a response is capped at 2 MiB.
+
+For an ordinary agent, `review` contains the desktop project's numeric transfer
+`limits: {totalBytes, perFileBytes, maxFiles}` and
+`secretExceptions: {count, reviewOnDesktop: true}`. The list's `blockers` can
+contain `size_limit` when retained totals exceed that project's limits. These are
+policy facts for human review, not a new preflight scan: no per-file check, secret
+finding, exception or limit change is performed here. Secret exception paths and
+receipts remain on the desktop; detailed findings still come from the existing
+command/preparation path. Dispatcher response choices check the chosen project's
+repository match and file/total limits internally. No snapshot file names,
+hashes, manifests, Git internals, checkpoints, history reasons, worktree paths or
+secret values are returned. Secret-bearing display metadata is redacted.
+
+Each target choice has `{value, label, available, requiresApproval, reason?}`.
+Use an offer's exact `value` as `handoff.offer.to`. With `id`, use an available
+response agent's `value` as `target_agent`; with `new_helper`, choose an available
+response project's `value` as `target_project`. An ordinary receiver can select
+only itself. The addressed Dispatcher can select an existing permitted local
+agent or a matching registered project for a new helper. A nonparticipant UUID
+returns the same 404 `handoff_not_found` as a missing UUID before inventory or
+manifest reads. An outgoing or terminal handoff has unavailable response choices.
+
+Stable unavailable reasons are `self`, `connection_required`, `permission_denied`,
+`target_unavailable`, `not_receiver`, `handoff_not_offered`, `project_mismatch`,
+`manifest_unavailable`, and `size_limit`. These choices are advisory: `available`
+means the read-time checks passed, not consent or guaranteed execution. Full
+saved-actor grants, exact template/setup review, target policy, connection and
+repository checks run again in the existing command. `requiresApproval` reports
+an observed Ask; it does not create or answer one. Remote Dispatcher choices can
+still be refused by that host. Preserve Ask and require a human click.
+
+Read errors are HTTP 400 `invalid_query`, 403 `client_certificate_required` or
+`authorization_revoked`, 404 `agent_not_found`, `handoff_not_found` or
+`handoffs_unavailable`, 409 `handoffs_changed`, 413 `handoffs_too_large`, and
+503 `handoffs_unavailable`. The router's normal unpaired/pin/role refusals also
+apply. Pairing retirement during an in-flight read yields only an opaque refusal.
+See `test/fixtures/annex-mobile/handoffs-v1.json` and the existing
+`commands/handoff.offer.json`, `handoff.respond.json`, `handoff.cancel.json`.
+
+## Human group roles on the paired desktop (#4252)
+
+Phones may use the approved `human-group-roles-v1` routes. See the complete
+[human group roles protocol](phone-group-roles.md) for authority, revision and
+recovery rules. `capabilities.groupRoles` declares `version: 1`, the capability,
+`path`, `outcomePath`, `methods: ["GET", "POST"]`, `outcomeMethod: "GET"`, and
+`phoneAllowed: true`. The retained `localDesktopOnly: true` field identifies the
+controlled desktop as the native host: the phone cannot select another host or
+write through a replica.
+
+- `GET /api/v1/group-projects/{groupProjectId}/roles` returns
+  `{version, capability, revision, groupProjectId, own: {deliver, wake, actions}, holders: [{agentId, lead, admin}]}`.
+- A human click sends `POST` to that same path with exactly
+  `{version: 1, operation: <UUID>, groupProjectId, agentId, role: "lead" | "admin", mode: "allow" | "ask" | "off", revision}`.
+  HTTP 202 `{version: 1, operation, state: "submitted"}` acknowledges submission.
+- `GET /api/v1/group-projects/{groupProjectId}/roles/operations/{operation}`
+  returns `{version, operation, change, state: "pending" | "settled", applied: true | false | null, error?, observed?: {lead, admin, revision}}`.
+
+A stale revision settles the original operation with `applied: false` and
+`error: "group_roles_stale"`; POST can still return 202. Always recover through
+the original GET outcome, then fetch a fresh view. Never infer success from POST
+or automatically submit a new operation after an uncertain reply. A revoked
+in-flight controller gets HTTP 403 `group_roles_authorization_revoked` with no
+view or outcome. Invalid input returns 400 `group_roles_invalid`, unknown outcome
+or target 404 `group_roles_outcome_unknown` / `group_roles_target_unavailable`,
+capacity 429 `group_roles_busy`, and other role conflicts/unavailability 409.
+All private responses use `no-store`. Ask remains the saved Ask mode; this path
+answers no approvals. The canonical `group-roles-v1.json` fixture covers view,
+acknowledgement, GET outcome, stale revision and original-pairing revocation.
+
+The nine other route families raised in #4301 retain their existing behavior
+pending a separate product decision; this handoff/role contract does not declare
+new phone support for them. The later sleeping-recipient transcript failure
+slice is deferred with the held-delivery contract work.

@@ -88,6 +88,8 @@
     "frames-over-limit.json",
     "grant-request-events.json",
     "group-create-v1.json",
+    "group-roles-v1.json",
+    "handoffs-v1.json",
     "helper-follow-ups.json",
     "helper-routing-auto.json",
     "helper-routing-changed.json",
