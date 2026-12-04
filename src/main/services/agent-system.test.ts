@@ -1,5 +1,5 @@
 import { captureRemoteManagementAuthority, RemoteManagementAuthorityError, withRemoteManagementAuthority } from './remote-management-authority';
-import { sessionCaptureOutcome, noteSessionCaptureOutcome, sessionCaptureFor, trackSessionCapture } from './session-capture-barrier';
+import { sessionCaptureOutcome, noteSessionCaptureOutcome, sessionCaptureFor, trackSessionCapture, whenSessionCapturesSettled } from './session-capture-barrier';
 import { beginProviderAttempt, getProviderRecovery, noteProviderRecovery } from './provider-recovery';
 import { managedProviderPlatformCapability } from './managed-provider-platform';
 import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from './dispatcher-federation-context';
@@ -43,6 +43,10 @@ vi.mock('./pty-manager', () => ({
   isRunning: (...args: unknown[]) => mockPtyIsRunning(...args),
   processIdentity: (...args: unknown[]) => mockPtyProcessIdentity(...args),
 }));
+
+// Only the tests that run the real pty-manager get this far down (#4354).
+const mockNodePtySpawn = vi.hoisted(() => vi.fn());
+vi.mock('node-pty', () => ({ spawn: (...args: unknown[]) => mockNodePtySpawn(...args) }));
 
 // Mock headless-manager
 const mockHeadlessSpawn = vi.fn();
@@ -215,6 +219,9 @@ const mockReadFile = vi.fn(() => Promise.reject(Object.assign(new Error('ENOENT'
 const mockWriteFile = vi.fn(async (_file: unknown, _content: unknown, _encoding?: unknown) => {});
 const mockRename = vi.fn(async (_from: unknown, _to: unknown) => {});
 vi.mock('fs/promises', () => ({
+  // The real pty-manager's cwd check.
+  realpath: async (p: string) => p,
+  stat: async () => ({ isDirectory: () => true }),
   readFile: (...args: unknown[]) => mockReadFile(...args),
   writeFile: (...args: Parameters<typeof mockWriteFile>) => mockWriteFile(...args),
   rename: (...args: Parameters<typeof mockRename>) => mockRename(...args),
@@ -2942,6 +2949,80 @@ describe('agent-system', () => {
       mockGetDurableConfig.mockImplementation((async () => ({ id: 'agent-1', creation: { state: 'failed', startedAt: '2026-10-18T00:00:00.000Z', reason: 'git said no.' } })) as never);
       await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' })).rejects.toThrow(/could not be created: git said no\./);
       expect(mockPtySpawn).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a run the real pty-manager ends itself (#4354)', () => {
+    const FIRST = 'a1b2c3d4-0000-4000-8000-0000000000a1';
+    type Manager = typeof import('./pty-manager');
+    let manager: Manager;
+
+    beforeAll(async () => { manager = await vi.importActual<Manager>('./pty-manager'); });
+    beforeEach(() => {
+      sessionCapable(mockProvider);
+      mockGetDurableConfig.mockImplementation(async () => ({ id: 'agent-1', runtimeMode: 'terminal' }));
+      mockAddSessionEntry.mockResolvedValue(undefined);
+      mockPtySpawn.mockImplementation((...args: Parameters<Manager['spawn']>) => manager.spawn(...args));
+    });
+    afterEach(async () => {
+      vi.useRealTimers();
+      manager.kill('agent-1');
+      await whenSessionCapturesSettled();
+      mockPtySpawn.mockReset();
+      mockNodePtySpawn.mockReset();
+      mockAddSessionEntry.mockReset();
+      mockGetDurableConfig.mockReset();
+      mockGetDurableConfig.mockReturnValue(null);
+    });
+
+    /** Wake the agent on a fake process and let it print `output`. */
+    async function wake(output: string) {
+      const proc = { pid: 4354, onData: vi.fn(), onExit: vi.fn(), write: vi.fn(), resize: vi.fn(), kill: vi.fn() };
+      mockNodePtySpawn.mockReturnValueOnce(proc);
+      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
+      manager.resize('agent-1', 120, 30); // sends the pending command, so output is kept
+      proc.onData.mock.calls[0][0](output);
+      return proc;
+    }
+    const saved = () => mockAddSessionEntry.mock.calls.map((c) => (c[2] as { sessionId: string }).sessionId);
+
+    it('saves the session id of a run still working when quit kills it', async () => {
+      await wake(`To continue, resume: ${FIRST}\r\n`);
+      vi.useFakeTimers();
+      const quitting = manager.killAll();
+      await vi.advanceTimersByTimeAsync(2000);
+      await quitting;
+      vi.useRealTimers();
+      await whenSessionCapturesSettled();
+
+      expect(saved()).toEqual([FIRST]);
+      expect(mockRestoreForAgent).toHaveBeenCalledWith('agent-1');
+      expect(agentRegistry.get('agent-1')).toBeUndefined();
+    });
+
+    it('releases the agent after a hard stop, so a later wake starts it', async () => {
+      await wake('working');
+      manager.kill('agent-1');
+      expect(agentRegistry.get('agent-1')).toBeUndefined();
+      await wake('working again');
+      expect(manager.isRunning('agent-1')).toBe(true);
+    });
+
+    it("saves a replaced run's session id and leaves the new run's registration and config alone", async () => {
+      await wake(`To continue, resume: ${FIRST}\r\n`);
+      mockRestoreForAgent.mockClear();
+      mockUpdateDurableConfig.mockClear();
+      const second = await wake('second run');
+      await whenSessionCapturesSettled();
+
+      expect(saved()).toEqual([FIRST]);
+      expect(agentRegistry.get('agent-1')).toBeDefined();
+      expect(mockRestoreForAgent).not.toHaveBeenCalled();
+      expect(mockUpdateDurableConfig).not.toHaveBeenCalledWith('/project', 'agent-1', { lastSleep: expect.objectContaining({}) });
+
+      second.onExit.mock.calls[0][0]({ exitCode: 0 });
+      expect(agentRegistry.get('agent-1')).toBeUndefined();
+      expect(mockRestoreForAgent).toHaveBeenCalledOnce();
     });
   });
 

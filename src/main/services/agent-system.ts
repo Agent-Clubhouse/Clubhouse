@@ -1336,23 +1336,28 @@ async function spawnPtyAgent(
     // Freeze PATH/symlink resolution to the exact installed binary that supplied flag evidence.
     binary = managed.binary;
   }
-  const spawnArgs: Parameters<typeof ptyManager.spawn> = [params.agentId, params.cwd, binary, args, spawnEnv, (exitAgentId, exitCode, buffer, killed) => outsideRemoteManagementCall(() => {
+  const spawnArgs: Parameters<typeof ptyManager.spawn> = [params.agentId, params.cwd, binary, args, spawnEnv, (exitAgentId, exitCode, buffer, killed, replaced) => outsideRemoteManagementCall(() => {
     reportRecovery('terminal_closed');
+    // Replaced by a second start (#4354): the registration, bindings, config
+    // files, kill request and sleep state under this id are that start's now.
+    // Only this run's session id is still this run's to save.
     if (managed) {
       void managed.exited().catch(() => {
         // telemetry-exempt: failed receipt bookkeeping cannot change the observed runtime exit.
         appLog('core:agent', 'warn', 'Could not record managed process exit', { meta: { agentId: exitAgentId } });
       });
-    } else configPipeline.restoreForAgent(exitAgentId);
-    if (params.kind !== 'durable') bindingManager.unbindAgent(exitAgentId);
-    untrackAgent(exitAgentId);
+    } else if (!replaced) configPipeline.restoreForAgent(exitAgentId);
+    if (!replaced) {
+      if (params.kind !== 'durable') bindingManager.unbindAgent(exitAgentId);
+      untrackAgent(exitAgentId);
+    }
     // A terminal agent's run ended: a non-zero exit nobody asked for is an error (#2098).
     recordBreadcrumb(exitCode !== 0 && killed !== true ? 'error' : 'event', exitCode !== 0 && killed !== true ? 'pty.exit_error' : 'pty.exit', exitCode);
 
-    const kill = takeKillRequest(exitAgentId);
+    const kill = replaced ? undefined : takeKillRequest(exitAgentId);
     if (params.kind === 'durable') {
       // A kill nobody asked for through killAgent is Clubhouse's own (quitting): no reason to show.
-      if (kill || !killed) trackSessionCapture(exitAgentId, recordSleep(params.projectPath, exitAgentId, sleepInfoForExit(kill, exitCode)));
+      if (!replaced && (kill || !killed)) trackSessionCapture(exitAgentId, recordSleep(params.projectPath, exitAgentId, sleepInfoForExit(kill, exitCode)));
       const capture = captureSessionOnExit(params, provider, exitAgentId, {
         exitCode, buffer, killed: killed === true, runMs: Date.now() - spawnedAt, assignedId: spawnCmd.sessionId,
       });
@@ -1728,8 +1733,8 @@ function waitForAgentExit(agentId: string): Promise<boolean> {
 async function settleKill(agentId: string, exited: Promise<boolean>): Promise<boolean> {
   const startedAt = Date.now();
   const didExit = await exited;
-  // The exit callback runs in the same tick as the exit broadcast (before it
-  // on a normal exit, after it on SIGKILL), so the capture is registered by now.
+  // The exit callback runs in the same tick as the exit broadcast, so the
+  // capture is registered by now.
   // A restart that resumes must wait for it, or it reads the previous lastSessionId.
   const capture = sessionCaptureFor(agentId);
   if (capture) await capture;

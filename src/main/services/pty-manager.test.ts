@@ -1174,6 +1174,78 @@ describe('pty-manager', () => {
     });
   });
 
+  describe('every removal of a session ends its run once (#4354)', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    /** A spawned run with some output, and the process exit it may report later. */
+    async function running(id: string) {
+      const onExit = vi.fn();
+      await spawn(id, '/test', '/usr/local/bin/claude', [], undefined, onExit);
+      resize(id, 120, 30);
+      mockProcess.onData.mock.calls.at(-1)![0]('\x1b[32mrun output\x1b[0m');
+      const processExit = mockProcess.onExit.mock.calls.at(-1)![0] as (e: { exitCode: number }) => void;
+      vi.mocked(broadcastToAllWindows).mockClear();
+      vi.mocked(annexEventBus.emitPtyExit).mockClear();
+      return { onExit, processExit };
+    }
+
+    function expectEndedOnce(id: string, onExit: ReturnType<typeof vi.fn>, replaced: true[] = []) {
+      expect(onExit.mock.calls).toEqual([[id, 1, '\x1b[32mrun output\x1b[0m', true, ...replaced]]);
+      expect(vi.mocked(broadcastToAllWindows).mock.calls.filter((c) => c[0] === 'pty:exit')).toEqual([['pty:exit', id, 1, 'run output']]);
+      expect(vi.mocked(annexEventBus.emitPtyExit).mock.calls).toEqual([[id, 1]]);
+    }
+
+    it('kill() ends the run, and the process exit arriving later does nothing', async () => {
+      const { onExit, processExit } = await running('agent_end_kill');
+      kill('agent_end_kill');
+      expectEndedOnce('agent_end_kill', onExit);
+      processExit({ exitCode: 0 });
+      kill('agent_end_kill');
+      expectEndedOnce('agent_end_kill', onExit);
+    });
+
+    it('killAll() ends a run still alive at its deadline', async () => {
+      vi.useFakeTimers();
+      const { onExit, processExit } = await running('agent_end_all');
+      const done = killAll();
+      expect(onExit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      await done;
+      processExit({ exitCode: 0 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expectEndedOnce('agent_end_all', onExit);
+    });
+
+    it('a replacing spawn() ends the first run before the new one, and leaves the new one running', async () => {
+      const { onExit, processExit } = await running('agent_end_replace');
+      const next = vi.fn();
+      await spawn('agent_end_replace', '/test', '/usr/local/bin/claude', [], undefined, next);
+      processExit({ exitCode: 0 });
+      expectEndedOnce('agent_end_replace', onExit, [true]);
+      expect(next).not.toHaveBeenCalled();
+      expect(isRunning('agent_end_replace')).toBe(true);
+      kill('agent_end_replace');
+      expect(next).toHaveBeenCalledOnce();
+    });
+
+    it('counts a replaced run as replaced, not as a failure', async () => {
+      const count = vi.fn();
+      setProducingRuntime({ level: 'standard', count, replaySpan: vi.fn(), event: vi.fn(), exception: vi.fn() } as unknown as TelemetryRuntime);
+      installAgentTelemetry(() => 'claude-code');
+      try {
+        await spawnAndActivate('agent_end_replace_tel');
+        await spawnAndActivate('agent_end_replace_tel');
+        const runs = count.mock.calls.filter((c) => c[0] === 'clubhouse.agent.runs');
+        expect(runs).toHaveLength(1);
+        expect(runs[0][2]).toContainEqual(ATTR.agentExitClass('replaced'));
+        kill('agent_end_replace_tel');
+      } finally {
+        setProducingRuntime(null);
+        _resetAgentTelemetryForTests();
+      }
+    });
+  });
+
   describe('command prefix', () => {
     it('prepends command prefix to pending command on Unix', async () => {
       if (process.platform === 'win32') return;
@@ -1570,7 +1642,7 @@ describe('pty-manager', () => {
 
       // Session should be cleaned up and onExit should have been called
       expect(isRunning('agent_stale_exit')).toBe(false);
-      expect(onExit).toHaveBeenCalledWith('agent_stale_exit', 1, '');
+      expect(onExit).toHaveBeenCalledWith('agent_stale_exit', 1, '', false);
 
       process.kill = originalKill;
     });
@@ -1580,13 +1652,13 @@ describe('pty-manager', () => {
       // prevents the sweeper from acting on a session that has been superseded.
       // In single-threaded JS the race can't occur through the timer path, so we
       // test via the existing onExit handler guard (same invariant, directly exercisable):
-      // spawn A_1, then A_2 (A_2 replaces A_1); stale process.kill mock throws for both;
-      // sweep fires on A_2 (the live session reference) — cleanup happens exactly once and
-      // the onExit callback is invoked exactly once.
+      // spawn A_1, then A_2 (A_2 replaces A_1, which ends A_1's run); stale process.kill
+      // mock throws; the sweep sees only A_2 and ends it exactly once.
       vi.useFakeTimers();
+      const replacedExit = vi.fn();
       const onExit = vi.fn();
 
-      await spawn('agent_lb_002', '/test', '/usr/local/bin/claude', [], undefined, onExit);
+      await spawn('agent_lb_002', '/test', '/usr/local/bin/claude', [], undefined, replacedExit);
       // Re-spawn: kills and replaces A_1 with A_2 (higher generation)
       await spawn('agent_lb_002', '/test', '/usr/local/bin/claude', [], undefined, onExit);
 
@@ -1601,21 +1673,22 @@ describe('pty-manager', () => {
       // Only the current session (A_2) should be cleaned up — exactly once
       expect(isRunning('agent_lb_002')).toBe(false);
       expect(onExit).toHaveBeenCalledTimes(1);
-      expect(onExit).toHaveBeenCalledWith('agent_lb_002', 1, '');
+      expect(onExit).toHaveBeenCalledWith('agent_lb_002', 1, '', false);
+      expect(replacedExit).toHaveBeenCalledTimes(1);
 
       process.kill = originalKill;
     });
 
     it('onStale does not broadcast exit when session was replaced before sweep fires (LB-OA-005)', async () => {
-      // Verifies that `broadcastAgentExit` is called exactly once per stale session, not
-      // once for each previous generation that was replaced.
+      // Verifies that the sweep broadcasts one exit for the current session, nothing
+      // more for the generations that were replaced (their runs already ended).
       vi.useFakeTimers();
-      vi.mocked(broadcastToAllWindows).mockClear();
 
       // Spawn A_1, replace with A_2, replace with A_3
       await spawn('agent_lb_005', '/test', '/usr/local/bin/claude', []);
       await spawn('agent_lb_005', '/test', '/usr/local/bin/claude', []);
       await spawn('agent_lb_005', '/test', '/usr/local/bin/claude', []);
+      vi.mocked(broadcastToAllWindows).mockClear();
 
       const originalKill = process.kill;
       process.kill = vi.fn(() => { throw new Error('ESRCH'); }) as any;
@@ -1761,10 +1834,10 @@ describe('pty-manager', () => {
 
       await spawn('agent_gen_exit', '/test', '/usr/local/bin/claude', [], undefined, exitCallback2);
 
-      // Old onExit fires — should not trigger cleanup or callback
+      // The replacement ended the first run; its late process exit adds nothing
       firstOnExit({ exitCode: 1 });
       expect(isRunning('agent_gen_exit')).toBe(true);
-      expect(exitCallback1).not.toHaveBeenCalled();
+      expect(exitCallback1.mock.calls).toEqual([['agent_gen_exit', 1, '', true, true]]);
       expect(exitCallback2).not.toHaveBeenCalled();
     });
 

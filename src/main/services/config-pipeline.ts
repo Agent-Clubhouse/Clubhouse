@@ -123,7 +123,8 @@ async function snapshotKey(filePath: string): Promise<string> {
 
 /**
  * Snapshot a config file before the first agent writes to it.
- * Increments refCount for subsequent agents referencing the same file.
+ * refCount counts the agents referencing the file: one restore releases an
+ * agent, however many times it took the snapshot (a replaced run, #4354).
  */
 export function snapshotFile(agentId: string, filePath: string): Promise<void> {
   return withMutex(async () => {
@@ -143,13 +144,12 @@ export function snapshotFile(agentId: string, filePath: string): Promise<void> {
     }
 
     const snapshot = snapshots.get(absPath)!;
-    snapshot.refCount++;
-
     let files = agentFiles.get(agentId);
     if (!files) {
       files = new Set();
       agentFiles.set(agentId, files);
     }
+    if (!files.has(absPath)) snapshot.refCount++;
     files.add(absPath);
   });
 }
