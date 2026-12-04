@@ -490,5 +490,5 @@ describe('Antigravity managed delivery (#3792)', () => {
     expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(`${ANTIGRAVITY_BLOCK_BEGIN}\nsame text\n${ANTIGRAVITY_BLOCK_END}\nsame text`);
     await deliver(other('claude-code'));
     expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('same text');
-  });
+  }, 15_000); // Real Git plus managed delivery took 5,250ms on Windows CI.
 });

@@ -172,7 +172,20 @@ const call = async (name: string, args: Record<string, unknown>, caller = 'dispa
   return { ...r, json: (() => { try { return JSON.parse(r.content[0].text ?? 'null'); } catch { return null; } })() };
 };
 
+// The first real built-in install took 10,019ms on Windows CI. Keep its promise
+// alive across a hook timeout so a subsequent fixture cannot race that install.
+const BUILTIN_SETUP_TIMEOUT_MS = 30_000;
+let builtinsInstall: Promise<void> | undefined;
+async function settleBuiltinInstall(): Promise<void> {
+  const pending = builtinsInstall;
+  if (!pending) return;
+  // beforeEach reports an install rejection; teardown still drains that work.
+  await Promise.allSettled([pending]);
+  if (builtinsInstall === pending) builtinsInstall = undefined;
+}
+
 beforeEach(async () => {
+  await settleBuiltinInstall();
   state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-tools-'));
   state.agents = new Map();
   state.running = new Set();
@@ -200,8 +213,10 @@ beforeEach(async () => {
   _resetConfirmTokensForTesting();
   _resetDispatcherBootstrapForTesting();
   registerManagedTools();
-  await managedAgents().ensureBuiltins();
-});
+  builtinsInstall = managedAgents().ensureBuiltins();
+  await builtinsInstall;
+}, BUILTIN_SETUP_TIMEOUT_MS);
+afterEach(settleBuiltinInstall, BUILTIN_SETUP_TIMEOUT_MS);
 
 describe('builder tools for the Dispatcher (#2900)', () => {
   it('only the Dispatcher can call them', async () => {
