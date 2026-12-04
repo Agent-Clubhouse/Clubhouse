@@ -5,10 +5,9 @@ import * as os from 'os';
 import * as path from 'path';
 import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
 
-const m = vi.hoisted(() => ({ root: '', finishedReady: true, finished: {} as Record<string, Array<{ id: string }>>, rmFails: '' }));
+const m = vi.hoisted(() => ({ root: '', rmFails: '' }));
 vi.mock('electron', () => ({ app: { getPath: (name: string) => (name === 'home' ? `${m.root}/home` : `${m.root}/userData`), isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../finished-quick-agents-store', () => ({ isFinishedQuickAgentsReady: () => m.finishedReady, getFinishedQuickAgents: () => m.finished, moveFinishedQuickAgents: vi.fn() }));
 vi.mock('fs/promises', async (importActual) => {
   const actual = await importActual<typeof import('fs/promises')>();
   return { ...actual, rm: async (...args: Parameters<typeof actual.rm>) => {
@@ -21,6 +20,8 @@ import { sweepOrphanChatTranscripts } from './chat-transcript-orphans';
 import { chatTranscriptRoot, listChatSessions, resetTranscriptCache, transcriptPath } from './chat-transcript';
 import { agentRegistry } from '../agent-registry';
 import { appLog } from '../log-service';
+import { applyFinishedQuickAgentChange, flushFinishedQuickAgentsForTests, getFinishedQuickAgents, hydrateFinishedQuickAgents, resetFinishedQuickAgentsForTests } from '../finished-quick-agents-store';
+import { resetAllSettingsStoresForTests } from '../settings-store';
 
 const LIVE = 'durable_1_live';
 const SLEEPING = 'durable_2_sleeping';
@@ -68,11 +69,27 @@ function transcript(name: string, cwd: string | undefined): void {
 }
 
 const worktree = (root: string, name: string) => path.join(root, '.clubhouse', 'agents', name);
+const finishedFile = () => path.join(userData(), 'finished-quick-agents.json');
+const finishedRecord = (id: string) => ({ id, projectId: 'p0', name: id, mission: 'm', summary: null, filesModified: [], exitCode: 0, completedAt: 1 });
+
+/** The saved finished quick agents, as a restart would find them. */
+function writeFinished(content: unknown = { version: 1, migrated: true, projects: { p0: [finishedRecord(FINISHED)] } }): void {
+  fs.mkdirSync(userData(), { recursive: true });
+  fs.writeFileSync(finishedFile(), typeof content === 'string' ? content : JSON.stringify(content));
+  restartStores();
+}
+
+function restartStores(): void {
+  resetAllSettingsStoresForTests();
+  resetFinishedQuickAgentsForTests();
+}
+
+const started = (name: string, cwd: unknown, sessionId = 's1', seq = 2) => JSON.stringify({
+  v: CHAT_CONTRACT_VERSION, agentId: name, sessionId, ts: 1, seq, type: 'session_started', data: { driver: 'claude-sdk', provider: 'claude-code', cwd, resumed: true },
+}) + '\n';
 
 beforeEach(() => {
   m.root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-orphans-')));
-  m.finishedReady = true;
-  m.finished = { p0: [{ id: FINISHED }] };
   m.rmFails = '';
   project = path.join(m.root, 'project');
   second = path.join(m.root, 'second');
@@ -80,17 +97,19 @@ beforeEach(() => {
   writeAgents(second, [OTHER_PROJECT]);
   writeAgents(path.join(home(), '.clubhouse-dev', 'dispatcher'), [DISPATCHER]);
   writeProjects([project, second]);
+  writeFinished();
   fs.mkdirSync(chatTranscriptRoot(), { recursive: true });
   for (const id of [LIVE, SLEEPING, DISPOSED, FINISHED, RUNNING, REMOTE]) transcript(id, project);
   transcript(OTHER_PROJECT, second);
   transcript(DISPATCHER, path.join(home(), '.clubhouse-dev', 'dispatcher'));
   transcript(HELPER_GONE, worktree(project, 'helper'));
   transcript(QUICK_GONE, project);
-  fs.writeFileSync(transcriptPath(HELPER_GONE), 'legacy\n');
+  fs.writeFileSync(transcriptPath(HELPER_GONE), started(HELPER_GONE, worktree(project, 'helper')));
   agentRegistry.register(RUNNING, { projectPath: project, orchestrator: 'claude-code', runtime: 'chat' });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await flushFinishedQuickAgentsForTests();
   agentRegistry.untrack(RUNNING);
   resetTranscriptCache();
   fs.rmSync(m.root, { recursive: true, force: true });
@@ -157,7 +176,15 @@ describe('orphan transcript cleanup', () => {
     ['a backup without its agents.json', () => fs.renameSync(path.join(second, '.clubhouse', 'agents.json'), path.join(second, '.clubhouse', 'agents.json.bak'))],
     ['a project list that doesn\'t parse', () => fs.writeFileSync(path.join(home(), '.clubhouse-dev', 'projects.json'), '{')],
     ['Dispatcher agents that don\'t parse', () => fs.writeFileSync(path.join(home(), '.clubhouse-dev', 'dispatcher', '.clubhouse', 'agents.json'), '{')],
-    ['finished quick agents not loaded yet', () => { m.finishedReady = false; }],
+    ['finished quick agents not loaded yet', () => writeFinished({ version: 1, migrated: false, projects: {} })],
+    ['an agents.json link that leads nowhere', () => {
+      fs.rmSync(path.join(second, '.clubhouse', 'agents.json'));
+      fs.symlinkSync(path.join(m.root, 'unmounted'), path.join(second, '.clubhouse', 'agents.json'), 'junction');
+    }],
+    ['a .clubhouse link that leads nowhere', () => {
+      fs.rmSync(path.join(second, '.clubhouse'), { recursive: true });
+      fs.symlinkSync(path.join(m.root, 'unmounted'), path.join(second, '.clubhouse'), 'junction');
+    }],
   ];
 
   it.each(unreadable)('removes nothing with %s', async (_name, damage) => {
@@ -189,6 +216,94 @@ describe('orphan transcript cleanup', () => {
     const before = all();
     await expectRun([HELPER_GONE, QUICK_GONE]);
     expect(all()).toEqual(before.filter((name) => name !== HELPER_GONE && name !== QUICK_GONE));
+  });
+
+  /** A removed project that still lists `name`, as a place a later session ran. */
+  function removedProject(name: string): string {
+    const root = path.join(m.root, `removed-${name}`);
+    writeAgents(root, [name]);
+    return root;
+  }
+
+  const elsewhere: Array<[string, (name: string) => void]> = [
+    ['resumed later in the same session file', (name) => fs.appendFileSync(transcriptPath(name, 's1'), started(name, removedProject(name)))],
+    ['resumed far into a long session file', (name) => {
+      const filler = JSON.stringify({ type: 'notice', data: { text: 'é'.repeat(200_000) } }) + '\n';
+      fs.appendFileSync(transcriptPath(name, 's1'), filler + filler + started(name, removedProject(name)));
+    }],
+    ['a legacy log naming another folder', (name) => fs.writeFileSync(transcriptPath(name), started(name, removedProject(name)))],
+    ['a line that isn\'t whole', (name) => fs.appendFileSync(transcriptPath(name, 's1'), '{"v":2,"agentId":"' + name + '","sess\n')],
+    ['a session start without its folder', (name) => fs.appendFileSync(transcriptPath(name, 's1'), started(name, undefined))],
+    ['a session file with no start', (name) => fs.writeFileSync(transcriptPath(name, 's2'), '{"type":"session_state"}\n')],
+    ['a legacy log that isn\'t whole', (name) => fs.writeFileSync(transcriptPath(name), '{"v":2,')],
+    ['a legacy log that isn\'t a file', (name) => fs.symlinkSync(path.join(m.root, 'unmounted'), transcriptPath(name), 'junction')],
+  ];
+
+  it.each(elsewhere)('keeps a transcript with %s', async (_name, change) => {
+    const id = 'durable_30_moved';
+    transcript(id, project);
+    change(id);
+    await expectRun([HELPER_GONE, QUICK_GONE]);
+    expect(fs.existsSync(folder(id))).toBe(true);
+  });
+
+  it('removes a long transcript once every folder it ran in confirms it', async () => {
+    const id = 'durable_31_long';
+    transcript(id, project);
+    const filler = JSON.stringify({ type: 'notice', data: { text: 'é'.repeat(200_000) } }) + '\n';
+    fs.appendFileSync(transcriptPath(id, 's1'), filler + filler + started(id, second));
+    await expectRun([HELPER_GONE, QUICK_GONE, id]);
+  });
+
+  const ownLists: Array<[string, (tree: string) => void]> = [
+    ['doesn\'t parse', (tree) => { writeAgents(tree, []); fs.writeFileSync(path.join(tree, '.clubhouse', 'agents.json'), '{'); }],
+    ['can\'t be read', (tree) => fs.mkdirSync(path.join(tree, '.clubhouse', 'agents.json'), { recursive: true })],
+    ['is behind a link that leads nowhere', (tree) => { fs.mkdirSync(tree, { recursive: true }); fs.symlinkSync(path.join(m.root, 'unmounted'), path.join(tree, '.clubhouse'), 'junction'); }],
+    ['is in a worktree linked from an unreachable place', (tree) => { fs.mkdirSync(path.dirname(tree), { recursive: true }); fs.symlinkSync(path.join(m.root, 'unmounted'), tree, 'junction'); }],
+    ['names the agent', (tree) => writeAgents(tree, ['durable_32_nested'])],
+  ];
+
+  it.each(ownLists)('keeps a worktree transcript when the worktree\'s own list %s', async (_name, make) => {
+    const id = 'durable_32_nested';
+    const tree = worktree(project, 'nested');
+    transcript(id, tree);
+    make(tree);
+    await expectRun([HELPER_GONE, QUICK_GONE]);
+    expect(fs.existsSync(folder(id))).toBe(true);
+  });
+
+  it('removes a worktree transcript when the worktree is there with no list of its own', async () => {
+    const id = 'durable_33_tree';
+    fs.mkdirSync(worktree(project, 'tree'), { recursive: true });
+    transcript(id, worktree(project, 'tree'));
+    await expectRun([HELPER_GONE, QUICK_GONE, id]);
+  });
+
+  const notWhole: Array<[string, () => void | Promise<void>]> = [
+    ['a record was dropped on load', () => writeFinished({ version: 1, migrated: true, projects: { p0: [finishedRecord(FINISHED), { id: QUICK_GONE }] } })],
+    ['a dropped record was since saved over', async () => {
+      writeFinished({ version: 1, migrated: true, projects: { p0: [finishedRecord(FINISHED), { id: QUICK_GONE }] } });
+      applyFinishedQuickAgentChange({ type: 'add', record: finishedRecord('quick_40_new') });
+      await flushFinishedQuickAgentsForTests();
+      restartStores();
+    }],
+    ['an unreadable file was replaced with defaults', async () => {
+      writeFinished('{');
+      getFinishedQuickAgents();
+      hydrateFinishedQuickAgents({});
+      await flushFinishedQuickAgentsForTests();
+      restartStores();
+    }],
+    ['the saved version is unknown', () => writeFinished({ version: 2, migrated: true, projects: {} })],
+    ['a list isn\'t a list', () => writeFinished({ version: 1, migrated: true, projects: { p0: 'x' } })],
+  ];
+
+  it.each(notWhole)('keeps every quick agent\'s transcript when %s', async (_name, damage) => {
+    await damage();
+    const result = await sweepOrphanChatTranscripts();
+    expect(result.status === 'ran' && result.removed).toEqual([HELPER_GONE]);
+    expect(fs.existsSync(folder(QUICK_GONE))).toBe(true);
+    expect(fs.existsSync(folder(FINISHED))).toBe(true);
   });
 
   it('keeps folders that hold anything but transcripts', async () => {

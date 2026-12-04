@@ -73,6 +73,21 @@ describe('deleting an agent removes its transcripts (#4485)', () => {
     expect(fs.existsSync(folder(GONE))).toBe(false);
   });
 
+  it.each(paths)('%s removes nothing through a linked agent folder, and still deletes the agent', async (_name, run) => {
+    const outside = path.join(m.root, 'outside');
+    fs.renameSync(folder(GONE), outside);
+    // A junction needs no privilege on Windows.
+    fs.symlinkSync(outside, folder(GONE), 'junction');
+    await run();
+    await flushAllAgentConfigs();
+    expect(fs.existsSync(path.join(outside, 'media', 'left.tmp'))).toBe(true);
+    expect(fs.existsSync(path.join(outside, 's1.jsonl'))).toBe(true);
+    expect(fs.lstatSync(folder(GONE)).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(transcriptPath(GONE))).toBe(true);
+    const saved = JSON.parse(fs.readFileSync(path.join(project, '.clubhouse', 'agents.json'), 'utf-8')) as Array<{ id: string }>;
+    expect(saved.map((agent) => agent.id)).toEqual([KEPT]);
+  });
+
   it('removing from a project that doesn\'t list the agent leaves its transcripts', async () => {
     const other = path.join(m.root, 'other');
     fs.mkdirSync(path.join(other, '.clubhouse'), { recursive: true });

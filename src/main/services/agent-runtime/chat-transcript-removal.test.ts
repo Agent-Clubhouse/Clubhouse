@@ -67,6 +67,25 @@ describe('removeAgentTranscripts', () => {
     expect((await readChatTranscript(ID)).map((e) => e.seq)).toEqual([1, 2]);
   });
 
+  it('stays removed when a session start was already queued', async () => {
+    const queued = appendChatEvent(started('s2'));
+    const removal = removeAgentTranscripts(ID);
+    await Promise.all([queued, removal]);
+    await appendChatEvent(state(2, 's2'));
+    await flushAllTranscripts();
+    expect(fs.existsSync(folder(ID))).toBe(false);
+    expect(fs.existsSync(transcriptPath(ID))).toBe(false);
+  });
+
+  it('records a session start queued right after the removal', async () => {
+    await appendChatEvent(state(1));
+    const removal = removeAgentTranscripts(ID);
+    const queued = appendChatEvent(started('s2'));
+    await Promise.all([removal, queued]);
+    expect((await readChatTranscript(ID, { sessionId: 's2' })).map((e) => e.type)).toEqual(['session_started']);
+    expect(fs.existsSync(transcriptPath(ID, 's1'))).toBe(false);
+  });
+
   it.each(['', '.', '..', '../outside', '..\\outside', 'durable_1_gone/../..', 'a/b'])('refuses the id %j and removes nothing', async (id) => {
     await appendChatEvent(state(1));
     await removeAgentTranscripts(id);

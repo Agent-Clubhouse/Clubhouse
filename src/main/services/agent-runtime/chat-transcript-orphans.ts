@@ -5,35 +5,39 @@
  *
  * - every registered project's agents, the Dispatcher's and the finished quick
  *   agents could be read, or the whole run is skipped and tried next start;
+ * - for a quick agent, the finished lists are also known to be whole;
  * - none of them lists the agent, and it isn't running;
  * - the folder is named for a durable or quick agent and holds nothing but
  *   transcript files;
- * - every folder its sessions recorded running in can be read and has an
- *   agents.json that doesn't list it. A project removed from Clubhouse keeps
- *   its agents on disk, and development builds share this profile but not the
- *   project list, so "in no registered project" alone doesn't mean gone.
+ * - every session file and the legacy log can be read to the end, and every
+ *   folder they record running in confirms it: the project there can be read
+ *   and has an agents.json that doesn't list it. A project removed from
+ *   Clubhouse keeps its agents on disk, and development builds share this
+ *   profile but not the project list, so "in no registered project" alone
+ *   doesn't mean gone.
  *
  * Anything that can't be told is kept.
  */
 
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { StringDecoder } from 'string_decoder';
 import { app } from 'electron';
 import { isMediaRef } from '../../../shared/chat';
 import { peekDurableConfigs } from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { getDispatcherFolders } from '../dispatcher/dispatcher-paths';
-import { getFinishedQuickAgents, isFinishedQuickAgentsReady } from '../finished-quick-agents-store';
+import { areFinishedQuickAgentsWhole, getFinishedQuickAgents, isFinishedQuickAgentsReady } from '../finished-quick-agents-store';
 import { appLog } from '../log-service';
 import { peekProjectsChecked } from '../project-store';
-import { chatTranscriptRoot, removeOrphanTranscripts } from './chat-transcript';
+import { chatTranscriptRoot, removeOrphanTranscripts, transcriptPath } from './chat-transcript';
 
 /** Long enough for projects to load and a window to hand over its lists. */
 const SWEEP_DELAY_MS = 3 * 60_000;
 /** The names Clubhouse gives durable and quick agents. Other folders are never touched. */
 const AGENT_FOLDER = /^(?:durable|quick)_\d+_[a-z0-9]+$/;
-/** How far into a session file to look for where it ran. */
-const HEAD_BYTES = 256 * 1024;
+/** How much of a session file is read at a time. */
+const READ_BYTES = 256 * 1024;
 /** Agent ids per log line, so a long list isn't cut short. */
 const IDS_PER_LINE = 100;
 
@@ -54,6 +58,33 @@ function errorCode(error: unknown): string | undefined {
 }
 
 /**
+ * Whether nothing is at `target`, below `from`. A link on the way that leads
+ * nowhere, or anything that can't be checked, is not nothing.
+ */
+async function isAbsent(from: string, target: string): Promise<boolean> {
+  let current = from;
+  for (const part of path.relative(from, target).split(path.sep)) {
+    current = path.join(current, part);
+    let link: boolean;
+    try {
+      link = (await fsp.lstat(current)).isSymbolicLink();
+    } catch (error) {
+      // telemetry-exempt: only a missing entry is absent.
+      return errorCode(error) === 'ENOENT';
+    }
+    if (link) {
+      try {
+        await fsp.stat(current);
+      } catch {
+        // telemetry-exempt: where it leads can't be checked.
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * The agent ids saved in a folder's agents.json; undefined when that can't be
  * told. `file` is false for a readable folder with neither it nor its backup.
  */
@@ -66,12 +97,9 @@ async function savedAgents(folder: string): Promise<{ ids: string[]; file: boole
       raw = await fsp.readFile(primary, 'utf-8');
     } catch (error) {
       if (errorCode(error) !== 'ENOENT') return undefined;
-      // A backup without its primary doesn't say who exists now.
-      try { await fsp.lstat(`${primary}.bak`); return undefined; }
-      catch (backupError) {
-        // telemetry-exempt: no backup either means the folder has no agents.
-        return errorCode(backupError) === 'ENOENT' ? { ids: [], file: false } : undefined;
-      }
+      // No agents only when neither file is there: a backup without its
+      // primary doesn't say who exists now.
+      return await isAbsent(folder, primary) && await isAbsent(folder, `${primary}.bak`) ? { ids: [], file: false } : undefined;
     }
     const rows: unknown = JSON.parse(raw);
     if (!Array.isArray(rows)) return undefined;
@@ -84,7 +112,7 @@ async function savedAgents(folder: string): Promise<{ ids: string[]; file: boole
 }
 
 /** Every agent that still exists, or why that can't be told. */
-async function existingAgents(): Promise<{ ids: Set<string> } | { reason: string; projectId?: string }> {
+async function existingAgents(): Promise<{ ids: Set<string>; quickWhole: boolean } | { reason: string; projectId?: string }> {
   const registry = await peekProjectsChecked({ strict: true });
   if (!registry.readable) return { reason: 'project list unreadable' };
   const ids = new Set<string>();
@@ -108,7 +136,7 @@ async function existingAgents(): Promise<{ ids: Set<string> } | { reason: string
   const finished = getFinishedQuickAgents();
   if (!isFinishedQuickAgentsReady()) return { reason: 'finished quick agents not loaded' };
   for (const list of Object.values(finished)) for (const record of list) ids.add(record.id);
-  return { ids };
+  return { ids, quickWhole: await areFinishedQuickAgentsWhole() };
 }
 
 /** The folder as a candidate, when it holds transcript files and nothing else. */
@@ -138,25 +166,73 @@ async function inspect(agentId: string): Promise<Candidate | undefined> {
   return candidate;
 }
 
-/** The folder a session says it ran in, from the start of its file. */
-async function sessionCwd(file: string): Promise<string | undefined> {
+/**
+ * Every folder a transcript file says it ran in, from the whole file. Undefined
+ * when that can't be proved: a line that isn't whole, or a session start
+ * without its folder. Throws when the file can't be read to its end.
+ */
+async function recordedCwds(file: string): Promise<string[] | undefined> {
+  const cwds: string[] = [];
+  const take = (line: string): boolean => {
+    if (!line.trim()) return true;
+    let event: { type?: unknown; data?: { cwd?: unknown } } | null;
+    try {
+      event = JSON.parse(line) as typeof event;
+    } catch {
+      // telemetry-exempt: a torn line may have been a session start.
+      return false;
+    }
+    if (event?.type !== 'session_started') return true;
+    if (typeof event.data?.cwd !== 'string') return false;
+    cwds.push(event.data.cwd);
+    return true;
+  };
   const handle = await fsp.open(file, 'r');
   try {
-    const buffer = Buffer.alloc(HEAD_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, HEAD_BYTES, 0);
-    for (const line of buffer.toString('utf-8', 0, bytesRead).split('\n')) {
-      if (!line.includes('"session_started"')) continue;
-      try {
-        const event = JSON.parse(line) as { type?: unknown; data?: { cwd?: unknown } };
-        if (event.type === 'session_started' && typeof event.data?.cwd === 'string') return event.data.cwd;
-      } catch {
-        // telemetry-exempt: a torn or cut-off line says nothing.
+    const buffer = Buffer.alloc(READ_BYTES);
+    const decoder = new StringDecoder('utf-8');
+    /** The pieces of a line still being read. */
+    let pieces: string[] = [];
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (!bytesRead) break;
+      const lines = decoder.write(buffer.subarray(0, bytesRead)).split('\n');
+      const rest = lines.pop()!;
+      for (const line of lines) {
+        pieces.push(line);
+        if (!take(pieces.join(''))) return undefined;
+        pieces = [];
       }
+      pieces.push(rest);
     }
-    return undefined;
+    pieces.push(decoder.end());
+    return take(pieces.join('')) ? cwds : undefined;
   } finally {
     await handle.close();
   }
+}
+
+/** Every folder the agent ran in, or undefined when that can't be proved. */
+async function ranIn(candidate: Candidate): Promise<Set<string> | undefined> {
+  const cwds = new Set<string>();
+  try {
+    for (const file of candidate.sessionFiles) {
+      const found = await recordedCwds(file);
+      if (!found?.length) return undefined;
+      for (const cwd of found) cwds.add(cwd);
+    }
+    // The log from before sessions had their own files may name other folders.
+    const legacy = transcriptPath(candidate.agentId);
+    if (!await isAbsent(chatTranscriptRoot(), legacy)) {
+      const found = (await fsp.lstat(legacy)).isFile() ? await recordedCwds(legacy) : undefined;
+      if (!found) return undefined;
+      for (const cwd of found) cwds.add(cwd);
+    }
+  } catch {
+    // telemetry-exempt: a transcript that can't be read keeps its folder.
+    return undefined;
+  }
+  return cwds.size ? cwds : undefined;
 }
 
 /**
@@ -164,26 +240,18 @@ async function sessionCwd(file: string): Promise<string | undefined> {
  * saved in the project above it; an agent without one runs in its project.
  */
 async function confirmedGone(candidate: Candidate, read: (folder: string) => ReturnType<typeof savedAgents>): Promise<boolean> {
-  const cwds = new Set<string>();
-  try {
-    for (const file of candidate.sessionFiles) {
-      const cwd = await sessionCwd(file);
-      if (cwd !== undefined) cwds.add(cwd);
-    }
-  } catch {
-    // telemetry-exempt: a session that can't be read keeps its folder.
-    return false;
-  }
-  if (!cwds.size) return false;
+  const cwds = await ranIn(candidate);
+  if (!cwds) return false;
   for (const cwd of cwds) {
     if (!path.isAbsolute(cwd)) return false;
     const project = /^(.*)[\\/]\.clubhouse[\\/]agents[\\/][^\\/]+/.exec(cwd)?.[1];
     const home = await read(project ?? cwd);
     if (!home?.file || home.ids.includes(candidate.agentId)) return false;
     // A project registered inside another agent's worktree keeps its own list.
-    if (project !== undefined) {
+    // A removed worktree has none; one that is there must be readable.
+    if (project !== undefined && !await isAbsent(project, cwd)) {
       const own = await read(cwd);
-      if (own?.ids.includes(candidate.agentId)) return false;
+      if (!own || own.ids.includes(candidate.agentId)) return false;
     }
   }
   return true;
@@ -231,13 +299,15 @@ export async function sweepOrphanChatTranscripts(): Promise<OrphanSweepResult> {
   let unconfirmed = 0;
   for (const agentId of names) {
     if (existing.ids.has(agentId) || agentRegistry.get(agentId)) continue;
+    // Only the finished lists could still name a quick agent.
+    if (!existing.quickWhole && agentId.startsWith('quick_')) { unconfirmed++; continue; }
     const candidate = await inspect(agentId);
     if (candidate && await confirmedGone(candidate, read)) orphans.push(candidate);
     else unconfirmed++;
   }
   const foundBytes = orphans.reduce((sum, orphan) => sum + orphan.bytes, 0);
   appLog('core:chat', 'info', 'Removing chat transcripts of agents that no longer exist', {
-    meta: { count: orphans.length, bytes: foundBytes, keptUnconfirmed: unconfirmed },
+    meta: { count: orphans.length, bytes: foundBytes, keptUnconfirmed: unconfirmed, ...(!existing.quickWhole && { keptQuickAgents: 'finished lists not whole' }) },
   });
   for (let start = 0; start < orphans.length; start += IDS_PER_LINE) {
     appLog('core:chat', 'info', 'Chat transcripts to remove', {

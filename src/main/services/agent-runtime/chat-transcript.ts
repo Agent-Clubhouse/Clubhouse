@@ -493,21 +493,38 @@ async function removeFromRoot(target: string, kind: 'folder' | 'file'): Promise<
 }
 
 /**
+ * Whether anything of this agent's may be removed: its id is a plain name, and
+ * its folder is an ordinary folder or isn't there. A linked folder is refused,
+ * since removing anything inside it would remove it from wherever it points.
+ * Check this before removing any of the agent's files.
+ */
+export async function isRemovableAgentFolder(agentId: string): Promise<boolean> {
+  if (!agentId || agentId === '.' || agentId === '..' || /[\\/\0]/.test(agentId)) return false;
+  try {
+    return (await fsp.lstat(sessionDir(agentId))).isDirectory();
+  } catch (error) {
+    // telemetry-exempt: no folder has nothing to protect; anything else is the caller's to report.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw error;
+  }
+}
+
+/**
  * Removes a deleted agent's transcript folder (media included) and its legacy
  * log (#4485). Waits for the agent's queued writes first, and drops any later
  * ones. Never throws: a failure is logged and the agent is still deleted.
  */
 export async function removeAgentTranscripts(agentId: string): Promise<void> {
   try {
-    if (!agentId || agentId === '.' || agentId === '..' || /[\\/\0]/.test(agentId)) {
-      appLog('core:chat', 'warn', 'Not removing chat transcripts for an agent id that isn\'t a plain name', { meta: { agentId } });
-      return;
-    }
     const dir = sessionDir(agentId);
-    removedDirs.add(dir);
-    const timer = states.get(dir)?.timer;
-    if (timer) clearTimeout(timer);
     await serialized(dir, async () => {
+      if (!await isRemovableAgentFolder(agentId)) {
+        appLog('core:chat', 'warn', 'Not removing chat transcripts: the agent id isn\'t a plain name, or its folder isn\'t an ordinary folder', { meta: { agentId } });
+        return;
+      }
+      // Set here, in the queue: only what was queued after the removal is
+      // fenced off, so a start queued before it can't lift the fence.
+      removedDirs.add(dir);
       discardState(dir);
       migrationRetryAt.delete(dir);
       const refused: string[] = [];
