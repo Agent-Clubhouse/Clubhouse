@@ -41,6 +41,7 @@ vi.mock('./annex-device-signal', () => ({ devicesChanged: vi.fn() }));
 vi.mock('./annex-settings', () => ({ getSettings: () => ({ enableClient: true }), networkEnabled: () => true }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: FPS[current] }), computeFingerprint: (k: string) => (k.startsWith('key-') ? k.slice(4) : 'nope') }));
 vi.mock('./annex-tls', () => ({
+  certificateNamesIdentity: () => true,
   certificateFingerprint: (pem: string) => pem.replace('PEM-', ''),
   sameCertificateFingerprint: (a?: string, b?: string) => !!a && a.toLowerCase() === b?.toLowerCase(),
 }));
@@ -135,6 +136,13 @@ it.each([false, true])('a phone introduction waits for both computers, including
   expect(worlds.A.peers.get(FPS.C)?.pairingId).toBe(mini.pairingId);
 });
 
+
+/** Each computer's own certificate record, in memory. */
+async function memoryCertificates(): Promise<void> {
+  const known = await import('./annex-known-certificates');
+  known.resetKnownCertificatesForTests(known.memoryKnownCertificatesForTests());
+}
+
 beforeEach(async () => {
   outbox.length = 0;
   down.clear();
@@ -144,6 +152,7 @@ beforeEach(async () => {
     vi.resetModules();
     current = n;
     w.mod = await import('./annex-network-membership');
+    await memoryCertificates();
     // As the app ends a device: its pairing goes, which records a removal unless the machine is leaving.
     w.mod.initNetworkMembership({
       connect: () => {},

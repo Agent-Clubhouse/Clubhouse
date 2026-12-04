@@ -12,6 +12,7 @@ import { app } from 'electron';
 import { annexPeerStore, isStrictPeerSnapshotRow, peerStoreIsReadOnly, resetPeerPersistenceForTests } from './annex-peer-store';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
+import { recordCertificates, resetKnownCertificatesForTests } from './annex-known-certificates';
 import { devicesChanged, type DeviceChange } from './annex-device-signal';
 import { isAnnexLoopback } from '../../shared/annex-problems';
 import { formatAddress, hostPortsWithFallback, isPrivateHost, KNOWN_HOSTS_MAX, parseTypedHost, rememberHost, withPrivateHost } from './annex-reach';
@@ -72,6 +73,30 @@ function loadPeers(): AnnexPeer[] {
   return cachedPeers;
 }
 
+/**
+ * The certificate history outlives the rows: before any save, every saved row's certificate
+ * (the ones written and the ones this save drops) is recorded durably. A row written here
+ * carries its current certificate; a dropped one keeps its own unless the saved list still
+ * has that identity. An identity under more than one spelling keeps what was recorded before.
+ * Throws, saving nothing, when the record can't be written: no pairing ends unrecorded.
+ */
+function recordCertificatesOf(next: readonly AnnexPeer[], previous: readonly AnnexPeer[]): void {
+  const group = (rows: readonly AnnexPeer[]) => {
+    const out = new Map<string, AnnexPeer[]>();
+    for (const row of rows) {
+      if (typeof row.fingerprint !== 'string') continue;
+      const key = row.fingerprint.toLowerCase();
+      out.set(key, [...(out.get(key) ?? []), row]);
+    }
+    return out;
+  };
+  const kept = group(next);
+  const dropped = group(previous.filter((row) => typeof row.fingerprint === 'string' && !kept.has(row.fingerprint.toLowerCase())));
+  const entries = [...kept, ...dropped].flatMap(([fingerprint, rows]) =>
+    rows.map((row) => ({ fingerprint, certificate: row.tlsCertificateFingerprint, replace: rows.length === 1 })));
+  if (!recordCertificates(entries)) throw new Error('certificate_record_unavailable');
+}
+
 function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', observation = false): void {
   // Internal record clones retain private ownership without adding enumerable fields.
   peers = peers.map(peer => copySavedPairing(cachedPeers?.find(old => old.fingerprint === peer.fingerprint), peer));
@@ -79,7 +104,9 @@ function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', observ
   let ended: EndedPairing[] = [];
   if (observation) store.observe(peers);
   else {
-    // An ended pairing is recorded before the file changes, so nothing bound to it can act after.
+    // Both before the file changes, and both fail closed: the certificates first (no side effects),
+    // then an ended pairing is recorded so nothing bound to it can act after.
+    recordCertificatesOf(peers, cachedPeers ?? []);
     ended = retireEndedPairings(cachedPeers ?? [], peers);
     try { store.save(peers); }
     catch (error) {
@@ -96,8 +123,19 @@ function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', observ
 
 /** Only the existing, locally confirmed Reset Annex action may replace unreadable trust. */
 export function resetPeerStore(): void {
+  // A reset ends every pairing, not the certificate history: what can be read is recorded first.
+  const cached = cachedPeers;
+  let readable: readonly AnnexPeer[] = cached ?? [];
+  if (!cached) {
+    try {
+      readable = annexPeerStore().load();
+    } catch { // telemetry-exempt: an unreadable store has no rows to record
+      readable = [];
+    }
+  }
+  recordCertificatesOf([], readable);
   // An unreadable store has no rows to name: every pairing counts as ended.
-  const ended = cachedPeers ? retireEndedPairings(cachedPeers, []) : (retireAllPairings(), []);
+  const ended = cached ? retireEndedPairings(cached, []) : (retireAllPairings(), []);
   annexPeerStore().save([], true);
   cachedPeers = [];
   devicesChanged();
@@ -632,6 +670,7 @@ export function resetForTests(): void {
   peerClients?.dispose();
   peerClients = undefined;
   bruteForceState.clear();
+  resetKnownCertificatesForTests();
 }
 
 /** Records bound to a pairing ask this file which saved pairing is current (pairing-bindings). */

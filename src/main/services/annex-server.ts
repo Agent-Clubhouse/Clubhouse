@@ -1118,7 +1118,13 @@ function dropUnconnectedPeers(now = Date.now()): void {
     mobileSessionPeers.delete(fingerprint);
     devicesChanged();
     // A member's join already went to the network when it paired: its removal goes too, so no member brings it back (#3106).
-    membership.noteLocalRemoval(fingerprint);
+    try {
+      membership.noteLocalRemoval(fingerprint);
+    } catch (err) { // telemetry-exempt: logged; the pairing is kept for the person to remove
+      // Its certificate couldn't be recorded: the pairing stays, for the person to remove.
+      appLog('core:annex', 'warn', 'Kept a pairing that never connected', { meta: { fingerprint, error: err instanceof Error ? err.message : String(err) } });
+      continue;
+    }
     if (annexPeers.removePeer(fingerprint)) {
       appLog('core:annex', 'info', 'Removed a pairing that never connected', { meta: { fingerprint } });
       broadcastToAllWindows(IPC.ANNEX.PEERS_CHANGED, annexPeers.listPeersForDisplay());

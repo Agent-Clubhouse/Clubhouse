@@ -20,6 +20,7 @@
  */
 import { randomUUID } from 'crypto';
 import { createSettingsStore } from './settings-store';
+import * as knownCertificates from './annex-known-certificates';
 import type { DisplayInput, DisplayReceipt } from './display-settings';
 import type { AnnexPeer } from '../../shared/types';
 import {
@@ -73,6 +74,35 @@ function state(): MembershipState {
   };
 }
 
+/**
+ * The saved row for an identity, whatever the case it was saved in (rows keep their
+ * original spelling). More than one spelling of the same identity is ambiguous: refused.
+ */
+function savedRowFor(fingerprint: string): { peer?: AnnexPeer; ambiguous: boolean } {
+  const fp = lower(fingerprint);
+  const spellings = annexPeers.listPeers()
+    .filter((p) => typeof p.fingerprint === 'string' && lower(p.fingerprint) === fp)
+    .map((p) => p.fingerprint);
+  if (spellings.length > 1) return { ambiguous: true };
+  return { peer: spellings.length ? annexPeers.getPeer(spellings[0]) : undefined, ambiguous: false };
+}
+
+/**
+ * Records every saved row's certificate durably, before any row can end. A saved row's
+ * certificate is current: only a local pairing sets or changes one, and a network join
+ * passed the check against this record. An identity saved under more than one spelling
+ * keeps what was recorded before. Returns false when the record couldn't be written.
+ */
+function keepSavedCertificates(): boolean {
+  const rows = new Map<string, AnnexPeer[]>();
+  for (const peer of annexPeers.listPeers()) {
+    if (typeof peer.fingerprint !== 'string') continue;
+    rows.set(lower(peer.fingerprint), [...(rows.get(lower(peer.fingerprint)) ?? []), peer]);
+  }
+  return knownCertificates.recordCertificates([...rows].flatMap(([fingerprint, peers]) =>
+    peers.map((peer) => ({ fingerprint, certificate: peer.tlsCertificateFingerprint, replace: peers.length === 1 }))));
+}
+
 /** Removals kept. A view must stay well under the protocol's limit (NETWORK_MEMBERS_MAX * 4). */
 const REMOVALS_KEPT = 200;
 
@@ -116,6 +146,9 @@ let unsubscribe: (() => void) | null = null;
 /** Starts listening on the membership channel. Called once at startup. */
 export function initNetworkMembership(h: Hooks): void {
   hooks = h;
+  // Pins saved before this record existed: recorded now, before any row can end. A failure here is
+  // retried by every removal, which refuses to end a row whose certificate isn't recorded.
+  keepSavedCertificates();
   networkChannel.setMembersProvider(currentView);
   networkChannel.setSelfPairingProvider(() => state().selfPairing);
   networkChannel.setUnknownPeerReasonProvider(unknownPeerReason);
@@ -212,7 +245,10 @@ function proves(member: NetworkMember): boolean {
   if (!member.certPem) return false;
   try {
     return lower(annexIdentity.computeFingerprint(member.publicKey)) === lower(member.fingerprint)
-      && annexTls.sameCertificateFingerprint(annexTls.certificateFingerprint(member.certPem), member.certFingerprint);
+      && annexTls.sameCertificateFingerprint(annexTls.certificateFingerprint(member.certPem), member.certFingerprint)
+      // Consistency only, not proof of possession: the transport reads identity from the CN, so a
+      // certificate naming another identity is refused. Anyone can mint one naming this identity.
+      && annexTls.certificateNamesIdentity(member.certPem, member.fingerprint);
   } catch { // telemetry-exempt: a record that can't be read doesn't prove itself
     return false;
   }
@@ -427,7 +463,12 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
   if (stale && !endsPairing(stale, member)) {
     s.removals = s.removals.filter((r) => r !== stale);
   }
-  const existing = annexPeers.getPeer(member.fingerprint);
+  const saved = savedRowFor(member.fingerprint);
+  if (saved.ambiguous) {
+    appLog('core:annex', 'warn', 'Ignored a network member saved here under more than one spelling', { meta: { fingerprint: member.fingerprint, from } });
+    return !!stale;
+  }
+  const existing = saved.peer;
   if (existing) {
     // One-to-one pairings keep working as they are until they're paired again.
     if (existing.role !== 'member') return !!stale;
@@ -463,14 +504,11 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
     const name = own && member.name !== existing.alias ? member.name : existing.alias;
     const moved = hosts.join() !== (existing.knownHosts ?? []).join() || port !== existing.mainPort
       || hosts.some((host) => hostPorts[host.toLowerCase()] !== knownPorts[host.toLowerCase()]);
-    // Paired again since with a new certificate (the pairing member checked its binding): pin the new one.
-    const repinned = adopt && !!existing.pairingId && pairingId !== existing.pairingId
-      && !annexTls.sameCertificateFingerprint(member.certFingerprint, existing.tlsCertificateFingerprint) && proves(member);
-    if (moved || announcedChanged || repinned || joinedAt !== existing.pairedAt || pairingId !== existing.pairingId || name !== existing.alias) {
+    // Network data never replaces a saved member's certificate: only a local pairing changes a pin.
+    if (moved || announcedChanged || joinedAt !== existing.pairedAt || pairingId !== existing.pairingId || name !== existing.alias) {
       annexPeers.addPeer({
         ...existing, knownHosts: hosts, hostPorts, announcedReach, pairedAt: joinedAt, alias: name, ...(port && { mainPort: port }),
         ...(pairingId && { pairingId }),
-        ...(repinned && { tlsCertificateFingerprint: member.certFingerprint, tlsCertificatePem: member.certPem }),
       });
       // Now there's somewhere to reach it (connecting to one already connected does nothing).
       if (moved && (existing.kind ?? 'desktop') === 'desktop' && port && annexSettings.getSettings().enableClient) hooks?.connect(lower(existing.fingerprint));
@@ -481,6 +519,16 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
   if (!proves(member)) {
     appLog('core:annex', 'warn', 'Ignored a network member whose record does not prove itself', { meta: { fingerprint: member.fingerprint, from } });
     return false;
+  }
+  // An identity pinned here before keeps that certificate: only a local pairing binds it to another.
+  if (knownCertificates.knownCertificatesIncomplete()) {
+    appLog('core:annex', 'warn', 'Ignored a network member: the saved device certificates could not be read', { meta: { fingerprint: member.fingerprint, from } });
+    return !!stale;
+  }
+  const known = knownCertificates.knownCertificate(member.fingerprint);
+  if (known && !annexTls.sameCertificateFingerprint(known, member.certFingerprint)) {
+    appLog('core:annex', 'warn', 'Ignored a network member whose certificate differs from the one pinned here before', { meta: { fingerprint: member.fingerprint, from } });
+    return !!stale;
   }
   annexPeers.addPeer({
     fingerprint: lower(member.fingerprint),
@@ -523,6 +571,9 @@ function applyRemoval(removal: NetworkRemoval, from: string, s: MembershipState)
       return false;
     }
   }
+  // Rows end below (this one, or every member when it names this machine): their certificates are
+  // recorded first. If that can't be written nothing changes, and the removal is applied when heard again.
+  if ((isSelf(removal.fingerprint) || peer?.role === 'member') && !keepSavedCertificates()) return false;
   s.removals = [...s.removals.filter((r) => lower(r.fingerprint) !== lower(removal.fingerprint)), removal];
   if (lower(removal.fingerprint) in removalKeys(s)) confirm(s, `remove:${lower(removal.fingerprint)}`, from);
   if (isSelf(removal.fingerprint)) {
@@ -768,6 +819,9 @@ export function noteLocalJoin(fingerprint: string): void {
  * included, before its connections are cut. Members that are off hear later.
  */
 export function noteLocalRemoval(fingerprint: string): void {
+  // Every pairing ending here passes through this first: its certificate is recorded durably,
+  // whatever its role, or the pairing isn't ended (the caller removes the row only after this).
+  if (!keepSavedCertificates()) throw new Error('Could not save the device certificates; the pairing was kept.');
   if (leaving) return;
   const peer = annexPeers.getPeer(fingerprint);
   if (peer?.role !== 'member') return;
@@ -854,4 +908,5 @@ export function resetMembershipForTests(): void {
   unsubscribe = null;
   hooks = null;
   store.save({ ...EMPTY });
+  knownCertificates.resetKnownCertificatesForTests(knownCertificates.memoryKnownCertificatesForTests());
 }
