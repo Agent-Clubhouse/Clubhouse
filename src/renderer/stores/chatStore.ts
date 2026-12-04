@@ -665,6 +665,8 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         // Effort reported without a model id (an agent with no model choice).
         // A reported effort is a chosen one; null (none reported) leaves whether it's the default as it was.
         ...(d.effort !== undefined && { effort: d.effort, ...(d.effort !== null && { effortIsDefault: false }), effortReported: true }),
+        // The CLI's handshake level (#4357); older transcripts sent it on a second session_started.
+        level: d.level ?? state.level,
         levelNames: d.levelNames ?? state.levelNames,
         mcpServers: d.mcpServers ?? state.mcpServers,
         providerSkills: d.providerSkills !== undefined

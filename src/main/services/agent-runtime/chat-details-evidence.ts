@@ -50,8 +50,9 @@ export class ChatDetailsRecorder {
       if (d.cliVersion !== undefined) set('cliVersion', text(d.cliVersion));
       if (d.model !== undefined) set('model', d.model === null ? null : text(d.model));
       if (d.capabilities) set('capabilities', { ...s.values.capabilities, ...Object.fromEntries(Object.entries(d.capabilities).filter(([k]) => ['subagents', 'usage', 'limits'].includes(k))) } as ChatDetailsValues['capabilities']);
-      if (event.type === 'session_started') set('level', event.data.level);
-      else {
+      // session_info carries the CLI's handshake level (#4357); older transcripts sent it on a second session_started.
+      set('level', d.level);
+      if (event.type === 'session_info') {
         const info = event.data;
         if (info.models) set('models', bounded('models', info.models).map((m) => ({ id: text(m.id), label: text(m.label) })));
         if (info.contextRequest !== undefined) set('contextRequest', info.contextRequest);

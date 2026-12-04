@@ -1582,6 +1582,22 @@ describe('ChatAgentRuntime', () => {
     expect(b.onEnded).toHaveBeenCalledWith('stopped', 0);
   });
 
+  it('writes one session_started per run, with the driver\'s start as session_info (#4357)', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'session_started', data: {
+      driver: driver.id, provider: 'claude-code', cwd: '/p', resumed: false, nativeSessionId: 'native-late',
+      cliVersion: '2.1.0', model: 'opus', level: 'plan', capabilities: driver.capabilities,
+    } });
+    await flush();
+    expect(transcript.filter((e) => e.type === 'session_started')).toHaveLength(1);
+    const info = transcript.filter((e) => e.type === 'session_info');
+    expect(info.map((e) => e.data)).toEqual([{ nativeSessionId: 'native-late', cliVersion: '2.1.0', model: 'opus', level: 'plan', capabilities: driver.capabilities }]);
+    expect(runtime.getNativeSessionId()).toBe('native-late');
+    await runtime.stop();
+  });
+
   it('routes a driver session_state through setState, telling listeners and writing it once (#4357)', async () => {
     const driver = new FakeChatDriver('codex_app_server', 'codex');
     const { runtime } = makeRuntime(driver);
