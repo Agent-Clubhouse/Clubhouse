@@ -5,7 +5,7 @@
 | **Status** | Draft for review (scoping/design only, no implementation). Revision 2 records the maintainer's decisions (§10.1) and adds regression-informed priorities (§12). Revision 4 (2026-10-16) follows code changes since: [#1930](https://github.com/Agent-Clubhouse/Clubhouse/pull/1930) removed the Assistant, Agent Queue and Sessions features, [#1915](https://github.com/Agent-Clubhouse/Clubhouse/pull/1915) removed the Hub plugin, and structured mode is removed in favour of native chat ([#1937](https://github.com/Agent-Clubhouse/Clubhouse/pull/1937)) ([#1916](https://github.com/Agent-Clubhouse/Clubhouse/pull/1916)). Their coverage is dropped or moved to chat; §12 keeps them as history. |
 | **Date** | 2026-10-16 |
 | **Target** | Clubhouse 0.43+ (Electron 43, Node ≥ 22) |
-| **Supersedes** | [`docs/telemetry-design/`](telemetry-design/01-overview.md) (June 2026 log-subscriber plugin design) |
+| **Supersedes** | [`telemetry-design/`](https://github.com/Agent-Clubhouse/Clubhouse/blob/3d00d9edfef89e709eadb9aa3f1a0583b05fffa6/docs/telemetry-design/01-overview.md) (June 2026 log-subscriber plugin design) |
 
 ## 0. Summary
 
@@ -26,7 +26,7 @@ How it works:
 
 The estimate is **8 PR-sized phases**, about 5,000–6,500 lines of production code plus tests. Phases 1–3 alone give a useful product: errors, startup, update, persistence integrity and session health. See §9.
 
-How this differs from the June 2026 design in `docs/telemetry-design/`:
+How this differs from the [June 2026 design](https://github.com/Agent-Clubhouse/Clubhouse/blob/3d00d9edfef89e709eadb9aa3f1a0583b05fffa6/docs/telemetry-design/01-overview.md):
 
 | June 2026 design | This spec | Why |
 |---|---|---|

@@ -241,6 +241,7 @@ import {
 import { listStartRequests, START_REQUEST_TTL_MS, _resetStartRequestsForTesting } from '../../helper-start-requests';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
+import { hasActiveHelpers } from '../../helper-activity';
 import { setHelperStartFields as agentConfigSetStartFields } from '../../agent-config';
 import { _resetProviderQuotaForTesting, noteProviderFailure } from '../../provider-quota';
 import { _resetHelperRoutingForTesting } from '../../helper-routing';
@@ -1967,9 +1968,12 @@ describe('sleep_helper and wake_helper', () => {
     creation.ready('helper_h');
     await vi.waitFor(() => expect(mockSpawnAgent).toHaveBeenCalled());
     expect(parse(await callTool('orch', 'wake_helper', { helper: 'h', message: 'x' }))).toMatchObject({ status: 'starting', messageDelivered: false });
+    // A starting helper keeps its orchestrator from idle-sleeping (#4356).
+    expect(hasActiveHelpers('orch')).toBe(true);
     release();
     await _settleHelperStartsForTesting();
     expect(mockSpawnAgent).toHaveBeenCalledTimes(1);
+    expect(hasActiveHelpers('orch')).toBe(false);
   });
 
   it('delivers a pending task on wake and clears it', async () => {

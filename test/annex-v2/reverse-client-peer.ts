@@ -123,7 +123,7 @@ export async function createClientPeer(alias: string) {
   async function dispatch(principal: AnnexPrincipal, request: Pick<ControlHttpRequest, 'method' | 'path'>, bytes?: Buffer): Promise<control.DispatchResult> {
     const body: unknown = bytes?.length ? JSON.parse(bytes.toString()) : undefined;
     received.push({ path: request.path, caller: principal.fingerprint, via: principal.via, body });
-    if (request.path === '/api/v1/status') return json({ alias });
+    if (request.path === '/api/v1/identity') return json({ alias });
     // This synthetic peer models an authenticated legacy host, not a failed probe.
     if (request.path === '/api/v1/operations/capabilities') return json({ error: 'not_found' }, 404);
     if (request.path === '/api/v1/mobile/capabilities') return json({ epoch: 'fixture-epoch' });
@@ -229,7 +229,7 @@ export async function createClientPeer(alias: string) {
       };
     },
     async lowLevel() {
-      const answer = await control.request(remote!.fingerprint, { method: 'GET', path: '/api/v1/status' });
+      const answer = await control.request(remote!.fingerprint, { method: 'GET', path: '/api/v1/identity' });
       const frame = await vi.waitFor(() => {
         const event = state.events.find(({ channel, payload }) => channel === 'annex-client:satellite-event'
           && typeof payload === 'object' && payload !== null && 'satelliteId' in payload && payload.satelliteId === remote!.fingerprint

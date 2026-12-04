@@ -1,4 +1,5 @@
 import type { ChatImage } from '../../../shared/chat';
+import { tokenCount } from '../../../shared/provider-usage';
 import { reportedSkillNames } from '../../../shared/chat/provider-skills';
 import { reportedMcpToolNames } from '../../../shared/chat/provider-inventory';
 import type { ClaudeBackgroundTask, ClaudeChatEvent, ClaudeChatEventBody, ClaudeCommand, ClaudePermissionUpdate, ClaudeUsage } from './events';
@@ -20,10 +21,10 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 function toUsage(v: unknown): ClaudeUsage | undefined {
   if (!isObj(v)) return undefined;
   return {
-    inputTokens: num(v.input_tokens) ?? 0,
-    outputTokens: num(v.output_tokens) ?? 0,
-    cacheReadInputTokens: num(v.cache_read_input_tokens) ?? 0,
-    cacheCreationInputTokens: num(v.cache_creation_input_tokens) ?? 0,
+    inputTokens: tokenCount(v.input_tokens) ?? 0,
+    outputTokens: tokenCount(v.output_tokens) ?? 0,
+    cacheReadInputTokens: tokenCount(v.cache_read_input_tokens) ?? 0,
+    cacheCreationInputTokens: tokenCount(v.cache_creation_input_tokens) ?? 0,
   };
 }
 

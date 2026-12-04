@@ -62,7 +62,7 @@ describe('reverse direct-dial policy calibration', () => {
     ];
     for (const form of forms) expect(await socketError(form)).toMatchObject({ code: 'ERR_REVERSE_DIAL_BLOCKED' });
     await expect(new Promise((resolve, reject) => {
-      const request = https.get(`https://127.0.0.1:${target.port}/api/v1/status`, resolve);
+      const request = https.get(`https://127.0.0.1:${target.port}/api/v1/identity`, resolve);
       request.once('error', reject);
     })).rejects.toMatchObject({ code: 'ERR_REVERSE_DIAL_BLOCKED' });
     await expect(new Promise((resolve, reject) => {

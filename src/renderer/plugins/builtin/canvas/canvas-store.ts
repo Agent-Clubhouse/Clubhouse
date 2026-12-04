@@ -5,7 +5,9 @@ import { generateCanvasName } from '../../../../shared/name-generator';
 import { rendererLog } from '../../renderer-logger';
 import type { CanvasView, CanvasViewType, CanvasInstance, CanvasInstanceData, AgentCanvasView, ZoneCanvasView, Position, Size, Viewport } from './canvas-types';
 import type { CanvasWidgetMetadata, CanvasWidgetFilter, CanvasWidgetHandle } from '../../../../shared/plugin-types';
-import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
+import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
+import { MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
+import { connectionKey, connectionKeysForViews, findBindingsForView } from './canvas-bindings';
 import { generateZoneWireId, type ZoneWireDefinition } from './zone-wire-store';
 import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { persist } from '../../../telemetry/persist';
@@ -43,7 +45,7 @@ import { removeGroupProjectCanvasReferences } from '../../../../shared/group-pro
 
 // Only explicit permanent deletion owns session cleanup. Switching canvases,
 // reparenting, snapshot replacement and component unmount must retain shells.
-// Canvas deletion currently has no undo window.
+// Undoing a canvas deletion restores the board, not these sessions.
 function closeRemovedTerminal(view: CanvasView, projectId?: string): void {
   if (view.type !== 'plugin' || view.pluginWidgetType !== 'plugin:terminal:shell') return;
   const ownerProjectId = (view.metadata.projectId as string | undefined) ?? projectId;
@@ -127,6 +129,17 @@ export interface CanvasState {
   /** Load existing canvases from storage (if not loaded), insert a new canvas, and persist immediately. */
   loadAndInsertCanvas: (canvas: CanvasInstance, storage: ScopedStorage) => Promise<void>;
   removeCanvas: (canvasId: string) => void;
+  /**
+   * Delete a canvas with everything on it: unbind the live connections of its
+   * cards, remove their saved connection definitions, close its terminals and
+   * drop it. Both the local tab bar and a forwarded removeCanvas mutation use
+   * this, so the two paths can't differ. Returns what Undo needs to put it back.
+   */
+  removeCanvasAndConnections: (canvasId: string) => DeletedCanvas | undefined;
+  /** What removeCanvasAndConnections would take away, without changing anything: the copy saved before a deletion. */
+  snapshotDeletedCanvas: (canvasId: string) => DeletedCanvas | undefined;
+  /** Put a deleted canvas back with its id, views, viewport and connection definitions. */
+  restoreDeletedCanvas: (deleted: DeletedCanvas) => boolean;
   renameCanvas: (canvasId: string, name: string) => void;
   setActiveCanvas: (canvasId: string) => void;
   removeDeletedGroupProject: (id: string) => void;
@@ -188,6 +201,14 @@ export interface CanvasState {
   viewport: Viewport;
   zoomedViewId: string | null;
   selectedViewId: string | null;
+}
+
+/** A deleted canvas as Undo restores it. Terminal sessions are not part of it. */
+export interface DeletedCanvas {
+  canvas: CanvasInstance;
+  /** Its position in the tab strip when it was deleted. */
+  index: number;
+  wireDefinitions: McpBindingEntry[];
 }
 
 // ── Storage keys ─────────────────────────────────────────────────────
@@ -1138,6 +1159,52 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       const filtered = canvases.filter((c) => c.id !== canvasId);
       const newActive = activeCanvasId === canvasId ? filtered[0].id : activeCanvasId;
       set({ canvases: filtered, activeCanvasId: newActive, ...syncDerivedState(filtered, newActive) });
+    },
+
+    snapshotDeletedCanvas: (canvasId) => {
+      const state = get();
+      const index = state.canvases.findIndex((c) => c.id === canvasId);
+      if (index < 0) return undefined;
+      const canvas = state.canvases[index];
+      // Saved definitions of these cards, bound or not (a sleeping agent has none bound).
+      const keys = connectionKeysForViews(canvas.views, state.wireDefinitions);
+      const wireDefinitions = state.wireDefinitions.filter((w) => keys.has(connectionKey(w)));
+      return { canvas: { ...structuredClone(canvas), selectedViewId: null }, index, wireDefinitions: structuredClone(wireDefinitions) };
+    },
+
+    removeCanvasAndConnections: (canvasId) => {
+      const deleted = get().snapshotDeletedCanvas(canvasId);
+      if (!deleted) return undefined;
+      const { bindings, unbind } = useMcpBindingStore.getState();
+      const unbound = new Set<string>();
+      for (const view of get().canvases[deleted.index].views) {
+        for (const b of findBindingsForView(view, bindings)) {
+          if (unbound.has(connectionKey(b))) continue;
+          unbound.add(connectionKey(b));
+          // Cleanup, not a wire deletion: main keeps helper wires (#2225).
+          void unbind(b.agentId, b.targetId, MCP_UNBIND_CANVAS_CLEANUP);
+        }
+      }
+      const removed = new Set([...unbound, ...deleted.wireDefinitions.map(connectionKey)]);
+      const state = get();
+      if (state.wireDefinitions.some((w) => removed.has(connectionKey(w)))) {
+        set({ wireDefinitions: state.wireDefinitions.filter((w) => !removed.has(connectionKey(w))) });
+      }
+      get().removeCanvas(canvasId);
+      return deleted;
+    },
+
+    restoreDeletedCanvas: (deleted) => {
+      const state = get();
+      if (state.canvases.some((c) => c.id === deleted.canvas.id)) return false;
+      const canvases = [...state.canvases];
+      canvases.splice(Math.min(Math.max(deleted.index, 0), canvases.length), 0, structuredClone(deleted.canvas));
+      const present = new Set(state.wireDefinitions.map(connectionKey));
+      const wireDefinitions = [...state.wireDefinitions,
+        ...deleted.wireDefinitions.filter((w) => !present.has(connectionKey(w))).map((w) => structuredClone(w))];
+      // The wire reconciler binds the restored definitions again.
+      set({ canvases, wireDefinitions, activeCanvasId: deleted.canvas.id, ...syncDerivedState(canvases, deleted.canvas.id) });
+      return true;
     },
 
     renameCanvas: (canvasId, name) => {

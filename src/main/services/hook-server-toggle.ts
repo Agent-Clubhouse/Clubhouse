@@ -101,13 +101,6 @@ export async function applyDisabledForOrchestrator(orchestratorId: string): Prom
     meta: { orchestrator: orchestratorId, affectedAgentIds, agentCount: affectedAgentIds.length },
   });
 
-  if (affectedAgentIds.length > 0) {
-    broadcastToAllWindows(IPC.HOOK_SERVER.AGENTS_NEED_RESTART, {
-      reason: 'disabled',
-      agentIds: affectedAgentIds,
-    });
-  }
-
   return affectedAgentIds;
 }
 
@@ -253,13 +246,6 @@ export async function applyEnabledForOrchestrator(orchestratorId: string): Promi
   appLog(NS, 'info', 'Hook server enabled for orchestrator — agents re-injected with hooks', {
     meta: { orchestrator: orchestratorId, affectedAgentIds, agentCount: affectedAgentIds.length },
   });
-
-  if (affectedAgentIds.length > 0) {
-    broadcastToAllWindows(IPC.HOOK_SERVER.AGENTS_NEED_RESTART, {
-      reason: 'enabled',
-      agentIds: affectedAgentIds,
-    });
-  }
 
   return affectedAgentIds;
 }

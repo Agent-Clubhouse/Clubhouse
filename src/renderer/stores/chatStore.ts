@@ -14,6 +14,7 @@ import { isContextRequest, type ContextRequest } from '../../shared/chat/context
  */
 
 import type { ContextLimits } from '../../shared/context-window';
+import { addTokenUsage } from '../../shared/provider-usage';
 import { readProviderSkills, type ChatProviderSkills } from '../../shared/chat/provider-skills';
 import { useMemo } from 'react';
 import { localizeRemoteEvent, readRemoteTranscript, remoteChat, remoteChatTarget, type RemoteChatMeta } from './remoteChatBackend';
@@ -454,10 +455,7 @@ function startSession(state: ChatViewState, event: ChatEvent): ChatViewState {
 export const totalOf = (t: TokenUsage): number => t.total ?? (t.input ?? 0) + (t.output ?? 0);
 
 function addTokens(a: TokenUsage | null, b: TokenUsage): TokenUsage {
-  const out: TokenUsage = { ...(a ?? {}) };
-  for (const key of ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'] as const) {
-    if (b[key] !== undefined) out[key] = (out[key] ?? 0) + b[key];
-  }
+  const out: TokenUsage = { ...(a ?? {}), ...addTokenUsage(a ?? {}, b) };
   // A turn without a total still counts toward it.
   out.total = (a ? totalOf(a) : 0) + totalOf(b);
   return out;
