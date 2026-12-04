@@ -3,11 +3,12 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import type { DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
+import type { DurableAgentConfig, DurableConfigUpdates, AnnexPeer } from '../../../shared/types';
 
 const chatStarting = vi.hoisted(() => new Set<string>());
 const h = vi.hoisted(() => ({
   federation: true,
+  peers: [] as AnnexPeer[],
   baseDir: '',
   experimental: {} as Record<string, boolean>,
   newLayout: true,
@@ -29,6 +30,7 @@ vi.mock('fs/promises', async (original) => ({ ...await original<typeof fsp>() })
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 vi.mock('../annex-settings', () => ({ networkEnabled: () => h.federation }));
+vi.mock('../annex-peers', async original => ({ ...await original<typeof import('../annex-peers')>(), listPeers: () => h.peers }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../experimental-settings', () => ({ getSettings: () => h.experimental, isGraduatedFeatureOn: (key: string) => h.experimental[key] !== false }));
@@ -168,6 +170,7 @@ const settle = () => svc._whenIdleForTesting();
 beforeEach(async () => {
   h.baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-test-'));
   h.federation = true;
+  h.peers = [];
   h.experimental = {};
   h.newLayout = true;
   h.detection = Promise.resolve();
@@ -224,6 +227,7 @@ afterEach(async () => {
 describe('gating', () => {
   it.each(['claude-code', 'codex-cli', 'copilot-cli'])('launch and restore leave %s provider APIs untouched with federation on', async (provider) => {
     h.federation = true;
+    h.peers = [{ fingerprint: 'member-desktop', alias: 'Other computer', role: 'member', kind: 'desktop' } as AnnexPeer];
     h.enabledProviders = [provider];
     const driver = { start: vi.fn(), resume: vi.fn(), listModels: vi.fn(), metadata: vi.fn() };
     vi.mocked(agentSystem.spawnAgent).mockImplementationOnce(async () => { await driver.start(); });

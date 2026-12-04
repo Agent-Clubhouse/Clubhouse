@@ -31,8 +31,8 @@ function originOf(callerId: string, machine: string): { name: string; machineNam
 }
 
 /**
- * Why this computer's Dispatcher can't run a call for another computer right now (#4011): off is for a person
- * to change here; asleep is woken with its wake_agent tool, as locally. Neither wakes or enables anything.
+ * Existing not-ready replies (#4011). Off requires a person to enable it. Admitted remote demand attempts
+ * a lazy wake first; asleep remains the fallback when preflight refuses, startup fails or registration retires.
  */
 export const DISPATCHER_OFF_TEXT = 'That computer\'s Dispatcher is off. A person turns it on there. Nothing ran.';
 export const DISPATCHER_ASLEEP_TEXT = 'That computer\'s Dispatcher is asleep. Wake it with its wake_agent tool, which works across computers, then call again. Nothing ran.';
@@ -174,6 +174,7 @@ async function runManagement(targetId: string, tool: string, args: Record<string
         const exact = wires.filter(b => b.targetId === ref);
         const matches = exact.length ? exact : wires.filter(b => b.label === ref || b.targetName === ref);
         const { agent: _agent, ...toolArgs } = local;
+        // Mirrors runOwnControl's denied set: provider controls also require sleep_agent to be enabled.
         if (ref && matches.length === 1 && !matches[0].disabledTools?.includes('sleep_agent')
           && !Object.entries(toolArgs).some(([key, value]) => !Object.prototype.hasOwnProperty.call(own.args, key) || typeof value !== own.args[key] || (typeof value === 'string' && !value))
           && !own.required.some(key => toolArgs[key] === undefined)) {
