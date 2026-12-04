@@ -1927,6 +1927,33 @@ Grant rows carry the host's complete `importReview`, `agentReview` and any addit
 
 Recipient-side Ask first uses `authorizeRemoteGrant(input)` in `remote-grant-approval.ts`. Inputs are the authenticated `callerAddress` and `machine`, recipient `{agentId, projectPath}` (or both `__app__`), `action`, host-resolved concrete `target`, `toolName`, exact `args`, review `details`, and `assertAuthorized()`. An optional `requestId` identifies an exact retry. It returns `allow`, `needs_approval` with request ID/expiry, or `refused` with code/reason immediately, without awaiting a human. Callers keep the exact operation pending and retry after the ordinary human answer. Existing host grants stay authoritative and one-shot approvals retain their exact context. RemoteCreateRequest carries an author set by main: person only at the human IPC boundary, or agent with its caller address at the MCP boundary. A person's request uses the normal host create path without extra consent. An agent request uses the destination host's grants and ordinary Ask first through authorizeRemoteGrant. An older request with no author retains the host approval, including when the Dispatcher is off. Pending quotas are per authenticated caller, separately from app-owned UI placement.
 
+### Received files and previews
+
+`GET /api/v1/mobile/capabilities` advertises `receivedArtifacts: {version:1, enabled:boolean, listPath:"/api/v1/mobile/artifacts", contentPath:"/api/v1/mobile/artifacts/{id}/content", previewStagingMaxBytes:67108864}`. Use the feature only when version 1 is advertised and `enabled` is true; an absent capability is unavailable. The 64 MiB staging limit is `RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes`. ZIP listing support is separately advertised as `richContent.zipListing: {version:1, caps}`.
+
+Both routes require an authorized pinned mobile client certificate, take no query parameters, recheck authority before publishing, and return `Cache-Control: no-store`:
+
+- `GET /api/v1/mobile/artifacts` returns `{version:1, artifacts:[{id,name,size,reportedType,state,expiresAt,previewAvailable,previewUnavailableReason?}]}`. The ID is an opaque UUID, `expiresAt` is Unix epoch milliseconds, and `state` is `offered`, `transferring` or `verified`. The list is the host's visible received inbox, not an agent or conversation list. It contains no host path, pairing owner, source credential or destination.
+- `GET /api/v1/mobile/artifacts/{id}/content` returns a preview of a verified private stage, or metadata for an over-cap offer. It does not start a transfer or select a destination. An explicit human Preview click on the desktop prepares an eligible stage; there is no phone preparation request. `previewAvailable` is true only for a complete verified stage. An unstaged eligible offer gets `previewUnavailableReason:"not_staged"` in the list and 409 `artifact_not_ready` on content. An offer over 64 MiB gets `preview_staging_limit` and a content body with `kind:"other"`, `tooLarge:true`, `name`, `size` and `reportedType`; it has no `mimeType` or `typeMismatch` assertion.
+
+An inspected content response has `{kind,name,size,reportedType,typeMismatch}` and kind-specific fields: `text`, `mimeType` and `truncated` for text; `mimeType` and whole-file `base64` for image or PDF; or metadata only for `other`. `previewUnavailableReason` can also be `binary_preview_limit` or `html_preview_unavailable`. Text is capped at 512 KiB; image and PDF bytes at 8 MiB, with no partial base64, and images at 67,108,864 pixels. HTML is returned as inert text. `reportedType` is the sender's coarse type; inspected kind and MIME come from the staged bytes, and `typeMismatch` reports a disagreement with a specific claim or recognized filename suffix.
+
+A ZIP preview returns `{kind:"zip",name,size,mimeType:"application/zip",reportedType,typeMismatch,entries,entryCount,truncated,caps}`. Each entry is `{name,compressedSize,uncompressedSize,isDirectory}`. Names are literal display text, not paths to extract or execute. `entryCount` is the verified total and `entries` contains at most `caps.maxEntries` (1,000); `truncated` marks omitted entries. The advertised caps also bound directory records, name bytes, central-directory bytes, total uncompressed size and compression ratio. See [the received-artifact contract](contracts/received-artifact-previews-v1.md) for their values and parsing rules.
+
+Refusals are JSON bodies without artifact data:
+
+| HTTP | Body | Meaning |
+|---|---|---|
+| 400 | `{error:"invalid_query"}` | Invalid artifact ID or any query parameter. |
+| 403 | `{error:"client_certificate_required"}` or `{error:"authorization_revoked"}` | Missing or retired client authority. |
+| 404 | `{error:"artifact_unavailable"}` | Feature disabled, or artifact missing, expired, declined, cancelled, saved, invisible or no longer owned by the original sender. |
+| 409 | `{error:"artifact_not_ready"}` | No complete verified stage. |
+| 422 | `{error:"zip_preview_unavailable",reason}` | ZIP refusal: `malformed`, `bounds_exceeded`, `zip64_unsupported`, `encrypted` or `unsupported_encoding`; no partial entries. |
+| 429 | `{error:"preview_busy"}` | Preview read capacity is full. |
+| 503 | `{error:"content_unavailable"}` | The stage cannot be read safely. |
+
+Unlike `fileAttachments` below, this is a host received-artifact inbox backed by a private verified preview stage, with no agent or chat-session association. `fileAttachments` refers to a captured version of a mutable file sent in a particular agent chat; it is not a retained received copy. Neither contract grants a Save or destination action. Examples are in `test/fixtures/annex-mobile/received-artifact-previews-v1.json`; phone adoption and runtime acceptance are separate.
+
 ### Sent file attachment references (#3716)
 
 `capabilities.fileAttachments.version: 1` advertises a read-only sent-file contract.
