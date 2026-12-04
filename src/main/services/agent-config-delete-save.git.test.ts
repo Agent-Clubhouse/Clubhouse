@@ -116,9 +116,10 @@ beforeEach(() => {
   fs.cpSync(seed, project, { recursive: true });
   wt = path.join(project, '.clubhouse', 'agents', NAME);
   git(['worktree', 'add', '-q', '-b', `${NAME}/standby`, wt, 'main']);
+  // The shape a current agent is created with: Clubhouse made the branch, at main.
   const agent: DurableAgentConfig = {
     id: AGENT_ID, name: NAME, color: 'blue', createdAt: '2026-12-04T00:00:00.000Z',
-    worktreePath: wt, branch: `${NAME}/standby`,
+    worktreePath: wt, branch: `${NAME}/standby`, branchOwned: true, branchStartSha: git(['rev-parse', 'main']),
   };
   fs.writeFileSync(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([agent], null, 2));
 });
@@ -135,12 +136,13 @@ describe.each(MODES)('$mode against a real repository (#4348)', ({ run, branch }
     fs.writeFileSync(hook, '#!/bin/sh\necho "lint failed" >&2\nexit 1\n');
     fs.chmodSync(hook, 0o755);
     writeWork();
-    const before = revOrNull(branch);
+    const main = revOrNull('main');
 
     const result = await run(project, AGENT_ID);
 
     await expectKept(result, /Couldn't commit the agent's changes: [\s\S]*lint failed/);
-    expect(revOrNull(branch)).toBe(before);
+    // No commit was made: the branch (the cleanup branch, once created) is still at main.
+    expect(revOrNull(branch)).toBe(main);
   });
 
   it('keeps the agent and worktree when no committer identity is configured', async () => {
@@ -202,6 +204,7 @@ describe.each(MODES)('$mode against a real repository (#4348)', ({ run, branch }
     expect(result.message).not.toMatch(/no remote|failed/);
     expect(fs.existsSync(wt)).toBe(false);
     expect(agentRow()).toBeUndefined();
+    // The commit moved the branch, so it is kept, and the remote has the same commit.
     const tip = revOrNull(branch);
     expect(tip).not.toBeNull();
     expect(git(['show', `${tip}:work.txt`]).trim()).toBe('unsaved work');
