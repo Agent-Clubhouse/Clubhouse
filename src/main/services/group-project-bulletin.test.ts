@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   app: {
@@ -48,11 +48,27 @@ import {
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 
+/**
+ * Since filters compare millisecond timestamps strictly (`timestamp > since`).
+ * A real short sleep can leave the "new" post in the cutoff's millisecond, so
+ * these tests fake only Date (the board's flush timer stays real) and step it.
+ */
+function pinClock(): void {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+}
+function advanceClock(ms = 1000): void {
+  vi.setSystemTime(Date.now() + ms);
+}
+
 describe('BulletinBoard', () => {
   beforeEach(() => {
     store.clear();
     _resetAllBoardsForTesting();
     vi.mocked(fsp.rm).mockClear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('posts a message and returns it', async () => {
@@ -89,12 +105,12 @@ describe('BulletinBoard', () => {
   });
 
   it('digest filters by since timestamp', async () => {
+    pinClock();
     const board = getBulletinBoard('gp_test');
     await board.postMessage('a', 'topic', 'old');
 
     const cutoff = new Date().toISOString();
-    // Small delay to ensure different timestamp
-    await new Promise(r => setTimeout(r, 5));
+    advanceClock();
     await board.postMessage('b', 'topic', 'new');
 
     const digest = await board.getDigest(cutoff);
@@ -104,12 +120,13 @@ describe('BulletinBoard', () => {
   });
 
   it('digest accepts a per-topic since map', async () => {
+    pinClock();
     const board = getBulletinBoard('gp_test');
     await board.postMessage('a', 'read-topic', 'old');
     await board.postMessage('a', 'unread-topic', 'old');
 
     const cutoff = new Date().toISOString();
-    await new Promise(r => setTimeout(r, 5));
+    advanceClock();
     await board.postMessage('b', 'read-topic', 'new');
     await board.postMessage('b', 'unread-topic', 'new');
 
@@ -179,10 +196,11 @@ describe('BulletinBoard', () => {
   });
 
   it('getTopicMessages respects since filter', async () => {
+    pinClock();
     const board = getBulletinBoard('gp_test');
     await board.postMessage('a', 'topic', 'old');
     const cutoff = new Date().toISOString();
-    await new Promise(r => setTimeout(r, 5));
+    advanceClock();
     await board.postMessage('b', 'topic', 'new');
 
     const messages = await board.getTopicMessages('topic', cutoff);
@@ -678,11 +696,12 @@ describe('BulletinBoard', () => {
     });
 
     it('combines since and channels filters', async () => {
+      pinClock();
       const board = getBulletinBoard('gp_filter_since');
       await board.postMessage('a', 'general', 'old-g');
       await board.postMessage('a', 'control', 'old-c');
       const cutoff = new Date().toISOString();
-      await new Promise(r => setTimeout(r, 2));
+      advanceClock();
       await board.postMessage('a', 'general', 'new-g');
       await board.postMessage('a', 'control', 'new-c');
 

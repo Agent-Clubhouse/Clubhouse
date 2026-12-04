@@ -18,6 +18,7 @@ vi.mock('../services/file-service', () => ({
   readBinary: vi.fn(async () => 'base64data'),
   mkdir: vi.fn(),
   deleteFile: vi.fn(),
+  trash: vi.fn(),
   rename: vi.fn(),
   copy: vi.fn(),
   stat: vi.fn(async () => ({ size: 100, isFile: true })),
@@ -76,7 +77,7 @@ describe('file-handlers', () => {
   it('registers all file IPC handlers', () => {
     const expectedChannels = [
       IPC.FILE.READ_TREE, IPC.FILE.READ, IPC.FILE.WRITE, IPC.FILE.READ_BINARY,
-      IPC.FILE.SHOW_IN_FOLDER, IPC.FILE.MKDIR, IPC.FILE.DELETE,
+      IPC.FILE.SHOW_IN_FOLDER, IPC.FILE.MKDIR, IPC.FILE.DELETE, IPC.FILE.TRASH,
       IPC.FILE.RENAME, IPC.FILE.COPY, IPC.FILE.STAT, IPC.FILE.OPEN_IN_EDITOR,
     ];
     for (const channel of expectedChannels) {
@@ -204,6 +205,24 @@ describe('file-handlers', () => {
     expect(fileService.deleteFile).toHaveBeenCalledWith('/project/file.ts');
   });
 
+  it('TRASH moves the item to the Trash and never deletes it (#4513)', async () => {
+    const handler = handlers.get(IPC.FILE.TRASH)!;
+    await handler({}, '/project/src');
+    expect(assertAllowedPath).toHaveBeenCalledWith('/project/src', { linkItself: true });
+    expect(fileService.trash).toHaveBeenCalledWith('/project/src');
+    expect(fileService.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('TRASH checks the path before touching it, and reports a refusal without deleting', async () => {
+    const handler = handlers.get(IPC.FILE.TRASH)!;
+    vi.mocked(assertAllowedPath).mockRejectedValueOnce(new Error('denied'));
+    await expect(handler({}, '/etc/passwd')).rejects.toThrow('denied');
+    expect(fileService.trash).not.toHaveBeenCalled();
+    vi.mocked(fileService.trash).mockRejectedValueOnce(new Error('no trash here'));
+    await expect(handler({}, '/project/a.ts')).rejects.toThrow(/to the Trash/);
+    expect(fileService.deleteFile).not.toHaveBeenCalled();
+  });
+
   it('RENAME delegates to fileService.rename', async () => {
     const handler = handlers.get(IPC.FILE.RENAME)!;
     await handler({}, '/old/path.ts', '/new/path.ts');
@@ -282,6 +301,7 @@ describe('file-handlers', () => {
         { channel: IPC.FILE.SHOW_IN_FOLDER, args: ['/project/file.ts'] },
         { channel: IPC.FILE.MKDIR, args: ['/project/dir'] },
         { channel: IPC.FILE.DELETE, args: ['/project/file.ts'] },
+        { channel: IPC.FILE.TRASH, args: ['/project/file.ts'] },
         { channel: IPC.FILE.STAT, args: ['/project/file.ts'] },
         { channel: IPC.FILE.OPEN_IN_EDITOR, args: ['/project/file.ts'] },
       ];
@@ -291,7 +311,7 @@ describe('file-handlers', () => {
         const handler = handlers.get(channel)!;
         await handler({}, ...args);
         // A delete acts on a link itself, so it is judged where it sits (#3177).
-        if (channel === IPC.FILE.DELETE) expect(assertAllowedPath).toHaveBeenCalledWith(args[0], { linkItself: true });
+        if (channel === IPC.FILE.DELETE || channel === IPC.FILE.TRASH) expect(assertAllowedPath).toHaveBeenCalledWith(args[0], { linkItself: true });
         else expect(assertAllowedPath).toHaveBeenCalledWith(args[0]);
       }
     });

@@ -1,4 +1,5 @@
-import { finishHumanGroupRoleChange, type HumanGroupRolesView, type HumanGroupRoleOutcome, type HumanGroupRoleChange } from '../shared/human-group-roles';
+
+import { finishHumanGroupRoleChange, type HumanGroupRolesView, type HumanGroupRoleChange } from '../shared/human-group-roles';
 import type { LocalGroupDeleteView, LocalGroupDeleteChange, GroupDeleteAdmission, GroupDeleteReceipt } from '../shared/remote-group-delete';
 import type { GroupScopeApplyAdmission, GroupScopeApplyReceipt, LocalGroupScopeApplyView, LocalGroupScopeApplyChange } from '../shared/remote-group-scope-apply';
 import type { GroupScopeTarget } from '../shared/remote-group-scope';
@@ -101,8 +102,6 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_DELETE, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
   remoteDeleteOutcome: (host: string, target: GroupScopeTarget, operation: string): Promise<GroupDeleteReceipt> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_DELETE, host, 'status', { target, operation }),
-  getMessage: (projectId: string, messageId: string): Promise<unknown> =>
-    ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_MESSAGE, projectId, messageId),
   injectMessage: (agentId: string, message: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.INJECT_MESSAGE, agentId, message),
   listMembers: (projectId: string): Promise<GroupProjectMembershipView> =>
@@ -115,8 +114,6 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.ANSWER_AUTO_JOIN_OFFER, projectId, accept),
   getRoles: (projectId: string): Promise<HumanGroupRolesView> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_ROLES, projectId),
-  getRoleOutcome: (projectId: string, operation: string): Promise<HumanGroupRoleOutcome> =>
-    ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_ROLE_OUTCOME, projectId, operation),
   setRole: (projectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off', revision: string): Promise<HumanGroupRolesView> => {
     const change: HumanGroupRoleChange = { version: 1, operation: crypto.randomUUID(), groupProjectId: projectId, agentId, role, mode, revision };
     return finishHumanGroupRoleChange(change, () => ipcRenderer.invoke(IPC.GROUP_PROJECT.SET_ROLE, change),

@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 import type { DurableAgentConfig } from '../../../../shared/types';
 import type { ChatEvent } from '../../../../shared/chat';
+import { getGitInfo } from '../../git-service';
 
 const satellites = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock('../../annex-client', () => ({ getSatellites: () => satellites }));
@@ -251,6 +252,14 @@ describe('dispatcher gate', () => {
 // ── list_agents ─────────────────────────────────────────────────────
 
 describe('list_agents', () => {
+  it('keeps the saved branch when the live Git read reports uncertainty', async () => {
+    await runDispatcher();
+    addAgent(PROJECT_A, { id: 'lead-a', name: 'Lead A', branch: 'saved/branch' });
+    policies.set('lead-a', policy({ connectToDispatcher: true }));
+    vi.mocked(getGitInfo).mockResolvedValueOnce({ hasGit: true, branch: 'unconfirmed', statusError: 'timeout', status: [], log: [], branches: [], ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false });
+    const rows = parse(await callTool('dispatcher', 'list_agents', {})).agents as Array<Record<string, unknown>>;
+    expect(rows.find(row => row.id === 'lead-a')).toHaveProperty('branch', 'saved/branch');
+  });
   it('includes a running unconnected quick agent', async () => {
     await runDispatcher();
     runAgent('quick', PROJECT_B);

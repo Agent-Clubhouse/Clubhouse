@@ -8,7 +8,6 @@ import { project } from './project';
 import { agent } from './agent';
 import { git } from './git';
 import { agentSettings } from './agentSettings';
-import { skillBundle } from './skillBundle';
 import { managedAgents } from './managedAgents';
 import { legacyDefaults } from './legacyDefaults';
 import { file } from './file';
@@ -62,7 +61,6 @@ export const api = {
   ...agent,
   ...git,
   ...agentSettings,
-  ...skillBundle,
   ...managedAgents,
   ...legacyDefaults,
   ...file,

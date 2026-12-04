@@ -255,7 +255,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
-    {"file":"src/shared/provider-usage.ts","sha256":"22eee12d336bf78882f2b427df866e0b14382bf182742f966032aaf82a80383e"},
+    {"file":"src/shared/provider-usage.ts","sha256":"2c1f025065a903aa2bdb40f3f5e773181c6397a12a7ae892bdc978e06a646983"},
     {"file":"src/main/services/provider-usage.ts","sha256":"4610d1175ea513ca389e751149d725b0618a92c93e6436176175a74687bcef5b"},
     {"file":"src/main/services/usage-summary.ts","sha256":"1ed99cfa720c61e949b6a9b4199ed90628e449d51a4b30e023715135131aece3"},
     {"file":"src/main/services/provider-quota.ts","sha256":"e80d6bc3b88be9c106c1cdeb332b58aa3ca0230102d5d5614e69c2c801588139"},
@@ -276,9 +276,9 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/clubhouse-mcp/tools/register-all.ts","sha256":"3138849853ff86e4992eea02a57eaf28c67964bf6b4ede50086a81ec185cbe54"},
     {"file":"src/shared/settings-definitions.ts","sha256":"8bc6b19b670b2f042e0c7e5477f7f1881abe7af5597c2be77e4c7eaebd2480e9"},
     {"file":"src/shared/project-settings-ownership.ts","sha256":"10129f79698f3173f734f59c4351a59bcca1b68485f24d385d019638902e749a"},
-    {"file":"src/shared/plugin-types.ts","sha256":"bdc2e39ee9ce9a5c569f138c3c30df59316d1d576126d81cf7af2b86ee0362f4"},
+    {"file":"src/shared/plugin-types.ts","sha256":"f085808eae1e25bbf73dab8c93d2a99f9f954a85240f8e9317da07d857c643da"},
     {"file":"src/shared/telemetry/settings-types.ts","sha256":"6b0cbc5dd298be4dfacfd761c176e00c240bb54bd720bb8f5ec07e1b9ae22571"},
-    {"file":"src/shared/types.ts","sha256":"87f98018a395fe24c6562194b5062e002e359ec1d2f8cb350b6d62ae14434abc"},
+    {"file":"src/shared/types.ts","sha256":"6ccaddd124cedaea271ceee8fe1fda3afaf955623147ffa3d2cf91986d7cbd10"},
     {"file":"src/shared/managed-agents-types.ts","sha256":"21725b4324d3f3c063c89e5f01b9001e881cad2cad128c47e572a7f16b2404f7"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"7e407815c9b56d74d6dd4f8f65671ae106efe3d68b81e6101f4a8508c4d4b427"},
     {"file":"src/main/services/managed-template-source.ts","sha256":"bda9cdb76700f1744259caf6c20f5699a39afbb66f80c4f19e211da50fbb0634"},

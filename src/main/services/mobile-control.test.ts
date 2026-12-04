@@ -155,6 +155,11 @@ describe('mobile command receipts', () => {
     const first = await service.execute('a', command(service), run);
     expect(first.body.status).toBe('failed'); expect(first.body.error?.code).toBe('command_failed');
     expect(await service.execute('a', command(service), run)).toEqual(first); expect(run).toHaveBeenCalledTimes(1);
+    run.mockResolvedValueOnce({ delivery: 'prompt' });
+    const next = await service.execute('a', command(service, { commandId: 'cmd-2', text: 'next distinct message' }), run);
+    expect(next.body.status).toBe('completed');
+    expect(await service.execute('a', command(service), run)).toEqual(first);
+    expect(run).toHaveBeenCalledTimes(2);
   });
   it('rejects stale epochs after host restart before dispatch', async () => {
     const service = new MobileCommandService(); const old = command(service); service.reset(); const run = vi.fn();
@@ -584,6 +589,14 @@ describe('agent.create and agent.update parsing (#2451, #2452)', () => {
   });
 });
 
+
+describe('mobile chatControls level (#4357)', () => {
+  it('takes the CLI\'s handshake level from session_info, or from an older second session_started', () => {
+    expect(chatControls([event('session_started', { level: 'ask' }), event('session_info', { level: 'plan' }, 2)], undefined)).toHaveProperty('level', 'plan');
+    expect(chatControls([event('session_started', { level: 'ask' }), event('session_info', { models: [] }, 2)], undefined)).toHaveProperty('level', 'ask');
+    expect(chatControls([event('session_started', { level: 'ask' }), event('session_started', { level: 'plan' }, 2)], undefined)).toHaveProperty('level', 'plan');
+  });
+});
 
 describe('mobile chatControls startModel (#3408)', () => {
   it('always emits null until the session names a model', () => {

@@ -232,6 +232,8 @@ SAVE_NATIVE_CALLBACK(setSecurity, 2,
   const auto h = held(env, a.fd(0)); const auto owner = binary_property(env, a[1], "owner"), group = binary_property(env, a[1], "group"), dacl = binary_property(env, a[1], "dacl", true); const bool visible = option(env, a[1], "saclVisible");
   if (visible && !h.sacl) throw Failure{"EACCES", "sacl_not_granted"}; const auto sacl = visible ? binary_property(env, a[1], "sacl", true) : std::vector<char>{};
   napi_value controlValue; check(napi_get_named_property(env, a[1], "control", &controlValue)); const auto control = static_cast<SECURITY_DESCRIPTOR_CONTROL>(integer(env, controlValue, UINT16_MAX));
+  // Keep the named, pre-write refusal for an absent DACL.
+  if (!(control & SE_DACL_PRESENT)) throw Failure{"ENOTSUP", "security_absent_acl"};
   // Validate bounded buffers before APIs which inspect variable-length SID/ACL headers.
   auto sid = [](const std::vector<char>& value) -> PSID { if (value.size() < 8 || static_cast<size_t>(8 + static_cast<BYTE>(value[1]) * 4) != value.size() || !IsValidSid(const_cast<char*>(value.data()))) throw Failure{"EINVAL", "security_sid"}; return const_cast<char*>(value.data()); };
   auto acl = [](const std::vector<char>& value) -> PACL { if (value.empty()) return nullptr; if (value.size() < sizeof(ACL)) throw Failure{"EINVAL", "security_acl"}; auto result = reinterpret_cast<PACL>(const_cast<char*>(value.data())); if (result->AclSize != value.size() || !IsValidAcl(result)) throw Failure{"EINVAL", "security_acl"}; return result; };

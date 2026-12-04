@@ -1846,6 +1846,15 @@ describe('start approvals', () => {
 // ── list_helpers ───────────────────────────────────────────────────────────
 
 describe('list_helpers', () => {
+  it.each(['timeout', 'too_large', 'failed'])('reports a Git read error without a clean dirty count (%s)', async statusError => {
+    addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch', branch: 'mine/standby', worktreePath: worktreeOf('mine') });
+    mockGetGitInfo.mockResolvedValue({ hasGit: true, branch: '', status: [], log: [], ahead: 0, behind: 0, statusError });
+    const [helper] = parse(await callTool('orch', 'list_helpers', {})).helpers as Array<Record<string, unknown>>;
+    expect(helper.gitError).toContain(statusError);
+    expect(helper.branch).toBe('mine/standby');
+    expect(helper).not.toHaveProperty('dirty');
+    expect(helper).not.toHaveProperty('ahead');
+  });
   it('lists only the caller\'s direct children, with status and git state', async () => {
     addAgent({ id: 'other', name: 'Other' });
     runAgent('other', true);

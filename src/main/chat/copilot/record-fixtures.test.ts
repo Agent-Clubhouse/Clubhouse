@@ -17,6 +17,7 @@ import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/
 import { COPILOT_OPTION_ALLOW, COPILOT_OPTION_DENY } from './normalizer';
 import { CopilotSdkChatDriver } from './driver';
 import { startFakeModel, type FakeModel } from './__fixtures__/fake-model';
+import { runtimeSystemEnv } from './test-env';
 
 const REPO = path.resolve(__dirname, '../../../..');
 const RECORDER = path.join(REPO, 'scripts/chat-fixtures/record.mjs');
@@ -96,6 +97,7 @@ describe.skipIf(!enabled)('record the copilot-sdk fixtures', () => {
     tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'copilot-sdk-record-'));
     const invalid = 'invalid-test-token';
     env = {
+      ...runtimeSystemEnv(process.env),
       HOME: tmp, USERPROFILE: tmp, COPILOT_HOME: path.join(tmp, '.copilot'), XDG_CONFIG_HOME: path.join(tmp, 'config'), XDG_STATE_HOME: path.join(tmp, 'state'),
       COPILOT_GITHUB_TOKEN: invalid, GH_TOKEN: invalid, GITHUB_TOKEN: invalid,
     };

@@ -388,7 +388,8 @@ export async function createInventoryPeer(alias: string) {
         ? await new Promise<{ status: number; headers: import('http').IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
           const req = https.request(`https://127.0.0.1:${routePort}${input.path}`, {
             ...annexTls.createPinnedTlsClientOptions(self, { certPem: remote!.certPem, fingerprint: remote!.pin }),
-            method: input.method, headers: input.headers, timeout: 10_000,
+            // Same idle deadline as the forwarded twin (control.request), not a shorter fixture-only one.
+            method: input.method, headers: input.headers, timeout: control.REQUEST_TIMEOUT_MS,
           }, (res) => {
             const chunks: Buffer[] = [];
             res.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -396,7 +397,7 @@ export async function createInventoryPeer(alias: string) {
             res.on('error', reject);
           });
           req.on('error', reject);
-          req.on('timeout', () => { req.destroy(new Error('Inventory direct request timed out')); });
+          req.on('timeout', () => { req.destroy(new Error(`Inventory direct request timed out: ${input.method} ${input.path}`)); });
           req.end(input.body);
         })
         : await control.request(remote.fingerprint, input);
@@ -540,7 +541,9 @@ export async function createInventoryPeer(alias: string) {
     },
     async chatSessions() {
       if (!remote) throw new Error('Inventory peer is not configured');
-      return client.requestChatSessions(remote.fingerprint, remote.agentId);
+      const response = await this.wire({ method: 'GET', path: `/api/v1/mobile/agents/${encodeURIComponent(remote.agentId)}/chat/sessions` });
+      if (response.status !== 200) throw new Error('Session fixture read failed');
+      return JSON.parse(Buffer.from(response.body, 'base64').toString('utf8'));
     },
     openRequests() {
       const grant = recordGrantRequest(`inventory-${agent.id}`, {

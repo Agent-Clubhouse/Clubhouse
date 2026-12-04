@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { performance } from 'perf_hooks';
 import { promisify } from 'util';
-import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
 import type { GrantChangeMode } from '../../src/shared/agent-grant-changes';
 import { parseHandoffManifest, summarizeHandoffManifest } from '../../src/shared/handoff-manifest';
 import { parseHandoff, type Handoff, type HandoffManifestSummary } from '../../src/shared/handoffs';
@@ -39,12 +39,31 @@ async function initializeRepository(repository: string): Promise<void> {
   await fs.writeFile(path.join(repository, 'fixture.txt'), contents);
 }
 
+/**
+ * The repository is made once per file and copied into each real fixture: three
+ * git processes per test pushed the real-fixture cases past their budget on
+ * hosted Windows (#4086). The copy has the same commit and the same dirty file.
+ */
+let seededRepository: Promise<string> | undefined;
+function seedRepository(): Promise<string> {
+  seededRepository ??= (async () => {
+    const template = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'handoff-producer-seed-')), 'repository');
+    await fs.mkdir(template);
+    await initializeRepository(template);
+    return template;
+  })();
+  return seededRepository;
+}
+afterAll(async () => {
+  if (!seededRepository) return;
+  await fs.rm(path.dirname(await seededRepository), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
 async function setup(dir: string, owner: FixtureOwner) {
   const userData = path.join(dir, 'user-data');
   const repository = path.join(dir, 'repository');
   await fs.mkdir(userData);
-  await fs.mkdir(repository);
-  await initializeRepository(repository);
+  await fs.cp(await seedRepository(), repository, { recursive: true });
   const { desktop } = await import('./reverse-desktop-fixture');
   const machine = await desktop(userData);
   const projects = await import('../../src/main/services/project-store');

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const disk = vi.hoisted(() => ({ base: '' }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => disk.base } }));
 import { createAnnexDeliveryStore, deliveryHash, agentCallPayloadHash, type ReceiverDelivery, type DurableAgentCall } from './annex-delivery-store';
-import { HeldAgentDeliveryQueue, HELD_MESSAGE_TTL_MS, type HeldMessageHooks } from './annex-held-delivery';
+import { HeldAgentDeliveryQueue, HELD_MESSAGE_PER_AGENT, HELD_MESSAGE_PER_HOST, HELD_MESSAGE_TTL_MS, type HeldMessageHooks } from './annex-held-delivery';
 
 const machine = Array(16).fill('ab').join(':');
 let now: number, live: boolean, ready: boolean, source: 'allow' | 'refused' | 'unavailable';
@@ -112,9 +112,14 @@ describe('receiver-owned held messages', () => {
   }, 30_000);
 
   it('refuses over the host cap even across different recipients', async () => {
-    for (let i = 0; i < 200; i++) await enqueue(`m${i}`, `recipient${i}`);
+    // Each admission is a durable save of the whole growing store, so the production cap of 200 cost
+    // ~30s on hosted Windows. A smaller injected host cap runs the same check, still above the per-recipient cap.
+    expect(HELD_MESSAGE_PER_HOST).toBe(200);
+    const perHost = HELD_MESSAGE_PER_AGENT + 5;
+    queue = new HeldAgentDeliveryQueue(store, hooks, () => now, perHost);
+    for (let i = 0; i < perHost; i++) await enqueue(`m${i}`, `recipient${i}`);
     await expect(enqueue('over', 'another')).rejects.toThrow('held_message_capacity');
-    expect(store.get().inbox).toHaveLength(200);
+    expect(store.get().inbox).toHaveLength(perHost);
   }, 30_000);
 
   it('keeps each sender/recipient lane ordered while an independent lane proceeds', async () => {

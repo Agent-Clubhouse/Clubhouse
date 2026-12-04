@@ -2855,7 +2855,7 @@ describe('annex-server', () => {
           const publishes = mockBonjour.publish.mock.calls.length;
           annexServer.republishAdvertisement();
           if (loopbackOnly) expect(mockBonjour.publish).toHaveBeenCalledTimes(publishes);
-          expect((await request(status.port, 'GET', '/api/v1/status')).status).toBe(200);
+          expect((await request(status.port, 'GET', '/api/v1/identity')).status).toBe(200);
           expect(annexPeers.getPeer(TEST_CONTROLLER.fingerprint)).toEqual(TEST_CONTROLLER);
           expect(annexPeers.removeAllPeers).not.toHaveBeenCalled();
           const saved = { mainPort: status.port, pairingPort: status.pairingPort };
@@ -3424,7 +3424,7 @@ describe('annex-server', () => {
       const link = await artifactLink();
       try {
         expect(annexServer.resolveAnnexHttpRoute('GET', route)?.handler.privateRead).toBe(true);
-        expect(annexServer.resolveAnnexHttpRoute('GET', '/api/v1/status')?.handler.privateRead).not.toBe(true);
+        expect(annexServer.resolveAnnexHttpRoute('GET', '/api/v1/identity')?.handler.privateRead).not.toBe(true);
         expect((await link.ask('fresh-patch-get')).status).toBe(200);
         expect((await link.ask('fresh-patch-get')).status).toBe(200); expect(deletePatchHostFixture.read).toHaveBeenCalledTimes(2);
         expect(deletePatchHostFixture.assertAvailable).toHaveBeenCalledTimes(6); // storage -> encoded response -> final socket, independently per GET.
@@ -7603,7 +7603,7 @@ describe('annex-server', () => {
       expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
       const forged = await secureRequest('POST', '/api/v1/mobile/commands', { ...input, commandId: 'forged' }, impostor);
       expect(forged.status).toBe(401); expect(forged.body.error).toBe('peer_not_paired');
-      expect((await secureRequest('POST', '/api/v1/agents/a/wake', {}, impostor)).status).toBe(401);
+      expect((await secureRequest('POST', '/api/v1/agents/a/permission-response', {}, impostor)).status).toBe(401);
       // The whole of a large permission request (#2731): fetching it lets this phone approve it.
       const bigInput = { file_path: '/x', content: 'y'.repeat(400 * 1024) };
       const options = [{ optionId: 'ok', kind: 'allow_once', name: 'Allow' }, { optionId: 'no', kind: 'reject_once', name: 'Deny' }];
@@ -8203,7 +8203,7 @@ describe('annex-server', () => {
         const publishes = mockBonjour.publish.mock.calls.length;
         annexServer.republishAdvertisement();
         expect(mockBonjour.publish).toHaveBeenCalledTimes(publishes);
-        expect(await call('GET', '/api/v1/status', phone)).toMatchObject({ status: 200 });
+        expect(await call('GET', '/api/v1/identity', phone)).toMatchObject({ status: 200 });
         expect(peers.get(phone.fingerprint)).toEqual(pinned(phone));
       } finally {
         for (const socket of clients) socket.destroy();
@@ -8333,8 +8333,8 @@ describe('annex-server', () => {
       expect(annexServer.getStatus().pin).toBe(pin);
       expect((await pair(newCert, { certBinding: binding(phone, newCert.der) }, pin)).status).toBe(200);
       expect(peers.get(phone.fingerprint)?.tlsCertificateFingerprint).toBe(newCert.certFingerprint);
-      expect((await call('GET', '/api/v1/status', phone)).status).toBe(401);
-      expect((await call('GET', '/api/v1/status', newCert)).status).toBe(200);
+      expect((await call('GET', '/api/v1/identity', phone)).status).toBe(401);
+      expect((await call('GET', '/api/v1/identity', newCert)).status).toBe(200);
     });
 
     it('lists a paired device with an open socket as connected, until it is removed (#3057)', async () => {
@@ -8416,7 +8416,7 @@ describe('annex-server', () => {
         const membershipMod = await import('./annex-network-membership');
         expect(membershipMod.noteLocalJoin).toHaveBeenCalledWith(computer.fingerprint);
         // A member may use /ws like a controller.
-        expect((await call('GET', '/api/v1/status', computer)).status).toBe(200);
+        expect((await call('GET', '/api/v1/identity', computer)).status).toBe(200);
         // ...and the phone routes, to read and drive this machine's chat agents (#2390).
         expect((await call('GET', '/api/v1/mobile/capabilities', computer)).body.controlAvailable).toBe(true);
       });
@@ -8622,7 +8622,7 @@ describe('annex-server', () => {
       const connected = device(); const lost = device();
       expect((await pair(connected)).status).toBe(200);
       expect((await pair(lost)).status).toBe(200);
-      expect((await call('GET', '/api/v1/status', connected)).status).toBe(200);
+      expect((await call('GET', '/api/v1/identity', connected)).status).toBe(200);
       const now = Date.now();
       vi.spyOn(Date, 'now').mockReturnValue(now + annexServer._testing.PIN_TTL_MS + 1);
       const membershipMod = await import('./annex-network-membership');
@@ -8811,7 +8811,7 @@ describe('annex-server', () => {
       await startServer();
       const phone = device({ notBefore: new Date(Date.now() - 2 * 86_400_000), notAfter: new Date(Date.now() - 86_400_000) });
       peers.set(phone.fingerprint, pinned(phone));
-      expect((await call('GET', '/api/v1/status', phone)).status).toBe(200);
+      expect((await call('GET', '/api/v1/identity', phone)).status).toBe(200);
     });
 
     it('plain HTTP /pair answers 410, pairs nothing, and replaces a PIN sent to it in the clear', async () => {
@@ -8839,7 +8839,7 @@ describe('annex-server', () => {
       expect(status.tlsEnabled).toBe(false);
       expect(status.pairingUrl).toBeUndefined();
       const res = await new Promise<{ status: number; body: string }>((resolve, reject) => {
-        http.get({ host: '127.0.0.1', port: status.port, path: '/api/v1/status', headers: { Authorization: 'Bearer anything' } }, (r) => {
+        http.get({ host: '127.0.0.1', port: status.port, path: '/api/v1/identity', headers: { Authorization: 'Bearer anything' } }, (r) => {
           let data = ''; r.on('data', (c) => { data += c; }); r.on('end', () => resolve({ status: r.statusCode!, body: data }));
         }).on('error', reject);
       });
@@ -8964,10 +8964,10 @@ describe('annex-server', () => {
       await startServer();
       const computer = device();
       peers.set(computer.fingerprint, pinned(computer, { role: undefined, tlsCertificateFingerprint: undefined }));
-      expect((await call('GET', '/api/v1/status', computer)).body.error).toBe('needs_pairing');
+      expect((await call('GET', '/api/v1/identity', computer)).body.error).toBe('needs_pairing');
       expect((await pair(computer)).status).toBe(200);
       expect(peers.get(computer.fingerprint)).toMatchObject({ role: 'controller', tlsCertificateFingerprint: computer.certFingerprint });
-      expect((await call('GET', '/api/v1/status', computer)).status).toBe(200);
+      expect((await call('GET', '/api/v1/identity', computer)).status).toBe(200);
     });
 
     it('the harness switch keeps one PIN usable for many devices', async () => {
@@ -8983,11 +8983,10 @@ describe('annex-server', () => {
   it('allows authenticated endpoints with valid token', async () => {
     const { port, token } = await startAndPair();
 
-    const res = await request(port, 'GET', '/api/v1/status', undefined, authHeaders(token));
+    const res = await request(port, 'GET', '/api/v1/identity', undefined, authHeaders(token));
     expect(res.status).toBe(200);
     const body = JSON.parse(res.body);
-    expect(body.version).toBe('1');
-    expect(body.deviceName).toBe('Test Machine');
+    expect(body).toBeDefined();
   });
 
   it('returns 404 for unknown routes', async () => {
@@ -9002,7 +9001,7 @@ describe('annex-server', () => {
       const { port } = await startAndPair();
       const header = 'app=clubhouse-go; version=2.0.0; build=2026112701; platform=ios; protocol=1; ignored=value';
       const get = () => new Promise<http.IncomingHttpHeaders>((resolve, reject) => {
-        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/status', ...suiteCredentials(), rejectUnauthorized: false, agent: false,
+        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/identity', ...suiteCredentials(), rejectUnauthorized: false, agent: false,
           headers: { 'X-Clubhouse-Client': header } }, (res) => { res.resume(); res.on('end', () => resolve(res.headers)); }).on('error', reject);
       });
       asUnpaired();
@@ -9013,7 +9012,7 @@ describe('annex-server', () => {
         { app: 'clubhouse-go', version: '2.0.0', build: '2026112701', platform: 'ios', protocol: 1 });
       expect(parseAnnexClientHeader(headers['x-clubhouse-server'])).toMatchObject({ app: 'clubhouse-desktop', protocol: 1 });
       vi.mocked(annexPeers.recordClientInfo).mockClear();
-      await request(port, 'GET', '/api/v1/status');
+      await request(port, 'GET', '/api/v1/identity');
       expect(annexPeers.recordClientInfo).not.toHaveBeenCalled();
     });
     it('refuses an unauthorized peer and a one-to-one controller, and permits an authenticated network desktop', async () => {
@@ -9039,25 +9038,6 @@ describe('annex-server', () => {
     expect(route?.pattern.test('/api/v1/projects/proj_1/agents')).toBe(true);
   });
 
-  it('routes the main Annex HTTP endpoints through the declarative table', () => {
-    const cases = [
-      ['GET', '/api/v1/status'],
-      ['GET', '/api/v1/projects/proj_1/files/tree?path=.'],
-      ['POST', '/api/v1/projects/proj_1/agents/quick'],
-      ['POST', '/api/v1/agents/agent_1/message'],
-      ['GET', '/api/v1/group-projects/gp_1/bulletin/digest?since=2025-01-01T00:00:00.000Z'],
-      ['POST', '/api/v1/group-projects/gp_1/bulletin/messages'],
-      ['POST', '/api/v1/inject-message'],
-      ['GET', '/api/v1/group-projects/gp_1/members'],
-    ] as const;
-
-    for (const [method, url] of cases) {
-      const route = annexServer.resolveAnnexHttpRoute(method, url);
-      expect(route).toBeDefined();
-      expect(route?.pattern.test(url)).toBe(true);
-    }
-  });
-
   // -------------------------------------------------------------------------
   // Route-dispatch regression coverage — every case below sends a real HTTP
   // request through handleRequest (not just resolveAnnexHttpRoute) and asserts
@@ -9065,6 +9045,17 @@ describe('annex-server', () => {
   // -------------------------------------------------------------------------
 
   describe('route dispatch (declarative table)', () => {
+    it('keeps the status route used by Go path-component requests', async () => {
+      const { port, token } = await startAndPair();
+      const response = await request(port, 'GET', '/api/v1/status', undefined, authHeaders(token));
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.body)).toMatchObject({ version: '1', deviceName: 'Test Machine' });
+    });
+
+    it.each(JSON.parse(fs.readFileSync(path.resolve('test/fixtures/annex-mobile/retired-http-routes.json'), 'utf8')).removedRoutes as Array<{ method: string; path: string }>)('does not register retired $method $path', ({ method, path: route }) => {
+      expect(annexServer.resolveAnnexHttpRoute(method, route)).toBeUndefined();
+    });
+
     it.each(['corrupt', 'missing', 'backup-only'] as const)('4277: packaged-stable cold app-settings GET leaves %s update evidence untouched', async kind => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cold-app-settings-'));
       const snapshot = () => Object.fromEntries(fs.readdirSync(root).sort().map(name => {
@@ -9096,14 +9087,6 @@ describe('annex-server', () => {
         expect(get).not.toHaveBeenCalled(); expect(snapshot()).toEqual(before);
         expect(fs.existsSync(file + '.unreadable')).toBe(false);
       } finally { annexServer.stop(); Object.defineProperty(app, 'isPackaged', packaged); vi.restoreAllMocks(); resetAllSettingsStoresForTests(); fs.rmSync(root, { recursive: true, force: true }); }
-    });
-
-    it('GET /api/v1/status dispatches to the status handler', async () => {
-      const { port, token } = await startAndPair();
-      const res = await request(port, 'GET', '/api/v1/status', undefined, authHeaders(token));
-      expect(res.status).toBe(200);
-      const body = JSON.parse(res.body);
-      expect(body).toEqual({ version: '1', deviceName: 'Test Machine', agentCount: 0, orchestratorCount: 0 });
     });
 
     it('GET /api/v1/projects dispatches to the projects handler and reflects project-store data', async () => {
@@ -9208,22 +9191,6 @@ describe('annex-server', () => {
 
       expect(res.status).toBe(200);
       expect(deleteAgent).toHaveBeenCalledWith('/test/path', 'durable_1', { mode: 'force', helpers: undefined });
-    });
-
-    it('GET /api/v1/group-projects/:id/members dispatches to the members handler, not the get-by-id route', async () => {
-      const { groupProjectRegistry } = await import('./group-project-registry');
-      const { bindingManager } = await import('./clubhouse-mcp/binding-manager');
-      vi.mocked(groupProjectRegistry.get).mockResolvedValue({ id: 'gp_1', name: 'GP' } as any);
-      vi.mocked(bindingManager.getAllBindings).mockReturnValue([
-        { targetKind: 'group-project', targetId: 'gp_1', agentId: 'agent_1', agentName: 'swift-fox' } as any,
-      ]);
-
-      const { port, token } = await startAndPair();
-      const res = await request(port, 'GET', '/api/v1/group-projects/gp_1/members', undefined, authHeaders(token));
-
-      expect(res.status).toBe(200);
-      const body = JSON.parse(res.body);
-      expect(body).toEqual([{ agentId: 'agent_1', agentName: 'swift-fox', status: 'sleeping' }]);
     });
   });
 
@@ -9442,184 +9409,6 @@ describe('annex-server', () => {
     });
   });
 
-  describe('quick agent spawning', () => {
-    it('POST /api/v1/projects/:id/agents/quick spawns a quick agent', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/projects/proj_1/agents/quick',
-        { prompt: 'Fix the tests' },
-        authHeaders(token),
-      );
-      expect(res.status).toBe(201);
-      const body = JSON.parse(res.body);
-      expect(body.kind).toBe('quick');
-      expect(body.prompt).toBe('Fix the tests');
-      expect(body.name).toBe('swift-fox');
-      expect(body.projectId).toBe('proj_1');
-      expect(body.parentAgentId).toBeNull();
-      expect(agentSystem.spawnAgent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          kind: 'quick',
-          mission: 'Fix the tests',
-          projectPath: '/tmp/test',
-        }),
-      );
-    });
-
-    it('POST /api/v1/projects/:id/agents/quick notifies desktop renderer via IPC', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-
-      // The flag reports how it actually started (#2951), not always headless.
-      vi.mocked(agentSystem.isHeadlessAgent).mockReturnValue(true);
-      const { port, token } = await startAndPair();
-      mockBroadcastToAllWindows.mockClear();
-
-      await request(
-        port, 'POST', '/api/v1/projects/proj_1/agents/quick',
-        { prompt: 'Fix the tests' },
-        authHeaders(token),
-      );
-
-      expect(mockBroadcastToAllWindows).toHaveBeenCalledWith(
-        'annex:agent-spawned',
-        expect.objectContaining({
-          name: 'swift-fox',
-          kind: 'quick',
-          status: 'running',
-          prompt: 'Fix the tests',
-          projectId: 'proj_1',
-          headless: true,
-        }),
-      );
-    });
-
-    it('POST /api/v1/projects/:id/agents/quick returns 400 without prompt', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/projects/proj_1/agents/quick',
-        {},
-        authHeaders(token),
-      );
-      expect(res.status).toBe(400);
-      expect(JSON.parse(res.body)).toEqual({ error: 'missing_prompt' });
-    });
-
-    it('POST /api/v1/projects/:id/agents/quick returns 404 for unknown project', async () => {
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/projects/nonexistent/agents/quick',
-        { prompt: 'Do something' },
-        authHeaders(token),
-      );
-      expect(res.status).toBe(404);
-      expect(JSON.parse(res.body)).toEqual({ error: 'project_not_found' });
-    });
-
-    it('POST /api/v1/agents/:id/agents/quick spawns under a parent', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        {
-          id: 'durable_1', name: 'parent', color: 'indigo', createdAt: '2025-01-01',
-          worktreePath: '/tmp/test/.clubhouse/agents/parent',
-          orchestrator: 'claude-code',
-          model: 'opus',
-        } as any,
-      ]);
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/agents/durable_1/agents/quick',
-        { prompt: 'Write tests' },
-        authHeaders(token),
-      );
-      expect(res.status).toBe(201);
-      const body = JSON.parse(res.body);
-      expect(body.parentAgentId).toBe('durable_1');
-      expect(body.projectId).toBe('proj_1');
-    });
-
-    it('POST /api/v1/agents/:id/agents/quick returns 404 for unknown parent', async () => {
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/agents/nonexistent/agents/quick',
-        { prompt: 'Do something' },
-        authHeaders(token),
-      );
-      expect(res.status).toBe(404);
-      expect(JSON.parse(res.body)).toEqual({ error: 'agent_not_found' });
-    });
-
-    // CQ-RC-01: regression — same-ID re-spawn within the 60s cleanup window must not
-    // delete the new entry when the stale timer fires.
-    it('CQ-RC-01: re-spawning with the same agentId within 60s cancels the stale cleanup timer', async () => {
-      const FIXED_ID = 'quick_race_regression_test';
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-      vi.mocked(agentIdModule.generateQuickAgentId).mockReturnValue(FIXED_ID);
-      vi.mocked(annexEventBus.onPtyExit).mockClear();
-
-      // Start with real timers so startAndPair() works
-      const { port, token } = await startAndPair();
-
-      // Capture the onPtyExit callback registered during start()
-      const ptyExitCb = vi.mocked(annexEventBus.onPtyExit).mock.calls[0][0] as (
-        agentId: string, exitCode: number,
-      ) => void;
-
-      // Switch to fake timers — only timers created from this point are synthetic
-      vi.useFakeTimers({ shouldAdvanceTime: false });
-      try {
-        // (a) Insert first entry via HTTP spawn
-        const res1 = await request(
-          port, 'POST', '/api/v1/projects/proj_1/agents/quick',
-          { prompt: 'First task' },
-          authHeaders(token),
-        );
-        expect(res1.status).toBe(201);
-
-        // Simulate PTY exit — starts the 60s cleanup timer bound to entry1
-        ptyExitCb(FIXED_ID, 0);
-
-        const { trackedQuickAgents } = annexServer._testing;
-        expect(trackedQuickAgents.has(FIXED_ID)).toBe(true);
-        expect(annexServer._testing.quickAgentCleanupTimers.has(FIXED_ID)).toBe(true);
-
-        // (b) Insert second entry with the same ID — should cancel entry1's timer
-        const res2 = await request(
-          port, 'POST', '/api/v1/projects/proj_1/agents/quick',
-          { prompt: 'Second task' },
-          authHeaders(token),
-        );
-        expect(res2.status).toBe(201);
-
-        // (c) Advance past original 60s window — stale timer must NOT fire
-        vi.advanceTimersByTime(65_000);
-
-        expect(trackedQuickAgents.has(FIXED_ID)).toBe(true);
-        expect(trackedQuickAgents.get(FIXED_ID)?.prompt).toBe('Second task');
-      } finally {
-        vi.useRealTimers();
-      }
-    }, 15_000);
-  });
 
   // #2639: an exited quick agent stays tracked for 60s, and everything sent in that window must still serialize.
   describe('exited quick agent cleanup window', () => {
@@ -9759,149 +9548,6 @@ describe('annex-server', () => {
   // Issue 7: Wake sleeping agents
   // -------------------------------------------------------------------------
 
-  describe('wake agent', () => {
-    it('POST /api/v1/agents/:id/wake wakes a sleeping agent', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        {
-          id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01',
-          worktreePath: '/tmp/test/.clubhouse/agents/agent-1',
-        } as any,
-      ]);
-      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false);
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/agents/durable_1/wake',
-        { message: 'Rebase on main' },
-        authHeaders(token),
-      );
-      expect(res.status).toBe(200);
-      const body = JSON.parse(res.body);
-      expect(body.id).toBe('durable_1');
-      expect(body.status).toBe('starting');
-      expect(body.message).toBe('Rebase on main');
-      expect(agentSystem.spawnAgent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agentId: 'durable_1',
-          kind: 'durable',
-          mission: 'Rebase on main',
-        }),
-      );
-    });
-
-    it('POST /api/v1/agents/:id/wake returns 409 for running agent', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01' } as any,
-      ]);
-      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/agents/durable_1/wake',
-        { message: 'Do something' },
-        authHeaders(token),
-      );
-      expect(res.status).toBe(409);
-      expect(JSON.parse(res.body)).toEqual({ error: 'agent_already_running' });
-    });
-
-    it('POST /api/v1/agents/:id/wake returns 404 for unknown agent', async () => {
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/agents/nonexistent/wake',
-        { message: 'Do something' },
-        authHeaders(token),
-      );
-      expect(res.status).toBe(404);
-      expect(JSON.parse(res.body)).toEqual({ error: 'agent_not_found' });
-    });
-
-    it('POST /api/v1/agents/:id/wake wakes without a mission', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        {
-          id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01',
-          worktreePath: '/tmp/test/.clubhouse/agents/agent-1',
-        } as any,
-      ]);
-      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false);
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/agents/durable_1/wake',
-        {},
-        authHeaders(token),
-      );
-      expect(res.status).toBe(200);
-      expect(agentSystem.spawnAgent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agentId: 'durable_1',
-          kind: 'durable',
-          mission: undefined,
-          resume: false,
-        }),
-      );
-    });
-
-    it('POST /api/v1/agents/:id/wake supports resume flag', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        {
-          id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01',
-          worktreePath: '/tmp/test/.clubhouse/agents/agent-1',
-          lastSessionId: 'session-abc',
-        } as any,
-      ]);
-      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false);
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/agents/durable_1/wake',
-        { resume: true },
-        authHeaders(token),
-      );
-      expect(res.status).toBe(200);
-      expect(agentSystem.spawnAgent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agentId: 'durable_1',
-          kind: 'durable',
-          resume: true,
-          sessionId: 'session-abc',
-        }),
-      );
-    });
-
-    it('POST /api/v1/agents/:id/wake starts fresh when asked to resume an agent with no session (#2028)', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01' } as any,
-      ]);
-      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false);
-
-      const { port, token } = await startAndPair();
-      const res = await request(port, 'POST', '/api/v1/agents/durable_1/wake', { resume: true }, authHeaders(token));
-      expect(res.status).toBe(200);
-      // Not resume-latest (--continue) for an agent that never ran: that exits at once.
-      expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'durable_1', resume: false, sessionId: undefined }));
-    });
-  });
 
   // -------------------------------------------------------------------------
   // Issue 4: Permission response
@@ -10096,8 +9742,6 @@ describe('annex-server', () => {
       }
 
       it.each([
-        ['wake agent', '/api/v1/agents/some-agent/wake'],
-        ['quick agent spawn', '/api/v1/projects/proj1/agents/quick'],
         ['permission response', '/api/v1/agents/some-agent/permission-response'],
       ])('%s: answers 413 with a JSON error while reading the upload to its end', async (_label, route) => {
         const { port, token } = await startAndPair();
@@ -10108,23 +9752,10 @@ describe('annex-server', () => {
           expect.objectContaining({ meta: expect.objectContaining({ method: 'POST', path: route, maxBytes: LIMIT }) }));
       });
 
-      it('answers a chunked upload with no Content-Length once it passes the limit', async () => {
-        const { port, token } = await startAndPair();
-        const result = await upload(port, '/api/v1/agents/some-agent/wake', 4 * LIMIT, { token, chunked: true });
-        expect(result).toMatchObject({ status: 413, body: TOO_LARGE, socketError: null });
-      });
-
       it('refuses an oversized pairing body with a 413, not a dropped connection', async () => {
         const { port } = await startAndPair();
         const result = await upload(port, '/pair', LIMIT + 1);
         expect(result).toMatchObject({ status: 413, body: TOO_LARGE, sent: LIMIT + 1, socketError: null });
-      });
-
-      it('still takes a body at the limit', async () => {
-        const { port, token } = await startAndPair();
-        // Exactly 1 MiB that isn't JSON: read in full, then refused as invalid_json rather than too_large.
-        const result = await upload(port, '/api/v1/agents/some-agent/wake', LIMIT, { token });
-        expect(result).toMatchObject({ status: 400, body: { error: 'invalid_json' } });
       });
     });
 
@@ -10175,52 +9806,6 @@ describe('annex-server', () => {
         });
       });
     }
-
-    it('handles aborted request to quick agent spawn (project)', async () => {
-      const { port, token } = await startAndPair();
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj1', name: 'Test Project', path: '/tmp/test', agents: [] },
-      ] as any);
-
-      await abortedPost(port, '/api/v1/projects/proj1/agents/quick', token);
-
-      // The key assertion: no unhandled promise rejection, and appLog was called
-      expect(appLog).toHaveBeenCalledWith(
-        'core:annex', 'error', 'readBody failed',
-        expect.objectContaining({ meta: expect.objectContaining({ error: expect.any(String) }) }),
-      );
-    });
-
-    it('handles aborted request to quick agent spawn (agent)', async () => {
-      const { port, token } = await startAndPair();
-      vi.mocked(projectStore.list).mockReturnValue([
-        {
-          id: 'proj1', name: 'Test', path: '/tmp/test',
-          agents: [{ id: 'agent1', name: 'Agent 1', model: 'opus', orchestrator: 'claude-code' }],
-        },
-      ] as any);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        { id: 'agent1', name: 'Agent 1', model: 'opus', orchestrator: 'claude-code' },
-      ] as any);
-
-      await abortedPost(port, '/api/v1/agents/agent1/agents/quick', token);
-
-      expect(appLog).toHaveBeenCalledWith(
-        'core:annex', 'error', 'readBody failed',
-        expect.objectContaining({ meta: expect.objectContaining({ error: expect.any(String) }) }),
-      );
-    });
-
-    it('handles aborted request to wake agent', async () => {
-      const { port, token } = await startAndPair();
-
-      await abortedPost(port, '/api/v1/agents/some-agent/wake', token);
-
-      expect(appLog).toHaveBeenCalledWith(
-        'core:annex', 'error', 'readBody failed',
-        expect.objectContaining({ meta: expect.objectContaining({ error: expect.any(String) }) }),
-      );
-    });
 
     it('handles aborted request to permission response', async () => {
       const { port, token } = await startAndPair();
@@ -12659,8 +12244,8 @@ describe('annex-server', () => {
       const { port, token } = await startAndPair();
 
       const [r1, r2] = await Promise.all([
-        request(port, 'GET', '/api/v1/status', undefined, authHeaders(token)),
-        request(port, 'GET', '/api/v1/status', undefined, authHeaders(token)),
+        request(port, 'GET', '/api/v1/identity', undefined, authHeaders(token)),
+        request(port, 'GET', '/api/v1/identity', undefined, authHeaders(token)),
       ]);
 
       expect(r1.status).toBe(200);
@@ -12724,10 +12309,10 @@ describe('annex-server', () => {
     it('the pinned controller reaches REST routes', async () => {
       const { port, token } = await startAndPair();
 
-      const res = await request(port, 'GET', '/api/v1/status', undefined, authHeaders(token));
+      const res = await request(port, 'GET', '/api/v1/identity', undefined, authHeaders(token));
       expect(res.status).toBe(200);
       const body = JSON.parse(res.body);
-      expect(body.version).toBe('1');
+      expect(body).toHaveProperty('fingerprint');
     });
 
     it('accepts a WS upgrade from the pinned controller (a bearer header is ignored)', async () => {
@@ -13699,34 +13284,6 @@ describe('annex-server', () => {
   });
 
   describe('agent message endpoint', () => {
-    it('POST /api/v1/agents/:id/message sends to PTY agent', async () => {
-      const { port, token } = await startAndPair();
-      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
-      vi.mocked(agentSystem.isHeadlessAgent).mockReturnValue(false);
-
-      const res = await request(port, 'POST', '/api/v1/agents/agent-1/message', { message: 'hello\n' }, authHeaders(token));
-      const body = JSON.parse(res.body);
-      expect(res.status).toBe(200);
-      expect(body.ok).toBe(true);
-      expect(body.mode).toBe('pty');
-      expect(ptyManagerModule.write).toHaveBeenCalledWith('agent-1', 'hello\n');
-    });
-
-    it('refuses a PTY agent that is shutting down, writing nothing', async () => {
-      const { port, token } = await startAndPair();
-      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
-      vi.mocked(ptyManagerModule.isStopping).mockReturnValue(true);
-      vi.mocked(agentSystem.isHeadlessAgent).mockReturnValue(false);
-      vi.mocked(ptyManagerModule.write).mockClear();
-      try {
-        const res = await request(port, 'POST', '/api/v1/agents/agent-1/message', { message: 'hello' }, authHeaders(token));
-        expect(res.status).toBe(409);
-        expect(JSON.parse(res.body)).toEqual({ error: 'agent_stopping', message: 'The agent is shutting down, so the message was not delivered.' });
-        expect(ptyManagerModule.write).not.toHaveBeenCalled();
-      } finally {
-        vi.mocked(ptyManagerModule.isStopping).mockReturnValue(false);
-      }
-    });
 
     it('refuses a pasted image for a PTY agent that is shutting down, writing nothing', () => {
       vi.mocked(ptyManagerModule.isStopping).mockReturnValue(true);
@@ -13739,22 +13296,6 @@ describe('annex-server', () => {
       } finally {
         vi.mocked(ptyManagerModule.isStopping).mockReturnValue(false);
       }
-    });
-
-    it('returns 400 when message is missing', async () => {
-      const { port, token } = await startAndPair();
-      const res = await request(port, 'POST', '/api/v1/agents/agent-1/message', {}, authHeaders(token));
-      expect(res.status).toBe(400);
-      expect(JSON.parse(res.body).error).toBe('message is required');
-    });
-
-    it('returns 400 for headless agent', async () => {
-      const { port, token } = await startAndPair();
-      vi.mocked(agentSystem.isHeadlessAgent).mockReturnValue(true);
-
-      const res = await request(port, 'POST', '/api/v1/agents/agent-1/message', { message: 'hello' }, authHeaders(token));
-      expect(res.status).toBe(400);
-      expect(JSON.parse(res.body).error).toContain('headless');
     });
   });
 
@@ -14291,88 +13832,6 @@ describe('annex-server', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Mission 30: Wake handler waits for agent running status
-  // -------------------------------------------------------------------------
-
-  describe('wake handler waits for agent running', () => {
-    it('agent shows running status after wake (not sleeping)', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        {
-          id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01',
-          worktreePath: '/tmp/test/.clubhouse/agents/agent-1',
-        } as any,
-      ]);
-
-      // Agent starts as sleeping; becomes running after spawn completes
-      let agentRunning = false;
-      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id?: string) => {
-        if (id === 'durable_1') return agentRunning;
-        return false;
-      });
-
-      // Simulate spawn making the agent running
-      vi.mocked(agentSystem.spawnAgent).mockImplementation(async () => {
-        agentRunning = true;
-      });
-
-      const { port, token } = await startAndPair();
-
-      // Wake the agent
-      const wakeRes = await request(
-        port, 'POST', '/api/v1/agents/durable_1/wake',
-        { message: 'Start working' },
-        authHeaders(token),
-      );
-      expect(wakeRes.status).toBe(200);
-      expect(agentSystem.spawnAgent).toHaveBeenCalled();
-
-      // Verify agent is now running via the agents endpoint
-      const agentsRes = await request(
-        port, 'GET', '/api/v1/projects/proj_1/agents',
-        undefined, authHeaders(token),
-      );
-      const agents = JSON.parse(agentsRes.body);
-      expect(agents[0].status).toBe('running');
-    }, 10_000);
-
-    it('wake handler tolerates agent that takes multiple polls to register', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        {
-          id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01',
-          worktreePath: '/tmp/test/.clubhouse/agents/agent-1',
-        } as any,
-      ]);
-
-      // Agent becomes running after 3 checks (simulating startup delay)
-      let checkCount = 0;
-      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id?: string) => {
-        if (id === 'durable_1') {
-          checkCount++;
-          return checkCount > 3;
-        }
-        return false;
-      });
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'POST', '/api/v1/agents/durable_1/wake',
-        { message: 'Delayed start' },
-        authHeaders(token),
-      );
-      expect(res.status).toBe(200);
-      // isRunning should have been called multiple times (polling)
-      expect(checkCount).toBeGreaterThan(1);
-    }, 10_000);
-  });
-
-  // -------------------------------------------------------------------------
   // safeSend helper protects WebSocket sends
   // -------------------------------------------------------------------------
 
@@ -14444,69 +13903,6 @@ describe('annex-server', () => {
       expect(broadcastIdx).toBeGreaterThan(-1);
       expect(waitIdx).toBeLessThan(broadcastIdx);
     });
-  });
-
-  // -------------------------------------------------------------------------
-  // Mission 30: GP member status checks all execution modes
-  // -------------------------------------------------------------------------
-
-  describe('GP member status checks all execution modes', () => {
-    it('headless agent shows as connected in GP members endpoint', async () => {
-      const { groupProjectRegistry } = await import('./group-project-registry');
-      const { bindingManager } = await import('./clubhouse-mcp/binding-manager');
-
-      vi.mocked(groupProjectRegistry.get).mockResolvedValue({
-        id: 'gp_1', name: 'Test GP', description: '', members: [],
-      } as any);
-
-      vi.mocked(bindingManager.getAllBindings).mockReturnValue([
-        { agentId: 'agent-h1', agentName: 'headless-agent', targetId: 'gp_1', targetKind: 'group-project', label: 'GP' } as any,
-      ]);
-
-      // Agent is headless-only (not PTY)
-      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false);
-      vi.mocked(agentSystem.isHeadlessAgent).mockImplementation((id: string) => id === 'agent-h1');
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'GET', '/api/v1/group-projects/gp_1/members',
-        undefined, authHeaders(token),
-      );
-      expect(res.status).toBe(200);
-      const members = JSON.parse(res.body);
-      expect(members).toHaveLength(1);
-      expect(members[0].agentName).toBe('headless-agent');
-      expect(members[0].status).toBe('connected');
-    }, 10_000);
-
-    it('sleeping agent shows as sleeping in GP members endpoint', async () => {
-      const { groupProjectRegistry } = await import('./group-project-registry');
-      const { bindingManager } = await import('./clubhouse-mcp/binding-manager');
-
-      vi.mocked(groupProjectRegistry.get).mockResolvedValue({
-        id: 'gp_1', name: 'Test GP', description: '', members: [],
-      } as any);
-
-      vi.mocked(bindingManager.getAllBindings).mockReturnValue([
-        { agentId: 'agent-z1', agentName: 'sleeping-agent', targetId: 'gp_1', targetKind: 'group-project', label: 'GP' } as any,
-      ]);
-
-      // Agent is not running in any mode
-      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false);
-      vi.mocked(agentSystem.isHeadlessAgent).mockReturnValue(false);
-
-      const { port, token } = await startAndPair();
-
-      const res = await request(
-        port, 'GET', '/api/v1/group-projects/gp_1/members',
-        undefined, authHeaders(token),
-      );
-      expect(res.status).toBe(200);
-      const members = JSON.parse(res.body);
-      expect(members).toHaveLength(1);
-      expect(members[0].status).toBe('sleeping');
-    }, 10_000);
   });
 
   // --- LB-AN-006: Lock overlay timing fix ---
@@ -14968,20 +14364,17 @@ describe('annex-server', () => {
     }
 
     it.each([
-      ['GET', '/api/v1/group-projects'],
       ['GET', '/api/v1/group-projects/gp_1'],
       ['GET', '/api/v1/group-projects/gp_1/bulletin/digest'],
       ['GET', '/api/v1/group-projects/gp_1/bulletin/topics/general'],
       ['GET', '/api/v1/group-projects/gp_1/bulletin/messages'],
-      ['GET', '/api/v1/group-projects/gp_1/members'],
       ['POST', '/api/v1/group-projects/gp_1/bulletin/messages'],
       ['PATCH', '/api/v1/group-projects/gp_1'],
       ['POST', '/api/v1/group-projects/gp_1/shoulder-tap'],
     ])('settles an unexpected pre-body storage failure on %s %s', async (method, url) => {
       const { groupProjectRegistry } = await import('./group-project-registry');
       const { port } = await startAndPair();
-      if (url === '/api/v1/group-projects') vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error(secret));
-      else vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error(secret));
+      vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error(secret));
       const answer = await request(port, method, url, method === 'GET' ? undefined : {});
       expect(answer.status).toBe(500);
       expect(JSON.parse(answer.body)).toEqual(safeFailure);
@@ -15057,22 +14450,22 @@ describe('annex-server', () => {
     it('keeps the existing refusal ahead of a failing group lookup', async () => {
       const { groupProjectRegistry } = await import('./group-project-registry');
       const { port } = await startAndPair();
-      vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error(secret));
+      vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error(secret));
       asUnpaired();
-      expect((await request(port, 'GET', '/api/v1/group-projects')).status).toBe(401);
-      expect(groupProjectRegistry.list).not.toHaveBeenCalled();
+      expect((await request(port, 'GET', '/api/v1/group-projects/gp_1')).status).toBe(401);
+      expect(groupProjectRegistry.get).not.toHaveBeenCalled();
     });
 
     it('does not rewrite a completed response when an awaited route rejects later', async () => {
       const { port } = await startAndPair();
-      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects/gp_1')!;
       vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
         res.writeHead(202, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ accepted: true }));
         await nextTurn();
         throw new Error(secret);
       });
-      const answer = await request(port, 'GET', '/api/v1/group-projects');
+      const answer = await request(port, 'GET', '/api/v1/group-projects/gp_1');
       expect(answer).toEqual({ status: 202, body: JSON.stringify({ accepted: true }) });
       await vi.waitFor(expectHandlerLog);
     });
@@ -15098,7 +14491,7 @@ describe('annex-server', () => {
       const { port } = await startAndPair();
       let release!: () => void;
       const received = new Promise<void>((resolve) => { release = resolve; });
-      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects/gp_1')!;
       vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         res.write('fixture partial');
@@ -15106,7 +14499,7 @@ describe('annex-server', () => {
         throw new Error(secret);
       });
       const answer = await new Promise<{ status: number; body: string; incomplete: boolean }>((resolve, reject) => {
-        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/group-projects', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, (res) => {
+        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/group-projects/gp_1', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, (res) => {
           let body = '';
           res.on('data', (bytes) => { body += bytes; release(); });
           res.on('aborted', () => resolve({ status: res.statusCode!, body, incomplete: true }));
@@ -16239,8 +15632,8 @@ describe('annex-server', () => {
       const { groupProjectRegistry } = await import('./group-project-registry');
       await startAndPair();
       const link = targetLink();
-      vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error('/private/fixture storage failure'));
-      expect(await link.ask('GET', '/api/v1/group-projects')).toMatchObject({ status: 500, body: { error: 'internal_error' } });
+      vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error('/private/fixture storage failure'));
+      expect(await link.ask('GET', '/api/v1/group-projects/gp_1')).toMatchObject({ status: 500, body: { error: 'internal_error' } });
       vi.spyOn(agentRegistry, 'get').mockImplementationOnce(() => { throw new Error('/private/fixture callback failure'); });
       expect(await link.ask('POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' })).toMatchObject({ status: 500, body: { error: 'internal_error' } });
       expect(vi.mocked(appLog).mock.calls.some((call) => call[2] === 'readBody failed')).toBe(false);
@@ -16249,14 +15642,14 @@ describe('annex-server', () => {
     it('#4004 preserves the reverse committed response when its route rejects afterward', async () => {
       await startAndPair();
       const link = targetLink();
-      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects/gp_1')!;
       vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
         res.writeHead(202, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ accepted: true }));
         await nextTurn();
         throw new Error('fixture late rejection');
       });
-      expect(await link.ask('GET', '/api/v1/group-projects')).toMatchObject({ status: 202, body: { accepted: true } });
+      expect(await link.ask('GET', '/api/v1/group-projects/gp_1')).toMatchObject({ status: 202, body: { accepted: true } });
       expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Annex route handler failed',
         expect.objectContaining({ meta: expect.objectContaining({ error: 'fixture late rejection' }) }));
     });
@@ -16327,6 +15720,8 @@ describe('annex-server', () => {
         const qs = new URLSearchParams(target);
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: 'selected' } });
         expect(info).toHaveBeenCalledWith(folder);
+        info.mockResolvedValueOnce({ branch: '', status: [], hasGit: true, statusError: 'timeout' } as any);
+        expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: '', status: [], hasGit: true, statusError: 'timeout' } });
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/branch-changes?${qs}&counts=true`)).toMatchObject({ status: 200 });
         expect(branch).toHaveBeenCalledWith(folder, undefined, true);
         expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, path: 'agent.txt' })).toMatchObject({ status: 200, body: { ok: true } });

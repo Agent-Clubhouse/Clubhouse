@@ -896,7 +896,7 @@ Desktops that support them (#2462) advertise `chat.setModel` and `chat.setLevel`
 - `level` labels are the desktop's: Plan, Ask first, Auto-accept edits, Auto, Full access. `levelNames` is the provider's own name for a level, shown under it. Offer the current level plus `liveLevels`, in that ladder order; the current level stays listed even when it can't be re-entered.
 - Offer the model menu only when `models` is non-empty and `modelSwitch` isn't `none`; the effort menu only when `efforts` is non-empty and `effortSwitch` isn't `none`. Show `switchNote` under them.
 
-**Live updates.** These fields change with the session's own chat events, which every client receives: `session_info` (lists, capabilities, `model`, and `effort` for an agent with no model choice, where no `model_changed` can carry it), `model_changed` (`modelId`, `effort`, `effortIsDefault`) and `mode_changed` (`level`). `session_info.effort` is additive; older clients ignore it. Fold them in the same way, or resnapshot. A change made from a phone or the desktop arrives the same way, once the driver applies it.
+**Live updates.** These fields change with the session's own chat events, which every client receives: `session_info` (lists, capabilities, `model`, and `effort` for an agent with no model choice, where no `model_changed` can carry it), `model_changed` (`modelId`, `effort`, `effortIsDefault`) and `mode_changed` (`level`). `session_info.effort` is additive; older clients ignore it. `session_info.level` is additive too: the level the CLI reports at its handshake (Claude's permission mode), folded like `mode_changed.level`. Desktops before #4357 sent it on a second, driver-written `session_started` in the same session; keep accepting that shape for saved transcripts. Fold them in the same way, or resnapshot. A change made from a phone or the desktop arrives the same way, once the driver applies it.
 
 **`chat.setModel {agentId, sessionId, model?, effort?}`.** `model` may be left out only to change the effort of an agent that offers no model choice (`model` null, no `models`): the result's `model` is then the current one, and `effort_switch_not_supported` also covers a desktop or driver that can't change effort alone. Older desktops require `model` and answer 400 without it, and no capability tells a phone which desktop accepts it yet. A phone must not send an effort-only `chat.setModel` until the desktop advertises a capability for it; that flag is a follow-up, added before any phone ships the effort-only form. `effort` is a string, `null` (the provider's default, only when `effortDefault`), or omitted. Omitted while switching model does what the desktop menu does: a chosen effort the current list still offers is kept; a default effort follows the new model's default. Result: `{model, effort, changed}`, where `effort` is what was sent (`null`: the provider's default) and `changed:false` means nothing was asked of the agent (same model, no effort). The change takes effect per `modelSwitch` / `effortSwitch`. Refusals (409): `model_switch_not_supported` (no model menu: `modelSwitch:"none"` or no `models`), `unknown_model` (not in `models`), `effort_switch_not_supported`, `effort_default_not_supported` (`null` without `effortDefault`), `unknown_effort` (not in the current model's `efforts`; checked only when the model stays the same).
 
@@ -2424,3 +2424,30 @@ disposable files and inert runtime/authority fixtures in
 `RemoteAgentProviderMcp.test.tsx`. The prior JSON editor has no dedicated canonical
 mobile fixture; these contract tests cover both formats. Live paired-device,
 Windows-host and packaged acceptance remain deferred.
+
+## Retired unused HTTP routes
+
+The caller audit for #4424 uses v0.42.0 (current stable) as the supported
+desktop floor and checks desktop annex-client at v0.42.0, v0.43.0-beta.10
+and main. It also checks Clubhouse-Go main at
+`ceff0789cc843a1ce97be75ee3d41c182ddf16ff` and every published tag,
+v2.0.0-beta.1 through v2.0.0-beta.4. None calls the following routes.
+The desktop no longer serves them. Phone commands continue through the
+advertised mobile command surface.
+
+- `POST /api/v1/projects/{id}/agents/quick`
+- `POST /api/v1/agents/{id}/agents/quick`
+- `POST /api/v1/agents/{id}/wake`
+- `POST /api/v1/agents/{id}/message`
+- `GET /api/v1/group-projects`
+- `GET /api/v1/group-projects/{id}/members`
+
+The legacy `/ws` `replay` handler remains supported. Its compatibility
+removal waits until Clubhouse-Go #804 ships in a supported build, since
+supported phones can still send legacy replay before capabilities load. The audit fixture is
+`test/fixtures/annex-mobile/retired-http-routes.json`.
+
+`GET /api/v1/status` remains served. Clubhouse-Go `AnnexTransport.read(.status)`
+constructs this URL from `["api", "v1", "status"]`, and its
+`TransportFailureModeTests` calls that read. This builder exists on Go main
+and v2.0.0-beta.1 through v2.0.0-beta.4, so it is retained for supported callers.

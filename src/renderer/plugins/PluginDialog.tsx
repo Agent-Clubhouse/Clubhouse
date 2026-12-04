@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import type { ApprovalDialogAction, ApprovalDialogOptions } from '../../shared/plugin-types';
+import type { ApprovalDialogAction, ApprovalDialogOptions, ConfirmDialogOptions } from '../../shared/plugin-types';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -13,6 +13,7 @@ interface InputDialogProps {
 
 interface ConfirmDialogProps {
   message: string;
+  options?: ConfirmDialogOptions;
   onResolve: (confirmed: boolean) => void;
 }
 
@@ -102,8 +103,17 @@ function InputDialog({ prompt, defaultValue, onResolve }: InputDialogProps) {
 
 // ── ConfirmDialog ──────────────────────────────────────────────────────
 
-function ConfirmDialog({ message, onResolve }: ConfirmDialogProps) {
+/** Without an explicit flag, a message that says "delete" is treated as destructive (the pre-option behavior). */
+export function isDestructiveConfirm(message: string, options?: ConfirmDialogOptions): boolean {
+  return options?.destructive ?? /\bdelete\b/i.test(message);
+}
+
+function ConfirmDialog({ message, options, onResolve }: ConfirmDialogProps) {
   const resolved = useRef(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const isDestructive = isDestructiveConfirm(message, options);
+  const confirmLabel = options?.confirmLabel?.trim() || (isDestructive ? 'Delete' : 'Confirm');
 
   const resolve = useCallback((result: boolean) => {
     if (resolved.current) return;
@@ -111,18 +121,26 @@ function ConfirmDialog({ message, onResolve }: ConfirmDialogProps) {
     onResolve(result);
   }, [onResolve]);
 
-  // Keyboard support
+  // A destructive dialog starts on Cancel, so a stray Enter can't confirm it.
+  useEffect(() => {
+    if (isDestructive) cancelRef.current?.focus();
+  }, [isDestructive]);
+
+  // Keyboard support. A destructive dialog confirms on Enter only from its
+  // confirm button; any other dialog confirms on Enter unless a control owns it.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !ownsEnter(e.target)) resolve(true);
-      if (e.key === 'Escape') resolve(false);
+      if (e.key === 'Escape') { resolve(false); return; }
+      if (e.key !== 'Enter') return;
+      if (isDestructive) {
+        if (e.target === confirmRef.current) { e.preventDefault(); resolve(true); }
+        return;
+      }
+      if (!ownsEnter(e.target)) resolve(true);
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [resolve]);
-
-  // Auto-detect destructive actions
-  const isDestructive = /\bdelete\b/i.test(message);
+  }, [resolve, isDestructive]);
 
   return (
     <div
@@ -148,23 +166,25 @@ function ConfirmDialog({ message, onResolve }: ConfirmDialogProps) {
         {/* Actions */}
         <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-surface-0">
           <button
+            ref={cancelRef}
             onClick={() => resolve(false)}
             data-testid="plugin-dialog-cancel"
             className="px-3 py-1.5 text-xs rounded-lg text-ctp-subtext0 hover:text-ctp-text
-              hover:bg-surface-0 cursor-pointer transition-colors"
+              hover:bg-surface-0 cursor-pointer transition-colors focus-ring"
           >
             Cancel
           </button>
           <button
+            ref={confirmRef}
             onClick={() => resolve(true)}
             data-testid="plugin-dialog-confirm"
-            className={`px-4 py-1.5 text-xs rounded-lg cursor-pointer transition-colors font-medium ${
+            className={`px-4 py-1.5 text-xs rounded-lg cursor-pointer transition-colors font-medium focus-ring ${
               isDestructive
                 ? 'bg-ctp-error text-ctp-base hover:opacity-90'
                 : 'bg-ctp-accent text-ctp-on-accent hover:opacity-90'
             }`}
           >
-            {isDestructive ? 'Delete' : 'Confirm'}
+            {confirmLabel}
           </button>
         </div>
       </div>
@@ -202,7 +222,7 @@ export function showInputDialog(prompt: string, defaultValue = ''): { promise: P
   return { promise, cleanup: () => handleResolve(null) };
 }
 
-export function showConfirmDialog(message: string): { promise: Promise<boolean>; cleanup: () => void } {
+export function showConfirmDialog(message: string, options?: ConfirmDialogOptions): { promise: Promise<boolean>; cleanup: () => void } {
   const container = document.createElement('div');
   container.setAttribute('data-plugin-dialog', 'confirm');
   document.body.appendChild(container);
@@ -224,7 +244,7 @@ export function showConfirmDialog(message: string): { promise: Promise<boolean>;
   };
 
   root.render(
-    <ConfirmDialog message={message} onResolve={handleResolve} />
+    <ConfirmDialog message={message} options={options} onResolve={handleResolve} />
   );
 
   return { promise, cleanup: () => handleResolve(false) };

@@ -18,6 +18,7 @@
  */
 import * as fsp from 'fs/promises';
 import type { TokenUsage } from '../../shared/chat';
+import { addTokenUsage, readClaudeUsage, readCodexUsage } from '../../shared/provider-usage';
 import type { OrchestratorProvider } from '../orchestrators/types';
 import { isSessionCapable } from '../orchestrators/types';
 import { appLog } from './log-service';
@@ -64,7 +65,6 @@ export interface SessionMark {
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
-const count = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
 
 /** A file's complete lines, last first, at most `maxBytes` back from the end. `state.exhausted`: the top of the file was read. */
 async function* linesFromEnd(file: string, maxBytes: number, state: { exhausted: boolean }): AsyncGenerator<string> {
@@ -95,42 +95,6 @@ async function* linesFromEnd(file: string, maxBytes: number, state: { exhausted:
   } finally {
     await handle.close();
   }
-}
-
-function claudeUsage(u: unknown): TokenUsage | undefined {
-  if (!isRec(u)) return undefined;
-  const base = count(u.input_tokens);
-  const read = count(u.cache_read_input_tokens);
-  const write = count(u.cache_creation_input_tokens);
-  const out: TokenUsage = {};
-  if (base !== undefined || read !== undefined || write !== undefined) out.input = (base ?? 0) + (read ?? 0) + (write ?? 0);
-  if (read !== undefined) out.cachedInput = read;
-  if (write !== undefined) out.cacheWrite = write;
-  const output = count(u.output_tokens);
-  if (output !== undefined) out.output = output;
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function codexUsage(u: unknown): TokenUsage | undefined {
-  if (!isRec(u)) return undefined;
-  const out: TokenUsage = {};
-  const pairs: Array<[keyof TokenUsage, unknown]> = [
-    ['input', u.input_tokens], ['cachedInput', u.cached_input_tokens], ['cacheWrite', u.cache_write_input_tokens],
-    ['output', u.output_tokens], ['reasoning', u.reasoning_output_tokens],
-  ];
-  for (const [k, v] of pairs) {
-    const n = count(v);
-    if (n !== undefined) out[k] = n;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function add(a: TokenUsage, b: TokenUsage): TokenUsage {
-  const out: TokenUsage = {};
-  for (const k of ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'] as const) {
-    if (a[k] !== undefined || b[k] !== undefined) out[k] = (a[k] ?? 0) + (b[k] ?? 0);
-  }
-  return out;
 }
 
 /**
@@ -180,7 +144,7 @@ export async function readTerminalRunUsage(
     if (format === 'claude') {
       const message = isRec(o.message) ? o.message : undefined;
       if (o.type !== 'assistant' || !message) continue;
-      const usage = claudeUsage(message.usage);
+      const usage = readClaudeUsage(message.usage);
       if (!usage) continue;
       // Last first: the first record of a message id met here is its final one.
       const id = typeof message.id === 'string' && message.id ? message.id : undefined;
@@ -193,7 +157,7 @@ export async function readTerminalRunUsage(
       lastAt = Math.max(lastAt, at);
       model ??= typeof message.model === 'string' ? message.model : undefined;
       effort ??= typeof o.effort === 'string' ? o.effort : undefined;
-      tokens = add(tokens, usage);
+      tokens = addTokenUsage(tokens, usage);
       records++;
       continue;
     }
@@ -205,7 +169,7 @@ export async function readTerminalRunUsage(
       continue;
     }
     if (o.type !== 'token_usage_record') continue;
-    const usage = codexUsage(payload.usage);
+    const usage = readCodexUsage(payload.usage);
     if (!usage) continue;
     const id = typeof payload.response_id === 'string' && payload.response_id ? payload.response_id : undefined;
     if (id) {
@@ -215,7 +179,7 @@ export async function readTerminalRunUsage(
       counted.add(id);
     }
     lastAt = Math.max(lastAt, at);
-    tokens = add(tokens, usage);
+    tokens = addTokenUsage(tokens, usage);
     records++;
   }
   // Read to the top of the file without meeting an older line: the whole run was read.

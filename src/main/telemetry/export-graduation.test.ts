@@ -79,6 +79,24 @@ function failWritesTo(name: string): void {
   ));
 }
 
+/**
+ * The next write to this one settings file fails, once; every other file goes
+ * through. Aimed at the file, not at the next rename: another store's
+ * background save (logging settings, say) can rename first, and on a slow
+ * disk (windows-latest) it took an untargeted one-shot failure (#4086).
+ */
+function failNextWriteTo(name: string): void {
+  const realRename = fs.promises.rename;
+  let failed = false;
+  vi.spyOn(fs.promises, 'rename').mockImplementation((source, target) => {
+    if (!failed && String(target).endsWith(name)) {
+      failed = true;
+      return Promise.reject(new Error('disk full'));
+    }
+    return realRename(source, target);
+  });
+}
+
 /** Hold the commit after the temp file is complete; readers still see the original. */
 function holdSettingsRename(name: string): { release: () => void; staged: () => boolean } {
   const realRename = fs.promises.rename;
@@ -1240,7 +1258,7 @@ describe('an unreadable flag file', () => {
 
     it('a save that fails once, over a corrupt file, leaves the file as it was: it stays paused', async () => {
       await paused();
-      vi.spyOn(fs.promises, 'rename').mockImplementationOnce(() => Promise.reject(new Error('disk full')));
+      failNextWriteTo(FLAG_FILE);
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       expect(await control.resumeExport()).toMatchObject({ ok: false, reason: 'opt_in_not_saved' });
       vi.mocked(fs.promises.rename).mockRestore();
@@ -1377,8 +1395,12 @@ describe('reading the flags while this process is writing them', () => {
     resetAllSettingsStoresForTests();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const realOpen = fs.promises.open;
-    vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+    let failed = false;
+    // Only the flag file's temp write: another store's background save may open first (#4086).
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
       const handle = await realOpen(...args);
+      if (failed || !path.basename(String(args[0])).includes(FLAG_FILE)) return handle;
+      failed = true;
       const write = handle.writeFile.bind(handle);
       vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
         await write('{"them');
@@ -1401,7 +1423,7 @@ describe('a failed save of the experimental flags, through the real store', () =
     resetAllSettingsStoresForTests();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
-  const failNextWrite = () => vi.spyOn(fs.promises, 'rename').mockImplementationOnce(() => Promise.reject(new Error('disk full')));
+  const failNextWrite = () => failNextWriteTo(FLAG_FILE);
 
   it('doesn\'t stay in memory: a page opened again reads what\'s saved', async () => {
     failNextWrite();

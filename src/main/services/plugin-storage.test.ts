@@ -20,11 +20,6 @@ import {
   writeKey,
   deleteKey,
   listKeys,
-  readPluginFile,
-  writePluginFile,
-  deletePluginFile,
-  pluginFileExists,
-  listPluginDir,
   mkdirPlugin,
 } from './plugin-storage';
 
@@ -270,94 +265,6 @@ describe('plugin-storage', () => {
     });
   });
 
-  // ── Raw File Operations ─────────────────────────────────────────────
-
-  describe('readPluginFile', () => {
-    it('reads file at the resolved path', async () => {
-      vi.mocked(fsp.readFile).mockResolvedValue('file content');
-      const result = await readPluginFile({
-        pluginId: 'p',
-        scope: 'global',
-        relativePath: 'data/notes.txt',
-      });
-      expect(result).toBe('file content');
-    });
-
-    it('rejects path traversal', async () => {
-      await expect(
-        readPluginFile({ pluginId: 'p', scope: 'global', relativePath: '../../secret' }),
-      ).rejects.toThrow('Path traversal');
-    });
-  });
-
-  describe('writePluginFile', () => {
-    it('writes file and creates parent directories', async () => {
-      await writePluginFile({
-        pluginId: 'p',
-        scope: 'global',
-        relativePath: 'data/out.txt',
-        content: 'hello',
-      });
-      expect(fsp.mkdir).toHaveBeenCalled();
-      expect(fsp.writeFile).toHaveBeenCalledWith(
-        expect.stringContaining(path.join('data', 'out.txt')),
-        'hello',
-        'utf-8',
-      );
-    });
-
-    it('rejects path traversal', async () => {
-      await expect(
-        writePluginFile({ pluginId: 'p', scope: 'global', relativePath: '../bad', content: 'x' }),
-      ).rejects.toThrow('Path traversal');
-    });
-  });
-
-  describe('deletePluginFile', () => {
-    it('unlinks the file', async () => {
-      await deletePluginFile({ pluginId: 'p', scope: 'global', relativePath: 'old.txt' });
-      expect(fsp.unlink).toHaveBeenCalled();
-    });
-
-    it('does not throw when file does not exist', async () => {
-      vi.mocked(fsp.unlink).mockRejectedValue(new Error('ENOENT'));
-      await expect(
-        deletePluginFile({ pluginId: 'p', scope: 'global', relativePath: 'missing.txt' }),
-      ).resolves.not.toThrow();
-    });
-  });
-
-  describe('pluginFileExists', () => {
-    it('returns true when file exists', async () => {
-      vi.mocked(fsp.access).mockResolvedValue(undefined);
-      expect(await pluginFileExists({ pluginId: 'p', scope: 'global', relativePath: 'data.json' })).toBe(true);
-    });
-
-    it('returns false when file does not exist', async () => {
-      vi.mocked(fsp.access).mockRejectedValue(new Error('ENOENT'));
-      expect(await pluginFileExists({ pluginId: 'p', scope: 'global', relativePath: 'nope' })).toBe(false);
-    });
-  });
-
-  describe('listPluginDir', () => {
-    it('returns directory entries with isDirectory flag', async () => {
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'sub', isDirectory: () => true },
-        { name: 'file.txt', isDirectory: () => false },
-      ] as any);
-      const entries = await listPluginDir({ pluginId: 'p', scope: 'global', relativePath: '.' });
-      expect(entries).toEqual([
-        { name: 'sub', isDirectory: true },
-        { name: 'file.txt', isDirectory: false },
-      ]);
-    });
-
-    it('returns empty array when directory does not exist', async () => {
-      vi.mocked(fsp.readdir).mockRejectedValue(new Error('ENOENT'));
-      expect(await listPluginDir({ pluginId: 'p', scope: 'global', relativePath: '.' })).toEqual([]);
-    });
-  });
-
   describe('mkdirPlugin', () => {
     it('creates directory recursively', async () => {
       await mkdirPlugin('p', 'global', 'sub/dir');
@@ -375,15 +282,6 @@ describe('plugin-storage', () => {
   // ── Path segment boundary enforcement ─────────────────────────────────
 
   describe('assertSafePath segment boundary', () => {
-    it('rejects prefix collision via sibling directory name', async () => {
-      // A pluginId like "my-plugin-evil" should not be able to read from
-      // "my-plugin" storage via a relative path that resolves to a prefix match
-      // e.g. base = ".../my-plugin/kv", target resolves to ".../my-plugin-evil/kv/secret"
-      // The old startsWith check would allow ".../my-plugin-evil".startsWith(".../my-plugin")
-      await expect(
-        readPluginFile({ pluginId: 'p', scope: 'global', relativePath: '../p-evil/secret.txt' }),
-      ).rejects.toThrow('Path traversal');
-    });
 
     it('rejects key that escapes via prefix collision', async () => {
       // key "../my-plugin-evil/data" resolves outside the kv dir via prefix trick
@@ -391,55 +289,11 @@ describe('plugin-storage', () => {
         readKey({ pluginId: 'p', scope: 'global', key: '../p-evil/data' }),
       ).rejects.toThrow('Path traversal');
     });
-
-    it('allows path that exactly equals base (e.g. relativePath ".")', async () => {
-      vi.mocked(fsp.readdir).mockResolvedValue([
-        { name: 'file.txt', isDirectory: () => false },
-      ] as any);
-      const entries = await listPluginDir({ pluginId: 'p', scope: 'global', relativePath: '.' });
-      expect(entries).toEqual([{ name: 'file.txt', isDirectory: false }]);
-    });
   });
 
   // ── Symlink escape detection (SEC-10) ──────────────────────────────────
 
   describe('assertSafePath symlink detection', () => {
-    it('rejects symlink that escapes storage directory', async () => {
-      // Simulate: base/innocent is a symlink to /etc
-      vi.mocked(fsp.realpath).mockImplementation(async (p: any) => {
-        const s = String(p);
-        if (s.includes('innocent')) return '/etc/passwd';
-        return s;
-      });
-
-      await expect(
-        readPluginFile({ pluginId: 'p', scope: 'global', relativePath: 'innocent' }),
-      ).rejects.toThrow('Path traversal');
-    });
-
-    it('allows paths where symlink resolves within storage', async () => {
-      const base = path.join(GLOBAL_BASE, 'p');
-      vi.mocked(fsp.realpath).mockImplementation(async (p: any) => {
-        const s = String(p);
-        // Symlink resolves to a different name but still inside the base
-        if (s.endsWith('link.txt')) return path.join(base, 'actual.txt');
-        return s;
-      });
-      vi.mocked(fsp.readFile).mockResolvedValue('content');
-
-      const result = await readPluginFile({ pluginId: 'p', scope: 'global', relativePath: 'link.txt' });
-      expect(result).toBe('content');
-    });
-
-    it('allows non-existent paths (no symlink to follow)', async () => {
-      vi.mocked(fsp.realpath).mockRejectedValue(
-        Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
-      );
-      vi.mocked(fsp.readFile).mockResolvedValue('data');
-
-      const result = await readPluginFile({ pluginId: 'p', scope: 'global', relativePath: 'new-file.txt' });
-      expect(result).toBe('data');
-    });
 
     it('rejects pluginId with path traversal characters', async () => {
       await expect(

@@ -1,11 +1,24 @@
 import { createHash } from 'crypto';
 import { describe, expect, it } from 'vitest';
-import { WindowsStagedSaveMetadata, type WindowsSaveOpen, type WindowsSaveSecurity, type WindowsSaveStat, type WindowsSaveSyscalls, type WindowsSaveTimes } from './windows-staged-save-metadata';
+import { WINDOWS_METADATA_RESTORE_FIELDS, WINDOWS_METADATA_RESTORE_MISMATCH, type WindowsMetadataRestoreField } from '../../shared/annex-files';
+import { windowsSaveMetadataMismatch, WindowsStagedSaveMetadata, type WindowsSaveOpen, type WindowsSaveSecurity, type WindowsSaveStat, type WindowsSaveSyscalls, type WindowsSaveTimes } from './windows-staged-save-metadata';
 
 const original = 'C:\\project\\original', stage = 'C:\\project\\.stage\\content';
 const cloneSecurity = (s: WindowsSaveSecurity): WindowsSaveSecurity => ({ ...s, owner: Buffer.from(s.owner), group: Buffer.from(s.group), dacl: s.dacl === null ? null : Buffer.from(s.dacl), sacl: s.sacl === null ? null : Buffer.from(s.sacl) });
 interface Node { stat: WindowsSaveStat; security: WindowsSaveSecurity; streams: { complete: boolean; names: string[] }; bytes: Buffer; }
 const copy = (node: Node): Node => ({ stat: structuredClone(node.stat), security: cloneSecurity(node.security), streams: structuredClone(node.streams), bytes: Buffer.from(node.bytes) });
+const metadataDifferences: Array<[Exclude<WindowsMetadataRestoreField, 'fingerprint'>, (node: Node) => void]> = [
+  ['owner', node => { node.security.owner = Buffer.from('PRIVATE-SID-OWNER'); }],
+  ['group', node => { node.security.group = Buffer.from('PRIVATE-SID-GROUP'); }],
+  ['dacl', node => { node.security.dacl = Buffer.from('PRIVATE-DACL-BYTES'); }],
+  ['sacl', node => { node.security.sacl = null; }],
+  ['sacl_visible', node => { node.security.saclVisible = false; }],
+  ['control', node => { node.security.control ^= 0x100; }],
+  ['attributes', node => { node.stat.attributes ^= 0x2; }],
+  ['creation_time', node => { node.stat.times.creation += '1'; }],
+  ['access_time', node => { node.stat.times.access += '1'; }],
+  ['write_time', node => { node.stat.times.write += '1'; }],
+];
 /** Handle fake keeps old inodes alive after a name swap, like a native open HANDLE. */
 class FakeWindows implements WindowsSaveSyscalls {
   nodes = new Map<string, Node>();
@@ -80,6 +93,50 @@ async function fixture() {
   return { sys, backend, source, replacement, expected };
 }
 describe('Windows metadata restoration through handle syscalls', () => {
+  it('keeps the existing metadata fingerprint bytes unchanged and compares equivalent copies equally', async () => {
+    const { backend, source, expected } = await fixture();
+    const { security, stat } = source;
+    const parts = [security.owner, security.group, security.dacl, security.sacl];
+    const legacy = JSON.stringify([parts.map(value => value === null ? null : value.toString('base64')), security.saclVisible, security.control,
+      stat.attributes, stat.times.creation, stat.times.access, stat.times.write]);
+    expect(expected.metadata).toBe(`windows-security-v1:${createHash('sha256').update(legacy).digest('hex')}`);
+    expect(await backend.inspect(original)).toBe(expected.metadata);
+    expect(windowsSaveMetadataMismatch(source, copy(source))).toBeUndefined();
+    expect(metadataDifferences.map(([field]) => field)).toEqual(WINDOWS_METADATA_RESTORE_FIELDS.filter(field => field !== 'fingerprint'));
+  });
+  it.each(metadataDifferences)('compares %s separately without returning descriptor values', async (field, change) => {
+    const { source } = await fixture(), changed = copy(source);
+    change(changed);
+    expect(windowsSaveMetadataMismatch(source, changed)).toBe(field);
+  });
+  it.each(['dacl', 'sacl'] as const)('keeps null and empty %s buffers distinct in the comparison', async field => {
+    const { source } = await fixture(), changed = copy(source);
+    source.security[field] = null; changed.security[field] = Buffer.alloc(0);
+    expect(windowsSaveMetadataMismatch(source, changed)).toBe(field);
+  });
+  it.each(metadataDifferences)('still refuses a restored %s mismatch, naming only the field and changed control bits', async (field, change) => {
+    const { sys, backend, source, replacement, expected } = await fixture();
+    if (field === 'sacl_visible') {
+      // Keep the other normalized fields equal when visibility alone changes.
+      source.security.sacl = null; source.security.control &= ~(0x10 | 0x20 | 0x200 | 0x800 | 0x2000);
+      expected.metadata = await backend.inspect(original);
+    }
+    const before = copy(source);
+    sys.hook = (operation, name) => { if (operation === 'flushFile' && name === stage) change(replacement); };
+    const reason = `${WINDOWS_METADATA_RESTORE_MISMATCH}_${field}${field === 'control' ? '[SE_DACL_AUTO_INHERIT_REQ=0>1]' : ''}`;
+    await expect(backend.prepare(original, stage, expected)).rejects.toMatchObject({ code: reason, message: reason });
+    expect(source).toEqual(before); expect(sys.handles.size).toBe(0);
+  });
+  it('reports lost and added inheritance flags while refusing publication and leaving the original unchanged', async () => {
+    const { sys, backend, source, replacement, expected } = await fixture();
+    source.security.control |= 0x400; expected.metadata = await backend.inspect(original);
+    const before = copy(source);
+    sys.hook = (operation, name) => { if (operation === 'flushFile' && name === stage) replacement.security.control ^= 0x1500; };
+    await expect(backend.prepare(original, stage, expected)).rejects.toMatchObject({
+      code: `${WINDOWS_METADATA_RESTORE_MISMATCH}_control[SE_DACL_AUTO_INHERIT_REQ=0>1,SE_DACL_AUTO_INHERITED=1>0,SE_DACL_PROTECTED=1>0]`,
+    });
+    expect(source).toEqual(before); expect(sys.handles.size).toBe(0);
+  });
   it('preserves owner/group, DACL/SACL bytes, control bits, attributes and creation/access/write times', async () => {
     const { sys, backend, source, replacement, expected } = await fixture(), before = copy(source), bytes = Buffer.from(replacement.bytes);
     await backend.prepare(original, stage, expected);
@@ -105,6 +162,30 @@ describe('Windows metadata restoration through handle syscalls', () => {
     expect(source).toEqual(sourceBefore); expect(replacement.security.sacl).toEqual(hiddenStage);
     expect(replacement.security.owner).toEqual(source.security.owner); expect(replacement.security.dacl).toEqual(source.security.dacl);
     expect(await backend.inspect(stage)).toBe(expected.metadata); expect(sys.handles.size).toBe(0);
+  });
+  it('preserves captured visibility while restoring a visible absent SACL through the previous setter', async () => {
+    const { sys, backend, source, replacement, expected } = await fixture();
+    for (const node of [source, replacement]) {
+      node.security.saclVisible = true; node.security.sacl = null;
+      node.security.control &= ~(0x10 | 0x20 | 0x200 | 0x800 | 0x2000);
+    }
+    expected.metadata = await backend.inspect(original);
+    const before = copy(source), requests: WindowsSaveSecurity[] = [], set = sys.setSecurity.bind(sys);
+    sys.setSecurity = (handle, security) => { requests.push(cloneSecurity(security)); set(handle, security); };
+    await backend.prepare(original, stage, expected);
+    expect(requests).toHaveLength(1); expect(requests[0].saclVisible).toBe(true);
+    expect(requests[0].sacl).toBeNull(); expect(requests[0].control).toBe(before.security.control);
+    expect(source).toEqual(before); expect(replacement.security.saclVisible).toBe(true);
+    expect(await backend.inspect(stage)).toBe(expected.metadata); expect(sys.handles.size).toBe(0);
+  });
+  it.each([
+    ['security_absent_acl', 'unsupported_windows_absent_dacl'],
+    ['security_absent_acl_PRIVATE-SID-ACL-BYTES', 'unsupported_windows_metadata_restore_failed'],
+  ])('maps only the exact native absent-ACL refusal (%s)', async (operation, reason) => {
+    const { sys, backend, source, expected } = await fixture(), before = copy(source);
+    sys.setSecurity = () => { throw Object.assign(new Error(operation), { code: 'ENOTSUP' }); };
+    await expect(backend.prepare(original, stage, expected)).rejects.toMatchObject({ code: reason, message: reason });
+    expect(source).toEqual(before); expect(sys.handles.size).toBe(0);
   });
   it('distinguishes an invisible SACL from a visible null SACL and keeps visible metadata fenced', async () => {
     const { sys, backend, source } = await fixture(); source.security.saclVisible = false;
@@ -183,7 +264,7 @@ describe('Windows metadata restoration through handle syscalls', () => {
       sys.hook = (op, name) => { if (op === 'flushFile' && name === stage) {
         if (effect === 'security') replacement.security.sacl = null; else replacement.bytes.fill(120);
       } };
-      await expect(backend.prepare(original, stage, expected)).rejects.toThrow(effect === 'security' ? 'unsupported_windows_metadata_restore_mismatch' : 'windows_staging_content_changed'); expect(sys.handles.size).toBe(0);
+      await expect(backend.prepare(original, stage, expected)).rejects.toThrow(effect === 'security' ? 'unsupported_windows_metadata_restore_mismatch_sacl' : 'windows_staging_content_changed'); expect(sys.handles.size).toBe(0);
     }
   });
   it.each(['fileId', 'writeTime', 'security', 'size'])('refuses original %s drift during preparation', async effect => {

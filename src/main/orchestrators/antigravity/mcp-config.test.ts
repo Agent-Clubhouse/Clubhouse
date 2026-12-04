@@ -411,6 +411,19 @@ describe('collision checks', () => {
     expect(await checkClubhouseCollisions({ home })).toEqual({ ok: true });
   });
 
+  it('passes with an empty or whitespace-only global file and leaves it as it was', async () => {
+    for (const text of ['', ' \n\t\n']) {
+      await writeGlobal(text);
+      expect(await checkClubhouseCollisions({ home })).toEqual({ ok: true });
+      expect(await fsp.readFile(path.join(home, '.gemini', 'config', 'mcp_config.json'), 'utf-8')).toBe(text);
+    }
+  });
+
+  it('still refuses a global file that is not valid JSON', async () => {
+    await writeGlobal('{"mcpServers": ');
+    expect(await checkClubhouseCollisions({ home })).toMatchObject({ ok: false, code: 'unparsable' });
+  });
+
   it('refuses a global clubhouse server and never echoes its definition', async () => {
     await writeGlobal('﻿{/* c */ "mcpServers": {"clubhouse": {"command": "x", "env": {"TOKEN": "hunter2"}}}}');
     const result = await checkClubhouseCollisions({ home });
