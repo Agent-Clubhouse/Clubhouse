@@ -53,7 +53,7 @@ describe('explicit chat Access scope', () => {
   it('labels a temporary change and never writes the default', async () => {
     const ui = setup(); await open();
     fireEvent.change(screen.getByRole('combobox', { name: 'Access scope' }), { target: { value: 'session' } });
-    expect(screen.getByText('Temporary. The next start returns to Ask first.')).toBeInTheDocument();
+    expect(screen.getByText('Just this session. The next start returns to Ask first.')).toBeInTheDocument();
     choose('Auto'); await waitFor(() => expect(ui.live).toHaveBeenCalled());
     expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
     expect(screen.getByTestId('chat-access-control')).toHaveTextContent('Just this session');
@@ -193,11 +193,11 @@ it('keeps scope detail and save feedback out of the composer toolbar flow', asyn
   const control = screen.getByTestId('chat-access-control');
   const pill = screen.getByTestId('chat-level-pill');
   expect(pill).toHaveClass('h-[26px]', 'whitespace-nowrap');
-  expect(pill).toHaveTextContent('Saved Ask first');
+  expect(pill).toHaveTextContent(/^Ask first$/);
   const summary = Array.from(control.children).find(child => child.textContent?.startsWith('Persist for this agent. Current session:'));
   expect(summary).toHaveClass('sr-only');
   choose('Full access');
   await screen.findByText('Default saved.');
   expect(screen.getByRole('dialog', { name: 'Access scope' })).toContainElement(screen.getByRole('status'));
-  expect(screen.getByRole('dialog', { name: 'Access scope' })).toHaveClass('absolute');
+  expect(screen.getByRole('dialog', { name: 'Access scope' })).toHaveClass('fixed');
 });

@@ -3,14 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   enabled: true, dispatcherId: 'dispatcher' as string | null, controller: 'controller' as string | undefined,
-  direction: true, revision: 1, grants: [{ action: 'agent.read' }] as unknown[], callTool: vi.fn(), awake: true, displayName: undefined as string | undefined,
+  direction: true, revision: 1, grants: [{ action: 'agent.read' }] as unknown[], callTool: vi.fn(), preflight: vi.fn(), wake: vi.fn(), awake: true, displayName: undefined as string | undefined,
 }));
+const registration = { nonce: 'n' };
 const PEER = Array(16).fill('bb').join(':');
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/tmp' }, BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: () => state.dispatcherId, isDispatcherEnabled: () => state.enabled }));
-vi.mock('./dispatcher-federation', () => ({ remoteFederationController: (machine: string) => machine === PEER && state.controller ? { agentId: state.controller, displayName: state.displayName } : undefined }));
-vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => (state.awake && id === state.dispatcherId ? { nonce: 'n' } : undefined) } }));
+vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: () => state.dispatcherId, isDispatcherEnabled: () => state.enabled, wakeDispatcherController: state.wake, onDispatcherChanged: () => () => {} }));
+vi.mock('./dispatcher-federation', () => ({ remoteFederationController: (machine: string) => machine === PEER && state.controller ? { agentId: state.controller, displayName: state.displayName } : undefined, onFederationControllersChanged: () => () => {} }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => (state.awake && id === state.dispatcherId ? registration : undefined), onAuthChange: () => () => {} } }));
 vi.mock('./dispatcher-federation-policy', async (original) => ({
   ...await original<typeof import('./dispatcher-federation-policy')>(),
   federationDirection: (from: { agentId: string; machineId?: string }, to: { agentId: string }) =>
@@ -18,14 +19,14 @@ vi.mock('./dispatcher-federation-policy', async (original) => ({
 }));
 vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => state.grants }));
 vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => state.revision }));
-vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.callTool, runAgentToolForRemoteCaller: vi.fn(), refusalReasonOf: (r: unknown) => (r as { refusal?: string }).refusal }));
-vi.mock('./annex-agent-calls', async (original) => ({ ...await original<typeof import('./annex-agent-calls')>(), isNetworkComputer: () => true }));
+vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.callTool, preflightDispatcherTool: state.preflight, runAgentToolForRemoteCaller: vi.fn(), refusalReasonOf: (r: unknown) => (r as { refusal?: string }).refusal }));
+vi.mock('./annex-agent-calls', async (original) => ({ ...await original<typeof import('./annex-agent-calls')>(), isNetworkComputer: () => true, captureControllerPublication: () => ({ current: () => true }) }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined }));
 vi.mock('./dispatcher-federation-context', () => ({ onFederationTurnInput: vi.fn(), federationTurnOpen: () => false, withFederationInput: vi.fn() }));
 vi.mock('./dispatcher-federation-runtime', () => ({ countFederatedDuplicate: vi.fn(), federatedRequests: () => undefined, receiveFederatedNewsCause: vi.fn(), receiveFederatedRequest: vi.fn() }));
 vi.mock('./dispatcher-follower-news', () => ({ isForwardedNewsCall: () => false, receiveFollowerNews: vi.fn() }));
 
-import { readForController } from './dispatcher-federation-receiver';
+import { readForController, federationReceiver } from './dispatcher-federation-receiver';
 import { remoteAskOrigin } from './clubhouse-mcp/ask-origin';
 
 const request = (over: Record<string, unknown> = {}) => ({ machine: PEER, callerId: 'controller', targetId: 'dispatcher', tool: 'list_agents', args: {}, ...over });
@@ -34,6 +35,8 @@ const ok = { content: [{ type: 'text' as const, text: '{"helpers":[]}' }] };
 describe('readForController', () => {
   beforeEach(() => {
     Object.assign(state, { enabled: true, dispatcherId: 'dispatcher', controller: 'controller', direction: true, revision: 1, grants: [{ action: 'agent.read' }], awake: true, displayName: undefined });
+    state.preflight.mockReset(); state.preflight.mockResolvedValue(false);
+    state.wake.mockReset(); state.wake.mockImplementation(async () => { state.awake = true; });
     state.callTool.mockReset(); state.callTool.mockResolvedValue(ok);
   });
   afterEach(() => vi.clearAllMocks());
@@ -119,6 +122,65 @@ describe('readForController', () => {
     state.awake = true; state.enabled = false;
     expect(await readForController(request(), () => {})).toMatchObject({ status: 403, error: 'dispatcher_off', message: expect.stringContaining('A person turns it on there') });
     expect(state.callTool).not.toHaveBeenCalled();
+  });
+
+  it('shares one wake across concurrent authorized reads, then runs ordinary tools', async () => {
+    state.awake = false; state.preflight.mockResolvedValue(true);
+    const results = await Promise.all([readForController(request(), () => {}), readForController(request(), () => {})]);
+    expect(state.wake).toHaveBeenCalledTimes(1);
+    expect(state.callTool).toHaveBeenCalledTimes(2);
+    for (const result of results) expect(result).toMatchObject({ result: ok });
+  });
+
+  it.each(['denied', 'off', 'unauthenticated', 'disconnected', 'method'] as const)('never wakes for %s reads', async kind => {
+    state.awake = false;
+    state.preflight.mockResolvedValue(kind !== 'denied');
+    if (kind === 'off') state.enabled = false;
+    if (kind === 'disconnected') state.direction = false;
+    const invoke = () => readForController(request(kind === 'method' ? { tool: 'delete_agent' } : {}), () => { if (kind === 'unauthenticated') throw new Error('unauthenticated'); });
+    if (kind === 'unauthenticated') await expect(invoke()).rejects.toThrow('unauthenticated');
+    else await invoke();
+    expect(state.wake).not.toHaveBeenCalled(); expect(state.callTool).not.toHaveBeenCalled();
+  });
+
+  it('keeps wake failures asleep and reruns admission after a successful wake', async () => {
+    state.awake = false; state.preflight.mockResolvedValue(true); state.wake.mockRejectedValueOnce(new Error('unavailable'));
+    expect(await readForController(request(), () => {})).toMatchObject({ error: 'dispatcher_asleep' });
+    state.wake.mockImplementationOnce(async () => { state.awake = true; state.revision++; });
+    await expect(readForController(request(), () => {})).rejects.toThrow('dispatcher_read_retired');
+    expect(state.callTool).not.toHaveBeenCalled();
+  });
+
+  it('wakes once for an authorized management request and runs the same local tool', async () => {
+    state.awake = false; state.preflight.mockResolvedValue(true);
+    const result = await federationReceiver.receive({ targetId: 'dispatcher', tool: 'add_project', args: { path: '/project' }, origin: { agentId: 'controller', machineId: PEER } } as never);
+    expect(state.wake).toHaveBeenCalledTimes(1);
+    expect(state.callTool).toHaveBeenCalledWith('dispatcher', 'add_project', { path: '/project' });
+    expect(result).toEqual(ok);
+  });
+
+  it('does not run management after its authority changes during wake', async () => {
+    state.awake = false; state.preflight.mockResolvedValue(true);
+    state.wake.mockImplementationOnce(async () => { state.awake = true; state.revision++; });
+    const result = await federationReceiver.receive({ targetId: 'dispatcher', tool: 'add_project', args: { path: '/project' }, origin: { agentId: 'controller', machineId: PEER } } as never);
+    expect(result.isError).toBe(true); expect(state.callTool).not.toHaveBeenCalled();
+  });
+
+  it('admits the first authorized request after a controller is learned mid-session', async () => {
+    state.awake = false; state.controller = undefined; state.preflight.mockResolvedValue(true);
+    await readForController(request(), () => {});
+    expect(state.wake).not.toHaveBeenCalled();
+    state.controller = 'controller';
+    expect(await readForController(request(), () => {})).toMatchObject({ result: ok });
+    expect(state.wake).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['denied', 'off', 'unauthenticated'] as const)('does not wake on %s management', async kind => {
+    state.awake = false; state.preflight.mockResolvedValue(kind !== 'denied');
+    if (kind === 'off') state.enabled = false;
+    const result = await federationReceiver.receive({ targetId: 'dispatcher', tool: 'add_project', args: { path: '/project' }, origin: { agentId: kind === 'unauthenticated' ? 'intruder' : 'controller', machineId: PEER } } as never);
+    expect(result.isError).toBe(true);
+    expect(state.wake).not.toHaveBeenCalled(); expect(state.callTool).not.toHaveBeenCalled();
   });
 
   it('shows remote names on the Needs you card as one short line', async () => {

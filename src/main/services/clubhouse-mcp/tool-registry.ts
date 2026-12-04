@@ -22,7 +22,7 @@ import { isCrossProjectEnabled, isOrchestrationEnabled, onOrchestrationGateChang
 import { dispatcherGateVersion, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
 import { mcpCallAccess, mcpCallerKind } from './mcp-call-gate';
 import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
-import { callerGrants, checkToolGrant, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
+import { callerGrants, checkToolGrant, checkToolGrantWithEvidence, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
 import { askFirst, type AskFirstRefusal } from './ask-first';
 import { callKey, callApprovalVersion, type ConsumedCallApproval } from '../grant-requests';
 import { resolveArgTargets, resolveGroupProjectArgs, type ArgTargets } from './arg-targets';
@@ -307,6 +307,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     message_parent: INTERNAL_WRITE,
     // Live model/limit reads may contact a provider, even if a cached call does not.
     list_models: OPEN_READ,
+    read_provider_usage: OPEN_READ,
     list_agents: INTERNAL_READ,
     inspect_helper: INTERNAL_READ,
     start_work: INTERNAL_DESTRUCTIVE,
@@ -565,6 +566,37 @@ const globalTools = new Map<string, {
   group?: ToolGroups;
   preGrantRefusal?: ToolRegistrationOptions['preGrantRefusal'];
 }>();
+
+/** Passive admission only. Never runs a handler, creates an Ask, or consumes an approval. */
+export async function preflightDispatcherTool(agentId: string, name: string, args: Record<string, unknown>, wire?: McpBinding): Promise<boolean> {
+  const { getDispatcherState } = await import('../dispatcher/dispatcher-service');
+  const state = getDispatcherState();
+  if (!state.enabled || state.config?.id !== agentId || !state.path) return false;
+  const tool = wire ? toolTemplates.get(wire.targetKind)?.find(t => t.nameSuffix === name) : globalTools.get(name);
+  if (!tool || wire?.disabledTools?.includes(name)) return false;
+  const { grantsFromFacts } = await import('../agent-grants-service');
+  const grants = grantsFromFacts(agentId, { dispatcher: true, helper: false, orchestrates: false, crossProject: false });
+  const groups = tool.group && groupList(tool.group);
+  if (groups && !groups.some(g => ['dispatcher', 'agentConfiguration', 'annexPeerFetch', 'actions', 'agentDelivery', 'groupProjects'].includes(g)
+    || g === 'handoffs' && (grants.some(grant => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId))
+    || g === 'connections' && grants.some(grant => grant.action === 'connection.manage')
+    || g === 'fixedToolList' && keepsFirstToolList(agentId))) return false;
+  const schema = tool.definition.inputSchema;
+  const properties = schema.properties as Record<string, { type?: string }> | undefined;
+  if ((schema.required as string[] | undefined)?.some(key => args[key] === undefined || args[key] === null)
+    || Object.entries(args).some(([key, value]) => properties?.[key]?.type && !matchesJsonSchemaType(value, properties[key].type!))) return false;
+  const { agentAccess } = await import('../free-agent-settings');
+  const { fiveLevelOf } = await import('../../../shared/orchestration-policy');
+  if ('preGrantRefusal' in tool && tool.preGrantRefusal?.(args, agentId)?.refuse) return false;
+  const groupsResolved = await resolveGroupProjectArgs(agentId, tool.grant, args);
+  if ('message' in groupsResolved) return false;
+  const targets = await resolveArgTargets(agentId, tool.grant, groupsResolved.args, groupsResolved.targets, { projectPath: state.path });
+  const check = checkToolGrantWithEvidence(agentId, tool.grant, groupsResolved.args, {
+    caller: { kind: 'agent', agentId, projectPath: state.path, access: fiveLevelOf({ access: agentAccess(state.config, state.path) }) },
+    grants,
+  }, wire && { binding: wire }, targets);
+  return isListable(check);
+}
 
 /** Maximum length for wire instruction strings before truncation. */
 const WIRE_INSTRUCTION_MAX_LENGTH = 500;

@@ -995,7 +995,7 @@ describe('templates', () => {
     expect(r.isError).toBe(true);
     expect(r.content[0].text).toMatch(/stale/);
     expect(state.agents.get('a')!.managed!.blocks).toEqual([]);
-  });
+  }, 15_000); // Windows CI took 5,039ms against the 5s default.
 
   it('push counts only the agents it changed', async () => {
     const t = (await call('save_agent_template', { name: 'Count push', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID] })).json;

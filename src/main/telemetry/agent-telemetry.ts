@@ -156,6 +156,11 @@ export function agentRunKilled(agentId: string, stage: KillStage, atMs = Date.no
   endRun(agentId, null, 'killed_user', atMs);
 }
 
+/** A second start for the same id is replacing this run. Call before its exit is broadcast. */
+export function agentRunReplaced(agentId: string, atMs = Date.now()): void {
+  endRun(agentId, null, 'replaced', atMs);
+}
+
 /** The stale sweeper removed this session's process (agent or shell). */
 export function agentSwept(agentId: string): void {
   tel.count('clubhouse.pty.stale_swept', 1);

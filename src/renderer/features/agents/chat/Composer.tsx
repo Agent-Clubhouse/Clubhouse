@@ -1,3 +1,4 @@
+import { CompactControlTrigger, ControlPopover, ControlDetails, ControlSelection, controlOptionClass } from './CompactControl';
 /**
  * The composer stays live while a turn runs. Enter steers when the driver can
  * steer, otherwise "Stop and send" (interrupt, then prompt); Cmd+Enter (Ctrl+Enter
@@ -9,11 +10,11 @@
  * the slash menu takes Up/Down/Tab/Enter/Esc only while it's open.
  */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import { CHAT_ATTACHMENTS_MAX, PERMISSION_LEVELS, messageSummary, switchNote, type AvailableCommand, type ChatCapabilities, type ChatModelOption, type PermissionLevel } from '../../../../shared/chat';
 import type { PlanEntry } from '../../../../shared/chat';
 import type { QueuedMessage } from '../../../stores/chatStore';
-import { CheckIcon, ChevronDown, FileIcon, PaperclipIcon, PlanIcon, PlusIcon, ShieldIcon, StopIcon, UpIcon, XIcon } from './icons';
+import { BrainIcon, AgentsIcon, CheckIcon, ChevronDown, FileIcon, PaperclipIcon, PlanIcon, PlusIcon, ShieldIcon, StopIcon, UpIcon, XIcon } from './icons';
 import { attachmentFromFile, attachmentName, type ComposerAttachment } from './attachments';
 import type { EditorView } from 'prosemirror-view';
 import { PromptEditor, type PromptEditorHandle, type PromptToken } from './PromptEditor';
@@ -165,42 +166,31 @@ export function QueueList({ queued, onRemove }: {
 
 /** The permission level and its menu. The composer shows it; so does the approval dock, which replaces the composer while a request waits. */
 export function LevelPill({ level, capabilities, levelNames, onChange, compact }: { level: PermissionLevel | null; capabilities: ChatCapabilities | null; levelNames?: Partial<Record<PermissionLevel, string>>; onChange: (l: PermissionLevel) => void; compact?: boolean }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const live = capabilities?.liveLevels ?? [];
   const current = level ?? 'ask';
   // The driver's own levels, in ladder order; the current level stays listed even if it can't be re-entered live.
   const levels = PERMISSION_LEVELS.filter((l) => l === current || live.includes(l));
   const canChange = levels.some((l) => l !== current);
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(false);
-    window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
-  }, [open]);
 
   return (
     <div className="relative">
-      <button
+      <CompactControlTrigger ref={trigger} icon={<ShieldIcon size={13} />}
         type="button"
         disabled={!canChange}
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="menu"
         aria-expanded={open}
-        title={compact ? `Access: ${LEVEL_LABELS[current]}` : canChange ? 'Access' : "This agent can't change its access mid-session"}
-        aria-label={compact ? `Access: ${LEVEL_LABELS[current]}` : undefined}
-        className={`h-[26px] flex items-center gap-1.5 rounded-md bg-surface-0 text-ctp-subtext1 text-[12px] disabled:opacity-60 ${compact ? 'px-2' : 'px-2.5'}`}
+        title={compact ? `Access ${LEVEL_LABELS[current]}` : canChange ? 'Access' : "This agent can't change its access mid-session"}
+        aria-label={compact ? `Access ${LEVEL_LABELS[current]}` : undefined}
+        className={compact ? 'max-w-[110px]' : ''}
         data-testid="chat-level-pill"
       >
-        <ShieldIcon size={13} className="text-ctp-overlay1" />
-        {!compact && LEVEL_LABELS[current]}
-        {canChange && <ChevronDown className="text-ctp-overlay1" />}
-      </button>
+        {LEVEL_LABELS[current]}
+      </CompactControlTrigger>
       {open && (
-        <div
-          role="menu"
-          className="absolute left-0 bottom-9 w-[300px] bg-ctp-crust border border-surface-1 rounded-lg shadow-xl p-1.5 z-dropdown flex flex-col gap-px"
-          onMouseDown={(e) => e.stopPropagation()}
-        >
+        <ControlPopover role="menu" label="Access" summary="Change Access for this session." trigger={trigger} onClose={() => setOpen(false)}>
           <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-overlay1">Access</div>
           {levels.map((l) => {
             return (
@@ -210,9 +200,9 @@ export function LevelPill({ level, capabilities, levelNames, onChange, compact }
                 role="menuitemradio"
                 aria-checked={l === current}
                 onClick={() => { setOpen(false); if (l !== current) onChange(l); }}
-                className={`flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left text-[12.5px] text-ctp-text disabled:opacity-45 ${l === current ? 'bg-surface-0' : 'hover:bg-surface-0/60'}`}
+                className={controlOptionClass(l === current)}
               >
-                <span className={`w-3 h-3 rounded-full flex-shrink-0 ${l === current ? 'border-[3.5px] border-ctp-accent' : 'border-[1.5px] border-surface-2'}`} />
+                <ControlSelection selected={l === current} />
                 <span className="flex flex-col">
                   <span>{LEVEL_LABELS[l]}</span>
                   <span className="text-[11px] text-ctp-overlay1">{LEVEL_DESCRIPTIONS[l]}</span>
@@ -224,7 +214,7 @@ export function LevelPill({ level, capabilities, levelNames, onChange, compact }
               </button>
             );
           })}
-        </div>
+        </ControlPopover>
       )}
     </div>
   );
@@ -235,28 +225,9 @@ export function LevelPill({ level, capabilities, levelNames, onChange, compact }
 // Shared with the Annex chat snapshot, which sends the same note to phones.
 export { switchNote };
 
-/** Closes an open menu on any mousedown outside it (the menu stops its own). */
-function useCloseOnMouseDown(open: boolean, close: () => void) {
-  useEffect(() => {
-    if (!open) return;
-    window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
-  }, [open, close]);
-}
-
-// One line whatever the width (#2112): long names end in an ellipsis, with the full name in the tooltip.
-// max-w-full keeps the button inside its shrinking wrapper, so the label truncates
-// instead of spilling over the send buttons in a narrow composer (#2260).
-const chipClass = 'h-[26px] min-w-0 max-w-full overflow-hidden flex items-center gap-1.5 px-2.5 rounded-md bg-surface-0 text-ctp-subtext1 text-[12px] whitespace-nowrap disabled:opacity-100 disabled:cursor-default';
 // A pill never shrinks below a readable stub ("Hai…" and its chevron); the
 // footer wraps the send buttons to their own row before anything overlaps.
 const PILL_WRAP = 'relative min-w-[72px] max-w-[180px]';
-const menuClass = 'absolute left-0 bottom-9 bg-ctp-crust border border-surface-1 rounded-lg shadow-xl p-1.5 z-dropdown flex flex-col gap-px';
-
-function Radio({ on }: { on: boolean }) {
-  return <span className={`w-3 h-3 rounded-full flex-shrink-0 ${on ? 'border-[3.5px] border-ctp-accent' : 'border-[1.5px] border-surface-2'}`} />;
-}
-
 /**
  * The context beside Model and Effort (#2790), read only: no CLI changes it in
  * a running session, so it says what runs now and what waits for next start.
@@ -273,9 +244,9 @@ export interface ComposerContext {
 /** "Context 300K, compacts at 267K. Next start: 500K". */
 export function composerContextLine(context: ComposerContext | undefined): string | null {
   if (!context) return null;
-  if (context.now && context.next && context.next !== context.now) return `Context ${context.now}. Next start: ${context.next}`;
+  if (context.now && context.next && context.next !== context.now) return `Context ${context.now}. Next start ${context.next}`;
   if (context.now) return `Context ${context.now}`;
-  return context.next ? `Context next start: ${context.next}` : null;
+  return context.next ? `Context next start ${context.next}` : null;
 }
 
 function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefault, capabilities, context, onChange }: {
@@ -290,8 +261,7 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
   onChange: (modelId: string, effort?: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  useCloseOnMouseDown(open, close);
+  const trigger = useRef<HTMLButtonElement>(null);
   const contextLine = composerContextLine(context);
   const contextId = useId();
   const modelSwitch = capabilities?.modelSwitch ?? 'none';
@@ -309,26 +279,21 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
 
   return (
     <div className={PILL_WRAP}>
-      <button
+      <CompactControlTrigger ref={trigger} icon={<AgentsIcon />}
         type="button"
         disabled={!canOpen}
         onClick={() => setOpen((o) => !o)}
         aria-haspopup={canChange ? 'menu' : 'dialog'}
         aria-expanded={open}
         title={[canChange ? fullName : `${fullName}. This agent can't change model mid-session.`, contextLine].filter(Boolean).join('\n')}
-        className={chipClass}
         data-testid="chat-model-pill"
       >
         <span className="truncate min-w-0">{label}</span>
-        {canOpen && <ChevronDown className="text-ctp-overlay1 flex-shrink-0" />}
-      </button>
+      </CompactControlTrigger>
       {open && (
-        <div
-          // Only the context to show, with nothing to pick: a dialog, not an empty menu.
-          role={canChange ? 'menu' : 'dialog'}
-          aria-label={canChange ? undefined : 'Context'}
-          aria-describedby={canChange && contextLine ? contextId : undefined}
-          className={`${menuClass} w-[300px] max-h-[360px] overflow-y-auto`} onMouseDown={(e) => e.stopPropagation()} data-testid="chat-model-menu">
+        <ControlPopover label={canChange ? 'Model' : 'Context'} role={canChange ? 'menu' : 'dialog'}
+          summary={canChange ? note || 'Choose the model for this session.' : 'A Context change applies at the next start. The current session is unchanged.'}
+          trigger={trigger} descriptionId={canChange && contextLine ? contextId : undefined} onClose={() => setOpen(false)} testId="chat-model-menu">
           {canChange && <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-overlay1">Model</div>}
           {canChange && models.map((m) => {
             const selected = m.id === current?.id;
@@ -339,9 +304,9 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
                 role="menuitemradio"
                 aria-checked={selected}
                 onClick={() => { setOpen(false); if (!selected) onChange(m.id, keptEffort); }}
-                className={`flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left text-[12.5px] text-ctp-text ${selected ? 'bg-surface-0' : 'hover:bg-surface-0/60'}`}
+                className={controlOptionClass(selected)}
               >
-                <Radio on={selected} />
+                <ControlSelection selected={selected} />
                 <span className="flex flex-col min-w-0">
                   <span className="truncate">{m.label}</span>
                   {m.description && <span className="text-[11px] text-ctp-overlay1 truncate">{m.description}</span>}
@@ -350,13 +315,13 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
               </button>
             );
           })}
-          {canChange && note && <div className="px-2 pt-1.5 text-[11px] text-ctp-overlay1">{note}</div>}
+          <ControlDetails label="Current model details"><p>{fullName}</p></ControlDetails>
           {context && contextLine && (
-            <div id={contextId} className={canChange ? 'mt-1.5 pt-1.5 border-t border-surface-0' : ''} data-testid="chat-model-menu-context">
+            <ControlDetails label="Current and next-start Context"><div id={contextId} data-testid="chat-model-menu-context">
               <div className="px-2 py-1 text-[11.5px] font-semibold text-ctp-overlay1">Context</div>
               <div className="px-2 text-[12px] text-ctp-text">{context.now ?? 'Not reported yet'}</div>
               <div className="px-2 pt-0.5 text-[11px] text-ctp-overlay1">
-                {context.next && context.next !== context.now ? `Next start: ${context.next}. ` : ''}A running session keeps its context. A change applies the next time the agent starts.
+                {context.next && context.next !== context.now ? `Next start ${context.next}. ` : ''}A running session keeps its context. A change applies the next time the agent starts.
               </div>
               {context.onOpen && (
                 <button
@@ -369,9 +334,9 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
                   Change for next start
                 </button>
               )}
-            </div>
+            </div></ControlDetails>
           )}
-        </div>
+        </ControlPopover>
       )}
     </div>
   );
@@ -399,8 +364,7 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
   onEffortOnly?: (effort: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  useCloseOnMouseDown(open, close);
+  const trigger = useRef<HTMLButtonElement>(null);
   const effortSwitch = capabilities?.effortSwitch ?? 'none';
   if (!efforts.length && !effort) return null;
   // Not reported yet: "Default effort" now would flash before the real level.
@@ -416,21 +380,20 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
 
   return (
     <div className={PILL_WRAP}>
-      <button
+      <CompactControlTrigger ref={trigger} icon={<BrainIcon />}
         type="button"
         disabled={!canChange}
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="menu"
         aria-expanded={open}
         title={canChange ? `Reasoning effort, ${effort ? effortWord(effort).toLowerCase() : 'the default'}` : "This agent can't change effort mid-session"}
-        className={chipClass}
+        aria-label={`Effort ${effort ? effortWord(effort) : 'Default'}`}
         data-testid="chat-effort-pill"
       >
-        <span className="truncate min-w-0">{label}</span>
-        {canChange && <ChevronDown className="text-ctp-overlay1 flex-shrink-0" />}
-      </button>
+        {effort ? effortWord(effort) : 'Default'}
+      </CompactControlTrigger>
       {open && canChange && (
-        <div role="menu" className={`${menuClass} w-[220px]`} onMouseDown={(e) => e.stopPropagation()} data-testid="chat-effort-menu">
+        <ControlPopover label="Effort" role="menu" summary={note || 'Choose reasoning effort for this session.'} trigger={trigger} onClose={() => setOpen(false)} testId="chat-effort-menu">
           <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-overlay1">Effort</div>
           {capabilities?.effortDefault && (
             <button
@@ -438,10 +401,10 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
               role="menuitemradio"
               aria-checked={onDefault}
               onClick={() => { setOpen(false); if (!onDefault) apply(null); }}
-              className={`flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left text-[12.5px] text-ctp-text ${onDefault ? 'bg-surface-0' : 'hover:bg-surface-0/60'}`}
+              className={controlOptionClass(onDefault)}
               data-testid="chat-effort-default"
             >
-              <Radio on={onDefault} />
+              <ControlSelection selected={onDefault} />
               <span className="flex flex-col">
                 <span>Default</span>
                 <span className="text-[11px] text-ctp-overlay1">The model&apos;s own default</span>
@@ -456,16 +419,16 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
               aria-checked={e === chosen}
               // Choosing the level the default resolved to pins it, so it isn't a no-op.
               onClick={() => { setOpen(false); if (e !== chosen) apply(e); }}
-              className={`flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left text-[12.5px] text-ctp-text ${e === chosen ? 'bg-surface-0' : 'hover:bg-surface-0/60'}`}
+              className={controlOptionClass(e === chosen)}
             >
-              <Radio on={e === chosen} />
+              <ControlSelection selected={e === chosen} />
               <span>{effortWord(e)}</span>
               {/* The level the default resolved to, marked the same for every provider (#2181). */}
               {effortIsDefault && e === effort && <span className="ml-auto text-[11px] text-ctp-overlay1">default</span>}
             </button>
           ))}
-          {note && <div className="px-2 pt-1.5 text-[11px] text-ctp-overlay1">{note}</div>}
-        </div>
+          <ControlDetails label="Reported effort details"><p>{label}</p></ControlDetails>
+        </ControlPopover>
       )}
     </div>
   );

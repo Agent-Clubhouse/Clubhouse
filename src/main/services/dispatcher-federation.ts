@@ -1,4 +1,3 @@
-import { networkEnabled } from './annex-settings';
 /** Membership owns controller links. The pinned computer publishes its controller,
  * never its visible chat. Offline metadata is retained, but revocation wins on
  * every lookup, including attempts already waiting in durable delivery. */
@@ -37,11 +36,6 @@ const listeners = new Set<() => void>();
 export function federationDisplayName(info: FederationController): string {
   const name = info.displayName ?? (info.name === DISPATCHER_CONTROLLER_NAME ? DEFAULT_DISPATCHER_NAME : info.name);
   return cleanDispatcherName(name) || DEFAULT_DISPATCHER_NAME;
-}
-
-/** Saved membership only. A paired desktop can publish its controller after startup. */
-export function controllerNeededAtLaunch(): boolean {
-  return networkEnabled() && listPeers().some((peer) => peer.role === 'member' && peer.kind !== 'phone');
 }
 
 export function localFederationController(): FederationController {

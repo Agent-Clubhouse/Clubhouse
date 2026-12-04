@@ -115,7 +115,7 @@ describe('Composer model and effort chips (#2091)', () => {
   it('shows the effort in its own chip with a menu of the model\'s levels', () => {
     const { onModelChange } = renderComposer();
     const pill = screen.getByTestId('chat-effort-pill');
-    expect(pill).toHaveTextContent('High effort');
+    expect(pill).toHaveTextContent('High');
     fireEvent.click(pill);
     const items = screen.getAllByRole('menuitemradio');
     expect(items.map((i) => i.textContent)).toEqual(['Low', 'Medium', 'High', 'Max']);
@@ -155,7 +155,7 @@ describe('Composer model and effort chips (#2091)', () => {
 
   it('labels menu rows like the pill, not with raw ids (#2181)', () => {
     renderComposer({ effort: 'medium', efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] });
-    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Medium effort');
+    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Medium');
     fireEvent.click(screen.getByTestId('chat-effort-pill'));
     expect(screen.getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual(['None', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
   });
@@ -163,7 +163,7 @@ describe('Composer model and effort chips (#2091)', () => {
   it('marks the level the default resolved to, with or without a Default row (#2181)', () => {
     for (const effortDefault of [true, false]) {
       const view = renderComposer({ effort: 'medium', effortIsDefault: true }, { effortDefault });
-      expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Medium effort (default)');
+      expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Medium');
       fireEvent.click(screen.getByTestId('chat-effort-pill'));
       const rows = screen.getAllByRole('menuitemradio').filter((i) => i.dataset.testid !== 'chat-effort-default');
       expect(rows.map((i) => i.textContent)).toEqual(['Low', 'Mediumdefault', 'High', 'Max']);
@@ -197,7 +197,7 @@ describe('Composer model and effort chips (#2091)', () => {
   it('on the provider default: shows the level as the default, checks Default, and choosing that level pins it', () => {
     const { onModelChange } = renderComposer({ effort: 'high', effortIsDefault: true }, { effortDefault: true });
     const pill = screen.getByTestId('chat-effort-pill');
-    expect(pill).toHaveTextContent('High effort (default)');
+    expect(pill).toHaveTextContent('High');
     fireEvent.click(pill);
     expect(screen.getByTestId('chat-effort-default')).toHaveAttribute('aria-checked', 'true');
     const high = screen.getAllByRole('menuitemradio').find((i) => i.textContent === 'Highdefault')!;
@@ -221,17 +221,17 @@ describe('Composer model and effort chips (#2091)', () => {
 
   it('says Default effort before the provider reports one', () => {
     renderComposer({ effort: null });
-    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Default effort');
+    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Default');
   });
 
   it('waits for the session to report its effort instead of flashing Default effort (#2188 review)', () => {
     const { rerender } = renderComposerWithRerender({ model: 'opus', effort: null, effortReported: false });
     expect(screen.queryByTestId('chat-effort-pill')).toBeNull();
     rerender({ model: 'opus', effort: 'medium', effortIsDefault: true, effortReported: true });
-    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Medium effort (default)');
+    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Medium');
     // Reported, with no effort: the provider's default really applies.
     rerender({ model: 'opus', effort: null, effortReported: true });
-    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Default effort');
+    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Default');
   });
 
   it('hides the effort chip when the model has no effort levels', () => {
@@ -245,7 +245,7 @@ describe('Composer model and effort chips (#2091)', () => {
     const { rerender } = renderComposerWithRerender(props);
     rerender({ model: 'sonnet', effort: 'low' });
     expect(screen.getByTestId('chat-model-pill')).toHaveTextContent('Sonnet 5.5');
-    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Low effort');
+    expect(screen.getByTestId('chat-effort-pill')).toHaveTextContent('Low');
   });
 
   it('explains when effort changes apply on restart', () => {
@@ -299,14 +299,15 @@ describe('Composer context beside model and effort (#2790)', () => {
     const onOpen = vi.fn();
     renderComposer({ context: { now: '300K, compacts at 267K', next: '500K', onOpen } });
     const pill = screen.getByTestId('chat-model-pill');
-    expect(pill.getAttribute('title')).toContain('Context 300K, compacts at 267K. Next start: 500K');
+    expect(pill.getAttribute('title')).toContain('Context 300K, compacts at 267K. Next start 500K');
     fireEvent.click(pill);
     const section = screen.getByTestId('chat-model-menu-context');
     expect(screen.getByRole('menu')).toHaveAttribute('aria-describedby', section.id);
     expect(section).toHaveTextContent('300K, compacts at 267K');
-    expect(section).toHaveTextContent('Next start: 500K.');
+    expect(section).toHaveTextContent('Next start 500K.');
     expect(section).toHaveTextContent('A running session keeps its context.');
     expect(section.querySelectorAll('[role="menuitemradio"]')).toHaveLength(0);
+    fireEvent.click(screen.getByText('Current and next-start Context'));
     fireEvent.click(screen.getByTestId('chat-model-menu-context-open'));
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('chat-model-menu')).toBeNull();
