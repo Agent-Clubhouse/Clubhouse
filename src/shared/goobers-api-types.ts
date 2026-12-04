@@ -106,10 +106,6 @@ export interface ApiError {
   message: string;
 }
 
-export interface ApiErrorEnvelope {
-  error: ApiError;
-}
-
 // ---------------------------------------------------------------------------
 // Pagination
 // ---------------------------------------------------------------------------
@@ -141,11 +137,6 @@ export interface ReadState {
   completeness: 'complete' | 'partial';
   missing?: { name: string; reason: string; expectedBy: string }[];
   degraded: string[];
-}
-
-/** Embedded in nearly every read-model response. */
-export interface WithReadState {
-  readState?: ReadState;
 }
 
 // ---------------------------------------------------------------------------
@@ -302,11 +293,6 @@ export interface Gaggle {
   warnings: ValidationWarning[];
 }
 
-export interface GagglePage {
-  items: Gaggle[];
-  page: PageInfo;
-}
-
 // ---------------------------------------------------------------------------
 // Workflow (GET /api/v1/workflows)
 // ---------------------------------------------------------------------------
@@ -379,11 +365,6 @@ export interface WorkflowSummary {
   warnings: ValidationWarning[];
 }
 
-export interface WorkflowPage {
-  items: WorkflowSummary[];
-  page: PageInfo;
-}
-
 // ---------------------------------------------------------------------------
 // Run list / summary / detail (GET /api/v1/runs, /api/v1/runs/{run})
 // ---------------------------------------------------------------------------
@@ -391,25 +372,6 @@ export interface WorkflowPage {
 export interface RunTrigger {
   kind: RunTriggerKind;
   ref?: string;
-}
-
-/** The wire shape of GET /api/v1/runs query params. Passthrough — see spec
- *  §6.3 for the identical renderer-facing `RunListQuery` (shared/goobers-types.ts). */
-export interface RunListOptions {
-  gaggle?: string;
-  workflow?: string;
-  stage?: string;
-  outcome?: OutcomeFilter;
-  population?: StagePopulationFilter;
-  phase?: RunPhase;
-  trigger?: RunTriggerKind;
-  since?: string;
-  until?: string;
-  limit?: number;
-  cursor?: string;
-  latestPerWorkflow?: boolean;
-  orderByActivity?: boolean;
-  showNoWork?: boolean;
 }
 
 export interface RunList {
@@ -538,17 +500,6 @@ export interface WorkflowGraph {
   edges: WorkflowGraphEdge[];
 }
 
-export interface RunDetail extends RunSummary {
-  graph?: WorkflowGraph;
-  graphStatus: 'pinned' | 'unavailable';
-  escalation?: EscalationCause;
-  terminalCause?: EscalationCause;
-  outcome?: RunOutcome;
-  /** Respect `transitionsStatus: "projected"` with an empty array — a fresh run legitimately has none. */
-  transitions?: RunTransition[];
-  transitionsStatus: 'projected' | 'unavailable';
-}
-
 // ---------------------------------------------------------------------------
 // Run events (GET /api/v1/runs/{run}/events)
 // ---------------------------------------------------------------------------
@@ -613,16 +564,6 @@ export interface RunEvent {
   reason?: string;
   completeness?: BranchOutcome[];
   raw?: unknown;
-}
-
-// ---------------------------------------------------------------------------
-// Stage attempts (GET /api/v1/runs/{run}/stages/{stage}/attempts)
-// ---------------------------------------------------------------------------
-
-export interface AttemptList {
-  runId: string;
-  stage: string;
-  attempts: StageAttempt[];
 }
 
 export interface StageAttempt {

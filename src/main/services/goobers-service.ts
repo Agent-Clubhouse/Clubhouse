@@ -29,7 +29,7 @@ import { httpGetJson, parseJsonBody, destroyAllRequests } from './goobers-http';
 import { startEventStream, type EventStreamHandle, type StreamTerminalReason } from './goobers-event-stream';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
-import { API_VERSION, type RunList, type TelemetryErrorsPage, type WorkItemPage, type EventList, type ModelInvalidation } from '../../shared/goobers-api-types';
+import { API_VERSION, type RunList, type ModelInvalidation } from '../../shared/goobers-api-types';
 import type { GoobersSettings } from '../../shared/types';
 import { GOOBERS_POLL_FALLBACK_INTERVAL_MS } from '../../shared/goobers-types';
 import type { GoobersConnectionState, GoobersDaemonStatus, RunListQuery } from '../../shared/goobers-types';
@@ -1075,12 +1075,6 @@ export class GoobersService {
     // stop observing reality just because the button went away.
   }
 
-  /** `runId`/`gaggle`/`workflow`/`stage`-scoped history reads are Phase 2
-   *  (§12). This returns the not-implemented envelope until then. */
-  notImplemented(): GoobersErrorEnvelope {
-    return { error: { code: 'not-implemented', message: 'not implemented until Phase 2' } };
-  }
-
   unsupportedPlatform(): GoobersErrorEnvelope {
     return { error: { code: 'unsupported-platform', message: 'Goobers is not supported on this platform' } };
   }
@@ -1155,98 +1149,6 @@ export class GoobersService {
       return { error: { code: 'invalid-address', message: 'could not parse the daemon address' } };
     }
     return parsed;
-  }
-
-  /**
-   * `goobers:telemetry-errors` (M25) — passthrough to
-   * `GET /api/v1/telemetry/errors`. No query params yet (the upstream
-   * `TelemetryErrorsOptions` filters are not wired up here — nothing in the
-   * panel needs them until M26's UI); add them when a consumer does.
-   */
-  async telemetryErrors(): Promise<TelemetryErrorsPage | GoobersErrorEnvelope> {
-    if (!this.isSupportedPlatform) return this.unsupportedPlatform();
-    const address = this.resolveRunningDaemonAddress();
-    if ('error' in address) return address;
-
-    try {
-      const res = await httpGetJson(address.host, address.port, '/api/v1/telemetry/errors', RUNS_FETCH_TIMEOUT_MS);
-      if (res.status !== 200) {
-        return { error: { code: 'telemetry-errors-fetch-failed', message: `GET /api/v1/telemetry/errors returned ${res.status}` } };
-      }
-      const body = parseJsonBody<TelemetryErrorsPage>(res.body);
-      if (!body) {
-        return { error: { code: 'telemetry-errors-fetch-failed', message: 'GET /api/v1/telemetry/errors returned an unparseable body' } };
-      }
-      return body;
-    } catch (err) {
-      return { error: { code: 'telemetry-errors-fetch-failed', message: err instanceof Error ? err.message : String(err) } };
-    }
-  }
-
-  /**
-   * `goobers:work-items` (M25) — passthrough to `GET /api/v1/work-items`.
-   * No query params yet, same reasoning as `telemetryErrors()`.
-   */
-  async workItems(): Promise<WorkItemPage | GoobersErrorEnvelope> {
-    if (!this.isSupportedPlatform) return this.unsupportedPlatform();
-    const address = this.resolveRunningDaemonAddress();
-    if ('error' in address) return address;
-
-    try {
-      const res = await httpGetJson(address.host, address.port, '/api/v1/work-items', RUNS_FETCH_TIMEOUT_MS);
-      if (res.status !== 200) {
-        return { error: { code: 'work-items-fetch-failed', message: `GET /api/v1/work-items returned ${res.status}` } };
-      }
-      const body = parseJsonBody<WorkItemPage>(res.body);
-      if (!body) {
-        return { error: { code: 'work-items-fetch-failed', message: 'GET /api/v1/work-items returned an unparseable body' } };
-      }
-      return body;
-    } catch (err) {
-      return { error: { code: 'work-items-fetch-failed', message: err instanceof Error ? err.message : String(err) } };
-    }
-  }
-
-  /**
-   * `goobers:get-run-events` (M25) — passthrough to
-   * `GET /api/v1/runs/{run}/events`. `cursor`/`limit` are accepted by the
-   * existing IPC signature but deliberately not forwarded: the daemon's own
-   * handler (`internal/httpapi/router.go`, `RouteRunEvents`) calls
-   * `reader.RunEvents(ctx, run)` with no pagination params at all — the
-   * upstream client (`portal/src/api/types.ts`'s `listRunEvents`) doesn't
-   * pass them either. Our IPC surface is ahead of what the daemon supports
-   * here; flagged in the PR rather than silently dropped.
-   */
-  async getRunEvents(runId: string): Promise<EventList | GoobersErrorEnvelope> {
-    if (!this.isSupportedPlatform) return this.unsupportedPlatform();
-    const address = this.resolveRunningDaemonAddress();
-    if ('error' in address) return address;
-
-    try {
-      const res = await httpGetJson(address.host, address.port, `/api/v1/runs/${encodeURIComponent(runId)}/events`, RUNS_FETCH_TIMEOUT_MS);
-      if (res.status !== 200) {
-        return { error: { code: 'run-events-fetch-failed', message: `GET /api/v1/runs/${runId}/events returned ${res.status}` } };
-      }
-      const body = parseJsonBody<EventList>(res.body);
-      if (!body) {
-        return { error: { code: 'run-events-fetch-failed', message: 'GET /api/v1/runs/{run}/events returned an unparseable body' } };
-      }
-      return body;
-    } catch (err) {
-      return { error: { code: 'run-events-fetch-failed', message: err instanceof Error ? err.message : String(err) } };
-    }
-  }
-
-  /**
-   * `goobers:daemon-status` — a fresh liveness probe against the currently
-   * configured root (§7.4), independent of the poll cadence.
-   */
-  async daemonStatus(): Promise<GoobersDaemonStatus | GoobersErrorEnvelope> {
-    if (!this.isSupportedPlatform) return this.unsupportedPlatform();
-    const settings = this.lastKnownSettings ?? this.settings.getSettings();
-    if (!settings.instanceRoot) return { ...IDLE_DAEMON_STATUS };
-    const snapshot = await probeLiveness(settings.instanceRoot);
-    return snapshot.daemon;
   }
 
   /**

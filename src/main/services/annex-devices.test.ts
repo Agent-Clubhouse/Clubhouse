@@ -277,6 +277,28 @@ describe('annex device list', () => {
       checkReady();
     });
 
+    it.each([['for-now', /Annex Network is on/], ['unpaired', /Pair the two computers again/]] as const)('says at once that it is refusing (%s), until it stops (#4351)', (refusedThere, action) => {
+      let refused = true;
+      const controlOf = () => ({ acceptedHere: false, openedHere: !refused, ...(refused && { refusedThere }) });
+      const sources = { controlOf, satellites: [satellite({ state: 'connected' })] };
+      expect(list(sources).reach).toMatchObject({
+        inbound: { state: 'down' },
+        notice: { message: 'Studio is refusing the connection that lets it reach this computer.', action: expect.stringMatching(action) },
+      });
+      refused = false;
+      expect(list(sources).reach).toMatchObject({ inbound: { state: 'up', via: 'reverse' } });
+      expect(list(sources).reach?.notice).toBeUndefined();
+    });
+
+    it('says nothing about a refusal while the other computer reaches this one directly (#4351)', () => {
+      const device = list({
+        controlOf: () => ({ acceptedHere: false, openedHere: false, refusedThere: 'for-now' }),
+        satellites: [satellite({ state: 'connected' })], connected: new Set(['fp-sat']),
+      });
+      expect(device.reach).toMatchObject({ inbound: { state: 'up' } });
+      expect(device.reach?.notice).toBeUndefined();
+    });
+
     it('prefers direct observations over a negotiated reverse connection in both directions', () => {
       const device = list({
         satellites: [satellite({ state: 'connected' })], connected: new Set(['fp-sat']),

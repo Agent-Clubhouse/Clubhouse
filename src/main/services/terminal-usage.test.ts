@@ -83,6 +83,15 @@ describe('readTerminalRunUsage', () => {
     const file = write('none.jsonl', [claude(T0 - 60_000, 'old', { input_tokens: 5, output_tokens: 5 })]);
     expect(await readTerminalRunUsage(file, 'claude', { startedAt: T0, endedAt: T0 + 1000 })).toBeUndefined();
   });
+
+  it.each(['claude', 'codex'] as const)('keeps cache parts without inventing an input total (%s)', async format => {
+    const record = format === 'claude'
+      ? claude(T0 + 100, 'm1', { cache_read_input_tokens: 7, cache_creation_input_tokens: 2, output_tokens: 1 })
+      : codexRecord(T0 + 100, 'r1', { cached_input_tokens: 7, cache_write_input_tokens: 2, output_tokens: 1 });
+    const usage = await readTerminalRunUsage(write(`${format}.jsonl`, [record]), format, { startedAt: T0, endedAt: T0 + 1000 });
+    expect(usage?.tokens).toEqual({ cachedInput: 7, cacheWrite: 2, output: 1 });
+    expect(usage?.records).toBe(1);
+  });
 });
 
 describe('recordTerminalRunUsage', () => {
