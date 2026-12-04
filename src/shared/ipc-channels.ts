@@ -535,11 +535,13 @@ export const IPC = {
     AGENT_UPDATED: 'annex:agent-updated',
     LIST_PEERS: 'annex:list-peers',
     REMOVE_PEER: 'annex:remove-peer',
+    REMOVE_ALL_PEERS: 'annex:remove-all-peers',
     UNLOCK_PAIRING: 'annex:unlock-pairing',
     PEERS_CHANGED: 'annex:peers-changed',
     LIST_DEVICES: 'annex:list-devices',
     REMOVE_DEVICE: 'annex:remove-device',
     DEVICES_CHANGED: 'annex:devices-changed',
+    LIST_NETWORK_MEMBERS: 'annex:list-network-members',
     RENAME_DEVICE: 'annex:rename-device',
     LOCK_STATE_CHANGED: 'annex:lock-state-changed',
     NOTIFY_PAUSE: 'annex:notify-pause',
@@ -769,6 +771,8 @@ export const IPC = {
     CONNECTION_GRANTS_CHANGED: 'mcp-binding:connection-grants-changed',
     /** The user's own link for the other direction of a one-way connection (#2972). */
     MAKE_TWO_WAY: 'mcp-binding:make-two-way',
+    /** Connect an agent here with one on another machine, one way or both (#3064). */
+    CONNECT_ACROSS_MACHINES: 'mcp-binding:connect-across-machines',
     /** Set the tools turned off on one direction with an agent on another machine (#3064). */
     SET_TOOLS_ACROSS_MACHINES: 'mcp-binding:set-tools-across-machines',
     /** Turn Wake it on or off for one direction between two agents on this computer (#3215). */
