@@ -386,7 +386,7 @@ function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
       if (key.startsWith(`${sat.id}:`)) headlessTerminal.dispose(`remote:${key}`);
     }
   }
-  disposeRemoteBuffers(sat.id);
+  markRemoteBuffersForReseed(sat.id);
   satelliteEpochs.delete(sat.fingerprint);
 }
 
@@ -640,18 +640,25 @@ interface RemoteStreamState {
 }
 
 /**
- * Keyed like `seededBuffers`. Kept across disconnects so the seq never goes
- * backwards for a renderer holding an older snapshot.
+ * Keyed like `seededBuffers`, one per cached mirror. Kept across disconnects so
+ * the seq never goes backwards for a renderer holding an older snapshot;
+ * dropped, with the mirror, once the session ends or the computer is gone.
  */
 const remoteStreams = new Map<string, RemoteStreamState>();
 const seedsInFlight = new Map<string, { epoch: number; promise: Promise<void> }>();
 /** Bumped on every disconnect, so a seed that straddles one is discarded. */
 const connectionEpochs = new Map<string, number>();
+/**
+ * Highest seq of an ended session's dropped mirror. New streams start here, so
+ * an id that comes back (a shell restarted under it, a woken agent) never
+ * counts backwards either.
+ */
+let endedSeqHighWater = 0;
 
 function remoteStream(key: string): RemoteStreamState {
   let state = remoteStreams.get(key);
   if (!state) {
-    state = { seq: 0, seeding: null };
+    state = { seq: endedSeqHighWater, seeding: null };
     remoteStreams.set(key, state);
   }
   return state;
@@ -708,12 +715,10 @@ export function getLocalRemoteBuffer(satelliteId: string, agentId: string): stri
 }
 
 /**
- * Dispose all cached headless terminals for a specific satellite.
+ * A connection to this satellite ended: its mirrors stay, so views restore
+ * while it's away, and each is seeded again once it's back.
  */
-function disposeRemoteBuffers(satelliteId: string): void {
-  // Iterate all headless terminal keys and dispose those matching this satellite.
-  // The headless terminal module doesn't expose iteration, so we track keys ourselves.
-  // Instead, we clear seeded status; buffers are cleaned up lazily or on forget.
+function markRemoteBuffersForReseed(satelliteId: string): void {
   for (const key of seededBuffers) {
     if (key.startsWith(`${satelliteId}:`)) {
       seededBuffers.delete(key);
@@ -728,6 +733,61 @@ function disposeRemoteBuffers(satelliteId: string): void {
   }
   connectionEpochs.set(satelliteId, (connectionEpochs.get(satelliteId) ?? 0) + 1);
 }
+
+/** Drop one mirror and everything tracked for it. A seed still fetching finds its stream gone. */
+function disposeMirror(key: string): void {
+  const reattaching = remoteStreams.get(key)?.reattaching;
+  if (reattaching) clearTimeout(reattaching.timer);
+  remoteStreams.delete(key);
+  seededBuffers.delete(key);
+  seedsInFlight.delete(key);
+  headlessTerminal.dispose(`remote:${key}`);
+}
+
+/** A session on a satellite is over: its mirror is of no more use (#4349). */
+function disposeEndedMirror(satelliteId: string, agentId: string): void {
+  const key = `${satelliteId}:${agentId}`;
+  const state = remoteStreams.get(key);
+  if (!state) return;
+  endedSeqHighWater = Math.max(endedSeqHighWater, state.seq);
+  disposeMirror(key);
+}
+
+/** The satellite is forgotten: drop all its mirrors and per-computer entries. */
+function disposeMirrors(satelliteId: string): void {
+  for (const key of [...remoteStreams.keys()]) {
+    if (key.startsWith(`${satelliteId}:`)) disposeMirror(key);
+  }
+  connectionEpochs.delete(satelliteId);
+  lastConfirmed.delete(satelliteId.toLowerCase());
+}
+
+/** `disposeMirrors` for every satellite. */
+function disposeAllMirrors(): void {
+  for (const key of [...remoteStreams.keys()]) disposeMirror(key);
+  seededBuffers.clear();
+  connectionEpochs.clear();
+  lastConfirmed.clear();
+}
+
+/**
+ * Drop the mirrors a new snapshot shows are over: agents the last one listed
+ * and this one doesn't (removed, perhaps while disconnected), and quick agents
+ * that finished. Shells aren't in snapshots; their own messages end them.
+ */
+function disposeMirrorsEndedBySnapshot(satelliteId: string, previous: SatelliteSnapshot | null, incoming: SatelliteSnapshot): void {
+  type Row = { id?: unknown; status?: unknown };
+  const rows = (byProject: Record<string, unknown[]> | undefined) => Object.values(byProject ?? {}).flat() as Row[];
+  const listed = new Set([...rows(incoming.agents), ...rows(incoming.quickAgents)].map((row) => row.id));
+  const ended = [
+    ...[...rows(previous?.agents), ...rows(previous?.quickAgents)].filter((row) => !listed.has(row.id)),
+    ...rows(incoming.quickAgents).filter((row) => row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled'),
+  ];
+  for (const { id } of ended) if (typeof id === 'string') disposeEndedMirror(satelliteId, id);
+}
+
+/** Host answers to a shell reattach or close that mean the shell no longer exists for us. */
+const SHELL_GONE_CODES: ReadonlySet<unknown> = new Set(['session_not_found', 'session_exited', 'session_expired']);
 
 /** Shown in place of a terminal's history when its satellite can't send it. */
 const TERMINAL_UNAVAILABLE_NOTICE = '[Clubhouse: this terminal\'s earlier output is too large to load here. New output appears below, and its screen may be out of step until it next redraws.]\r\n';
@@ -892,8 +952,9 @@ async function seedFromSatellite(satelliteId: string, agentId: string): Promise<
   const during = state.seeding ?? [];
   state.seeding = null;
   // Disconnected during the fetch: output may be missing from both the
-  // buffer and the cache, so seed again on a later request.
-  if ((connectionEpochs.get(satelliteId) ?? 0) !== epoch || seededBuffers.has(key)) return;
+  // buffer and the cache, so seed again on a later request. A mirror
+  // disposed meanwhile must not come back.
+  if (remoteStreams.get(key) !== state || (connectionEpochs.get(satelliteId) ?? 0) !== epoch || seededBuffers.has(key)) return;
   seededBuffers.add(key);
   const bufferKey = remoteBufferKey(satelliteId, agentId);
   if (fetched?.unavailable) {
@@ -939,11 +1000,13 @@ async function getRemoteBufferSnapshot(satelliteId: string, agentId: string, ret
   if (!seededBuffers.has(key) || !headlessTerminal.getSize(bufferKey)) {
     let seed = seedsInFlight.get(key);
     if (!seed) {
-      seed = {
-        epoch: connectionEpochs.get(satelliteId) ?? 0,
-        promise: seedFromSatellite(satelliteId, agentId).finally(() => seedsInFlight.delete(key)),
-      };
-      seedsInFlight.set(key, seed);
+      const started = { epoch: connectionEpochs.get(satelliteId) ?? 0, promise: Promise.resolve() };
+      seedsInFlight.set(key, started);
+      // Only its own entry: disposing the mirror may have let a newer seed start.
+      started.promise = seedFromSatellite(satelliteId, agentId).finally(() => {
+        if (seedsInFlight.get(key) === started) seedsInFlight.delete(key);
+      });
+      seed = started;
     }
     await seed.promise;
     // A reconnecting view can join a seed from the old connection. That seed
@@ -956,7 +1019,7 @@ async function getRemoteBufferSnapshot(satelliteId: string, agentId: string, ret
     }
   }
   const snap = await headlessTerminal.snapshot(bufferKey);
-  return { data: snap?.data ?? '', seq: snap?.seq ?? remoteStream(key).seq };
+  return { data: snap?.data ?? '', seq: snap?.seq ?? remoteStreams.get(key)?.seq ?? endedSeqHighWater };
 }
 
 // ---------------------------------------------------------------------------
@@ -1035,7 +1098,7 @@ function setState(
     const confirmed = lastConfirmed.get(sat.fingerprint.toLowerCase());
     if (confirmed !== undefined) annexPeers.recordLastSeen(sat.fingerprint, new Date(confirmed));
     if (sat.stream) retireSatelliteStream(sat);
-    else disposeRemoteBuffers(sat.id);
+    else markRemoteBuffersForReseed(sat.id);
     satelliteEpochs.delete(sat.fingerprint);
     // Membership follows /ws; the separately authenticated control route owns its lifetime.
     networkChannel.closeFor(sat.fingerprint, 'out');
@@ -1576,6 +1639,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         for (const requestId of previousRequests) appLog('core:annex', 'info', 'Remote approval resolved', {
           meta: { machine: sat.fingerprint, requestId, source: 'snapshot' },
         });
+        disposeMirrorsEndedBySnapshot(sat.id, sat.snapshot, incoming);
         sat.snapshot = incoming;
         sat.snapshotAt = Date.now();
         stream.snapshotAccepted = true;
@@ -1614,11 +1678,15 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     }
 
     case 'error': {
-      const shellError = msg.payload as { op?: unknown; sessionId?: unknown } | undefined;
+      const shellError = msg.payload as { op?: unknown; sessionId?: unknown; message?: unknown } | undefined;
       if (shellError?.op === 'pty:reattach-shell' && typeof shellError.sessionId === 'string') {
-        const state = remoteStream(`${sat.id}:${shellError.sessionId}`);
-        if (state.reattaching) clearTimeout(state.reattaching.timer);
-        delete state.reattaching;
+        const state = remoteStreams.get(`${sat.id}:${shellError.sessionId}`);
+        if (state?.reattaching) clearTimeout(state.reattaching.timer);
+        delete state?.reattaching;
+      }
+      if ((shellError?.op === 'pty:reattach-shell' || shellError?.op === 'pty:close')
+        && typeof shellError.sessionId === 'string' && SHELL_GONE_CODES.has(shellError.message)) {
+        disposeEndedMirror(sat.id, shellError.sessionId);
       }
       if ((msg.payload as { message?: unknown } | undefined)?.message === 'snapshot_failed') {
         sat.snapshotUnavailable = true;
@@ -1675,6 +1743,15 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     }
 
     case 'pty:exit':
+    case 'pty:close:ack': {
+      broadcastSatelliteEvent(sat.id, type, msg.payload);
+      // An exit names an agent or shell; a close ack, the shell this computer closed.
+      const ended = msg.payload as { agentId?: unknown; sessionId?: unknown } | undefined;
+      const id = type === 'pty:exit' ? ended?.agentId : ended?.sessionId;
+      if (typeof id === 'string') disposeEndedMirror(sat.id, id);
+      break;
+    }
+
     case 'hook:event':
     case 'agent:status':
     case 'structured:event': // satellites on versions before structured mode was removed
@@ -2458,7 +2535,7 @@ export function forgetSatellite(fingerprint: string): void {
     disconnectSatellite(sat);
     satellites.delete(fingerprint);
   }
-  disposeRemoteBuffers(fingerprint);
+  disposeMirrors(fingerprint);
   annexPeers.removePeer(fingerprint);
   networkChannel.closeFor(fingerprint);
   annexControl.closeFor(fingerprint, 'both', true);
@@ -4515,13 +4592,10 @@ function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions:
  */
 export function forgetAllSatellites(): void {
   appLog('core:annex-client', 'info', 'Forgetting all satellites');
-  for (const sat of satellites.values()) {
-    disconnectSatellite(sat);
-    disposeRemoteBuffers(sat.id);
-  }
+  for (const sat of satellites.values()) disconnectSatellite(sat);
+  disposeAllMirrors();
   satellites.clear();
   reachableMachines.clear();
-  seededBuffers.clear();
   networkChannel.closeAll('out');
   annexControl.closeAll('out');
   // Only our satellites: devices that control this machine are managed in Annex settings.
@@ -4637,13 +4711,10 @@ export function stopClient(): void {
   stopControlRouteWatch = null;
   annexControl.setConnectionSource(null);
   // Disconnect all satellites
-  for (const sat of satellites.values()) {
-    disconnectSatellite(sat);
-    disposeRemoteBuffers(sat.id);
-  }
+  for (const sat of satellites.values()) disconnectSatellite(sat);
+  disposeAllMirrors();
   satellites.clear();
   reachableMachines.clear();
-  seededBuffers.clear();
   discoveredServices.clear();
   networkChannel.closeAll('out');
   annexControl.closeAll('out');
