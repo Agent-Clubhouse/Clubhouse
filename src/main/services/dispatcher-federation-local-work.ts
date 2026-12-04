@@ -100,21 +100,24 @@ export function createLocalWorkStore(filename = 'dispatcher-federation-local-wor
   }
   let recovered: LocalWorkFile | undefined;
   let serial = Promise.resolve();
-  let saved = 0;
+  /** Writes in queue order: each gets the next number when queued; `savedThrough` is the latest that succeeded. */
+  let enqueued = 0;
+  let savedThrough = 0;
   // Changes made with `durable: false`: newest state, ahead of the file until the next save carries it.
   let pending: LocalWorkFile | undefined;
   let lazyFlush: ReturnType<typeof setTimeout> | undefined;
   const newest = () => overflow ?? pending ?? recovered ?? settings.get();
   /** Only `update` and `flush` call this, inside `serial`: one atomic write for everything pending. */
-  async function persist(file: LocalWorkFile) {
+  async function persist(file: LocalWorkFile, seq: number) {
     await settings.save(file);
     overflow = undefined; pending = undefined; recovered = undefined;
-    saved += 1;
+    savedThrough = Math.max(savedThrough, seq);
   }
   /** Writes anything a deferred update left behind. Idle when the file is already current. */
   function flush() {
     if (lazyFlush) { clearTimeout(lazyFlush); lazyFlush = undefined; }
-    const next = serial.catch(() => {}).then(async () => { if (pending) await persist(pending); });
+    const seq = ++enqueued;
+    const next = serial.catch(() => {}).then(async () => { if (pending) await persist(pending, seq); });
     serial = next; return next;
   }
   return {
@@ -122,8 +125,10 @@ export function createLocalWorkStore(filename = 'dispatcher-federation-local-wor
     settled: () => serial.catch(() => {}),
     /** Whether the records can be read: a failed read is tried again first. */
     readable: () => { settings.get(); retryRead(); return !unreadable; },
-    /** How many writes have succeeded. */
-    saves: () => saved,
+    /** The queue position of the latest write queued so far. */
+    enqueued: () => enqueued,
+    /** The queue position of the latest write that succeeded. */
+    savedThrough: () => savedThrough,
     flush,
     get: () => { retryRead(); const file = newest(); if (unreadable) throw new Error('Local causal work records are unreadable.'); return structuredClone(file); },
     /**
@@ -132,6 +137,7 @@ export function createLocalWorkStore(filename = 'dispatcher-federation-local-wor
      * record and the checkpoint that follows it cost one fsync together.
      */
     update(change: (file: LocalWorkFile) => void, { durable = true }: { durable?: boolean } = {}) {
+      const seq = ++enqueued;
       const next = serial.catch(() => {}).then(async () => {
         retryRead(); const file = structuredClone(newest()); if (unreadable) throw new Error('Local causal work records are unreadable.'); change(file);
         const now = Date.now();
@@ -159,7 +165,7 @@ export function createLocalWorkStore(filename = 'dispatcher-federation-local-wor
         }
         // A failed write drops this change only; earlier deferred ones stay pending for the next write.
         const before = { overflow, pending };
-        try { await persist(file); } catch (error) { ({ overflow, pending } = before); throw error; }
+        try { await persist(file, seq); } catch (error) { ({ overflow, pending } = before); throw error; }
       });
       serial = next; return next;
     },
@@ -169,8 +175,8 @@ let retained: ReturnType<typeof createLocalWorkStore> | undefined;
 const store = () => retained ??= createLocalWorkStore();
 const live = (r: FederatedRequest, now: number) => r.expiresAt > now;
 const assignments = new Map<string, { ids: string[]; revision: number }>();
-/** A failed assignment save, and how many saves had succeeded then: a later successful save clears it. */
-let saveError: { error: unknown; saves: number } | undefined;
+/** A failed assignment save, and its write's queue position: only a write queued after it, succeeding, clears it. */
+let saveError: { error: unknown; seq: number } | undefined;
 let warnedUnreadable = false;
 function warnUnreadableOnce(): void {
   if (warnedUnreadable) return;
@@ -181,7 +187,7 @@ function assignedIds(file: LocalWorkFile, target: string): readonly string[] {
   return assignments.get(target)?.ids ?? file.current[target] ?? [];
 }
 function currentIds(file: LocalWorkFile, target: string): readonly string[] {
-  if (saveError && store().saves() > saveError.saves) saveError = undefined;
+  if (saveError && store().savedThrough() > saveError.seq) saveError = undefined;
   if (saveError) throw saveError.error;
   return assignedIds(file, target);
 }
@@ -264,6 +270,13 @@ export async function activateLocalCausalInput(target: string, inputs: readonly 
   const projected = distinct(inputs);
   const ids = [...new Set(projected.flatMap((r) => r.localWorkIds ?? []))];
   if (!retained && !ids.length) return async () => {};
+  // Nothing federated to bind, and records that can't be read hold nothing to clear durably: a start
+  // with no inputs goes ahead, clearing only the in-memory association. Inputs to bind still refuse below.
+  if (!projected.length && !store().readable()) {
+    warnUnreadableOnce();
+    assignments.set(target, { ids: [], revision: (assignments.get(target)?.revision ?? 0) + 1 });
+    return async () => {};
+  }
   const previousFile = store().get();
   // Not currentIds: a new assignment supersedes one whose save failed, and its own save clears that failure.
   const previous = [...assignedIds(previousFile, target)];
@@ -297,9 +310,11 @@ export async function activateLocalCausalInput(target: string, inputs: readonly 
 onFederationTurnInput((target, inputs) => {
   // Raw terminal input bypasses runtime.sendMessage. Update the in-memory binding
   // synchronously before its first tool, then serialize the durable save.
-  const saves = retained?.saves() ?? 0;
-  void activateLocalCausalInput(target, inputs).catch((error) => {
-    saveError = { error, saves };
+  // The assignment's write is queued synchronously by this call: its position is the latest queued.
+  const activation = activateLocalCausalInput(target, inputs);
+  const seq = retained?.enqueued() ?? 0;
+  void activation.catch((error) => {
+    saveError = { error, seq };
     appLog('core:dispatcher', 'error', 'Could not save local causal assignment', { meta: { error: String(error) } });
   });
 });

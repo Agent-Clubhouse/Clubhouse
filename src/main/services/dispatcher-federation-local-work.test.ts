@@ -4,7 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
 import type { FederationRequestFile } from './dispatcher-federation-requests';
-const fixture = vi.hoisted(() => ({ base: '', deferDisk: false, deferred: new Set<() => Promise<void>>() }));
+const fixture = vi.hoisted(() => ({ base: '', deferDisk: false, deferred: new Set<() => Promise<void>>(), saveHook: undefined as undefined | ((write: () => Promise<void>) => Promise<void>) }));
 vi.mock('electron', () => ({ app: { getPath: () => fixture.base, isPackaged: false }, BrowserWindow: { getAllWindows: () => [] } }));
 // A test that sets `fixture.deferDisk` keeps the store's saves in memory and writes the latest file once, at
 // `flushDeferredSaves()`. Per-save fsync + rename is the cost of a long run (minutes on a slow Windows disk) and
@@ -15,7 +15,7 @@ vi.mock('./settings-store', async (importOriginal) => {
     const real = actual.createSettingsStore(...args); let latest: unknown;
     fixture.deferred.add(async () => { if (latest !== undefined) { const file = latest; latest = undefined; await real.save(file as never); } });
     return { ...real, get: () => (latest ?? real.get()) as never,
-      save: async (file: never, precondition?: never) => { if (fixture.deferDisk) latest = structuredClone(file); else { latest = undefined; await real.save(file, precondition); } } };
+      save: async (file: never, precondition?: never) => { if (fixture.saveHook) return fixture.saveHook(() => real.save(file, precondition)); if (fixture.deferDisk) latest = structuredClone(file); else { latest = undefined; await real.save(file, precondition); } } };
   } };
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -73,7 +73,7 @@ function federation(agentId = 'controller') {
   });
 }
 beforeEach(() => {
-  fixture.base = fs.mkdtempSync(path.join(os.tmpdir(), 'federation-local-work-')); fixture.deferDisk = false; fixture.deferred.clear();
+  fixture.base = fs.mkdtempSync(path.join(os.tmpdir(), 'federation-local-work-')); fixture.deferDisk = false; fixture.deferred.clear(); fixture.saveHook = undefined;
   _setLocalWorkStoreForTesting(createLocalWorkStore());
 });
 afterEach(async () => {
@@ -397,6 +397,42 @@ describe('unreadable local causal work records (#4359)', () => {
     await flush(); await ledger.settled();
     expect(() => localOutputInputs('controller', 'raw-worker')).not.toThrow();
     expect(createLocalWorkStore().get().current['raw-worker']).toEqual(['work-second']);
+    forgetHookTurn('raw-worker');
+  });
+
+  it('a start with no inputs activates without the records, and inputs to bind still refuse', async () => {
+    seed('{not json');
+    await expect(activateLocalCausalInput('worker', [])).resolves.toEqual(expect.any(Function));
+    await expect(activateLocalCausalInput('worker', [{ ...remote(2), localWorkIds: ['work-1'] }])).rejects.toThrow(/unreadable/);
+    expect(fs.readFileSync(ledgerFile(), 'utf8')).toBe('{not json');
+  });
+
+  it('an earlier queued write succeeding does not clear a later failed assignment save', async () => {
+    stops.push(startFederationTurnTracking('raw-worker'));
+    const ledger = createLocalWorkStore(); _setLocalWorkStoreForTesting(ledger);
+    await ledger.update(() => {});
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let call = 0;
+    fixture.saveHook = async (write) => {
+      call += 1;
+      if (call === 1) { await held; return write(); }
+      if (call === 2) throw new Error('disk full');
+      return write();
+    };
+    // Queued first, still in flight when the assignment's save is queued behind it.
+    const earlier = ledger.update((file) => { file.current.other = ['x']; });
+    prepareFederationInput('raw-worker', { ...remote(2, 'first'), localWorkIds: ['work-first'] });
+    publishFromHookEvent('raw-worker', { kind: 'pre_tool', rawName: 'UserPromptSubmit' });
+    release();
+    await earlier; await flush(); await ledger.settled(); await flush();
+    expect(() => localOutputInputs('controller', 'raw-worker')).toThrow('disk full');
+    // A write queued after it, succeeding, clears it.
+    publishFromHookEvent('raw-worker', { kind: 'stop', rawName: 'Stop' }); forgetHookTurn('raw-worker');
+    prepareFederationInput('raw-worker', { ...remote(4, 'second'), localWorkIds: ['work-second'] });
+    publishFromHookEvent('raw-worker', { kind: 'pre_tool', rawName: 'UserPromptSubmit' });
+    await flush(); await ledger.settled();
+    expect(() => localOutputInputs('controller', 'raw-worker')).not.toThrow();
     forgetHookTurn('raw-worker');
   });
 });
