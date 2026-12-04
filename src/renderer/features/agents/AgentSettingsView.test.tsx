@@ -1,5 +1,5 @@
 import { claudeContextWindowOptions } from '../../../shared/context-window';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, cleanup, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useDefaultAccessStore } from '../../stores/defaultAccessStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -108,15 +108,19 @@ function resetStores() {
   });
 }
 
-function renderSettings(agentOverrides: Partial<Agent> = {}) {
+async function renderSettings(agentOverrides: Partial<Agent> = {}) {
   const agent = { ...defaultAgent, ...agentOverrides };
-  useAgentStore.setState({ agents: { [agent.id]: agent } });
-  return render(<AgentSettingsView agent={agent} />);
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    useAgentStore.setState({ agents: { [agent.id]: agent } });
+    view = render(<AgentSettingsView agent={agent} />);
+  });
+  return view;
 }
 
 describe('AgentSettingsView', () => {
   it('routes remote edits to the remote editor before mounting local settings', async () => {
-    renderSettings({ id: 'remote||sat-1||agent-1', projectId: 'remote||sat-1||proj-1' });
+    await renderSettings({ id: 'remote||sat-1||agent-1', projectId: 'remote||sat-1||proj-1' });
     expect(screen.getByTestId('remote-agent-settings')).toHaveTextContent('Remote settings editor');
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
@@ -125,7 +129,7 @@ describe('AgentSettingsView', () => {
   it('keeps available agents visible and offers deliberate recovery for uncertain storage (#3686)', async () => {
     window.clubhouse.agent.getBackupInfo = vi.fn().mockResolvedValue({ recoveryRequired: true, backupAgents: [{ id: 'agent-1' }] });
     window.clubhouse.agent.restoreFromBackup = vi.fn();
-    renderSettings();
+    await renderSettings();
     expect(await screen.findByTestId('agent-config-recovery')).toHaveTextContent('Can’t verify');
     expect(screen.getByRole('button', { name: 'Restore saved backup' })).toBeInTheDocument();
     expect(window.clubhouse.agent.restoreFromBackup).not.toHaveBeenCalled();
@@ -153,6 +157,7 @@ describe('AgentSettingsView', () => {
   });
 
   afterEach(() => {
+    cleanup();
     useChromeFlagStore.setState({ enabled: true });
   });
 
@@ -160,21 +165,21 @@ describe('AgentSettingsView', () => {
     it('awake: shows the saved next-start choice and reads no catalog', async () => {
       const read = (window.clubhouse.agent as any).getContextWindowOptions;
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ contextWindow: '500000' });
-      renderSettings({ status: 'running' });
+      await renderSettings({ status: 'running' });
       await waitFor(() => expect(screen.getByTestId('agent-settings-context-saved').textContent).toBe('500K on the next start'));
       expect(read).not.toHaveBeenCalled();
     });
 
     it('awake with no choice: says the CLI decides, rather than Loading', async () => {
-      renderSettings({ status: 'running' });
+      await renderSettings({ status: 'running' });
       await waitFor(() => expect(screen.getByTestId('agent-settings-context-saved').textContent).toBe('CLI default'));
     });
 
     it('asleep: offers the choices and saves one', async () => {
       (window.clubhouse.agent as any).getContextWindowOptions = vi.fn().mockResolvedValue(claudeContextWindowOptions('opus'));
-      renderSettings({ status: 'sleeping' });
+      await renderSettings({ status: 'sleeping' });
       const select = await screen.findByRole('combobox', { name: 'Working context' });
-      fireEvent.change(select, { target: { value: '300000' } });
+      await act(async () => { fireEvent.change(select, { target: { value: '300000' } }); });
       await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith(expect.anything(), expect.anything(), { contextWindow: '300000' }));
     });
   });
@@ -186,16 +191,16 @@ describe('AgentSettingsView', () => {
       let reject!: (error: Error) => void;
       window.clubhouse.agent.updateDurableConfig = vi.fn().mockImplementationOnce(() => new Promise<void>((_resolve, no) => { reject = no; }))
         .mockImplementation(async (_path, _id, patch) => { stored = { ...stored, ...patch }; });
-      renderSettings();
+      await renderSettings();
       const picker = screen.getByRole('combobox', { name: 'Access' });
       await waitFor(() => expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalled());
-      fireEvent.change(picker, { target: { value: 'auto' } });
+      await act(async () => { fireEvent.change(picker, { target: { value: 'auto' } }); });
       expect(picker).toHaveValue('ask'); expect(picker).toBeDisabled();
       expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Saving');
       await act(async () => reject(new Error('synthetic failure')));
       expect(picker).toHaveValue('ask'); expect(picker).not.toBeDisabled();
       expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Save failed or was not confirmed');
-      fireEvent.change(picker, { target: { value: 'auto' } });
+      await act(async () => { fireEvent.change(picker, { target: { value: 'auto' } }); });
       await waitFor(() => expect(picker).toHaveValue('auto'));
       expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Saved for the next start');
     });
@@ -203,10 +208,10 @@ describe('AgentSettingsView', () => {
       let stored = { id: 'agent-1', access: 'ask' };
       window.clubhouse.agent.getDurableConfig = vi.fn(async () => stored as any);
       window.clubhouse.agent.updateDurableConfig = vi.fn(async () => { stored = { ...stored, access: 'auto' }; throw new Error('synthetic disk full from flushAgentConfig'); });
-      renderSettings();
+      await renderSettings();
       const picker = screen.getByRole('combobox', { name: 'Access' });
       await waitFor(() => expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalled());
-      fireEvent.change(picker, { target: { value: 'auto' } });
+      await act(async () => { fireEvent.change(picker, { target: { value: 'auto' } }); });
       await screen.findByText(/Save failed or was not confirmed/);
       expect(picker).toHaveValue('ask');
       expect(screen.queryByText('Saved for the next start.')).not.toBeInTheDocument();
@@ -216,10 +221,10 @@ describe('AgentSettingsView', () => {
       window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ id: 'agent-1', contextWindow: '500000' });
       window.clubhouse.agent.getContextWindowOptions = vi.fn().mockResolvedValue(claudeContextWindowOptions('opus'));
       window.clubhouse.agent.updateDurableConfig = vi.fn().mockRejectedValue(new Error('synthetic refusal'));
-      renderSettings();
+      await renderSettings();
       const picker = await screen.findByRole('combobox', { name: 'Working context' });
       await waitFor(() => expect(picker).toHaveValue('500000'));
-      fireEvent.change(picker, { target: { value: '300000' } });
+      await act(async () => { fireEvent.change(picker, { target: { value: '300000' } }); });
       await screen.findByText(/Save failed or was not confirmed/);
       expect(picker).toHaveValue('500000'); expect(picker).not.toBeDisabled();
     });
@@ -229,7 +234,7 @@ describe('AgentSettingsView', () => {
       let stored = { id: 'agent-1', access: 'ask', contextWindow: '500000' };
       window.clubhouse.agent.getDurableConfig = vi.fn(async () => stored as any);
       window.clubhouse.agent.getContextWindowOptions = vi.fn().mockResolvedValue(claudeContextWindowOptions('opus'));
-      renderSettings();
+      await renderSettings();
       const context = await screen.findByRole('combobox', { name: 'Working context' });
       await waitFor(() => expect(context).toHaveValue('500000'));
       stored = { ...stored, access: 'auto', contextWindow: '300000' };
@@ -242,119 +247,119 @@ describe('AgentSettingsView', () => {
 
     it('does not call a save successful when durable readback differs', async () => {
       window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ id: 'agent-1', access: 'ask' });
-      renderSettings();
-      fireEvent.change(screen.getByRole('combobox', { name: 'Access' }), { target: { value: 'full_access' } });
+      await renderSettings();
+      await act(async () => { fireEvent.change(screen.getByRole('combobox', { name: 'Access' }), { target: { value: 'full_access' } }); });
       await screen.findByText(/Save failed or was not confirmed/);
       expect(screen.getByRole('combobox', { name: 'Access' })).toHaveValue('ask');
     });
   });
 
   describe('header', () => {
-    it('renders agent name', () => {
-      renderSettings();
+    it('renders agent name', async () => {
+      await renderSettings();
       // Agent name appears in both header and appearance section
       expect(screen.getAllByText('bold-falcon').length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText('Settings')).toBeInTheDocument();
     });
 
-    it('renders back button', () => {
-      renderSettings();
+    it('renders back button', async () => {
+      await renderSettings();
       expect(screen.getByTitle('Back')).toBeInTheDocument();
     });
 
-    it('calls closeAgentSettings on back click', () => {
+    it('calls closeAgentSettings on back click', async () => {
       const closeAgentSettings = vi.fn();
-      useAgentStore.setState({ closeAgentSettings });
-      renderSettings();
-      fireEvent.click(screen.getByTitle('Back'));
+      act(() => { useAgentStore.setState({ closeAgentSettings }); });
+      await renderSettings();
+      await act(async () => { fireEvent.click(screen.getByTitle('Back')); });
       expect(closeAgentSettings).toHaveBeenCalled();
     });
 
-    it('renders reload button', () => {
-      renderSettings();
+    it('renders reload button', async () => {
+      await renderSettings();
       expect(screen.getByRole('button', { name: 'Reload from disk' })).toBeInTheDocument();
     });
   });
 
   describe('running state', () => {
-    it('shows one line with the Working state and Stop when running', () => {
-      renderSettings({ status: 'running' });
+    it('shows one line with the Working state and Stop when running', async () => {
+      await renderSettings({ status: 'running' });
       const line = screen.getByTestId('agent-settings-running');
       expect(line).toHaveTextContent('Working');
       expect(line).toHaveTextContent('Put the agent to sleep to change these settings.');
     });
 
-    it('stops the agent from the running line', () => {
+    it('stops the agent from the running line', async () => {
       const killAgent = vi.fn().mockResolvedValue(undefined);
-      useAgentStore.setState({ killAgent });
-      renderSettings({ status: 'running' });
-      fireEvent.click(screen.getByRole('button', { name: 'Sleep' }));
+      act(() => { useAgentStore.setState({ killAgent }); });
+      await renderSettings({ status: 'running' });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sleep' })); });
       expect(killAgent).toHaveBeenCalledWith('agent-1');
     });
 
-    it('does not show the running line when sleeping', () => {
-      renderSettings({ status: 'sleeping' });
+    it('does not show the running line when sleeping', async () => {
+      await renderSettings({ status: 'sleeping' });
       expect(screen.queryByTestId('agent-settings-running')).not.toBeInTheDocument();
     });
   });
 
   describe('identity section', () => {
-    it('renders the sentence-case Identity heading', () => {
-      renderSettings();
+    it('renders the sentence-case Identity heading', async () => {
+      await renderSettings();
       expect(screen.getByRole('heading', { name: 'Identity' })).toBeInTheDocument();
     });
 
-    it('edits the name in place', () => {
-      renderSettings();
+    it('edits the name in place', async () => {
+      await renderSettings();
       expect(screen.getByLabelText('Name')).toHaveValue('bold-falcon');
     });
 
     it('saves a new name on blur', async () => {
       const updateAgent = vi.fn().mockResolvedValue(undefined);
-      useAgentStore.setState({ updateAgent });
-      renderSettings();
+      act(() => { useAgentStore.setState({ updateAgent }); });
+      await renderSettings();
       const input = screen.getByLabelText('Name');
-      fireEvent.change(input, { target: { value: 'calm-heron' } });
-      fireEvent.blur(input);
+      await act(async () => { fireEvent.change(input, { target: { value: 'calm-heron' } }); });
+      await act(async () => { fireEvent.blur(input); });
       await waitFor(() => expect(updateAgent).toHaveBeenCalledWith('agent-1', { name: 'calm-heron' }, '/project'));
     });
 
-    it('restores the name on Escape without saving', () => {
+    it('restores the name on Escape without saving', async () => {
       const updateAgent = vi.fn();
-      useAgentStore.setState({ updateAgent });
-      renderSettings();
+      act(() => { useAgentStore.setState({ updateAgent }); });
+      await renderSettings();
       const input = screen.getByLabelText('Name');
-      fireEvent.change(input, { target: { value: 'calm-heron' } });
-      fireEvent.keyDown(input, { key: 'Escape' });
+      await act(async () => { fireEvent.change(input, { target: { value: 'calm-heron' } }); });
+      await act(async () => { fireEvent.keyDown(input, { key: 'Escape' }); });
       expect(input).toHaveValue('bold-falcon');
       expect(updateAgent).not.toHaveBeenCalled();
     });
 
-    it('renders color picker', () => {
-      renderSettings();
+    it('renders color picker', async () => {
+      await renderSettings();
       expect(screen.getByRole('radiogroup', { name: 'Color' })).toBeInTheDocument();
       expect(screen.getByRole('radio', { name: 'Indigo' })).toHaveAttribute('aria-checked', 'true');
     });
 
-    it('renders model selector', () => {
-      renderSettings();
+    it('renders model selector', async () => {
+      await renderSettings();
       expect(screen.getByLabelText('Model', { selector: '#agent-settings-model' })).toBeInTheDocument();
     });
 
-    it('disables the name when running', () => {
-      renderSettings({ status: 'running' });
+    it('disables the name when running', async () => {
+      await renderSettings({ status: 'running' });
       expect(screen.getByLabelText('Name')).toBeDisabled();
     });
   });
 
   describe('classic single page', () => {
-    it('has no uppercase labels', () => {
-      const { container } = renderSettings();
+    it('has no uppercase labels', async () => {
+      const { container } = await renderSettings();
       expect(container.querySelector('.uppercase')).toBeNull();
     });
 
     it('stacks every section on one page', async () => {
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByTestId('skills-section')).toBeInTheDocument();
       expect(screen.getByTestId('agent-settings-section-grants')).toContainElement(await screen.findByTestId('agent-grants-settings'));
       expect(screen.getByRole('heading', { name: 'Quick agent defaults' })).toBeInTheDocument();
@@ -368,7 +373,7 @@ describe('AgentSettingsView', () => {
       Element.prototype.scrollIntoView = scroll;
       useAgentSettingsPages.getState().setRequestedPage({ agentId: defaultAgent.id, page: 'preview' });
       try {
-        const { rerender } = renderSettings();
+        const { rerender } = await renderSettings();
         expect(await screen.findByTestId('managed-builder-instructions')).toBeInTheDocument();
         expect(screen.getByTestId('managed-builder-skills')).toBeInTheDocument();
         expect(screen.getByTestId('managed-builder-mcp')).toBeInTheDocument();
@@ -381,11 +386,11 @@ describe('AgentSettingsView', () => {
         expect(scroll.mock.contexts[0]).toBe(screen.getByTestId('agent-settings-section-preview'));
         // A re-render with an equal agent doesn't load the setup again.
         const loads = getSetup.mock.calls.length;
-        rerender(<AgentSettingsView agent={{ ...defaultAgent }} />);
+        await act(async () => { rerender(<AgentSettingsView agent={{ ...defaultAgent }} />); });
         await act(async () => { await Promise.resolve(); });
         expect(getSetup.mock.calls.length).toBe(loads);
       } finally {
-        useAgentSettingsPages.getState().setRequestedPage(null);
+        act(() => useAgentSettingsPages.getState().setRequestedPage(null));
         delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
       }
     });
@@ -394,7 +399,7 @@ describe('AgentSettingsView', () => {
   describe('legacy configuration with Clubhouse-managed agents (#2901)', () => {
     it('offers no Clubhouse Mode, whatever an old config holds, and keeps the file editors (#2901)', async () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ clubhouseModeOverride: false });
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByTestId('managed-general-off')).toHaveTextContent('uses the instructions, skills and MCP config in its folder');
       expect(await screen.findByTestId('skills-section')).toBeInTheDocument();
       expect(screen.queryByRole('switch', { name: 'Clubhouse Mode for this agent' })).not.toBeInTheDocument();
@@ -405,14 +410,14 @@ describe('AgentSettingsView', () => {
 
     it('names the persona of an unmanaged agent, with the offer to switch, and keeps its file editors', async () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ persona: 'qa' });
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByTestId('managed-general-legacy')).toHaveTextContent('bold-falcon uses the Quality Assurance persona. Switch to managed keeps what it has now.');
       expect(screen.getByRole('button', { name: 'Switch to managed…' })).toBeInTheDocument();
       expect(await screen.findByTestId('skills-section')).toBeInTheDocument();
     });
 
     it('a plain agent gets the usual Setup text', async () => {
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByTestId('managed-general-off')).toHaveTextContent("uses the instructions, skills and MCP config in its folder");
       expect(screen.queryByTestId('managed-general-legacy')).not.toBeInTheDocument();
     });
@@ -420,36 +425,36 @@ describe('AgentSettingsView', () => {
 
   describe('main agent tab - editable mode', () => {
     it('renders instructions section', async () => {
-      renderSettings();
-      expect(await screen.findByText('Instructions')).toBeInTheDocument();
+      await renderSettings();
+      expect(await screen.findByRole('heading', { name: 'Instructions', exact: true })).toBeInTheDocument();
     });
 
     it('renders skills section', async () => {
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByTestId('skills-section')).toBeInTheDocument();
     });
 
     it('mounts the native MCP value editor only for Codex', async () => {
       const original = useOrchestratorStore.getState().allOrchestrators[0];
-      useOrchestratorStore.setState({ allOrchestrators: [original, { ...original, id: 'codex-cli', conventions: { ...original.conventions, mcpConfigFile: '.codex/config.toml' } }] });
-      renderSettings({ orchestrator: 'codex-cli' });
+      act(() => { useOrchestratorStore.setState({ allOrchestrators: [original, { ...original, id: 'codex-cli', conventions: { ...original.conventions, mcpConfigFile: '.codex/config.toml' } }] }); });
+      await renderSettings({ orchestrator: 'codex-cli' });
       expect(await screen.findByTestId('codex-mcp-section')).toBeInTheDocument();
       expect(screen.queryByTestId('mcp-json-section')).not.toBeInTheDocument();
     });
 
     it('renders MCP JSON section', async () => {
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByTestId('mcp-json-section')).toBeInTheDocument();
     });
 
     it('renders permissions section', async () => {
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByText('Allow and deny rules')).toBeInTheDocument();
     });
 
     it('renders an Access picker, not a Free Agent Mode switch', async () => {
-      renderSettings();
-      const picker = screen.getByLabelText('Access') as HTMLSelectElement;
+      await renderSettings();
+      const picker = screen.getByRole('combobox', { name: 'Access', exact: true }) as HTMLSelectElement;
       expect(picker.value).toBe('ask');
       expect([...picker.options].map((o) => o.textContent)).toEqual(['Plan', 'Ask first', 'Auto-accept edits', 'Auto', 'Full access']);
       expect(screen.queryByRole('switch', { name: /free agent/i })).not.toBeInTheDocument();
@@ -458,30 +463,30 @@ describe('AgentSettingsView', () => {
 
     it('saves the picked level as access', async () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ access: 'auto', freeAgentMode: true });
-      renderSettings();
-      const picker = screen.getByLabelText('Access') as HTMLSelectElement;
+      await renderSettings();
+      const picker = screen.getByRole('combobox', { name: 'Access', exact: true }) as HTMLSelectElement;
       await waitFor(() => expect(picker.value).toBe('auto'));
-      fireEvent.change(picker, { target: { value: 'full_access' } });
+      await act(async () => { fireEvent.change(picker, { target: { value: 'full_access' } }); });
       await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith('/project', 'agent-1', { access: 'full_access' }));
     });
 
     it('offers only the levels a terminal Copilot agent can start at', async () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ runtimeMode: 'terminal' });
-      renderSettings({ orchestrator: 'copilot-cli' });
-      const picker = screen.getByLabelText('Access') as HTMLSelectElement;
+      await renderSettings({ orchestrator: 'copilot-cli' });
+      const picker = screen.getByRole('combobox', { name: 'Access', exact: true }) as HTMLSelectElement;
       await waitFor(() => expect([...picker.options].map((o) => o.value)).toEqual(['ask', 'full_access']));
     });
 
     it('does not render a Structured Mode toggle, even with the legacy experimental flag set', async () => {
       window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ structuredMode: true });
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByTestId('agent-settings-access')).toBeInTheDocument();
       expect(screen.queryByTestId('structured-mode-field')).not.toBeInTheDocument();
       expect(screen.queryByText('Structured Mode')).not.toBeInTheDocument();
     });
 
-    it('shows shared settings info note', () => {
-      renderSettings();
+    it('shows shared settings info note', async () => {
+      await renderSettings();
       expect(screen.getByText(/Skills and MCP settings live in the agent worktree/)).toBeInTheDocument();
     });
   });
@@ -529,12 +534,12 @@ describe('AgentSettingsView', () => {
 
     it('patches the agent store after change so the controlled dropdown reflects the new value (regression: dropdown stuck on previous value)', async () => {
       setupMultiOrch();
-      renderSettings({ orchestrator: 'claude-code' });
+      await renderSettings({ orchestrator: 'claude-code' });
 
       const select = screen.getByDisplayValue('Claude Code') as HTMLSelectElement;
       expect(select.value).toBe('claude-code');
 
-      fireEvent.change(select, { target: { value: 'github-copilot' } });
+      await act(async () => { fireEvent.change(select, { target: { value: 'github-copilot' } }); });
 
       // IPC persistence happens
       await waitFor(() => {
@@ -557,10 +562,10 @@ describe('AgentSettingsView', () => {
     it('resets the model along with the CLI, in the store and the Model select (#2593)', async () => {
       setupMultiOrch();
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ model: 'sonnet' });
-      renderSettings({ orchestrator: 'claude-code', model: 'sonnet' });
+      await renderSettings({ orchestrator: 'claude-code', model: 'sonnet' });
       const model = screen.getByLabelText('Model', { selector: '#agent-settings-model' }) as HTMLSelectElement;
       await waitFor(() => expect(model.value).toBe('sonnet'));
-      fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'github-copilot' } });
+      await act(async () => { fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'github-copilot' } }); });
       await waitFor(() => expect(useAgentStore.getState().agents['agent-1'].model).toBeUndefined());
       await waitFor(() => expect(model.value).toBe('default'));
     });
@@ -568,25 +573,25 @@ describe('AgentSettingsView', () => {
     it('warns before changing the CLI of an agent with a saved session (#2593)', async () => {
       setupMultiOrch();
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ lastSessionId: 's1' });
-      renderSettings({ orchestrator: 'claude-code' });
-      fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'github-copilot' } });
+      await renderSettings({ orchestrator: 'claude-code' });
+      await act(async () => { fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'github-copilot' } }); });
       await screen.findByText(/starts a new session on GitHub Copilot the next time it wakes/);
       expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
 
-      fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+      await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-cancel')); });
       expect(window.clubhouse.agent.updateDurableConfig).not.toHaveBeenCalled();
       expect((screen.getByLabelText('Runs on') as HTMLSelectElement).value).toBe('claude-code');
 
-      fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'github-copilot' } });
-      fireEvent.click(await screen.findByTestId('confirm-destructive-confirm'));
+      await act(async () => { fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'github-copilot' } }); });
+      await act(async () => { fireEvent.click(await screen.findByTestId('confirm-destructive-confirm')); });
       await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith(
         '/project', 'agent-1', { orchestrator: 'github-copilot', model: 'default' },
       ));
     });
 
-    it('labels the CLI picker "Runs on" (#2233)', () => {
+    it('labels the CLI picker "Runs on" (#2233)', async () => {
       setupMultiOrch();
-      renderSettings({ orchestrator: 'claude-code' });
+      await renderSettings({ orchestrator: 'claude-code' });
       expect((screen.getByLabelText('Runs on') as HTMLSelectElement).value).toBe('claude-code');
       expect(screen.queryByLabelText('Orchestrator')).toBeNull();
     });
@@ -595,7 +600,7 @@ describe('AgentSettingsView', () => {
   describe('runtime override', () => {
     it('is hidden when Chat is saved off', async () => {
       window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ chat: false });
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByTestId('agent-settings-access')).toBeInTheDocument();
       await waitFor(() => expect(window.clubhouse.app.getExperimentalSettings).toHaveBeenCalled());
       expect(screen.queryByLabelText('View')).not.toBeInTheDocument();
@@ -603,7 +608,7 @@ describe('AgentSettingsView', () => {
 
     it('shows CLI default when no override is saved', async () => {
       window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({});
-      renderSettings();
+      await renderSettings();
       const select = await screen.findByLabelText('View') as HTMLSelectElement;
       expect(select.value).toBe('');
       expect(Array.from(select.options).map((o) => o.textContent)).toEqual(['CLI default', 'Chat', 'Terminal']);
@@ -615,17 +620,17 @@ describe('AgentSettingsView', () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ runtimeMode: 'terminal' });
       const updateMock = vi.fn().mockResolvedValue(undefined);
       (window.clubhouse.agent as any).updateDurableConfig = updateMock;
-      renderSettings();
+      await renderSettings();
 
       const select = await screen.findByLabelText('View') as HTMLSelectElement;
       await waitFor(() => expect(select.value).toBe('terminal'));
 
-      fireEvent.change(select, { target: { value: 'chat' } });
+      await act(async () => { fireEvent.change(select, { target: { value: 'chat' } }); });
       await waitFor(() => {
         expect(updateMock).toHaveBeenCalledWith('/project', 'agent-1', { runtimeMode: 'chat' });
       });
 
-      fireEvent.change(select, { target: { value: '' } });
+      await act(async () => { fireEvent.change(select, { target: { value: '' } }); });
       await waitFor(() => {
         expect(updateMock).toHaveBeenCalledWith('/project', 'agent-1', { runtimeMode: null });
       });
@@ -633,11 +638,11 @@ describe('AgentSettingsView', () => {
 
     it('keeps unknown runtime disabled after load failure and permits an explicit retry', async () => {
       window.clubhouse.agent.getDurableConfig = vi.fn().mockRejectedValue(new Error('read failed'));
-      renderSettings();
+      await renderSettings();
       const retry = await screen.findByRole('button', { name: 'Retry loading view' });
       expect(screen.getByLabelText('View')).toBeDisabled();
       vi.mocked(window.clubhouse.agent.getDurableConfig).mockResolvedValue({ runtimeMode: 'terminal' } as never);
-      fireEvent.click(retry);
+      await act(async () => { fireEvent.click(retry); });
       await waitFor(() => expect(screen.getByLabelText('View')).not.toBeDisabled());
       expect(screen.getByLabelText('View')).toHaveValue('terminal');
     });
@@ -646,11 +651,11 @@ describe('AgentSettingsView', () => {
       let resolveOld!: (value: unknown) => void;
       window.clubhouse.agent.getDurableConfig = vi.fn().mockImplementation((_path, id) => id === 'agent-1'
         ? new Promise((resolve) => { resolveOld = resolve; }) : Promise.resolve({ runtimeMode: 'chat' }));
-      const view = renderSettings();
+      const view = await renderSettings();
       await waitFor(() => expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalled());
       const other = { ...defaultAgent, id: 'agent-2' };
-      useAgentStore.setState({ agents: { [other.id]: other } });
-      view.rerender(<AgentSettingsView agent={other} />);
+      act(() => { useAgentStore.setState({ agents: { [other.id]: other } }); });
+      await act(async () => { view.rerender(<AgentSettingsView agent={other} />); });
       await waitFor(() => expect(screen.getByLabelText('View')).not.toBeDisabled());
       expect(screen.getByLabelText('View')).toHaveValue('chat');
       await act(async () => resolveOld({ runtimeMode: 'terminal' }));
@@ -662,17 +667,17 @@ describe('AgentSettingsView', () => {
       let reject!: (error: Error) => void;
       const update = vi.fn().mockImplementationOnce(() => new Promise<void>((_resolve, fail) => { reject = fail; })).mockResolvedValue(undefined);
       window.clubhouse.agent.updateDurableConfig = update;
-      renderSettings();
+      await renderSettings();
       const select = await screen.findByLabelText('View');
       await waitFor(() => expect(select).toHaveValue('terminal'));
-      fireEvent.change(select, { target: { value: 'chat' } });
+      await act(async () => { fireEvent.change(select, { target: { value: 'chat' } }); });
       expect(select).toBeDisabled();
-      fireEvent.change(select, { target: { value: '' } });
+      await act(async () => { fireEvent.change(select, { target: { value: '' } }); });
       expect(update).toHaveBeenCalledTimes(1);
       await act(async () => reject(new Error('synthetic failure')));
       expect(select).toHaveValue('terminal');
       expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save that setting");
-      fireEvent.change(select, { target: { value: 'chat' } });
+      await act(async () => { fireEvent.change(select, { target: { value: 'chat' } }); });
       await waitFor(() => expect(select).not.toBeDisabled());
       expect(select).toHaveValue('chat');
       expect(screen.queryByText(/Couldn't save that setting/)).not.toBeInTheDocument();
@@ -682,13 +687,13 @@ describe('AgentSettingsView', () => {
       window.clubhouse.agent.getDurableConfig = vi.fn().mockImplementation(async (_path, id) => ({ runtimeMode: id === 'agent-1' ? 'terminal' : 'chat' }));
       let reject!: (error: Error) => void;
       window.clubhouse.agent.updateDurableConfig = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
-      const view = renderSettings();
+      const view = await renderSettings();
       const select = await screen.findByLabelText('View');
       await waitFor(() => expect(select).toHaveValue('terminal'));
-      fireEvent.change(select, { target: { value: 'chat' } });
+      await act(async () => { fireEvent.change(select, { target: { value: 'chat' } }); });
       const other = { ...defaultAgent, id: 'agent-2' };
-      useAgentStore.setState({ agents: { [other.id]: other } });
-      view.rerender(<AgentSettingsView agent={other} />);
+      act(() => { useAgentStore.setState({ agents: { [other.id]: other } }); });
+      await act(async () => { view.rerender(<AgentSettingsView agent={other} />); });
       await waitFor(() => expect(screen.getByLabelText('View')).not.toBeDisabled());
       expect(screen.getByLabelText('View')).toHaveValue('chat');
       await act(async () => reject(new Error('old target failure')));
@@ -699,7 +704,7 @@ describe('AgentSettingsView', () => {
     it('is disabled with a tooltip while the agent is running', async () => {
       window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ chat: true });
       window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(true);
-      renderSettings({ status: 'running' });
+      await renderSettings({ status: 'running' });
       const select = await screen.findByLabelText('View');
       expect(select).toBeDisabled();
       expect(select).toHaveAttribute('title', 'Put the agent to sleep to change this');
@@ -707,31 +712,31 @@ describe('AgentSettingsView', () => {
   });
 
   describe('shell in worktree', () => {
-    it('renders the Shell in worktree row', () => {
-      renderSettings();
+    it('renders the Shell in worktree row', async () => {
+      await renderSettings();
       expect(screen.getByText('Shell in worktree')).toBeInTheDocument();
       expect(screen.queryByTestId('utility-terminal')).not.toBeInTheDocument();
     });
 
-    it('expands terminal on click', () => {
-      renderSettings();
-      fireEvent.click(screen.getByText('Shell in worktree'));
+    it('expands terminal on click', async () => {
+      await renderSettings();
+      await act(async () => { fireEvent.click(screen.getByText('Shell in worktree')); });
       expect(screen.getByTestId('utility-terminal')).toBeInTheDocument();
     });
   });
 
   describe('custom model', () => {
-    it('shows Custom option in model selector', () => {
-      renderSettings();
+    it('shows Custom option in model selector', async () => {
+      await renderSettings();
       const modelSelect = screen.getByLabelText('Model', { selector: '#agent-settings-model' }) as HTMLSelectElement;
       const options = Array.from(modelSelect.querySelectorAll('option'));
       expect(options.find((o) => o.value === 'custom')).toBeDefined();
     });
 
-    it('reveals text input when Custom is selected', () => {
-      renderSettings();
+    it('reveals text input when Custom is selected', async () => {
+      await renderSettings();
       const modelSelect = screen.getByLabelText('Model', { selector: '#agent-settings-model' }) as HTMLSelectElement;
-      fireEvent.change(modelSelect, { target: { value: 'custom' } });
+      await act(async () => { fireEvent.change(modelSelect, { target: { value: 'custom' } }); });
       expect(screen.getByPlaceholderText('e.g. claude-opus-4-6')).toBeInTheDocument();
     });
 
@@ -739,7 +744,7 @@ describe('AgentSettingsView', () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({
         model: 'my-special-model-v3',
       });
-      renderSettings();
+      await renderSettings();
       await waitFor(() => {
         const modelSelect = screen.getByDisplayValue('Custom...') as HTMLSelectElement;
         expect(modelSelect.value).toBe('custom');
@@ -749,7 +754,7 @@ describe('AgentSettingsView', () => {
 
     it('loads a known persisted model as itself, not Custom', async () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ model: 'sonnet' });
-      renderSettings();
+      await renderSettings();
       await waitFor(() => {
         expect(screen.getByDisplayValue('Sonnet')).toBeInTheDocument();
       });
@@ -767,7 +772,7 @@ describe('AgentSettingsView', () => {
       );
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ model: 'sonnet' });
 
-      renderSettings();
+      await renderSettings();
       // Config has landed while the option list is still loading.
       await waitFor(() => {
         expect((window.clubhouse.agent as any).getDurableConfig).toHaveBeenCalled();
@@ -788,7 +793,7 @@ describe('AgentSettingsView', () => {
       );
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ model: 'claude-opus-4-6' });
 
-      renderSettings();
+      await renderSettings();
       await waitFor(() => {
         expect((window.clubhouse.agent as any).getDurableConfig).toHaveBeenCalled();
       });
@@ -800,7 +805,7 @@ describe('AgentSettingsView', () => {
     });
 
     it('fetches model options for the agent own orchestrator', async () => {
-      renderSettings({ orchestrator: 'codex-cli' });
+      await renderSettings({ orchestrator: 'codex-cli' });
       await waitFor(() => {
         expect((window.clubhouse.agent as any).getModelOptions).toHaveBeenCalledWith('/project', 'codex-cli');
       });
@@ -809,19 +814,19 @@ describe('AgentSettingsView', () => {
     it('persists custom model on blur', async () => {
       const mockUpdate = vi.fn().mockResolvedValue(undefined);
       (window.clubhouse.agent as any).updateDurableConfig = mockUpdate;
-      renderSettings();
+      await renderSettings();
       const modelSelect = screen.getByLabelText('Model', { selector: '#agent-settings-model' }) as HTMLSelectElement;
-      fireEvent.change(modelSelect, { target: { value: 'custom' } });
+      await act(async () => { fireEvent.change(modelSelect, { target: { value: 'custom' } }); });
       const customInput = screen.getByPlaceholderText('e.g. claude-opus-4-6');
-      fireEvent.change(customInput, { target: { value: 'claude-opus-4-6' } });
-      fireEvent.blur(customInput);
+      await act(async () => { fireEvent.change(customInput, { target: { value: 'claude-opus-4-6' } }); });
+      await act(async () => { fireEvent.blur(customInput); });
       await waitFor(() => {
         expect(mockUpdate).toHaveBeenCalledWith('/project', 'agent-1', { model: 'claude-opus-4-6' });
       });
     });
 
     it('shows Custom option in QAD model selector', async () => {
-      renderSettings();
+      await renderSettings();
       const qadModelSelect = await screen.findByLabelText('Model', { selector: '#agent-settings-qad-model' }) as HTMLSelectElement;
       const options = Array.from(qadModelSelect.querySelectorAll('option'));
       expect(options.find((o) => o.value === 'custom')).toBeDefined();
@@ -831,7 +836,7 @@ describe('AgentSettingsView', () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({
         quickAgentDefaults: { defaultModel: 'exotic-model-7b' },
       });
-      renderSettings();
+      await renderSettings();
       await waitFor(() => {
         expect(screen.getByDisplayValue('exotic-model-7b')).toBeInTheDocument();
       });
@@ -848,7 +853,7 @@ describe('AgentSettingsView', () => {
 
     it('shows unavailable permission rules without presenting empty editable lists after a failed read', async () => {
       vi.mocked(window.clubhouse.agentSettings.readPermissions).mockRejectedValueOnce(new Error('PRIVATE_SETTINGS_ERROR'));
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByRole('alert')).toHaveTextContent('Permission rules are unavailable');
       expect(screen.queryByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' })).not.toBeInTheDocument();
       expect(screen.queryByLabelText('Denied tools, one per line')).not.toBeInTheDocument();
@@ -858,31 +863,31 @@ describe('AgentSettingsView', () => {
 
     it('shows a failed instruction read, disables editing and never dispatches an instruction save', async () => {
       vi.mocked(window.clubhouse.agentSettings.readInstructions).mockRejectedValueOnce(new Error('EACCES reading the existing instructions'));
-      renderSettings();
+      await renderSettings();
       expect(await screen.findByRole('alert')).toHaveTextContent('Could not read instructions: EACCES reading the existing instructions');
       const editor = screen.getByLabelText('Instructions'); expect(editor).toBeDisabled();
-      fireEvent.change(editor, { target: { value: 'Must not replace an unread file' } });
+      await act(async () => { fireEvent.change(editor, { target: { value: 'Must not replace an unread file' } }); });
       expect(screen.queryByTestId('agent-settings-save-bar')).not.toBeInTheDocument();
-      fireEvent.change(await screen.findByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' }), { target: { value: 'Read' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' }), { target: { value: 'Read' } }); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       await waitFor(() => expect(window.clubhouse.agentSettings.savePermissions).toHaveBeenCalledOnce());
       expect(window.clubhouse.agentSettings.saveInstructions).not.toHaveBeenCalled();
       vi.mocked(window.clubhouse.agentSettings.readInstructions).mockResolvedValueOnce({ text: 'Recovered original text', token: 'a'.repeat(64) });
-      fireEvent.click(screen.getByRole('button', { name: 'Read instructions again' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Read instructions again' })); });
       await waitFor(() => expect(screen.getByLabelText('Instructions')).toHaveValue('Recovered original text'));
       expect(screen.getByLabelText('Instructions')).toBeEnabled();
-      fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Human edit after successful read' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await act(async () => { fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Human edit after successful read' } }); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       await waitFor(() => expect(window.clubhouse.agentSettings.saveInstructions).toHaveBeenCalledExactlyOnceWith('a'.repeat(64), 'Human edit after successful read'));
     });
 
     it('keeps a late instruction read from the previous selected agent out of the new editor', async () => {
       let finish!: (view: { text: string; token: string }) => void;
       vi.mocked(window.clubhouse.agentSettings.readInstructions).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce({ text: 'Next selected text', token: 'a'.repeat(64) });
-      const view = renderSettings();
+      const view = await renderSettings();
       const next = { ...defaultAgent, id: 'agent-next', worktreePath: '/project/next' };
-      useAgentStore.setState({ agents: { [defaultAgent.id]: defaultAgent, [next.id]: next } });
-      view.rerender(<AgentSettingsView agent={next} />);
+      act(() => { useAgentStore.setState({ agents: { [defaultAgent.id]: defaultAgent, [next.id]: next } }); });
+      await act(async () => { view.rerender(<AgentSettingsView agent={next} />); });
       expect(await screen.findByLabelText('Instructions')).toHaveValue('Next selected text');
       await act(async () => { finish({ text: 'Retired private text', token: 'a'.repeat(64) }); });
       expect(screen.getByLabelText('Instructions')).toHaveValue('Next selected text');
@@ -892,33 +897,33 @@ describe('AgentSettingsView', () => {
     it('does not let an old instruction save clear the new selected draft or replace its discard base', async () => {
       let finish!: (result: unknown) => void;
       vi.mocked(window.clubhouse.agentSettings.saveInstructions).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-      const view = renderSettings();
-      fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Old selected draft' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      const view = await renderSettings();
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Old selected draft' } }); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       await waitFor(() => expect(window.clubhouse.agentSettings.saveInstructions).toHaveBeenCalledOnce());
       vi.mocked(window.clubhouse.agentSettings.readInstructions).mockResolvedValueOnce({ text: 'Next selected base', token: 'a'.repeat(64) });
       const next = { ...defaultAgent, id: 'agent-next', worktreePath: '/project/next' };
-      useAgentStore.setState({ agents: { [defaultAgent.id]: defaultAgent, [next.id]: next } });
-      view.rerender(<AgentSettingsView agent={next} />);
+      act(() => { useAgentStore.setState({ agents: { [defaultAgent.id]: defaultAgent, [next.id]: next } }); });
+      await act(async () => { view.rerender(<AgentSettingsView agent={next} />); });
       await waitFor(() => expect(screen.getByLabelText('Instructions')).toHaveValue('Next selected base'));
-      fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Next selected draft' } });
+      await act(async () => { fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Next selected draft' } }); });
       await act(async () => { finish({ status: 'saved', view: { text: 'Old selected draft', token: 'b'.repeat(64) } }); });
       expect(screen.getByLabelText('Instructions')).toHaveValue('Next selected draft');
       expect(screen.getByTestId('agent-settings-save-bar')).toHaveTextContent('Unsaved changes to instructions');
-      fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Discard' })); });
       expect(screen.getByLabelText('Instructions')).toHaveValue('Next selected base');
     });
 
     it('collects text edits in one save bar and marks the dirty pages', async () => {
-      renderSettings();
-      fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'New instructions' } });
-      fireEvent.change(await screen.findByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' }), { target: { value: 'Read(**)\nEdit(**)' } });
+      await renderSettings();
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'New instructions' } }); });
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' }), { target: { value: 'Read(**)\nEdit(**)' } }); });
 
       const bar = screen.getByTestId('agent-settings-save-bar');
       expect(bar).toHaveTextContent('Unsaved changes to instructions and permissions');
       expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['instructions', 'permissions']);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       await waitFor(() => {
         expect(window.clubhouse.agentSettings.saveInstructions).toHaveBeenCalledWith(
           'a'.repeat(64), 'New instructions',
@@ -933,10 +938,10 @@ describe('AgentSettingsView', () => {
 
     it('keeps going after a failed save, says which saved, and leaves the bar usable', async () => {
       window.clubhouse.agentSettings.saveInstructions = vi.fn().mockRejectedValue(new Error('EACCES'));
-      renderSettings();
-      fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Nope' } });
-      fireEvent.change(await screen.findByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' }), { target: { value: 'Edit(**)' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await renderSettings();
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Nope' } }); });
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' }), { target: { value: 'Edit(**)' } }); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
 
       await waitFor(() => expect(window.clubhouse.agentSettings.savePermissions).toHaveBeenCalled());
       await waitFor(() => {
@@ -949,9 +954,9 @@ describe('AgentSettingsView', () => {
 
     it.each(['stale', 'unknown'])('keeps the draft on a %s token-save refusal and asks for a new read', async status => {
       vi.mocked(window.clubhouse.agentSettings.saveInstructions).mockResolvedValueOnce({ status } as never);
-      renderSettings();
-      fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Keep this draft' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await renderSettings();
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Keep this draft' } }); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       expect(await screen.findByRole('alert')).toHaveTextContent('Your draft is still here');
       expect(screen.getByLabelText('Instructions')).toHaveValue('Keep this draft');
       expect(screen.getByRole('button', { name: 'Read current instructions' })).toBeEnabled();
@@ -959,18 +964,18 @@ describe('AgentSettingsView', () => {
     });
 
     it('discards text edits back to what was loaded', async () => {
-      renderSettings();
+      await renderSettings();
       const editor = await screen.findByLabelText('Instructions');
       await waitFor(() => expect(editor).toHaveValue('Agent instructions'));
-      fireEvent.change(editor, { target: { value: 'Scratch' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+      await act(async () => { fireEvent.change(editor, { target: { value: 'Scratch' } }); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Discard' })); });
       expect(editor).toHaveValue('Agent instructions');
       expect(screen.queryByTestId('agent-settings-save-bar')).not.toBeInTheDocument();
       expect(window.clubhouse.agentSettings.saveInstructions).not.toHaveBeenCalled();
     });
 
     it('saves and discards .mcp.json edits through the bar', async () => {
-      renderSettings();
+      await renderSettings();
       await screen.findByTestId('mcp-json-section');
       const handle = { save: vi.fn().mockResolvedValue(undefined), discard: vi.fn() };
       act(() => {
@@ -979,14 +984,14 @@ describe('AgentSettingsView', () => {
       });
       expect(screen.getByTestId('agent-settings-save-bar')).toHaveTextContent('Unsaved changes to MCP servers');
       expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['mcp']);
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       await waitFor(() => expect(handle.save).toHaveBeenCalled());
-      fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Discard' })); });
       expect(handle.discard).toHaveBeenCalled();
     });
 
     it('marks a page with an open skill editor without adding it to the bar', async () => {
-      renderSettings();
+      await renderSettings();
       await screen.findByTestId('skills-section');
       act(() => skillsProps.onDirtyChange(true));
       expect(useAgentSettingsPages.getState().dirtyPages).toEqual(['skills']);
@@ -995,32 +1000,32 @@ describe('AgentSettingsView', () => {
 
     it('asks before leaving with unsaved edits', async () => {
       const closeAgentSettings = vi.fn();
-      useAgentStore.setState({ closeAgentSettings });
-      renderSettings();
-      fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Unsaved' } });
+      act(() => { useAgentStore.setState({ closeAgentSettings }); });
+      await renderSettings();
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Unsaved' } }); });
 
       act(() => requestCloseAgentSettings());
       expect(closeAgentSettings).not.toHaveBeenCalled();
       expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
       expect(screen.getByText('Your changes to instructions will be lost.')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+      await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-cancel')); });
       expect(closeAgentSettings).not.toHaveBeenCalled();
 
       act(() => requestCloseAgentSettings());
-      fireEvent.click(await screen.findByTestId('confirm-destructive-confirm'));
+      await act(async () => { fireEvent.click(await screen.findByTestId('confirm-destructive-confirm')); });
       expect(closeAgentSettings).toHaveBeenCalled();
     });
 
     it('runs the pending action after confirming, so the other agent opens', async () => {
       const closeAgentSettings = vi.fn();
       const next = vi.fn();
-      useAgentStore.setState({ closeAgentSettings, agentSettingsOpenFor: 'agent-1' });
-      renderSettings();
-      fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Unsaved' } });
+      act(() => { useAgentStore.setState({ closeAgentSettings, agentSettingsOpenFor: 'agent-1' }); });
+      await renderSettings();
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Unsaved' } }); });
       act(() => requestLeaveAgentSettings(next));
       expect(next).not.toHaveBeenCalled();
-      fireEvent.click(await screen.findByTestId('confirm-destructive-confirm'));
+      await act(async () => { fireEvent.click(await screen.findByTestId('confirm-destructive-confirm')); });
       expect(closeAgentSettings).toHaveBeenCalled();
       expect(next).toHaveBeenCalled();
     });
@@ -1029,7 +1034,7 @@ describe('AgentSettingsView', () => {
       (window.clubhouse.project as any).readMcpCatalog = vi.fn().mockResolvedValue([
         { id: 'fs', name: 'Filesystem', command: 'fs' },
       ]);
-      renderSettings();
+      await renderSettings();
       const wrapper = await screen.findByTestId('agent-settings-launch-wrapper');
       expect(wrapper).toHaveTextContent('Launch wrapper');
       expect(wrapper).toHaveTextContent('Filesystem');
@@ -1043,6 +1048,7 @@ describe('AgentSettingsView', () => {
       useToastStore.setState({ toasts: [] });
     });
     afterEach(() => {
+      cleanup();
       useChromeFlagStore.setState({ enabled: true });
     });
 
@@ -1050,7 +1056,7 @@ describe('AgentSettingsView', () => {
 
     it('gives a local agent a Clubhouse permissions page (#2971)', async () => {
       const getGrants = vi.spyOn(window.clubhouse.agent, 'getGrants');
-      renderSettings();
+      await renderSettings();
       act(() => useAgentSettingsPages.getState().setPage('grants'));
       expect(screen.getByRole('heading', { name: 'Clubhouse permissions' })).toBeInTheDocument();
       expect(screen.getByTestId('agent-settings-page-grants')).toContainElement(await screen.findByTestId('agent-grants-settings'));
@@ -1059,8 +1065,8 @@ describe('AgentSettingsView', () => {
     });
 
     it('retains section count reporting for the editable local file sections', async () => {
-      useChromeFlagStore.setState({ enabled: false });
-      renderSettings();
+      act(() => { useChromeFlagStore.setState({ enabled: false }); });
+      await renderSettings();
       expect(screen.getByTestId('agent-settings')).toContainElement(await screen.findByTestId('skills-section'));
       expect(screen.getByTestId('agent-settings')).toContainElement(screen.getByTestId('mcp-json-section'));
       act(() => {
@@ -1070,11 +1076,11 @@ describe('AgentSettingsView', () => {
       expect(useAgentSettingsPages.getState().counts).toEqual({ skills: 2, mcp: 3 });
     });
 
-    it('guards a remote project even when the supplied agent id is not namespaced', () => {
+    it('guards a remote project even when the supplied agent id is not namespaced', async () => {
       const remoteProject = 'remote||sat-1||proj-1';
-      useProjectStore.setState({ projects: [{ id: remoteProject, name: 'far-app', path: '/remote/project' }], activeProjectId: remoteProject });
+      act(() => { useProjectStore.setState({ projects: [{ id: remoteProject, name: 'far-app', path: '/remote/project' }], activeProjectId: remoteProject }); });
       const counts = { ...useAgentSettingsPages.getState().counts };
-      renderSettings({ projectId: remoteProject });
+      await renderSettings({ projectId: remoteProject });
       expect(screen.getByTestId('remote-agent-settings')).toHaveTextContent('Remote settings editor');
       expect(screen.queryByTestId('agent-settings-page-skills')).not.toBeInTheDocument();
       expect(screen.queryByTestId('skills-section')).not.toBeInTheDocument();
@@ -1082,24 +1088,24 @@ describe('AgentSettingsView', () => {
       expect(useAgentSettingsPages.getState().counts).toEqual(counts);
     });
 
-    it('has no header and opens on General', () => {
-      renderSettings();
+    it('has no header and opens on General', async () => {
+      await renderSettings();
       expect(screen.queryByTitle('Back')).not.toBeInTheDocument();
       expect(visiblePage().map((el) => el.dataset.testid)).toEqual(['agent-settings-page-general']);
       expect(screen.getByRole('heading', { name: 'General' })).toBeInTheDocument();
     });
 
-    it('resets to General when another agent opens', () => {
+    it('resets to General when another agent opens', async () => {
       useAgentSettingsPages.getState().setPage('permissions');
-      renderSettings();
+      await renderSettings();
       expect(useAgentSettingsPages.getState().page).toBe('general');
     });
 
     it('saves quick agent defaults from the save bar', async () => {
-      renderSettings();
-      fireEvent.change(await screen.findByLabelText('Extra instructions'), { target: { value: 'Be brief.' } });
+      await renderSettings();
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Extra instructions'), { target: { value: 'Be brief.' } }); });
       expect(screen.getByTestId('agent-settings-save-bar')).toHaveTextContent('quick agent defaults');
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       await waitFor(() => {
         expect((window.clubhouse.agent as any).updateDurableConfig).toHaveBeenCalledWith(
           '/project', 'agent-1', { quickAgentDefaults: { systemPrompt: 'Be brief.' } },
@@ -1110,12 +1116,12 @@ describe('AgentSettingsView', () => {
     it('shows quick agents at the app\'s Default access until one is picked, then saves the level', async () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ access: 'auto_edit', quickAgentDefaults: { systemPrompt: 'Hi' } });
       const defaultAccess = vi.spyOn(window.clubhouse.app, 'getDefaultAccess').mockResolvedValue('plan');
-      renderSettings();
+      await renderSettings();
       const picker = await screen.findByLabelText('Quick agent access') as HTMLSelectElement;
       await waitFor(() => expect(picker.value).toBe('plan'));
       expect(screen.getByText("Not set, so quick agents start at the app's Default access. Reads and plans. Makes no changes.")).toBeInTheDocument();
-      fireEvent.change(picker, { target: { value: 'full_access' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await act(async () => { fireEvent.change(picker, { target: { value: 'full_access' } }); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       await waitFor(() => {
         expect((window.clubhouse.agent as any).updateDurableConfig).toHaveBeenCalledWith(
           '/project', 'agent-1', { quickAgentDefaults: { systemPrompt: 'Hi', access: 'full_access', freeAgentMode: true } },
@@ -1123,14 +1129,14 @@ describe('AgentSettingsView', () => {
       });
       expect(screen.getByText('Quick agents start at this level. Runs everything without asking.')).toBeInTheDocument();
       defaultAccess.mockRestore();
-      useDefaultAccessStore.setState({ defaultAccess: 'ask' });
+      act(() => { useDefaultAccessStore.setState({ defaultAccess: 'ask' }); });
     });
 
     it('keeps a legacy quick agent default as saved when the picker is untouched', async () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ quickAgentDefaults: { freeAgentMode: true } });
-      renderSettings();
-      fireEvent.change(await screen.findByLabelText('Extra instructions'), { target: { value: 'Be brief.' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await renderSettings();
+      await act(async () => { fireEvent.change(await screen.findByLabelText('Extra instructions'), { target: { value: 'Be brief.' } }); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
       await waitFor(() => {
         expect((window.clubhouse.agent as any).updateDurableConfig).toHaveBeenCalledWith(
           '/project', 'agent-1', { quickAgentDefaults: { systemPrompt: 'Be brief.', freeAgentMode: true } },
@@ -1138,10 +1144,10 @@ describe('AgentSettingsView', () => {
       });
     });
 
-    it('closes at once when nothing is unsaved', () => {
+    it('closes at once when nothing is unsaved', async () => {
       const closeAgentSettings = vi.fn();
-      useAgentStore.setState({ closeAgentSettings });
-      renderSettings();
+      act(() => { useAgentStore.setState({ closeAgentSettings }); });
+      await renderSettings();
       act(() => requestCloseAgentSettings());
       expect(closeAgentSettings).toHaveBeenCalled();
     });
@@ -1156,7 +1162,7 @@ describe('AgentSettingsView', () => {
       ] } as never);
       (window.clubhouse.agent as any).getOrchestrationPolicy = vi.fn().mockResolvedValue({ policy: { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5, crossProjectHelpers: false, connectToDispatcher: true, autoHelpers: false, sources: {} } });
       const apply = vi.spyOn(window.clubhouse.managed, 'applySettings').mockResolvedValue({ ok: true, value: undefined } as never);
-      renderSettings({ status: 'running' });
+      await renderSettings({ status: 'running' });
       await waitFor(() => expect(useAgentSettingsPages.getState().hiddenPages).toEqual(['helpers', 'permissions']));
       const page = screen.getByTestId('agent-settings-page-settings');
       // Runtime moved off General for a managed agent.
@@ -1168,18 +1174,18 @@ describe('AgentSettingsView', () => {
 
       const effort = await screen.findByLabelText('Effort') as HTMLSelectElement;
       await waitFor(() => expect(effort.value).toBe('high'));
-      fireEvent.change(effort, { target: { value: 'low' } });
+      await act(async () => { fireEvent.change(effort, { target: { value: 'low' } }); });
       await waitFor(() => expect(apply).toHaveBeenCalledWith('/project', 'agent-1', { effort: 'low' }));
-      fireEvent.change(effort, { target: { value: '' } });
+      await act(async () => { fireEvent.change(effort, { target: { value: '' } }); });
       await waitFor(() => expect(apply).toHaveBeenLastCalledWith('/project', 'agent-1', { effort: null }));
 
-      fireEvent.change(screen.getByLabelText('Auto-sleep'), { target: { value: 'never' } });
+      await act(async () => { fireEvent.change(screen.getByLabelText('Auto-sleep'), { target: { value: 'never' } }); });
       await waitFor(() => expect(apply).toHaveBeenLastCalledWith('/project', 'agent-1', { idleSleep: 'never' }));
 
       const helperTemplate = screen.getByLabelText('Helper template') as HTMLSelectElement;
       await waitFor(() => expect(helperTemplate.value).toBe('builtin-template-quality-assurance'));
       expect(page).toContainElement(helperTemplate);
-      fireEvent.change(helperTemplate, { target: { value: '' } });
+      await act(async () => { fireEvent.change(helperTemplate, { target: { value: '' } }); });
       await waitFor(() => expect(apply).toHaveBeenLastCalledWith('/project', 'agent-1', { helperTemplateId: null }));
       expect(page).toContainElement(screen.getByTestId('agent-helpers-settings'));
     });
@@ -1188,11 +1194,11 @@ describe('AgentSettingsView', () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
       useAgentSettingsPages.getState().setRequestedPage({ agentId: defaultAgent.id, page: 'preview' });
       try {
-        renderSettings();
+        await renderSettings();
         await waitFor(() => expect(useAgentSettingsPages.getState().page).toBe('preview'));
         expect(useAgentSettingsPages.getState().requestedPage).toBeNull();
       } finally {
-        useAgentSettingsPages.getState().setRequestedPage(null);
+        await act(async () => useAgentSettingsPages.getState().setRequestedPage(null));
       }
     });
 
@@ -1201,15 +1207,15 @@ describe('AgentSettingsView', () => {
         id: defaultAgent.id,
         ...(managed && { managed: { version: 1, blocks: [], skills: [], mcps: [] } }),
       });
-      useOrchestratorStore.setState((s) => ({
+      act(() => { useOrchestratorStore.setState((s) => ({
         allOrchestrators: [...s.allOrchestrators, { ...s.allOrchestrators[0], id: 'codex-cli', displayName: 'Codex' }],
         enabled: ['claude-code', 'codex-cli'],
-      }));
+      })); });
       useAgentSettingsPages.getState().setRequestedPage({ agentId: defaultAgent.id, page: 'runtime' });
-      renderSettings({ status: 'error' });
+      await renderSettings({ status: 'error' });
       await waitFor(() => expect(useAgentSettingsPages.getState().requestedPage).toBeNull());
       expect(useAgentSettingsPages.getState().page).toBe(managed ? 'settings' : 'general');
-      fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'codex-cli' } });
+      await act(async () => { fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'codex-cli' } }); });
       await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledWith(
         expect.any(String), defaultAgent.id, { orchestrator: 'codex-cli', model: 'default' },
       ));
@@ -1217,17 +1223,17 @@ describe('AgentSettingsView', () => {
     });
 
     it.each([false, true])('does not save an unavailable recovery CLI (check rejects: %s)', async (rejects) => {
-      useOrchestratorStore.setState((s) => ({
+      act(() => { useOrchestratorStore.setState((s) => ({
         allOrchestrators: [...s.allOrchestrators, { ...s.allOrchestrators[0], id: 'codex-cli', displayName: 'Codex' }],
         enabled: ['claude-code', 'codex-cli'],
         availability: { 'codex-cli': { available: true } },
-      }));
+      })); });
       const check = vi.fn();
       if (rejects) check.mockRejectedValue(new Error('Availability check failed.'));
       else check.mockResolvedValue({ available: false, error: 'Codex is not installed.' });
       window.clubhouse.agent.checkOrchestrator = check;
-      renderSettings({ status: 'error' });
-      fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'codex-cli' } });
+      await renderSettings({ status: 'error' });
+      await act(async () => { fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'codex-cli' } }); });
       await waitFor(() => expect(useToastStore.getState().toasts).toEqual([
         expect.objectContaining({ type: 'error', message: expect.stringContaining("Couldn't change the CLI:") }),
       ]));
@@ -1239,16 +1245,16 @@ describe('AgentSettingsView', () => {
     it('ignores a page requested for another agent', async () => {
       useAgentSettingsPages.getState().setRequestedPage({ agentId: 'someone-else', page: 'mcp' });
       try {
-        renderSettings();
+        await renderSettings();
         await act(async () => { await Promise.resolve(); });
         expect(useAgentSettingsPages.getState().page).toBe('general');
       } finally {
-        useAgentSettingsPages.getState().setRequestedPage(null);
+        await act(async () => useAgentSettingsPages.getState().setRequestedPage(null));
       }
     });
 
-    it('opens the shell from the store and hides its row while closed', () => {
-      renderSettings();
+    it('opens the shell from the store and hides its row while closed', async () => {
+      await renderSettings();
       expect(screen.getByTestId('agent-settings-shell')).toHaveClass('hidden');
       act(() => useAgentSettingsPages.getState().setShellOpen(true));
       expect(screen.getByTestId('agent-settings-shell')).not.toHaveClass('hidden');
