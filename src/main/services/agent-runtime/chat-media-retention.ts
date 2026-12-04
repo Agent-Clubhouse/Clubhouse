@@ -129,7 +129,7 @@ export async function touchChatMedia(file: string): Promise<boolean> {
   }
 }
 
-/** Remove a deleted agent's media. Its transcripts are left as they are. */
+/** Remove a deleted agent's media. Its transcripts go with removeAgentTranscripts. */
 export async function removeAgentChatMedia(agentId: string): Promise<void> {
   try {
     await fsp.rm(agentMediaDir(agentId), { recursive: true, force: true, maxRetries: 3 });
