@@ -8,15 +8,16 @@
  * it hasn't restarted (its commands are idempotent per peer and epoch); after a
  * refusal that means "not now", the next try is a new command with a new id. A lead chat that
  * is asleep there is woken with the message as its first, as a phone does. A
- * message waits
- * at most a day; one that's dropped, or that the lead refuses, is counted and
- * shown in the pane until the person dismisses it.
+ * pending message waits at most a day. A failed command keeps its message, id and receipt here,
+ * outside the delivery queue but within the same cap, until the person dismisses the failure notice.
+ * It is never retried automatically. Expiry and refusals are also shown until dismissed.
  *
  * Messages go to the computer they were written for, even if the lead changes
  * or this computer takes back meanwhile: they were written to that chat.
  */
 
 import { randomUUID } from 'crypto';
+import type { MobileReceipt } from '../../shared/mobile-control';
 import { appLog } from './log-service';
 import { createSettingsStore } from './settings-store';
 import { LEAD_OUTBOX_EXPIRY_MS, LEAD_OUTBOX_MAX, LEAD_OUTBOX_MAX_CHARS, type LeadOutboxState } from '../../shared/dispatcher-lead';
@@ -26,6 +27,8 @@ interface Waiting {
   machine: string;
   text: string;
   queuedAt: string;
+  /** Terminal outcome kept with the original message until the person dismisses it. */
+  failure?: MobileReceipt;
 }
 
 interface OutboxFile {
@@ -73,7 +76,7 @@ async function save(next: OutboxFile): Promise<void> {
 /** Drops what has waited too long, counting it. */
 async function expire(now: number): Promise<OutboxFile> {
   const file = read();
-  const kept = file.items.filter((item) => now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
+  const kept = file.items.filter((item) => item.failure || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
   if (kept.length === file.items.length) return file;
   const next = { ...file, items: kept, expired: file.expired + file.items.length - kept.length };
   await save(next);
@@ -83,7 +86,7 @@ async function expire(now: number): Promise<OutboxFile> {
 
 export function leadOutboxState(machine: string | null, now = Date.now()): LeadOutboxState {
   const file = read();
-  const live = file.items.filter((item) => now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
+  const live = file.items.filter((item) => !item.failure && now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
   const mine = machine ? live.filter((item) => item.machine === machine) : live;
   return { waiting: mine.length, oldestAt: mine[0]?.queuedAt ?? null, expired: file.expired, failed: file.failed };
 }
@@ -92,7 +95,10 @@ export function leadOutboxState(machine: string | null, now = Date.now()): LeadO
 export async function queueForLead(machine: string, text: string, now = Date.now()): Promise<{ id: string }> {
   if (!text.trim()) throw new Error('There’s nothing to send.');
   if (text.length > LEAD_OUTBOX_MAX_CHARS) throw new Error('That message is too long to keep while the lead is offline. Shorten it, or send it when it’s back.');
-  const file = await expire(now);
+  await expire(now);
+  // Expiry may have awaited disk while a flush delivered and removed another item.
+  const file = read();
+  if (file.items.length >= LEAD_OUTBOX_MAX && file.items.some(item => item.failure)) throw new Error(`${LEAD_OUTBOX_MAX} messages are already kept for the lead. Dismiss the failure notice to make room.`);
   if (file.items.length >= LEAD_OUTBOX_MAX) throw new Error(`${LEAD_OUTBOX_MAX} messages are already waiting for the lead. Send more when it’s back.`);
   const item: Waiting = { id: randomUUID(), machine: machine.toLowerCase(), text, queuedAt: new Date(now).toISOString() };
   await save({ ...file, items: [...file.items, item] });
@@ -104,7 +110,7 @@ export async function queueForLead(machine: string, text: string, now = Date.now
 export async function dismissLeadOutboxNotice(): Promise<void> {
   const file = read();
   if (file.expired === 0 && !file.failed) return;
-  await save({ ...file, expired: 0, failed: null });
+  await save({ ...file, items: file.items.filter(item => !item.failure), expired: 0, failed: null });
 }
 
 const REFUSED = 'The lead’s Dispatcher refused a waiting message.';
@@ -132,7 +138,7 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
   try {
     await expire(now);
     for (;;) {
-      const item = read().items.find((i) => i.machine === fp);
+      const item = read().items.find((i) => i.machine === fp && !i.failure);
       if (!item || !hooks.connected(fp)) return;
       const agentId = hooks.dispatcherAgentId(fp);
       // The lead's Dispatcher is off there, or its snapshot hasn't come yet: wait for the next connect.
@@ -141,7 +147,7 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
       // Asleep there: the message wakes it, as a phone's would.
       const receipt = (live && sessionId
         ? await hooks.send(fp, { type: 'chat.send', agentId, sessionId, text: item.text, delivery: 'auto' }, item.id)
-        : await hooks.wake(fp, agentId, item.text, item.id)) as { status?: string; error?: { code?: string; message?: string } } | null;
+        : await hooks.wake(fp, agentId, item.text, item.id)) as MobileReceipt | null;
       const file = read();
       const rest = file.items.filter((i) => i.id !== item.id);
       if (receipt?.status === 'completed') {
@@ -149,20 +155,29 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
         await save({ ...file, items: rest });
         continue;
       }
+      if (receipt?.status === 'failed') {
+        // A failed command may already have had a partial effect. Never retry it under a new id.
+        clearRetry(fp);
+        await save({ ...file, items: file.items.map(i => i.id === item.id ? { ...i, failure: receipt } : i),
+          failed: receipt.error?.message || 'The lead’s Dispatcher could not deliver a waiting message.' });
+        appLog('core:dispatcher', 'warn', 'The lead Dispatcher failed a waiting message', { meta: { code: receipt.error?.code ?? null } });
+        continue;
+      }
       // The chat was between states (waking, a new session, busy): try again shortly.
       // The lead keeps each command id's receipt for an hour, a refusal included, so the next try is a new
-      // command with a new id. Only an unknown outcome (no receipt) keeps the id, so a repeat is taken once.
+      // command with a new id. An unknown or pending outcome keeps the id, so a repeat is taken once.
       if (receipt?.status === 'rejected' && RETRY_CODES.has(receipt.error?.code ?? '')) {
         await save({ ...file, items: file.items.map((i) => (i.id === item.id ? { ...i, id: randomUUID() } : i)) });
         retrySoon(fp);
         return;
       }
-      // A refusal won't change on a retry: drop it and say so. Anything else waits for the next connect.
+      // A refusal won't change on a retry: drop it and say so. Pending work is polled below.
       if (receipt?.status === 'rejected') {
         await save({ ...file, items: rest, failed: receipt.error?.message || REFUSED });
         appLog('core:dispatcher', 'warn', 'The lead Dispatcher refused a waiting message', { meta: { code: receipt.error?.code ?? null } });
         continue;
       }
+      if (receipt?.status === 'pending') retrySoon(fp);
       return;
     }
   } catch (err) {

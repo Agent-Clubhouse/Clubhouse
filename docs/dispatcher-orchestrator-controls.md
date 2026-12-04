@@ -308,8 +308,13 @@ the person's message.
   receipt, a refusal included, for an hour. A lead chat asleep there is woken with the message as
   its first (`agent.start` with `resume`, main only). "Not now" refusals
   (a new session, busy, waking) are tried again for a minute; any other refusal
-  drops the message and the pane says why. Expired messages are counted in the
-  pane until dismissed. A message goes to the computer it was written for, even
+  drops the message and the pane says why. Pending receipts are checked again
+  after five seconds using the same command id, within that bounded retry window.
+  A failed command is terminal because it may already have had a partial effect.
+  Its message, original id and receipt stay in the same capped outbox until the
+  person dismisses the failure notice, while later distinct messages continue.
+  Retained failures count toward the 20-message cap and do not expire automatically.
+  Expired pending messages are counted in the pane until dismissed. A message goes to the computer it was written for, even
   if the lead changes meanwhile.
 - **Take back** is a button in the pane, and only a person presses it. This
   computer uses its own Dispatcher chat again (its earlier chat plus new

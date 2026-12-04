@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LEAD_OUTBOX_EXPIRY_MS, LEAD_OUTBOX_MAX } from '../../shared/dispatcher-lead';
 
 const files = vi.hoisted(() => new Map<string, unknown>());
+const saves = vi.hoisted(() => ({ afterSave: undefined as ((value: unknown) => Promise<void>) | undefined }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./settings-store', () => ({
   createSettingsStore: <T>(file: string, defaults: T) => ({
     get: () => (files.get(file) as T | undefined) ?? defaults,
-    save: async (value: T) => { files.set(file, structuredClone(value)); },
+    save: async (value: T) => { files.set(file, structuredClone(value)); await saves.afterSave?.(value); },
   }),
 }));
 
@@ -18,11 +19,12 @@ import {
 let connected = false;
 let agentId: string | undefined = 'lead-chat';
 let reply: (command: Record<string, unknown>) => unknown;
+const attempts: Array<{ text: unknown; commandId: string }> = [];
 const sent: Array<{ text: unknown; commandId: string }> = [];
 let connect: ((machine: string) => void) | undefined;
 let live = true;
 const woken: Array<{ text: unknown; commandId: string }> = [];
-let wakeReply: () => unknown = () => ({ status: 'completed', result: { started: true } });
+let wakeReply: (message: string) => unknown = () => ({ status: 'completed', result: { started: true } });
 const receipts = new Map<string, { payload: string; receipt: unknown }>();
 function leadReceipt(commandId: string, command: Record<string, unknown>, run: () => unknown): unknown {
   const payload = JSON.stringify(command);
@@ -34,6 +36,7 @@ function leadReceipt(commandId: string, command: Record<string, unknown>, run: (
 }
 
 beforeEach(() => {
+  saves.afterSave = undefined; attempts.length = 0;
   files.clear(); sent.length = 0; woken.length = 0; live = true; receipts.clear();
   wakeReply = () => ({ status: 'completed', result: { started: true } });
   connected = false; agentId = 'lead-chat';
@@ -45,8 +48,8 @@ beforeEach(() => {
     chatSession: async () => ({ sessionId: 'sess', live }),
     // Like the lead's MobileCommandService: a command id's receipt is kept, refusals included,
     // and the same id with other content is command_conflict.
-    send: async (_machine, command, commandId) => leadReceipt(commandId, command, () => { sent.push({ text: command.text, commandId }); return reply(command); }),
-    wake: async (_machine, agentId, message, commandId) => leadReceipt(commandId, { type: 'agent.start', agentId, message }, () => { woken.push({ text: message, commandId }); return wakeReply(); }),
+    send: async (_machine, command, commandId) => { attempts.push({ text: command.text, commandId }); return leadReceipt(commandId, command, () => { sent.push({ text: command.text, commandId }); return reply(command); }); },
+    wake: async (_machine, agentId, message, commandId) => leadReceipt(commandId, { type: 'agent.start', agentId, message }, () => { woken.push({ text: message, commandId }); return wakeReply(message); }),
     onConnected: (listener) => { connect = listener; return () => { connect = undefined; }; },
   });
 });
@@ -103,12 +106,85 @@ describe('the lead outbox (#3353)', () => {
     expect(leadOutboxState('laptop').failed).toBeNull();
   });
 
+  it.each(['chat.send', 'agent.start'])('keeps a failed %s terminal while delivering the next distinct message (#4360)', async kind => {
+    live = kind === 'chat.send';
+    const delivered = live ? sent : woken;
+    const failed = await queueForLead('laptop', 'bad', NOW);
+    await queueForLead('laptop', 'good', NOW);
+    connected = true;
+    const receipt = { status: 'failed', error: { code: 'command_failed', message: 'Could not deliver it.' } };
+    reply = command => command.text === 'bad' ? receipt : { status: 'completed' };
+    wakeReply = message => message === 'bad' ? receipt : { status: 'completed' };
+    await flushLeadOutbox('laptop', NOW);
+    expect(delivered.map(item => item.text)).toEqual(['bad', 'good']);
+    await flushLeadOutbox('laptop', NOW);
+    expect(delivered.map(item => item.text)).toEqual(['bad', 'good']);
+    expect(delivered[0].commandId).toBe(failed.id);
+    expect(leadOutboxState('laptop')).toMatchObject({ waiting: 0, failed: 'Could not deliver it.' });
+    expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [{ id: failed.id, text: 'bad', failure: receipt }] });
+    // A repeated request still gets the true stored failure, never another execution.
+    expect(leadReceipt(failed.id, live ? { type: 'chat.send', agentId: 'lead-chat', sessionId: 'sess', text: 'bad', delivery: 'auto' } : { type: 'agent.start', agentId: 'lead-chat', message: 'bad' }, () => { throw new Error('must not rerun'); })).toEqual(receipt);
+    await flushLeadOutbox('laptop', NOW + LEAD_OUTBOX_EXPIRY_MS + 1);
+    expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [{ id: failed.id, text: 'bad', failure: receipt }] });
+    await dismissLeadOutboxNotice();
+    expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [], failed: null });
+  });
+
   it('drops what waited more than a day, counting it, without sending it', async () => {
     await queueForLead('laptop', 'old', NOW);
     connected = true;
     await flushLeadOutbox('laptop', NOW + LEAD_OUTBOX_EXPIRY_MS);
     expect(sent).toEqual([]);
     expect(leadOutboxState('laptop')).toMatchObject({ waiting: 0, expired: 1 });
+  });
+
+  it('counts retained failures inside the existing cap and releases them only on dismissal', async () => {
+    for (let i = 0; i < LEAD_OUTBOX_MAX; i++) await queueForLead('laptop', `m${i}`, NOW);
+    connected = true; reply = () => ({ status: 'failed', error: { code: 'command_failed' } });
+    await flushLeadOutbox('laptop', NOW);
+    expect(leadOutboxState('laptop').waiting).toBe(0);
+    expect((files.get('dispatcher-lead-outbox.json') as { items: unknown[] }).items).toHaveLength(LEAD_OUTBOX_MAX);
+    await expect(queueForLead('laptop', 'one more', NOW)).rejects.toThrow('20 messages');
+    await dismissLeadOutboxNotice();
+    connected = false;
+    await queueForLead('laptop', 'now there is room', NOW);
+  });
+
+  it('polls a pending receipt with the same id and never executes it twice', async () => {
+    vi.useFakeTimers();
+    try {
+      const item = await queueForLead('laptop', 'pending', NOW);
+      connected = true; reply = () => ({ status: 'pending' });
+      await flushLeadOutbox('laptop', NOW);
+      expect(leadOutboxState('laptop').waiting).toBe(1);
+      receipts.get(item.id)!.receipt = { status: 'completed' };
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(attempts.map(attempt => attempt.commandId)).toEqual([item.id, item.id]);
+      expect(sent).toHaveLength(1);
+      expect(leadOutboxState('laptop').waiting).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not resurrect a delivered item while queueing also expires another item', async () => {
+    await queueForLead('laptop', 'expired', NOW - LEAD_OUTBOX_EXPIRY_MS + 1);
+    await queueForLead('laptop', 'deliverable', NOW);
+    let release!: () => void, entered!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const saving = new Promise<void>(resolve => { entered = resolve; });
+    saves.afterSave = async value => {
+      if ((value as { expired: number }).expired !== 1) return;
+      saves.afterSave = undefined; entered(); await hold;
+    };
+    const queueing = queueForLead('laptop', 'new', NOW + 2);
+    try {
+      await saving; connected = true;
+      await flushLeadOutbox('laptop', NOW + 2);
+      expect(sent.map(item => item.text)).toEqual(['deliverable']);
+      release(); await queueing;
+      await vi.waitFor(() => expect(leadOutboxState('laptop').waiting).toBe(0));
+      expect(sent.map(item => item.text)).toEqual(['deliverable', 'new']);
+      expect(attempts.map(item => item.text)).toEqual(['deliverable', 'new']);
+    } finally { release(); await queueing; }
   });
 
   it('is bounded', async () => {
