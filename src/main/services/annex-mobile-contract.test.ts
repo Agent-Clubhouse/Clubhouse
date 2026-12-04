@@ -2041,7 +2041,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const turn = { turnId: 'turn_2' };
     const samples: Record<string, [Record<string, unknown>, Record<string, unknown>?]> = {
       session_started: [{ driver: 'claude_agent_sdk', provider: 'claude-code', cwd: '/work/app/.clubhouse/agents/planner', resumed: true, nativeSessionId: 'native-live', cliVersion: '2.1.0', model: 'opus', level: 'ask', capabilities: CHAT_CAPS }],
-      session_info: [{ nativeSessionId: 'native-live', title: 'Wire the IPC', cliVersion: '2.1.0', model: null, models: [{ id: 'opus', label: 'Opus' }], efforts: ['low', 'high'], levelNames: { ask: 'default' }, mcpServers: [{ name: 'github', status: 'needs_auth' }], capabilities: { images: true } }],
+      session_info: [{ nativeSessionId: 'native-live', title: 'Wire the IPC', cliVersion: '2.1.0', model: null, models: [{ id: 'opus', label: 'Opus' }], efforts: ['low', 'high'], level: 'ask', levelNames: { ask: 'default' }, mcpServers: [{ name: 'github', status: 'needs_auth' }], capabilities: { images: true } }],
       session_state: [{ state: 'running' }],
       session_ended: [{ reason: 'process_exit', exitCode: 1, message: 'CLI exited' }],
       turn_started: [{ trigger: 'prompt', nativeTurnId: 'native-turn' }, turn],

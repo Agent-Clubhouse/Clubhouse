@@ -590,6 +590,14 @@ describe('agent.create and agent.update parsing (#2451, #2452)', () => {
 });
 
 
+describe('mobile chatControls level (#4357)', () => {
+  it('takes the CLI\'s handshake level from session_info, or from an older second session_started', () => {
+    expect(chatControls([event('session_started', { level: 'ask' }), event('session_info', { level: 'plan' }, 2)], undefined)).toHaveProperty('level', 'plan');
+    expect(chatControls([event('session_started', { level: 'ask' }), event('session_info', { models: [] }, 2)], undefined)).toHaveProperty('level', 'ask');
+    expect(chatControls([event('session_started', { level: 'ask' }), event('session_started', { level: 'plan' }, 2)], undefined)).toHaveProperty('level', 'plan');
+  });
+});
+
 describe('mobile chatControls startModel (#3408)', () => {
   it('always emits null until the session names a model', () => {
     expect(chatControls([], undefined)).toHaveProperty('startModel', null);

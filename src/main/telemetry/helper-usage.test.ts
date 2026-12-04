@@ -245,6 +245,18 @@ describe('Stage 3 shadow forecasts', () => {
     expect(ledger.getEntry('helper-1')?.burnObservation?.reason).toBe('incomplete');
   });
 
+  it('keeps a forecast usable when the chat start names no model yet (#4357)', () => {
+    recordHelperDecision(decision());
+    started('helper-1', { model: undefined });
+    expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(true);
+  });
+
+  it('still refuses a forecast whose start names another model (#4357)', () => {
+    recordHelperDecision(decision());
+    started('helper-1', { model: 'claude-opus-5-5' });
+    expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
+  });
+
   it('releases fallback run pins when recording is disabled', () => {
     recordHelperDecision(decision());
     started('helper-1', { driver: 'claude_agent_sdk' });

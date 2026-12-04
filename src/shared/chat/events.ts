@@ -405,6 +405,13 @@ export interface ChatEventDataMap {
      * needs a model id). Absent leaves it unchanged.
      */
     effort?: string | null;
+    /**
+     * The level the CLI reports at its handshake (Claude init's permission
+     * mode), which replaces `session_started.level`. Absent leaves it
+     * unchanged. Transcripts written before #4357 carry it on a second,
+     * driver-written `session_started` instead; readers accept both.
+     */
+    level?: PermissionLevel;
     /** The provider's own name for each live level, shown under Clubhouse's level name. */
     levelNames?: Partial<Record<PermissionLevel, string>>;
     /** MCP servers the CLI loaded, with their status. Replaces any earlier list; absent leaves it unchanged. */

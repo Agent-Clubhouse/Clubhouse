@@ -342,6 +342,8 @@ export function chatControls(events: ChatEvent[], caps: ChatCapabilities | undef
       startModel = startModel ?? d.model ?? null;
       if (d.model !== undefined) { model = d.model; modelUnknown = d.model === null; }
       models = d.models ?? models; efforts = d.efforts ?? efforts; levelNames = d.levelNames ?? levelNames;
+      // The CLI's handshake level (#4357); older transcripts sent it on a second session_started.
+      level = d.level ?? level;
       // A reported effort is a chosen one; null leaves whether it's the default as it was (as the chat store does).
       if (d.effort !== undefined) { effort = d.effort; if (d.effort !== null) effortIsDefault = false; effortReported = true; }
       limits = d.contextLimits ?? limits;
