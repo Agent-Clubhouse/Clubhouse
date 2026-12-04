@@ -3,8 +3,9 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnnexPeer } from '../../shared/types';
-const state = vi.hoisted(() => ({ base: '', selfPairing: 'self', local: 'controller-here', enabled: true, peers: [] as AnnexPeer[], changed: undefined as (() => void) | undefined }));
+const state = vi.hoisted(() => ({ network: true, base: '', selfPairing: 'self', local: 'controller-here', enabled: true, peers: [] as AnnexPeer[], changed: undefined as (() => void) | undefined }));
 vi.mock('electron', () => ({ app: { getPath: () => state.base, isPackaged: false } }));
+vi.mock('./annex-settings', () => ({ networkEnabled: () => state.network }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: state.selfPairing }) }));
 vi.mock('./annex-peers', async original => ({
@@ -16,7 +17,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
   onDispatcherChanged: (listener: () => void) => { state.changed = listener; return () => { state.changed = undefined; }; },
 }));
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-federation-'));
-import { controllerDirection, federationBindingSource, learnFederationController, localFederationController, remoteFederationController, watchFederation } from './dispatcher-federation';
+import { controllerNeededAtLaunch, controllerDirection, federationBindingSource, learnFederationController, localFederationController, remoteFederationController, watchFederation } from './dispatcher-federation';
 import { buildToolName } from './clubhouse-mcp/tool-registry';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { federationStatus } from './dispatcher-federation-policy';
@@ -25,6 +26,7 @@ import { devicesChanged, resetDeviceSignalForTests } from './annex-device-signal
 const peer = (id: string, kind: 'desktop' | 'phone' = 'desktop', role = 'member') => ({ fingerprint: id, kind, role, alias: id } as AnnexPeer);
 let stop = () => {};
 beforeEach(() => {
+  state.network = true;
   state.selfPairing = 'self'; state.enabled = true; state.peers = [peer('desk'), peer('laptop'), peer('phone', 'phone'), peer('paired', 'desktop', 'satellite')];
   stop = watchFederation(() => {});
 });
@@ -33,6 +35,17 @@ afterAll(() => { fs.rmSync(state.base, { recursive: true, force: true }); });
 const info = (agentId: string, enabled = true) => ({ agentId, enabled, name: 'Dispatcher controller' });
 const local = { agentId: 'controller-here' };
 const remote = { agentId: 'controller-desk', machineId: 'desk' };
+
+it('needs a startup controller only for enabled network membership with a possible remote desktop caller', () => {
+  state.peers = [];
+  expect(controllerNeededAtLaunch()).toBe(false);
+  state.peers = [peer('phone', 'phone'), peer('one-to-one', 'desktop', 'satellite')];
+  expect(controllerNeededAtLaunch()).toBe(false);
+  state.peers = [peer('unknown-controller')];
+  expect(controllerNeededAtLaunch()).toBe(true);
+  state.network = false;
+  expect(controllerNeededAtLaunch()).toBe(false);
+});
 
 describe('membership-owned controller links (#3345)', () => {
   it('makes one two-way link for each other computer, with no duplicates and no phone or one-to-one peer', async () => {

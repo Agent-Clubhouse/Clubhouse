@@ -1,7 +1,6 @@
 import { isRecoveryTerminal } from '../../../shared/provider-recovery';
 import { DispatcherRecoveryTerminal } from './DispatcherRecoveryTerminal';
 import { useEffect, useId, useState, type ReactNode } from 'react';
-import { rendererLog } from '../../plugins/renderer-logger';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentTerminal } from '../agents/AgentTerminal';
 import { AgentRuntimePane } from '../agents/chat/AgentRuntimePane';
@@ -79,13 +78,6 @@ export function DispatcherView() {
     if (pickIsLead && !remoteController) useRemoteDispatcherSelection.getState().select(null, false);
   }, [pickIsLead, remoteController]);
 
-  useEffect(() => {
-    if (state?.enabled && !remoteMachine && !followed && !workOpen && !approvalsOnly) {
-      void window.clubhouse.dispatcher.wake().catch((err) => {
-        rendererLog('core:dispatcher', 'warn', 'Could not wake the controller when opening its chat', { meta: { error: String(err) } });
-      });
-    }
-  }, [state?.enabled, state?.agentId, remoteMachine, followed, workOpen, approvalsOnly]);
 
   const debug = useDispatcherDebug();
   const [tab, setTab] = useState<InspectTab>('chat');
