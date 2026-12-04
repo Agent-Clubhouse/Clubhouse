@@ -194,6 +194,19 @@ describe('config-pipeline', () => {
     });
   });
 
+  describe('an agent that took a snapshot twice (a replaced run, #4354)', () => {
+    it('is released by one restore', async () => {
+      vi.mocked(fsp.readFile).mockResolvedValueOnce('original');
+
+      await snapshotFile('agent-1', '/project/.claude/settings.local.json');
+      await snapshotFile('agent-1', '/project/.claude/settings.local.json');
+      vi.mocked(fsp.readFile).mockResolvedValueOnce(JSON.stringify({ hooks: {} }));
+      await restoreForAgent('agent-1');
+
+      expect(hasSnapshot('/project/.claude/settings.local.json')).toBe(false);
+    });
+  });
+
   describe('restore failure telemetry', () => {
     async function failRestore(filePath: string) {
       vi.mocked(fsp.readFile).mockResolvedValueOnce('original');
