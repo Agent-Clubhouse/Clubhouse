@@ -18,6 +18,9 @@ export const file = {
     ipcRenderer.invoke(IPC.FILE.MKDIR, dirPath),
   delete: (filePath: string) =>
     ipcRenderer.invoke(IPC.FILE.DELETE, filePath),
+  /** Moves a local file or folder to the system Trash; rejects where there is none. */
+  trash: (filePath: string): Promise<void> =>
+    ipcRenderer.invoke(IPC.FILE.TRASH, filePath),
   rename: (oldPath: string, newPath: string) =>
     ipcRenderer.invoke(IPC.FILE.RENAME, oldPath, newPath),
   copy: (src: string, dest: string) =>

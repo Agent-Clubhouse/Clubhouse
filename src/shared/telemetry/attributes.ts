@@ -839,7 +839,7 @@ export const ATTR = {
   gitOp: enumAttr('clubhouse.git.op', GIT_OPS),
   gitTimedOut: boolAttr('clubhouse.git.timed_out'),
   gitStatusFileCount: enumAttr('clubhouse.git.status.file_count_bucket', COUNT_BUCKETS),
-  fileOp: enumAttr('clubhouse.file.op', ['read', 'write', 'read_binary', 'read_tree', 'mkdir', 'delete', 'rename', 'copy', 'stat']),
+  fileOp: enumAttr('clubhouse.file.op', ['read', 'write', 'read_binary', 'read_tree', 'mkdir', 'delete', 'trash', 'rename', 'copy', 'stat']),
   fileResult: enumAttr('clubhouse.file.result', ['ok', 'error']),
   treeNodeCount: enumAttr('clubhouse.tree.node_count_bucket', COUNT_BUCKETS),
   treeHitCap: boolAttr('clubhouse.tree.hit_cap'),

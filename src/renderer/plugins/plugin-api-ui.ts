@@ -2,6 +2,7 @@ import React from 'react';
 import { showInputDialog, showConfirmDialog, showApprovalDialog } from './PluginDialog';
 import type {
   ApprovalDialogOptions,
+  ConfirmDialogOptions,
   PluginContext,
   UIAPI,
   CommandsAPI,
@@ -21,6 +22,17 @@ import { EmptyState } from '../components/EmptyState';
 import { isDispatcherAgent } from '../features/dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../features/dispatcher/dispatcherNav';
 
+/** Plugin input is untrusted: keep only well-typed fields, and a short single-line label. */
+function confirmOptions(options: unknown): ConfirmDialogOptions | undefined {
+  if (!options || typeof options !== 'object') return undefined;
+  const { destructive, confirmLabel } = options as Record<string, unknown>;
+  const label = typeof confirmLabel === 'string' ? confirmLabel.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+  return {
+    ...(typeof destructive === 'boolean' && { destructive }),
+    ...(label && { confirmLabel: label }),
+  };
+}
+
 export function createUIAPI(ctx: PluginContext): UIAPI {
   return {
     EmptyState,
@@ -31,8 +43,8 @@ export function createUIAPI(ctx: PluginContext): UIAPI {
     showError(message: string): void {
       console.error(`[Plugin Error] ${message}`);
     },
-    async showConfirm(message: string): Promise<boolean> {
-      const { promise, cleanup } = showConfirmDialog(message);
+    async showConfirm(message: string, options?: ConfirmDialogOptions): Promise<boolean> {
+      const { promise, cleanup } = showConfirmDialog(message, confirmOptions(options));
       ctx.subscriptions.push({ dispose: cleanup });
       return promise;
     },

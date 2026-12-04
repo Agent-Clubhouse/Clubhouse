@@ -1,5 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { shell } from 'electron';
 import { FileNode } from '../../shared/types';
 
 const IGNORED = new Set([
@@ -94,6 +95,15 @@ export async function mkdir(dirPath: string): Promise<void> {
 
 export async function deleteFile(filePath: string): Promise<void> {
   await fs.rm(filePath, { recursive: true, force: true });
+}
+
+/**
+ * Moves a file or folder to the system Trash (the Recycle Bin on Windows).
+ * Rejects where the platform has no Trash for that path, for example a network
+ * volume or a Linux session with no trash service; nothing is removed then.
+ */
+export async function trash(filePath: string): Promise<void> {
+  await shell.trashItem(filePath);
 }
 
 export async function rename(oldPath: string, newPath: string): Promise<void> {

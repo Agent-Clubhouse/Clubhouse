@@ -204,8 +204,9 @@ describe('FileTree', () => {
     });
   });
 
-  it('context menu: delete calls api.files.delete()', async () => {
+  it('context menu: delete moves a local file to the Trash, not api.files.delete() (#4513)', async () => {
     const deleteFn = vi.fn(async () => {});
+    const trash = vi.spyOn(window.clubhouse.file, 'trash').mockResolvedValue(undefined);
     const showConfirm = vi.fn(async () => true);
     const api = createFilesAPI({
       files: { ...createMockAPI().files, readTree: mockReadTree(), delete: deleteFn },
@@ -224,9 +225,11 @@ describe('FileTree', () => {
     fireEvent.click(screen.getByText('Delete'));
 
     await waitFor(() => {
-      expect(showConfirm).toHaveBeenCalled();
-      expect(deleteFn).toHaveBeenCalledWith('README.md');
+      expect(showConfirm).toHaveBeenCalledWith(expect.stringMatching(/^Move "README\.md" to the (Trash|Recycle Bin)\?$/), expect.objectContaining({ destructive: true }));
+      expect(trash).toHaveBeenCalledWith(expect.stringMatching(/README\.md$/));
     });
+    expect(deleteFn).not.toHaveBeenCalled();
+    trash.mockRestore();
   });
 
   it('keyboard nav: ArrowDown moves focus', async () => {
