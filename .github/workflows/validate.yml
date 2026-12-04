@@ -325,7 +325,7 @@ jobs:
 
   unit-heavy-windows:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.windows == 'true' }}
     name: Heavy Unit Tests (windows-latest, ${{ matrix.suite }})
     runs-on: windows-latest
     strategy:
@@ -955,7 +955,7 @@ jobs:
   # run are where they're checked. Any failed job there is reported on one open
   # tracking issue (labelled ci-main-failure), so it gets seen and fixed.
   report-main-failure:
-    needs: [changes, lint, actionlint, codex-schema-drift, typecheck, unit-and-component, build, e2e, e2e-annex, e2e-chat, e2e-stable, e2e-classic, copilot-sdk-chunk, macos-unit, macos-build, make-linux]
+    needs: [changes, lint, actionlint, codex-schema-drift, typecheck, unit-and-component, unit-heavy-windows, build, e2e, e2e-annex, e2e-chat, e2e-stable, e2e-classic, copilot-sdk-chunk, macos-unit, macos-build, make-linux]
     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule') && contains(needs.*.result, 'failure') }}
     name: Report main failure
     runs-on: ubuntu-latest

@@ -45,6 +45,13 @@ A PR is **Windows-relevant** when it changes `.github/workflows/`, `scripts/ci/`
 
 ## Windows unit isolation
 
+These jobs follow [Where Windows and macOS run](#where-windows-and-macos-run).
+The Plan step's `windows` output gates both isolated heavy jobs; the pooled
+Windows matrix entries come from its `os_unit` runner list. An ordinary PR
+whose Plan leaves Windows off starts neither kind of Windows unit job. When
+Windows runs, `runner.os == 'Windows'` selects the pooled wrapper config;
+Linux and macOS keep the standard config.
+
 The two Windows unit shards use Vitest's `unit-pool` mode. Five real-Git and
 real-filesystem suites run in two separate Windows jobs, each capped at two
 workers. `unit-heavy-transfer` selects `handoff-host-transfer` and
