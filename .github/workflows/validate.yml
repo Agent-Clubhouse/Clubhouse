@@ -58,12 +58,14 @@ on:
         default: false
 
 # PRs: a newer push supersedes the running validation. main/nightly: let every
-# run finish so each merged commit gets a full result.
+# run finish so each merged commit gets a full result. Each push to main gets
+# its own group, because a shared group still cancels the queued run when a
+# third push arrives, and main is where Windows is checked (#4527).
 #
 # Only the `full-ci` label should start a run. Any other label gets a group of
 # its own, so it can't cancel the real run, and stops at the `changes` job.
 concurrency:
-  group: validate-${{ github.ref }}-${{ github.event_name }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
+  group: validate-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && format('-{0}', github.sha) || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
