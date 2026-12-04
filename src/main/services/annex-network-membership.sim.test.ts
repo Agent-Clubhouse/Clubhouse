@@ -48,6 +48,7 @@ vi.mock('./annex-identity', () => ({
   computeFingerprint: vi.fn((key: string) => (key.startsWith('key-') ? key.slice(4) : 'nope')),
 }));
 vi.mock('./annex-tls', () => ({
+  certificateNamesIdentity: () => true,
   certificateFingerprint: vi.fn((pem: string) => pem.replace('-----BEGIN CERTIFICATE-----PEM-', '')),
   sameCertificateFingerprint: (a?: string, b?: string) => !!a && a.toLowerCase() === b?.toLowerCase(),
 }));

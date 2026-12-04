@@ -41,6 +41,7 @@ vi.mock('./annex-device-signal', () => ({ devicesChanged: vi.fn() }));
 vi.mock('./annex-settings', () => ({ getSettings: () => ({ enableClient: true }), networkEnabled: () => true }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: FPS[current] }), computeFingerprint: (k: string) => (k.startsWith('key-') ? k.slice(4) : 'nope') }));
 vi.mock('./annex-tls', () => ({
+  certificateNamesIdentity: () => true,
   certificateFingerprint: (pem: string) => pem.replace('PEM-', ''),
   sameCertificateFingerprint: (a?: string, b?: string) => !!a && a.toLowerCase() === b?.toLowerCase(),
 }));

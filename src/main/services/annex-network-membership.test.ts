@@ -36,6 +36,8 @@ vi.mock('./annex-tls', () => ({
   // A test certificate "PEM-<cert>" hashes to <cert>.
   certificateFingerprint: vi.fn((pem: string) => pem.replace('-----BEGIN CERTIFICATE-----PEM-', '')),
   sameCertificateFingerprint: (a?: string, b?: string) => !!a && a === b,
+  // Test certificates carry no CN; the real check is covered with real certificates.
+  certificateNamesIdentity: () => true,
 }));
 vi.mock('./annex-peers', () => ({
   listPeers: vi.fn(() => [...peers.values()]),
@@ -754,7 +756,8 @@ describe('Annex Network membership (#3061)', () => {
       listener!(N, view([member(SELF, '01', 'This Mac'), ...(duplicate ? [original] : []), replacement]));
       expect(peers.get(N)?.networkPending).toBeUndefined();
       if (change.includes('pairing')) expect(peers.get(N)?.pairingId).toBe(replacement.pairingId);
-      if (change === 'pairing and pin') expect(peers.get(N)?.tlsCertificateFingerprint).toBe(replacement.certFingerprint);
+      // A view never replaces the sender's saved certificate.
+      expect(peers.get(N)?.tlsCertificateFingerprint).toBe(original.certFingerprint);
       expect(peers.get(PHONE)?.alias).toBe('Trusted phone');
       expect(hooks.endDevice).not.toHaveBeenCalled();
       expect(membership.currentView().removals).toEqual([]);
@@ -925,13 +928,14 @@ describe('Annex Network membership (#3061)', () => {
       expect(membership.pendingRemovals()[0]).toMatchObject({ fingerprint: PHONE.toLowerCase(), kind: 'phone' });
     });
 
-    it('pins a member\'s new certificate when a newer join says so', () => {
+    it('keeps a member\'s saved certificate when a newer join names another one', () => {
       peers.set(N.toLowerCase(), memberPeer(N, '0e', 'Phone 2', { kind: 'phone', pairingId: 'pairing-old-0001' }));
       listener!(A, view([member(N, '1e', 'Phone 2', { kind: 'phone', joinedAt: '2030-01-01T00:00:00.000Z', pairingId: 'pairing-new-0002' })]));
-      expect(peers.get(N.toLowerCase())?.tlsCertificateFingerprint).toBe(cert('1e'));
+      // Only a local pairing changes a saved certificate; the newer pairing is still learned.
+      expect(peers.get(N.toLowerCase())).toMatchObject({ tlsCertificateFingerprint: cert('0e'), pairingId: 'pairing-new-0002' });
       // Without a new pairing, a record never repins (or moves) anything.
       listener!(B, view([member(N, '2e', 'Phone 2', { kind: 'phone', joinedAt: '2031-01-01T00:00:00.000Z' })]));
-      expect(peers.get(N.toLowerCase())).toMatchObject({ tlsCertificateFingerprint: cert('1e'), pairedAt: '2030-01-01T00:00:00.000Z' });
+      expect(peers.get(N.toLowerCase())).toMatchObject({ tlsCertificateFingerprint: cert('0e'), pairedAt: '2030-01-01T00:00:00.000Z' });
     });
   });
 });

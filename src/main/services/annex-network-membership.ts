@@ -212,7 +212,10 @@ function proves(member: NetworkMember): boolean {
   if (!member.certPem) return false;
   try {
     return lower(annexIdentity.computeFingerprint(member.publicKey)) === lower(member.fingerprint)
-      && annexTls.sameCertificateFingerprint(annexTls.certificateFingerprint(member.certPem), member.certFingerprint);
+      && annexTls.sameCertificateFingerprint(annexTls.certificateFingerprint(member.certPem), member.certFingerprint)
+      // Consistency only, not proof of possession: the transport reads identity from the CN, so a
+      // certificate naming another identity is refused. Anyone can mint one naming this identity.
+      && annexTls.certificateNamesIdentity(member.certPem, member.fingerprint);
   } catch { // telemetry-exempt: a record that can't be read doesn't prove itself
     return false;
   }
@@ -463,14 +466,11 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
     const name = own && member.name !== existing.alias ? member.name : existing.alias;
     const moved = hosts.join() !== (existing.knownHosts ?? []).join() || port !== existing.mainPort
       || hosts.some((host) => hostPorts[host.toLowerCase()] !== knownPorts[host.toLowerCase()]);
-    // Paired again since with a new certificate (the pairing member checked its binding): pin the new one.
-    const repinned = adopt && !!existing.pairingId && pairingId !== existing.pairingId
-      && !annexTls.sameCertificateFingerprint(member.certFingerprint, existing.tlsCertificateFingerprint) && proves(member);
-    if (moved || announcedChanged || repinned || joinedAt !== existing.pairedAt || pairingId !== existing.pairingId || name !== existing.alias) {
+    // Network data never replaces a saved member's certificate: only a local pairing changes a pin.
+    if (moved || announcedChanged || joinedAt !== existing.pairedAt || pairingId !== existing.pairingId || name !== existing.alias) {
       annexPeers.addPeer({
         ...existing, knownHosts: hosts, hostPorts, announcedReach, pairedAt: joinedAt, alias: name, ...(port && { mainPort: port }),
         ...(pairingId && { pairingId }),
-        ...(repinned && { tlsCertificateFingerprint: member.certFingerprint, tlsCertificatePem: member.certPem }),
       });
       // Now there's somewhere to reach it (connecting to one already connected does nothing).
       if (moved && (existing.kind ?? 'desktop') === 'desktop' && port && annexSettings.getSettings().enableClient) hooks?.connect(lower(existing.fingerprint));

@@ -236,6 +236,24 @@ export function certificateFingerprint(cert: string | Buffer): string {
   return new X509Certificate(cert).fingerprint256;
 }
 
+/**
+ * Whether a certificate names this identity: one subject CN, exactly the
+ * canonical (lowercase) identity fingerprint, as generateSelfSignedCert writes
+ * it and extractPeerFingerprint reads it back as the caller's identity. The
+ * certificate's key is its own RSA key, never the Ed25519 identity key. This is
+ * a consistency check only, not proof of possession: anyone can mint a
+ * certificate with this CN. An unreadable certificate names no one.
+ */
+export function certificateNamesIdentity(pem: string, fingerprint: string): boolean {
+  try {
+    new X509Certificate(pem);
+    const cns = forge.pki.certificateFromPem(pem).subject.attributes.filter((a) => a.name === 'commonName' || a.shortName === 'CN');
+    return cns.length === 1 && typeof cns[0].value === 'string' && cns[0].value === fingerprint.toLowerCase();
+  } catch { // telemetry-exempt: an unreadable certificate names no one
+    return false;
+  }
+}
+
 /** PEM for certificate DER bytes, as read off a socket. */
 export function certificatePemFromDer(der: Buffer): string {
   return new X509Certificate(der).toString();
