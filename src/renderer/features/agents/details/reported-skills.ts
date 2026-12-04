@@ -22,7 +22,7 @@ export function effectiveProviderOf(agent: Pick<Agent, 'orchestrator'>, project:
 
 export function reportedSkillsFor(
   agent: Pick<Agent, 'id' | 'orchestrator'>,
-  chat: ChatViewState | null | undefined,
+  chat: Pick<ChatViewState, 'agentId' | 'provider' | 'providerSkills' | 'sessionId' | 'driver' | 'nativeSessionId'> | null | undefined,
   project: { orchestrator?: string } | undefined,
 ): ReportedSkills {
   if (!chat || chat.agentId !== agent.id) return { supported: false, report: null };
