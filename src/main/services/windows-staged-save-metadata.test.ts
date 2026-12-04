@@ -163,6 +163,41 @@ describe('Windows metadata restoration through handle syscalls', () => {
     expect(replacement.security.owner).toEqual(source.security.owner); expect(replacement.security.dacl).toEqual(source.security.dacl);
     expect(await backend.inspect(stage)).toBe(expected.metadata); expect(sys.handles.size).toBe(0);
   });
+  it.each([
+    ['absent', false, null, false], ['present null', true, null, true], ['present ACL', true, Buffer.from('audit'), true],
+  ] as const)('selects the SACL write flag for a visible %s SACL without changing captured visibility', async (_name, present, sacl, write) => {
+    const { sys, backend, source, replacement, expected } = await fixture();
+    for (const node of [source, replacement]) {
+      node.security.saclVisible = true; node.security.sacl = sacl;
+      node.security.control &= ~(0x10 | 0x20 | 0x200 | 0x800 | 0x2000);
+      if (present) node.security.control |= 0x10;
+    }
+    expected.metadata = await backend.inspect(original);
+    const before = copy(source), requests: WindowsSaveSecurity[] = [], set = sys.setSecurity.bind(sys);
+    sys.setSecurity = (handle, security) => { requests.push(cloneSecurity(security)); set(handle, security); };
+    await backend.prepare(original, stage, expected);
+    expect(requests).toHaveLength(1); expect(requests[0].saclVisible).toBe(write);
+    expect(requests[0].sacl).toEqual(sacl); expect(requests[0].control).toBe(before.security.control);
+    expect(source).toEqual(before); expect(replacement.security.saclVisible).toBe(true);
+    expect(await backend.inspect(stage)).toBe(expected.metadata); expect(sys.handles.size).toBe(0);
+  });
+  it('leaves a visible absent SACL untouched and refuses if the stage has a different SACL', async () => {
+    const { sys, backend, source, replacement, expected } = await fixture();
+    source.security.sacl = null; source.security.control &= ~(0x10 | 0x20 | 0x200 | 0x800 | 0x2000);
+    expected.metadata = await backend.inspect(original);
+    const before = copy(source), stageSacl = Buffer.from(replacement.security.sacl!);
+    await expect(backend.prepare(original, stage, expected)).rejects.toThrow('unsupported_windows_metadata_restore_mismatch_sacl');
+    expect(source).toEqual(before); expect(replacement.security.sacl).toEqual(stageSacl); expect(sys.handles.size).toBe(0);
+  });
+  it.each([
+    ['security_absent_acl', 'unsupported_windows_absent_dacl'],
+    ['security_absent_acl_PRIVATE-SID-ACL-BYTES', 'unsupported_windows_metadata_restore_failed'],
+  ])('maps only the exact native absent-ACL refusal (%s)', async (operation, reason) => {
+    const { sys, backend, source, expected } = await fixture(), before = copy(source);
+    sys.setSecurity = () => { throw Object.assign(new Error(operation), { code: 'ENOTSUP' }); };
+    await expect(backend.prepare(original, stage, expected)).rejects.toMatchObject({ code: reason, message: reason });
+    expect(source).toEqual(before); expect(sys.handles.size).toBe(0);
+  });
   it('distinguishes an invisible SACL from a visible null SACL and keeps visible metadata fenced', async () => {
     const { sys, backend, source } = await fixture(); source.security.saclVisible = false;
     const unknown = await backend.inspect(original);

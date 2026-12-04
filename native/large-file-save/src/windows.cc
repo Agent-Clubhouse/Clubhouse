@@ -230,20 +230,21 @@ std::vector<char> binary_property(napi_env env, napi_value value, const char* na
 }
 SAVE_NATIVE_CALLBACK(setSecurity, 2,
   const auto h = held(env, a.fd(0)); const auto owner = binary_property(env, a[1], "owner"), group = binary_property(env, a[1], "group"), dacl = binary_property(env, a[1], "dacl", true); const bool visible = option(env, a[1], "saclVisible");
-  if (visible && !h.sacl) throw Failure{"EACCES", "sacl_not_granted"}; const auto sacl = visible ? binary_property(env, a[1], "sacl", true) : std::vector<char>{};
   napi_value controlValue; check(napi_get_named_property(env, a[1], "control", &controlValue)); const auto control = static_cast<SECURITY_DESCRIPTOR_CONTROL>(integer(env, controlValue, UINT16_MAX));
   // SetSecurityInfo cannot express an absent ACL: a null DACL means present and
   // unrestricted. Refuse that representation before any security write.
-  if (!(control & SE_DACL_PRESENT) || visible && !(control & SE_SACL_PRESENT)) throw Failure{"ENOTSUP", "security_absent_acl"};
+  if (!(control & SE_DACL_PRESENT)) throw Failure{"ENOTSUP", "security_absent_acl"};
+  const bool writeSacl = visible && (control & SE_SACL_PRESENT);
+  if (writeSacl && !h.sacl) throw Failure{"EACCES", "sacl_not_granted"}; const auto sacl = writeSacl ? binary_property(env, a[1], "sacl", true) : std::vector<char>{};
   // Validate bounded buffers before APIs which inspect variable-length SID/ACL headers.
   auto sid = [](const std::vector<char>& value) -> PSID { if (value.size() < 8 || static_cast<size_t>(8 + static_cast<BYTE>(value[1]) * 4) != value.size() || !IsValidSid(const_cast<char*>(value.data()))) throw Failure{"EINVAL", "security_sid"}; return const_cast<char*>(value.data()); };
   auto acl = [](const std::vector<char>& value) -> PACL { if (value.empty()) return nullptr; if (value.size() < sizeof(ACL)) throw Failure{"EINVAL", "security_acl"}; auto result = reinterpret_cast<PACL>(const_cast<char*>(value.data())); if (result->AclSize != value.size() || !IsValidAcl(result)) throw Failure{"EINVAL", "security_acl"}; return result; };
   SECURITY_INFORMATION mask = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | (control & SE_DACL_PROTECTED ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
-  if (visible) mask |= SACL_SECURITY_INFORMATION | (control & SE_SACL_PROTECTED ? PROTECTED_SACL_SECURITY_INFORMATION : UNPROTECTED_SACL_SECURITY_INFORMATION);
+  if (writeSacl) mask |= SACL_SECURITY_INFORMATION | (control & SE_SACL_PROTECTED ? PROTECTED_SACL_SECURITY_INFORMATION : UNPROTECTED_SACL_SECURITY_INFORMATION);
   // File security uses SetSecurityInfo: SetKernelObjectSecurity does not apply
   // these inheritance/protection flags to filesystem objects. The caller still
   // refuses publication unless every captured byte and control bit reads back exactly.
-  const auto result = SetSecurityInfo(h.value, SE_FILE_OBJECT, mask, sid(owner), sid(group), acl(dacl), visible ? acl(sacl) : nullptr);
+  const auto result = SetSecurityInfo(h.value, SE_FILE_OBJECT, mask, sid(owner), sid(group), acl(dacl), writeSacl ? acl(sacl) : nullptr);
   if (result != ERROR_SUCCESS) throw Failure{error_code(result), "security_write"};
   return number(env, mask); // Exact requested mask lets ordinary-token kernel proof verify no SACL write.
 )

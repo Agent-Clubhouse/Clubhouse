@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'crypto';
 import { win32 as path } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { WindowsStagedFileIO, type NativeWindowsStat, type NativeWindowsSyscalls } from './windows-staged-file-io';
+import { WindowsStagedFileIO, windowsSaveError, type NativeWindowsStat, type NativeWindowsSyscalls } from './windows-staged-file-io';
 import type { WindowsSaveOpen, WindowsSaveSecurity, WindowsSaveTimes } from './windows-staged-save-metadata';
 import { StagedFileSaves } from './annex-staged-file-saves';
 import { fileVersion } from './annex-file-identity';
@@ -10,6 +10,10 @@ import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/anne
 interface Node { id: string; kind: 'file' | 'directory'; bytes: Buffer; revision: number; times: WindowsSaveTimes; attributes: number; links: number; security: WindowsSaveSecurity; streams: string[]; }
 const securityCopy = (s: WindowsSaveSecurity): WindowsSaveSecurity => ({ ...s, owner: Buffer.from(s.owner), group: Buffer.from(s.group), dacl: s.dacl && Buffer.from(s.dacl), sacl: s.sacl && Buffer.from(s.sacl) });
 const denied = (code: string): never => { throw Object.assign(new Error(code), { code }); };
+it('keeps the native absent-DACL refusal specific without exposing other native diagnostics', () => {
+  expect(windowsSaveError(Object.assign(new Error('security_absent_acl'), { code: 'ENOTSUP' })).code).toBe('unsupported_windows_absent_dacl');
+  expect(windowsSaveError(Object.assign(new Error('security_absent_acl_PRIVATE-SID-ACL-BYTES'), { code: 'ENOTSUP' })).message).toBe('unsupported_windows_native_filesystem');
+});
 class FakeKernel implements NativeWindowsSyscalls {
   nodes = new Map<string, Node>(); handles = new Map<number, { name: string; node: Node; exclusive: boolean; access: WindowsSaveOpen['access']; deleted?: string }>();
   serial = 1; publications = 0; hook?: (operation: string, name: string) => void;

@@ -125,6 +125,7 @@ export function remoteLargeSaveUnavailableReason(reason: string | undefined): st
   if (reason === 'unsupported_linux_metadata_visibility') return 'This Linux host cannot verify all file permissions and attributes needed for a safe large save';
   if (reason === 'unsupported_windows_reparse_point') return 'A Windows file path component cannot be safely opened without following reparse points';
   if (reason === 'unsupported_windows_metadata_capture_failed') return 'The Windows host could not read all visible file permissions and attributes';
+  if (reason === 'unsupported_windows_absent_dacl') return 'The Windows host cannot exactly restore an absent access-control list for this file (absent DACL). The original file was not replaced. Save it with an editor on the Windows host.';
   if (reason?.startsWith(`${WINDOWS_METADATA_RESTORE_MISMATCH}_`)) {
     const diagnostic = windowsMetadataRestoreDiagnostic(reason);
     if (diagnostic) {

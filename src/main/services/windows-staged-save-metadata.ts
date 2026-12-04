@@ -16,6 +16,10 @@ export interface WindowsSaveStat {
 export interface WindowsSaveSecurity {
   owner: Buffer; group: Buffer; dacl: Buffer | null; sacl: Buffer | null; control: number; saclVisible: boolean;
 }
+export function windowsAbsentDaclError(error: unknown): boolean {
+  const native = error as NodeJS.ErrnoException | undefined;
+  return native?.code === 'ENOTSUP' && native.message === 'security_absent_acl';
+}
 export interface WindowsSaveOpen {
   openReparsePoint: true; backupSemantics: true; access: 'inspect' | 'read' | 'stage' | 'write' | 'directoryWrite' | 'writeCheck' | 'delete';
   createExclusive?: boolean; directory?: boolean; exclusive?: boolean;
@@ -191,7 +195,11 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
       if (before.metadata !== expected.metadata || nodeVersion(before.stat) !== expected.originalVersion) fail('changed_since_read');
       if (staged.stat.nodeDev !== expected.stage.dev || staged.stat.nodeIno !== expected.stage.ino || expected.stage.identity && expected.stage.identity !== staged.stat.identity) fail('windows_staging_identity_changed');
       const digest = this.digest(replacement, staged.stat);
-      this.sys.setSecurity(replacement.handle, before.security);
+      // The setter's SACL flag admits a write. A visible but absent SACL must
+      // remain untouched; the original capture and exact readback retain visibility.
+      const restore = before.security.saclVisible && !(before.security.control & 0x10)
+        ? { ...before.security, saclVisible: false, sacl: null } : before.security;
+      this.sys.setSecurity(replacement.handle, restore);
       this.sys.setBasicInfo(replacement.handle, before.stat.attributes, before.stat.times);
       if (this.stageIO) this.stageIO.flush(stage, replacement.handle); else this.sys.flushFile(replacement.handle);
       const after = this.capture(replacement), current = this.capture(original);
@@ -202,7 +210,10 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
         fail(`${WINDOWS_METADATA_RESTORE_MISMATCH}_${field}${bits}`);
       }
       if (this.digest(replacement, after.stat) !== digest) fail('windows_staging_content_changed');
-    } catch (error) { if (error instanceof RemoteFileError) throw error; fail('unsupported_windows_metadata_restore_failed'); }
+    } catch (error) {
+      if (error instanceof RemoteFileError) throw error;
+      fail(windowsAbsentDaclError(error) ? 'unsupported_windows_absent_dacl' : 'unsupported_windows_metadata_restore_failed');
+    }
     finally { try { replacement?.close(); } finally { original?.close(); } }
   }
 }

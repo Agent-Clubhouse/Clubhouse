@@ -85,8 +85,10 @@ when that SACL was visible with the existing token. These
 control inheritance; Windows performs its file inheritance algorithm. No
 privilege is enabled, no pathname setter is used, and no invisible SACL is
 submitted. Any control bit or ACL byte the API cannot restore exactly still
-refuses publication. An absent DACL (or visible absent SACL) refuses before the
-setter, because this API cannot distinguish it from a present null ACL. A
+refuses publication. An absent DACL refuses before the setter with the specific
+`unsupported_windows_absent_dacl` reason, because this API cannot distinguish it
+from a present null DACL. A visible absent SACL is left untouched and the exact
+readback must still match the original capture, including its visibility. A
 descriptor-defaulted state that reads back differently still refuses at the
 unchanged equality guard.
 
