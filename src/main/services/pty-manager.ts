@@ -15,7 +15,7 @@ import { detectWindowsPty } from '../util/windows-pty';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { StaleSweeper } from './stale-sweeper';
 import { validateCommandPrefix } from './command-prefix-validation';
-import { agentKillRequested, agentKillStage, agentOutput, agentRunKilled, agentRunStarted, agentShellReady, agentSwept, ptyWriteRejected } from '../telemetry/agent-telemetry';
+import { agentKillRequested, agentKillStage, agentOutput, agentRunKilled, agentRunReplaced, agentRunStarted, agentShellReady, agentSwept, ptyWriteRejected } from '../telemetry/agent-telemetry';
 import { diag, redactDiagText } from '../telemetry/diag';
 import { tagError, type ErrorType } from '../telemetry/types';
 import { stripTerminalEscapes } from '../../shared/terminal-text';
@@ -40,6 +40,14 @@ function stripApiKeyEnvVars(env: Record<string, string>): Record<string, string>
 
 /** Monotonically increasing counter to detect stale session handlers. */
 let sessionGeneration = 0;
+
+/**
+ * Runs once when an agent's run ends. `killed`: the exit followed a kill
+ * request rather than the CLI quitting on its own. `replaced` (only when
+ * true): a second spawn for the id is ending this run, so whatever is keyed by
+ * the id alone now belongs to that start.
+ */
+type AgentExitCallback = (agentId: string, exitCode: number, buffer?: string, killed?: boolean, replaced?: boolean) => void;
 
 interface ManagedSession {
   process: pty.IPty;
@@ -86,10 +94,9 @@ interface ManagedSession {
   eofTimer?: ReturnType<typeof setTimeout>;
   termTimer?: ReturnType<typeof setTimeout>;
   killTimer?: ReturnType<typeof setTimeout>;
-  /** Stored so stale sweeper and kill-timeout paths can invoke it. */
-  /** `killed`: the exit followed a kill request rather than the CLI quitting on its own. */
   requireObservedExit?: boolean;
-  onExitCallback?: (agentId: string, exitCode: number, buffer?: string, killed?: boolean) => void;
+  /** Invoked by endSession, on whichever path ends the run. */
+  onExitCallback?: AgentExitCallback;
 }
 
 const MAX_BUFFER_SIZE = 2 * 1024 * 1024; // 2MB per agent
@@ -246,11 +253,7 @@ const staleSweeper = new StaleSweeper<ManagedSession>(sessions, {
     if (!current || current.generation !== capturedGeneration) return;
     diag('core:pty', 'warn', 'Stale PTY session detected, cleaning up', { agentId, pid: session.process.pid });
     agentSwept(agentId);
-    const { onExitCallback } = session;
-    cleanupSession(agentId);
-    broadcastAgentExit(agentId, 1, '');
-    // Invoke onExit so the agent registry is cleaned up (prevents memory leak)
-    onExitCallback?.(agentId, 1, '');
+    endSession(agentId, session, { code: 1, buffer: '', killed: false, tail: '' });
   },
 });
 
@@ -517,7 +520,36 @@ function cleanupSession(agentId: string): void {
   renderDiag.forget(agentId);
 }
 
-export async function spawn(agentId: string, cwd: string, binary: string, args: string[] = [], extraEnv?: Record<string, string>, onExit?: (agentId: string, exitCode: number, buffer?: string, killed?: boolean) => void, commandPrefix?: string, managed?: { beforeCreate(): void; onCreated(identity: string): void; onObservedExit(): void }, observeCreated?: (identity: string) => void): Promise<void> {
+/**
+ * End a run: drop its session, run its exit callback and broadcast the exit.
+ * Every removal of an agent's session goes through here (#4354), since the
+ * callback is what saves the resume id and releases the agent. Does nothing
+ * for a session already ended or replaced, so each run ends once.
+ */
+function endSession(agentId: string, session: ManagedSession, exit: { code: number; buffer: string; killed: boolean; tail?: string; replaced?: boolean }): void {
+  if (sessions.get(agentId)?.generation !== session.generation) return;
+  const { onExitCallback } = session;
+  session.onExitCallback = undefined;
+  cleanupSession(agentId);
+  onExitCallback?.(agentId, exit.code, exit.buffer, exit.killed, ...(exit.replaced ? [true] as const : []));
+  broadcastAgentExit(agentId, exit.code, exit.tail);
+}
+
+/** End a run Clubhouse killed without waiting for its process to report an exit. */
+function endKilledSession(agentId: string, session: ManagedSession, { replaced = false } = {}): void {
+  const buffer = getSessionBuffer(session);
+  endSession(agentId, session, { code: 1, buffer, killed: true, tail: plainExitTail(buffer), replaced });
+}
+
+/**
+ * Plain text for the renderer's launch error (#2088); the raw slice can start
+ * mid escape sequence, so strip a wider window first.
+ */
+function plainExitTail(buffer: string): string {
+  return stripTerminalEscapes(buffer.slice(-EXIT_SCAN_CHARS)).slice(-EXIT_TAIL_CHARS);
+}
+
+export async function spawn(agentId: string, cwd: string, binary: string, args: string[] = [], extraEnv?: Record<string, string>, onExit?: AgentExitCallback, commandPrefix?: string, managed?: { beforeCreate(): void; onCreated(identity: string): void; onObservedExit(): void }, observeCreated?: (identity: string) => void): Promise<void> {
   const logRedactor = new LogRedactor(args);
   await validateSpawnCwd(cwd);
 
@@ -525,7 +557,8 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
     if (managed || sessions.get(agentId)?.requireObservedExit) throw tagError(new Error('The previous managed PTY has not exited.'), 'pty_spawn_failed');
     const existing = sessions.get(agentId)!;
     try { existing.process.kill(); } catch {}
-    cleanupSession(agentId);
+    agentRunReplaced(agentId);
+    endKilledSession(agentId, existing, { replaced: true });
   }
 
   const isWin = process.platform === 'win32';
@@ -620,9 +653,7 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
     if (!current || current.generation !== expectedGeneration) return;
 
     const fullBuffer = getSessionBuffer(current);
-    // Plain text for the renderer's launch error (#2088); the raw slice can
-    // start mid escape sequence, so strip a wider window first.
-    const ptyBuffer = stripTerminalEscapes(fullBuffer.slice(-EXIT_SCAN_CHARS)).slice(-EXIT_TAIL_CHARS);
+    const ptyBuffer = plainExitTail(fullBuffer);
     // Register a partial, unsubmitted input too. Binary or oversized input
     // cannot be proven scrubbed, so those runs retain only the output size.
     current.logRedactor.rememberText(stripTerminalEscapes(current.logInput));
@@ -632,14 +663,8 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
       agentId, exitCode, binary: binaryName(binary), ...(failed ? { lastOutput: current.logInputOverflow ? redactLogValue(fullBuffer) : exitTailForDiag(fullBuffer, current.logRedactor) } : {}),
     });
 
-    if (annexEventBus.isActive()) {
-      headlessTerminal.dispose(agentId);
-    }
-    const killed = current.killing;
-    cleanupSession(agentId);
-    onExit?.(agentId, exitCode, fullBuffer, killed);
     // Include last PTY output so the renderer can show diagnostics on early exit
-    broadcastAgentExit(agentId, exitCode, ptyBuffer);
+    endSession(agentId, current, { code: exitCode, buffer: fullBuffer, killed: current.killing, tail: ptyBuffer });
   });
 }
 
@@ -910,13 +935,7 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
         return;
       }
       if (current.requireObservedExit) return;
-      const { onExitCallback } = current;
-      cleanupSession(agentId);
-      broadcastAgentExit(agentId, 1, '');
-      // Invoke onExit so the agent registry is cleaned up (prevents memory leak)
-      onExitCallback?.(agentId, 1, '', true);
-    } else {
-      cleanupSession(agentId);
+      endSession(agentId, current, { code: 1, buffer: '', killed: true, tail: '' });
     }
   }, 9000);
 }
@@ -926,14 +945,10 @@ export function kill(agentId: string): void {
   if (session) {
     if (session.requireObservedExit) { stopCreatedProcessIfCurrent(agentId, processIdentity(agentId)!); return; }
     try { session.process.kill(); } catch { /* dead */ }
-    if (annexEventBus.isActive()) {
-      headlessTerminal.dispose(agentId);
-    }
-    // cleanupSession makes onExit skip this session, so no exit broadcast
-    // follows: end the run here.
     agentKillRequested(agentId, 'other');
     agentRunKilled(agentId, 'sigkill');
-    cleanupSession(agentId);
+    // The process's own exit event finds no session, so the run ends here.
+    endKilledSession(agentId, session);
   }
 }
 
@@ -958,12 +973,11 @@ export function killAll(exitCommand: string = '/exit\r'): Promise<void> {
     setTimeout(() => {
       for (const id of ids) {
         const session = sessions.get(id);
-        if (session) {
-          console.warn(`[pty-manager] killAll: process ${id} did not exit within grace period, sending SIGKILL`);
-          try { session.process.kill(); } catch { /* dead */ }
-          agentRunKilled(id, 'sigkill');
-        }
-        if (!session?.requireObservedExit) cleanupSession(id);
+        if (!session) continue;
+        console.warn(`[pty-manager] killAll: process ${id} did not exit within grace period, sending SIGKILL`);
+        try { session.process.kill(); } catch { /* dead */ }
+        agentRunKilled(id, 'sigkill');
+        if (!session.requireObservedExit) endKilledSession(id, session);
       }
       resolve();
     }, 2000);

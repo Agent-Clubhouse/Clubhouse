@@ -90,7 +90,7 @@ class Lookup {
   private agents = new Map<string, Promise<DurableAgentConfig[]>>();
   private policies = new Map<string, Promise<Map<string, { connectToDispatcher: boolean }>>>();
 
-  constructor(readonly callerId: string, readonly callerProject: string | undefined) {}
+  constructor(readonly callerId: string, readonly callerProject: string | undefined, readonly dispatcher = false) {}
 
   allProjects(): Promise<Project[]> {
     this.projects ??= Promise.resolve().then(() => projectStore.peekProjects()).then((list) => list as Project[], (): Project[] => []);
@@ -203,7 +203,7 @@ export async function resolvedAgentGrantTarget(callerId: string, config: Durable
  * Dispatcher on; for any other agent, one it has a wire to.
  */
 async function isConnected(lookup: Lookup, target: DurableAgentConfig, projectPath: string): Promise<boolean> {
-  if (isDispatcherAgent(lookup.callerId)) return lookup.connectedToDispatcher(target, projectPath);
+  if (lookup.dispatcher || isDispatcherAgent(lookup.callerId)) return lookup.connectedToDispatcher(target, projectPath);
   return bindingManager.getBindingsForAgent(lookup.callerId).some((b) => b.targetKind === 'agent' && b.targetId === target.id);
 }
 
@@ -260,7 +260,7 @@ async function resolveDeclaration(lookup: Lookup, d: ToolGrantDeclaration, args:
   // agent_arg
   if (refs.length === 0) {
     if (from.missing !== 'caller') return null;
-    return [{ kind: 'agent', agentId: lookup.callerId, relations: ['self'], ...(lookup.callerProject && { projectPath: lookup.callerProject }), isDispatcher: isTrackedDispatcher(lookup.callerId) }];
+    return [{ kind: 'agent', agentId: lookup.callerId, relations: ['self'], ...(lookup.callerProject && { projectPath: lookup.callerProject }), isDispatcher: lookup.dispatcher || isTrackedDispatcher(lookup.callerId) }];
   }
   // Each reference on its own: one that matches nothing is left to the tool; one that matches
   // several agents (a shared name) is checked against every one of them.
@@ -274,7 +274,7 @@ async function resolveDeclaration(lookup: Lookup, d: ToolGrantDeclaration, args:
     }
     const candidates = await lookup.candidates(ref, inProject, from.names ?? 'project');
     if (candidates.length === 0 && ref === lookup.callerId && (d.strictTargets || d.allowRemote)) {
-      out.push({ kind: 'agent', agentId: lookup.callerId, relations: ['self'], ...(lookup.callerProject && { projectPath: lookup.callerProject }), isDispatcher: isTrackedDispatcher(lookup.callerId) });
+      out.push({ kind: 'agent', agentId: lookup.callerId, relations: ['self'], ...(lookup.callerProject && { projectPath: lookup.callerProject }), isDispatcher: lookup.dispatcher || isTrackedDispatcher(lookup.callerId) });
       continue;
     }
     if (candidates.length === 0 && (d.strictTargets || d.allowRemote)) out.push({ kind: 'agent', relations: [] });
@@ -292,12 +292,12 @@ let projectLinkTargetResolver: ProjectLinkTargetResolver | undefined;
 export function setProjectLinkTargetResolver(resolver: ProjectLinkTargetResolver): void { projectLinkTargetResolver = resolver; }
 
 /** Resolve every argument-target declaration of a call. Empty when the tool has none. */
-export async function resolveArgTargets(callerId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, resolved: ArgTargets = new Map()): Promise<ArgTargets> {
+export async function resolveArgTargets(callerId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, resolved: ArgTargets = new Map(), savedDispatcher?: { projectPath: string }): Promise<ArgTargets> {
   const out: ArgTargets = new Map(resolved);
   if (!grant) return out;
   const declarations = toolGrantDeclarations(grant).filter((d) => d.target === 'handoff_peer' || (d.target === 'agent_arg' || d.target === 'project_arg' || d.target === 'group_project_arg') && d.from);
   if (declarations.length === 0) return out;
-  const lookup = new Lookup(callerId, agentRegistry.get(callerId)?.projectPath);
+  const lookup = new Lookup(callerId, savedDispatcher?.projectPath ?? agentRegistry.get(callerId)?.projectPath, !!savedDispatcher);
   for (const d of declarations) {
     if (out.has(d)) continue;
     try {

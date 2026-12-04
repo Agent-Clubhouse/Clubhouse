@@ -433,9 +433,16 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async pump(session: ChatDriverSession): Promise<void> {
+    // How the driver says its CLI ended. The runtime writes the one
+    // session_ended itself, from this, when the stream finishes (#4357).
+    let reported: ChatEventDataMap['session_ended'] | undefined;
     try {
       for await (const draft of session.events) {
         if (this.session !== session) break;
+        if (draft.type === 'session_ended') {
+          reported = draft.data;
+          continue;
+        }
         if (this.isEchoedAnswer(draft)) continue;
         await this.observe(draft);
         if (this.session !== session) break;
@@ -454,9 +461,11 @@ export class ChatAgentRuntime implements AgentRuntime {
       }
     }
     // The stream ends when the CLI process exits. A replaced session (clearContext) is not an end.
+    // A crash (the driver's 'error') ends as one, with the CLI's exit code.
     if (this.session === session && !this.ended) {
       this.session = undefined;
-      await this.end('process_exit', 0);
+      const crashed = reported?.reason === 'error';
+      await this.end(crashed ? 'error' : 'process_exit', crashed ? reported?.exitCode : reported?.exitCode ?? 0, reported?.message);
     }
   }
 
@@ -647,7 +656,12 @@ export class ChatAgentRuntime implements AgentRuntime {
     question.routedTo = route;
   }
 
-  private async end(reason: SessionEndReason, exitCode: number, message?: string): Promise<void> {
+  /**
+   * End the session. `exitCode` is the CLI's, when known. A crash whose code
+   * isn't known (killed by a signal) is written without one and reported to
+   * listeners as 1, so it never reads as a clean exit.
+   */
+  private async end(reason: SessionEndReason, exitCode: number | undefined, message?: string): Promise<void> {
     if (this.ended) return;
     this.ended = true;
     this.detailsRecorder = undefined;
@@ -663,11 +677,12 @@ export class ChatAgentRuntime implements AgentRuntime {
     // Drivers that never echo leave their keys behind; nothing can echo after the end.
     this.answeredHere.clear();
     this.closedInFlight.clear();
-    await this.emit({ type: 'session_ended', data: { reason, exitCode, ...(message ? { message } : {}) } });
+    await this.emit({ type: 'session_ended', data: { reason, ...(exitCode !== undefined && { exitCode }), ...(message ? { message } : {}) } });
     await this.setState('sleeping');
     await this.emitChain;
-    for (const listener of this.exitListeners) listener({ reason, exitCode });
-    this.opts.onEnded?.(reason, exitCode);
+    const code = exitCode ?? (reason === 'error' ? 1 : 0);
+    for (const listener of this.exitListeners) listener({ reason, exitCode: code });
+    this.opts.onEnded?.(reason, code);
   }
 
   // ── AgentRuntime ───────────────────────────────────────────────────────
