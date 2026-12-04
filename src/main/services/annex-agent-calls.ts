@@ -48,7 +48,7 @@ import {
 } from './annex-delivery-store';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus, AuthenticatedAnnexOrigin } from '../../shared/annex-delivery';
 import {
-  getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged, putConnectionDirection,
+  connectionAuthority, connectionDirectionActive, getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged, putConnectionDirection,
 } from './connection-grants-store';
 import type { GroupCallAdmission, GroupCallReceiver } from './annex-group-agent-calls';
 import type { WakeGrantAdmission, WakeGrantReceiver } from './annex-agent-wake-grants';
@@ -162,9 +162,9 @@ function receiveWakeAdmission(machine: string, agentId: string, targetId: string
   const needsMessage = args.message !== undefined && args.message !== null;
   const from: ConnectionEnd = { agentId, machineId: machine };
   const to: ConnectionEnd = { agentId: targetId };
-  const direction = deliveryHash(getConnectionDirection(from, to));
+  const direction = deliveryHash(connectionAuthority(from, to));
   return { targetId, tool: WAKE_TOOL, argsHash: deliveryHash(args), current: () => !!originalTrust && trust() === originalTrust && publication.current()
-    && direction === deliveryHash(getConnectionDirection(from, to))
+    && direction === deliveryHash(connectionAuthority(from, to))
     && directPermission(machine, agentId, targetId, WAKE_TOOL, true)
     && (!needsMessage || directPermission(machine, agentId, targetId, 'send_message', true)) };
 }
@@ -423,7 +423,7 @@ export async function checkHeldMessageForPeer(machine: string, raw: unknown, cur
   if (!item || item.heldCancellation || item.heldApprovalSpent) return false;
   if (deliveryHash(query.epoch) !== deliveryHash(outgoingEpoch(machine))) { await revokeHeldSender(item); return false; }
   if (Date.parse(item.body.heldMessage!.issuedAt) + HELD_MESSAGE_TTL_MS <= Date.now()) { await revokeHeldSender(item, 'held_message_expired'); return false; }
-  const directionHash = deliveryHash(getConnectionDirection({ agentId: query.callerId }, { agentId: query.targetId, machineId: machine }));
+  const directionHash = deliveryHash(connectionAuthority({ agentId: query.callerId }, { agentId: query.targetId, machineId: machine }));
   const revision = getAgentGrantRevision(query.callerId);
   let allowed: DeliveryAuthorization;
   try { allowed = await owner(item); current(); }
@@ -440,7 +440,7 @@ export async function checkHeldMessageForPeer(machine: string, raw: unknown, cur
     current(); const saved = store.get().outbox.find(value => value.id === item.id);
     if (generation !== lifecycle || store !== deliveries || owner !== authorizeQueuedCall || revision !== getAgentGrantRevision(query.callerId)
       || !directMember(machine) || deliveryHash(query.epoch) !== deliveryHash(outgoingEpoch(machine)) || !saved || saved.heldCancellation || payloadHash(saved.body) !== query.payloadHash
-      || !senderCurrent(saved) || directionHash !== deliveryHash(getConnectionDirection({ agentId: query.callerId }, { agentId: query.targetId, machineId: machine }))
+      || !senderCurrent(saved) || directionHash !== deliveryHash(connectionAuthority({ agentId: query.callerId }, { agentId: query.targetId, machineId: machine }))
       || item.heldApprovalReceipt && (Date.parse(item.heldApprovalReceipt.expiresAt) <= Date.now() || !saved.heldSender || item.heldApprovalReceipt.senderPolicyHash !== heldMessageSavedPolicyHash(saved.heldSender.projectPath, query.callerId))) throw new Error('held_message_authority_retired');
   };
   if (!permitted) { await revokeHeldSender(item); return false; }
@@ -527,7 +527,7 @@ function createHeldQueue(recipient: HeldMessageRecipient): HeldAgentDeliveryQueu
       const process = runtime?.kind === 'pty' ? heldPtyManager.processIdentity(held.body.to) : undefined;
       const inputReady = recipient.ready(held.body.to);
       const scope = { bound: inputReady && !!owner?.connected(held.machine), connection: owner?.connectionGeneration?.(held.machine), check: () => {
-        const epoch = outgoingEpoch(held.machine), direction = getConnectionDirection({ agentId: held.body.from.agentId, machineId: held.machine }, { agentId: held.body.to });
+        const epoch = outgoingEpoch(held.machine), direction = connectionAuthority({ agentId: held.body.from.agentId, machineId: held.machine }, { agentId: held.body.to });
         if (generation !== lifecycle || owner !== transport || store !== deliveries || recipient !== heldRecipient || !pairing.current() || !directMember(held.machine)
           || !recipient.current(held.body.to, held.target, inputReady)
           || held.body.epoch?.sender !== epoch.receiver || held.body.epoch?.receiver !== epoch.sender || deliveryHash(direction) !== held.authorityHash
@@ -609,7 +609,7 @@ function directClaimCurrent(claim: DirectCallProvenance | undefined, now: number
 function directPermission(machine: string, caller: string, target: string, tool: string, incoming: boolean): boolean {
   const from: ConnectionEnd = incoming ? { agentId: caller, machineId: machine } : { agentId: caller };
   const to: ConnectionEnd = incoming ? { agentId: target } : { agentId: target, machineId: machine };
-  const direction = getConnectionDirection(from, to);
+  const direction = connectionAuthority(from, to);
   // A retained claim does not confer a link or permission. Unrepresented
   // Dispatcher policy cannot be inferred from its earlier successful call.
   if (!direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return false;
@@ -1062,6 +1062,9 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     authorize = () => !!originalTrust && trust() === originalTrust && check();
   }
   if (!isNetworkComputer(machine)) return text(`${machineName} is not in this computer's Annex Network, so its agents can't be reached from here.`, true);
+  // A connection made under an earlier pairing with that computer sends nothing until the person turns it back on here.
+  const saved = federationDirection({ agentId: callerId }, { agentId: to, machineId: machine }) ? undefined : getConnectionDirection({ agentId: callerId }, { agentId: to, machineId: machine });
+  if (saved && !connectionDirectionActive(saved)) return text(`This connection was made before ${machineName} was removed or paired again, so it is off. Turn it back on in the Connections card.`, true);
   if (context !== undefined && !validContext(context)) return text('The trusted Annex causal context is invalid.', true);
   args = structuredClone(args);
   if (context) context = structuredClone(context);
@@ -1203,12 +1206,12 @@ export async function forwardWakeAgentCall(callerId: string, targetId: string, t
       if (sourceWakeCalls.size >= WAKE_CALL_LIMIT) return failure('wake_call_capacity');
       const publication = captureControllerPublication(machine), pairing = wakePairings.capture(machine);
       const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash([annexPeers.trustOf(peer), peer.kind]); };
-      const originalTrust = trust(), connectionGeneration = owner.connectionGeneration?.(machine), direction = deliveryHash(getConnectionDirection({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }));
+      const originalTrust = trust(), connectionGeneration = owner.connectionGeneration?.(machine), direction = deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }));
       const originalCurrent = options.current;
       const current = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle
         && publication.current() && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine)
         && owner.connectionGeneration?.(machine) === connectionGeneration
-        && direction === deliveryHash(getConnectionDirection({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }))
+        && direction === deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }))
         && originalCurrent();
       if (!directEpoch(publication.epoch) || !current()) return failure('authorization_changed');
       held = { callId, callerId, targetId, argsHash: deliveryHash(args), issuedAt: new Date().toISOString(), current,
@@ -1299,7 +1302,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
     if (!self || !directEpoch(body.epoch)) return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'pairing_unverified' }), true);
     const from: ConnectionEnd = { agentId: body.from.agentId };
     const to: ConnectionEnd = { agentId: body.to, machineId: machine };
-    const direction = deliveryHash(getConnectionDirection(from, to));
+    const direction = deliveryHash(connectionAuthority(from, to));
     const createdAt = new Date().toISOString();
     const directCall: DirectCallProvenance = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: body.to, tool: body.tool,
       epoch: { ...body.epoch }, createdAt };
@@ -1330,7 +1333,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
     // under a replacement pairing, service, or connection permission.
     if (generation !== lifecycle || store !== deliveries || owner !== transport || self !== selfFingerprint() || !owner?.connected(machine)
       || !directMember(machine) || deliveryHash(body.epoch) !== deliveryHash(outgoingEpoch(machine))
-      || direction !== deliveryHash(getConnectionDirection(from, to)) || !allowed()) {
+      || direction !== deliveryHash(connectionAuthority(from, to)) || !allowed()) {
       return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
     }
   }
@@ -2143,7 +2146,7 @@ async function receiveHeldMessage(machine: string, body: AgentCallBody, authorit
   const queue = heldQueue, recipient = heldRecipient, store = deliveries, generation = lifecycle;
   const refuse = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This held message is unavailable or no longer authorized. Nothing was delivered.' });
   if (!queue || !recipient || !authority?.key || !body.heldMessage || !directEpoch(body.epoch)) return refuse('held_message_unavailable');
-  const epoch = outgoingEpoch(machine), direction = getConnectionDirection({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to });
+  const epoch = outgoingEpoch(machine), direction = connectionAuthority({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to });
   const originalDirection = deliveryHash(direction), key = `${machine}/${deliveryHash(epoch)}/${body.callId}`;
   let admittedTarget: import('./annex-held-recipient').HeldMessageTarget | undefined;
   const current = () => {
@@ -2151,7 +2154,7 @@ async function receiveHeldMessage(machine: string, body: AgentCallBody, authorit
     if (generation !== lifecycle || queue !== heldQueue || recipient !== heldRecipient || store !== deliveries || !directMember(machine)
       || deliveryHash(epoch) !== deliveryHash(outgoingEpoch(machine))
       || admittedTarget && !recipient.current(body.to, admittedTarget)
-      || originalDirection !== deliveryHash(getConnectionDirection({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to }))) throw new Error('held_message_authority_retired');
+      || originalDirection !== deliveryHash(connectionAuthority({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to }))) throw new Error('held_message_authority_retired');
   };
   try {
     current();
@@ -2393,7 +2396,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
     }
     if (!configReader) return { status: 404, error: 'unavailable', message: 'Configuration reads are not available on this computer.' };
     const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
-    const direction = getConnectionDirection(from, { agentId: to.agentId });
+    const direction = connectionAuthority(from, { agentId: to.agentId });
     const connected = !!(direction?.link || direction?.cardLink || activeAgentLinks(direction).length);
     if (!connected && !configReader.isDispatcher(machine, body.from.agentId)) return { status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
     if (direction?.disabledTools.includes(body.tool)) return { status: 403, error: 'tool_denied', message: 'Configuration reads are off on this connection.' };
@@ -2406,7 +2409,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
   if (!(dispatcher ? DISPATCHER_CALL_TOOLS : AGENT_CALL_TOOLS).has(body.tool)) return { status: 403, error: 'tool_not_allowed', message: `${body.tool} can't be used from another computer for that target.` };
   if (dispatcher && !dispatcher.isAvailable(to.agentId)) return { status: 403, error: 'dispatcher_off', message: 'That computer\'s Dispatcher is off. A person turns it on there. Nothing ran.' };
   const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
-  const direction = getConnectionDirection(from, { agentId: to.agentId });
+  const direction = connectionAuthority(from, { agentId: to.agentId });
   // The same answer whether or not the agent exists, as for local wires.
   if (!dispatcher && !direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return { status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
   if (!dispatcher && direction?.disabledTools.includes(body.tool)) return { status: 403, error: 'tool_denied', message: `${body.tool} is turned off on this connection.` };
@@ -2475,7 +2478,7 @@ export async function receiveAgentCall(senderMachine: string, raw: unknown, now 
     }
     // Both the description lookup and the durable claim yielded: revocation
     // during either must stop the side effect, even for an in-flight call.
-    const current = getConnectionDirection(from, { agentId: to.agentId });
+    const current = connectionAuthority(from, { agentId: to.agentId });
     let result: AgentToolRunResult;
     if (generation !== lifecycle || !isNetworkComputer(machine) || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))
       || admission && !admission.current()
@@ -2649,7 +2652,8 @@ export function syncDirectionsWith(machine: string): Promise<boolean> {
 
 /** This machine's directions with `machine`, as sent: the most recent first, at most one request's worth. */
 async function shareFor(machine: string, self: string): Promise<WireDirection[]> {
-  const share = listDirections().filter((d) => peersFor(d, self).includes(machine))
+  // A direction made under an earlier pairing with that computer stays here, unsent, until the person turns it back on.
+  const share = listDirections().filter((d) => peersFor(d, self).includes(machine) && connectionDirectionActive(d))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   return Promise.all(share.slice(0, DIRECTIONS_PER_REQUEST).map((d) => toWire(d, self)));
 }

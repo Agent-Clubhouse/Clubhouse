@@ -115,4 +115,33 @@ describe('connections with agents on other computers (#3064)', () => {
     const { container } = render(<RemoteConnections agent={agent} grants={[]} onChanged={vi.fn()} />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  it('marks a connection made under an ended pairing as off, and only the button turns it back on', async () => {
+    const reenable = vi.fn().mockResolvedValue(undefined);
+    const changed = vi.fn();
+    Object.assign(window.clubhouse.mcpBinding, { reenableAcrossMachines: reenable });
+    const off = { ...dir({ agentId: 'a' }, { agentId: 'z', machineId: NET }), inactive: true as const };
+    expect(remoteConnections([off], 'a')).toEqual([{ address: `z@${NET}`, agentId: 'z', machine: NET, direction: 'to', inactive: true }]);
+    render(<RemoteConnections agent={agent} grants={[off]} onChanged={changed} />);
+    expect(screen.getByTestId('remote-connection-off')).toHaveTextContent('Off since Studio was removed or paired again');
+    expect(reenable).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('remote-connection-reenable'));
+    await waitFor(() => expect(reenable).toHaveBeenCalledWith('a', `z@${NET}`));
+    await waitFor(() => expect(changed).toHaveBeenCalled());
+  });
+
+  it('says so when a connection cannot be turned back on', async () => {
+    Object.assign(window.clubhouse.mcpBinding, { reenableAcrossMachines: vi.fn().mockRejectedValue(new Error('pairing_not_current')) });
+    const changed = vi.fn();
+    render(<RemoteConnections agent={agent} grants={[{ ...dir({ agentId: 'a' }, { agentId: 'z', machineId: NET }), inactive: true }]} onChanged={changed} />);
+    fireEvent.click(screen.getByTestId('remote-connection-reenable'));
+    expect(await screen.findByTestId('remote-connection-reenable-error')).toHaveTextContent('Studio must be paired with this computer first');
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('shows no off marker or button for an active connection', () => {
+    render(<RemoteConnections agent={agent} grants={[dir({ agentId: 'a' }, { agentId: 'z', machineId: NET })]} onChanged={vi.fn()} />);
+    expect(screen.queryByTestId('remote-connection-off')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('remote-connection-reenable')).not.toBeInTheDocument();
+  });
 });

@@ -597,7 +597,7 @@ function setupAgentHelperTemplateFixture() {
 }
 
 import * as pairingMembership from './annex-network-membership';
-import { savedPairingIncarnation } from './annex-pairing-incarnation';
+import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { performance as pairingPerformance } from 'node:perf_hooks';
 
 const hostPickFixture = vi.hoisted(() => ({
@@ -1983,6 +1983,28 @@ describe('annex-server', () => {
       });
       expect((await request(port, 'DELETE', '/api/v1/mobile/pairing')).status).toBe(200);
     });
+    it('a session-only phone socket is not tagged with its saved shadow pairing: re-pairing the shadow leaves the phone connected', async () => {
+      const { port } = await startAndPair();
+      let saved = freshSavedPairing({ ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'saved-shadow' });
+      const first = saved;
+      vi.mocked(annexPeers.getPeer).mockImplementation(fp => fp === TEST_CONTROLLER.fingerprint ? saved : undefined);
+      vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(saved.fingerprint);
+      vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('inert presented certificate'));
+      const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+      expect((await request(port, 'POST', '/pair', { publicKey, pin: annexServer.getStatus().pin, icon: 'phone', pairingMode: 'session' })).status).toBe(200);
+      const session = annexServer.sessionOnlyPeers()[0];
+      const phone = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+      annexServer._testing.registerPeerSocket(phone as never, session.fingerprint, session.tlsCertificateFingerprint ?? 'pin');
+      annexServer._testing.wss!.clients.add(phone as never);
+      const before = annexServer._testing.socketStillPaired(phone as never);
+      // The saved shadow is paired again: its old incarnation ends.
+      saved = freshSavedPairing({ ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'saved-shadow' });
+      annexServer.endConnectionsOfEndedPairing(TEST_CONTROLLER.fingerprint, savedPairingIncarnation(first)!);
+      expect(phone.close).not.toHaveBeenCalled();
+      expect(annexServer._testing.socketStillPaired(phone as never)).toBe(before);
+      annexServer._testing.wss!.clients.delete(phone as never);
+    });
+
     it('removes only the effective session when the same identity has a saved shadow pairing', async () => {
       const { port } = await startAndPair();
       const saved = { ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'saved-shadow' };
@@ -5573,6 +5595,26 @@ describe('annex-server', () => {
           await vi.waitFor(() => expect(rendererSyncs()).toHaveLength(1));
         });
 
+        it('the same certificate paired again while the stop and the spawn await: neither acts', async () => {
+          await startAndPair();
+          let row = freshSavedPairing({ ...TEST_CONTROLLER });
+          vi.mocked(annexPeers.getPeer).mockImplementation((fp: string) => (fp === TEST_CONTROLLER.fingerprint ? row : undefined) as never);
+          const ws = await connect();
+          const services = modelServices();
+          vi.mocked(ptyManagerModule.getShellCwd).mockImplementation((id) => (id === 'k1' ? '/project' : undefined));
+          vi.mocked(agentIdModule.generateQuickAgentId).mockReturnValue('quick-fenced-repair');
+          ws.emit('message', JSON.stringify({ type: 'agent:kill', payload: { agentId: 'k1' } }));
+          ws.emit('message', JSON.stringify({ type: 'agent:spawn', payload: { projectId: 'p', prompt: 'hi' } }));
+          await vi.waitFor(() => expect(agentSystem.killAgent).toHaveBeenCalled());
+          await vi.waitFor(() => expect(agentSystem.spawnAgent).toHaveBeenCalled());
+          row = freshSavedPairing({ ...TEST_CONTROLLER }); // same fingerprint, same certificate, a new saved pairing
+          services.releaseKill();
+          services.releaseSpawn();
+          await vi.waitFor(() => expect(sent(ws).filter((f) => f.type === 'error').length).toBeGreaterThanOrEqual(2));
+          expect(services.acted).toEqual([]);
+          agentRegistry.untrack('quick-fenced-repair');
+        });
+
         it('a direct controller that only disconnected: the stop and the spawn still complete, as before', async () => {
           await startAndPair();
           const ws = await connect();
@@ -8900,6 +8942,29 @@ describe('annex-server', () => {
       peers.set(phone.fingerprint, pinned(phone));
       ws.readyState = 2; // CLOSING
       expect(annexServer._testing.socketStillPaired(ws as never)).toBe(false);
+    });
+
+    it('stops acting on sockets admitted under a saved pairing once the same device is paired again, and closes only those', async () => {
+      await startServer();
+      const peer = device();
+      const first = freshSavedPairing(pinned(peer));
+      peers.set(peer.fingerprint, first);
+      const socket = () => Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+      const old = socket();
+      annexServer._testing.registerPeerSocket(old as never, peer.fingerprint, peer.certFingerprint);
+      annexServer._testing.wss!.clients.add(old as never);
+      expect(annexServer._testing.socketStillPaired(old as never)).toBe(true);
+      // The same device and certificate, paired again: a new saved pairing.
+      peers.set(peer.fingerprint, freshSavedPairing(pinned(peer)));
+      expect(annexServer._testing.socketStillPaired(old as never)).toBe(false);
+      const fresh = socket();
+      annexServer._testing.registerPeerSocket(fresh as never, peer.fingerprint, peer.certFingerprint);
+      annexServer._testing.wss!.clients.add(fresh as never);
+      expect(annexServer._testing.socketStillPaired(fresh as never)).toBe(true);
+      annexServer.endConnectionsOfEndedPairing(peer.fingerprint, savedPairingIncarnation(first)!);
+      expect(old.close).toHaveBeenCalledWith(annexServer.PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+      expect(fresh.close).not.toHaveBeenCalled();
+      expect(annexServer._testing.socketStillPaired(fresh as never)).toBe(true);
     });
 
     it('accepts a pinned client certificate past its end date: the pin is the trust decision', async () => {
@@ -17399,5 +17464,37 @@ describe('PHONE-14 host handoff command dispatch', () => {
       type: 'handoff.cancel', agentId: 'sender', id: '17551191-93a4-4c8b-82d2-22629701d891' },
     () => { throw new Error('revoked'); }, 'paired-phone')).rejects.toThrow('revoked');
     expect(vi.mocked(runMobileHandoff).mock.calls.length).toBe(calls);
+  });
+});
+
+describe('a saved pairing that ended', () => {
+  const FP = 'ended-pairing-peer';
+  const spies: Array<{ mockRestore(): void }> = [];
+  const spy = <T extends object>(target: T, name: keyof T & string) => { const value = vi.spyOn(target as never, name as never); spies.push(value); return value; };
+  afterEach(() => { for (const value of spies.splice(0)) value.mockRestore(); vi.mocked(annexPeers.getPeer).mockReturnValue(null as never); });
+
+  it('with no pairing left, cuts control both ways as revoked and closes its channel', () => {
+    const control = spy(annexControl, 'closeFor');
+    const channel = spy(networkChannel, 'closeFor');
+    vi.mocked(annexPeers.getPeer).mockReturnValue(null as never);
+    annexServer.endConnectionsOfEndedPairing(FP, 'a'.repeat(32));
+    expect(control).toHaveBeenCalledWith(FP, 'both', true);
+    expect(channel).toHaveBeenCalledWith(FP);
+  });
+
+  it('paired again, closes only what it opened here under the ended pairing, never the new pairing\'s outgoing connection', () => {
+    const control = spy(annexControl, 'closeFor');
+    const channel = spy(networkChannel, 'closeFor');
+    vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'member' } as never);
+    annexServer.endConnectionsOfEndedPairing(FP, 'a'.repeat(32));
+    expect(control.mock.calls).toEqual([[FP, 'in', true]]);
+    expect(channel).not.toHaveBeenCalled();
+  });
+
+  it('a row that had no saved pairing gaining one ends nothing that was admitted', () => {
+    const control = spy(annexControl, 'closeFor');
+    vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'member' } as never);
+    annexServer.endConnectionsOfEndedPairing(FP, '');
+    expect(control).not.toHaveBeenCalled();
   });
 });

@@ -11,7 +11,7 @@ import { parseHandoff, transitionHandoff, type Handoff } from '../../shared/hand
 import type { HandoffOffer } from '../../shared/handoffs';
 const state = vi.hoisted(() => ({
   dir: '', machine: Array(16).fill('ab').join(':'), peer: Array(16).fill('cd').join(':'),
-  allowed: true, connected: true, online: true, member: true, accepting: true, running: true, ask: false, manifestAvailable: true, matchingProject: true,
+  allowed: true, connected: true, inactive: false, online: true, member: true, accepting: true, running: true, ask: false, manifestAvailable: true, matchingProject: true,
   reverseReady: false, revision: 1, snapshot: true, server: true,
   grantRevision: 0, generation: 0,
   lookup: undefined as (() => Promise<void>) | undefined,
@@ -62,11 +62,11 @@ vi.mock('./agent-grants-service', () => { const read = async () => {
   await state.lookup?.();
   return state.allowed ? [{ action: 'handoff.offer', target: { kind: 'any' }, mode: state.ask ? 'ask' : 'allow' }, { action: 'handoff.accept', target: { kind: 'any' }, mode: 'allow' }, { action: 'agent.wake', target: { kind: 'any' }, mode: 'allow' }, { action: 'agent.message', target: { kind: 'any' }, mode: 'allow' }] : [];
 }; return { effectiveAgentGrants: read, effectiveAgentGrantsForInspection: read }; });
-vi.mock('./connection-grants-store', () => ({
+vi.mock('./connection-grants-store', () => { const m = {
   listConnectionDirectionsForInspection: (agentId: string) => state.connected || agentId === 'dispatcher' ? [{ from: { agentId }, to: { agentId: agentId === 'sender' ? 'receiver' : 'sender' }, link: true, disabledTools: [], enabledTools: ['wake_agent'] }] : [],
   onConnectionGrantsChanged: (listener: () => void) => { state.connectionListeners.add(listener); return () => { state.unsubscribed('connection'); state.connectionListeners.delete(listener); }; },
   localConnectionWakeOn: () => true, getConnectionDirection: (from: { agentId: string }): { link: boolean; disabledTools: string[]; enabledTools: string[] } | undefined => state.connected || from.agentId === 'dispatcher' ? { link: true, disabledTools: [], enabledTools: ['wake_agent'] } : undefined,
-}));
+}; return { ...m, connectionAuthority: (from: { agentId: string }) => state.inactive ? { inactive: true, disabledTools: ['send_message'], enabledTools: [] } : m.getConnectionDirection(from) }; });
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: {
   onChange: (listener: (id: string) => void) => { state.bindingListeners.add(listener); return () => { state.unsubscribed('binding'); state.bindingListeners.delete(listener); }; },
   getAllBindings: () => state.bindings, getBindingsForAgent: () => state.bindings,
@@ -101,7 +101,7 @@ function acceptedCopy(record: Handoff): Handoff {
 beforeEach(() => {
   state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-host-'));
   state.allowed = state.connected = state.online = state.member = state.accepting = state.running = true;
-  state.ask = false; state.manifestAvailable = state.matchingProject = true;
+  state.ask = state.inactive = false; state.manifestAvailable = state.matchingProject = true;
   state.reverseReady = false; state.revision = 1; state.snapshot = state.server = true;
   state.grantRevision = state.generation = 0; state.lookup = state.projectLookup = state.beforeOperation = undefined;
   state.connectionListeners.clear(); state.bindingListeners.clear(); state.bindings = [];
@@ -476,6 +476,18 @@ it.each([false, true])('preserves old no-control behavior and the existing direc
   expect(state.post).toHaveBeenCalledTimes(direct ? 1 : 0);
   expect(active.commands.isUndelivered(record.id)).toBe(!direct);
   expect(active.reverseSyncs.size).toBe(0); expect(state.connectionListeners.size).toBe(0);
+});
+
+it('an inactive saved connection vetoes the wire fallback: no handoff over it', async () => {
+  state.connected = false;
+  state.bindings = [{ targetKind: 'agent', targetId: `receiver@${state.peer}`, enabledTools: [], disabledTools: [] }];
+  const active = handoffHost();
+  // Control: with no saved direction at all, the wire alone is the connection.
+  expect(await resolveHandoffGrantTarget('sender', { to: `receiver@${state.peer}` })).toMatchObject({ relations: ['connected'] });
+  state.inactive = true;
+  await expect(resolveHandoffGrantTarget('sender', { to: `receiver@${state.peer}` })).rejects.toThrow('needs an existing connection');
+  await expect(active.coordinator.offer({ ...offer(), to: { machine: state.peer, agentId: 'receiver' } }, localHandoffAgent('sender'))).rejects.toThrow();
+  expect(state.post).not.toHaveBeenCalled();
 });
 
 it.each(['grant-revision', 'configuration', 'connection-notification', 'binding-membership', 'binding-permissions', 'epoch', 'readiness', 'membership', 'direct-promotion', 'host-instance'] as const)(

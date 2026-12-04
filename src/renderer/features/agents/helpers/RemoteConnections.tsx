@@ -53,6 +53,15 @@ export function RemoteConnections({ agent, grants, onChanged, openAddress }: {
     bound: true,
     sources: [...(d.link ? [{ kind: 'user_link' as const, sourceId: 'network-connections' }] : []), ...(d.cardLink ? [{ kind: 'card_link' as const, sourceId: 'connections-card' }] : []), ...(activeAgentLinks(d).length ? [{ kind: 'tool_link' as const, sourceId: 'network-agent-connections', makers: activeAgentLinks(d) }] : [])],
   })) : [];
+  const [reenabling, setReenabling] = useState<string | null>(null);
+  const [reenableError, setReenableError] = useState<string | null>(null);
+  const turnBackOn = (row: RemoteConnection) => {
+    setReenabling(row.address); setReenableError(null);
+    void window.clubhouse.mcpBinding.reenableAcrossMachines(agent.id, row.address).then(
+      () => { setReenabling(null); onChanged(); },
+      () => { setReenabling(null); setReenableError(`${nameOf(row)} couldn't be turned back on. ${machineName(row.machine)} must be paired with this computer first.`); },
+    );
+  };
   if (rows.length === 0 && !managed) return null;
 
   return (
@@ -66,7 +75,13 @@ export function RemoteConnections({ agent, grants, onChanged, openAddress }: {
                 <span className="text-[12.5px] text-ctp-text truncate">{nameOf(r)}</span>
                 <span className="text-xs text-ctp-overlay1 whitespace-nowrap">on {machineName(r.machine)}, {META[r.direction]}</span>
                 {rowDirections(r).flatMap((d) => activeAgentLinks(d)).filter((maker, index, all) => all.findIndex((other) => other.agentId === maker.agentId && other.machineId === maker.machineId) === index).map((maker) => <span key={`${maker.agentId}@${maker.machineId}`} className="text-xs text-ctp-overlay1">Made by {maker.name || maker.agentId} on {machineName(maker.machineId)}</span>)}
+                {r.inactive && <span className="text-xs text-ctp-overlay1 whitespace-nowrap" data-testid="remote-connection-off">Off since {machineName(r.machine)} was removed or paired again</span>}
                 <span className="ml-auto flex items-center gap-2.5">
+                  {r.inactive && (
+                    <button type="button" disabled={reenabling === r.address} onClick={() => turnBackOn(r)} className="text-xs text-ctp-overlay1 hover:text-ctp-text cursor-pointer disabled:cursor-default" data-testid="remote-connection-reenable">
+                      Turn back on
+                    </button>
+                  )}
                   <button type="button" onClick={() => setManaging(managing === r.address ? null : r.address)} className="text-xs text-ctp-overlay1 hover:text-ctp-text cursor-pointer" data-testid="remote-connection-manage">
                     Edit
                   </button>
@@ -76,6 +91,7 @@ export function RemoteConnections({ agent, grants, onChanged, openAddress }: {
           ))}
         </ul>
       )}
+      {reenableError && <div className="ml-[22px] pl-3 pt-1 text-xs text-ctp-red" role="alert" data-testid="remote-connection-reenable-error">{reenableError}</div>}
       {managed && <ConnectionSourcesDialog agentId={agent.id} otherId={managed.address} agentName={agent.name} otherName={nameOf(managed)} targetKind="agent"
         grants={grants} pairs={pairs} remote={{ agentId: agent.id, address: managed.address }} onClose={() => setManaging(null)} onRemoved={onChanged} />}
     </div>

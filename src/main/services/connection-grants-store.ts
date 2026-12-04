@@ -37,6 +37,8 @@ import {
 import { createSettingsStore, peekStoredSettingsSync, type SettingsCommitPrecondition } from './settings-store';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { appLog } from './log-service';
+import { bindCreatedRecords, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
+import { currentSettingsOrigin } from './settings-audit';
 
 export const CONNECTION_GRANTS_VERSION = 1;
 
@@ -62,6 +64,90 @@ const store = createSettingsStore<ConnectionGrantsFile>(
   { atomic: true, rollBackFailedSaves: true, skipUnchangedUpdates: true, audit: { key: 'connection_grants' } },
 );
 
+/** The other computers a direction is with: the pairings its authority is bound to. */
+const directionPeers = (d: Pick<ConnectionDirection, 'from' | 'to'>) => remotePeers([d.from.machineId, d.to.machineId]);
+
+function rawDirections(file: ConnectionGrantsFile | undefined): ConnectionDirection[] {
+  return (Array.isArray(file?.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
+}
+
+/**
+ * Every write goes through here. A direction with another computer that this
+ * write creates is bound to the pairing with it now, before the file is saved;
+ * if that can't be recorded, the write fails and nothing is created.
+ */
+function update(fn: (file: ConnectionGrantsFile) => ConnectionGrantsFile, precondition?: SettingsCommitPrecondition): Promise<ConnectionGrantsFile> {
+  return store.update((file) => {
+    const next = fn(file);
+    if (next === file) return next;
+    const before = new Set(rawDirections(file).map((d) => directionKey(d.from, d.to)));
+    bindCreatedRecords('connection', rawDirections(next).filter((d) => !before.has(directionKey(d.from, d.to)))
+      .map((d) => ({ key: directionKey(d.from, d.to), peers: directionPeers(d) })));
+    return next;
+  }, precondition);
+}
+
+/** Whether a direction may act: always, between agents here; else only under the pairing it was made under. */
+export function connectionDirectionActive(d: Pick<ConnectionDirection, 'from' | 'to'>): boolean {
+  const peers = directionPeers(d);
+  return peers.length === 0 || recordActive('connection', directionKey(d.from, d.to), peers);
+}
+
+/** Every tool a direction could offer, all off: what an inactive direction allows. */
+const ALL_SWITCHES_OFF = [...new Set(CONNECTION_SWITCHES.map((s) => s.tool))];
+
+/**
+ * The direction as authority: as saved while it is active; inactive, with no
+ * source and every switch off, so no call, wake or share is admitted by it.
+ * Displays read {@link getConnectionDirection}, which keeps the saved contents.
+ */
+export function connectionAuthority(from: AgentAddress, to: AgentAddress): ConnectionDirection | undefined {
+  const direction = getConnectionDirection(from, to);
+  if (!direction || federationDirection(from, to) || connectionDirectionActive(direction)) return direction;
+  return { from: direction.from, to: direction.to, disabledTools: ALL_SWITCHES_OFF, ...(direction.removedByUser && { removedByUser: true }), updatedAt: direction.updatedAt, inactive: true };
+}
+
+/** Saved contents, marked when inactive: for the Connections card. */
+export function withActivity(d: ConnectionDirection): ConnectionDirection {
+  return connectionDirectionActive(d) ? d : { ...d, inactive: true };
+}
+
+/**
+ * The person turned an inactive direction back on, in a window on this
+ * computer: bind it to the pairing with the other computer as it is now.
+ * Refused unless that computer is paired now. Contents are left as saved.
+ */
+export function reenableConnectionDirection(from: AgentAddress, to: AgentAddress): ConnectionDirection {
+  const saved = entries().find((d) => sameAddress(d.from, from) && sameAddress(d.to, to));
+  if (!saved) throw new Error('That connection is no longer saved.');
+  const peers = directionPeers(saved);
+  if (peers.length === 0 || connectionDirectionActive(saved)) return saved;
+  rebindRecord('connection', directionKey(saved.from, saved.to), peers);
+  for (const listener of [...listeners]) {
+    try { listener(saved.from, saved.to); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
+  }
+  return saved;
+}
+
+/**
+ * A person, in a window on this computer, turned the connection between an
+ * agent here and one on another computer back on. Both directions that are
+ * inactive are bound to the pairing with that computer as it is now. Agents,
+ * phones and remote control never reach this: only the app's own window.
+ */
+export function reenableRemoteConnection(agentId: string, machine: string, remoteAgentId: string): ConnectionDirection[] {
+  const origin = currentSettingsOrigin();
+  if (origin.surface !== 'ui' || origin.actorId) throw new Error('Only the person can turn this connection back on.');
+  const local = { agentId }, remote = { agentId: remoteAgentId, machineId: machine.toLowerCase() };
+  const turned: ConnectionDirection[] = [];
+  for (const [from, to] of [[local, remote], [remote, local]] as const) {
+    const saved = entries().find((d) => sameAddress(d.from, from) && sameAddress(d.to, to));
+    if (saved && !connectionDirectionActive(saved)) turned.push(reenableConnectionDirection(from, to));
+  }
+  if (turned.length === 0) throw new Error('That connection is not turned off.');
+  return turned;
+}
+
 type Listener = (from: AgentAddress, to: AgentAddress) => void;
 const listeners = new Set<Listener>();
 
@@ -84,7 +170,7 @@ export function connectionGrantsWritable(): boolean {
 
 /** For tests: mark the file as saved by another build's version. */
 export async function _setConnectionGrantsVersionForTesting(version: number): Promise<void> {
-  await store.update((file) => ({ ...file, version }));
+  await update((file) => ({ ...file, version }));
 }
 
 const sameAddress = (a: AgentAddress, b: AgentAddress) => a.agentId === b.agentId && (a.machineId ?? '') === (b.machineId ?? '');
@@ -127,7 +213,7 @@ export function listConnectionDirectionsForInspection(agentId: string): Connecti
     || new Set(directions.map((direction) => directionKey(direction.from, direction.to))).size !== directions.length) {
     throw new Error('Saved connection direction metadata is invalid or ambiguous. Its files were left unchanged.');
   }
-  return directions.filter((direction) => direction.from.agentId === agentId || direction.to.agentId === agentId);
+  return directions.filter((direction) => direction.from.agentId === agentId || direction.to.agentId === agentId).map(withActivity);
 }
 
 /** Every entry. */
@@ -148,7 +234,7 @@ async function updateDirection(from: AgentAddress, to: AgentAddress, fn: (curren
   if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
   let next: ConnectionDirection | null = null;
   let changed = true;
-  await store.update((file) => {
+  await update((file) => {
     const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
     const key = directionKey(from, to);
     const current = list.find((d) => directionKey(d.from, d.to) === key);
@@ -219,7 +305,7 @@ export async function setConnectionDirections(
   for (const c of changes) assertEditableConnection(c.from, c.to);
   if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
   let written: ConnectionDirection[] = [];
-  await store.update((file) => {
+  await update((file) => {
     const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
     const now = new Date().toISOString();
     const next = changes.flatMap((c): ConnectionDirection[] => {
@@ -252,7 +338,7 @@ export async function setConnectionDirections(
 export async function rollBackConnectionDirections(written: readonly ConnectionDirection[]): Promise<void> {
   if (written.length === 0) return;
   if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
-  await store.update((file) => ({
+  await update((file) => ({
     ...file,
     directions: (Array.isArray(file.directions) ? file.directions : []).filter((raw) => {
       const current = normalizeConnectionDirection(raw);
@@ -315,7 +401,7 @@ export async function linkConnectionDirections(pairs: readonly Pick<ConnectionDi
   }
   if (requested.size === 0) return [];
   const written: ConnectionDirection[] = [];
-  await store.update((file) => {
+  await update((file) => {
     if (file.version !== undefined && file.version > CONNECTION_GRANTS_VERSION) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
     if (!Array.isArray(file.directions)) throw new Error('The saved connection directions are not a list, so this version will not change them.');
     // Read through the normalizer, but do not rewrite unrelated or already-linked raw records.
@@ -364,7 +450,7 @@ export async function updateAgentNetworkLinks(
 ): Promise<ConnectionDirection[]> {
   if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse.');
   const written: ConnectionDirection[] = [];
-  await store.update((file) => {
+  await update((file) => {
     if (file.version !== undefined && file.version > CONNECTION_GRANTS_VERSION) throw new Error('This connection file was saved by a newer Clubhouse.');
     if (!Array.isArray(file.directions)) throw new Error('Saved connection directions are invalid.');
     const directions = [...file.directions];
@@ -430,7 +516,7 @@ export function clearUserRemovedAgentNetworkSources(from: AgentAddress, to: Agen
 export async function linkCardDirections(changes: readonly DirectionToolsChange[], precondition?: ConnectionCommitPrecondition): Promise<ConnectionDirection[]> {
   if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse.');
   const written: ConnectionDirection[] = [];
-  await store.update((file) => {
+  await update((file) => {
     if (file.version !== undefined && file.version > CONNECTION_GRANTS_VERSION) throw new Error('This connection file was saved by a newer Clubhouse.');
     if (!Array.isArray(file.directions)) throw new Error('Saved connection directions are invalid.');
     const directions = [...file.directions];
@@ -505,7 +591,7 @@ export async function putConnectionDirection(direction: ConnectionDirection, opt
  */
 export async function removeConnectionDirections(agentId: string, options: { keepOtherMachines?: boolean } = {}): Promise<void> {
   if (!writable()) return;
-  await store.update((file) => {
+  await update((file) => {
     const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
     return {
       ...file,
@@ -534,7 +620,7 @@ export async function runConnectionMigration(
   for (const c of directions) assertEditableConnection(c.from, c.to);
   if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
   let written = null as ConnectionDirection[] | null;
-  await store.update((file) => {
+  await update((file) => {
     const done = Array.isArray(file.migrations) ? file.migrations.filter((m): m is string => typeof m === 'string') : [];
     if (done.includes(name)) return file;
     const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
@@ -560,7 +646,7 @@ export async function runConnectionMigration(
 
 /** For tests: forget a one-time change was made. */
 export async function _forgetConnectionMigrationForTesting(name: string): Promise<void> {
-  await store.update((file) => ({ ...file, migrations: (file.migrations ?? []).filter((m) => m !== name) }));
+  await update((file) => ({ ...file, migrations: (file.migrations ?? []).filter((m) => m !== name) }));
 }
 
 export function onConnectionGrantsChanged(listener: Listener): () => void {

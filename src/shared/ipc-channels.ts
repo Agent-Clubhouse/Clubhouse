@@ -768,6 +768,8 @@ export const IPC = {
     MAKE_TWO_WAY: 'mcp-binding:make-two-way',
     /** Connect an agent here with one on another machine, one way or both (#3064). */
     CONNECT_ACROSS_MACHINES: 'mcp-binding:connect-across-machines',
+    /** A person turns a connection with an agent on another computer back on after that computer was removed or paired again. */
+    REENABLE_ACROSS_MACHINES: 'mcp-binding:reenable-across-machines',
     /** Set the tools turned off on one direction with an agent on another machine (#3064). */
     SET_TOOLS_ACROSS_MACHINES: 'mcp-binding:set-tools-across-machines',
     /** Turn Wake it on or off for one direction between two agents on this computer (#3215). */

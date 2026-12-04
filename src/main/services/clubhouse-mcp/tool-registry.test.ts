@@ -105,7 +105,7 @@ describe('ToolRegistry', () => {
     let binding: McpBinding;
     beforeEach(() => {
       disabled = [];
-      vi.spyOn(connectionGrants, 'getConnectionDirection').mockImplementation((from, to) => from.agentId === 'agent-1'
+      vi.spyOn(connectionGrants, 'connectionAuthority').mockImplementation((from, to) => from.agentId === 'agent-1'
         && !from.machineId && to.agentId === 'remote-agent' && to.machineId === machine
         ? { from, to, disabledTools: disabled, link: { createdAt: '2026-01-01' }, updatedAt: '2026-01-01' } : undefined);
       registerToolTemplate('agent', 'wake_agent', { description: 'Wake', inputSchema: { type: 'object', properties: { message: { type: 'string' } } } }, vi.fn(),
@@ -121,7 +121,7 @@ describe('ToolRegistry', () => {
       expect(forwarded.calls).toHaveLength(1);
       expect(forwarded.calls[0].slice(0, 5)).toEqual(['agent-1', targetId, 'Remote', 'wake_agent', { message: 'Task' }]);
       expect((forwarded.calls[0][7] as () => boolean)()).toBe(true);
-      expect(connectionGrants.getConnectionDirection).toHaveBeenCalledWith({ agentId: 'agent-1' }, { agentId: 'remote-agent', machineId: machine });
+      expect(connectionGrants.connectionAuthority).toHaveBeenCalledWith({ agentId: 'agent-1' }, { agentId: 'remote-agent', machineId: machine });
     });
     it('refreshes the list and refuses a stale call when the remote Wake switch is turned off', async () => {
       expect(offered()).toBe(true);

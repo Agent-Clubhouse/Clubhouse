@@ -33,7 +33,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherState: () => ({ enabled: true, agentId: 'dispatcher', path: state.dir, config: { name: 'Dispatcher' } }),
   isDispatcherAgentId: (id: string) => id === 'dispatcher', onDispatcherChanged: (): (() => void) => () => {},
 }));
-vi.mock('./connection-grants-store', () => ({ getConnectionDirection: () => ({ link: true }), onConnectionGrantsChanged: (): (() => void) => () => {} }));
+vi.mock('./connection-grants-store', () => ({ getConnectionDirection: () => ({ link: true }), connectionAuthority: () => ({ link: true }), onConnectionGrantsChanged: (): (() => void) => () => {} }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getAllBindings: (): [] => [], getBindingsForAgent: (): [] => [], onChange: (): (() => void) => () => {} } }));
 vi.mock('./clubhouse-mcp/tool-registry', async (original) => {
   const actual = await original<typeof import('./clubhouse-mcp/tool-registry')>();

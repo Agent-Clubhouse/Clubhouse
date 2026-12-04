@@ -26,7 +26,10 @@ vi.mock('./agent-config', () => ({
   peekDurableConfigs: async (dir: string) => dir === '/dispatcher' ? (mocks.savedDispatcher ? [{ id: 'saved-controller' }] : []) : [{ id: 'sender' }],
   getDurableConfig: async (_dir: string, id: string) => ({ id, ...(mocks.disposed && { disposedAt: '2026-01-01T00:00:00Z' }) }),
 }));
-vi.mock('./connection-grants-store', () => ({ getConnectionDirection: () => mocks.noDirection ? undefined : ({ link: mocks.link ? {} : undefined, disabledTools: mocks.disabled }) }));
+vi.mock('./connection-grants-store', () => {
+  const direction = () => mocks.noDirection ? undefined : ({ link: mocks.link ? {} : undefined, disabledTools: mocks.disabled });
+  return { getConnectionDirection: direction, connectionAuthority: direction };
+});
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherPath: () => '/dispatcher', getDispatcherState: () => ({ enabled: mocks.dispatcherEnabled, path: mocks.dispatcherCaller ? '/dispatcher' : null }), isDispatcherAgentId: () => mocks.dispatcherCaller, isDispatcherChatAgentId: () => false }));
 vi.mock('./project-store', () => ({ peekProjects: vi.fn(async () => mocks.projects), peekProjectsChecked: vi.fn(async (_options?: { strict?: boolean }) => ({ projects: mocks.projects, readable: true })), projectRegistryMutationState: () => ({ generation: 0, pending: false }) }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => mocks.runtime }));
