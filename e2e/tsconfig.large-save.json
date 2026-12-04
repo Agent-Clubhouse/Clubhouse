@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "target": "ES2022", "noEmit": true, "noImplicitAny": false },
+  "include": ["annex-v2/large-save.spec.ts", "../src/renderer/**/*.d.ts"],
+  "exclude": []
+}

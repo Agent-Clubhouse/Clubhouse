@@ -81,12 +81,13 @@ export interface ReverseDesktops {
   forward: Awaited<ReturnType<typeof transparentForward>>;
 }
 
-export const test = base.extend<{ reverse: ReverseDesktops; reverseScenario: 'quiet' | 'multi-turn' }>({
+export const test = base.extend<{ reverse: ReverseDesktops; reverseScenario: 'quiet' | 'multi-turn'; reverseScratchRoot: string }>({
   reverseScenario: ['quiet', { option: true }],
-  reverse: async ({ reverseScenario }, use, info) => {
-    const cache = path.resolve('node_modules/.cache');
+  reverseScratchRoot: [path.resolve('node_modules/.cache'), { option: true }],
+  reverse: async ({ reverseScenario, reverseScratchRoot }, use, info) => {
+    const cache = reverseScratchRoot;
     await fs.promises.mkdir(cache, { recursive: true });
-    const scratch = await fs.promises.mkdtemp(path.join(cache, 'reverse-hosted-'));
+    const scratch = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(cache, 'reverse-hosted-')));
     const apps: LaunchedApp[] = [];
     const auditPaths = new Map<LaunchedApp, string>();
     const closures = new Map<LaunchedApp, Promise<void>>();
