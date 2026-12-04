@@ -114,10 +114,31 @@ export function outboxLines(outbox: LeadOutboxState, machine: string): { waiting
 
 function OutboxNotice({ outbox, machine, onError }: { outbox: LeadOutboxState; machine: string; onError: (error: string | null) => void }) {
   const { waiting, problem } = outboxLines(outbox, machine);
-  if (!waiting && !problem) return null;
+  const held = outbox.held ?? [];
+  if (!waiting && !problem && held.length === 0) return null;
+  const decide = (action: 'sendHeldLeadMessage' | 'discardHeldLeadMessage', id: string) => {
+    window.clubhouse.dispatcher[action](id).then(() => onError(null), (err: unknown) => {
+      // telemetry-exempt: shown in the pane; the message stays held.
+      onError(`${action === 'sendHeldLeadMessage' ? 'Couldn’t send it' : 'Couldn’t discard it'}. ${ipcErrorMessage(err)}`);
+    });
+  };
   return (
     <>
       {waiting && <p data-testid="follower-waiting">{waiting}</p>}
+      {held.length > 0 && (
+        <div data-testid="follower-held">
+          <p>{held.length === 1 ? 'A message was' : `${held.length} messages were`} written before that computer was removed or paired again, so {held.length === 1 ? 'it is' : 'they are'} kept here and not sent.</p>
+          <ul>
+            {held.map((item) => (
+              <li key={item.id} className="flex items-center gap-2" data-testid="follower-held-message">
+                <span className="truncate">{item.text}</span>
+                <Button onClick={() => decide('sendHeldLeadMessage', item.id)} data-testid="follower-held-send">Send</Button>
+                <Button onClick={() => decide('discardHeldLeadMessage', item.id)} data-testid="follower-held-discard">Discard</Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {problem && (
         <p className="flex items-center gap-2" data-testid="follower-outbox-problem">
           <span>{problem}</span>

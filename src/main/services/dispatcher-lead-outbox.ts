@@ -22,7 +22,9 @@ import { randomUUID } from 'crypto';
 import type { MobileReceipt } from '../../shared/mobile-control';
 import { appLog } from './log-service';
 import { createSettingsStore } from './settings-store';
-import { LEAD_OUTBOX_EXPIRY_MS, LEAD_OUTBOX_MAX, LEAD_OUTBOX_MAX_CHARS, type LeadOutboxState } from '../../shared/dispatcher-lead';
+import { LEAD_OUTBOX_EXPIRY_MS, LEAD_OUTBOX_HELD_SHOWN, LEAD_OUTBOX_MAX, LEAD_OUTBOX_MAX_CHARS, type LeadOutboxState } from '../../shared/dispatcher-lead';
+import { bindCreatedRecords, capturePairing, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
+import { currentSettingsOrigin } from './settings-audit';
 
 interface Waiting {
   id: string;
@@ -36,7 +38,13 @@ interface Waiting {
   /** Persisted before POST. Recovery only reads this original receipt, never posts again. */
   attemptEpoch?: string;
   uncertain?: boolean;
+  /** Its first id, kept when a retry gives it a new one: what binds it to the pairing it was written under. Absent on older items. */
+  key?: string;
 }
+
+const itemKey = (item: Waiting) => item.key ?? item.id;
+/** Written under the pairing with its computer that is current now. Held otherwise: kept, never sent, until the person decides. */
+const sendable = (item: Waiting) => recordActive('lead-outbox', itemKey(item), remotePeers([item.machine]));
 
 interface OutboxFile {
   items: Waiting[];
@@ -87,7 +95,8 @@ async function expire(now: number): Promise<OutboxFile> {
   const file = read();
   let changed = false;
   const kept = file.items.flatMap(item => {
-    if (item.failure || item.uncertain || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS) return [item];
+    // A held message is the person's to send or discard: it never expires on its own.
+    if (!sendable(item) || item.failure || item.uncertain || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS) return [item];
     changed = true;
     return item.attemptEpoch || item.unsent !== true ? [{ ...item, uncertain: true }] : [];
   });
@@ -121,11 +130,46 @@ function uncertainNotice(item: Waiting): string {
 
 export function leadOutboxState(machine: string | null, now = Date.now()): LeadOutboxState {
   const file = read();
-  const live = file.items.filter(item => !item.failure && !isUncertain(item, now) && now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
+  const live = file.items.filter(item => sendable(item) && !item.failure && !isUncertain(item, now) && now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS);
   const mine = machine ? live.filter(item => item.machine === machine) : live;
   const uncertain = file.items.find(item => isUncertain(item, now));
+  // Held: not sendable under the pairing now. Failed or unconfirmed ones stay notices, never resent.
+  const held = file.items.filter(item => !sendable(item) && !item.failure && !isUncertain(item, now)).slice(0, LEAD_OUTBOX_HELD_SHOWN)
+    .map(({ id, machine: heldFor, text, queuedAt }) => ({ id, machine: heldFor, text, queuedAt }));
   return { waiting: mine.length, oldestAt: mine[0]?.queuedAt ?? null, expired: file.expired,
-    failed: savedFailure(file) ?? (uncertain ? uncertainNotice(uncertain) : null) };
+    failed: savedFailure(file) ?? (uncertain ? uncertainNotice(uncertain) : null), ...(held.length > 0 && { held }) };
+}
+
+function assertPerson(): void {
+  const origin = currentSettingsOrigin();
+  if (origin.surface !== 'ui' || origin.actorId) throw new Error('Only the person can decide about a held message.');
+}
+
+/**
+ * The person sends a held message after all, from a window on this computer:
+ * it is bound to the pairing with its computer as it is now, then goes with
+ * the rest. Refused while that computer isn't paired.
+ */
+export async function sendHeldLeadMessage(id: string): Promise<void> {
+  assertPerson();
+  const item = read().items.find((i) => i.id === id);
+  if (!item) throw new Error('That message is no longer here.');
+  if (sendable(item)) return;
+  rebindRecord('lead-outbox', itemKey(item), remotePeers([item.machine]));
+  for (const listener of [...listeners]) {
+    try { listener(); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
+  }
+  if (hooks?.connected(item.machine)) void flushLeadOutbox(item.machine);
+}
+
+/** The person discards a held message, from a window on this computer. Only held ones: a waiting message still goes. */
+export async function discardHeldLeadMessage(id: string): Promise<void> {
+  assertPerson();
+  const file = read();
+  const item = file.items.find((i) => i.id === id);
+  if (!item) return;
+  if (sendable(item)) throw new Error('That message is waiting to be sent, not held.');
+  await save({ ...file, items: file.items.filter((i) => i.id !== id) });
 }
 
 /** A message for the lead's chat on `machine`, kept until that computer is back. */
@@ -137,7 +181,10 @@ export async function queueForLead(machine: string, text: string, now = Date.now
   const file = read();
   if (file.items.length >= LEAD_OUTBOX_MAX && file.items.some(item => item.failure || item.uncertain)) throw new Error(`${LEAD_OUTBOX_MAX} messages are already kept for the lead. Dismiss the failure notice to make room.`);
   if (file.items.length >= LEAD_OUTBOX_MAX) throw new Error(`${LEAD_OUTBOX_MAX} messages are already waiting for the lead. Send more when it’s back.`);
-  const item: Waiting = { id: randomUUID(), machine: machine.toLowerCase(), text, queuedAt: new Date(now).toISOString(), unsent: true };
+  const id = randomUUID();
+  const item: Waiting = { id, key: id, machine: machine.toLowerCase(), text, queuedAt: new Date(now).toISOString(), unsent: true };
+  // Bound to the pairing with the lead's computer now; if that can't be recorded, it isn't queued.
+  bindCreatedRecords('lead-outbox', [{ key: id, peers: remotePeers([item.machine]) }]);
   await save({ ...file, items: [...file.items, item] });
   if (hooks?.connected(item.machine)) void flushLeadOutbox(item.machine);
   return { id: item.id };
@@ -183,7 +230,8 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
     await expire(now);
     const checked = new Set<string>();
     for (;;) {
-      const item = read().items.find((i) => i.machine === fp && !i.failure && !checked.has(i.id));
+      // Held messages stay where they are; the rest go in order, even while connected under a new pairing.
+      const item = read().items.find((i) => i.machine === fp && !i.failure && !checked.has(i.id) && sendable(i));
       if (!item || !hooks.connected(fp)) return;
       checked.add(item.id);
       let receipt: MobileReceipt | null;
@@ -195,10 +243,13 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
           // Pre-upgrade entries have no proof that a send was never attempted.
           receipt = null;
         } else {
+          const pairing = capturePairing(fp);
           const agentId = hooks.dispatcherAgentId(fp);
           if (!agentId) return;
           const { sessionId, live } = await hooks.chatSession(fp, agentId);
           const epoch = await hooks.epoch(fp);
+          // The pairing ended while asking: nothing is sent under the new one.
+          if (!pairing() || !read().items.some((i) => i.id === item.id && sendable(i))) return;
           const before = read();
           await save({ ...before, items: before.items.map(i => i.id === item.id ? { ...i, unsent: false, attemptEpoch: epoch } : i) });
           receipt = (live && sessionId
@@ -230,7 +281,7 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
       // The lead keeps each command id's receipt for an hour, a refusal included, so the next try is a new
       // command with a new id. An unknown or pending outcome keeps the id and epoch for read-only receipt reconciliation.
       if (receipt?.status === 'rejected' && RETRY_CODES.has(receipt.error?.code ?? '')) {
-        await save({ ...file, items: file.items.map((i) => (i.id === item.id ? { ...i, id: randomUUID(), unsent: true, uncertain: false, attemptEpoch: undefined } : i)) });
+        await save({ ...file, items: file.items.map((i) => (i.id === item.id ? { ...i, key: itemKey(i), id: randomUUID(), unsent: true, uncertain: false, attemptEpoch: undefined } : i)) });
         retrySoon(fp);
         return;
       }

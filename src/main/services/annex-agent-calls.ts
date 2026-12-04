@@ -66,6 +66,7 @@ import { getAgentGrantRevision } from './agent-grants-store';
 import { readHeldAgentIdentity, heldAgentIdentityKey, type HeldAgentIdentity } from './held-agent-identity';
 import { peekCachedDurableConfig } from './agent-config';
 import * as heldPtyManager from './pty-manager';
+import { bindCreatedRecords, capturePairing, recordActive } from './pairing-bindings';
 
 export const AGENT_CALL_VERSION = 1;
 
@@ -1375,6 +1376,8 @@ async function queue(machine: string, body: AgentCallBody, targetId: string, dir
     const queuedAt = new Date().toISOString();
     const receipt = heldApproval ? heldApproval({ id: body.callId, machine, body, queuedAt, heldSender }) : undefined;
     current();
+    // Fails closed: a delivery that cannot be bound to this pairing is not queued.
+    bindCreatedRecords('delivery', [{ key: body.callId, peers: [machine] }]);
     file.outbox.push({ id: body.callId, machine, body, queuedAt, ...(direct && { remoteDispatcherAuthorization: direct.authorization }), ...(heldSender && { heldSender }), ...(receipt && { heldApprovalReceipt: receipt }) });
     file.deliveries.push({
       callId: body.callId, callerId: body.from.agentId, targetId, tool: body.tool,
@@ -1685,6 +1688,12 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         await finishDelivery(item, attempted ? 'indeterminate' : 'refused', text('This delivery belongs to an earlier network pairing. No input was sent under the new authorization; any earlier acceptance is unconfirmed.', true), 'pairing_changed');
         continue;
       }
+      if (!recordActive('delivery', item.id, [machine])) {
+        const attempted = deliveries.get().deliveries.find((r) => r.callId === item.id)!.attempts > 0;
+        await finishDelivery(item, attempted ? 'indeterminate' : 'refused', text('This delivery was queued before that computer was removed or paired again. No input was sent under the new pairing; any earlier acceptance is unconfirmed.', true), 'pairing_changed');
+        continue;
+      }
+      const pairingNow = capturePairing(machine);
       if (federationDirection({ agentId: item.body.from.agentId }, { agentId: item.body.to, machineId: machine }) && federationRequestRouter()?.allowed(machine, item.body.args, item.body.tool) === false) {
         await finishDelivery(item, 'refused', text('The controller connection is paused after a fixed limit was reached.', true), 'controller_link_paused');
         continue;
@@ -1744,7 +1753,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         await finishDelivery(item, 'refused', text(currentAuthorization.reason, true), 'authorization_revoked');
         continue;
       }
-      if (!isNetworkComputer(machine) || deliveryHash(item.body.epoch) !== deliveryHash(outgoingEpoch(machine))) {
+      if (!isNetworkComputer(machine) || !pairingNow() || deliveryHash(item.body.epoch) !== deliveryHash(outgoingEpoch(machine))) {
         await finishDelivery(item, 'refused', text('The network pairing changed before input was sent.', true), 'pairing_changed');
         continue;
       }

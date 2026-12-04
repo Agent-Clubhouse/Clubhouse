@@ -36,7 +36,7 @@ import { agentRegistry } from './agent-registry';
 import { updateDurableConfig, flushAgentConfig, clearAgentConfigCache, setOrchestrationConfig } from './agent-config';
 import { createAnnexDeliveryStore, deliveryHash, agentCallPayloadHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS, type AnnexDeliveryStore, type DeliveryFile, type DurableAgentCall } from './annex-delivery-store';
 import {
-  getConnectionDirection, listAllConnectionDirections, putConnectionDirection, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, clearUserRemovedAgentNetworkSources, removeConnectionDirections, setConnectionLink, setConnectionTools, updateAgentNetworkLinks,
+  getConnectionDirection, listAllConnectionDirections, putConnectionDirection, markNetworkDirectionRemovedByUser, removeAgentNetworkSources, clearUserRemovedAgentNetworkSources, removeConnectionDirections, reenableConnectionDirection, setConnectionLink, setConnectionTools, updateAgentNetworkLinks,
 } from './connection-grants-store';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import type { McpToolResult } from './clubhouse-mcp/types';
@@ -3494,6 +3494,21 @@ describe('a connection made under a pairing that has since ended', () => {
     const result = await receiveAgentCall(OTHER, call(), now);
     expect(seen).toHaveLength(0);
     expect(result).toMatchObject({ delivery: { state: 'refused', reason: 'authorization_revoked' } });
+  });
+
+  it('a message queued under the ended pairing is not sent after the connection is turned back on', async () => {
+    const out = { from: { agentId: 'here' }, to: { agentId: 'there', machineId: OTHER } };
+    await setConnectionLink(out.from, out.to, true);
+    connected = false;
+    const queued = await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'old' });
+    expect(queued.isError).toBeFalsy();
+    const id = waitingFor(OTHER)[0].id;
+    pairAgain();
+    for (const d of listAllConnectionDirections()) reenableConnectionDirection(d.from, d.to);
+    connected = true;
+    await flushOutbox(OTHER);
+    expect(posts.filter((p) => p.path === '/api/v1/network/agent-call')).toEqual([]);
+    expect(getDelivery('here', id)).toMatchObject({ state: 'refused', reason: 'pairing_changed' });
   });
 
   it('sends nothing from here over a direction made under the ended pairing', async () => {

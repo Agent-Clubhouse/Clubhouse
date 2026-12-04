@@ -864,6 +864,10 @@ export const IPC = {
     QUEUE_FOR_LEAD: 'dispatcher:queue-for-lead',
     /** Clears the notices for waiting messages (expired, refused) and for news kept on this computer. Resolves with a DispatcherLeadState. */
     DISMISS_LEAD_NOTICE: 'dispatcher:dismiss-lead-notice',
+    /** A person sends a message held because its computer was removed or paired again. Resolves with a DispatcherLeadState. */
+    SEND_HELD_LEAD_MESSAGE: 'dispatcher:send-held-lead-message',
+    /** A person discards a held message. Resolves with a DispatcherLeadState. */
+    DISCARD_HELD_LEAD_MESSAGE: 'dispatcher:discard-held-lead-message',
     /** On the lead (#3354): a person's answer to an Ask-first request on another computer. Resolves when that computer took it. */
     ANSWER_REMOTE_APPROVAL: 'dispatcher:answer-remote-approval',
     /** Dispatcher inspector (#3912), read-only and refused unless Dispatcher debug is on: each role's instructions file for every CLI. */

@@ -24,9 +24,13 @@ import { resetAllSettingsStoresForTests } from './settings-store';
 import { federationStatus } from './dispatcher-federation-policy';
 import { getConnectionDirection, linkConnectionDirections, setConnectionDirections, setConnectionLink, setConnectionTools } from './connection-grants-store';
 import { devicesChanged, resetDeviceSignalForTests } from './annex-device-signal';
+import { freshSavedPairing } from './annex-pairing-incarnation';
+import { _resetPairingBindingsForTesting, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 const peer = (id: string, kind: 'desktop' | 'phone' = 'desktop', role = 'member') => ({ fingerprint: id, kind, role, alias: id } as AnnexPeer);
 let stop = () => {};
 beforeEach(() => {
+  // These fixtures' peers carry no saved pairing; the ended-pairing cases below configure their own.
+  _resetPairingBindingsForTesting();
   state.network = true;
   state.selfPairing = 'self'; state.enabled = true; state.peers = [peer('desk'), peer('laptop'), peer('phone', 'phone'), peer('paired', 'desktop', 'satellite')];
   stop = watchFederation(() => {});
@@ -178,5 +182,39 @@ describe('membership-owned controller links (#3345)', () => {
     await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
     stop(); devicesChanged(); state.changed?.();
     expect(changed).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('a controller publication saved under a pairing that has since ended', () => {
+  const desk = () => freshSavedPairing(peer('desk'));
+  let current: AnnexPeer;
+  beforeEach(() => {
+    current = desk();
+    state.peers = [current];
+    configurePairingBindings({ peer: (fp) => state.peers.find((p) => p.fingerprint.toLowerCase() === fp), approved: () => true, self: () => 'here', file: () => undefined });
+  });
+  afterEach(() => { _resetPairingBindingsForTesting(); });
+  const pairAgain = () => { const next = desk(); retireEndedPairings([current], [next]); current = next; state.peers = [next]; };
+
+  it('stays saved but makes no controller link until the computer publishes again under the new pairing', async () => {
+    await learnFederationController('desk', info('controller-desk'));
+    expect(controllerDirection(local, remote)).toBeDefined();
+    pairAgain();
+    expect(remoteFederationController('desk')).toBeUndefined();
+    expect(controllerDirection(local, remote)).toBeUndefined();
+    expect(await federationBindingSource.collect()).toEqual([]);
+    await learnFederationController('desk', info('controller-desk'));
+    expect(controllerDirection(local, remote)).toBeDefined();
+  });
+
+  it('keeps the publication of a computer no longer paired when another computer publishes', async () => {
+    const laptop = freshSavedPairing(peer('laptop'));
+    state.peers = [current, laptop];
+    await learnFederationController('desk', info('controller-desk'));
+    retireEndedPairings([current, laptop], [laptop]); state.peers = [laptop];
+    await learnFederationController('laptop', info('controller-laptop'));
+    const saved = JSON.parse(fs.readFileSync(path.join(state.base, 'dispatcher-federation.json'), 'utf8'));
+    expect(saved.controllers.desk).toMatchObject({ agentId: 'controller-desk' });
+    expect(saved.controllers.laptop).toMatchObject({ agentId: 'controller-laptop' });
   });
 });
