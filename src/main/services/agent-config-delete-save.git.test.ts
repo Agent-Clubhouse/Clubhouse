@@ -145,6 +145,19 @@ describe.each(MODES)('$mode against a real repository (#4348)', ({ run, branch }
     expect(revOrNull(branch)).toBe(main);
   });
 
+  it('keeps credentials a hook prints out of the refusal message', async () => {
+    const hook = path.join(project, '.git', 'hooks', 'pre-commit');
+    fs.writeFileSync(hook, '#!/bin/sh\necho "fetch https://user:FAKE@example.invalid/repo.git failed" >&2\nexit 1\n');
+    fs.chmodSync(hook, 0o755);
+    writeWork();
+
+    const result = await run(project, AGENT_ID);
+
+    await expectKept(result, /example\.invalid\/repo\.git/);
+    expect(result.message).not.toContain('FAKE');
+    expect(result.message).not.toContain('user:');
+  });
+
   it('keeps the agent and worktree when no committer identity is configured', async () => {
     git(['config', '--unset', 'user.email']);
     git(['config', 'user.useConfigOnly', 'true']);
@@ -209,5 +222,57 @@ describe.each(MODES)('$mode against a real repository (#4348)', ({ run, branch }
     expect(tip).not.toBeNull();
     expect(git(['show', `${tip}:work.txt`]).trim()).toBe('unsaved work');
     expect(revOrNull(`refs/heads/${branch}`, remote)).toBe(tip);
+  });
+});
+
+describe('a detached HEAD in the worktree (#4348)', () => {
+  function commitDetached(): string {
+    git(['checkout', '-q', '--detach'], wt);
+    writeWork();
+    git(['add', '-A'], wt);
+    git(['commit', '-q', '-m', 'detached work'], wt);
+    return git(['rev-parse', 'HEAD'], wt);
+  }
+
+  it('commit-push refuses when an earlier detached commit is on no branch (a retry)', async () => {
+    const head = commitDetached();
+
+    const result = await deleteCommitAndPush(project, AGENT_ID);
+
+    await expectKept(result, /not on a branch and its current commit is on no other branch/);
+    expect(git(['rev-parse', 'HEAD'], wt)).toBe(head);
+  });
+
+  it('commit-push refuses uncommitted work on a detached HEAD without committing it', async () => {
+    git(['checkout', '-q', '--detach'], wt);
+    const head = git(['rev-parse', 'HEAD'], wt);
+    writeWork();
+
+    const result = await deleteCommitAndPush(project, AGENT_ID);
+
+    await expectKept(result, /not on a branch, so a commit of its changes would be lost/);
+    expect(git(['rev-parse', 'HEAD'], wt)).toBe(head);
+  });
+
+  it('commit-push still deletes a clean detached HEAD that another branch holds', async () => {
+    git(['checkout', '-q', '--detach'], wt);
+
+    const result = await deleteCommitAndPush(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(true);
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(agentRow()).toBeUndefined();
+  });
+
+  it('cleanup-branch saves a detached commit onto the cleanup branch', async () => {
+    const head = commitDetached();
+
+    const result = await deleteWithCleanupBranch(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(true);
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(revOrNull(`${NAME}/cleanup`)).toBe(head);
   });
 });
