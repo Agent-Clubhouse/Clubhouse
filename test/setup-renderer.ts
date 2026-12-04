@@ -384,6 +384,9 @@ vi.stubGlobal('clubhouse', {
     getProfileEnvKeys: async () => [],
   },
   annex: {
+    getReportedRemoval: async () => null,
+    resolveReportedRemoval: async () => false,
+    onReportedRemovalChanged: () => () => {},
     getSettings: async () => ({ enabled: false, deviceName: '', alias: '', icon: 'computer', color: 'indigo', autoReconnect: true }),
     saveSettings: asyncNoop,
     getStatus: async () => ({ advertising: false, port: 0, pin: '', connectedCount: 0, fingerprint: '', alias: '', icon: 'computer', color: 'indigo' }),

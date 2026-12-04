@@ -480,9 +480,10 @@ describe('Annex Network membership (#3061)', () => {
     it('learns this machine\'s own pairing from a member\'s record of it, and a removal of an older one doesn\'t remove it', () => {
       listener!(A, view([member(SELF, '00', 'Me', { joinedAt: '2026-11-08T10:00:00.000Z', pairingId: NEW })]));
       listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z', pairingId: OLD, joinedAt: '2026-11-01T09:00:00.000Z' } });
-      expect(hooks.endDevice).not.toHaveBeenCalled();
+      expect(membership.reportedSelfRemoval()).toBeNull();
       listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z', pairingId: NEW, joinedAt: '2026-11-08T10:00:00.000Z' } });
-      expect(hooks.endDevice).toHaveBeenCalled();
+      expect(membership.reportedSelfRemoval()?.removal.pairingId).toBe(NEW);
+      expect(hooks.endDevice).not.toHaveBeenCalled();
     });
 
     it('keeps the removal of the later pairing over one of an earlier pairing', () => {
@@ -533,6 +534,8 @@ describe('Annex Network membership (#3061)', () => {
     it('leaving clears this machine\'s own pairing', () => {
       membership.adoptOwnPairing({ id: NEW, joinedAt: '2026-11-08T10:00:00.000Z' });
       listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z', pairingId: NEW, joinedAt: '2026-11-08T10:00:00.000Z' } });
+      expect(membership.ownPairing()).toEqual({ id: NEW, joinedAt: '2026-11-08T10:00:00.000Z' });
+      membership.leaveAfterReportedRemoval();
       expect(membership.ownPairing()).toBeUndefined();
     });
   });
@@ -554,24 +557,90 @@ describe('Annex Network membership (#3061)', () => {
     expect(sent.removals.map((r) => r.fingerprint)).toContain(fp('0f'));
   });
 
-  it('leaves the network when told this machine was removed', () => {
-    listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z' } });
-    expect(hooks.endDevice).toHaveBeenCalledWith(A);
-    expect(hooks.endDevice).toHaveBeenCalledWith(B);
-  });
+  describe('another computer reports this one removed (C1): the person here decides', () => {
+    const selfRemoval = { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z' };
+    const intact = () => {
+      expect(hooks.endDevice).not.toHaveBeenCalled();
+      expect(peers.get(A.toLowerCase())).toMatchObject({ role: 'member' });
+      expect(peers.get(B.toLowerCase())).toMatchObject({ role: 'member' });
+      expect(peers.get(A.toLowerCase())?.networkPending).toBeUndefined();
+      expect(peers.get(B.toLowerCase())?.networkPending).toBeUndefined();
+    };
 
-  it('leaving announces no removals: no member is told to remove another, or itself', () => {
-    // As the app ends a device: removing its pairing records a removal (revokePeer → noteLocalRemoval), unless leaving.
-    hooks.endDevice.mockImplementation((f: string) => { membership.noteLocalRemoval(f); peers.delete(f.toLowerCase()); });
-    open = [A, B];
-    listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z' } });
-    expect(hooks.endDevice).toHaveBeenCalledWith(B);
-    expect(broadcasts.filter((b) => (b.message as { type: string }).type === 'member-removed')).toEqual([]);
-    expect(membership.currentView().removals.map((r) => r.fingerprint.toLowerCase())).not.toContain(B.toLowerCase());
-    // Afterwards, removing a member here is announced again.
-    peers.set(N.toLowerCase(), memberPeer(N, '0e', 'New Mac'));
-    membership.noteLocalRemoval(N);
-    expect(broadcasts.some((b) => (b.message as { type: string }).type === 'member-removed')).toBe(true);
+    it.each([
+      ['a member-removed message', () => listener!(A, { v: 1, type: 'member-removed', removal: selfRemoval })],
+      ['a members view', () => listener!(A, view([member(A, '0a', 'Studio')], [selfRemoval]))],
+      ['a removal replayed once its unconfirmed sender confirms', () => {
+        peers.set(A.toLowerCase(), memberPeer(A, '0a', 'Studio', { networkPending: true }));
+        listener!(A, { v: 1, type: 'member-removed', removal: selfRemoval });
+        expect(membership.reportedSelfRemoval()).toBeNull();
+        listener!(A, view([member(A, '0a', 'Studio'), member(SELF, '01', 'This Mac')]));
+      }],
+    ])('%s ends nothing and waits for the person here', (_how, deliver) => {
+      membership.ensureOwnPairing();
+      deliver();
+      expect(hooks.endDevice).not.toHaveBeenCalled();
+      expect(peers.get(B.toLowerCase())).toMatchObject({ role: 'member' });
+      expect(membership.reportedSelfRemoval()).toMatchObject({ removal: { fingerprint: SELF.toLowerCase() }, reportedBy: A.toLowerCase(), reportedByName: 'Studio' });
+      expect(membership.ownPairing()).toBeDefined();
+    });
+
+    it('a members view naming this computer removed still merges the rest of the view', () => {
+      listener!(A, view([member(A, '0a', 'Studio'), member(N, '0e', 'New Mac')], [selfRemoval]));
+      expect(peers.has(N.toLowerCase())).toBe(true);
+      intact();
+    });
+
+    it('the same removal heard again, from anyone, asks once', () => {
+      listener!(A, { v: 1, type: 'member-removed', removal: selfRemoval });
+      const first = membership.reportedSelfRemoval();
+      listener!(B, view([member(B, '0b', 'Laptop')], [selfRemoval]));
+      expect(membership.reportedSelfRemoval()).toEqual(first);
+    });
+
+    it('Keep changes nothing, and the same removal is not asked about again', () => {
+      const pairing = membership.ensureOwnPairing();
+      listener!(A, { v: 1, type: 'member-removed', removal: selfRemoval });
+      expect(membership.keepAfterReportedRemoval()).toBe(true);
+      expect(membership.reportedSelfRemoval()).toBeNull();
+      expect(membership.ownPairing()).toEqual(pairing);
+      intact();
+      listener!(B, view([member(B, '0b', 'Laptop')], [selfRemoval]));
+      expect(membership.reportedSelfRemoval()).toBeNull();
+      // A newer removal asks again.
+      listener!(B, { v: 1, type: 'member-removed', removal: { ...selfRemoval, removedAt: '2026-11-09T12:00:00.000Z' } });
+      expect(membership.reportedSelfRemoval()).not.toBeNull();
+    });
+
+    it('Leave ends only this computer\'s membership: every other device stays saved, suspended, with nothing ended or announced', () => {
+      membership.ensureOwnPairing();
+      open = [A, B];
+      listener!(A, { v: 1, type: 'member-removed', removal: selfRemoval });
+      broadcasts.length = 0;
+      expect(membership.leaveAfterReportedRemoval()).toBe(true);
+      expect(hooks.endDevice).not.toHaveBeenCalled();
+      expect(membership.ownPairing()).toBeUndefined();
+      expect(membership.reportedSelfRemoval()).toBeNull();
+      expect(peers.get(A.toLowerCase())).toMatchObject({ role: 'member', alias: 'Studio', networkPending: true });
+      expect(peers.get(B.toLowerCase())).toMatchObject({ role: 'member', alias: 'Laptop', networkPending: true });
+      expect(broadcasts.filter((b) => (b.message as { type: string }).type === 'member-removed')).toEqual([]);
+      // Heard again afterwards: already left, nothing more to ask.
+      listener!(B, view([member(B, '0b', 'Laptop')], [selfRemoval]));
+      expect(membership.reportedSelfRemoval()).toBeNull();
+    });
+
+    it('Leave and Keep do nothing without a reported removal', () => {
+      expect(membership.leaveAfterReportedRemoval()).toBe(false);
+      expect(membership.keepAfterReportedRemoval()).toBe(false);
+      intact();
+    });
+
+    it('pairing this computer again clears a reported removal: it is older than the new pairing', () => {
+      listener!(A, { v: 1, type: 'member-removed', removal: selfRemoval });
+      peers.set(N.toLowerCase(), memberPeer(N, '0e', 'New Mac'));
+      membership.noteLocalJoin(N);
+      expect(membership.reportedSelfRemoval()).toBeNull();
+    });
   });
 
   it('removing a member here tells every member, the removed one included, and tracks where it is confirmed', () => {
@@ -717,8 +786,16 @@ describe('Annex Network membership (#3061)', () => {
       hooks.connect.mockClear();
       listener!(N, view([self]));
       if (kind === 'self-removal') {
+        // Replayed on confirmation, it is reported to the person here, not acted on.
+        expect(membership.reportedSelfRemoval()?.reportedBy).toBe(N);
+        expect(membership.ownPairing()?.id).toBe(self.pairingId);
+        expect(hooks.endDevice).not.toHaveBeenCalled();
+        hooks.connect.mockClear();
+        membership.leaveAfterReportedRemoval();
         expect(membership.ownPairing()).toBeUndefined();
+        expect(peers.get(N)?.networkPending).toBe(true);
         expect(hooks.connect).not.toHaveBeenCalled();
+        expect(hooks.endDevice).not.toHaveBeenCalled();
       } else if (kind === 'member-renamed') {
         expect(peers.get(PHONE)?.alias).toBe('Trusted phone');
       } else {

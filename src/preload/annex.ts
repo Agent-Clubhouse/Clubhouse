@@ -1,7 +1,7 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type { AnnexAgentUpdate } from '../shared/mobile-control';
-import type { AnnexDevice, AnnexNetworkMemberListing, AnnexPeerListing } from '../shared/types';
+import type { AnnexDevice, AnnexNetworkMemberListing, AnnexPeerListing, AnnexReportedRemoval } from '../shared/types';
 
 export const annex = {
   annex: {
@@ -61,6 +61,17 @@ export const annex = {
   /** Removes a device and ends its connections, whichever way it's paired. */
   removeDevice: (fingerprint: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.ANNEX.REMOVE_DEVICE, fingerprint),
+  /** A removal of this computer another computer reported, waiting on the person here, or null. */
+  getReportedRemoval: (): Promise<AnnexReportedRemoval | null> =>
+    ipcRenderer.invoke(IPC.ANNEX.GET_REPORTED_REMOVAL),
+  /** The person's answer: leave the network on this computer, or keep it as it is. */
+  resolveReportedRemoval: (choice: 'leave' | 'keep'): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.ANNEX.RESOLVE_REPORTED_REMOVAL, choice),
+  onReportedRemovalChanged: (callback: (removal: AnnexReportedRemoval | null) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, removal: AnnexReportedRemoval | null) => callback(removal);
+    ipcRenderer.on(IPC.ANNEX.REPORTED_REMOVAL_CHANGED, listener);
+    return () => { ipcRenderer.removeListener(IPC.ANNEX.REPORTED_REMOVAL_CHANGED, listener); };
+  },
   onDevicesChanged: (callback: (devices: AnnexDevice[]) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, devices: AnnexDevice[]) => callback(devices);
     ipcRenderer.on(IPC.ANNEX.DEVICES_CHANGED, listener);

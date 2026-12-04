@@ -5,6 +5,7 @@ import { Toggle } from '../../components/Toggle';
 import { Button } from '../../components/Button';
 import { certificateCode } from '../../../shared/annex-certificate-code';
 import { AnnexDeviceList } from './AnnexDeviceList';
+import { AnnexReportedRemovalNotice } from './AnnexReportedRemovalNotice';
 import { AnnexIdentitySection } from './AnnexIdentitySection';
 import { AnnexPairingQr } from './AnnexPairingQr';
 import { PairingWizard, type RepairTarget } from './PairingWizard';
@@ -113,6 +114,7 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
       description="Your computers and phone, joined into one network. Every device in it can control every other."
     >
       <div className="mt-[22px]">
+        <AnnexReportedRemovalNotice />
         <SettingsField
           label="Annex Network on this computer"
           help={on

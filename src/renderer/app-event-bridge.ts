@@ -35,7 +35,7 @@ import { summarizeHeadlessTranscript } from '../shared/headless-transcript';
 import { fileState } from './plugins/builtin/files/state';
 import { useSoundStore } from './stores/soundStore';
 import { useSessionSettingsStore } from './stores/sessionSettingsStore';
-import { initAnnexListener } from './stores/annexStore';
+import { initAnnexListener, initAnnexReportedRemovalListener } from './stores/annexStore';
 import { initAnnexClientListener } from './stores/annexClientStore';
 import { initPluginSettingSyncListener } from './plugins/plugin-setting-sync';
 import { initGoobersSettingsSyncListener } from './stores/goobersSettingsStore';
@@ -956,6 +956,7 @@ export function initAppEventBridge(): () => void {
   removeHomeViewData();
   cleanups.push(initKeyboardShortcuts());
   cleanups.push(initAnnexListener());
+  cleanups.push(initAnnexReportedRemovalListener());
   cleanups.push(initAnnexClientListener());
   cleanups.push(initPluginSettingSyncListener());
   cleanups.push(initGoobersSettingsSyncListener());
