@@ -255,7 +255,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/experimental-settings.ts","sha256":"a78be911faef2a877792f75ae8f41cd029bfe5a78475f0870f4c393ee578923f"},
     {"file":"src/main/services/orchestration-settings.ts","sha256":"40fa22eda22b5995191682e95cc2e0a80e26927dda3b9804fccc5f2cadc91463"},
     {"file":"src/main/services/agent-settings-service.ts","sha256":"790c380a6798f494be1063e9e30ac3cb997bcec3523100eb2366578828e1328f"},
-    {"file":"src/main/services/mobile-agents.ts","sha256":"cd7ac065fb53c17c8678bf06b486e5aab3a0ff5b23a3c5b4cc22cefc2088de1e"},
+    {"file":"src/main/services/mobile-agents.ts","sha256":"818b96a6dfe230f669907dcb62a0d0c2a36f48dd747f8e47819ca6226aa654e9"},
     {"file":"src/main/services/chat-idle-settings.ts","sha256":"e05a867304f3df326369de729201d93da55f46770bc41db2c3cfe7f377637f36"},
     {"file":"src/shared/settings-read-contract.ts","sha256":"a9ea7b17a05ca0453e6e255e6398d5283d60a0c6bb52b0421ff9be762fd52ab7"},
     {"file":"src/shared/settings-discovery.ts","sha256":"3d9aeebcf2a069f533df28c1dc3aa9aa038336b10b214aad6d9633b973818520"},
