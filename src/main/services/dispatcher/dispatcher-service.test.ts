@@ -3,11 +3,12 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import type { DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
+import type { DurableAgentConfig, DurableConfigUpdates, AnnexPeer } from '../../../shared/types';
 
 const chatStarting = vi.hoisted(() => new Set<string>());
 const h = vi.hoisted(() => ({
   federation: true,
+  peers: [] as AnnexPeer[],
   baseDir: '',
   experimental: {} as Record<string, boolean>,
   newLayout: true,
@@ -28,7 +29,8 @@ vi.mock('fs/promises', async (original) => ({ ...await original<typeof fsp>() })
 
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
-vi.mock('../dispatcher-federation', () => ({ controllerNeededAtLaunch: () => h.federation }));
+vi.mock('../annex-settings', () => ({ networkEnabled: () => h.federation }));
+vi.mock('../annex-peers', async original => ({ ...await original<typeof import('../annex-peers')>(), listPeers: () => h.peers }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../experimental-settings', () => ({ getSettings: () => h.experimental, isGraduatedFeatureOn: (key: string) => h.experimental[key] !== false }));
@@ -168,6 +170,7 @@ const settle = () => svc._whenIdleForTesting();
 beforeEach(async () => {
   h.baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-test-'));
   h.federation = true;
+  h.peers = [];
   h.experimental = {};
   h.newLayout = true;
   h.detection = Promise.resolve();
@@ -222,19 +225,21 @@ afterEach(async () => {
 });
 
 describe('gating', () => {
-  it.each(['claude-code', 'codex-cli', 'copilot-cli'])('no-federation launch leaves %s provider APIs untouched', async (provider) => {
-    h.federation = false;
+  it.each(['claude-code', 'codex-cli', 'copilot-cli'])('launch and restore leave %s provider APIs untouched with federation on', async (provider) => {
+    h.federation = true;
+    h.peers = [{ fingerprint: 'member-desktop', alias: 'Other computer', role: 'member', kind: 'desktop' } as AnnexPeer];
     h.enabledProviders = [provider];
     const driver = { start: vi.fn(), resume: vi.fn(), listModels: vi.fn(), metadata: vi.fn() };
     vi.mocked(agentSystem.spawnAgent).mockImplementationOnce(async () => { await driver.start(); });
     await svc.initDispatcher();
+    await svc.initDispatcher(); // Restore the existing saved roles too.
     expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
     for (const api of Object.values(driver)) expect(api).not.toHaveBeenCalled();
     for (const p of providers.list) expect(p.getModelOptions).not.toHaveBeenCalled();
     expect(svc.getDispatcherState()).toMatchObject({ enabled: true, chatRunning: false, running: false });
   });
 
-  it('is on by default in the new layout: creates both roles and starts only the controller idle', async () => {
+  it('is on by default in the new layout and creates both roles without starting them', async () => {
     await svc.initDispatcher();
     expect(svc.getDispatcherState()).toMatchObject({
       enabled: true, savedOn: true, flagOn: true, offReason: null, running: false, agentId: 'durable_1', path: dispatcherDir(),
@@ -244,10 +249,7 @@ describe('gating', () => {
     expect(agentConfig.createDurable).toHaveBeenCalledTimes(2);
     expect(fs.readFileSync(path.join(dispatcherDir(), 'CLAUDE.md'), 'utf-8')).toContain(svc.DISPATCHER_INSTRUCTIONS);
     expect(fs.readFileSync(path.join(chatDir(), 'CLAUDE.md'), 'utf-8')).toContain(svc.DISPATCHER_CHAT_INSTRUCTIONS);
-    // An open session with no mission does not submit a model turn.
-    expect(agentSystem.spawnAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      agentId: 'durable_1', projectPath: dispatcherDir(), mission: undefined, missionRouted: undefined,
-    }));
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
     expect(agentRegistry.get('durable_1')).toBeUndefined();
     expect(agentRegistry.get('durable_2')).toBeUndefined();
     // And it saves nothing: the switch stays missing, so the default can still move.
@@ -275,16 +277,16 @@ describe('gating', () => {
     expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 
-  it('1.0 default (#3053): a fresh install reaches a working Dispatcher at startup and saves no settings', async () => {
+  it('1.0 default (#3053): a fresh install prepares a sleeping Dispatcher and saves no settings', async () => {
     await svc.initDispatcher();
     expect(svc.getDispatcherState()).toMatchObject({ enabled: true, offReason: null, agentId: 'durable_1', chatAgentId: 'durable_2' });
     expect(svc.getDispatcherState().setup).toEqual({ status: 'pending', upgrade: false });
     // Nothing in dispatcher-settings.json: first-run setup relies on a new install having written nothing.
     expect(getSettings()).toEqual({});
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 
-  it('1.0 default (#3053): an upgrade reaches a working Dispatcher at startup, keeps its agent and saves no settings', async () => {
+  it('1.0 default (#3053): an upgrade prepares a sleeping Dispatcher, keeps its agent and saves no settings', async () => {
     // A 0.42 user: other experimental flags saved, nothing for the Dispatcher, and its agent already there.
     h.experimental = { chat: true, richChatContent: true };
     fs.mkdirSync(dispatcherDir(), { recursive: true });
@@ -294,7 +296,7 @@ describe('gating', () => {
     expect(svc.getDispatcherState().config).toMatchObject({ name: 'Rosie' });
     expect(svc.getDispatcherState().setup).toEqual({ status: 'pending', upgrade: true });
     expect(getSettings()).toEqual({});
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 
   it('1.0 default (#3053): an upgrade that turned it off, on its switch or its old flag, stays off and creates nothing', async () => {
@@ -680,7 +682,7 @@ function expectInstructionWarning(agentId: string, role: 'work' | 'chat') {
 }
 
 describe('routine instructions: isolate role delivery from saved settings and independent work', () => {
-  it.each(['available', 'throws'] as const)('init preserves chat refresh, state publication and idle wake when notice transport %s', async (transport) => {
+  it.each(['available', 'throws'] as const)('init preserves chat refresh and state publication without an idle wake when notice transport %s', async (transport) => {
     await svc.setDispatcherEnabled(true);
     await settle();
     const workRoot = path.join(dispatcherDir(), 'CLAUDE.md');
@@ -700,7 +702,7 @@ describe('routine instructions: isolate role delivery from saved settings and in
     expect.soft(fs.readFileSync(workRoot).equals(previous)).toBe(true);
     expect.soft(fs.readFileSync(chatRoot, 'utf8')).toContain(svc.DISPATCHER_CHAT_INSTRUCTIONS);
     expect.soft(changed).toHaveBeenCalledWith(expect.objectContaining({ enabled: true, agentId: 'durable_1', chatAgentId: 'durable_2' }));
-    expect.soft(agentSystem.spawnAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: 'durable_1', mission: undefined }));
+    expect.soft(agentSystem.spawnAgent).not.toHaveBeenCalled();
     expectInstructionWarning('durable_1', 'work');
     expect.soft(appLog).toHaveBeenCalledWith('core:dispatcher', 'warn', expect.any(String), expect.objectContaining({ meta: expect.objectContaining({ error: failure.message }) }));
   });

@@ -946,8 +946,23 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       turnRunning: this.turnRunning,
       ...(!this.closing && { stderr: this.server.stderrTailForLog?.() ?? this.server.stderrTail() }),
     });
+    // As the Codex driver does: a CLI that died on its own reports how, and
+    // the runtime ends the session as a crash with its code (#4357).
+    const code = this.server.exitCode();
+    if (!this.closing && !this.interrupting && code !== 0) {
+      const line = (this.server.stderrTailForLog?.() ?? '').split('\n').find((l) => l.trim())?.trim();
+      const how = code !== null ? ` with code ${code}` : '';
+      this.push({ type: 'error', data: { code: 'process_exited', message: `Copilot CLI exited${how}${line ? `: ${line}` : ''}`, fatal: true } }, this.turnRunning);
+    }
     this.settlePending('agent');
     this.endTurn(this.closing || this.interrupting ? 'cancelled' : 'error');
+    this.push({
+      type: 'session_ended',
+      data: {
+        reason: this.closing ? 'stopped' : code === 0 ? 'process_exit' : 'error',
+        ...(code !== null && { exitCode: code }),
+      },
+    });
     this.logRedactor.endRun();
     this.finished = true;
     this.queue.finish();
