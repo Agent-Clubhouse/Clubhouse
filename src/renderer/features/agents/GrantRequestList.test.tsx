@@ -20,6 +20,20 @@ beforeEach(() => {
 });
 
 describe('permission requests (#2970)', () => {
+  it('shows the full oversized plain call in the host review and answers only on a human Allow click', async () => {
+    const details = JSON.stringify({ message: 'x'.repeat(4001), last: 'End of the exact call' }, null, 2);
+    const r = request({ kind: 'call', toolName: 'send_message', argumentsText: details, details, target: undefined });
+    useGrantRequestStore.getState().add(r);
+    useGrantRequestStore.getState().review('a1');
+    render(<GrantRequestDialog />);
+    expect(screen.getByTestId('grant-request-dialog').querySelector('pre')?.textContent).toBe(details);
+    expect(window.clubhouse.agent.answerGrantRequest).not.toHaveBeenCalled();
+    expect(useGrantRequestStore.getState().requests.g1).toEqual(r);
+    await userEvent.click(screen.getByTestId('grant-request-allow'));
+    await waitFor(() => expect(window.clubhouse.agent.answerGrantRequest).toHaveBeenCalledExactlyOnceWith('g1', true));
+    await waitFor(() => expect(useGrantRequestStore.getState().requests.g1).toBeUndefined());
+  });
+
   it('shows complete Browser code and sends its exact review digest only on a human click', async () => {
     vi.stubGlobal('crypto', webcrypto);
     const expression = 'fetch("/api");' + ' '.repeat(600) + 'document.cookie';

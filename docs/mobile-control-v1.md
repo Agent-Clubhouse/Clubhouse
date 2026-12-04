@@ -1948,6 +1948,8 @@ Grant rows carry the host's complete `importReview`, `agentReview` and any addit
 
 `grantRequests.reviewFeatures` advertises `delete-review-mode`, a **viewer** capability. A capable client offers it as `approvalFeatures=delete-review-mode` on `/ws` and sends `x-clubhouse-approval-features: delete-review-mode` on answer requests. Reverse desktop subscriptions negotiate the same feature in the control hello. Older control parsers receive no unknown header. A save-patch row without this offer is bounded, has `reviewUnavailableReason: "newer_client"`, and offers no answers; the host refuses answers with `review_unavailable`. Plain delete rows are unchanged. Explicit item `mode: "delete"` normalizes to absent for legacy canonical bytes. `mode: "save-patch"` is included and is valid only for `worktree: "delete"` under host operation `agent.deleteWithPatch`. Other values, a mode with worktree keep, and save-patch on legacy delete are `invalid_review`. No patch destination enters the review digest. The distinct `delete-save-patch` host executor capability and new operation belong to the patch implementation.
 
+For plain call arguments over 4,000 characters, a viewer without `delete-review-mode` gets no direct answers and a summary directing the person to the full review in Needs you on the named host. The same request stays pending there and can be allowed by the host's human review UI. An absent or malformed feature header uses this conservative fallback. Calls at or under 4,000 characters and capable viewers keep their existing behavior. This fallback does not require upgrading; the save-patch fallback above retains its separate newer-client requirement.
+
 `helperRequests.followUps` advertises `recheck` and `sleep`. Dispose rows offer `followUps: ["recheck"]` when checks failed or `["sleep"]` when the helper is running with readable checks. A human sends `helper.approve` with the current `requestId` and `followUp`. Check again rotates the request ID after fresh checks; Just sleep claims the current request before stopping the helper and keeps its files. Neither action deletes files. See `helper-follow-ups.json` and `reviewed-grant-answers.json` in the mobile fixtures. Phone rendering is in Clubhouse Go; runtime acceptance with two desktops and a phone is deferred.
 
 Recipient-side Ask first uses `authorizeRemoteGrant(input)` in `remote-grant-approval.ts`. Inputs are the authenticated `callerAddress` and `machine`, recipient `{agentId, projectPath}` (or both `__app__`), `action`, host-resolved concrete `target`, `toolName`, exact `args`, review `details`, and `assertAuthorized()`. An optional `requestId` identifies an exact retry. It returns `allow`, `needs_approval` with request ID/expiry, or `refused` with code/reason immediately, without awaiting a human. Callers keep the exact operation pending and retry after the ordinary human answer. Existing host grants stay authoritative and one-shot approvals retain their exact context. RemoteCreateRequest carries an author set by main: person only at the human IPC boundary, or agent with its caller address at the MCP boundary. A person's request uses the normal host create path without extra consent. An agent request uses the destination host's grants and ordinary Ask first through authorizeRemoteGrant. An older request with no author retains the host approval, including when the Dispatcher is off. Pending quotas are per authenticated caller, separately from app-owned UI placement.
@@ -2381,3 +2383,43 @@ or generation evidence. Expanded Details may include a bounded Changes card;
 that does not admit the separate Changes read endpoint. Large saves remain
 [desktop-only](#remote-file-limits-and-large-saves). Held-message phone access
 and sleeping-recipient transcript changes are deferred until after this beta.
+
+## Reviewed provider-local MCP editing (desktop and mobile contract)
+
+The selected-host MCP editor uses the existing human-only host-operation routes:
+`GET /api/v1/projects/:projectId/agents/:agentId/mcp-config`,
+`POST /api/v1/projects/:projectId/agents/:agentId/mcp-config/reviews`,
+`POST /api/v1/agent-provider-mcp/operations`, and
+`GET /api/v1/agent-provider-mcp/operations/:operation`.
+Shared shapes and validators are in `src/shared/remote-agent-provider-mcp.ts`.
+Targets contain registered project/agent IDs only; the host resolves the effective
+provider and its fixed relative file. No caller path or format is accepted.
+
+Alongside ordinary provider JSON, `provider: "codex-cli"` identifies existing
+`.codex/config.toml`. The wire shape/version remains unchanged: the read returns
+original `content` and an owner-sealed `revision`; review accepts `{target,
+revision,content}` and returns the existing `{operation,admission,summary}`.
+Controller IPC retains its original document-bound `readProof`. A human reviews
+the visible TOML diff and clicks Save; one original submit follows, with GET-only
+outcome checks after uncertainty. Older hosts may refuse TOML; never fall back to
+JSON or another host/file. This does not add a mobile UI or change approval answers,
+approvers, pairing, grants, permissions or their scopes.
+
+Codex uses the same `smol-toml` validation and value-splice planner as the local
+editor. Only existing supported MCP values may change; unrelated keys, comments
+and formatting must remain byte-for-byte intact. Missing or invalid TOML is
+refused, with no creation or repair fallback. Parsed TOML is never serialized over
+the source. All complete serialized messages retain the JSON editor's 256 KB cap.
+Symbolic/hard links and linked parent directories are refused. The host rechecks
+the target, authority, running state, file identity and exact original digest in
+the final synchronous turn before replacement. The existing owner-bound admission,
+receipt, partial-write and withheld-cleanup semantics remain unchanged.
+
+This edits only an ordinary agent's provider-local file for its next start.
+Launch catalogs, managed/global config and install settings remain out of scope;
+no server probing, provider startup or runtime-loaded claim is made. Coverage uses
+disposable files and inert runtime/authority fixtures in
+`agent-provider-mcp-registered.test.ts`, `agent-provider-mcp-files.test.ts`, and
+`RemoteAgentProviderMcp.test.tsx`. The prior JSON editor has no dedicated canonical
+mobile fixture; these contract tests cover both formats. Live paired-device,
+Windows-host and packaged acceptance remain deferred.

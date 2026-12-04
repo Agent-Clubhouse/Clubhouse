@@ -7,6 +7,7 @@ import type { DurableAgentConfig, DurableConfigUpdates } from '../../../shared/t
 
 const chatStarting = vi.hoisted(() => new Set<string>());
 const h = vi.hoisted(() => ({
+  federation: true,
   baseDir: '',
   experimental: {} as Record<string, boolean>,
   newLayout: true,
@@ -27,6 +28,7 @@ vi.mock('fs/promises', async (original) => ({ ...await original<typeof fsp>() })
 
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
+vi.mock('../dispatcher-federation', () => ({ controllerNeededAtLaunch: () => h.federation }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../experimental-settings', () => ({ getSettings: () => h.experimental, isGraduatedFeatureOn: (key: string) => h.experimental[key] !== false }));
@@ -165,6 +167,7 @@ const settle = () => svc._whenIdleForTesting();
 
 beforeEach(async () => {
   h.baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-test-'));
+  h.federation = true;
   h.experimental = {};
   h.newLayout = true;
   h.detection = Promise.resolve();
@@ -219,6 +222,18 @@ afterEach(async () => {
 });
 
 describe('gating', () => {
+  it.each(['claude-code', 'codex-cli', 'copilot-cli'])('no-federation launch leaves %s provider APIs untouched', async (provider) => {
+    h.federation = false;
+    h.enabledProviders = [provider];
+    const driver = { start: vi.fn(), resume: vi.fn(), listModels: vi.fn(), metadata: vi.fn() };
+    vi.mocked(agentSystem.spawnAgent).mockImplementationOnce(async () => { await driver.start(); });
+    await svc.initDispatcher();
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    for (const api of Object.values(driver)) expect(api).not.toHaveBeenCalled();
+    for (const p of providers.list) expect(p.getModelOptions).not.toHaveBeenCalled();
+    expect(svc.getDispatcherState()).toMatchObject({ enabled: true, chatRunning: false, running: false });
+  });
+
   it('is on by default in the new layout: creates both roles and starts only the controller idle', async () => {
     await svc.initDispatcher();
     expect(svc.getDispatcherState()).toMatchObject({

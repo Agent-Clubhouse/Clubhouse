@@ -884,6 +884,24 @@ describe('SleepingAgent for the Dispatcher (#3184)', () => {
     useDispatcherStore.setState({ project: null } as never);
   });
 
+  it.each(['claude-code', 'codex-cli', 'copilot-cli'])('starts %s only after the first explicit Dispatcher send', async (provider) => {
+    const driver = { start: vi.fn(async () => {}), resume: vi.fn(), listModels: vi.fn() };
+    mockSpawnDurableAgent.mockImplementationOnce(async () => driver.start());
+    useAgentStore.setState({ spawnDurableAgent: mockSpawnDurableAgent });
+    window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'disp', lastSessionId: 'native-saved' }]);
+    window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ id: 'disp', orchestrator: provider, lastSessionId: 'native-saved' });
+    const view = render(<SleepingAgent agent={{ ...dispatcher, orchestrator: provider }} />);
+    await waitForReady();
+    expect(driver.start).not.toHaveBeenCalled();
+    expect(driver.resume).not.toHaveBeenCalled();
+    expect(driver.listModels).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId('wake-task-input'), { target: { value: 'Review the build' } });
+    fireEvent.click(screen.getByTestId('wake-button'));
+    await waitFor(() => expect(driver.start).toHaveBeenCalledTimes(1));
+    expect(mockSpawnDurableAgent).toHaveBeenLastCalledWith(DISPATCHER_PROJECT_ID, '/dispatcher', expect.objectContaining({ lastSessionId: 'native-saved', orchestrator: provider }), true, 'Review the build');
+    view.unmount();
+  });
+
   it('has its own wake page: its avatar, its own words, and no provider mascot', () => {
     render(<SleepingAgent agent={{ ...dispatcher, emoji: '🧭' }} details />);
     expect(screen.getByTestId('dispatcher-wake-avatar')).toBeInTheDocument();

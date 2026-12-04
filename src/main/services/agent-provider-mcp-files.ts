@@ -4,6 +4,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { parseMcpJson } from '../../shared/mcp-config';
+import { planCodexMcpEdits, validateCodexMcpReplacement } from '../../shared/codex-mcp-edit';
 import { AGENT_PROVIDER_MCP_LIMITS, MISSING_PROVIDER_MCP_JSON, isAgentProviderMcpText } from '../../shared/remote-agent-provider-mcp';
 import { captureAgentProviderMcpTarget } from './agent-provider-mcp-target';
 import { getMcpShadowWarning } from './agent-settings-service';
@@ -83,14 +84,19 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
       authorized(); target(); if (afterWrite) proof.directories(owned); else proof.current(owned); shadow?.current();
     };
     const current = () => check(native.current), publicationCurrent = () => check(native.publicationCurrent);
-    current(); const content = await readPrimary(proof, current); current();
+    current();
+    const codex = native.provider.id === 'codex-cli';
+    if (codex && !proof.original) return fail('missing_file');
+    const content = await readPrimary(proof, current); current();
+    if (codex) { try { planCodexMcpEdits(content); } catch { return fail('invalid_toml'); } }
     const warning = await deps.warning(native.root, native.provider.conventions); current();
     const revision = createHash('sha256').update(JSON.stringify([native.project, native.agent, native.provider.id, native.provider.conventions, proof.signature, shadow?.signature, content])).digest('hex');
     return { projectId: native.project.id, provider: native.provider.id, relative: native.provider.conventions.mcpConfigFile, scope: native.scope,
       missing: !proof.original, warning, content, revision, editable: !native.running(), current, publicationCurrent, close: native.close,
       async replace(next: string, beforeEffect: () => void): Promise<{ saved: true; created: boolean; cleanupFailed: boolean }> {
         if (!isAgentProviderMcpText(next)) return fail('too_large');
-        try { parseMcpJson(next); } catch { return fail('invalid_json'); }
+        if (codex) { try { validateCodexMcpReplacement(content, next); } catch { return fail('invalid_toml'); } }
+        else { try { parseMcpJson(next); } catch { return fail('invalid_json'); } }
         return deps.transition(agentId, async () => {
           const owned = new Map<string, string>();
           let temporary: string | undefined, temporaryIdentity: string | undefined, directoryOutcome: boolean | null = false, fileOutcome: false | null = false;
@@ -129,6 +135,17 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
             }
             editable(); beforeEffect(); editable();
             if (version(fs.lstatSync(temporary, { bigint: true })) !== version(staged)) return fail('changed');
+            if (proof.original) {
+              const fd = fs.openSync(proof.file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+              try {
+                const value = fs.fstatSync(fd, { bigint: true }), bytes = Buffer.alloc(AGENT_PROVIDER_MCP_LIMITS.encodedBytes + 1); let size = 0;
+                if (!value.isFile() || value.nlink !== 1n || version(value) !== version(proof.original)) return fail('changed');
+                while (size < bytes.length) { const count = fs.readSync(fd, bytes, size, bytes.length - size, size); if (!count) break; size += count; }
+                if (createHash('sha256').update(bytes.subarray(0, size)).digest('hex') !== createHash('sha256').update(content, 'utf8').digest('hex')) return fail('changed');
+                if (version(fs.fstatSync(fd, { bigint: true })) !== version(proof.original)) return fail('changed');
+              } finally { fs.closeSync(fd); }
+              editable();
+            }
             fileOutcome = null;
             try { if (proof.original) fs.renameSync(temporary, proof.file); else fs.linkSync(temporary, proof.file); }
             catch (error) { if (!proof.original && (error as NodeJS.ErrnoException).code === 'EEXIST') fileOutcome = false; throw error; }

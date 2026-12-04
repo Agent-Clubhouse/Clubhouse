@@ -66,6 +66,7 @@ interface PersistedChromeState {
   sidebarCollapsed: boolean;
   /** The project selected most recently, restored when nothing is selected (spec §5.2). */
   lastProjectId?: string | null;
+  localDispatcherOpen?: boolean;
   pinnedProjectIds?: string[];
   collapsedProjectIds?: string[];
   /** Keys of the form `${projectId}:${fold}` that the user expanded. Folds start closed. */
@@ -204,6 +205,8 @@ export interface ChromeState {
   sidebarWidth: number;
   sidebarCollapsed: boolean;
   lastProjectId: string | null;
+  localDispatcherOpen: boolean;
+  setLocalDispatcherOpen: (open: boolean) => void;
   pinnedProjectIds: string[];
   collapsedProjectIds: string[];
   expandedFolds: string[];
@@ -271,13 +274,14 @@ export interface ChromeState {
 }
 
 type PersistedFields = Pick<ChromeState,
-  'sidebarWidth' | 'sidebarCollapsed' | 'lastProjectId' | 'pinnedProjectIds' | 'collapsedProjectIds' | 'expandedFolds' | 'pinnedSleepingFolds' | 'tabMru'
+  'localDispatcherOpen' | 'sidebarWidth' | 'sidebarCollapsed' | 'lastProjectId' | 'pinnedProjectIds' | 'collapsedProjectIds' | 'expandedFolds' | 'pinnedSleepingFolds' | 'tabMru'
   | 'projectActivity' | 'idleDays' | 'idleOpen' | 'projectSort' | 'agentSort' | 'inactiveProjectIds' | 'agentActivity' | 'collapsedAgentIds'>;
 
 const DEFAULTS: PersistedFields = {
   sidebarWidth: SIDEBAR_DEFAULT,
   sidebarCollapsed: false,
   lastProjectId: null,
+  localDispatcherOpen: false,
   pinnedProjectIds: [],
   collapsedProjectIds: [],
   expandedFolds: [],
@@ -324,6 +328,7 @@ export function loadChromeState(): PersistedFields {
     return {
       sidebarWidth: typeof parsed.sidebarWidth === 'number' ? clampSidebarWidth(parsed.sidebarWidth) : SIDEBAR_DEFAULT,
       sidebarCollapsed: parsed.sidebarCollapsed === true,
+      localDispatcherOpen: parsed.localDispatcherOpen === true,
       lastProjectId: typeof parsed.lastProjectId === 'string' ? parsed.lastProjectId : null,
       pinnedProjectIds: stringArray(parsed.pinnedProjectIds),
       collapsedProjectIds: stringArray(parsed.collapsedProjectIds),
@@ -361,6 +366,7 @@ function persistChromeState(state: PersistedFields): void {
     sidebarWidth: state.sidebarWidth,
     sidebarCollapsed: state.sidebarCollapsed,
     lastProjectId: state.lastProjectId,
+    localDispatcherOpen: state.localDispatcherOpen,
     pinnedProjectIds: state.pinnedProjectIds,
     collapsedProjectIds: state.collapsedProjectIds,
     expandedFolds: state.expandedFolds,
@@ -522,6 +528,11 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       schedulePersist();
     },
 
+    setLocalDispatcherOpen: (localDispatcherOpen) => {
+      if (get().localDispatcherOpen === localDispatcherOpen) return;
+      set({ localDispatcherOpen });
+      persistChromeState(get());
+    },
     setLastProjectId: (projectId) => {
       if (get().lastProjectId === projectId) return;
       set({ lastProjectId: projectId });

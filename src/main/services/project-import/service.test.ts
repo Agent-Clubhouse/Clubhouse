@@ -342,7 +342,7 @@ describe('bounded import user flow using isolated real Git fixtures', { timeout:
     expect(result.recovery).toContain('add_project');
     expect(JSON.stringify(result)).not.toContain('private diagnostic');
     expect(fs.readFileSync(path.join(f.destination, 'readme.txt'), 'utf8')).toBe('hello\n');
-  }, 10_000); // Complete real Git checkout and guarded registration.
+  }, REAL_GIT_FLOW_BUDGET_MS); // Windows CI took 10,450ms for this real Git recovery flow.
 
   describe('a prepared explicitly selected branch', () => {
     beforeEach(() => {

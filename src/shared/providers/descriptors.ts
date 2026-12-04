@@ -99,6 +99,9 @@ export interface ProviderDescriptor {
   capacityTracked: boolean;
   /** The variable that moves the CLI's state folder, and the folder's default under home. */
   stateDir?: { env: string; fallback: string };
+  /** Fixed ordinary provider-local MCP file supported by the reviewed editor.
+   * Absent means unsupported; this grants no file, managed or global authority. */
+  providerLocalMcpFile?: { relative: string; format: 'json' | 'toml' };
   /** Static feature policy; see `./features`. */
   features: ProviderFeatureDeclarations;
   /**
@@ -134,6 +137,7 @@ const CLAUDE_CODE = {
   },
   capacityTracked: true,
   stateDir: { env: 'CLAUDE_CONFIG_DIR', fallback: '.claude' },
+  providerLocalMcpFile: { relative: '.mcp.json', format: 'json' },
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -174,6 +178,7 @@ const CODEX_CLI = {
   },
   capacityTracked: true,
   stateDir: { env: 'CODEX_HOME', fallback: '.codex' },
+  providerLocalMcpFile: { relative: '.codex/config.toml', format: 'toml' },
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -220,6 +225,7 @@ const COPILOT_CLI = {
   },
   capacityTracked: true,
   stateDir: { env: 'COPILOT_HOME', fallback: '.copilot' },
+  providerLocalMcpFile: { relative: '.github/mcp.json', format: 'json' },
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -273,6 +279,7 @@ const ANTIGRAVITY_CLI = {
   },
   capacityTracked: true,
   experimental: true,
+  providerLocalMcpFile: { relative: '.agents/mcp_config.json', format: 'json' },
   features: {
     common: {
       managed_instructions: {

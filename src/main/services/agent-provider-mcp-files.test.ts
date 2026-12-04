@@ -28,7 +28,7 @@ beforeEach(async () => {
   vi.mocked(fs.mkdirSync).mockImplementation(realFs.mkdirSync); vi.mocked(fs.linkSync).mockImplementation(realFs.linkSync); vi.mocked(fs.renameSync).mockImplementation(realFs.renameSync); vi.mocked(fsp.open).mockImplementation(real.open);
 });
 afterEach(async () => { await real.rm(root, { recursive: true, force: true }); await real.rm(external, { recursive: true, force: true }); });
-const capture = () => captureAgentProviderMcpFile('/registered', 'selected', current, deps);
+const capture = () => captureAgentProviderMcpFile(root, 'selected', current, deps);
 it('edits full provider-local JSON over 32 KiB without changing another provider file or executing a server', async () => {
   const large = content('x'.repeat(48 * 1024)); await real.writeFile(file, large); await real.writeFile(path.join(root, '.mcp.json'), content('other provider'));
   const source = await capture();
@@ -75,7 +75,7 @@ it('leaves an exclusively created directory but no file when original authority 
 it('retains a directory-only partial in the actual host receipt and never replays it from status or duplicate submit', async () => {
   await real.rm(path.dirname(file), { recursive: true });
   const service = createAnnexAgentProviderMcp({ projects: async () => ({ readable: true, projects: [{ id: 'project', path: root }] }) as never,
-    capture: (_path, agentId, authorized) => captureAgentProviderMcpFile('/registered', agentId, authorized, deps) });
+    capture: (_path, agentId, authorized) => captureAgentProviderMcpFile(root, agentId, authorized, deps) });
   const target = { projectId: 'project', agentId: 'selected' };
   try {
     const read = await service.read(target, 'original human', current), review = await service.operations.admit('original human', { target, revision: read.data.revision, content: content('never') }, current);
@@ -137,4 +137,45 @@ it('reports withheld cleanup when a created stage cannot be identified, without 
     expect(error).toMatchObject({ directoriesCreated: false, fileWritten: false, cleanupFailed: true });
     expect(String(error)).not.toContain('PRIVATE_STAT_VALUE'); expect(await real.readFile(file, 'utf8')).toBe(content()); expect(fs.renameSync).not.toHaveBeenCalled();
   } finally { await source.close(); }
+});
+
+const toml = '# keep comments\nmodel="saved"\n[mcp_servers.native]\ncommand="original" # suffix\n';
+async function codexFile() {
+  const native = await deps.capture(root, 'selected');
+  vi.mocked(deps.capture).mockResolvedValue({ ...native, provider: { ...native.provider, id: 'codex-cli', conventions: { ...native.provider.conventions, mcpConfigFile: '.codex/config.toml', settingsFormat: 'toml' } } });
+  file = path.join(root, '.codex', 'config.toml'); await real.mkdir(path.dirname(file)); await real.writeFile(file, toml);
+}
+it('rechecks the exact primary digest at the final Codex rename fence even if metadata appears unchanged', async () => {
+  await codexFile(); const source = await capture(), original = realFs.lstatSync(file, { bigint: true });
+  let lstat: ReturnType<typeof vi.spyOn> | undefined, fstat: ReturnType<typeof vi.spyOn> | undefined;
+  try {
+    await expect(source.replace(toml.replace('original', 'approved'), () => {
+      realFs.writeFileSync(file, toml.replace('original', 'external'));
+      lstat = vi.spyOn(fs, 'lstatSync').mockImplementation(((name: fs.PathLike, options: unknown) => String(name) === file && options ? original : realFs.lstatSync(name, options as never)) as typeof fs.lstatSync);
+      fstat = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options: unknown) => {
+        const value = realFs.fstatSync(fd, options as never); return value.ino === original.ino ? original : value;
+      }) as typeof fs.fstatSync);
+    })).rejects.toMatchObject({ code: 'agent_provider_mcp_changed', fileWritten: false });
+    expect(fs.renameSync).not.toHaveBeenCalled(); expect(await real.readFile(file, 'utf8')).toBe(toml.replace('original', 'external'));
+  } finally { lstat?.mockRestore(); fstat?.mockRestore(); await source.close(); }
+});
+it('enforces the same encoded 256 KB cap for Codex reads and proposals before staging', async () => {
+  await codexFile(); const source = await capture(); vi.mocked(fsp.open).mockClear();
+  try {
+    const next = toml.replace('original', '\\"'.repeat(90 * 1024));
+    await expect(source.replace(next, () => {})).rejects.toThrow('agent_provider_mcp_too_large'); expect(fsp.open).not.toHaveBeenCalled();
+    expect(fs.renameSync).not.toHaveBeenCalled();
+  } finally { await source.close(); }
+  await real.writeFile(file, '#'.repeat(AGENT_PROVIDER_MCP_LIMITS.encodedBytes + 1));
+  await expect(capture()).rejects.toThrow('agent_provider_mcp_too_large'); expect(fsp.open).not.toHaveBeenCalled();
+});
+it.each(['symlink', 'hardlink', 'parent-link'] as const)('refuses Codex %s paths without opening or modifying their target', async kind => {
+  if (kind !== 'hardlink' && process.platform === 'win32') return; // Windows symlinks require a host privilege.
+  await codexFile(); await real.writeFile(external, toml); await real.rm(file);
+  if (kind === 'hardlink') await real.link(external, file);
+  else if (kind === 'symlink') await real.symlink(external, file);
+  else { await real.rm(path.dirname(file), { recursive: true }); await real.mkdir(external + '-dir'); await real.writeFile(path.join(external + '-dir', 'config.toml'), toml); await real.symlink(external + '-dir', path.dirname(file), 'dir'); }
+  vi.mocked(fsp.open).mockClear();
+  try { await expect(capture()).rejects.toThrow('agent_provider_mcp_linked_file'); expect(fsp.open).not.toHaveBeenCalled(); expect(await real.readFile(external, 'utf8')).toBe(toml); }
+  finally { await real.rm(external + '-dir', { recursive: true, force: true }); }
 });

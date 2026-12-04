@@ -1,0 +1,23 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { DispatcherSavedConversation } from './DispatcherSavedConversation';
+import { useChatStore } from '../../stores/chatStore';
+import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
+import type { Agent } from '../../../shared/types';
+import type { ChatEvent } from '../../../shared/chat';
+const agent: Agent = { id: 'saved-dispatcher', projectId: DISPATCHER_PROJECT_ID, name: 'Dispatcher', kind: 'durable', status: 'sleeping', color: 'blue' };
+const message = (seq: number, text: string): ChatEvent => ({ v: 2, agentId: agent.id, sessionId: 'saved-session', seq, ts: seq, type: 'agent_message', data: { messageId: `m${seq}`, text } });
+beforeEach(() => useChatStore.getState().reset(agent.id));
+it('reads saved history without waking, preserves session identity, and displays incoming messages while asleep', async () => {
+  const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake');
+  vi.spyOn(window.clubhouse.chat, 'readTranscript').mockResolvedValue([message(1, 'Saved conversation text')]);
+  vi.spyOn(window.clubhouse.chat, 'listSessions').mockResolvedValue([{ sessionId: 'saved-session', startedAt: 1, lastActiveAt: 2, lastSeq: 1, title: 'Saved conversation' }]);
+  render(<DispatcherSavedConversation agent={agent} />);
+  await waitFor(() => expect(screen.getByText('Saved conversation text')).toBeVisible());
+  expect(useChatStore.getState().agents[agent.id].sessionId).toBe('saved-session');
+  act(() => useChatStore.getState().applyEvent(message(2, 'New incoming message')));
+  await waitFor(() => expect(screen.getByText('New incoming message')).toBeVisible());
+  fireEvent.click(screen.getByRole('button', { name: 'Chat history' }));
+  expect(await screen.findByRole('option', { name: /Saved conversation/ })).toBeVisible();
+  expect(wake).not.toHaveBeenCalled();
+});

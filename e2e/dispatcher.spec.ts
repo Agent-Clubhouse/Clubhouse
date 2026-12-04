@@ -16,7 +16,7 @@ import { addProject } from './smoke-helpers';
  * The Dispatcher (#2533) at the UI level, over a fake `claude`, so no tokens
  * are spent:
  * - on by default in the new layout: one Dispatcher folder, its row and view,
- *   and its controller initializes idle without a prompt;
+ *   and its controller stays asleep without federation;
  * - a saved experimental false: no row or folder, Settings > Dispatcher still
  *   there saying why;
  * - an old Clubhouse MCP off setting is ignored: the Clubhouse MCP always runs,
@@ -252,7 +252,7 @@ test('an old Clubhouse MCP off setting is ignored: the Dispatcher is on and the 
   await expect(enabled).toHaveAttribute('aria-checked', 'true');
   await expect(enabled).not.toBeDisabled();
   await expect(w.locator('#dispatcher-enabled-help')).not.toContainText('Clubhouse MCP');
-  await expectIdleController(w);
+  await expect.poll(() => w.evaluate(() => window.clubhouse.dispatcher.get().then((s) => s.workRunning))).toBe(false);
 });
 
 test('on by default, wire an orchestrator, restart, switch off and on, and wake it', async () => {
@@ -262,7 +262,7 @@ test('on by default, wire an orchestrator, restart, switch off and on, and wake 
   let w = (await launch()).window;
 
   // One Dispatcher with its memory and its CLI's instructions file, and its row
-  // with zero projects, and its controller started idle.
+  // with zero projects, and its controller remains asleep without federation.
   await expect(row(w)).toBeVisible({ timeout: 15_000 });
   await expect.poll(async () => (await dispatcherConfigs()).length).toBe(1);
   const [config] = await dispatcherConfigs();
@@ -274,7 +274,7 @@ test('on by default, wire an orchestrator, restart, switch off and on, and wake 
   expect(instructions).toContain('Dispatcher');
   // Its memory index is loaded into the instructions file (#3038).
   expect(instructions).toContain('## Your memory index');
-  await expectIdleController(w);
+  await expect.poll(() => w.evaluate(() => window.clubhouse.dispatcher.get().then((s) => s.workRunning))).toBe(false);
 
   // Off and on again keeps the one Dispatcher.
   await openSettingsPage(w, 'Dispatcher');
