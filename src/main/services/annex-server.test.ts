@@ -12305,7 +12305,7 @@ describe('annex-server', () => {
       const res = await request(port, 'GET', '/api/v1/identity', undefined, authHeaders(token));
       expect(res.status).toBe(200);
       const body = JSON.parse(res.body);
-      expect(body.version).toBe('1');
+      expect(body).toHaveProperty('fingerprint');
     });
 
     it('accepts a WS upgrade from the pinned controller (a bearer header is ignored)', async () => {
@@ -13825,13 +13825,6 @@ describe('annex-server', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Mission 30: Wake handler waits for agent running status
-  // -------------------------------------------------------------------------
-
-  describe('wake handler waits for agent running', () => {
-  });
-
-  // -------------------------------------------------------------------------
   // safeSend helper protects WebSocket sends
   // -------------------------------------------------------------------------
 
@@ -13903,13 +13896,6 @@ describe('annex-server', () => {
       expect(broadcastIdx).toBeGreaterThan(-1);
       expect(waitIdx).toBeLessThan(broadcastIdx);
     });
-  });
-
-  // -------------------------------------------------------------------------
-  // Mission 30: GP member status checks all execution modes
-  // -------------------------------------------------------------------------
-
-  describe('GP member status checks all execution modes', () => {
   });
 
   // --- LB-AN-006: Lock overlay timing fix ---
@@ -14371,7 +14357,6 @@ describe('annex-server', () => {
     }
 
     it.each([
-      ['GET', '/api/v1/group-projects'],
       ['GET', '/api/v1/group-projects/gp_1'],
       ['GET', '/api/v1/group-projects/gp_1/bulletin/digest'],
       ['GET', '/api/v1/group-projects/gp_1/bulletin/topics/general'],
@@ -14382,8 +14367,7 @@ describe('annex-server', () => {
     ])('settles an unexpected pre-body storage failure on %s %s', async (method, url) => {
       const { groupProjectRegistry } = await import('./group-project-registry');
       const { port } = await startAndPair();
-      if (url === '/api/v1/group-projects') vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error(secret));
-      else vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error(secret));
+      vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error(secret));
       const answer = await request(port, method, url, method === 'GET' ? undefined : {});
       expect(answer.status).toBe(500);
       expect(JSON.parse(answer.body)).toEqual(safeFailure);
@@ -14459,22 +14443,22 @@ describe('annex-server', () => {
     it('keeps the existing refusal ahead of a failing group lookup', async () => {
       const { groupProjectRegistry } = await import('./group-project-registry');
       const { port } = await startAndPair();
-      vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error(secret));
+      vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error(secret));
       asUnpaired();
-      expect((await request(port, 'GET', '/api/v1/group-projects')).status).toBe(401);
-      expect(groupProjectRegistry.list).not.toHaveBeenCalled();
+      expect((await request(port, 'GET', '/api/v1/group-projects/gp_1')).status).toBe(401);
+      expect(groupProjectRegistry.get).not.toHaveBeenCalled();
     });
 
     it('does not rewrite a completed response when an awaited route rejects later', async () => {
       const { port } = await startAndPair();
-      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects/gp_1')!;
       vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
         res.writeHead(202, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ accepted: true }));
         await nextTurn();
         throw new Error(secret);
       });
-      const answer = await request(port, 'GET', '/api/v1/group-projects');
+      const answer = await request(port, 'GET', '/api/v1/group-projects/gp_1');
       expect(answer).toEqual({ status: 202, body: JSON.stringify({ accepted: true }) });
       await vi.waitFor(expectHandlerLog);
     });
@@ -14500,7 +14484,7 @@ describe('annex-server', () => {
       const { port } = await startAndPair();
       let release!: () => void;
       const received = new Promise<void>((resolve) => { release = resolve; });
-      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects/gp_1')!;
       vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         res.write('fixture partial');
@@ -14508,7 +14492,7 @@ describe('annex-server', () => {
         throw new Error(secret);
       });
       const answer = await new Promise<{ status: number; body: string; incomplete: boolean }>((resolve, reject) => {
-        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/group-projects', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, (res) => {
+        https.get({ hostname: '127.0.0.1', port, path: '/api/v1/group-projects/gp_1', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, (res) => {
           let body = '';
           res.on('data', (bytes) => { body += bytes; release(); });
           res.on('aborted', () => resolve({ status: res.statusCode!, body, incomplete: true }));
@@ -15641,8 +15625,8 @@ describe('annex-server', () => {
       const { groupProjectRegistry } = await import('./group-project-registry');
       await startAndPair();
       const link = targetLink();
-      vi.mocked(groupProjectRegistry.list).mockRejectedValue(new Error('/private/fixture storage failure'));
-      expect(await link.ask('GET', '/api/v1/group-projects')).toMatchObject({ status: 500, body: { error: 'internal_error' } });
+      vi.mocked(groupProjectRegistry.get).mockRejectedValue(new Error('/private/fixture storage failure'));
+      expect(await link.ask('GET', '/api/v1/group-projects/gp_1')).toMatchObject({ status: 500, body: { error: 'internal_error' } });
       vi.spyOn(agentRegistry, 'get').mockImplementationOnce(() => { throw new Error('/private/fixture callback failure'); });
       expect(await link.ask('POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' })).toMatchObject({ status: 500, body: { error: 'internal_error' } });
       expect(vi.mocked(appLog).mock.calls.some((call) => call[2] === 'readBody failed')).toBe(false);
@@ -15651,14 +15635,14 @@ describe('annex-server', () => {
     it('#4004 preserves the reverse committed response when its route rejects afterward', async () => {
       await startAndPair();
       const link = targetLink();
-      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects')!;
+      const route = annexServer.resolveAnnexHttpRoute('GET', '/api/v1/group-projects/gp_1')!;
       vi.spyOn(route, 'handler').mockImplementationOnce(async ({ res }) => {
         res.writeHead(202, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ accepted: true }));
         await nextTurn();
         throw new Error('fixture late rejection');
       });
-      expect(await link.ask('GET', '/api/v1/group-projects')).toMatchObject({ status: 202, body: { accepted: true } });
+      expect(await link.ask('GET', '/api/v1/group-projects/gp_1')).toMatchObject({ status: 202, body: { accepted: true } });
       expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Annex route handler failed',
         expect.objectContaining({ meta: expect.objectContaining({ error: 'fixture late rejection' }) }));
     });

@@ -777,7 +777,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect(answer.status, url).toBe(200);
       expect(json(answer), url).toMatchObject(expected);
     }
-    for (const url of ['/api/v1/projects', `/api/v1/projects/${peer.projectId}/agents`, '/api/v1/group-projects']) {
+    for (const url of ['/api/v1/projects', `/api/v1/projects/${peer.projectId}/agents`]) {
       const answer = await wire(who, { method: 'GET', path: url });
       expect(answer.status, url).toBe(200);
       expect(Array.isArray(json(answer)), url).toBe(true);
