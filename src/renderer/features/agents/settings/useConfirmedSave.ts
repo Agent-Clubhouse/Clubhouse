@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DurableAgentConfig } from '../../../../shared/types';
+import { confirmedWrite, SAVE_REFUSED } from './confirmedWrite';
 
-/** The line for a save main refused. */
-export const SAVE_REFUSED = "Couldn't save that setting, so it wasn't changed. Try again.";
-/** The line for a save that reading the config back didn't confirm. */
-export const SAVE_UNCONFIRMED = 'Save failed or was not confirmed. The last confirmed choice is shown. Choose again to retry or refresh to read the saved value.';
+export { SAVE_REFUSED, SAVE_UNCONFIRMED } from './confirmedWrite';
 
 export interface SettingSave<T> {
   value: T;
@@ -68,21 +66,14 @@ export function useConfirmedSave(projectPath: string | undefined, agentId: strin
   });
 
   /** Null once confirmed, else the line to show. */
-  const attempt = async <T,>(path: string, request: SettingSave<T>): Promise<string | null> => {
-    try {
-      await request.write(request.value);
-    } catch (error) {
-      // telemetry-exempt: shown inline, with the last confirmed value restored.
-      return request.refusedText?.(error) ?? SAVE_REFUSED;
-    }
-    try {
+  const attempt = <T,>(path: string, request: SettingSave<T>) => confirmedWrite(
+    () => request.write(request.value),
+    async () => {
       const config = await window.clubhouse.agent.getDurableConfig(path, agentId);
-      return config && config.id === agentId && request.isSaved(config, request.value) ? null : SAVE_UNCONFIRMED;
-    } catch {
-      // telemetry-exempt: an unread save is shown inline as unconfirmed.
-      return SAVE_UNCONFIRMED;
-    }
-  };
+      return !!config && config.id === agentId && request.isSaved(config, request.value);
+    },
+    request.refusedText,
+  );
 
   const save = <T,>(field: string, request: SettingSave<T>): void => {
     const key = keyFor(field);

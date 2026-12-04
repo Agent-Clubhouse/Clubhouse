@@ -10,8 +10,10 @@ import { memo, useEffect, useMemo, useState, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAgentConfigRead } from './settings/useAgentConfigRead';
 import { sameSaved } from './settings/sameSaved';
+import { useDraft } from './settings/useDraft';
+import { NO_QUICK_DRAFT, pickQuickAccess, quickDefaultsFrom, quickDefaultsSaved, quickDraftFrom, sameQuickDraft } from './settings/quickDefaultsDraft';
 import { SAVE_UNCONFIRMED, useConfirmedSave } from './settings/useConfirmedSave';
-import { Agent, DurableAgentConfig, DurableConfigUpdates, QuickAgentDefaults, McpCatalogArg, McpCatalogEntry, McpCatalogEntryWithState } from '../../../shared/types';
+import { Agent, DurableAgentConfig, DurableConfigUpdates, McpCatalogArg, McpCatalogEntry, McpCatalogEntryWithState } from '../../../shared/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
@@ -66,6 +68,14 @@ import { MoonIcon } from './chat/icons';
 
 interface Props {
   agent: Agent;
+}
+
+/** The allow and deny rules as their form holds them, one per line. */
+const NO_RULES = { allow: '', deny: '' };
+
+/** Whether two sets of rules are the same; a missing list is an empty one. */
+function sameRules(a: { allow?: string[]; deny?: string[] }, b: { allow?: string[]; deny?: string[] }): boolean {
+  return sameSaved([a.allow ?? [], a.deny ?? []], [b.allow ?? [], b.deny ?? []]);
 }
 
 /** Catalog diff states as plain colored words (#2015). */
@@ -579,74 +589,45 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   // Resolve capabilities for the agent's orchestrator
   const capabilities = allOrchestrators.find((o) => o.id === agentOrchestrator)?.capabilities;
 
-  // Text edits wait for the save bar. Each keeps what was last loaded or saved,
-  // so Discard can put it back.
-  // Instructions state
-  const [instructions, setInstructions] = useState('');
-  const instructionsValue = useRef('');
-  instructionsValue.current = instructions;
-  const [instructionsBase, setInstructionsBase] = useState('');
+  // Text edits wait for the save bar. Each is a draft over what was last read or
+  // confirmed, and belongs to what it edits (#4352).
+  const instructionsDraft = useDraft(JSON.stringify([worktreePath, projectPath, agent.id, agentOrchestrator]), '', Object.is);
   const [instructionsToken, setInstructionsToken] = useState<string>();
   const [instructionsSaveError, setInstructionsSaveError] = useState<string>();
-  const [instructionsDirty, setInstructionsDirty] = useState(false);
   const [instructionsSaving, setInstructionsSaving] = useState(false);
-  const [instructionsLoaded, setInstructionsLoaded] = useState(false);
   const [instructionsReadError, setInstructionsReadError] = useState<string | null>(null);
   const [instructionsReadAttempt, setInstructionsReadAttempt] = useState(0);
   const instructionsGeneration = useRef(0);
 
-  // Permissions state (main agent — stored in .claude/settings.local.json)
-  const [permAllow, setPermAllow] = useState('');
-  const [permDeny, setPermDeny] = useState('');
-  const [permBase, setPermBase] = useState({ allow: '', deny: '' });
-  const [permDirty, setPermDirty] = useState(false);
-  const [permSaving, setPermSaving] = useState(false);
-  const [permLoaded, setPermLoaded] = useState(false);
-  const [permReadError, setPermReadError] = useState(false);
+  // Permissions (main agent, stored in .claude/settings.local.json).
+  const permissionsDraft = useDraft(JSON.stringify([worktreePath, projectPath]), NO_RULES);
 
   // Access (#2761): the level the agent starts at. A record without one reads as Ask first until its config loads.
   const [executionPolicy, setExecutionPolicy] = useState<ExecutionPolicy>({});
   const [access, setAccess] = useState<AccessLevel>(agent.access ?? 'ask');
 
-  // Quick Agent Defaults state
-  const [qadSystemPrompt, setQadSystemPrompt] = useState('');
-  const [qadAllowedTools, setQadAllowedTools] = useState('');
-  const [qadDefaultModel, setQadDefaultModel] = useState('');
-  const [qadCustomModel, setQadCustomModel] = useState('');
-  const [qadSavedModel, setQadSavedModel] = useState('');
-  // `access` is the level saved in the quick agent defaults; none means quick agents start at this agent's level.
-  // `freeAgentMode` alone is a legacy save, kept as is unless the picker changes it.
-  const [qadBase, setQadBase] = useState<{ systemPrompt: string; allowedTools: string; savedModel: string; access?: AccessLevel; freeAgentMode?: boolean }>({ systemPrompt: '', allowedTools: '', savedModel: '' });
+  // Quick agent defaults.
+  const quickDraft = useDraft(JSON.stringify([projectPath, agent.id]), NO_QUICK_DRAFT, sameQuickDraft);
+  const [quickReadAttempt, setQuickReadAttempt] = useState(0);
+  // A saved model the list doesn't have shows as Custom, once the list has loaded.
+  const quickUnlisted = !modelOptionsLoading && !!quickDraft.value.model && !isKnownModel(quickDraft.value.model);
+  const quickCustom = quickDraft.value.custom || quickUnlisted;
+  const quickCustomText = !quickDraft.value.custom && quickUnlisted ? quickDraft.value.model : quickDraft.value.customModel;
+  const handleQuickModelChange = (value: string) => quickDraft.edit(value === 'custom'
+    ? { custom: true, customModel: quickCustomText }
+    : { custom: false, model: value, customModel: quickCustomText });
 
-  // Split the raw persisted model ids into dropdown selection + custom text box.
+  // Split the saved agent model into dropdown selection + custom text box.
   // Deliberately gated on `modelOptionsLoading` and re-run when MODEL_OPTIONS
   // arrives, so a known id is never transiently latched as "Custom...".
   useEffect(() => {
     if (modelOptionsLoading) return;
-    if (isKnownModel(savedModel)) {
-      setAgentModel(savedModel);
-      setAgentCustomModel('');
-    } else {
-      setAgentModel('custom');
-      setAgentCustomModel(savedModel);
-    }
-    if (qadSavedModel && !isKnownModel(qadSavedModel)) {
-      setQadDefaultModel('custom');
-      setQadCustomModel(qadSavedModel);
-    } else {
-      setQadDefaultModel(qadSavedModel);
-      setQadCustomModel('');
-    }
+    showModel(savedModel);
     // Intentionally keyed on the option list identity rather than isKnownModel,
     // which is re-created every render.
-  }, [savedModel, qadSavedModel, modelOptionsLoading, MODEL_OPTIONS]);
-  // A level picked here; null keeps what the defaults saved.
-  const [qadAccess, setQadAccess] = useState<AccessLevel | null>(null);
+  }, [savedModel, modelOptionsLoading, MODEL_OPTIONS]);
   // With no level saved, quick agents start at the app's Default access (#2761).
   const defaultAccess = useDefaultAccess();
-  const [qadDirty, setQadDirty] = useState(false);
-  const [qadSaving, setQadSaving] = useState(false);
-  const [qadLoaded, setQadLoaded] = useState(false);
 
   // MCP catalog state for per-agent wrapper MCPs
   const [mcpCatalog, setMcpCatalog] = useState<McpCatalogEntry[]>([]);
@@ -711,50 +692,36 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   // Refresh all explicitly re-reads the saved choices too.
 
-  const handleRefreshAll = () => {
-    setRefreshKey((k) => k + 1);
-    setInstructionsDirty(false);
-    setPermDirty(false);
-    setQadDirty(false);
-  };
+  // A draft keeps its edits until the new read arrives.
+  const handleRefreshAll = () => setRefreshKey((k) => k + 1);
 
   // Load quick agent defaults and agent model from config
   useEffect(() => {
     if (!projectPath) return;
     let alive = true;
     const fresh = saves.watch();
+    const freshQuick = quickDraft.watch();
     (async () => {
       try {
         const config = await readConfig(projectPath, agent.id);
         if (!alive) return;
-        const defaults = config?.quickAgentDefaults;
-        if (defaults) {
-          const base = {
-            systemPrompt: defaults.systemPrompt || '',
-            allowedTools: (defaults.allowedTools || []).join('\n'),
-            savedModel: defaults.defaultModel || '',
-            access: defaults.access,
-            freeAgentMode: defaults.freeAgentMode,
-          };
-          setQadSystemPrompt(base.systemPrompt);
-          setQadAllowedTools(base.allowedTools);
-          setQadSavedModel(base.savedModel);
-          setQadAccess(null);
-          setQadBase(base);
+        // No record is a failed read: an empty form here could save over what is there.
+        if (freshQuick()) {
+          if (config) quickDraft.load(quickDraftFrom(config.quickAgentDefaults));
+          else quickDraft.fail();
         }
-        setQadDirty(false);
         // Sync agent model from disk — disk is the source of truth. Classification
         // into known-vs-custom is left to the effect that waits on MODEL_OPTIONS.
         if (fresh('model')) setSavedModel(config?.model || 'default');
         if (fresh('executionPolicy')) setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
         if (fresh('access')) setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
-        setQadLoaded(true);
       } catch {
-        if (alive) setQadLoaded(true);
+        // telemetry-exempt: the defaults show as unavailable, with a way to read again.
+        if (alive && freshQuick()) quickDraft.fail();
       }
     })();
     return () => { alive = false; };
-  }, [projectPath, agent.id, refreshKey]);
+  }, [projectPath, agent.id, refreshKey, quickReadAttempt]);
 
   // Load MCP catalog and agent's current MCP state
   useEffect(() => {
@@ -836,8 +803,6 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     if (!readPath || !projectPath) return;
     let current = true;
     ++instructionsGeneration.current; setInstructionsSaving(false);
-    setInstructionsToken(undefined); setInstructionsSaveError(undefined);
-    setInstructionsLoaded(false); setInstructionsReadError(null); setInstructions(''); setInstructionsBase(''); setInstructionsDirty(false);
     (async () => {
       try {
         const content = await (isDispatcherAgent(agent)
@@ -845,12 +810,14 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           : window.clubhouse.agentSettings.readInstructions(readPath, projectPath, agent.id));
         if (!current) return;
         if (!isLocalInstructionsView(content)) throw new Error('Unsupported instructions read.');
-        setInstructionsToken(content.token);
-        setInstructions(content.text); setInstructionsBase(content.text);
-        setInstructionsLoaded(true); setInstructionsDirty(false);
+        setInstructionsToken(content.token); setInstructionsSaveError(undefined); setInstructionsReadError(null);
+        instructionsDraft.load(content.text);
       } catch (error) {
         // telemetry-exempt: read failure is shown inline and cannot enable an empty-file edit.
-        if (current) { setInstructionsReadError(error instanceof Error ? error.message : 'Read failed.'); setInstructionsLoaded(true); }
+        if (!current) return;
+        setInstructionsToken(undefined); setInstructionsSaveError(undefined);
+        setInstructionsReadError(error instanceof Error ? error.message : 'Read failed.');
+        instructionsDraft.fail();
       }
     })();
     return () => { current = false; ++instructionsGeneration.current; };
@@ -859,15 +826,14 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   // Missing rules are empty; a failed read never enables an empty edit.
   useEffect(() => {
     const readPath = worktreePath || projectPath;
-    let current = true; setPermLoaded(false); setPermReadError(false); setPermDirty(false);
     if (!readPath) return;
+    let current = true;
+    const fresh = permissionsDraft.watch();
     window.clubhouse.agentSettings.readPermissions(readPath, projectPath).then(perms => {
-      if (!current) return;
-      const base = { allow: (perms.allow || []).join('\n'), deny: (perms.deny || []).join('\n') };
-      setPermAllow(base.allow); setPermDeny(base.deny); setPermBase(base); setPermLoaded(true);
+      if (current && fresh()) permissionsDraft.load({ allow: (perms.allow || []).join('\n'), deny: (perms.deny || []).join('\n') });
     }).catch(() => {
       // telemetry-exempt: unavailable state shown inline, without settings file details.
-      if (current) setPermReadError(true);
+      if (current && fresh()) permissionsDraft.fail();
     });
     return () => { current = false; };
   }, [worktreePath, projectPath, refreshKey]);
@@ -875,18 +841,20 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   const handleSaveInstructions = async () => {
     const writePath = worktreePath || projectPath;
     if (!writePath || !projectPath) return;
-    if (!instructionsLoaded || instructionsReadError || !instructionsToken) throw new Error('Read instructions successfully before saving.');
+    if (instructionsDraft.source !== 'ready' || !instructionsToken) throw new Error('Read instructions successfully before saving.');
     const generation = instructionsGeneration.current;
+    const sent = instructionsDraft.value;
     setInstructionsSaving(true);
     try {
-      const result = await window.clubhouse.agentSettings.saveInstructions(instructionsToken, instructions).catch(() => {
+      const result = await window.clubhouse.agentSettings.saveInstructions(instructionsToken, sent).catch(() => {
         // telemetry-exempt: a lost IPC response cannot confirm whether the native effect happened.
         return { status: 'unknown' as const };
       });
       if (generation !== instructionsGeneration.current) return;
-      if (result.status !== 'saved') {
+      // Main reads the file back after writing it; what it read is compared here too.
+      if (result.status !== 'saved' || result.view.text !== sent) {
         setInstructionsToken(undefined);
-        const message = result.status === 'unknown'
+        const message = result.status === 'unknown' || result.status === 'saved'
           ? 'The instructions outcome is unknown. Your draft is still here. Read current instructions before choosing again.'
           : result.status === 'directory_created'
             ? 'A directory was created, but instructions were not written. Your draft is still here. Read current instructions before choosing again.'
@@ -895,8 +863,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
         throw new Error(message);
       }
       setInstructionsToken(result.view.token); setInstructionsSaveError(undefined);
-      setInstructionsBase(result.view.text);
-      setInstructionsDirty(instructionsValue.current !== result.view.text);
+      instructionsDraft.commit(sent);
     } finally {
       if (generation === instructionsGeneration.current) setInstructionsSaving(false);
     }
@@ -904,16 +871,12 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   const handleSavePermissions = async () => {
     const writePath = worktreePath || projectPath;
-    if (!writePath || !permLoaded || permReadError) return;
-    setPermSaving(true);
-    const permissions = permissionRulesFromLines(permAllow, permDeny);
-    try {
-      await window.clubhouse.agentSettings.savePermissions(writePath, permissions, projectPath);
-      setPermBase({ allow: permAllow, deny: permDeny });
-      setPermDirty(false);
-    } finally {
-      setPermSaving(false);
-    }
+    if (!writePath) return;
+    const rules = (text: typeof NO_RULES) => permissionRulesFromLines(text.allow, text.deny);
+    await permissionsDraft.save(
+      (text) => window.clubhouse.agentSettings.savePermissions(writePath, rules(text), projectPath),
+      async (text) => sameRules(await window.clubhouse.agentSettings.readPermissions(writePath, projectPath), rules(text)),
+    );
   };
 
   const handleOpenAgentRoot = () => {
@@ -938,30 +901,13 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   const handleSaveQad = async () => {
     if (!projectPath) return;
-    setQadSaving(true);
-    const defaults: QuickAgentDefaults = {};
-    if (qadSystemPrompt.trim()) defaults.systemPrompt = qadSystemPrompt.trim();
-    const tools = qadAllowedTools.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (tools.length > 0) defaults.allowedTools = tools;
-    const resolvedQadModel = qadDefaultModel === 'custom' ? qadCustomModel.trim() : qadDefaultModel;
-    if (resolvedQadModel && resolvedQadModel !== 'default') defaults.defaultModel = resolvedQadModel;
-    const qadSaved = qadAccess !== null ? { access: qadAccess, freeAgentMode: isLegacyFreeAgent(qadAccess) } : { access: qadBase.access, freeAgentMode: qadBase.freeAgentMode };
-    if (qadSaved.access) defaults.access = qadSaved.access;
-    if (qadSaved.freeAgentMode) defaults.freeAgentMode = true;
-    try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agent.id, { quickAgentDefaults: defaults });
-      setQadBase({
-        systemPrompt: qadSystemPrompt,
-        allowedTools: qadAllowedTools,
-        savedModel: resolvedQadModel && resolvedQadModel !== 'default' ? resolvedQadModel : '',
-        access: qadSaved.access,
-        freeAgentMode: qadSaved.freeAgentMode || undefined,
-      });
-      setQadAccess(null);
-      setQadDirty(false);
-    } finally {
-      setQadSaving(false);
-    }
+    await quickDraft.save(
+      (draft) => writeConfig({ quickAgentDefaults: quickDefaultsFrom(draft) }),
+      async (draft) => {
+        const config = await window.clubhouse.agent.getDurableConfig(projectPath, agent.id);
+        return !!config && config.id === agent.id && quickDefaultsSaved(config.quickAgentDefaults, quickDefaultsFrom(draft));
+      },
+    );
   };
 
   // ── One save bar ───────────────────────────────────────────────
@@ -989,27 +935,27 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   /** What the bar saves and discards, in page order. */
   const barItems: BarItem[] = [];
-  if (instructionsDirty) barItems.push({ key: 'instructions', name: 'instructions', save: handleSaveInstructions, discard: () => discardInstructions() });
+  if (instructionsDraft.dirty) barItems.push({ key: 'instructions', name: 'instructions', save: handleSaveInstructions, discard: instructionsDraft.discard });
   if (sectionDirty.mcp) barItems.push({ key: 'mcp', name: 'MCP servers', save: () => sectionHandles.current.mcp?.save() ?? Promise.resolve(), discard: () => sectionHandles.current.mcp?.discard() });
-  if (permDirty) barItems.push({ key: 'permissions', name: 'permissions', save: handleSavePermissions, discard: () => discardPermissions() });
-  if (qadDirty) barItems.push({ key: 'quick', name: 'quick agent defaults', save: handleSaveQad, discard: () => discardQad() });
+  if (permissionsDraft.dirty) barItems.push({ key: 'permissions', name: 'permissions', save: handleSavePermissions, discard: permissionsDraft.discard });
+  if (quickDraft.dirty) barItems.push({ key: 'quick', name: 'quick agent defaults', save: handleSaveQad, discard: quickDraft.discard });
 
   const dirtyPages = useMemo(() => {
     const dirty = new Set<AgentSettingsPage>();
-    if (instructionsDirty) dirty.add('instructions');
+    if (instructionsDraft.dirty) dirty.add('instructions');
     if (sectionDirty.skills) dirty.add('skills');
     if (sectionDirty.mcp) dirty.add('mcp');
-    if (permDirty) dirty.add('permissions');
-    if (qadDirty) dirty.add('quick');
+    if (permissionsDraft.dirty) dirty.add('permissions');
+    if (quickDraft.dirty) dirty.add('quick');
     return AGENT_SETTINGS_PAGES.map((p) => p.page).filter((p) => dirty.has(p));
-  }, [sectionDirty, instructionsDirty, permDirty, qadDirty]);
+  }, [sectionDirty, instructionsDraft.dirty, permissionsDraft.dirty, quickDraft.dirty]);
 
   useEffect(() => {
     setDirtyPages(dirtyPages);
   }, [dirtyPages, setDirtyPages]);
 
   const [savingAll, setSavingAll] = useState(false);
-  const saving = savingAll || instructionsSaving || permSaving || qadSaving;
+  const saving = savingAll || instructionsSaving || permissionsDraft.saving || quickDraft.saving;
 
   /** Saves every item; one failure doesn't stop the rest, and the toast says which saved. */
   const handleSaveAll = async () => {
@@ -1034,30 +980,6 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
         'error',
       );
     }
-  };
-
-  const discardInstructions = () => {
-    setInstructions(instructionsBase);
-    setInstructionsDirty(false);
-  };
-  const discardPermissions = () => {
-    setPermAllow(permBase.allow);
-    setPermDeny(permBase.deny);
-    setPermDirty(false);
-  };
-  const discardQad = () => {
-    setQadSystemPrompt(qadBase.systemPrompt);
-    setQadAllowedTools(qadBase.allowedTools);
-    setQadAccess(null);
-    setQadSavedModel(qadBase.savedModel);
-    if (qadBase.savedModel && !isKnownModel(qadBase.savedModel)) {
-      setQadDefaultModel('custom');
-      setQadCustomModel(qadBase.savedModel);
-    } else {
-      setQadDefaultModel(qadBase.savedModel);
-      setQadCustomModel('');
-    }
-    setQadDirty(false);
   };
 
   const handleDiscard = () => {
@@ -1121,8 +1043,9 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
   // mode's level: this agent's, when it is on too (main read it with the same mode), else Auto as the shared
   // reading has it.
   const qadLegacyOn: AccessLevel = isLegacyFreeAgent(access) ? access : 'auto';
-  const qadNotSet = qadAccess === null && qadBase.access === undefined && qadBase.freeAgentMode === undefined;
-  const qadShown: AccessLevel = qadAccess ?? qadBase.access ?? (qadBase.freeAgentMode ? qadLegacyOn : qadBase.freeAgentMode === false ? 'ask' : defaultAccess);
+  const quick = quickDraft.value;
+  const qadNotSet = quick.access === undefined && quick.freeAgentMode === undefined;
+  const qadShown: AccessLevel = quick.access ?? (quick.freeAgentMode ? qadLegacyOn : quick.freeAgentMode === false ? 'ask' : defaultAccess);
   // The levels offered are the runtime's when one is saved; with the provider default, either runtime's.
   const accessRuntime: AccessRuntime | undefined = chatFlagEnabled && runtimeMode ? runtimeMode : undefined;
 
@@ -1342,16 +1265,16 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     </>
   );
 
-  const instructionsEditor = instructionsLoaded && (
+  const instructionsEditor = instructionsDraft.source !== 'loading' && (
     <>
       {instructionsSaveError && <div className="mb-2 text-xs text-ctp-error"><p role="alert">{instructionsSaveError}</p><Button kind="quiet" onClick={() => setInstructionsReadAttempt(value => value + 1)}>Read current instructions</Button></div>}
-      {instructionsReadError && <div className="mb-2 text-xs text-ctp-error"><p role="alert">Could not read instructions: {instructionsReadError}</p><Button kind="quiet" onClick={() => setInstructionsReadAttempt(value => value + 1)}>Read instructions again</Button></div>}
+      {instructionsDraft.source === 'failed' && <div className="mb-2 text-xs text-ctp-error"><p role="alert">Could not read instructions: {instructionsReadError}</p><Button kind="quiet" onClick={() => setInstructionsReadAttempt(value => value + 1)}>Read instructions again</Button></div>}
       <InstructionEditor
         id="agent-settings-instructions"
         label="Instructions"
-        value={instructions}
-        onChange={(text) => { if (!instructionsReadError && !isRunning) { setInstructions(text); setInstructionsDirty(true); } }}
-        disabled={isRunning || instructionsReadError !== null}
+        value={instructionsDraft.value}
+        onChange={(text) => { if (instructionsDraft.source === 'ready' && !isRunning) instructionsDraft.edit(text); }}
+        disabled={isRunning || instructionsDraft.source === 'failed'}
       />
       <div className="flex items-center gap-2 mt-2 text-xs text-ctp-overlay1 min-w-0">
         <span className="flex-shrink-0">{worktreePath && worktreePath !== projectPath ? 'Written to the selected agent folder at' : 'Written to the shared project root at'}</span>
@@ -1425,13 +1348,13 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   const permissionsEditor = conventions?.permissionRules === false ? (
     <p>Allow and deny rules are not supported by this CLI. Use its native access controls.</p>
-  ) : permReadError ? <p role="alert">Permission rules are unavailable. Check the settings file and file access, then refresh before editing.</p> : permLoaded && (
+  ) : permissionsDraft.source === 'failed' ? <p role="alert">Permission rules are unavailable. Check the settings file and file access, then refresh before editing.</p> : permissionsDraft.source === 'ready' && (
     <div className="mt-1.5">
       <FieldLabel htmlFor="agent-settings-perm-allow">Allowed tools, one per line</FieldLabel>
       <textarea
         id="agent-settings-perm-allow"
-        value={permAllow}
-        onChange={(e) => { setPermAllow(e.target.value); setPermDirty(true); }}
+        value={permissionsDraft.value.allow}
+        onChange={(e) => permissionsDraft.edit({ allow: e.target.value })}
         disabled={isRunning}
         placeholder={'Bash(git checkout:*)\nBash(git pull:*)\nBash(npm run:*)'}
         className={`${textareaClass} h-[104px]`}
@@ -1441,26 +1364,32 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       <FieldLabel htmlFor="agent-settings-perm-deny">Denied tools, one per line</FieldLabel>
       <textarea
         id="agent-settings-perm-deny"
-        value={permDeny}
-        onChange={(e) => { setPermDeny(e.target.value); setPermDirty(true); }}
+        value={permissionsDraft.value.deny}
+        onChange={(e) => permissionsDraft.edit({ deny: e.target.value })}
         disabled={isRunning}
         placeholder={'WebFetch\nBash(curl *)\nRead(./.env)'}
         className={`${textareaClass} h-[82px]`}
         spellCheck={false}
       />
+      {permissionsDraft.error && <p role="alert" className="text-xs text-ctp-error mt-1">{permissionsDraft.error}</p>}
     </div>
   );
 
-  const quickDefaults = qadLoaded && (
+  const quickDefaults = quickDraft.source === 'failed' ? (
+    <div className="mb-2 text-xs text-ctp-error">
+      <p role="alert">Quick agent defaults are unavailable. Check the settings file and file access, then refresh before editing.</p>
+      <Button kind="quiet" onClick={() => setQuickReadAttempt((n) => n + 1)}>Read defaults again</Button>
+    </div>
+  ) : quickDraft.source === 'ready' && (
     <>
       <p className="text-xs text-ctp-overlay1 mb-3">Used for quick runs launched from the desktop with {agent.name} selected as their parent. Helpers use their helper template and orchestration settings instead. Actions have their own launch settings. Remote quick runs may use only some of these defaults.</p>
       <Field label="Model" htmlFor="agent-settings-qad-model">
-        {qadDefaultModel === 'custom' && (
+        {quickCustom && (
           <input
             type="text"
             aria-label="Custom quick agent model"
-            value={qadCustomModel}
-            onChange={(e) => { setQadCustomModel(e.target.value); setQadDirty(true); }}
+            value={quickCustomText}
+            onChange={(e) => quickDraft.edit({ custom: true, customModel: e.target.value })}
             placeholder="e.g. claude-opus-4-6"
             disabled={isRunning}
             spellCheck={false}
@@ -1469,8 +1398,8 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
         )}
         <select
           id="agent-settings-qad-model"
-          value={qadDefaultModel}
-          onChange={(e) => { setQadDefaultModel(e.target.value); setQadDirty(true); }}
+          value={quickCustom ? 'custom' : quick.model}
+          onChange={(e) => handleQuickModelChange(e.target.value)}
           disabled={isRunning}
           className={selectClass}
         >
@@ -1491,7 +1420,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
           id="agent-settings-qad-access"
           aria-label="Quick agent access"
           value={qadShown}
-          onChange={(level) => { setQadAccess(level); setQadDirty(true); }}
+          onChange={(level) => quickDraft.edit(pickQuickAccess(level))}
           providerId={agentOrchestrator}
           disabled={isRunning || !permissionsSupported}
           className={selectClass}
@@ -1501,8 +1430,8 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       <FieldLabel htmlFor="agent-settings-qad-prompt">Extra instructions</FieldLabel>
       <textarea
         id="agent-settings-qad-prompt"
-        value={qadSystemPrompt}
-        onChange={(e) => { setQadSystemPrompt(e.target.value); setQadDirty(true); }}
+        value={quick.systemPrompt}
+        onChange={(e) => quickDraft.edit({ systemPrompt: e.target.value })}
         disabled={isRunning}
         placeholder="Extra instructions for desktop quick runs with this agent as parent"
         className={`${textareaClass} h-[88px]`}
@@ -1512,13 +1441,14 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       <FieldLabel htmlFor="agent-settings-qad-tools">Allowed tools, one per line</FieldLabel>
       <textarea
         id="agent-settings-qad-tools"
-        value={qadAllowedTools}
-        onChange={(e) => { setQadAllowedTools(e.target.value); setQadDirty(true); }}
+        value={quick.allowedTools}
+        onChange={(e) => quickDraft.edit({ allowedTools: e.target.value })}
         disabled={isRunning}
         placeholder={'Bash(npm test:*)\nEdit\nWrite'}
         className={`${textareaClass} h-[82px]`}
         spellCheck={false}
       />
+      {quickDraft.error && <p role="alert" className="text-xs text-ctp-error mt-1">{quickDraft.error}</p>}
     </>
   );
 

@@ -148,8 +148,10 @@ describe('AgentSettingsView', () => {
     window.clubhouse.agent.checkOrchestrator = vi.fn().mockResolvedValue({ available: true });
     window.clubhouse.agentSettings.readInstructions = vi.fn().mockResolvedValue({ text: 'Agent instructions', token: 'a'.repeat(64) });
     window.clubhouse.agentSettings.saveInstructions = vi.fn(async (_token, text) => ({ status: 'saved', view: { text, token: 'b'.repeat(64) } }));
-    window.clubhouse.agentSettings.readPermissions = vi.fn().mockResolvedValue({ allow: ['Read(**)'] });
-    window.clubhouse.agentSettings.savePermissions = vi.fn().mockResolvedValue(undefined);
+    // A save is read back, so the fake keeps what was written (#4352).
+    let rules: { allow?: string[]; deny?: string[] } = { allow: ['Read(**)'] };
+    window.clubhouse.agentSettings.readPermissions = vi.fn(async () => rules);
+    window.clubhouse.agentSettings.savePermissions = vi.fn(async (_path, written) => { rules = written; });
     (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({});
     (window.clubhouse.agent as any).updateDurableConfig = vi.fn().mockResolvedValue(undefined);
     (window.clubhouse.agent as any).getModelOptions = vi.fn().mockResolvedValue(MODEL_OPTION_LIST);
