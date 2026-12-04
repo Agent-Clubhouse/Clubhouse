@@ -10,6 +10,7 @@ import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
 import { getIdentity } from './annex-identity';
 import { appLog } from './log-service';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
+import { bindCreatedRecords, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
 
 interface Saved { version: 1; records: ProjectLinkRecord[]; migrated: string[] }
 export interface ProjectLinksChange { source?: string; recordsChanged: boolean }
@@ -19,6 +20,17 @@ interface StoreOptions {
   self(): string | null;
   legacyMirror(): unknown;
   now?(): number;
+  /**
+   * Whether a link may act: false when it was made under a pairing with another
+   * computer that has since ended. Kept, and Keep separate always applies.
+   */
+  active?(record: ProjectLinkRecord): boolean;
+  /**
+   * Bind links a write creates to the pairing with each other computer now, and
+   * the ones a person linked again here to the pairing as it is now. Runs before
+   * the save; if it throws, nothing is written.
+   */
+  bind?(created: readonly ProjectLinkRecord[], relinked: readonly ProjectLinkRecord[]): void;
 }
 
 /** A durable replica, serialized so disk writes and incoming merges cannot overtake each other. */
@@ -30,8 +42,14 @@ export class ProjectLinksStore {
   private listeners = new Set<(change: ProjectLinksChange) => void>();
   constructor(private options: StoreOptions) {}
   private get(): Saved { return this.state ??= this.options.read(); }
+  /** Every saved record, inactive ones included. */
   records(): ProjectLinkRecord[] { return structuredClone(this.get().records); }
-  groups() { return projectLinkGroups(this.get().records); }
+  /** A link that acts: Keep separate always does; a link only while its pairings are current. */
+  private acts = (record: ProjectLinkRecord) => !record.linked || (this.options.active?.(record) ?? true);
+  private acting(): ProjectLinkRecord[] { return this.get().records.filter(this.acts); }
+  /** What this computer shares with others: nothing made under an ended pairing. */
+  publishable(): ProjectLinkRecord[] { return structuredClone(this.acting()); }
+  groups() { return projectLinkGroups(this.acting()); }
   page(after?: string): { records: ProjectLinkRecord[]; next?: string } {
     const rows = this.get().records;
     let low = 0, high = rows.length;
@@ -40,12 +58,19 @@ export class ProjectLinksStore {
       if (projectLinkPairKey(...rows[middle].projects) <= after) low = middle + 1;
       else high = middle;
     }
-    const records = structuredClone(rows.slice(low, low + PROJECT_LINKS_PAGE_SIZE));
-    return { records, ...(low + records.length < rows.length && { next: projectLinkPairKey(...records[records.length - 1].projects) }) };
+    // Skip what isn't shared, and keep reading so a page is empty only at the end.
+    const records: ProjectLinkRecord[] = [];
+    let index = low;
+    for (; index < rows.length && records.length < PROJECT_LINKS_PAGE_SIZE; index++) if (this.acts(rows[index])) records.push(structuredClone(rows[index]));
+    const more = rows.slice(index).some(this.acts);
+    return { records, ...(more && records.length > 0 && { next: projectLinkPairKey(...records[records.length - 1].projects) }) };
   }
   view(): ProjectLinksView {
     const self = this.options.self();
-    return self ? projectLinksView(this.get().records, self, this.revision) : { revision: this.revision, links: [], keptSeparate: [] };
+    if (!self) return { revision: this.revision, links: [], keptSeparate: [] };
+    const view = projectLinksView(this.acting(), self, this.revision);
+    const inactive = projectLinksView(this.get().records.filter((r) => !this.acts(r)), self, this.revision).links;
+    return { ...view, ...(inactive.length > 0 && { inactive }) };
   }
   ready(): boolean {
     const self = this.options.self();
@@ -55,11 +80,16 @@ export class ProjectLinksStore {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   }
-  private update(change: (state: Saved) => Saved, source?: string, current: () => boolean = () => true): Promise<ProjectLinksView> {
+  private update(change: (state: Saved) => Saved, source?: string, current: () => boolean = () => true,
+    binding: { bind: boolean; relinked?: (previous: Saved, next: Saved) => ProjectLinkRecord[] } = { bind: true }): Promise<ProjectLinksView> {
     const work = async () => {
       if (!current()) throw new Error('Project link pairing changed.');
       const previous = this.get(), next = change(previous);
       if (next !== previous) {
+        if (binding.bind && this.options.bind) {
+          const before = new Set(previous.records.map((r) => projectLinkPairKey(...r.projects)));
+          this.options.bind(next.records.filter((r) => !before.has(projectLinkPairKey(...r.projects))), binding.relinked?.(previous, next) ?? []);
+        }
         await this.options.save(next, current);
         this.state = next;
         this.revision++;
@@ -92,16 +122,26 @@ export class ProjectLinksStore {
         migrated.push(key);
       }
       return migrated.length === state.migrated.length ? state : { ...state, records, migrated };
-    });
+    }, undefined, undefined, { bind: false });
   }
-  apply(raw: unknown, current?: () => boolean): Promise<ProjectLinksView> {
+  /**
+   * A change made on this computer. `byPerson`: a person in this computer's
+   * window made it, so a pair they link again that was made under an ended
+   * pairing is bound to the pairing as it is now. An agent's link never is.
+   */
+  apply(raw: unknown, current?: () => boolean, byPerson = false): Promise<ProjectLinksView> {
     const op = parseProjectLinksOp(raw);
     return this.update((state) => {
       const self = this.options.self();
       if (!self) throw new Error('Annex identity is not ready for project links.');
-      const records = applyProjectLinksOp(state.records, op, self, (this.options.now ?? Date.now)());
+      // Groups come from the links that act, so linking an inactive pair again is a change.
+      const records = applyProjectLinksOp(state.records, op, self, (this.options.now ?? Date.now)(), state.records.filter(this.acts));
       return records === state.records ? state : { ...state, records };
-    }, undefined, current);
+    }, undefined, current, { bind: true, relinked: (previous, next) => {
+      if (!byPerson || op.type !== 'link') return [];
+      const was = new Map(previous.records.map((r) => [projectLinkPairKey(...r.projects), r]));
+      return next.records.filter((r) => { const old = was.get(projectLinkPairKey(...r.projects)); return r.linked && !!old && old !== r; });
+    } });
   }
   merge(raw: unknown, source: string, current?: () => boolean): Promise<ProjectLinksView> {
     const incoming = parseIncomingProjectLinkRecords(raw, PROJECT_LINKS_MAX_RECORDS, (this.options.now ?? Date.now)());
@@ -109,6 +149,22 @@ export class ProjectLinksStore {
       const records = mergeProjectLinkRecords(state.records, incoming);
       return records === state.records ? state : { ...state, records };
     }, source, current);
+  }
+}
+
+/** The other computers a link names: the pairings it is bound to. */
+const linkPeers = (record: ProjectLinkRecord) => remotePeers(record.projects.map((p) => p.machine));
+const linkKey = (record: ProjectLinkRecord) => projectLinkPairKey(...record.projects);
+/** A link acts only under the pairings it was made under; Keep separate always applies. */
+export function projectLinkActive(record: ProjectLinkRecord): boolean {
+  const peers = linkPeers(record);
+  return !record.linked || peers.length === 0 || recordActive('project-link', linkKey(record), peers);
+}
+function bindProjectLinks(created: readonly ProjectLinkRecord[], relinked: readonly ProjectLinkRecord[]): void {
+  bindCreatedRecords('project-link', created.map((r) => ({ key: linkKey(r), peers: linkPeers(r) })));
+  for (const record of relinked) {
+    const peers = linkPeers(record);
+    if (peers.length) rebindRecord('project-link', linkKey(record), peers, { wherePaired: true });
   }
 }
 
@@ -131,6 +187,8 @@ export function projectLinksStore(): ProjectLinksStore {
     read: () => { const value = disk.get(); if (unreadable) throw new Error('Shared project links could not be read.'); return value; },
     save: (value, current) => disk.save(value, { prepare: async () => {}, check: () => { if (current && !current()) throw new Error('Project link pairing changed.'); } }),
     self: () => getIdentity()?.fingerprint.toLowerCase() ?? null,
+    active: projectLinkActive,
+    bind: bindProjectLinks,
     legacyMirror: () => {
       try { const raw = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'handoff-project-links.json'), 'utf8')); return { links: raw.groups }; }
       catch (error) { // telemetry-exempt: no legacy file is normal; corrupt legacy values are left untouched
@@ -149,7 +207,7 @@ export async function changeProjectLinks(raw: unknown): Promise<ProjectLinksView
     const { projectLinkMcpAuthorization } = await import('./clubhouse-mcp/tools/project-link-tools');
     current = await projectLinkMcpAuthorization(origin.actorId, raw);
   } else if (origin.surface !== 'ui' || origin.actorId) throw new Error('Only the person can link projects.');
-  const view = await projectLinksStore().apply(raw, current);
+  const view = await projectLinksStore().apply(raw, current, origin.surface === 'ui' && !origin.actorId);
   await auditChanged('app', 'annex.project_links');
   return view;
 }
@@ -169,7 +227,7 @@ export function inspectSharedHandoffProjectsLinked(local: string, sourceMachine:
   if (raw === 'unreadable') throw new Error('Project links unreadable.');
   const saved = parseSaved(raw);
   if (!saved.migrated.includes(`${self}/mirror`)) return undefined;
-  return projectLinkGroups(saved.records).some(group => group.some(p => p.machine === self && p.projectId === local)
+  return projectLinkGroups(saved.records.filter(projectLinkActive)).some(group => group.some(p => p.machine === self && p.projectId === local)
     && group.some(p => p.machine === (localSource ? self : sourceMachine.toLowerCase()) && p.projectId === sourceProject));
 }
 export function _resetProjectLinksStoreForTesting(): void { store = undefined; }

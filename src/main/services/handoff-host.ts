@@ -33,6 +33,7 @@ import { agentConfigGeneration, onAgentConfigChanged, peekDurableConfigs, readDu
 import { onProjectsChanged, peekProjects } from './project-store';
 import { getDispatcherState, isDispatcherAgentId, onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { effectiveAgentGrants, effectiveAgentGrantsForInspection } from './agent-grants-service';
+import { capturePairing, recordActive } from './pairing-bindings';
 import { connectionAuthority, listConnectionDirectionsForInspection, localConnectionWakeOn, onConnectionGrantsChanged } from './connection-grants-store';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { notifyToolGateChange, onOrchestrationGateChange, isOrchestrationEnabled, isCrossProjectEnabled, orchestrationControl } from './clubhouse-mcp/orchestration-gate';
@@ -41,7 +42,7 @@ import { callTool, setHandoffParticipantCheck } from './clubhouse-mcp/tool-regis
 import { bindHandoffAgreementRecipient, handoffAgreementCallApproved, handoffAgreementCallCurrent } from './clubhouse-mcp/handoff-permissions';
 import { withCapacityDeadline } from './handoff-capacity';
 import { HANDOFF_ACTIVE_LIMIT, HANDOFF_PEER_LIMIT, HandoffService, type HandoffAuthorization } from './handoff-service';
-import { HandoffStore, inspectHandoffRecords } from './handoff-store';
+import { HandoffStore, handoffPeers, inspectHandoffRecords } from './handoff-store';
 import { HandoffCoordinator, type HandoffSyncAdmission, type HandoffProducerAdmission } from './handoff-coordinator';
 import { HandoffCommandStore, inspectHandoffCancellations } from './handoff-command-store';
 import { publishFederationHandoff } from './dispatcher-federation-policy';
@@ -396,6 +397,8 @@ export function readHandoffState() {
 
 async function authorize(request: HandoffAuthorization): Promise<boolean> {
   const { record, actor, action, stage } = request;
+  // A handoff saved under a pairing that has since ended stays, shown as it was, and admits nothing more.
+  if (!recordActive('handoff', record.id, handoffPeers(record))) return false;
   if (record.to.machine !== ownMachine() && !isNetworkComputer(record.to.machine)) return false;
   if (record.from.machine !== ownMachine() && (!isNetworkComputer(record.from.machine) || !acceptsRemote())) return false;
   const receiver = 'agentId' in record.to ? record.to : (() => {
@@ -671,6 +674,8 @@ function grantPolicyStamp(agents: HandoffAgent[]): string {
  * Revisions detect revoke-and-restore; notifications invalidate connection and
  * orchestration policy too. Disposal follows actual work, including timeouts. */
 function transferAuthority(record: Handoff, peer: string) {
+  // The pairing with each other computer in this handoff, as it is now: a removal or new pairing ends the lease.
+  const pairings = [...new Set([peer, record.from.machine, record.to.machine])].map(capturePairing);
   const agents = [record.from, ...(record.acceptance ? [record.acceptance.by, record.acceptance.target] : [])];
   const localIds = new Set(agents.filter((a) => a.machine === ownMachine()).map((a) => a.agentId));
   const stamp = () => JSON.stringify([agentConfigGeneration(), grantPolicyStamp(agents),
@@ -713,6 +718,7 @@ function transferAuthority(record: Handoff, peer: string) {
   return {
     check: () => {
       if (changed || stamp() !== expected || bindingStamp('permissions') !== bindings.permissions || peer !== ownMachine() && !isNetworkComputer(peer)
+        || !pairings.every((current) => current())
         || record.to.machine !== ownMachine() && !isNetworkComputer(record.to.machine)
         || record.from.machine !== ownMachine() && (!isNetworkComputer(record.from.machine) || !acceptsRemote())
         || 'agentId' in record.to && !(record.to.machine === ownMachine() && isDispatcherAgentId(record.to.agentId))
