@@ -38,13 +38,13 @@ function ignored(cwd: string, rel: string): boolean {
 /**
  * Which of `rels` this repository's excludes ignore, in one git process: one per
  * path made the main-and-worktrees case run past 15s on hosted Windows (#4086).
- * `-v -n -z` reports every path in input order, so results are read by position,
+ * `-v -n -z --stdin` reports every path in input order, so results are read by position,
  * not by the path git echoes back.
  */
 function ignoredMany(cwd: string, rels: readonly string[]): boolean[] {
   let out: string;
   try {
-    out = execFileSync('git', ['-c', `core.excludesFile=${path.join(os.tmpdir(), 'no-global-ignore')}`, 'check-ignore', '-v', '-n', '-z', '--', ...rels], { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
+    out = execFileSync('git', ['-c', `core.excludesFile=${path.join(os.tmpdir(), 'no-global-ignore')}`, 'check-ignore', '-v', '-n', '-z', '--stdin'], { cwd, encoding: 'utf-8', input: rels.map((rel) => `${rel}\0`).join(''), stdio: ['pipe', 'pipe', 'ignore'] });
   } catch (err) {
     // Exit 1: nothing matched; stdout still lists every path.
     out = String((err as { stdout?: string }).stdout ?? '');
