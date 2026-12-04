@@ -255,7 +255,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
-    {"file":"src/shared/provider-usage.ts","sha256":"22eee12d336bf78882f2b427df866e0b14382bf182742f966032aaf82a80383e"},
+    {"file":"src/shared/provider-usage.ts","sha256":"2c1f025065a903aa2bdb40f3f5e773181c6397a12a7ae892bdc978e06a646983"},
     {"file":"src/main/services/provider-usage.ts","sha256":"4610d1175ea513ca389e751149d725b0618a92c93e6436176175a74687bcef5b"},
     {"file":"src/main/services/usage-summary.ts","sha256":"1ed99cfa720c61e949b6a9b4199ed90628e449d51a4b30e023715135131aece3"},
     {"file":"src/main/services/provider-quota.ts","sha256":"e80d6bc3b88be9c106c1cdeb332b58aa3ca0230102d5d5614e69c2c801588139"},

@@ -2424,3 +2424,30 @@ disposable files and inert runtime/authority fixtures in
 `RemoteAgentProviderMcp.test.tsx`. The prior JSON editor has no dedicated canonical
 mobile fixture; these contract tests cover both formats. Live paired-device,
 Windows-host and packaged acceptance remain deferred.
+
+## Retired unused HTTP routes
+
+The caller audit for #4424 uses v0.42.0 (current stable) as the supported
+desktop floor and checks desktop annex-client at v0.42.0, v0.43.0-beta.10
+and main. It also checks Clubhouse-Go main at
+`ceff0789cc843a1ce97be75ee3d41c182ddf16ff` and every published tag,
+v2.0.0-beta.1 through v2.0.0-beta.4. None calls the following routes.
+The desktop no longer serves them. Phone commands continue through the
+advertised mobile command surface.
+
+- `POST /api/v1/projects/{id}/agents/quick`
+- `POST /api/v1/agents/{id}/agents/quick`
+- `POST /api/v1/agents/{id}/wake`
+- `POST /api/v1/agents/{id}/message`
+- `GET /api/v1/group-projects`
+- `GET /api/v1/group-projects/{id}/members`
+
+The legacy `/ws` `replay` handler remains supported. Its compatibility
+removal waits until Clubhouse-Go #804 ships in a supported build, since
+supported phones can still send legacy replay before capabilities load. The audit fixture is
+`test/fixtures/annex-mobile/retired-http-routes.json`.
+
+`GET /api/v1/status` remains served. Clubhouse-Go `AnnexTransport.read(.status)`
+constructs this URL from `["api", "v1", "status"]`, and its
+`TransportFailureModeTests` calls that read. This builder exists on Go main
+and v2.0.0-beta.1 through v2.0.0-beta.4, so it is retained for supported callers.

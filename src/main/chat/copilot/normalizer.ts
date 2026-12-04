@@ -1,6 +1,7 @@
 import * as path from 'path';
 import type { PermissionRequest, NamedProviderConfig, ProviderModelConfig, SessionInferenceOptions } from '@microsoft/copilot-sdk';
 import type { ChatErrorCode, PermissionOption, TokenUsage, ToolCallContent, ToolCallLocation, ToolKind } from '../../../shared/chat/events';
+import { addTokenUsage } from '../../../shared/provider-usage';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -138,11 +139,7 @@ export function copilotTokens(u: { inputTokens?: number; outputTokens?: number; 
 /** Sum across calls. A figure no call reported stays absent (no key); a sum of reported zeros is zero. */
 export function addTokens(a: TokenUsage | undefined, b: TokenUsage): TokenUsage {
   if (!a) return b;
-  const out: TokenUsage = {};
-  for (const key of ['input', 'output', 'cachedInput', 'cacheWrite', 'reasoning', 'total'] as const) {
-    if (a[key] !== undefined || b[key] !== undefined) out[key] = (a[key] ?? 0) + (b[key] ?? 0);
-  }
-  return out;
+  return addTokenUsage(a, b);
 }
 
 // ── Your own model key ──────────────────────────────────────────────────────

@@ -345,12 +345,6 @@ vi.mock('../services/plugin-discovery', () => ({
   listOrphanedPluginIds: vi.fn(() => []),
 }));
 
-vi.mock('../services/gitignore-manager', () => ({
-  addEntry: vi.fn(),
-  removeEntry: vi.fn(),
-  checkEntry: vi.fn(() => false),
-}));
-
 vi.mock('../services/safe-mode', () => ({
   isSafeModeActive: vi.fn(() => false),
 }));
