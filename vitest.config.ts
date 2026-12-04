@@ -1,4 +1,4 @@
-import { defineConfig, Plugin } from 'vitest/config';
+import { configDefaults, defineConfig, Plugin } from 'vitest/config';
 import * as path from 'path';
 import * as fs from 'fs';
 
@@ -49,7 +49,19 @@ const integrationAliases = {
   'monaco-editor': path.resolve(__dirname, 'src/__mocks__/monaco-editor.ts'),
 };
 
-export default defineConfig({
+// Explicit modes partition files, independently of the host platform. The default
+// selection is unchanged; Validate chooses these modes only for Windows units.
+const heavyTransferFiles = [
+  'src/main/services/handoff-host-transfer.test.ts',
+  'src/main/services/handoff-snapshot.test.ts',
+];
+const heavyProducerMainFiles = [
+  'src/main/services/handoff-git-receive.test.ts',
+  'src/main/services/annex-server.test.ts',
+];
+const producerAdmissionFile = 'test/annex-v2/handoff-producer-admission.test.ts';
+
+export const createUnitTestConfig = (mode = 'test') => defineConfig({
   plugins: [rawMarkdown()],
   test: {
     ...sharedTestConfig,
@@ -64,19 +76,21 @@ export default defineConfig({
     },
     projects: [
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'main',
           ...sharedTestConfig,
-          include: ['src/main/**/*.test.ts', 'scripts/**/*.test.ts'],
+          include: mode === 'unit-heavy-transfer' ? heavyTransferFiles
+            : mode === 'unit-heavy-producer' ? heavyProducerMainFiles : ['src/main/**/*.test.ts', 'scripts/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? [...heavyTransferFiles, ...heavyProducerMainFiles] : [])],
           setupFiles: ['./test/standard-runtime-boundary.ts'],
           environment: 'node',
         },
         resolve: { alias: aliases },
       },
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'renderer',
@@ -88,7 +102,7 @@ export default defineConfig({
         resolve: { alias: aliases },
       },
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'shared',
@@ -99,7 +113,7 @@ export default defineConfig({
         resolve: { alias: aliases },
       },
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'preload',
@@ -109,17 +123,22 @@ export default defineConfig({
         },
       },
       {
-        extends: false,
+        extends: false as const,
         plugins: [rawMarkdown()],
         test: {
           name: 'integration',
           ...sharedTestConfig,
-          include: ['test/**/*.test.ts'],
+          include: mode === 'unit-heavy-producer' ? [producerAdmissionFile] : ['test/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? [producerAdmissionFile] : [])],
           environment: 'node',
         },
         resolve: { alias: integrationAliases },
       },
-    ],
+    ].filter(project => mode === 'unit-heavy-transfer' ? project.test.name === 'main'
+      : mode === 'unit-heavy-producer' ? ['main', 'integration'].includes(project.test.name) : true),
   },
   resolve: { alias: aliases },
 });
+
+// Keep the standard config directly inspectable by the runtime-QA discovery guard.
+export default createUnitTestConfig();

@@ -316,11 +316,37 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       - run: npm ci
-      - run: npm test -- --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml
+      - run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: test-results-${{ matrix.os }}-${{ matrix.shard }}
+          path: test-results.xml
+
+  unit-heavy-windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.windows == 'true' }}
+    name: Heavy Unit Tests (windows-latest, ${{ matrix.suite }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [transfer, producer]
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: npm
+      - run: npm ci
+      # These real-fs/real-git suites cannot occupy the regular unit workers.
+      - run: npm test -- --config vitest.windows-unit.config.ts --mode unit-heavy-${{ matrix.suite }} --maxWorkers=2 --reporter=default --reporter=junit --outputFile.junit=test-results.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results-windows-latest-heavy-${{ matrix.suite }}
           path: test-results.xml
 
   # Builds the app once per OS; the E2E shards and Annex E2E reuse it. E2E
@@ -929,7 +955,7 @@ jobs:
   # run are where they're checked. Any failed job there is reported on one open
   # tracking issue (labelled ci-main-failure), so it gets seen and fixed.
   report-main-failure:
-    needs: [changes, lint, actionlint, codex-schema-drift, typecheck, unit-and-component, build, e2e, e2e-annex, e2e-chat, e2e-stable, e2e-classic, copilot-sdk-chunk, macos-unit, macos-build, make-linux]
+    needs: [changes, lint, actionlint, codex-schema-drift, typecheck, unit-and-component, unit-heavy-windows, build, e2e, e2e-annex, e2e-chat, e2e-stable, e2e-classic, copilot-sdk-chunk, macos-unit, macos-build, make-linux]
     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule') && contains(needs.*.result, 'failure') }}
     name: Report main failure
     runs-on: ubuntu-latest
