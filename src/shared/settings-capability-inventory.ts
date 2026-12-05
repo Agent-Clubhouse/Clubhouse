@@ -314,7 +314,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/annex-agent-app-defaults-host.ts","sha256":"0cdd1142fcd4623262c7829e57bc0d5d1e6e78e1ff0874f0d7c8a55d38bb4880"},
     {"file":"src/shared/remote-app-settings.ts","sha256":"89bf37ea0bc91024b4e65903e1e3211ddf2acedf1516fe34b7be143f3e97aec0"},
     {"file":"src/main/services/remote-app-settings.ts","sha256":"0a8e791e01374c8337108e1bf2df56993dc27213618d3c6fa65bdf7d841d5756"},
-    {"file":"src/main/services/orchestrator-settings.ts","sha256":"9fb82290ecbf29edeaf6e3ae29a595e79a98ad5702afb599c1d8787d99d49285"},
+    {"file":"src/main/services/orchestrator-settings.ts","sha256":"4525467fb06e79c1fcbfc4974faffa57857080dcfe22ecfadfb2a79079f8dcdd"},
     {"file":"src/main/services/headless-settings.ts","sha256":"097028c9192743bbfd930e88ffc3db15d36312062425c19cf8be7d03fa59b779"},
     {"file":"src/main/services/session-settings.ts","sha256":"a0041c0d46d52e872f913fa3c6e92fb7c9906215b11140cb94c3f48313535b39"},
     {"file":"src/main/services/free-agent-settings.ts","sha256":"afd8ee8bbee9672ee240a4fb2f8debc65ea4750a4e65c6358cb9b4905c52fa9a"},
