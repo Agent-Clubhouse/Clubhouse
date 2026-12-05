@@ -13,6 +13,7 @@ vi.mock('../orchestrators/adapters/structured-spawn', async (importOriginal) => 
 });
 import type { HeadlessOpts, OrchestratorProvider } from '../orchestrators/types';
 import type { StreamJsonEvent } from './jsonl-parser';
+import { createAntigravityHeadlessNormalizer } from '../orchestrators/antigravity/headless';
 
 /**
  * A fake CLI: a node script that prints what a provider's headless run would
@@ -151,6 +152,23 @@ describe('runHeadlessPrompt with a fake CLI', () => {
     const pid = readPid();
     expect(await run).toEqual({ ok: false, error: 'It took too long.' });
     await expect.poll(() => alive(pid), { timeout: 5000, interval: 20 }).toBe(false);
+  });
+
+  it.runIf(process.platform === 'win32')('Windows one-off cleanup reaches a child after its agy root has exited', async () => {
+    const pidFile = path.join(dir, 'agy-exited-root-child.pid');
+    const provider = {
+      id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: false }),
+      buildHeadlessCommand: async () => ({ binary: process.execPath, args: [path.join(__dirname, '__fixtures__', 'fake-headless-cli.mjs'), 'agy-exit-tree', pidFile], processGroup: true, requireSuccessfulResult: true, createEventNormalizer: createAntigravityHeadlessNormalizer }),
+    } as unknown as OrchestratorProvider;
+    const result = await runHeadlessPrompt({ provider: 'antigravity-cli', model: 'm', prompt: 'inert', access: 'full_access', timeoutMs: 30_000 }, { provider: () => provider, authorizedAccess: 'full_access', workDir, spawn });
+    expect(result).toEqual({ ok: true, text: 'inert answer' });
+    await expect.poll(() => alive(Number(fs.readFileSync(pidFile, 'utf8'))), { timeout: 10_000 }).toBe(false);
+  }, 45_000);
+
+  it('reports incomplete owned-tree cleanup rather than returning an answer', async () => {
+    vi.mocked(killStructuredChild).mockRejectedValueOnce(new Error('incomplete cleanup'));
+    const result = await runHeadlessPrompt({ provider: 'fake', model: 'm', prompt: 'inert' }, { provider: () => fakeProvider('stream', [], { processGroup: true }), workDir, spawn });
+    expect(result).toEqual({ ok: false, error: 'Process tree cleanup is incomplete.' });
   });
 
   it('stops a run that takes too long, with its whole process tree', async () => {

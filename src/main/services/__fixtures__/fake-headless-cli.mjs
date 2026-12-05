@@ -50,9 +50,17 @@ switch (mode) {
     if (mode === 'agy-soft-deny') emit({ event: 'step_update', step_update: { step_type: 'tool', step_index: 1, state: 'DONE', tool_info: { name: 'inert', error: { type: 'permission_denied', message: 'approval unavailable' } } } });
     emit({ event: 'result', result: { status: mode === 'agy-error' ? 'ERROR' : 'SUCCESS', response: 'agy answer', ...(mode === 'agy-error' && { error: 'inert failure' }) } });
     break;
-  case 'agy-tree': {
+  case 'agy-tree':
+  case 'agy-exit-tree': {
     const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 60000)"], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
-    child.once('message', () => writeFileSync(holderPidFile, String(child.pid)));
+    child.once('message', () => {
+      writeFileSync(holderPidFile, String(child.pid));
+      if (mode === 'agy-exit-tree') {
+        emit({ event: 'init', init: { permission_mode: 'always-proceed' } });
+        emit({ event: 'result', result: { status: 'SUCCESS', response: 'inert answer' } });
+        setTimeout(() => process.exit(0), 20);
+      }
+    });
     stayAlive();
     break;
   }

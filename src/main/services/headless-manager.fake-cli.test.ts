@@ -158,6 +158,21 @@ describe('headless-manager with a fake CLI (#2813)', () => {
     expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'interrupted' }]);
   });
 
+  it.runIf(process.platform === 'win32')('Windows cleans a live descendant after the agy root exits with inherited pipes open', async () => {
+    // Real Windows process timestamps are required for the PID-reuse fence.
+    stopStaleSweep();
+    vi.useRealTimers();
+    await startAgy('agy-exit-tree');
+    await expect.poll(holderStarted, { timeout: 15_000 }).toBe(true);
+    const parent = cliPid();
+    const descendant = holderPid();
+    await expect.poll(() => isAlive(parent), { timeout: 15_000 }).toBe(false);
+    await expect.poll(() => isAlive(descendant), { timeout: 20_000 }).toBe(false);
+    await expect.poll(() => exits().length, { timeout: 15_000 }).toBe(1);
+    expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'completed' }]);
+    expect(logLines('Process error')).toEqual([]);
+  }, 60_000);
+
   it('a normal exit reports at once, with the summary', async () => {
     await start('exit');
     await until(() => exits().length === 1, 'the exit broadcast');

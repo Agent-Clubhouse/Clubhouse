@@ -68,6 +68,92 @@ function hasExited(child: ChildProcess): boolean {
 /** How long killStructuredChild waits for `taskkill` before falling back. */
 export const TASKKILL_TIMEOUT_MS = 5_000;
 
+interface OwnedTree {
+  pid: number;
+  startedAt: number;
+  exitedAt?: number;
+  cleanedAfterExit?: boolean;
+  pending?: Promise<void>;
+}
+const ownedTrees = new WeakMap<ChildProcess, OwnedTree>();
+
+/** Called immediately after an opt-in spawn, with the timestamp taken before spawning. */
+export function ownStructuredChildTree(child: ChildProcess, startedAt: number): void {
+  if (child.pid === undefined) return;
+  const tree: OwnedTree = { pid: child.pid, startedAt };
+  ownedTrees.set(child, tree);
+  child.once('exit', () => {
+    tree.exitedAt = Date.now();
+    // Callers retain an error listener through close, so incomplete cleanup is
+    // a run error, including when descendants keep the pipes open.
+    const incomplete = () => child.emit('error', new Error('Process tree cleanup is incomplete.'));
+    try { void killStructuredChild(child, { endStdin: false, processGroup: true, force: true }).catch(incomplete); }
+    catch { incomplete(); }
+  });
+}
+
+function taskkillTree(pid: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    childProcess.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: TASKKILL_TIMEOUT_MS },
+      (error) => error ? reject(new Error('Windows process tree cleanup is incomplete: taskkill failed or timed out.')) : resolve());
+  });
+}
+
+/** No command lines, environment, credentials or process-list logging. */
+async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
+  if (tree.exitedAt === undefined) throw new Error('Windows process tree cleanup is incomplete: no recorded root exit.');
+  const script = `$ErrorActionPreference='Stop'; @((Get-CimInstance Win32_Process -Filter 'ProcessId = ${tree.pid} OR ParentProcessId = ${tree.pid}' -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop) | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}}) | ConvertTo-Json -Compress`;
+  const stdout = await new Promise<string>((resolve, reject) => {
+    childProcess.execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: TASKKILL_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
+      (error, output) => error ? reject(new Error('Windows process tree cleanup is incomplete: metadata query failed or timed out.')) : resolve(String(output)));
+  });
+  let rows: unknown;
+  try { rows = JSON.parse(stdout || '[]'); } catch { throw new Error('Windows process tree cleanup is incomplete: invalid metadata.'); }
+  const candidates = Array.isArray(rows) ? rows : [rows];
+  const verified = new Set<number>();
+  const metadata: Array<{ pid: number; parent: number; created: number }> = [];
+  for (const row of candidates) {
+    if (!row || typeof row !== 'object') throw new Error('Windows process tree cleanup is incomplete: invalid metadata.');
+    const value = row as Record<string, unknown>;
+    const created = typeof value.CreationDate === 'string' ? Date.parse(value.CreationDate) : NaN;
+    if (!Number.isInteger(value.ProcessId) || !Number.isInteger(value.ParentProcessId) || !Number.isFinite(created)) {
+      throw new Error('Windows process tree cleanup is incomplete: invalid metadata.');
+    }
+    metadata.push({ pid: value.ProcessId as number, parent: value.ParentProcessId as number, created });
+  }
+  // Never kill the old root PID after exit. If it exists again, its creation
+  // also bounds the old root's lifetime, including a delayed exit notification.
+  const reusedRoot = metadata.find((row) => row.pid === tree.pid);
+  const before = Math.min(tree.exitedAt, reusedRoot?.created ?? tree.exitedAt);
+  for (const row of metadata) if (row.pid !== tree.pid && row.pid > 0 && row.parent === tree.pid
+    && row.created >= tree.startedAt && row.created < before) verified.add(row.pid);
+  await Promise.all([...verified].map(taskkillTree));
+}
+
+function killOwnedWindowsTree(child: ChildProcess, tree: OwnedTree): Promise<void> {
+  if (tree.cleanedAfterExit) return Promise.resolve();
+  if (tree.pending) return tree.pending;
+  const afterExit = async () => {
+    await killExitedWindowsTree(tree);
+    tree.cleanedAfterExit = true;
+  };
+  const cleanup = async () => {
+    if (hasExited(child) || tree.exitedAt !== undefined) return afterExit();
+    try { await taskkillTree(tree.pid); }
+    catch (error) {
+      // The root may have exited while taskkill was starting. Its children
+      // still carry its parent PID, bounded by the recorded lifetime.
+      if (tree.exitedAt !== undefined) return afterExit();
+      throw error;
+    }
+  };
+  const pending = cleanup();
+  tree.pending = pending;
+  void pending.finally(() => { if (tree.pending === pending) tree.pending = undefined; }).catch(() => {});
+  return pending;
+}
+
 /**
  * Stop a structured-spawn child and everything it started.
  *
@@ -91,6 +177,12 @@ export function killStructuredChild(child: ChildProcess, opts: { endStdin?: bool
     } catch {
       // Already closed; nothing to flush.
     }
+  }
+  if (opts.processGroup && process.platform === 'win32') {
+    if (child.pid === undefined) return Promise.resolve(); // spawn failed; no tree was created
+    const tree = ownedTrees.get(child);
+    if (!tree) return Promise.reject(new Error('Windows process tree cleanup is incomplete: no recorded tree ownership.'));
+    return killOwnedWindowsTree(child, tree);
   }
   // Only callers that spawned with detached:true on POSIX may own this group.
   // Keep the final group kill independent of the parent's close: descendants

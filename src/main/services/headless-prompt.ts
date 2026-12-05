@@ -14,7 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { getProvider } from '../orchestrators/registry';
 import { isHeadlessCapable, type HeadlessCommandResult, type OrchestratorProvider } from '../orchestrators/types';
-import { killStructuredChild, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
+import { killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
 import { cleanSpawnEnv, getShellEnvironment } from '../util/shell';
 import type { StreamJsonEvent } from './jsonl-parser';
 import type { PermissionLevel } from '../../shared/chat/capabilities';
@@ -60,6 +60,7 @@ function defaultWorkDir(): string {
 /** Exported for tests, which wrap it to wait for each child to exit. */
 export function defaultSpawn(binary: string, args: string[], opts: { cwd: string; env: Record<string, string>; processGroup?: boolean }): ChildProcess {
   const cmd = resolveStructuredSpawn(binary, args);
+  const startedAt = Date.now();
   const child = cpSpawn(cmd.binary, cmd.args, {
     cwd: opts.cwd,
     env: opts.env,
@@ -67,9 +68,7 @@ export function defaultSpawn(binary: string, args: string[], opts: { cwd: string
     ...(opts.processGroup && process.platform !== 'win32' && { detached: true }),
     ...(cmd.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
   });
-  if (opts.processGroup && process.platform !== 'win32') child.once('exit', () => {
-    try { void killStructuredChild(child, { processGroup: true, force: true }); } catch { /* already gone */ }
-  });
+  if (opts.processGroup) ownStructuredChildTree(child, startedAt);
   return child;
 }
 
@@ -170,9 +169,12 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
       // The whole tree: a `.cmd` shim runs under cmd.exe, and proc.kill() would
       // stop only cmd.exe and leave the CLI running (#3151).
       // It does nothing for a child that has already exited.
-      if (built.processGroup) void killStructuredChild(proc, { processGroup: true });
-      else void killStructuredChild(proc);
-      resolve(result);
+      if (built.processGroup) {
+        void Promise.resolve().then(() => killStructuredChild(proc, { processGroup: true })).then(() => resolve(result), () => resolve({ ok: false, error: 'Process tree cleanup is incomplete.' }));
+      } else {
+        void killStructuredChild(proc);
+        resolve(result);
+      }
     };
     const timer = setTimeout(() => finish({ ok: false, error: 'It took too long.' }), req.timeoutMs ?? HEADLESS_PROMPT_TIMEOUT_MS);
     proc.stdout?.setEncoding('utf8');

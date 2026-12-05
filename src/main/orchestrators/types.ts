@@ -80,7 +80,7 @@ export interface HeadlessCommandResult {
   args: string[];
   env?: Record<string, string>;
   outputKind?: HeadlessOutputKind;  // defaults to 'stream-json'
-  /** Own a POSIX process group so cancellation also stops descendants. */
+  /** Own the tree: a POSIX process group, or a recorded Windows root lifetime. */
   processGroup?: boolean;
   /** Require a successful terminal result, including for zero process exit codes. */
   requireSuccessfulResult?: boolean;

@@ -109,11 +109,11 @@ vi.mock('./app-event-sources', () => ({ knownAgent: () => undefined }));
 // The real tree kill, watched: stopping a run must use it (#3160).
 vi.mock('../orchestrators/adapters/structured-spawn', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../orchestrators/adapters/structured-spawn')>();
-  return { ...actual, killStructuredChild: vi.fn(actual.killStructuredChild) };
+  return { ...actual, killStructuredChild: vi.fn(actual.killStructuredChild), ownStructuredChildTree: vi.fn(actual.ownStructuredChildTree) };
 });
 
 import { IPC } from '../../shared/ipc-channels';
-import { killStructuredChild } from '../orchestrators/adapters/structured-spawn';
+import { killStructuredChild, ownStructuredChildTree } from '../orchestrators/adapters/structured-spawn';
 import { appLog } from './log-service';
 import { onAppEvent, publishFromHookEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
 import { onAgentExit } from './agent-exit-broadcast';
@@ -771,6 +771,59 @@ describe('headless-manager', () => {
       vi.mocked(killStructuredChild).mockClear();
       kill('test-agent');
       expect(killStructuredChild).toHaveBeenCalledWith(mockProcess, { endStdin: false });
+    });
+
+    it('keeps Windows owned-tree cleanup and escalation after its root exits', async () => {
+      const platform = process.platform;
+      const cleanup = vi.mocked(killStructuredChild);
+      const original = cleanup.getMockImplementation()!;
+      cleanup.mockResolvedValue(undefined);
+      vi.mocked(ownStructuredChildTree).mockImplementationOnce(() => {});
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        await spawnHeadless('test-agent', '/project', 'fake-agy', [], undefined, 'stream-json', undefined, undefined, undefined, undefined, undefined, { provider: 'antigravity-cli', processGroup: true });
+        mockProcess.exitCode = 0;
+        mockProcess.emit('exit', 0, null);
+        expect(ownStructuredChildTree).toHaveBeenCalledWith(mockProcess, expect.any(Number));
+        cleanup.mockClear();
+        kill('test-agent');
+        expect(cleanup).toHaveBeenCalledWith(mockProcess, { endStdin: false, processGroup: true });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(cleanup).toHaveBeenLastCalledWith(mockProcess, { endStdin: false, processGroup: true, force: true });
+        expect(mockProcess.kill).not.toHaveBeenCalled();
+        mockProcess.emit('close', 0, null);
+        await Promise.resolve();
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform });
+        cleanup.mockImplementation(original);
+      }
+    });
+
+    it('waits for Windows cleanup and reports incomplete cleanup as a failed run', async () => {
+      const platform = process.platform;
+      const cleanup = vi.mocked(killStructuredChild);
+      const original = cleanup.getMockImplementation()!;
+      let rejectCleanup!: (error: Error) => void;
+      cleanup.mockReturnValue(new Promise<void>((_resolve, reject) => { rejectCleanup = reject; }));
+      vi.mocked(ownStructuredChildTree).mockImplementationOnce(() => {});
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        const onExit = vi.fn();
+        await spawnHeadless('test-agent', '/project', 'fake-agy', [], undefined, 'stream-json', onExit, undefined, undefined, undefined, undefined, { provider: 'antigravity-cli', processGroup: true });
+        mockProcess.stdout!.emit('data', Buffer.from(JSON.stringify({ type: 'result', result: 'inert answer' }) + '\n'));
+        mockProcess.exitCode = 0;
+        mockProcess.emit('close', 0, null);
+        expect(onExit).not.toHaveBeenCalled();
+        rejectCleanup(new Error('metadata query failed'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(onExit).toHaveBeenCalledWith('test-agent', 1);
+        expect(mockWriteStream.write).toHaveBeenCalledWith(expect.stringContaining('"subtype":"error_cleanup"'));
+        expect(appLog).toHaveBeenCalledWith('core:headless', 'error', 'Process error', expect.objectContaining({ meta: expect.objectContaining({ error: 'Process tree cleanup is incomplete.' }) }));
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform });
+        cleanup.mockImplementation(original);
+      }
     });
 
     it('on Windows, a stopped run that the tree kill ends with code 1 is reported as stopped (#3160)', async () => {

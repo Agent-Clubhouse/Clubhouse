@@ -16,7 +16,7 @@ import * as annexEventBus from './annex-event-bus';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { HeadlessOutputKind } from '../orchestrators/types';
 import { StaleSweeper } from './stale-sweeper';
-import { killStructuredChild, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
+import { killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
 import { validateSpawnCwd } from './pty-manager';
 import { readTranscriptChunk, type TranscriptChunk } from './transcript-cursor';
 import { agentKillRequested, agentKillStage, agentOutput, agentRunStarted, agentSwept } from '../telemetry/agent-telemetry';
@@ -74,6 +74,8 @@ interface HeadlessSession {
   resultOutcome?: TurnOutcome;
   processGroup?: boolean;
   requireSuccessfulResult?: boolean;
+  /** Includes asynchronous Windows descendant cleanup before transcript completion. */
+  finalization?: Promise<void>;
   textBuffer?: string;
   /** Timer for force-kill escalation in kill(). */
   killTimer?: ReturnType<typeof setTimeout>;
@@ -343,6 +345,7 @@ function spawnProcess(
   processGroup = false,
 ): ChildProcess {
   const cmd = resolveStructuredSpawn(binary, args, commandPrefix);
+  const startedAt = Date.now();
   const child = cpSpawn(cmd.binary, cmd.args, {
     cwd,
     env,
@@ -350,9 +353,7 @@ function spawnProcess(
     ...(processGroup && process.platform !== 'win32' && { detached: true }),
     ...(cmd.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
   });
-  if (processGroup && process.platform !== 'win32') child.once('exit', () => {
-    try { void killStructuredChild(child, { endStdin: false, processGroup: true, force: true }); } catch { /* already gone */ }
-  });
+  if (processGroup) ownStructuredChildTree(child, startedAt);
   return child;
 }
 
@@ -669,9 +670,13 @@ function setupExitHandlers(
   const noteExit = () => { session.exitedAt ??= Date.now(); };
   proc.on('exit', noteExit);
 
-  session.finalize = (code, signal, error) => {
+  const finalize: NonNullable<HeadlessSession['finalize']> = async (code, signal, error) => {
     if (finalized) return;
     finalized = true;
+    if (session.processGroup && process.platform === 'win32') {
+      try { await killStructuredChild(proc, { endStdin: false, processGroup: true, force: true }); }
+      catch { error = new Error('Process tree cleanup is incomplete.'); }
+    }
     session.logRedactor?.endRun();
     proc.off('exit', noteExit);
     if (session.killTimer) clearTimeout(session.killTimer);
@@ -683,6 +688,10 @@ function setupExitHandlers(
 
     runFinalizationStep(agentId, 'parser flush', () => { session.parser?.flush(); });
     runFinalizationStep(agentId, 'parser detach', detachParser);
+    if (error?.message === 'Process tree cleanup is incomplete.') {
+      session.resultOutcome = 'failed';
+      runFinalizationStep(agentId, 'incomplete tree cleanup', () => appendTranscriptEvent(session, { type: 'result', subtype: 'error_cleanup', is_error: true, result: error!.message }, logStream));
+    }
     if (session.requireSuccessfulResult && session.resultOutcome === undefined && !session.stopRequested) {
       session.resultOutcome = 'failed';
       runFinalizationStep(agentId, 'missing terminal result', () => appendTranscriptEvent(session, { type: 'result', subtype: 'error', is_error: true, result: 'The CLI exited without a terminal result.' }, logStream));
@@ -752,6 +761,9 @@ function setupExitHandlers(
         meta: { agentId, exitCode, signal },
       });
     }
+  };
+  session.finalize = (...args) => {
+    session.finalization ??= Promise.resolve(finalize(...args));
   };
 
   proc.on('close', (code, signal) => session.finalize!(code, signal ?? null));
@@ -884,7 +896,8 @@ export function kill(agentId: string): void {
     // The whole tree: on Windows a `.cmd` shim runs under cmd.exe, and
     // proc.kill() would stop only cmd.exe and leave the CLI running (#3160).
     // An owned POSIX group includes descendants; other POSIX runs keep SIGTERM.
-    void killStructuredChild(proc, { endStdin: false, ...(session.processGroup && { processGroup: true }) });
+    void killStructuredChild(proc, { endStdin: false, ...(session.processGroup && { processGroup: true }) })
+      .catch(() => proc.emit('error', new Error('Process tree cleanup is incomplete.')));
   } catch { /* already dead */ }
   // The shared group terminator owns escalation even if the parent exits first.
   if (session.processGroup && process.platform !== 'win32') return;
@@ -895,10 +908,13 @@ export function kill(agentId: string): void {
     const current = sessions.get(agentId);
     if (current && current.process === proc) {
       // SIGTERM worked, and a child holding stdout is delaying close. The sweep reports the exit.
-      if (hasExited(proc)) return;
+      if (hasExited(proc) && !(session.processGroup && process.platform === 'win32')) return;
       agentKillStage(agentId, 'sigkill');
       try {
-        if (proc.kill('SIGKILL') === false) throw new Error('Kill signal was not delivered');
+        if (session.processGroup && process.platform === 'win32') {
+          void killStructuredChild(proc, { endStdin: false, processGroup: true, force: true })
+            .catch(() => proc.emit('error', new Error('Process tree cleanup is incomplete.')));
+        } else if (proc.kill('SIGKILL') === false) throw new Error('Kill signal was not delivered');
       } catch (error) {
         appLog('core:headless', 'warn', 'Failed to kill headless process', {
           meta: { agentId, error: error instanceof Error ? error.message : String(error) },
@@ -922,7 +938,7 @@ const STOP_ALL_TIMEOUT_MS = 7_000;
 export async function stopAll(timeoutMs = STOP_ALL_TIMEOUT_MS): Promise<void> {
   const closes = [...sessions.entries()].map(([agentId, session]) => {
     const proc = session.process;
-    const closed = hasExited(proc)
+    const closed = hasExited(proc) && !session.processGroup
       ? Promise.resolve()
       : new Promise<void>((resolve) => {
         proc.once('close', () => resolve());
@@ -930,7 +946,7 @@ export async function stopAll(timeoutMs = STOP_ALL_TIMEOUT_MS): Promise<void> {
       });
     agentKillRequested(agentId, 'shutdown');
     kill(agentId);
-    return closed;
+    return closed.then(() => session.finalization);
   });
   if (!closes.length && !closingTranscripts.size) return;
   // Each close ends its transcript, so wait for the transcripts after the closes.
