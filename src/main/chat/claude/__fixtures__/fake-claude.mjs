@@ -18,6 +18,8 @@
 // Scripted turns (user text):
 //   hello  partial deltas, then the assistant text, then a success result
 //   tool   Bash tool_use + can_use_tool; the result text reports the decision
+//   safety Bash heredoc + can_use_tool carrying a safetyCheck reason, as Claude Code 2.1.335 asks in
+//          bypassPermissions when it can't rule out a dangerous removal (#4791); result reports the decision
 //   ask    AskUserQuestion via can_use_tool; the result text reports the answers
 //   sub    a Task subagent: task_started, its own text and tool call, then the report
 //   limit  rate_limit_event before the result
@@ -188,6 +190,25 @@ async function runTurn(msg) {
       out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: decision.message, is_error: true }] }, parent_tool_use_id: null, ...base() });
       say(`denied:${decision.message}`);
     }
+    return;
+  }
+
+  if (text === 'safety') {
+    const input = { command: "cat > a.js <<'EOF'\nconst s = `${x}`;\nEOF", description: 'Write a.js' };
+    out({ type: 'assistant', message: { id: 'msg_safety', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_safety', name: 'Bash', input }] }, parent_tool_use_id: null, ...base() });
+    const decision = await askPermission({
+      tool_name: 'Bash',
+      input,
+      tool_use_id: 'toolu_safety',
+      display_name: 'Bash',
+      description: 'Write a.js',
+      decision_reason: "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command, and don't go ahead if you can't tell what it does.",
+      decision_reason_type: 'safetyCheck',
+      classifier_approvable: false,
+      permission_suggestions: [],
+    });
+    if (decision.cancelled) return;
+    say(decision.behavior === 'allow' ? 'safety:allowed' : `safety:denied:${decision.message}`);
     return;
   }
 

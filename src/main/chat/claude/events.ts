@@ -100,6 +100,12 @@ export type ClaudeChatEventBody =
       displayName?: string;
       blockedPath?: string;
       decisionReason?: string;
+      /** The CLI's reason category (`decision_reason_type`), e.g. 'safetyCheck', 'rule', 'classifier'. */
+      decisionReasonType?: string;
+      /** The CLI's closed-set reason code (`decision_reason_code`), e.g. 'wide_removal'. */
+      decisionReasonCode?: string;
+      /** `classifier_approvable`; sent on the wire only, the SDK does not pass it on. */
+      classifierApprovable?: boolean;
       agentId?: string;
     }
   | { kind: 'permission_cancelled'; requestId: string }

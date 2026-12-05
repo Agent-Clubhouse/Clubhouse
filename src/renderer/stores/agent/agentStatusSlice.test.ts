@@ -73,6 +73,13 @@ describe('agentStatusSlice – handleHookEvent', () => {
     );
   });
 
+  it('a permission_request with a reason shows it as the status line (#4791)', () => {
+    slice.handleHookEvent('agent-1', { kind: 'permission_request', toolName: 'Bash', message: 'Write a.js', timestamp: Date.now() });
+    expect(state.agentDetailedStatus['agent-1']?.message).toBe('Needs permission');
+    slice.handleHookEvent('agent-1', { kind: 'permission_request', toolName: 'Bash', permissionReason: 'Safety check', timestamp: Date.now() });
+    expect(state.agentDetailedStatus['agent-1']?.message).toBe('Safety check');
+  });
+
   it('guards needs_permission from being overwritten by notification', () => {
     // Set permission state
     slice.handleHookEvent('agent-1', {

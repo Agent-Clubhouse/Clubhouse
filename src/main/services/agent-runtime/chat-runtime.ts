@@ -47,6 +47,7 @@ import {
   type MessageSource,
   type PermissionLevel,
   type PermissionOption,
+  type PermissionReason,
   type RoutedMessagePart,
   type RuntimeSendOptions,
   type RuntimeSendResult,
@@ -616,7 +617,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         break;
       case 'permission_request':
         await this.setState('waiting_permission');
-        this.mirrorPermission(draft.data.requestId, draft.data.toolName ?? draft.data.title, draft.data.rawInput, draft.data.title, draft.data.options);
+        this.mirrorPermission(draft.data.requestId, draft.data.toolName ?? draft.data.title, draft.data.rawInput, draft.data.title, draft.data.options, draft.data.reason);
         break;
       case 'question':
         // With a router, offerQuestion already opened it, and an answer may
@@ -1661,12 +1662,13 @@ export class ChatAgentRuntime implements AgentRuntime {
     rawInput: unknown,
     title: string,
     options: PermissionOption[],
+    reason?: PermissionReason,
   ): void {
     const pending: PendingPermission = { chatRequestId, options, settled: false };
     this.permissions.set(chatRequestId, pending);
     const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : undefined;
     const { requestId, decision } = permissionQueue.createPermission(
-      this.agentId, toolName, input, title, CHAT_PERMISSION_QUEUE_TIMEOUT_MS,
+      this.agentId, toolName, input, title, CHAT_PERMISSION_QUEUE_TIMEOUT_MS, reason,
     );
     pending.queueRequestId = requestId;
     // The desktop prompt is driven by these broadcasts, as for hook-driven requests.
@@ -1676,6 +1678,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       toolName,
       toolInput: input,
       message: title,
+      ...(reason && { reason }),
       createdAt: this.now(),
       timeoutMs: CHAT_PERMISSION_QUEUE_TIMEOUT_MS,
     });

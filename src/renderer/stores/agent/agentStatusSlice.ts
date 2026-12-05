@@ -201,7 +201,7 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
         case 'permission_request':
           detailed = {
             state: 'needs_permission',
-            message: 'Needs permission',
+            message: event.permissionReason || 'Needs permission',
             toolName: event.toolName,
             timestamp: event.timestamp,
           };

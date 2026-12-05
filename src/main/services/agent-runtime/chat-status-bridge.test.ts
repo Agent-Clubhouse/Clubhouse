@@ -29,6 +29,14 @@ describe('chat status bridge', () => {
     expect(emit.mock.calls[0][1].toolVerb).toBe('Running tests');
   });
 
+  it('names a check every mode keeps, so the Needs you row says why (#4791)', () => {
+    const emit = vi.fn();
+    const bridge = createStatusBridge(emit);
+    bridge(ev('permission_request', { requestId: 'p', title: 'Write a.js', toolName: 'Bash', options: [], reason: { summary: 'Safety check', keptInFullAccess: true } }));
+    bridge(ev('permission_request', { requestId: 'q', title: 'Push', toolName: 'Bash', options: [], reason: { summary: 'A rule asks', type: 'rule' } }));
+    expect(emit.mock.calls.map(([, e]) => [e.message, e.permissionReason])).toEqual([['Write a.js', 'Safety check'], ['Push', undefined]]);
+  });
+
   it('carries the permission decision, so an allow plays the granted sound', () => {
     const emit = vi.fn();
     const bridge = createStatusBridge(emit);
