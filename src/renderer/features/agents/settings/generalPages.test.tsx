@@ -1,6 +1,7 @@
 /** The General page and Runtime fields render from their props alone: no stores or bridge to fake (#4352). */
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { claudeContextWindowOptions } from '../../../../shared/context-window';
 import type { Agent } from '../../../../shared/types';
 import { GeneralPage } from './GeneralPage';
 import { RuntimeFields } from './RuntimeFields';
@@ -43,6 +44,8 @@ describe('GeneralPage', () => {
     expect(model.editName).toHaveBeenCalledWith('calm-owl');
     fireEvent.blur(screen.getByLabelText('Name'));
     expect(model.confirmName).toHaveBeenCalledOnce();
+    fireEvent.keyDown(screen.getByLabelText('Name'), { key: 'Escape' });
+    expect(model.nameKeyDown).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('radio', { name: 'Emerald' }));
     expect(model.chooseColor).toHaveBeenCalledWith('emerald');
     fireEvent.click(screen.getByRole('button', { name: 'Choose image…' }));
@@ -83,6 +86,9 @@ describe('RuntimeFields', () => {
     expect(screen.queryByLabelText('Runs on')).toBeNull();
     unmount();
     fields(model, { cli: cli({ options: [claude, codex], availability: { 'codex-cli': { available: false } } }) });
+    // The picker is "Runs on" (#2233).
+    expect(screen.getByLabelText('Runs on')).toHaveValue('claude-code');
+    expect(screen.queryByLabelText('Orchestrator')).toBeNull();
     expect(screen.getByRole('option', { name: 'Codex (unavailable)' })).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Runs on'), { target: { value: 'claude-code' } });
     expect(model.requestCliChange).toHaveBeenCalledWith('claude-code');
@@ -99,11 +105,47 @@ describe('RuntimeFields', () => {
     expect(screen.queryByLabelText('View')).toBeNull();
   });
 
-  it('saves a custom model on Enter', () => {
+  it('offers Custom, with a text input that saves on Enter and on blur', () => {
+    const { unmount } = fields(runtime());
+    expect(screen.getByRole('option', { name: 'Custom...' })).toHaveValue('custom');
+    unmount();
     const model = runtime({ modelChoice: 'custom', customModel: 'my-model' });
     fields(model);
+    expect(screen.getByPlaceholderText('e.g. claude-opus-4-6')).toBe(screen.getByLabelText('Custom model'));
     fireEvent.keyDown(screen.getByLabelText('Custom model'), { key: 'Enter' });
     expect(model.saveCustomModel).toHaveBeenCalledOnce();
+    fireEvent.blur(screen.getByLabelText('Custom model'));
+    expect(model.saveCustomModel).toHaveBeenCalledTimes(2);
+  });
+
+  const accessOptions = () => [...(screen.getByLabelText('Access') as HTMLSelectElement).options];
+
+  it('offers every Access level by name, not a Free Agent Mode switch', () => {
+    fields(runtime());
+    expect(screen.getByLabelText('Access')).toHaveValue('ask');
+    expect(accessOptions().map((o) => o.textContent)).toEqual(['Plan', 'Ask first', 'Auto-accept edits', 'Auto', 'Full access']);
+    expect(screen.queryByRole('switch', { name: /free agent/i })).toBeNull();
+    expect(screen.queryByText(/free agent/i)).toBeNull();
+  });
+
+  it('offers only the levels a terminal Copilot agent can start at', () => {
+    fields(runtime({ accessRuntime: 'terminal' }), { cli: cli({ id: 'copilot-cli' }) });
+    expect(accessOptions().map((o) => o.value)).toEqual(['ask', 'full_access']);
+  });
+
+  it('holds a row while it saves, and says how the save went', () => {
+    const pending = { pending: true, failed: false, text: 'Saving…' };
+    const { unmount } = fields(runtime({
+      accessStatus: pending, contextWindowStatus: pending, contextOptions: claudeContextWindowOptions('opus'), viewOffered: true, viewStatus: pending,
+    }));
+    expect(screen.getByLabelText('Access')).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Working context' })).toBeDisabled();
+    expect(screen.getByLabelText('View')).toBeDisabled();
+    expect(screen.getByTestId('agent-settings-access')).toHaveTextContent('Saving…');
+    unmount();
+    fields(runtime({ viewOffered: true, viewStatus: { pending: false, failed: true, text: 'Not saved.' } }));
+    expect(screen.getByLabelText('View')).toBeEnabled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Not saved.');
   });
 
   it('shows the saved context and the running session while locked', () => {
@@ -111,6 +153,28 @@ describe('RuntimeFields', () => {
     expect(screen.getByTestId('agent-settings-context-saved')).toHaveTextContent('on the next start');
     expect(screen.getByLabelText('Model')).toBeDisabled();
     expect(screen.getByText(/^Current session:/)).toBeInTheDocument();
+  });
+
+  it('says the CLI decides the context while locked with no choice saved, rather than Loading', () => {
+    const { unmount } = fields(runtime({ locked: true, contextWindow: '500000' }), { isRunning: true });
+    expect(screen.getByTestId('agent-settings-context-saved').textContent).toBe('500K on the next start');
+    unmount();
+    fields(runtime({ locked: true }), { isRunning: true });
+    expect(screen.getByTestId('agent-settings-context-saved').textContent).toBe('CLI default');
+  });
+
+  it('offers CLI default, Chat and Terminal views, locked with a tooltip while the agent runs', () => {
+    const model = runtime({ viewOffered: true });
+    const { unmount } = fields(model);
+    const view = screen.getByLabelText('View') as HTMLSelectElement;
+    expect(view).toHaveValue('');
+    expect([...view.options].map((o) => o.textContent)).toEqual(['CLI default', 'Chat', 'Terminal']);
+    fireEvent.change(view, { target: { value: 'chat' } });
+    expect(model.chooseView).toHaveBeenCalledWith('chat');
+    unmount();
+    fields(runtime({ viewOffered: true }), { isRunning: true });
+    expect(screen.getByLabelText('View')).toBeDisabled();
+    expect(screen.getByLabelText('View')).toHaveAttribute('title', 'Put the agent to sleep to change this');
   });
 
   it('offers the view only once it has been read, with a retry after a failed read', () => {
