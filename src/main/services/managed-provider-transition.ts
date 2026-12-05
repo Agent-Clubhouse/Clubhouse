@@ -73,7 +73,7 @@ function assertNoAmbientSkills(root: string): void {
     for (const part of rel.split('/')) {
       at = path.join(at, part);
       try {
-        const st = sync.lstatSync(at);
+        const st = sync.lstatSync(at, { bigint: true });
         if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_delivery_unsupported');
       } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') break; throw err; }
     }
@@ -100,7 +100,7 @@ function assertIsolated(rows: readonly DurableAgentConfig[], root: RootState, ag
 }
 function nativeSettingsEvidence(root: string): string {
   const dir = path.join(root, '.codex');
-  try { const st = sync.lstatSync(dir); if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_delivery_unsupported'); }
+  try { const st = sync.lstatSync(dir, { bigint: true }); if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_delivery_unsupported'); }
   catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
   return digest([fileStateSync(path.join(dir, 'config.toml')), fileStateSync(path.join(dir, 'hooks.json'))]);
 }

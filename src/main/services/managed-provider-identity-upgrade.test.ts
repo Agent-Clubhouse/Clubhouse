@@ -112,6 +112,22 @@ async function saveMarker(rounded: boolean) {
 }
 
 describe('managed exact identity and saved-marker upgrade', () => {
+  it.each(['.agents', '.codex', '.codex/config.toml'])('permits an existing %s through reviewed Apply and start', async existing => {
+    const directory = path.join(s.work, existing === '.agents' ? '.agents' : '.codex'); await fsp.mkdir(directory);
+    const contents = 'model = "fixture"\n# keep this configuration\n';
+    if (existing.endsWith('.toml')) await fsp.writeFile(path.join(s.work, existing), contents);
+    await saveMarker(true);
+    await expect(nativeStart()).rejects.toMatchObject({ code: 'managed_transition_stale' });
+    const proposal = await preview(); expect(proposal.canSave).toBe(true);
+    const applied = await changeAgentProvider(s.project, 'a', 'codex-cli', proposal.expectedState, actor, selection);
+    expect(applied.status).toBe('changed'); expect(s.writes).toBe(1);
+    const guard = await nativeStart(); expect(guard).not.toThrow();
+    const saved = await preview(), start = await verifyProviderStartPreview(s.project, 'a', 'codex-cli', saved.expectedState, saved.contract!.saved, actor);
+    expect(start.assertBeforeCreate).not.toThrow();
+    expect(await fsp.readFile(s.file, 'utf8')).toBe('original');
+    if (existing.endsWith('.toml')) expect(await fsp.readFile(path.join(s.work, existing), 'utf8')).toBe(contents);
+    else expect(await fsp.readdir(directory)).toEqual([]);
+  });
   it('keeps a legacy marker with exact safe ids without rewriting it', async () => {
     s.base = 42n; const old = await saveMarker(true), original = structuredClone(s.config);
     const guard = await nativeStart(); expect(guard).not.toThrow(); const proposal = await preview();
