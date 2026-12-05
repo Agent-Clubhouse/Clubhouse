@@ -16,7 +16,7 @@ import * as annexEventBus from './annex-event-bus';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { HeadlessOutputKind } from '../orchestrators/types';
 import { StaleSweeper } from './stale-sweeper';
-import { killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
 import { validateSpawnCwd } from './pty-manager';
 import { readTranscriptChunk, type TranscriptChunk } from './transcript-cursor';
 import { agentKillRequested, agentKillStage, agentOutput, agentRunStarted, agentSwept } from '../telemetry/agent-telemetry';
@@ -675,7 +675,7 @@ function setupExitHandlers(
     finalized = true;
     if (session.processGroup && process.platform === 'win32') {
       try { await killStructuredChild(proc, { endStdin: false, processGroup: true, force: true }); }
-      catch { error = new Error('Process tree cleanup is incomplete.'); }
+      catch (cleanupError) { error = new Error(cleanupError instanceof Error && cleanupError.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.'); }
     }
     session.logRedactor?.endRun();
     proc.off('exit', noteExit);
@@ -688,7 +688,7 @@ function setupExitHandlers(
 
     runFinalizationStep(agentId, 'parser flush', () => { session.parser?.flush(); });
     runFinalizationStep(agentId, 'parser detach', detachParser);
-    if (error?.message === 'Process tree cleanup is incomplete.') {
+    if (error?.message === 'Process tree cleanup is incomplete.' || error?.message === BACKGROUND_TREE_CLEANUP_ERROR) {
       session.resultOutcome = 'failed';
       runFinalizationStep(agentId, 'incomplete tree cleanup', () => appendTranscriptEvent(session, { type: 'result', subtype: 'error_cleanup', is_error: true, result: error!.message }, logStream));
     }
@@ -897,7 +897,7 @@ export function kill(agentId: string): void {
     // proc.kill() would stop only cmd.exe and leave the CLI running (#3160).
     // An owned POSIX group includes descendants; other POSIX runs keep SIGTERM.
     void killStructuredChild(proc, { endStdin: false, ...(session.processGroup && { processGroup: true }) })
-      .catch(() => proc.emit('error', new Error('Process tree cleanup is incomplete.')));
+      .catch((error) => proc.emit('error', new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.')));
   } catch { /* already dead */ }
   // The shared group terminator owns escalation even if the parent exits first.
   if (session.processGroup && process.platform !== 'win32') return;
@@ -913,7 +913,7 @@ export function kill(agentId: string): void {
       try {
         if (session.processGroup && process.platform === 'win32') {
           void killStructuredChild(proc, { endStdin: false, processGroup: true, force: true })
-            .catch(() => proc.emit('error', new Error('Process tree cleanup is incomplete.')));
+            .catch((error) => proc.emit('error', new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.')));
         } else if (proc.kill('SIGKILL') === false) throw new Error('Kill signal was not delivered');
       } catch (error) {
         appLog('core:headless', 'warn', 'Failed to kill headless process', {

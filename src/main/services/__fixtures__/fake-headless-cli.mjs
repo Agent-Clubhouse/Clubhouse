@@ -39,6 +39,19 @@ const holdStdout = () => {
 const stayAlive = () => setInterval(() => {}, 60_000);
 
 switch (mode) {
+  case 'agy-orphan-grandchild': {
+    const grandchildScript = "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 60000)";
+    const branchScript = `const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e',${JSON.stringify(grandchildScript)}],{stdio:['ignore','inherit','inherit','ipc']});c.once('message',()=>process.send(c.pid,()=>setTimeout(()=>process.exit(0),20)));`;
+    const branch = spawn(process.execPath, ['-e', branchScript], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    branch.once('message', (pid) => writeFileSync(holderPidFile, String(pid)));
+    branch.once('exit', () => {
+      emit({ event: 'init', init: { permission_mode: 'always-proceed' } });
+      emit({ event: 'result', result: { status: 'SUCCESS', response: 'inert answer' } });
+      setTimeout(() => process.exit(0), 20);
+    });
+    stayAlive();
+    break;
+  }
   case 'agy-exit':
   case 'agy-error':
   case 'agy-nonzero':

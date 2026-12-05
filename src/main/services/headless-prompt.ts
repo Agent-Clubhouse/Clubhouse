@@ -14,7 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { getProvider } from '../orchestrators/registry';
 import { isHeadlessCapable, type HeadlessCommandResult, type OrchestratorProvider } from '../orchestrators/types';
-import { killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
 import { cleanSpawnEnv, getShellEnvironment } from '../util/shell';
 import type { StreamJsonEvent } from './jsonl-parser';
 import type { PermissionLevel } from '../../shared/chat/capabilities';
@@ -170,7 +170,7 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
       // stop only cmd.exe and leave the CLI running (#3151).
       // It does nothing for a child that has already exited.
       if (built.processGroup) {
-        void Promise.resolve().then(() => killStructuredChild(proc, { processGroup: true })).then(() => resolve(result), () => resolve({ ok: false, error: 'Process tree cleanup is incomplete.' }));
+        void Promise.resolve().then(() => killStructuredChild(proc, { processGroup: true })).then(() => resolve(result), (error) => resolve({ ok: false, error: error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.' }));
       } else {
         void killStructuredChild(proc);
         resolve(result);

@@ -113,7 +113,7 @@ vi.mock('../orchestrators/adapters/structured-spawn', async (importOriginal) => 
 });
 
 import { IPC } from '../../shared/ipc-channels';
-import { killStructuredChild, ownStructuredChildTree } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree } from '../orchestrators/adapters/structured-spawn';
 import { appLog } from './log-service';
 import { onAppEvent, publishFromHookEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
 import { onAgentExit } from './agent-exit-broadcast';
@@ -799,7 +799,7 @@ describe('headless-manager', () => {
       }
     });
 
-    it('waits for Windows cleanup and reports incomplete cleanup as a failed run', async () => {
+    it.each([{ cause: 'metadata query failed', expected: 'Process tree cleanup is incomplete.' }, { cause: BACKGROUND_TREE_CLEANUP_ERROR, expected: BACKGROUND_TREE_CLEANUP_ERROR }])('waits for Windows cleanup and reports $expected as a failed run', async ({ cause, expected }) => {
       const platform = process.platform;
       const cleanup = vi.mocked(killStructuredChild);
       const original = cleanup.getMockImplementation()!;
@@ -814,12 +814,12 @@ describe('headless-manager', () => {
         mockProcess.exitCode = 0;
         mockProcess.emit('close', 0, null);
         expect(onExit).not.toHaveBeenCalled();
-        rejectCleanup(new Error('metadata query failed'));
+        rejectCleanup(new Error(cause));
         await Promise.resolve();
         await Promise.resolve();
         expect(onExit).toHaveBeenCalledWith('test-agent', 1);
         expect(mockWriteStream.write).toHaveBeenCalledWith(expect.stringContaining('"subtype":"error_cleanup"'));
-        expect(appLog).toHaveBeenCalledWith('core:headless', 'error', 'Process error', expect.objectContaining({ meta: expect.objectContaining({ error: 'Process tree cleanup is incomplete.' }) }));
+        expect(appLog).toHaveBeenCalledWith('core:headless', 'error', 'Process error', expect.objectContaining({ meta: expect.objectContaining({ error: expected }) }));
       } finally {
         Object.defineProperty(process, 'platform', { value: platform });
         cleanup.mockImplementation(original);

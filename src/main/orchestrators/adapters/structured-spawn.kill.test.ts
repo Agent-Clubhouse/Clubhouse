@@ -7,7 +7,7 @@ vi.mock('child_process', () => ({
 }));
 
 import { execFile, spawn } from 'child_process';
-import { killStructuredChild, ownStructuredChildTree, TASKKILL_TIMEOUT_MS } from './structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, TASKKILL_TIMEOUT_MS } from './structured-spawn';
 import { CodexAppServerClient } from './codex-app-server-client';
 
 const mockExecFile = vi.mocked(execFile);
@@ -24,8 +24,8 @@ function fakeChild(pid: number | null = 4242) {
     exitCode: null as number | null,
     signalCode: null as NodeJS.Signals | null,
     stdin: { end: vi.fn() },
-    stdout: Object.assign(new EventEmitter(), { setEncoding: vi.fn() }),
-    stderr: Object.assign(new EventEmitter(), { setEncoding: vi.fn() }),
+    stdout: Object.assign(new EventEmitter(), { setEncoding: vi.fn(), readableEnded: true, destroyed: false }),
+    stderr: Object.assign(new EventEmitter(), { setEncoding: vi.fn(), readableEnded: true, destroyed: false }),
     kill: vi.fn(() => true),
   });
 }
@@ -38,6 +38,10 @@ function taskkillFinishes(err: Error | null): void {
     cb(err);
     return {} as ReturnType<typeof execFile>;
   }) as unknown as typeof execFile);
+}
+
+function metadataFinishes(rows: Array<{ ProcessId: number; ParentProcessId: number; CreationDate: string }>): void {
+  mockExecFile.mockImplementationOnce(((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => cb(null, JSON.stringify(rows))) as unknown as typeof execFile);
 }
 
 beforeEach(() => {
@@ -90,9 +94,9 @@ describe('killStructuredChild', () => {
     const child = fakeChild();
     child.on('error', () => {});
     ownStructuredChildTree(asChild(child), Date.now() - 1000);
-    mockExecFile.mockImplementationOnce(((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => {
-      cb(null, JSON.stringify([{ ProcessId: 5150, ParentProcessId: 4242, CreationDate: new Date(Date.now() - 500).toISOString() }]));
-    }) as unknown as typeof execFile);
+    const descendant = { ProcessId: 5150, ParentProcessId: 4242, CreationDate: new Date(Date.now() - 500).toISOString() };
+    metadataFinishes([descendant]);
+    metadataFinishes([descendant]);
     taskkillFinishes(null);
     child.exitCode = 0;
     child.emit('exit', 0, null);
@@ -151,11 +155,51 @@ describe('killStructuredChild', () => {
         { ProcessId: 5151, ParentProcessId: 4242, CreationDate: new Date(now - 100).toISOString() },
       ]));
     }) as unknown as typeof execFile);
+    metadataFinishes([{ ProcessId: 5150, ParentProcessId: 4242, CreationDate: new Date(now - 500).toISOString() }]);
     taskkillFinishes(null);
     child.exitCode = 0;
     child.emit('exit', 0, null);
     await killStructuredChild(asChild(child), { processGroup: true });
     expect(mockExecFile.mock.calls.filter(([file]) => file === 'taskkill').map(([, args]) => args)).toEqual([['/PID', '5150', '/T', '/F']]);
+  });
+
+  it('walks verified descendants recursively within the root lifetime', async () => {
+    setPlatform('win32');
+    const child = fakeChild();
+    child.on('error', () => {});
+    const now = Date.now();
+    ownStructuredChildTree(asChild(child), now - 1000);
+    const b = { ProcessId: 5150, ParentProcessId: 4242, CreationDate: new Date(now - 800).toISOString() };
+    const c = { ProcessId: 5151, ParentProcessId: 5150, CreationDate: new Date(now - 500).toISOString() };
+    metadataFinishes([b]);
+    metadataFinishes([b, c]);
+    metadataFinishes([c]);
+    taskkillFinishes(null);
+    taskkillFinishes(null);
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    await killStructuredChild(asChild(child), { processGroup: true });
+    expect(mockExecFile.mock.calls.filter(([file]) => file === 'taskkill').map(([, args]) => args)).toEqual([['/PID', '5151', '/T', '/F'], ['/PID', '5150', '/T', '/F']]);
+  });
+
+  it.each(['stdout', 'stderr'] as const)('reports an unlinked background process when %s stays open after root exit', async (pipe) => {
+    setPlatform('win32');
+    vi.useFakeTimers();
+    try {
+      const child = fakeChild();
+      child[pipe].readableEnded = false;
+      const error = vi.fn();
+      child.on('error', error);
+      ownStructuredChildTree(asChild(child), Date.now() - 1000);
+      metadataFinishes([]);
+      child.exitCode = 0;
+      child.emit('exit', 0, null);
+      const refusal = expect(killStructuredChild(asChild(child), { processGroup: true })).rejects.toThrow(BACKGROUND_TREE_CLEANUP_ERROR);
+      await vi.advanceTimersByTimeAsync(500);
+      await refusal;
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: BACKGROUND_TREE_CLEANUP_ERROR }));
+      expect(mockExecFile.mock.calls.map(([file]) => file)).toEqual(['powershell.exe']);
+    } finally { vi.useRealTimers(); }
   });
 
   it('on POSIX ends stdin and sends SIGTERM to the child', async () => {

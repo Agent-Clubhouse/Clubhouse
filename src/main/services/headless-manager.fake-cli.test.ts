@@ -30,6 +30,7 @@ vi.mock('../telemetry/agent-telemetry', async (importOriginal) => ({
 }));
 
 import { createAntigravityHeadlessNormalizer } from '../orchestrators/antigravity/headless';
+import { BACKGROUND_TREE_CLEANUP_ERROR } from '../orchestrators/adapters/structured-spawn';
 import { IPC } from '../../shared/ipc-channels';
 import { summarizeHeadlessTranscript } from '../../shared/headless-transcript';
 import { TimelineBuilder } from '../../renderer/features/agents/states/timeline';
@@ -171,6 +172,19 @@ describe('headless-manager with a fake CLI (#2813)', () => {
     await expect.poll(() => exits().length, { timeout: 15_000 }).toBe(1);
     expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'completed' }]);
     expect(logLines('Process error')).toEqual([]);
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32')('Windows never silently succeeds with an unlinked grandchild after its intermediary exits', async () => {
+    stopStaleSweep();
+    vi.useRealTimers();
+    await startAgy('agy-orphan-grandchild');
+    await expect.poll(holderStarted, { timeout: 15_000 }).toBe(true);
+    const descendant = holderPid();
+    await expect.poll(() => exits().length, { timeout: 20_000 }).toBe(1);
+    if (isAlive(descendant)) {
+      expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'failed' }]);
+      expect(logLines('Process error')).toMatchObject([{ error: BACKGROUND_TREE_CLEANUP_ERROR }]);
+    }
   }, 60_000);
 
   it('a normal exit reports at once, with the summary', async () => {

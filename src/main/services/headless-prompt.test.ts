@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { defaultSpawn, headlessAnswer, runHeadlessPrompt } from './headless-prompt';
-import { killStructuredChild } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild } from '../orchestrators/adapters/structured-spawn';
 
 // The real tree kill, watched: a run that stops its CLI must use it (#3151).
 vi.mock('../orchestrators/adapters/structured-spawn', async (importOriginal) => {
@@ -165,10 +165,10 @@ describe('runHeadlessPrompt with a fake CLI', () => {
     await expect.poll(() => alive(Number(fs.readFileSync(pidFile, 'utf8'))), { timeout: 10_000 }).toBe(false);
   }, 45_000);
 
-  it('reports incomplete owned-tree cleanup rather than returning an answer', async () => {
-    vi.mocked(killStructuredChild).mockRejectedValueOnce(new Error('incomplete cleanup'));
+  it.each([{ cause: 'incomplete cleanup', expected: 'Process tree cleanup is incomplete.' }, { cause: BACKGROUND_TREE_CLEANUP_ERROR, expected: BACKGROUND_TREE_CLEANUP_ERROR }])('reports $expected rather than returning an answer', async ({ cause, expected }) => {
+    vi.mocked(killStructuredChild).mockRejectedValueOnce(new Error(cause));
     const result = await runHeadlessPrompt({ provider: 'fake', model: 'm', prompt: 'inert' }, { provider: () => fakeProvider('stream', [], { processGroup: true }), workDir, spawn });
-    expect(result).toEqual({ ok: false, error: 'Process tree cleanup is incomplete.' });
+    expect(result).toEqual({ ok: false, error: expected });
   });
 
   it('stops a run that takes too long, with its whole process tree', async () => {
