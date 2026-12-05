@@ -10,7 +10,7 @@ import { removeTestTempDir } from '../../../test/temp-dir';
 type Representation = 'exact' | 'number' | 'mixed' | 'missing' | 'zero-dev' | 'zero-ino';
 const fixture = vi.hoisted(() => ({
   root: '', home: '', file: '', replacement: '', replace: false, replaced: false,
-  boundary: 'open' as 'open' | 'stat', observed: false, advanceTime: false, timeChanged: false,
+  boundary: 'open' as 'open' | 'stat', observed: false, advanceTime: false, timeChanged: false, refuseOverwrite: false,
   difference: 'ino' as 'dev' | 'ino', representation: 'exact' as Representation, publications: 0,
 }));
 
@@ -19,6 +19,13 @@ vi.mock('electron', async original => {
   return { ...actual, app: { ...actual.app, isPackaged: false, getPath: () => fixture.home } };
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('node:fs', async original => {
+  const actual = await original<typeof import('node:fs')>();
+  return { ...actual, renameSync: vi.fn<typeof actual.renameSync>((from, to) => {
+    if (fixture.refuseOverwrite && to === fixture.file && actual.existsSync(to)) throw Object.assign(new Error('fixture open destination'), { code: 'EACCES' });
+    actual.renameSync(from, to);
+  }) };
+});
 vi.mock('fs/promises', async original => {
   const actual = await original<typeof import('fs/promises')>();
   const syntheticIdentity = 2n ** 60n, syntheticTime = 1_700_000_000_000_000_000n;
@@ -41,6 +48,9 @@ vi.mock('fs/promises', async original => {
     if (target !== fixture.file || boundary !== fixture.boundary) return;
     fixture.observed = true;
     if (fixture.replace && !fixture.replaced) {
+      // Move the held original to an unused name first. Overwriting an open
+      // destination is refused on Windows before the fixture can replace it.
+      fs.renameSync(fixture.file, `${fixture.file}.held`);
       fs.renameSync(fixture.replacement, fixture.file);
       fixture.replaced = true;
     }
@@ -95,7 +105,7 @@ beforeEach(() => {
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-file-identities-'));
   fixture.home = path.join(fixture.root, 'app'); fs.mkdirSync(fixture.home);
   fixture.file = ''; fixture.replacement = ''; fixture.replace = fixture.replaced = false;
-  fixture.boundary = 'open'; fixture.observed = fixture.advanceTime = fixture.timeChanged = false;
+  fixture.boundary = 'open'; fixture.observed = fixture.advanceTime = fixture.timeChanged = fixture.refuseOverwrite = false;
   fixture.difference = 'ino'; fixture.representation = 'exact'; fixture.publications = 0;
   _resetSettingsAuditForTesting(false);
 });
@@ -166,6 +176,14 @@ describe.each(['codex', 'antigravity', 'mcp'] as const)('%s synthetic exact file
     const { directory, body } = selected(kind); fixture.representation = representation;
     await refused(kind, directory, body);
   });
+});
+
+it.each(['dev', 'ino'] as const)('distinguishes a synthetic %s replacement when an open destination cannot be overwritten', async difference => {
+  const { directory, body } = selected('mcp'); fixture.replace = true; fixture.difference = difference;
+  fixture.refuseOverwrite = true;
+  await refused('mcp', directory, body);
+  expect(fixture.observed).toBe(true); expect(fixture.replaced).toBe(true);
+  expect(fs.readFileSync(`${fixture.file}.held`, 'utf8')).toBe(body);
 });
 
 it.each([false, true])('compares synthetic metadata times within one millisecond (changed=%s)', async changed => {
