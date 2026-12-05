@@ -303,7 +303,7 @@ export async function prepareManagedProviderTransition(plan: ManagedProviderPlan
       await handle.sync();
     } finally {
       const st = await handle.stat({ bigint: true });
-      if (!sameExactFileIdentity(st, st)) return refuse('stale_state');
+      if (!sameExactFileIdentity(st, st)) refuse('stale_state');
       const bytes = Buffer.alloc(Number(st.size));
       await handle.read(bytes, 0, bytes.length, 0);
       created = { dev: st.dev, ino: st.ino, size: Number(st.size), mtime: statTimeMilliseconds(st.mtimeNs), ctime: statTimeMilliseconds(st.ctimeNs), mode: Number(st.mode), text: bytes.toString('utf8') };

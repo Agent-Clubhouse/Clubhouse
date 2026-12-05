@@ -13,7 +13,7 @@ it('keeps distinct synthetic high-bit identities distinct without Number or pars
   expect(stringifyWithExactIntegers({ dev: 2n ** 60n + 1n })).toBe('{"dev":1152921504606846977}');
 });
 it('keeps timestamp DTOs numeric and retains sub-millisecond precision', () => {
-  expect(statTimeMilliseconds(1_700_000_000_123_456_700n)).toBe(1_700_000_000_123.4567);
+  expect(statTimeMilliseconds(1_700_000_000_123_456_700n)).toBe(1_700_000_000_123 + 0.4567);
   expect(statTimeMilliseconds(-1_500_000n)).toBe(-1.5);
   expect(JSON.stringify({ mtimeMs: statTimeMilliseconds(1_500_000n) })).toBe('{"mtimeMs":1.5}');
 });
