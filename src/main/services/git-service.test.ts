@@ -347,7 +347,8 @@ describe('getFileDiff', () => {
     mockGitExec((args) => { shown.push(args[1]); return 'at base\n'; });
     vi.mocked(fs.promises.readFile).mockResolvedValue('now');
     const diff = await getFileDiff(DIR, 'file.ts', false, 'abc1234');
-    expect(shown).toContain('abc1234:file.ts');
+    // Relative to the run's folder, like the working side, so a run in a subfolder reads the same file twice.
+    expect(shown).toContain('abc1234:./file.ts');
     expect(diff).toEqual({ original: 'at base\n', modified: 'now' });
   });
 

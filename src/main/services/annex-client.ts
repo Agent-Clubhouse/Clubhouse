@@ -4196,14 +4196,24 @@ export async function requestGitOperation(
 ): Promise<unknown> {
   const encodedProjectId = encodeURIComponent(projectId);
   const { operation } = params;
-  const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info'];
+  const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info', 'diff-numstat', 'head-sha'];
   if (reads.includes(operation)) {
     const qs = new URLSearchParams();
     for (const key of ['agentId', 'expectedWorktreePath', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'counts'] as const) {
       if (params[key] !== undefined) qs.set(key, String(params[key]));
     }
     const q = qs.toString();
-    return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/${operation}${q ? `?${q}` : ''}`);
+    const result = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/${operation}${q ? `?${q}` : ''}`);
+    if (operation === 'head-sha') {
+      const sha = (result as { sha?: unknown } | null)?.sha;
+      return typeof sha === 'string' && /^[0-9a-f]{7,64}$/i.test(sha) ? sha : null;
+    }
+    // An older host ignores `base` and answers against HEAD: never pass that off as the run's changes.
+    if (operation === 'diff' && params.base !== undefined) {
+      const used = (result as { base?: unknown } | null)?.base;
+      if (typeof used !== 'string' || !used.toLowerCase().startsWith(params.base.toLowerCase())) throw new Error('This computer’s Clubhouse can’t show changes since a run started.');
+    }
+    return result;
   }
   return operationClient.send(fingerprint, `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
     path: params.path,

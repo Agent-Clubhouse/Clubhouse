@@ -2,13 +2,17 @@ import { useEffect, useState } from 'react';
 import { DiffCard } from '../chat/ToolBlocks';
 import { TranscriptViewer } from '../TranscriptViewer';
 import { Button } from '../../../components/Button';
+import { createRunGit } from './run-git';
+import type { RunTarget } from './useDiffStats';
 
 /**
  * Inline diff of one changed file, shown above the activity: the run's base
  * sha (or HEAD without one) against the working tree, the same span the diff
  * sizes count, so commits the run made show up.
  */
-export function FileDiffInset({ cwd, path, base, onClose }: { cwd: string; path: string; base?: string; onClose: () => void }) {
+export function FileDiffInset({ cwd, path, base, target, onClose }: { cwd: string; path: string; base?: string; target?: RunTarget; onClose: () => void }) {
+  const projectId = target?.projectId;
+  const agentId = target?.agentId;
   const [diff, setDiff] = useState<{ original: string; modified: string } | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -16,11 +20,12 @@ export function FileDiffInset({ cwd, path, base, onClose }: { cwd: string; path:
     let cancelled = false;
     setDiff(null);
     setFailed(false);
-    window.clubhouse.git.diff(cwd, path, false, base)
+    // A thrown target (a malformed remote ID) fails like an unreadable file.
+    new Promise<{ original: string; modified: string }>((resolve) => resolve(createRunGit(cwd, projectId, agentId).diff(path, false, base)))
       .then((d: { original: string; modified: string }) => { if (!cancelled) setDiff(d); })
       .catch(() => { if (!cancelled) setFailed(true); });
     return () => { cancelled = true; };
-  }, [cwd, path, base]);
+  }, [cwd, path, base, projectId, agentId]);
 
   return (
     <section aria-label={`Changes in ${path}`} data-testid="run-file-diff">

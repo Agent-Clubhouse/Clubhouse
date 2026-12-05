@@ -2,11 +2,11 @@ import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProj
 
 type Git = typeof window.clubhouse.git;
 type Scoped<K extends keyof Git> = Git[K] extends (cwd: string, ...args: infer A) => infer R ? (...args: A) => R : never;
-type ReviewGit = { [K in 'info' | 'branchChanges' | 'branchLog' | 'pullRequestInfo' | 'stage' | 'unstage' | 'stageAll' | 'commit' | 'pushBranch' | 'openPullRequest' | 'showCommit' | 'branchFilePatch' | 'diff' | 'commitDiff' | 'discard']: Scoped<K> };
+type ReviewGit = { [K in 'info' | 'branchChanges' | 'branchLog' | 'pullRequestInfo' | 'stage' | 'unstage' | 'stageAll' | 'commit' | 'pushBranch' | 'openPullRequest' | 'showCommit' | 'branchFilePatch' | 'diff' | 'commitDiff' | 'discard' | 'diffNumstat' | 'headSha']: Scoped<K> };
 
 /** Captures the host and selection at creation, including for delayed operations. */
 export function createReviewGit(cwd: string, projectId?: string, agentId?: string): ReviewGit {
-  const operations = { info: 'info', branchChanges: 'branch-changes', branchLog: 'branch-log', pullRequestInfo: 'pull-request-info', stage: 'stage', unstage: 'unstage', stageAll: 'stage-all', commit: 'commit', pushBranch: 'push-branch', openPullRequest: 'open-pull-request', showCommit: 'show-commit', branchFilePatch: 'branch-file-patch', diff: 'diff', commitDiff: 'commit-diff', discard: 'discard' } as const;
+  const operations = { info: 'info', branchChanges: 'branch-changes', branchLog: 'branch-log', pullRequestInfo: 'pull-request-info', stage: 'stage', unstage: 'unstage', stageAll: 'stage-all', commit: 'commit', pushBranch: 'push-branch', openPullRequest: 'open-pull-request', showCommit: 'show-commit', branchFilePatch: 'branch-file-patch', diff: 'diff', commitDiff: 'commit-diff', discard: 'discard', diffNumstat: 'diff-numstat', headSha: 'head-sha' } as const;
   const project = projectId && isRemoteProjectId(projectId) ? parseNamespacedId(projectId) : null;
   if (projectId && isRemoteProjectId(projectId) && (!project || !project.satelliteId || !project.agentId || project.agentId.includes('||'))) throw new Error('Invalid remote Git project');
   const agent = agentId ? parseNamespacedId(agentId) : null;
@@ -21,7 +21,8 @@ export function createReviewGit(cwd: string, projectId?: string, agentId?: strin
       case 'openPullRequest': return { url: a[0] };
       case 'showCommit': return { hash: a[0] };
       case 'branchFilePatch': return { file: a[0], base: a[1] };
-      case 'diff': return { file: a[0], staged: a[1] };
+      case 'diff': return { file: a[0], staged: a[1], base: a[2] };
+      case 'diffNumstat': return { base: a[0] };
       case 'commitDiff': return { hash: a[0], file: a[1] };
       default: return {};
     }

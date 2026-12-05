@@ -362,6 +362,82 @@ describe('annex-client', () => {
     });
   });
 
+  describe('#4669 run reads through the controller client', () => {
+    const fingerprint = 'runread-peer';
+    const sha = 'a1b2c3d4'.repeat(5);
+    async function host(reply: (path: string) => unknown, run: (asked: string[]) => Promise<void>) {
+      const pin = 'runread-pin';
+      const peer: AnnexPeer = {
+        fingerprint, publicKey: 'runread-key', alias: 'Run reads', icon: 'computer', color: 'indigo',
+        pairedAt: '', lastSeen: '', role: 'member', kind: 'desktop', tlsCertificateFingerprint: pin,
+      };
+      vi.mocked(annexPeers.getPeer).mockImplementation((key) => key === fingerprint ? peer : undefined);
+      vi.mocked(annexPeers.listPeers).mockReturnValue([peer]);
+      const asked: string[] = [];
+      const deps = { findPeer: (key: string) => key === fingerprint ? peer : undefined, isSessionOnly: () => false, networkEnabled: () => true };
+      annexControl.setControlTarget({
+        authorize: (caller) => authorize(caller, deps), stillAuthorized: (principal) => stillAuthorized(principal, deps),
+        dispatch: async (_principal, request) => {
+          asked.push(request.path);
+          return { complete: true, status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(reply(request.path))) };
+        },
+      });
+      annexControl.setInboundAuthority({ accept: () => ({ ok: false, status: 401, error: 'unauthorized', message: '' }), stillAllowed: () => true });
+      class Socket extends EventEmitter {
+        readyState = 1;
+        bufferedAmount = 0;
+        peer?: Socket;
+        send(data: string | Buffer, written?: () => void) {
+          queueMicrotask(() => { written?.(); if (this.peer?.readyState === 1) this.peer.emit('message', Buffer.from(data), Buffer.isBuffer(data)); });
+        }
+        ping() {}
+        close(code: number) {
+          if (this.readyState !== 1) return;
+          this.readyState = 3; this.emit('close', code);
+          if (this.peer?.readyState === 1) { this.peer.readyState = 3; this.peer.emit('close', code); }
+        }
+        terminate() { this.close(1006); }
+      }
+      const incoming = new Socket(), outgoing = new Socket();
+      incoming.peer = outgoing; outgoing.peer = incoming;
+      annexClient.startClient();
+      try {
+        annexControl._attachForTesting(incoming as never, fingerprint, pin, 'in');
+        annexControl._attachForTesting(outgoing as never, fingerprint, pin, 'out');
+        annexControl._sendHelloForTesting(fingerprint, ['request', 'bulk']);
+        await vi.waitFor(() => expect(annexControl.hasReverseLink(fingerprint, 'bulk')).toBe(true));
+        await run(asked);
+      } finally { annexClient.stopClient(); annexControl.resetControlForTests(); }
+    }
+
+    it('asks the host for line counts and HEAD, and unwraps the sha', async () => {
+      await host((path) => path.includes('head-sha') ? { sha } : [], async (asked) => {
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'head-sha' })).resolves.toBe(sha);
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat', base: sha, agentId: 'a', expectedWorktreePath: '/wt' })).resolves.toEqual([]);
+        expect(asked).toEqual(['/api/v1/projects/p/git/head-sha', `/api/v1/projects/p/git/diff-numstat?agentId=a&expectedWorktreePath=%2Fwt&base=${sha}`]);
+      });
+    });
+
+    it.each([{ sha: 'main' }, { sha: null }, {}])('reads no start commit from %j', async (body) => {
+      await host(() => body, async () => {
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'head-sha' })).resolves.toBeNull();
+      });
+    });
+
+    it('uses a diff since a commit only when the host names that commit', async () => {
+      let body: Record<string, string> = { original: 'old', modified: 'new', base: sha };
+      await host(() => body, async () => {
+        const params = { operation: 'diff', file: 'a.txt', staged: false, base: sha.slice(0, 8).toUpperCase() };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', params)).resolves.toEqual(body);
+        // An older host ignores `base`; a reply for another commit is no better.
+        for (const other of [undefined, 'f'.repeat(40)]) {
+          body = { original: 'head', modified: 'new', ...(other && { base: other }) };
+          await expect(annexClient.requestGitOperation(fingerprint, 'p', params)).rejects.toThrow('changes since a run started');
+        }
+      });
+    });
+  });
+
   describe('remaining reverse consumers', () => {
     const fingerprint = 'remaining-peer';
     const iconSnapshot = (): Record<string, unknown> => ({

@@ -7,6 +7,7 @@ import { RunMonitor, type RunInfo } from './RunMonitor';
 import { changedPaths, type RunTotals } from './timeline';
 import { useNow, useRunTranscript } from './useRunTranscript';
 import { useRunFiles } from './useDiffStats';
+import { runTargetAgentId } from './run-git';
 import { DiffIcon, FileDiffInset, TerminalIcon, TranscriptInset } from './RunInsets';
 import { ModelLabel, ToolbarSeparator } from './parts';
 import { Button } from '../../../components/Button';
@@ -47,7 +48,8 @@ export function HeadlessRunFinished({ completed, onDismiss, onDelete, onRetried,
     const recorded = completed.filesModified.map((f) => relativeTo(f, cwd));
     return recorded.length ? recorded : changedPaths(steps, cwd);
   }, [completed.filesModified, steps, cwd]);
-  const files = useRunFiles(paths, cwd, completed.baseSha, completed.id);
+  const target = { projectId: completed.projectId, agentId: runTargetAgentId(completed) };
+  const files = useRunFiles(paths, cwd, completed.baseSha, completed.id, target);
 
   // The record's numbers win when the transcript is gone or was trimmed
   const totals: RunTotals = {
@@ -155,7 +157,7 @@ export function HeadlessRunFinished({ completed, onDismiss, onDelete, onRetried,
         inset={inset?.kind === 'transcript'
           ? <TranscriptInset agentId={completed.id} onClose={() => setInset(null)} />
           : inset?.kind === 'file' && cwd
-            ? <FileDiffInset cwd={cwd} path={inset.path} base={completed.baseSha} onClose={() => setInset(null)} />
+            ? <FileDiffInset cwd={cwd} path={inset.path} base={completed.baseSha} target={target} onClose={() => setInset(null)} />
             : undefined}
       />
       {onDelete && (

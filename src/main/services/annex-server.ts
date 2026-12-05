@@ -187,6 +187,7 @@ import * as fileService from './file-service';
 import * as gitService from './git-service';
 import { gitEffectFence } from './annex-git-fence';
 import { resolveGitTarget, GitTargetError, type GitTargetSelection } from './annex-git-target';
+import * as gitRead from './annex-git-read';
 import { shell, app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
 import { isSessionCapable, getProvider } from '../orchestrators';
@@ -4340,12 +4341,37 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   const filePath = url.searchParams.get('file');
   if (!filePath) { sendJson(ctx.res, 400, { error: 'file_required' }); return; }
   const staged = url.searchParams.get('staged') === 'true';
+  const base = url.searchParams.get('base');
   try {
+    if (base !== null) { sendGitRead(ctx, await gitRead.readDiffSinceCommit(cwd, filePath, staged, base)); return; }
     const diff = await gitService.getFileDiff(cwd, filePath, staged);
     sendJson(ctx.res, 200, diff);
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_diff_failed' });
   }
+}
+
+/** A read that took more git after the target check answers only a peer that is still allowed. */
+function sendGitRead(ctx: AnnexRouteContext, reply: gitRead.GitReadReply): void {
+  const authorization = ctx.reauthorize();
+  if (isRefusal(authorization)) { sendJson(ctx.res, authorization.status, { error: authorization.error }); return; }
+  sendJson(ctx.res, reply.status, reply.body);
+}
+
+async function handleGitRunReadRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const projectId = decodeURIComponent(match[1]);
+  if (refuseDispatcherGit(ctx, projectId)) return;
+  const project = await findProjectById(projectId);
+  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const cwd = await selectedGitCwd(ctx, project);
+  if (!cwd) return;
+  const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+  try {
+    switch (match[2]) {
+      case 'diff-numstat': sendGitRead(ctx, await gitRead.readNumstat(cwd, qs.get('base'))); return;
+      case 'head-sha': sendGitRead(ctx, await gitRead.readHeadSha(cwd)); return;
+    }
+  } catch (err) { sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_read_failed' }); }
 }
 
 async function handleGitShowCommitRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -7561,6 +7587,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/show-commit(\?.*)?$/, handler: handleGitShowCommitRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/commit-diff(\?.*)?$/, handler: handleGitCommitDiffRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(branch-changes|branch-log|branch-file-patch|pull-request-info)(\?.*)?$/, handler: handleGitReviewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(diff-numstat|head-sha)(\?.*)?$/, handler: handleGitRunReadRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(discard|push-branch|open-pull-request|stage|unstage|stage-all|unstage-all|commit|push|pull|checkout|stash|stash-pop)$/, handler: handleGitOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions(\?.*)?$/, handler: handleSessionListRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/resume$/, handler: handleSessionResumeRoute },

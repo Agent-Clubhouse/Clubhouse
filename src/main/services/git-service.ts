@@ -442,10 +442,11 @@ async function readFileDiff(
   const ref = base || 'HEAD';
   if (ref.startsWith('-') || ref.includes(':') || ref.includes('\0')) throw new Error(`Invalid base: ${ref}`);
 
-  // The version at the base (empty for files added since)
+  // The version at the base (empty for files added since). A run's base is read
+  // relative to its folder, as the working copy is, so it never reaches above it.
   let original = '';
   try {
-    original = await gitExec(['show', `${ref}:${filePath}`], dirPath, undefined, 'diff');
+    original = await gitExec(['show', base ? `${ref}:./${filePath}` : `${ref}:${filePath}`], dirPath, undefined, 'diff');
   } catch {
     // File doesn't exist in HEAD (new/untracked) — leave empty
   }
@@ -690,6 +691,17 @@ export async function getHeadSha(dirPath: string): Promise<string | null> {
     // telemetry-exempt: not a repo or no commits yet; null is the answer.
     return null;
   }
+}
+
+/**
+ * The full sha of the commit that `sha` (a full or short hex object name) names
+ * in the repository at `dirPath`, or null. Revision expressions are refused, and
+ * so is a ref spelled like a sha: the commit it names doesn't start with it.
+ */
+export async function resolveCommitSha(dirPath: string, sha: string): Promise<string | null> {
+  if (!/^[0-9a-f]{4,64}$/i.test(sha)) return null;
+  const full = await tryGitExec(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`], dirPath, 'head_sha');
+  return full && full.toLowerCase().startsWith(sha.toLowerCase()) ? full : null;
 }
 
 /**

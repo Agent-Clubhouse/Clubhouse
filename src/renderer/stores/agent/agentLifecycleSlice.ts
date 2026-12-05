@@ -9,6 +9,8 @@ import { AgentLifecycleSlice, GetAgentState, SetAgentState } from './types';
 import { creatingPlaceholderId, omitRecordKey } from './agentUtils';
 import { parentLinkFields } from './parentLink';
 import { clearResumeEntries } from '../../services/resume-entries';
+import { isRemoteProjectId } from '../remoteProjectStore';
+import { createRunGit } from '../../features/agents/states/run-git';
 
 export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): AgentLifecycleSlice {
   return {
@@ -54,7 +56,10 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
       // Started now, before the agent can commit; never blocks or fails the spawn.
       let baseShaPromise: Promise<string | null | undefined>;
       try {
-        baseShaPromise = Promise.resolve(window.clubhouse.git?.headSha?.(cwd)).catch((): undefined => undefined);
+        // A remote project's folder is on its host: ask there, never this computer's git.
+        baseShaPromise = Promise.resolve(isRemoteProjectId(projectId)
+          ? createRunGit(cwd, projectId, parentAgentId).headSha()
+          : window.clubhouse.git?.headSha?.(cwd)).catch((): undefined => undefined);
       } catch {
         baseShaPromise = Promise.resolve(undefined);
       }

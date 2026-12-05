@@ -78,7 +78,8 @@ vi.mock('./project-links-store', () => ({ hydrateProjectLinks: vi.fn(async () =>
 import { hydrateProjectLinks } from './project-links-store';
 import { receiveProjectLinks } from './project-links-network';
 vi.mock('./project-links-network', () => ({ projectLinksCapabilities: () => ({ version: 1, maxRecords: 200 }), receiveProjectLinks: vi.fn(async () => ({ version: 1, records: [] })) }));
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { tel } from '../telemetry/facade';
 import { EventEmitter } from 'events';
 import http from 'http';
@@ -15948,6 +15949,71 @@ describe('annex-server', () => {
         expect(stage).toHaveBeenCalledTimes(1);
         worktrees.mockRestore(); info.mockRestore(); stage.mockRestore(); branch.mockRestore();
       } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
+
+    describe('#4669 reads a paired controller makes of a run', () => {
+      let folder: string, start: string;
+      const route = (rest: string) => `/api/v1/projects/${PROJECT.id}/git/${rest}`;
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd: folder, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      beforeAll(async () => {
+        folder = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-run-reads-')));
+        git('init', '.');
+        await fsp.writeFile(path.join(folder, 'a.txt'), 'one\n');
+        git('add', '-A');
+        git('commit', '-m', 'start');
+        start = git('rev-parse', 'HEAD');
+        await fsp.writeFile(path.join(folder, 'a.txt'), 'one\ntwo\n');
+      }, 60_000);
+      afterAll(async () => { await fsp.rm(folder, { recursive: true, force: true }); });
+      const link = async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([] as any);
+        await startAndPair();
+        return targetLink();
+      };
+
+      it('serves the diff, line counts and HEAD against the start commit', async () => {
+        const { ask } = await link();
+        expect(await ask('GET', route(`diff?file=a.txt&staged=false&base=${start.slice(0, 9)}`)))
+          .toMatchObject({ status: 200, body: { original: 'one\n', modified: 'one\ntwo\n', base: start } });
+        expect(await ask('GET', route(`diff-numstat?base=${start}`)))
+          .toMatchObject({ status: 200, body: [{ path: 'a.txt', added: 1, removed: 0, binary: false }] });
+        expect(await ask('GET', route('head-sha'))).toMatchObject({ status: 200, body: { sha: start } });
+      });
+
+      it('refuses a bad commit, a path outside, an unknown project and an unregistered folder', async () => {
+        const { ask } = await link();
+        const numstat = vi.spyOn(gitService, 'getDiffNumstat');
+        const diff = vi.spyOn(gitService, 'getFileDiff');
+        for (const rest of ['diff?file=a.txt&base=HEAD', 'diff?file=a.txt&base=', 'diff-numstat?base=main', 'diff-numstat?base=--all']) {
+          expect(await ask('GET', route(rest)), rest).toMatchObject({ status: 400, body: { error: 'invalid_commit' } });
+        }
+        for (const rest of [`diff?file=a.txt&base=${'0'.repeat(40)}`, `diff-numstat?base=${'0'.repeat(40)}`]) {
+          expect(await ask('GET', route(rest)), rest).toMatchObject({ status: 404, body: { error: 'commit_not_found' } });
+        }
+        expect(await ask('GET', route(`diff?file=..%2Fsecret&base=${start}`))).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+        for (const rest of [`diff?file=a.txt&base=${start}`, 'diff-numstat', 'head-sha']) {
+          expect(await ask('GET', `/api/v1/projects/nope/git/${rest}`), rest).toMatchObject({ status: 404, body: { error: 'project_not_found' } });
+          expect(await ask('GET', `/api/v1/projects/__dispatcher__/git/${rest}`), rest).toMatchObject({ status: 409, body: { error: 'not_git_repo' } });
+          const stale = `${rest}${rest.includes('?') ? '&' : '?'}agentId=nobody&expectedWorktreePath=%2Ftmp`;
+          expect(await ask('GET', route(stale)), rest).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+        }
+        expect(numstat).not.toHaveBeenCalled();
+        expect(diff).not.toHaveBeenCalled();
+        numstat.mockRestore(); diff.mockRestore();
+      });
+
+      it('answers nothing to a peer removed while git was reading', async () => {
+        const { ask } = await link();
+        const numstat = vi.spyOn(gitService, 'getDiffNumstat').mockImplementationOnce(async () => {
+          current = { ...MEMBER, tlsCertificateFingerprint: 'replacement' };
+          return [{ path: 'private.txt', added: 1, removed: 0, binary: false }];
+        });
+        const reply = await ask('GET', route('diff-numstat'));
+        expect(JSON.stringify(reply)).not.toContain('private.txt');
+        numstat.mockRestore();
+        current = MEMBER;
+      });
     });
 
     it.each([9 * 1024 * 1024, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1])('GET Git diff envelope real target dispatch preserves the finite boundary at %i bytes', async (size) => {
