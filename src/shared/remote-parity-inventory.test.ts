@@ -32,6 +32,30 @@ function visit(node: ts.Node) {
   ts.forEachChild(node, visit);
 }
 visit(server);
+/** Message types handled by the /ws switch, and the fields of the /ws snapshot payload (spread helpers included). */
+const socketTypes = new Set<string>();
+const snapshotFields = new Set<string>();
+const serverFunctions = new Map(server.statements.filter(ts.isFunctionDeclaration).map(node => [node.name?.getText(server), node]));
+function each(node: ts.Node, visitor: (child: ts.Node) => void) {
+  visitor(node);
+  ts.forEachChild(node, child => each(child, visitor));
+}
+function fields(literal: ts.ObjectLiteralExpression) {
+  for (const property of literal.properties) {
+    if (!ts.isSpreadAssignment(property)) { if (property.name) snapshotFields.add(property.name.getText(server)); continue; }
+    if (!ts.isCallExpression(property.expression)) continue;
+    const helper = serverFunctions.get(property.expression.expression.getText(server));
+    if (helper) each(helper, child => { if (ts.isReturnStatement(child) && child.expression && ts.isObjectLiteralExpression(child.expression)) fields(child.expression); });
+  }
+}
+each(serverFunctions.get('handleWsMessage')!, node => {
+  if (ts.isSwitchStatement(node) && node.expression.getText(server) === 'type') {
+    for (const clause of node.caseBlock.clauses) if (ts.isCaseClause(clause) && ts.isStringLiteral(clause.expression)) socketTypes.add(clause.expression.text);
+  }
+});
+each(serverFunctions.get('assembleSnapshot')!, node => {
+  if (ts.isPropertyAssignment(node) && node.name.getText(server) === 'payload' && ts.isObjectLiteralExpression(node.initializer)) fields(node.initializer);
+});
 function problems(inventory: Readonly<Record<string, ParityEntry>>) {
   const issues: string[] = [];
   for (const channel of channels) if (!inventory[channel]) issues.push(`missing: ${channel}`);
@@ -42,6 +66,10 @@ function problems(inventory: Readonly<Record<string, ParityEntry>>) {
     const equivalent = row.equivalent;
     if ('command' in equivalent) {
       if (!(MOBILE_COMMAND_TYPES as readonly string[]).includes(equivalent.command)) issues.push(`command: ${channel}`);
+    } else if ('socket' in equivalent) {
+      if (!socketTypes.has(equivalent.socket)) issues.push(`socket: ${channel}`);
+    } else if ('snapshot' in equivalent) {
+      if (!snapshotFields.has(equivalent.snapshot)) issues.push(`snapshot: ${channel}`);
     } else if (!routes.some(route => route.method === equivalent.route.method && route.pattern.test(equivalent.route.path))) issues.push(`route: ${channel}`);
   }
   return issues;
@@ -97,6 +125,15 @@ describe('remote parity inventory ratchet', () => {
     inventory[IPC.CHAT.RESPOND_PERMISSION] = { kind: 'remote', reason: 'bad route', equivalent: { route: { method: 'POST', path: '/does-not-exist' } } };
     inventory[IPC.CHAT.ANSWER_QUESTION] = { kind: 'remote', reason: 'bad command', equivalent: { command: 'does.not.exist' as typeof MOBILE_COMMAND_TYPES[number] } };
     expect(problems(inventory)).toEqual(expect.arrayContaining([`missing: ${IPC.AGENT.ANSWER_GRANT_REQUEST}`, 'stale: removed:channel', `route: ${IPC.CHAT.RESPOND_PERMISSION}`, `command: ${IPC.CHAT.ANSWER_QUESTION}`]));
+  });
+  it('names only socket messages and snapshot fields the Annex server really has', () => {
+    expect([...socketTypes]).toEqual(expect.arrayContaining(['pty:input', 'canvas:mutation']));
+    expect([...snapshotFields]).toEqual(expect.arrayContaining(['pendingPermissions', 'finishedQuickAgents']));
+    const inventory = { ...REMOTE_PARITY_INVENTORY };
+    inventory[IPC.PTY.WRITE] = { kind: 'remote', reason: 'bad socket', equivalent: { socket: 'pty:write-binary' } };
+    inventory[IPC.AGENT.LIST_PENDING_PERMISSIONS] = { kind: 'remote', reason: 'bad field', equivalent: { snapshot: 'savedGrants' } };
+    expect(problems(inventory)).toHaveLength(2);
+    expect(problems(inventory)).toEqual(expect.arrayContaining([`socket: ${IPC.PTY.WRITE}`, `snapshot: ${IPC.AGENT.LIST_PENDING_PERMISSIONS}`]));
   });
   it('gives every grant/approval class a remote answer command and projects every structured review', () => {
     const projection = parse('../main/services/mobile-grant-requests.ts');
