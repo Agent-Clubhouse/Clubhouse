@@ -115,6 +115,7 @@ describe('QuickDefaultsPage', () => {
     fireEvent.change(screen.getByLabelText('Extra instructions'), { target: { value: 'Be brief' } });
     expect(model.edit).toHaveBeenCalledWith({ systemPrompt: 'Be brief' });
     expect(screen.queryByLabelText('Custom quick agent model')).toBeNull();
+    expect(screen.getByRole('option', { name: 'Custom...' })).toHaveValue('custom');
   });
 
   it('shows the custom text when the model is Custom', () => {
@@ -125,10 +126,13 @@ describe('QuickDefaultsPage', () => {
     expect(model.edit).toHaveBeenCalledWith({ custom: true, customModel: 'other' });
   });
 
-  it('shows the app default when no level is saved', () => {
-    page(quick({ defaultAccess: 'auto' }));
-    expect(access()).toHaveValue('auto');
-    expect(screen.getByText(/^Not set, so quick agents start at/)).toBeInTheDocument();
+  it('shows the app default when no level is saved, and says when one is', () => {
+    const { unmount } = page(quick({ defaultAccess: 'plan' }));
+    expect(access()).toHaveValue('plan');
+    expect(screen.getByText("Not set, so quick agents start at the app's Default access. Reads and plans. Makes no changes.")).toBeInTheDocument();
+    unmount();
+    page(quick({ value: { ...NO_QUICK_DRAFT, access: 'full_access' }, defaultAccess: 'plan' }));
+    expect(screen.getByText('Quick agents start at this level. Runs everything without asking.')).toBeInTheDocument();
   });
 
   it('reads a legacy on/off save against the agent level', () => {
@@ -146,6 +150,14 @@ describe('QuickDefaultsPage', () => {
 });
 
 describe('LaunchWrapperSection', () => {
+  it('shows the launch wrapper states as plain words', () => {
+    render(<LaunchWrapperSection wrapper={wrapper()} disabled={false} />);
+    const section = screen.getByTestId('agent-settings-launch-wrapper');
+    expect(section).toHaveTextContent('Launch wrapper');
+    expect(section).toHaveTextContent('Search');
+    expect(section.querySelector('.uppercase')).toBeNull();
+  });
+
   it('shows nothing before its read or without a catalog', () => {
     const { container, rerender } = render(<LaunchWrapperSection wrapper={wrapper({ loaded: false })} disabled={false} />);
     expect(container).toBeEmptyDOMElement();
