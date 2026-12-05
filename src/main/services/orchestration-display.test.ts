@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -13,7 +14,7 @@ beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-orchestration-display-policy-'))); vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests(); fs.mkdirSync(path.join(root, '.clubhouse'));
   target = { agent: { id: 'selected', name: 'Selected', color: '', createdAt: '' }, project: { id: 'p', name: 'Project', path: root } };
 });
-afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); removeTestTempDirSync(root); });
 it('resolves only admitted policy fields with defaults, helper semantics, and explicit false preserved', () => {
   target.agent.orchestration = { orchestrate: true, autoHelpers: true, maxHelpers: 8, connectToDispatcher: false };
   let result = readOrchestrationForDisplay(target);

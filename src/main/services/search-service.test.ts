@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -44,7 +45,7 @@ describe('search-service', () => {
   });
 
   afterEach(async () => {
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await removeTestTempDir(tmpDir);
   });
 
   it('finds matches across multiple files', async () => {

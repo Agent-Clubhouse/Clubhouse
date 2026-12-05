@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -22,7 +23,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(getBaseDirPath(), 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'a', name: 'Source custom project', path: a }, { id: 'b', name: 'Target custom project', path: b }] }));
   await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), JSON.stringify([{ id: 'parent', name: 'Selected' }])); await fs.writeFile(path.join(b, '.clubhouse', 'agents.json'), JSON.stringify([{ id: 'other', name: 'Qualified other', env: { key: 'PRIVATE_ENDPOINT_ENV' } }]));
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 it('projects only selected exact-project saved relationships and safely qualified endpoint fields, without owner initialization/writes', async () => {
   await put(b, [link({ rawArgs: 'PRIVATE_ARGS', instructions: 'PRIVATE_INSTRUCTIONS', env: { key: 'PRIVATE_ENV' } }), link({ agentProjectPath: b, targetId: 'PRIVATE_OTHER_PROJECT_TARGET' }), link({ agentId: 'PRIVATE_UNRELATED', targetId: 'PRIVATE_UNRELATED_TARGET' })]);
   const before = await disk(), receipts: Array<{ current(): boolean }> = [], result = query({ receipts });

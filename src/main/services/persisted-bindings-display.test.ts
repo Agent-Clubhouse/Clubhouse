@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,7 +13,7 @@ const capture = (agentId = selected, offset = 0) => { const receipts: Array<{ cu
 const disk = async () => Object.fromEntries(await Promise.all((await fs.promises.readdir(root)).sort().map(async (name) => { const file = path.join(root, name), stat = await fs.promises.stat(file); return [name, { bytes: (await fs.promises.readFile(file)).toString('base64'), ino: stat.ino, mtimeMs: stat.mtimeMs }]; })));
 const source = (id = 'fixture-source', bindings = [wire()]) => { const collect = vi.fn(async () => bindings), inspect = vi.fn(async () => bindings); const descriptor = { id, prune: true, readOnlyCollect: true as const, collect, inspect }; const stop = registerPersistedBindingSource(descriptor); return { descriptor, collect, inspect, stop, bindings }; };
 beforeEach(async () => { root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'clubhouse-source-display-'))); bindingManager._resetForTesting(); bindingManager.setConnectionToolsSource(null, null); bindingManager.setConnectionInstructionsSource(null); _resetPersistedBindingSourcesForTesting(); });
-afterEach(async () => { _resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting(); vi.restoreAllMocks(); await fs.promises.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { _resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting(); vi.restoreAllMocks(); await removeTestTempDir(root); });
 it('never calls cold collectors or inspectors, even ones advertised as read-only, or mutates actual files/listeners', async () => {
   const write = vi.fn(async () => { fs.writeFileSync(path.join(root, 'marker'), 'reader invoked callback'); return [wire()]; }); registerPersistedBindingSource({ id: 'cold-source', readOnlyCollect: true, collect: write, inspect: write });
   const before = await disk(), listener = vi.fn(); bindingManager.onChange(listener); const all = vi.spyOn(bindingManager, 'getAllBindings'); const { value, receipts } = capture();

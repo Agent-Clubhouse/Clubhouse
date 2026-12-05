@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -58,7 +59,7 @@ beforeEach(() => {
 
 afterEach(() => {
   _resetPairingBindingsForTesting();
-  fs.rmSync(state.base, { recursive: true, force: true });
+  removeTestTempDirSync(state.base);
 });
 
 const savedDirections = () => JSON.parse(fs.readFileSync(grantsFile(), 'utf-8')).directions as unknown[];

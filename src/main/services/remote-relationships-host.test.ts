@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -70,7 +71,7 @@ beforeEach(async () => {
   await linkCardDirections([{ from, to, ...localToolsFromAllow(['get_status']) }]);
   service = new RemoteRelationships(new HostRelationshipDependencies());
 });
-afterEach(() => { vi.restoreAllMocks(); resetAllSettingsStoresForTests(); fs.rmSync(state.base, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); resetAllSettingsStoresForTests(); removeTestTempDirSync(state.base); });
 async function ticket(action: RelationshipAction) {
   const view = await service.read('original-pairing', selection, current);
   return service.admit('original-pairing', selection, view.readToken, action, current);

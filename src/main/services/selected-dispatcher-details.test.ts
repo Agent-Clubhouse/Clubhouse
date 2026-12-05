@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -33,7 +34,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   expect(m.forbidden).not.toHaveBeenCalled();
-  await fs.rm(m.root, { recursive: true, force: true });
+  await removeTestTempDir(m.root);
 });
 
 // The usable inner budget: the cap less the serialized UTF-8 bytes the role wrapper adds around `details`.

@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -15,7 +16,7 @@ beforeEach(async () => {
   target = { agent: { id: 'chat', name: 'Chosen chat', color: '', createdAt: '' }, project: { id: DISPATCHER_PROJECT_ID, path: folder, name: 'Dispatcher' } };
   file = path.join(folder, '.clubhouse', 'agents.json'); await fs.writeFile(file, JSON.stringify([target.agent]));
 });
-afterEach(async () => { await fs.rm(m.root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(m.root); });
 it('binds the actual role primary without discovering projects or initializing global settings and keeps receipts private', async () => {
   await fs.writeFile(path.join(m.root, 'projects.json'), 'unreadable global inventory');
   const before = await fs.readFile(file); const receipt = captureReadOnlyConfigTargetWitness(target);

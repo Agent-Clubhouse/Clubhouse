@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -8,7 +9,7 @@ vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: (_
 import { createSettingsStore } from './settings-store';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, withRemoteManagementAuthority, withRemoteManagementContinuation } from './remote-management-authority';
 beforeEach(() => { state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-management-')); });
-afterEach(() => { fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(state.dir); });
 
 it('refuses at native settings rename after fsync and preserves the primary and cache', async () => {
   const store = createSettingsStore('settings.json', { value: 'original' }, undefined, { atomic: true });

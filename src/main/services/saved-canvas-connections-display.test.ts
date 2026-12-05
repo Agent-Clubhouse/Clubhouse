@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -27,7 +28,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(getBaseDirPath(), 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'a', name: 'Source custom project', path: a }, { id: 'b', name: 'Target custom project', path: b }] }));
   await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), JSON.stringify([{ id: 'selected', name: 'Selected' }])); await fs.writeFile(path.join(b, '.clubhouse', 'agents.json'), JSON.stringify([{ id: 'other', name: 'Qualified other', env: { key: 'PRIVATE_ENDPOINT_ENV' } }]));
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 it('reads selected Home wires and qualified endpoint fields without unrelated metadata, owner loads or disk effects', async () => {
   await put(root, 'canvas-instances', [{ id: 'home', views: [av('selected'), av('other', 'b'), av('unrelated', 'b', { displayName: 'PRIVATE_UNRELATED_NAME', metadata: { prompt: 'PRIVATE_PROMPT' } })] }]);
   await put(root, 'canvas-wires', [wire('other', { instructions: { '*': 'PRIVATE_INSTRUCTIONS' }, disabledTools: ['send_message', 'PRIVATE_UNKNOWN_TOOL'] }), wire('unrelated', { agentId: 'other', label: 'PRIVATE_UNRELATED_WIRE' })]);

@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -6,7 +7,7 @@ vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(async () => {}), projec
 import { previewProjectReset, resetProjectDirectory } from './project-reset';
 const roots: string[] = [];
 async function fixture() { const root = await fs.mkdtemp(path.join(os.tmpdir(), 'project-reset-')); roots.push(root); await fs.mkdir(path.join(root, '.clubhouse')); return { id: 'project', name: 'Example', path: root }; }
-afterEach(async () => { for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { for (const root of roots.splice(0)) await removeTestTempDir(root); });
 describe('shared local/remote project reset', () => {
   it('previews without changing bytes and deletes only .clubhouse', async () => {
     const project = await fixture(); await fs.writeFile(path.join(project.path, '.clubhouse', 'agents.json'), 'agent records'); await fs.writeFile(path.join(project.path, 'source.txt'), 'keep');

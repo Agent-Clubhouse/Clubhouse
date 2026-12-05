@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -20,7 +21,7 @@ beforeEach(async () => {
   home = path.join(context.root, 'project'); await fs.mkdir(home);
   clearHelperIndexCache();
 });
-afterEach(async () => { await fs.rm(context.root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(context.root); });
 async function diskSnapshot(dir: string): Promise<Record<string, string>> {
   const result: Record<string, string> = {};
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {

@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -14,7 +15,7 @@ const selected = () => ({ projectId: 'selected', projectPath: folder, receipt: {
 const put = (rows: unknown[]) => fs.writeFile(path.join(getBaseDirPath(), 'projects.json'), JSON.stringify({ version: 1, projects: rows }));
 const rows = () => Array.from({ length: 18 }, (_, i) => ({ id: i ? 'p' + i : 'selected', name: 'Project ' + i, displayName: i === 17 ? 'Last custom project' : undefined, path: i ? path.join(root, 'p' + i) : folder }));
 beforeEach(async () => { root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-project-roots-'))); m.home = root; m.allowed = true; folder = path.join(root, 'selected'); await fs.mkdir(getBaseDirPath(), { recursive: true }); await put(rows()); });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 it('returns a private bounded root page with custom names and a final registered-primary receipt', async () => {
   const receipts: Array<{ current(): boolean }> = [], first = read(selected(), { authorized: () => true, receipts });
   expect(first).toMatchObject({ state: 'ok', value: { total: 18, offset: 0, nextOffset: 16 } }); if (first.state !== 'ok') throw new Error('fixture'); expect(first.value.roots).toHaveLength(16);

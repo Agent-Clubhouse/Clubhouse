@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -21,7 +22,7 @@ beforeEach(() => {
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'passive-preview-')); fixture.packaged = true; fixture.version = '1.0.0';
   resetAllSettingsStoresForTests();
 });
-afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); fs.rmSync(fixture.root, { recursive: true, force: true }); });
+afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); removeTestTempDirSync(fixture.root); });
 
 describe('passive Preview eligibility (#4277)', () => {
   it.each([{}, { previewChannel: false }, { previewChannel: true }])('keeps a readable cold preference compatible with the local reader: %j', raw => {

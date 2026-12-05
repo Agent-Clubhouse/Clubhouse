@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -47,7 +48,7 @@ beforeEach(() => {
   session = false;
   pairings = new HumanPairingLifetimes(() => ({ peer, session }), p => [p.fingerprint, p.pin, p.role]);
 });
-afterEach(() => { fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(state.dir); });
 
 it('round-trips real registered-host settings and coalesces duplicate submissions before discovery/audit', async () => {
   const view = await read();

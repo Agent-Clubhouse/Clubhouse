@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterAll, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -30,7 +31,7 @@ const folder = () => { const dir = path.join(fx.root, `project-${++serial}`); fs
 const invoke = (operation: Parameters<typeof manageRemoteProject>[1], projectId: string | undefined, input: Record<string, unknown> = {}, authorized = () => true) => manageRemoteProject(principal, operation, projectId, input, authorized);
 const answerGrantRequest = (id: string, allow: boolean) => withSettingsSurface('ui', undefined, () => answerOnHost(id, allow));
 beforeEach(() => { vi.clearAllMocks(); fx.mode = 'ask'; fx.shown = true; fx.running.clear(); fx.imports = []; fx.cancels = []; _resetGrantRequestsForTesting(); });
-afterAll(() => fs.rmSync(fx.root, { recursive: true, force: true }));
+afterAll(() => removeTestTempDirSync(fx.root));
 it('validates the host path and requires its own human approval; a retry reports the actual result', async () => {
   const dir = folder(); const input = { path: dir, operationId: 'add-one', displayName: 'Remote choice' };
   expect((await invoke('add', undefined, { ...input, approved: true })).reason).toBe('invalid_arguments');

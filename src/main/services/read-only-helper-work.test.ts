@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'child_process';
 import * as fs from 'fs/promises';
@@ -39,7 +40,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(m.base, 'projects.json'), JSON.stringify({ version: 1, projects: [p] }));
   m.target.mockImplementation(async () => ({ project: p, agent: JSON.parse(await fs.readFile(inventory, 'utf8')).find((a: { id: string }) => a.id === 'helper') }));
 });
-afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); await removeTestTempDir(root); });
 describe('passive direct helper work', () => {
   it('matches clean/dirty/unpushed counts without writing repository/index/config/object bytes', async () => {
     const cleanBefore = await snapshot(root);

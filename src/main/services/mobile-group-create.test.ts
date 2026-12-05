@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -32,7 +33,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks(); groupProjectRegistry._resetForTesting(); groupProjectHost._resetForTesting(); _resetAllBoardsForTesting();
-  fs.rmSync(fx.dir, { recursive: true, force: true });
+  removeTestTempDirSync(fx.dir);
 });
 describe('human paired-desktop group creation native boundary', () => {
   it.each(['app', 'project'] as const)('uses local managed creation for registered %s scope, with no extra Ask', async level => {

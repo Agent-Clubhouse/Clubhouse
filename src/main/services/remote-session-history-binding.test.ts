@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -26,7 +27,7 @@ beforeEach(async () => {
   m.runtime = { kind: 'chat', isRunning: () => true, getState: () => 'idle', getSessionId: () => 's1', getNativeSessionId: () => native,
     getDisplayRunId: () => generation, getCapabilities: () => ({ subagents: 'full' }), getDetailsEvidence: () => evidenceAvailable ? evidence() : undefined };
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 it('emits only positive public identity fields with a real primary target witness and no writes', async () => {
   const files = [path.join(m.base, 'projects.json'), path.join(m.project, '.clubhouse', 'agents.json')];
   const before = await Promise.all(files.map((file) => fs.readFile(file)));

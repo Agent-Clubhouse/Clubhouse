@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import * as os from 'os';
@@ -17,7 +18,7 @@ const put = (assets: Record<string, unknown>, extra = {}) => fs.writeFileSync(pa
 const target = (skills: string[]): AgentConfigTarget => ({ agent: { id: 'selected', name: 'Selected', color: '', createdAt: '', managed: { version: 1, blocks: [], skills, mcps: [] } }, project: { id: 'project', name: 'Project', path: root } });
 const query = (offset = 0, selection?: string): RemoteInventoryQuery => ({ card: 'skills-mcp', source: 'selected-managed-skills', offset, ...(selection && { selection }) });
 beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-selected-parts-'))); m.open.mockImplementation(() => openCatalogMetadataForDisplay(root)); });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(root); });
 it('reaches the final selected row beyond100 with <=25 metadata heads per page, unchanged real catalog and no payload reads', async () => {
   const ids = Array.from({ length: 126 }, (_, i) => `part-${i}`); put(Object.fromEntries(ids.map((id) => [id, entry(id)])), { PRIVATE_UNRELATED: 'PRIVATE_OTHER' });
   fs.mkdirSync(path.join(root, 'revisions')); fs.writeFileSync(path.join(root, 'revisions', 'PRIVATE_PAYLOAD'), 'PRIVATE_INSTRUCTIONS');

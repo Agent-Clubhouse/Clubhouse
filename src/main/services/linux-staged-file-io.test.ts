@@ -1,4 +1,5 @@
 /** Portable syscall fake plus real temporary bytes; this is not Linux kernel evidence. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as promises from 'fs/promises';
 import * as os from 'os';
@@ -87,7 +88,7 @@ beforeEach(async () => {
   await promises.writeFile(target, original, { mode: 0o640 }); kernel = new FakeKernel(); io = new LinuxStagedFileIO(kernel);
   saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), linuxBackend: io });
 });
-afterEach(async () => { expect(kernel.handles.size).toBe(0); await promises.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { expect(kernel.handles.size).toBe(0); await removeTestTempDir(root); });
 describe.skipIf(process.platform === 'win32')('Linux journal integration with an explicit syscall fake', () => {
   it('publishes bytes with mode/owner/group and visible binary attributes while journaling only fingerprints', async () => {
     kernel.attribute(target, 'user.binary', Buffer.from([0, 255, 10])); kernel.attribute(target, 'system.posix_acl_access', Buffer.from('fake ACL bytes'));

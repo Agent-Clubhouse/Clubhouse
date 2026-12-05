@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -15,7 +16,7 @@ describe('removeSavedChatCliDenylist (#3515)', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-denylist-'));
   });
   afterEach(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   });
 
   it('removes the saved list and the copies beside it, and logs once', async () => {
