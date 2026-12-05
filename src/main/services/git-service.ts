@@ -666,6 +666,22 @@ export async function getCurrentBranch(dirPath: string): Promise<string | null> 
   return head && head !== 'HEAD' ? head : null;
 }
 
+/**
+ * A folder's branch as getGitInfo reports it, in one git process: 'HEAD' when
+ * detached, null outside a work tree. Throws when git can't say, which includes
+ * a repository with no commits.
+ */
+export async function readWorkTreeBranch(dirPath: string): Promise<string | null> {
+  try {
+    const out = await gitExec(['rev-parse', '--is-inside-work-tree', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status');
+    const [inside, branch = ''] = out.split('\n').map((line) => line.trim());
+    return inside === 'true' ? branch : null;
+  } catch (error) {
+    if (classifyGitFailure(error).errorType === 'not_a_repo') return null;
+    throw error;
+  }
+}
+
 export async function getHeadSha(dirPath: string): Promise<string | null> {
   try {
     const sha = (await gitExec(['rev-parse', '--verify', 'HEAD'], dirPath, undefined, 'head_sha')).trim();
