@@ -168,6 +168,7 @@ describe('CanvasWorkspace — granular sleeping-agent selector (PERF-1) & remote
     renderWorkspace(harness.api);
 
     const initialSet = wireSpy.allSets.at(-1);
+    const initialCalls = wireSpy.allSets.length;
     const initialMemoRenders = wireSpy.memoRenders;
 
     // Unrelated change: a new running agent appears while sleeping set stays identical
@@ -180,6 +181,7 @@ describe('CanvasWorkspace — granular sleeping-agent selector (PERF-1) & remote
       harness.fireChange();
     });
 
+    expect(wireSpy.allSets.length).toBeGreaterThan(initialCalls);
     expect(wireSpy.allSets.at(-1)).toBe(initialSet);
     expect(wireSpy.memoRenders).toBe(initialMemoRenders);
   });

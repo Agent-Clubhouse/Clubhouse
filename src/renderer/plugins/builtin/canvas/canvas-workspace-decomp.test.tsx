@@ -252,10 +252,17 @@ describe('useZoneManager', () => {
       } as unknown as React.MouseEvent);
     });
     act(() => { fireEvent.mouseMove(window, { clientX: 500, clientY: 500 }); });
+    expect(result.current.zoneResize).toEqual({
+      zoneId: 'z1',
+      size: { width: MIN_VIEW_WIDTH, height: MIN_VIEW_HEIGHT },
+      position: { x: 100 + 400 - MIN_VIEW_WIDTH, y: 100 + 400 - MIN_VIEW_HEIGHT },
+    });
+
     act(() => { fireEvent.mouseUp(window); });
 
-    expect(onResizeView).toHaveBeenCalledWith('z1', { width: MIN_VIEW_WIDTH, height: MIN_VIEW_HEIGHT });
-    expect(onMoveView).toHaveBeenCalledWith('z1', { x: 100 + 400 - MIN_VIEW_WIDTH, y: 100 + 400 - MIN_VIEW_HEIGHT });
+    // mouseUp snaps clamped size/position to GRID_SIZE (20px): 150 -> 160, 350 -> 360
+    expect(onResizeView).toHaveBeenCalledWith('z1', { width: 200, height: 160 });
+    expect(onMoveView).toHaveBeenCalledWith('z1', { x: 300, y: 360 });
   });
 
   it('deletes empty zones directly and confirms/cancels deletion dialog for non-empty zones', () => {
@@ -458,8 +465,9 @@ describe('PinnedWidgetBar', () => {
     });
     unmount();
 
-    // Occupied center: another card sits at (350, 300), so PinnedWidgetBar chooses a non-overlapping candidate
-    const blocker = makeAgentView({ id: 'blocker', position: { x: 350, y: 300 }, size: { width: 300, height: 200 } });
+    // Occupied center: a card sits at [450..550] x [350..450], blocking candidate 0 ([350..650] x [300..500])
+    // while leaving candidate 1 ([166.67..466.67] x [133.33..333.33]) unobstructed.
+    const blocker = makeAgentView({ id: 'blocker', position: { x: 450, y: 350 }, size: { width: 100, height: 100 } });
     const onUpdateBlocked = vi.fn();
     render(
       <PinnedWidgetBar
@@ -475,5 +483,7 @@ describe('PinnedWidgetBar', () => {
     const updateArg = onUpdateBlocked.mock.calls[0][1] as { metadata: Record<string, unknown>; position: Position };
     expect(updateArg.metadata.__pinnedToControls).toBe(false);
     expect(updateArg.position).not.toEqual({ x: 350, y: 300 });
+    expect(updateArg.position.x).toBeCloseTo(500 - 1000 / 3, 5);
+    expect(updateArg.position.y).toBeCloseTo(400 - 800 / 3, 5);
   });
 });

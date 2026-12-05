@@ -87,7 +87,7 @@ describe('useViewportControls search focus and pan ref', () => {
     const views = [{
       id: 'v1',
       type: 'agent' as const,
-      position: { x: 400, y: 300 },
+      position: { x: 600, y: 500 },
       size: { width: 200, height: 200 },
       title: 'Agent',
       displayName: 'Agent',
@@ -116,7 +116,7 @@ describe('useViewportControls search focus and pan ref', () => {
     expect(onFocusView).not.toHaveBeenCalled();
 
     result.current.handleSearchSelect('v1');
-    expect(onViewportChange).toHaveBeenCalledWith({ panX: 0, panY: 0, zoom: 1 });
+    expect(onViewportChange).toHaveBeenCalledWith({ panX: -200, panY: -200, zoom: 1 });
     expect(onFocusView).toHaveBeenCalledWith('v1');
   });
 });
