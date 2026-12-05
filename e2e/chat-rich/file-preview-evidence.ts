@@ -15,7 +15,7 @@ type EvidenceWindow = Window & { __clubhouseFilePreviewEvidence?: { facts: Previ
 
 /** Passive, fixed boolean facts only: no DOM text, paths, event targets or coordinates. */
 export async function installFilePreviewEvidence(page: Page): Promise<void> {
-  await page.evaluate(() => {
+  try { await bounded(page.evaluate(() => {
     const host = window as EvidenceWindow;
     host.__clubhouseFilePreviewEvidence?.stop();
     const facts: PreviewEvidence = { chip_clicked: false, preview_opened: false, preview_closed: false, preview_present: false,
@@ -59,7 +59,7 @@ export async function installFilePreviewEvidence(page: Page): Promise<void> {
       window.removeEventListener('scroll', scroll, true); window.removeEventListener('mousedown', pointer, true);
     } };
     sample();
-  });
+  })); } catch { /* Evidence setup must not replace the original UI assertions. */ }
 }
 
 async function bounded<T>(operation: Promise<T>): Promise<T> {

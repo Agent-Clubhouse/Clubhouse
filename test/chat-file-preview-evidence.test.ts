@@ -34,6 +34,7 @@ it('cleans up listeners and bounds unavailable evidence', async () => {
 });
 it('does not forward renderer errors into evidence or cleanup failures', async () => {
   const unavailable = { evaluate: async () => { throw new Error('PRIVATE-PATH-AND-RESPONSE'); } } as unknown as Page;
+  await expect(installFilePreviewEvidence(unavailable)).resolves.toBeUndefined();
   expect(await readFilePreviewEvidence(unavailable)).toEqual({ collection: 'unavailable' });
   await expect(removeFilePreviewEvidence(unavailable)).resolves.toBeUndefined();
 });
