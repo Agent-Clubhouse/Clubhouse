@@ -58,6 +58,7 @@ describe('E2E and Annex E2E shard lists (#2843)', () => {
     const annex = specsOnDisk().filter((spec) => spec.startsWith('annex-v2/'));
     expect(annex.length).toBeGreaterThan(0);
     expect(chatShardProblems(annex, ANNEX_SHARDS)).toEqual([]);
+    expect(Object.values(ANNEX_SHARDS).flat().filter((spec) => spec === 'annex-v2/large-save.spec.ts')).toHaveLength(1);
   });
 
   it('run one list per shard in each job, and every list', () => {
@@ -78,12 +79,10 @@ describe('E2E and Annex E2E shard lists (#2843)', () => {
   it('turn the job\'s shard into its list in the config', async () => {
     const e2e = await loadConfig({ ...E2E_JOB_ENV, [E2E_SHARD_ENV]: '2', [ANNEX_SHARD_ENV]: undefined });
     expect(e2e.testMatch).toEqual(E2E_SHARDS[2].map((spec) => `**/${spec}`));
-    const annex = await loadConfig({ ...E2E_JOB_ENV, PLAYWRIGHT_IGNORE_ANNEX: undefined, PLAYWRIGHT_IGNORE_CHAT_RICH: undefined, [E2E_SHARD_ENV]: undefined, [ANNEX_SHARD_ENV]: '1' });
-    expect(annex.testMatch).toEqual(ANNEX_SHARDS[1].map((spec) => `**/${spec}`));
-    expect(annex.testIgnore ?? []).not.toContain('**/annex-v2/**');
-    for (const shard of ['3', '4', '5', '6'] as const) {
-      const reverse = await loadConfig({ ...E2E_JOB_ENV, PLAYWRIGHT_IGNORE_ANNEX: undefined, PLAYWRIGHT_IGNORE_CHAT_RICH: undefined, [E2E_SHARD_ENV]: undefined, [ANNEX_SHARD_ENV]: shard });
-      expect(reverse.testMatch).toEqual(ANNEX_SHARDS[shard].map((spec) => `**/${spec}`));
+    for (const shard of ['1', '2', '3', '4', '5', '6'] as const) {
+      const annex = await loadConfig({ ...E2E_JOB_ENV, PLAYWRIGHT_IGNORE_ANNEX: undefined, PLAYWRIGHT_IGNORE_CHAT_RICH: undefined, [E2E_SHARD_ENV]: undefined, [ANNEX_SHARD_ENV]: shard });
+      expect(annex.testMatch).toEqual(ANNEX_SHARDS[shard].map((spec) => `**/${spec}`));
+      expect(annex.testIgnore ?? []).not.toContain('**/annex-v2/**');
     }
   });
 
