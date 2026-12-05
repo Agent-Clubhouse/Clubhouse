@@ -110,3 +110,21 @@ The project scope (`project.orchestrators`) remains pending.
 This is classification and read evidence only. It adds no write, MCP tool,
 grant, approval or remote capability. Runtime and device acceptance remain
 separate.
+
+### Updates (`app.updates`)
+
+The review covers `UpdateSettingsView`:
+
+- Automatic updates and Preview versions, saved in `update-settings.json`
+  (`autoUpdate` and `previewChannel`).
+- Status, the updater's in-memory state.
+- Last checked, which the updater writes. Users can't edit it.
+- The Check now and Download manually actions.
+
+Both preferences already have a paired-host read and a revisioned write
+through the `/api/v1/app/settings` catalog, which is unchanged. Neither is in
+the generic catalog, and no MCP tool reads or writes them. Local saves send the
+renderer's whole cached `UpdateSettings` object, and the last write wins.
+
+`update-settings.ts` and `update-settings-control.ts` are pinned under
+`contractSources`. This review adds no new capability.
