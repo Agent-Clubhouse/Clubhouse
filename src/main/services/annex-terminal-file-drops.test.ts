@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -10,7 +11,7 @@ import { createTerminalDropHost } from './annex-terminal-file-drops';
 
 let parent: string, root: string;
 beforeEach(async () => { parent = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'terminal-drop-ready-'))); root = path.join(parent, 'terminal-file-drops'); });
-afterEach(async () => { vi.restoreAllMocks(); await fsp.rm(parent, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); await removeTestTempDir(parent); });
 
 const aged = async (target: string, ageMs: number) => { const t = new Date(Date.now() - ageMs); await fsp.utimes(target, t, t); };
 async function orphan(family: 'staging' | 'retained', ageMs: number, withFile: boolean): Promise<string> {

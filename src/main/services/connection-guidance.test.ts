@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import fs, * as fsExports from 'fs';
 import * as fspExports from 'fs/promises';
@@ -107,7 +108,7 @@ afterEach(() => {
   _resetPersistedBindingSourcesForTesting();
   agentRegistry.untrack('b');
   agentRegistry.untrack('a');
-  fs.rmSync(userData.dir, { recursive: true, force: true });
+  removeTestTempDirSync(userData.dir);
 });
 
 describe('durable directional connection guidance', () => {

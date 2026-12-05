@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -133,7 +134,7 @@ afterEach(() => {
   _resetGrantRequestsForTesting();
   _resetProjectLinksStoreForTesting();
   agentRegistry.untrack('dispatcher');
-  fs.rmSync(state.dir, { recursive: true, force: true });
+  removeTestTempDirSync(state.dir);
 });
 
 describe('Dispatcher project linking (#3704)', () => {

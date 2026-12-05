@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -143,7 +144,7 @@ afterEach(() => {
   _resetGrantRequestsForTesting();
   agentRegistry.untrack('dispatcher');
 });
-afterAll(() => fs.rmSync(state.base, { recursive: true, force: true }));
+afterAll(() => removeTestTempDirSync(state.base));
 
 describe('Dispatcher create-and-connect bootstrap (#3281)', () => {
   it('creates only after approval, connects with narrow switches, and exposes wake', async () => {

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -36,7 +37,7 @@ beforeEach(async () => {
   await updateAgentGrantChanges('sender', () => undefined);
   fixture.forward.mockResolvedValue({ content: [{ type: 'text', text: 'Queued durably for Laptop' }] });
 });
-afterAll(() => fs.rmSync(fixture.dir, { recursive: true, force: true }));
+afterAll(() => removeTestTempDirSync(fixture.dir));
 const args = { machine: 'Laptop', message: 'News', task_id: 'origin-task' };
 describe('authorized agent to remote Dispatcher (#3348)', () => {
   const connectSender = () => {

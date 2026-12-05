@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -6,7 +7,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import { readCodexMcpConfig, readMcpRawJson, writeMcpRawJson } from './agent-settings-service';
 let root: string, file: string;
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-passive-')); file = path.join(root, '.codex/config.toml'); await fs.mkdir(path.dirname(file)); });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 it('returns null for missing, preserves intentionally empty, and never recovers a backup', async () => {
   await fs.writeFile(file + '.bak', '[mcp_servers.backup]\ncommand="node"');
   expect(await readCodexMcpConfig(root)).toBeNull(); await expect(fs.stat(file)).rejects.toHaveProperty('code', 'ENOENT');

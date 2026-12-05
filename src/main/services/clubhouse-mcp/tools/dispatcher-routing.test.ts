@@ -5,6 +5,7 @@
  * Separate from dispatcher-tools.test.ts so its cards-watch mock cannot
  * substitute a description for the user's persisted edit.
  */
+import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -211,7 +212,7 @@ afterEach(() => {
   bindingManager._resetForTesting();
   _resetForTesting();
   state.runtimes.clear();
-  fs.rmSync(state.base, { recursive: true, force: true });
+  removeTestTempDirSync(state.base);
 });
 
 describe('Dispatcher desktop/mobile routing and a concurrent project pivot (#2583)', () => {

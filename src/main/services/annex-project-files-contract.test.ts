@@ -4,6 +4,7 @@
  * sessions and host paths differ on every run, so what is recorded is normalized: `<version>`, `<session>`, `<ms>`,
  * `<root>` and the size of a large `data` field. Run with UPDATE_PROJECT_FILES_FIXTURE=1 to rewrite the fixture.
  */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -34,7 +35,7 @@ beforeEach(async () => {
   rootSpellings = new RegExp(spellings.map(spelling => spelling.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), process.platform === 'win32' ? 'gi' : 'g');
   vi.mocked(projects.list).mockResolvedValue([{ id: 'p', name: 'fixture', path: root }]);
 });
-afterEach(() => { fs.rmSync(base, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(base); });
 
 const current = async () => {};
 const HEX64 = /^[a-f0-9]{64}$/;

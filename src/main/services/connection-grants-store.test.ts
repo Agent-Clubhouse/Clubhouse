@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -28,7 +29,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setSettingsStoreAuditor(null);
-  fs.rmSync(state.base, { recursive: true, force: true });
+  removeTestTempDirSync(state.base);
 });
 
 describe('agent network source removal (#3659)', () => {

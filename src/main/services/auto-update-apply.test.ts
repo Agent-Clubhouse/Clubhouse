@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { describe, it, expect, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -64,7 +65,7 @@ describe.skipIf(process.platform !== 'darwin')('macOS update script execution (i
 
   afterEach(async () => {
     for (const dir of tmpDirs) {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+      await removeTestTempDir(dir).catch(() => {});
     }
     tmpDirs.length = 0;
   });

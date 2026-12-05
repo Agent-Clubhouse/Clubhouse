@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import { afterAll, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -30,7 +31,7 @@ async function fixture(gitRepo = false) {
   return store.add(dir);
 }
 beforeEach(() => { state.approved = false; state.running.clear(); registerProjectCloseTools(); });
-afterAll(() => fs.rmSync(tmp.root, { recursive: true, force: true }));
+afterAll(() => removeTestTempDirSync(tmp.root));
 it('centralizes the decided keep/refuse/force policies', () => {
   expect(closePolicy).toEqual({ agents: 'keep', workAtRisk: 'refuse_unless_forced', awake: 'refuse' });
   expect(closeRefusesAwake([{ state: 'running' }])).toBe(true);

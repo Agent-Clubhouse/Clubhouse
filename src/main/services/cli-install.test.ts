@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -52,7 +53,7 @@ describe.skipIf(process.platform === 'win32')('install on macOS and Linux', () =
   });
 
   afterEach(async () => {
-    await fsp.rm(root, { recursive: true, force: true });
+    await removeTestTempDir(root);
   });
 
   const wrapper = () => path.join(mocks.baseDir, 'bin', 'clubhouse');

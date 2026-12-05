@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -28,7 +29,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(getBaseDirPath(), 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'a', name: 'First custom project', path: a }, { id: 'b', name: 'Second custom project', path: b }] }));
   await put(a, [agent('parent')]); await put(b, []);
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 it('retains project-qualified reused IDs, safe fields and source-specific defaults without a live binding claim', async () => {
   await put(a, [agent('parent'), agent('same', { parentAgentId: 'parent' })]);
   await put(b, [agent('same', { name: 'Other project helper', parentAgentId: 'parent', parentProjectPath: a, env: { password: 'PRIVATE_CREDENTIAL' } }), agent('unrelated', { parentAgentId: 'other', name: 'PRIVATE_UNRELATED' })]);

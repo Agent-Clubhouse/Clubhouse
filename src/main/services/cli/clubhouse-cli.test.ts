@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../../test/temp-dir';
 import { spawn } from 'child_process';
 import * as fsp from 'fs/promises';
 import * as http from 'http';
@@ -129,7 +130,7 @@ describe('run', () => {
 
   afterEach(async () => {
     if (server) await new Promise((resolve) => server!.close(resolve));
-    await fsp.rm(home, { recursive: true, force: true });
+    await removeTestTempDir(home);
   });
 
   it('prints usage for help, with no app needed', async () => {

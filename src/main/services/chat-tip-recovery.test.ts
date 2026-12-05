@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -28,7 +29,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   resetAllSettingsStoresForTests();
-  fs.rmSync(fixture.dir, { recursive: true, force: true });
+  removeTestTempDirSync(fixture.dir);
 });
 
 it('keeps the decision pending through a corrupt flags launch, then shows once after recovery', async () => {

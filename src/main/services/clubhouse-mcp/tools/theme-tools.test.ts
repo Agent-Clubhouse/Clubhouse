@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -38,7 +39,7 @@ afterEach(() => {
   _resetGrantRequestsForTesting();
   for (const id of ['dispatcher', 'plain']) agentRegistry.untrack(id);
   syncPluginThemes([]);
-  fs.rmSync(data.dir, { recursive: true, force: true });
+  removeTestTempDirSync(data.dir);
 });
 
 describe('set_theme', () => {

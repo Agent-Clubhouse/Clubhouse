@@ -1,4 +1,5 @@
 /** Real kernel proof: optional locally; the existing build job refuses missing or incomplete syscalls. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs/promises';
 import * as sync from 'fs';
 import * as os from 'os';
@@ -39,7 +40,7 @@ describe.skipIf(process.platform !== 'linux' || !native)('real Linux native larg
     api = native!; root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'large-save-native-'))); target = path.join(root, 'file.txt');
     await fs.writeFile(target, original, { mode: 0o640 }); io = new LinuxStagedFileIO(api); saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal') });
   });
-  afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+  afterEach(async () => { await removeTestTempDir(root); });
   it('loads an actual Linux namespace, and accepts a supported temporary filesystem', async () => {
     expect(native).toBeDefined(); expect(await saves.operation(target, { op: 'saveCheck' }, owner, current)).toMatchObject({ supported: true });
     expect(await fs.readdir(root)).toEqual(['file.txt']);
