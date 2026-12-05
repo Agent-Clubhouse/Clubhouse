@@ -654,6 +654,16 @@ describe('UpdateBanner card variant (new chrome)', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(screen.getByText('Update agent')).toBeInTheDocument();
     });
+
+    it('opens the gate for a working agent only the main process lists, such as the Dispatcher controller (#4703)', async () => {
+      // The controller never appears in the renderer's agent list.
+      useAgentStore.setState({ agents: {} });
+      vi.mocked(window.clubhouse.app.getLiveAgentsForUpdate).mockResolvedValue([{ ...liveAgent, agentId: 'work', dispatcherRole: 'work' }]);
+      await openGate();
+      expect(window.clubhouse.app.confirmUpdateRestart).not.toHaveBeenCalled();
+      expect(screen.getByText('Dispatcher controller')).toBeInTheDocument();
+      expect(screen.getByTestId('update-gate-restart-btn')).toBeDisabled();
+    });
   });
 
   it('renders the update-ready card with Restart, Download manually and Later', () => {
