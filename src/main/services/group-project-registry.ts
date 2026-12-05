@@ -12,6 +12,7 @@ import { persist } from '../telemetry/persist';
 import { replaceFile, type SettingsCommitPrecondition } from './settings-store';
 import * as projectStore from './project-store';
 import { groupProjectsDir, registryPath, tombstonesPath } from './group-project-paths';
+import { StaleAnswerError } from './group-project-json-file';
 import { bindGroupCreation, ownsGroupCreation, groupWritePrecondition, beforeGroupWriteEffect, withoutGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
 
 /** Main-owned scope transition only; never accepted from IPC or HTTP. */
@@ -345,14 +346,18 @@ class GroupProjectRegistry {
    * computer (#3363). Never replaces a record of a different host. Only the
    * host service calls this.
    */
-  async putReplica(record: GroupProject): Promise<GroupProject> {
+  async putReplica(record: GroupProject, current: () => boolean = () => true): Promise<GroupProject | undefined> {
     await this.ensureLoaded();
+    // The answer it came from no longer holds: nothing is stored or bound.
+    if (!current()) return undefined;
     const existing = this.projects.get(record.id);
     if (existing && (existing.host?.machine ?? null) !== (record.host?.machine ?? null)) {
       throw new Error(`Group project ${record.id} is held here for another host; its copy was not replaced.`);
     }
     const copy: GroupProject = { ...record, metadata: { ...record.metadata } };
     delete copy.seq;
+    // Not bound here: the host service binds the copy to the pairing with its host only once the
+    // membership it arrived with is saved too, so the two are accepted together.
     this.projects.set(record.id, copy);
     this.markDirty();
     return copy;
@@ -499,8 +504,10 @@ class GroupProjectRegistry {
     return project;
   }
 
-  async delete(id: string): Promise<boolean> {
+  /** `current`: checked after loading, right before the record goes; false removes nothing. */
+  async delete(id: string, current: () => boolean = () => true): Promise<boolean> {
     await this.ensureLoaded();
+    if (!current()) throw new StaleAnswerError();
     const existed = this.projects.delete(id);
     this.inferredScopeIds.delete(id);
     this.inferredScopeCandidates.delete(id);

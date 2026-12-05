@@ -53,6 +53,17 @@ beforeEach(() => {
 });
 
 describe('Action quick-agent routing', () => {
+  it('never starts a Dispatcher-owned explicit Antigravity action', async () => {
+    await expect(startActionQuickAgent({ ...request, orchestrator: 'antigravity-cli', owner: { kind: 'dispatcher' } })).rejects.toThrow('The Dispatcher does not use Antigravity');
+    expect(startQuickAgent).not.toHaveBeenCalled();
+  });
+  it('refuses a Dispatcher Auto decision resolving to Antigravity before spawning', async () => {
+    vi.mocked(decideAutoPlan).mockReturnValue({ ok: true, plan: { routing, provider: 'antigravity-cli', model: 'default', decision: { decisionId: 'd1' } as NonNullable<import('../helper-routing').StartPlan['decision']> } });
+    await expect(startActionQuickAgent({ ...request, owner: { kind: 'dispatcher' } })).rejects.toThrow('The Dispatcher does not use Antigravity');
+    expect(startQuickAgent).not.toHaveBeenCalled();
+    expect(settleAutoDecision).toHaveBeenCalledWith('d1', 'spawn_failed');
+  });
+
   function useOwnerPolicy(app: boolean) {
     vi.mocked(readHelperAuto).mockImplementation(async (context) => ({
       ...decideHelperAuto({ app, projectOff: false, policy: context?.agent?.policy }),
@@ -90,7 +101,7 @@ describe('Action quick-agent routing', () => {
 
   it('uses helper Auto with medium difficulty and returns its receipt', async () => {
     expect(await startActionQuickAgent(request)).toMatchObject({ id: 'quick_1', routing });
-    expect(planHelperStart).toHaveBeenCalledWith({ cli: 'auto', difficulty: 'medium', projectPath: '/p1', auto: { effective: true } });
+    expect(planHelperStart).toHaveBeenCalledWith({ cli: 'auto', difficulty: 'medium', requireHeadless: true, projectPath: '/p1', auto: { effective: true } });
     expect(decideAutoPlan).toHaveBeenCalledWith({ routing }, { 'codex-cli': { live: 1, reserved: 0 } });
     expect(startQuickAgent).toHaveBeenCalledWith(expect.objectContaining({ orchestrator: 'codex-cli', model: 'gpt-5.3-codex', effort: 'high' }));
     expect(commitAutoDecision).toHaveBeenCalledWith('d1', 'quick_1');

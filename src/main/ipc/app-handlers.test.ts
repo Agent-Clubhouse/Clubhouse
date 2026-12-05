@@ -85,6 +85,7 @@ vi.mock('./settings-handlers', () => ({
 vi.mock('../services/auto-update-service', () => ({
   getSettings: vi.fn(() => ({ autoUpdate: true })),
   saveSettings: vi.fn(),
+  updateSettings: vi.fn(async (change: (current: Record<string, unknown>) => Record<string, unknown>) => change({ autoUpdate: true })),
   startPeriodicChecks: vi.fn(),
   stopPeriodicChecks: vi.fn(),
   checkForUpdates: vi.fn(async () => null),
@@ -427,7 +428,6 @@ describe('app-handlers', () => {
     [IPC.APP.SAVE_ORCHESTRATOR_SETTINGS, 'orchestrators'],
     [IPC.APP.SAVE_HEADLESS_SETTINGS, 'headless'],
     [IPC.APP.SAVE_BADGE_SETTINGS, 'badge'],
-    [IPC.APP.SAVE_UPDATE_SETTINGS, 'update'],
     [IPC.LOG.SAVE_LOG_SETTINGS, 'logging'],
     [IPC.APP.SAVE_SOUND_SETTINGS, 'sound'],
     [IPC.APP.SAVE_SESSION_SETTINGS, 'session'],
@@ -435,6 +435,13 @@ describe('app-handlers', () => {
   ])('%s reports clubhouse.settings.changed with key %s', async (channel, key) => {
     await handleHandlers.get(channel)!({}, {});
     expect(settingsChanged).toHaveBeenCalledWith(key);
+  });
+
+  it('SAVE_UPDATE_SETTINGS reports clubhouse.settings.changed with key update, and nothing for an empty save', async () => {
+    await handleHandlers.get(IPC.APP.SAVE_UPDATE_SETTINGS)!({}, {});
+    expect(settingsChanged).not.toHaveBeenCalled();
+    await handleHandlers.get(IPC.APP.SAVE_UPDATE_SETTINGS)!({}, { previewChannel: true });
+    expect(settingsChanged).toHaveBeenCalledWith('update');
   });
 
   it('SET_DEFAULT_ACCESS saves the level and reports clubhouse.settings.changed with key free_agent (#2761)', async () => {
@@ -796,11 +803,23 @@ describe('app-handlers', () => {
     expect(result).toEqual({ autoUpdate: true });
   });
 
-  it('SAVE_UPDATE_SETTINGS starts periodic checks when autoUpdate enabled', async () => {
+  it('SAVE_UPDATE_SETTINGS starts periodic checks only when autoUpdate turns on', async () => {
     const handler = handleHandlers.get(IPC.APP.SAVE_UPDATE_SETTINGS)!;
+    await handler({}, { autoUpdate: true }); // Saved value is already true: no restart of startup checks.
+    expect(autoUpdateService.startPeriodicChecks).not.toHaveBeenCalled();
+    vi.mocked(autoUpdateService.updateSettings).mockImplementationOnce(async (change) => change({ autoUpdate: false } as never));
     await handler({}, { autoUpdate: true });
-    expect(autoUpdateService.saveSettings).toHaveBeenCalledWith({ autoUpdate: true });
-    expect(autoUpdateService.startPeriodicChecks).toHaveBeenCalled();
+    expect(autoUpdateService.startPeriodicChecks).toHaveBeenCalledOnce();
+  });
+
+  it('SAVE_UPDATE_SETTINGS keeps a saved dismissedVersion when a window saves a stale copy (#4140)', async () => {
+    // One persisted file behind both the whole-object save and the serialized merge.
+    let saved: Record<string, unknown> = { autoUpdate: true, previewChannel: false, lastCheck: '2026-12-01T00:00:00.000Z', lastCheckError: null, dismissedVersion: '2.0.0', lastSeenVersion: '1.9.0' };
+    vi.mocked(autoUpdateService.saveSettings).mockImplementation(async (next) => { saved = { ...next }; });
+    vi.mocked(autoUpdateService.updateSettings).mockImplementation(async (change) => { saved = change(saved as never); return saved as never; });
+    // The window still holds the values from before the updater dismissed 2.0.0.
+    await handleHandlers.get(IPC.APP.SAVE_UPDATE_SETTINGS)!({}, { autoUpdate: false, previewChannel: false, lastCheck: null, lastCheckError: null, dismissedVersion: null, lastSeenVersion: '1.9.0' });
+    expect(saved).toMatchObject({ autoUpdate: false, dismissedVersion: '2.0.0', lastCheck: '2026-12-01T00:00:00.000Z' });
   });
 
   it('SAVE_UPDATE_SETTINGS stops periodic checks when autoUpdate disabled', async () => {

@@ -7,10 +7,15 @@
  * never sets credentials or API keys for the CLI; the CLI signs in on its own.
  */
 
+import { probeAgyQuota } from './quota-probes';
+import type { ListModelsOptions } from './types';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import type {
   HookCapable,
+  HeadlessCapable,
+  HeadlessOpts,
+  HeadlessCommandResult,
   NormalizedHookEvent,
   OrchestratorConventions,
   ProviderCapabilities,
@@ -28,8 +33,9 @@ import { getShellEnvironment, invalidateShellEnvironmentCache } from '../util/sh
 import { resolveProcessLaunch } from '../util/process-launch';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { probeAgyModels } from './antigravity/models';
-import { antigravityAccessArgs, antigravityStartLevel } from './antigravity/access';
+import { AntigravityAccessError, antigravityAccessArgs, antigravityStartLevel } from './antigravity/access';
 import { antigravityHooksSupported, parseAntigravityHookEvent, writeAntigravityHooks } from './antigravity/hooks';
+import { ANTIGRAVITY_DENY_ACTIONS, ANTIGRAVITY_NO_TOOLS, createAntigravityHeadlessNormalizer } from './antigravity/headless';
 
 /** stdout of a short command; rejects on a non-zero exit or timeout. */
 function runForStdout(binary: string, args: string[], options: { env: Record<string, string>; windowsVerbatimArguments?: boolean }): Promise<string> {
@@ -52,7 +58,16 @@ export function parseAgyVersion(stdout: string): string | null {
   return /(?:^|[^\d.])(\d+\.\d+\.\d+)(?![\d])/.exec(stdout)?.[1] ?? null;
 }
 
-export class AntigravityCliProvider extends BaseProvider implements HookCapable, SessionCapable {
+/** Old releases without the verified session override are refused, never retried implicitly. */
+export const ANTIGRAVITY_EXPLICIT_MODE_MIN_VERSION = '1.5.25';
+
+function supportsExplicitDefault(version: string | null): boolean {
+  if (!version) return false;
+  const [major, minor, patch] = version.split('.').map(Number);
+  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 25)));
+}
+
+export class AntigravityCliProvider extends BaseProvider implements HookCapable, SessionCapable, HeadlessCapable {
   readonly id = ANTIGRAVITY_PROVIDER_ID;
   readonly displayName = 'Antigravity CLI';
   readonly shortName = 'AGY';
@@ -100,6 +115,10 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     return probeAgyModels(ctx).then((models) => models && [{ id: 'default', label: 'Default' }, ...models]);
   }
 
+  readPlanQuota(opts: ListModelsOptions = {}) {
+    return this.runQuotaProbe(opts, probeAgyQuota);
+  }
+
   /**
    * Untuned (#3802 V9): starts from Copilot's quiescence profile, the most
    * conservative one Clubhouse has, until measured on a real session.
@@ -121,8 +140,10 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
 
   getCapabilities(): ProviderCapabilities {
     return {
-      // Off until the eligibility decision (#3786) names the auth types it may run under.
-      headless: false,
+      // Full access runs without Clubhouse tools; dependent runs refuse below.
+      headless: true,
+      headlessSessionPersistence: 'native-only',
+      headlessClubhouseTools: false,
       structuredOutput: false,
       // Hook commands are verified for POSIX shells only (antigravity/hooks.ts).
       hooks: antigravityHooksSupported(),
@@ -166,13 +187,36 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
 
     const binary = this.findBinary();
     const args: string[] = [];
+    const level = antigravityStartLevel(opts);
+    if (level === 'ask' || level === 'full_access') {
+      // --settings is a documented session-only override. agy has no terminal
+      // protocol for acknowledging the effective mode; never omit the override
+      // or retry without it when the installed CLI cannot take it.
+      const env = getShellEnvironment();
+      const probe = (args: string[]) => {
+        const launch = resolveProcessLaunch(binary, args, env);
+        return runForStdout(launch.binary, launch.args, { env, windowsVerbatimArguments: launch.windowsVerbatimArguments });
+      };
+      let version: string | null;
+      let help: string;
+      try {
+        const [versionOutput, helpOutput] = await Promise.all([probe(['--version']), probe(['--help'])]);
+        version = parseAgyVersion(versionOutput);
+        help = helpOutput;
+      } catch {
+        throw new AntigravityAccessError('Antigravity could not verify support for an explicit access mode. The agent did not start.');
+      }
+      if (!supportsExplicitDefault(version) || !/^\s*--settings(?:\s|=|$)/m.test(help)) {
+        throw new AntigravityAccessError(`Explicit Antigravity access modes require agy ${ANTIGRAVITY_EXPLICIT_MODE_MIN_VERSION} or newer with --settings support. Update agy before starting this agent.`);
+      }
+    }
 
     if (opts.resume) {
       if (opts.sessionId) args.push('--conversation', opts.sessionId);
       else args.push('--continue');
     }
 
-    args.push(...antigravityAccessArgs(antigravityStartLevel(opts)));
+    args.push(...antigravityAccessArgs(level));
 
     if (opts.model && opts.model !== 'default') args.push('--model', opts.model);
     if (opts.effort) args.push('--effort', opts.effort);
@@ -186,6 +230,34 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     }
 
     return { binary, args };
+  }
+
+  // ── HeadlessCapable (#4631) ─────────────────────────────────────────────
+
+  async buildHeadlessCommand(opts: HeadlessOpts): Promise<HeadlessCommandResult | null> {
+    if (!opts.mission) return null;
+    assertExecutionPolicy(this.id, 'headless', opts, opts.resume);
+    if (opts.noSessionPersistence) throw new AntigravityAccessError('Antigravity keeps headless runs in its own session history; disabling persistence is not supported.');
+    if (antigravityStartLevel(opts) !== 'full_access') {
+      throw new AntigravityAccessError('Antigravity headless runs require an existing Full access grant. Ask first cannot run without a person to answer approvals.');
+    }
+    if (this.getCapabilities().headlessClubhouseTools === false && opts.requiresClubhouseTools !== false) {
+      throw new AntigravityAccessError("Clubhouse tools aren't confirmed in Antigravity headless runs.");
+    }
+    if (opts.outputFormat && opts.outputFormat !== 'stream-json') throw new AntigravityAccessError('Antigravity headless runs require stream-json output.');
+    if (opts.disallowedTools?.length && (opts.disallowedTools.length !== ANTIGRAVITY_NO_TOOLS.length || !ANTIGRAVITY_NO_TOOLS.every((tool) => opts.disallowedTools!.includes(tool)))) {
+      throw new AntigravityAccessError('Antigravity cannot apply this custom tool restriction.');
+    }
+    const command = await this.buildSpawnCommand({ ...opts, mission: undefined, systemPrompt: undefined });
+    const settingsIndex = command.args.indexOf('--settings') + 1;
+    if (this.getCapabilities().headlessClubhouseTools === false) {
+      command.args[settingsIndex] = JSON.stringify({ agentMode: '', permissions: { deny: ['mcp(clubhouse/*)'] } });
+    }
+    if (opts.disallowedTools?.length) {
+      command.args[settingsIndex] = JSON.stringify({ agentMode: '', permissions: { deny: ANTIGRAVITY_DENY_ACTIONS } });
+    }
+    command.args.push('-p', [opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'), '--output-format', 'stream-json', '--disable-slash-commands');
+    return { ...command, outputKind: 'stream-json', processGroup: true, requireSuccessfulResult: true, createEventNormalizer: createAntigravityHeadlessNormalizer };
   }
 
   // ── HookCapable (#3795) ─────────────────────────────────────────────────

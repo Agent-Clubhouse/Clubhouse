@@ -123,8 +123,124 @@ The review covers `UpdateSettingsView`:
 
 Both preferences already have a paired-host read and a revisioned write
 through the `/api/v1/app/settings` catalog, which is unchanged. Neither is in
-the generic catalog, and no MCP tool reads or writes them. Local saves send the
-renderer's whole cached `UpdateSettings` object, and the last write wins.
+the generic catalog, and no MCP tool reads or writes them. A local save sends
+only the preferences that changed. Main merges them over the saved file in one
+serialized update and ignores updater-owned fields, so a window's stale copy
+can't overwrite them. A failed save puts the switch back.
 
 `update-settings.ts` and `update-settings-control.ts` are pinned under
 `contractSources`. This review adds no new capability.
+
+### Display & UI (`app.display`)
+
+This review lists every component in `DisplaySettingsView.tsx`. The test
+requires the list to match the file's components, so a new component can't
+add controls that nobody reviewed.
+
+- Classic layout (`newChrome`) and Theme gradients & fonts (`themeGradients`)
+  are graduated flags in `experimental-settings.json`. Both already have a
+  paired-host read and a revisioned write through the app settings catalog,
+  which is unchanged. Restart Clubhouse is an action.
+- Idle projects and the project and agent order live only in the renderer's
+  `localStorage` chrome state. No main-process store, remote client or agent
+  can read them.
+- The theme is saved in `theme-settings.json` (`themeId`). Agents can already
+  set it with the existing `set_theme` tool, which needs an Ask-first
+  `settings.app.write` grant. Agents can't read it. Paired clients get the
+  applied theme for display through the theme broadcast.
+- The theme search and filter are component state and are not saved.
+
+`theme-service.ts` and `theme-tools.ts` are pinned. This review adds no new
+capability.
+
+### External editor (`app.editor`)
+
+The review covers `EditorSettingsView` and the HTML previews section it
+renders (`HtmlPreviewPermissions`, pinned under `surfaceSources`).
+
+- The editor presets and the custom Command field both save
+  `editor-settings.json` (`editorCommand` and `editorName`) through the
+  generic settings bridge. The saved command runs the next time a file opens
+  in the external editor. Current editor only shows the saved values.
+- Paired hosts can already read both fields, as inert text, through the
+  private `/api/v1/app/other-preferences` route. Nothing remote can change
+  them. They are not in the generic catalog, and no MCP tool reads or writes
+  them.
+- The HTML preview choices are the remembered "allow remote content" choices
+  in `html-preview-settings.json`. This page lists them and can revoke one.
+  New choices are made in a preview. Only the app window's main frame can
+  list or revoke them. No remote route or agent can read them.
+
+`remote-editor-preferences-source.ts`, `html-preview-permissions.ts` and
+`html-preview-handlers.ts` are pinned. This review adds no new capability.
+
+### Keyboard shortcuts (`app.keyboard-shortcuts`)
+
+This review lists every component in `KeyboardShortcutsSettingsView.tsx`.
+
+- Clipboard compatibility is saved in `clipboard-settings.json`
+  (`clipboardCompat`) through the generic settings bridge. It defaults to on
+  for Windows and off elsewhere, and a saved value is kept on every platform.
+  Paired hosts can already read it through the private
+  `/api/v1/app/other-preferences` route. Nothing remote can change it, and no
+  MCP tool reads or writes it.
+- App shortcut bindings live only in the renderer's `localStorage`. The new
+  layout keeps its own set in `clubhouse_chrome_v2`, seeded once from the
+  classic set, which it never deletes. Plugin shortcut bindings live in
+  `clubhouse_plugin_shortcut_overrides`. No main-process store, remote client
+  or agent can read any of them.
+- Reset to default removes one override. Reset all to defaults clears only
+  the active layout's app overrides. Plugin overrides and the other layout's
+  set are kept.
+
+`keyboardShortcutsStore.ts`, `plugin-hotkeys.ts` and
+`remote-clipboard-security-preferences-source.ts` are pinned. This review adds
+no new capability.
+
+### Goobers (`app.goobers`)
+
+The review covers `GoobersSettingsView`. The page appears only while the
+Goobers experimental flag is on.
+
+- Instance root, Goobers binary, Connect automatically and Manage daemon are
+  saved in `goobers-settings.json` through the generic settings bridge. Main
+  reacts to each change: it revalidates the root, re-resolves the binary, and
+  starts or stops polling.
+- Paired hosts can already read and change the instance root through the
+  existing folder-settings host operation (`/api/v1/folder-settings`). The
+  host validates the typed path, and the submit carries the expected value and
+  a revision. A remote save tells open windows to reload before their next
+  save. The other three fields have no remote route.
+- Manage daemon shows the daemon hazards before it can be turned on. It gates
+  the daemon start and stop actions.
+- No MCP tool reads or writes these fields.
+
+### What's new (`app.whats-new`)
+
+The review covers `WhatsNewSettingsView`. The page has no settings. Show the
+welcome tour opens the tour in the new layout and changes nothing else. The
+release notes are fetched each time the page opens and are not saved.
+
+`goobers-service.ts` and `annex-folder-setting-host.ts` are pinned. These
+reviews add no new capability.
+
+### Logging (`app.logging`)
+
+This review lists every component in `LoggingSettingsView.tsx`. The telemetry
+export section the page renders (`TelemetrySettingsSection`) is not part of
+it and stays unclassified.
+
+- Record locally, Retention, Minimum level, the namespace switches, Record
+  telemetry signals, Telemetry detail and the dismissed debug-budget note are
+  saved in `logging-settings.json` through `log:save-settings`. Main then
+  re-syncs local recording. Saved namespace entries that aren't listed are
+  kept.
+- Telemetry detail is also the most any export destination can send. A
+  one-time migration starts it at Detailed if export was already Detailed,
+  and never overrides a later choice.
+- The log folder is shown and can be revealed. It is not a setting.
+- None of these fields has a paired-host route or a generic key, and no MCP
+  tool reads or writes them.
+
+`log-settings.ts` and `local-control.ts` are pinned. This review adds no new
+capability.

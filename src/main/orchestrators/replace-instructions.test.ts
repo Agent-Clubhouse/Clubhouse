@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,7 +13,7 @@ describe('BaseProvider.replaceInstructionsIfUnchanged', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'replace-instructions-'));
     file = path.join(dir, 'CLAUDE.md');
   });
-  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  afterEach(() => { removeTestTempDirSync(dir); });
 
   it('replaces a plain file that still holds the text that was read, leaving no temp file', async () => {
     fs.writeFileSync(file, 'old\n');

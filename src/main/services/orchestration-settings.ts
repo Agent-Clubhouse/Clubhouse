@@ -1,9 +1,10 @@
+import { applyEdits, modify } from 'jsonc-parser';
 import { isHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-rules';
 import { randomUUID } from 'crypto';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayValue } from './display-settings';
 import { DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
-import { AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
+import { autoReserve, AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
 import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, BUILTIN_PRESETS, PRESET_PROVIDERS, isAutoBoundLevel, normalizeSavedPresets, type AutoLevel, type PresetCell, type PresetProvider, type SavedPresets } from '../../shared/helper-routing';
 
 type PresetCellGenerations = Partial<Record<PresetProvider, Partial<Record<AutoLevel, string>>>>;
@@ -57,9 +58,9 @@ function configuredCell(presets: SavedPresets, provider: PresetProvider, level: 
     : BUILTIN_PRESETS[provider][level]);
 }
 
-function nextCellGenerations(current: OrchestrationSettings, presets: SavedPresets): PresetCellGenerations {
+function nextCellGenerations(current: OrchestrationSettings, presets: SavedPresets, providers: readonly PresetProvider[] = PRESET_PROVIDERS): PresetCellGenerations {
   const result: PresetCellGenerations = {};
-  for (const provider of PRESET_PROVIDERS) {
+  for (const provider of providers) {
     for (const level of AUTO_LEVELS) {
       const before = configuredCell(current.helperPresets ?? {}, provider, level);
       const after = configuredCell(presets, provider, level);
@@ -162,9 +163,9 @@ export function getAutoBudgetRules(): AutoBudgetRules | undefined {
   for (const restriction of pendingRestrictions) {
     if (!restriction.autoBudget?.enabled) continue;
     // Until enabling commits, retain legacy's 5% ceiling as well as the requested stricter gates.
-    rules ??= { mode: 'reserve_only', reserves: { 'claude-code': 5, 'codex-cli': 5 } };
+    rules ??= { mode: 'reserve_only', reserves: { 'claude-code': 5, 'codex-cli': 5, 'antigravity-cli': 5 } };
     for (const provider of AUTO_RESERVE_PROVIDERS) {
-      rules.reserves[provider] = Math.max(rules.reserves[provider], restriction.autoBudget.reserves[provider]);
+      rules.reserves[provider] = Math.max(autoReserve(rules.reserves, provider), autoReserve(restriction.autoBudget.reserves, provider));
     }
   }
   return rules;
@@ -205,19 +206,43 @@ export function getPresetCellGeneration(provider: PresetProvider, level: AutoLev
 let cellGenerationInitialization: Promise<void> | undefined;
 
 /** Once, outside the start lock. Missing or legacy metadata starts cold, never at a guessed revision. */
-export async function ensurePresetCellGenerations(): Promise<void> {
-  // The settings cache changes before rename; concurrent starts must await its durable outcome.
-  if (cellGenerationInitialization) return cellGenerationInitialization;
-  if (PRESET_PROVIDERS.every((provider) => AUTO_LEVELS.every((level) => getPresetCellGeneration(provider, level)))) return;
-  const initializing = updateSettings((current) => ({
-    ...current, helperPresetCellGenerations: nextCellGenerations(current, current.helperPresets ?? {}),
-  }));
+export async function ensurePresetCellGenerations(options: { antigravityEnabled?: boolean } = {}): Promise<void> {
+  // A disabled experimental provider must not turn complete legacy metadata into a write.
+  if (cellGenerationInitialization) await cellGenerationInitialization;
+  const legacy = PRESET_PROVIDERS.filter((provider) => provider !== 'antigravity-cli');
+  const complete = (providers: readonly PresetProvider[]) => providers.every((provider) => AUTO_LEVELS.every((level) => getPresetCellGeneration(provider, level)));
+  if (complete(legacy) && (!options.antigravityEnabled || complete(['antigravity-cli']))) return;
+  const initializing = (async () => {
+    if (!complete(legacy)) {
+      // Existing legacy initialization retains its existing behavior; not a migration of saved choices here.
+      await updateSettings((current) => ({ ...current,
+        helperPresetCellGenerations: { ...current.helperPresetCellGenerations, ...nextCellGenerations(current, current.helperPresets ?? {}, legacy) },
+      }));
+    }
+    if (!options.antigravityEnabled || complete(['antigravity-cli'])) return;
+    if (pendingWrites === 0) publishedSettings = store.get();
+    pendingWrites++;
+    try {
+      if (!store.updateStoredText) throw new Error('Metadata text updates unavailable');
+      publishedSettings = Object.freeze(await store.updateStoredText((original) => {
+        const generations = JSON.parse(original).helperPresetCellGenerations;
+        if (!generations || typeof generations !== 'object' || Array.isArray(generations)) throw new Error('Invalid generation record');
+        const agy = generations['antigravity-cli'];
+        if (agy !== undefined && (!agy || typeof agy !== 'object' || Array.isArray(agy))) throw new Error('Invalid Antigravity generation record');
+        const current = readCellGenerations(generations);
+        let text = original;
+        for (const level of AUTO_LEVELS) {
+          if (current['antigravity-cli']?.[level]) continue;
+          // No formatting pass: unrelated fields, literals and whitespace retain their exact bytes.
+          text = applyEdits(text, modify(text, ['helperPresetCellGenerations', 'antigravity-cli', level], randomUUID(), {}));
+        }
+        return text;
+      }));
+    } finally { pendingWrites--; }
+  })();
   cellGenerationInitialization = initializing;
-  try {
-    await initializing;
-  } finally {
-    cellGenerationInitialization = undefined;
-  }
+  try { await initializing; }
+  finally { if (cellGenerationInitialization === initializing) cellGenerationInitialization = undefined; }
 }
 
 /** Save presets checked by services/helper-routing.ts, moving the revision. */

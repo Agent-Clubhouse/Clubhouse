@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -49,7 +50,7 @@ describe('lookupClaudeCliVersion', () => {
     fs.writeFileSync(binary, '');
     spawns = [];
   });
-  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  afterEach(() => removeTestTempDirSync(tmp));
 
   it('runs `--version` and returns the version in its output', async () => {
     expect(await lookupClaudeCliVersion(binary, { env: { VERSION_OUT: '2.1.296 (Claude Code)\n' } }, { spawn })).toBe('2.1.296');

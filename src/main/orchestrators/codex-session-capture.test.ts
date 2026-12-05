@@ -2,6 +2,7 @@
  * #2132: Codex terminal runs don't print their session id, so it's resolved
  * from the rollout files in CODEX_HOME. Fixture rollouts only; Codex never runs.
  */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -51,7 +52,7 @@ beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-'));
   vi.mocked(getShellEnvironment).mockReturnValue({ PATH: '', CODEX_HOME: home });
 });
-afterEach(() => { fs.rmSync(home, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(home); });
 
 describe('CodexCliProvider.findRunSession (#2132)', () => {
   const find = (resumedId?: string) => provider.findRunSession({ cwd: CWD, startedAt: RUN_START, endedAt: RUN_END, resumedId });

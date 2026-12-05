@@ -27,6 +27,7 @@ vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 import { execFile } from 'child_process';
 import { findBinaryInPath } from './shared';
 import { AntigravityCliProvider, parseAgyVersion } from './antigravity-cli-provider';
+import { ANTIGRAVITY_NO_TOOLS } from './antigravity/headless';
 import { parseAgyModels, probeAgyModels } from './antigravity/models';
 import type { ModelList } from './types';
 
@@ -48,6 +49,7 @@ describe('AntigravityCliProvider', () => {
     vi.clearAllMocks();
     vi.mocked(findBinaryInPath).mockReturnValue('/home/user/.local/bin/agy');
     provider = new AntigravityCliProvider();
+    execReturns('agy 1.5.25\n  --settings  Settings for this session only\n');
   });
 
   describe('identity and conventions', () => {
@@ -69,9 +71,11 @@ describe('AntigravityCliProvider', () => {
       });
     });
 
-    it('keeps headless off; hooks on POSIX only; resumes by hook-reported id', () => {
+    it('supports independent headless runs; hooks on POSIX only; resumes by hook-reported id', () => {
       expect(provider.getCapabilities()).toMatchObject({
-        headless: false,
+        headless: true,
+        headlessSessionPersistence: 'native-only',
+        headlessClubhouseTools: false,
         hooks: process.platform !== 'win32',
         sessionResume: true,
         supportsPositionalMission: false,
@@ -131,19 +135,46 @@ describe('AntigravityCliProvider', () => {
   });
 
   describe('buildSpawnCommand', () => {
+    const askArgs = ['--settings', '{"agentMode":""}'];
+    const fullArgs = ['--settings', '{"agentMode":""}', '--dangerously-skip-permissions'];
     const cwd = path.join('/', 'work', 'tree');
 
-    it('starts in default mode (Ask first) with no flags', async () => {
-      expect(await provider.buildSpawnCommand({ cwd })).toEqual({ binary: '/home/user/.local/bin/agy', args: [] });
+    it('explicitly selects Ask first instead of inheriting newer agy Auto', async () => {
+      expect(await provider.buildSpawnCommand({ cwd })).toEqual({ binary: '/home/user/.local/bin/agy', args: askArgs });
     });
 
     it.each([
       ['plan', ['--mode', 'plan']],
-      ['ask', []],
+      ['ask', ['--settings', '{"agentMode":""}']],
       ['auto_edit', ['--mode', 'accept-edits']],
-      ['full_access', ['--dangerously-skip-permissions']],
+      ['full_access', ['--settings', '{"agentMode":""}', '--dangerously-skip-permissions']],
     ] as const)('maps access %s to %j', async (access, args) => {
       expect((await provider.buildSpawnCommand({ cwd, access })).args).toEqual(args);
+    });
+
+    it.each([false, true])('keeps the explicit empty mode over a saved Auto setting (resume=%s)', async (resume) => {
+      const saved = { agentMode: 'auto', toolPermission: 'strict' };
+      const { args } = await provider.buildSpawnCommand({ cwd, access: 'ask', resume, ...(resume && { sessionId: 'saved-auto' }) });
+      const override = JSON.parse(args[args.indexOf('--settings') + 1]) as Record<string, unknown>;
+      expect(Object.hasOwn(override, 'agentMode')).toBe(true);
+      expect({ ...saved, ...override }).toEqual({ agentMode: '', toolPermission: 'strict' });
+      expect(saved).toEqual({ agentMode: 'auto', toolPermission: 'strict' });
+    });
+
+    it.each([false, true])('refuses a CLI without the session override (resume=%s)', async (resume) => {
+      execReturns('agy 1.5.25\n  --mode Modes\n');
+      await expect(provider.buildSpawnCommand({ cwd, access: 'ask', resume })).rejects.toThrow(/--settings support/);
+    });
+
+    it.each(['1.5.24', '1.4.99', 'unknown'])('refuses an unsupported or unknown version %s despite a settings flag', async (version) => {
+      execReturns(`agy ${version}\n  --settings Settings\n`);
+      await expect(provider.buildSpawnCommand({ cwd, access: 'ask' })).rejects.toThrow(/1.5.25 or newer/);
+    });
+
+    it('refuses failed capability probes without falling back to an implicit launch', async () => {
+      execReturns(new Error('unsupported flag'));
+      await expect(provider.buildSpawnCommand({ cwd, access: 'ask' })).rejects.toThrow(/could not verify support/);
+      expect(vi.mocked(execFile).mock.calls.map((call) => call[1])).toEqual([['--version'], ['--help']]);
     });
 
     it('refuses Auto rather than letting the CLI fall back to default mode', async () => {
@@ -151,24 +182,24 @@ describe('AntigravityCliProvider', () => {
     });
 
     it('maps the legacy free-agent pair the same way: skip-all is Full access, auto is refused', async () => {
-      expect((await provider.buildSpawnCommand({ cwd, freeAgentMode: true, permissionMode: 'skip-all' })).args).toEqual(['--dangerously-skip-permissions']);
+      expect((await provider.buildSpawnCommand({ cwd, freeAgentMode: true, permissionMode: 'skip-all' })).args).toEqual(fullArgs);
       await expect(provider.buildSpawnCommand({ cwd, freeAgentMode: true, permissionMode: 'auto' })).rejects.toThrow(/cannot start at Auto/);
       await expect(provider.buildSpawnCommand({ cwd, freeAgentMode: true })).rejects.toThrow(/cannot start at Auto/);
     });
 
     it('resumes a known conversation by id, else the most recent', async () => {
-      expect((await provider.buildSpawnCommand({ cwd, resume: true, sessionId: 'conv-1' })).args).toEqual(['--conversation', 'conv-1']);
-      expect((await provider.buildSpawnCommand({ cwd, resume: true })).args).toEqual(['--continue']);
+      expect((await provider.buildSpawnCommand({ cwd, resume: true, sessionId: 'conv-1' })).args).toEqual(['--conversation', 'conv-1', ...askArgs]);
+      expect((await provider.buildSpawnCommand({ cwd, resume: true })).args).toEqual(['--continue', ...askArgs]);
     });
 
     it('passes model and effort, but not the default model', async () => {
-      expect((await provider.buildSpawnCommand({ cwd, model: 'gemini-4-neon-high', effort: 'high' })).args).toEqual(['--model', 'gemini-4-neon-high', '--effort', 'high']);
-      expect((await provider.buildSpawnCommand({ cwd, model: 'default' })).args).toEqual([]);
+      expect((await provider.buildSpawnCommand({ cwd, model: 'gemini-4-neon-high', effort: 'high' })).args).toEqual([...askArgs, '--model', 'gemini-4-neon-high', '--effort', 'high']);
+      expect((await provider.buildSpawnCommand({ cwd, model: 'default' })).args).toEqual(askArgs);
     });
 
     it('sends a mission as an interactive prompt, never as headless -p', async () => {
       const { args } = await provider.buildSpawnCommand({ cwd, systemPrompt: 'Be brief.', mission: 'Fix the bug' });
-      expect(args).toEqual(['--prompt-interactive', 'Be brief.\n\nFix the bug']);
+      expect(args).toEqual([...askArgs, '--prompt-interactive', 'Be brief.\n\nFix the bug']);
       expect(args).not.toContain('-p');
     });
 
@@ -183,6 +214,40 @@ describe('AntigravityCliProvider', () => {
     it('adds no environment variables of its own (the launch shell env is inherited as for every provider)', async () => {
       const result = await provider.buildSpawnCommand({ cwd, access: 'full_access' });
       expect(result.env).toBeUndefined();
+    });
+  });
+
+  describe('buildHeadlessCommand', () => {
+    const opts = { cwd: '/work', requiresClubhouseTools: false, mission: 'Inert prompt', access: 'full_access' as const };
+    it('uses unmodified -p with explicit Full access and structured results', async () => {
+      const built = await provider.buildHeadlessCommand({ ...opts, model: 'model', effort: 'low', systemPrompt: 'Be brief.' });
+      expect(built).toMatchObject({ binary: '/home/user/.local/bin/agy', outputKind: 'stream-json', processGroup: true, requireSuccessfulResult: true });
+      expect(built!.args).toEqual(['--settings', '{"agentMode":"","permissions":{"deny":["mcp(clubhouse/*)"]}}', '--dangerously-skip-permissions', '--model', 'model', '--effort', 'low', '-p', 'Be brief.\n\nInert prompt', '--output-format', 'stream-json', '--disable-slash-commands']);
+      expect(built!.createEventNormalizer).toBeTypeOf('function');
+    });
+    it.each(['ask', 'plan', 'auto_edit', 'auto'] as const)('refuses %s without raising access', async (access) => {
+      await expect(provider.buildHeadlessCommand({ ...opts, access })).rejects.toThrow(/existing Full access grant/);
+      expect(execFile).not.toHaveBeenCalled();
+    });
+    it('maps the one-off no-tools contract to documented deny rules for this session only', async () => {
+      const built = await provider.buildHeadlessCommand({ ...opts, disallowedTools: [...ANTIGRAVITY_NO_TOOLS] });
+      expect(JSON.parse(built!.args[built!.args.indexOf('--settings') + 1])).toEqual({ agentMode: '', permissions: { deny: ['read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'command(*)', 'mcp(*)'] } });
+      expect(built!.args).toContain('--dangerously-skip-permissions');
+    });
+    it('refuses direct no-persistence and unsupported tool/output restrictions', async () => {
+      await expect(provider.buildHeadlessCommand({ ...opts, noSessionPersistence: true })).rejects.toThrow(/session history/);
+      await expect(provider.buildHeadlessCommand({ ...opts, disallowedTools: ['Bash'] })).rejects.toThrow(/custom tool restriction/);
+      await expect(provider.buildHeadlessCommand({ ...opts, outputFormat: 'text' })).rejects.toThrow(/stream-json/);
+      await expect(provider.buildHeadlessCommand({ ...opts, noDesktopControl: true })).rejects.toThrow(/browser control/);
+    });
+    it('refuses a Clubhouse dependency or an unspecified dependency before launching', async () => {
+      await expect(provider.buildHeadlessCommand({ ...opts, requiresClubhouseTools: true })).rejects.toThrow("Clubhouse tools aren't confirmed");
+      await expect(provider.buildHeadlessCommand({ ...opts, requiresClubhouseTools: undefined })).rejects.toThrow("Clubhouse tools aren't confirmed");
+      expect(execFile).not.toHaveBeenCalled();
+    });
+    it('keeps a native-only persistence capability and refuses a missing mission', async () => {
+      expect(provider.getCapabilities().headlessSessionPersistence).toBe('native-only');
+      expect(await provider.buildHeadlessCommand({ cwd: '/work', access: 'full_access' })).toBeNull();
     });
   });
 

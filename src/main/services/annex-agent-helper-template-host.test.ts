@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -44,7 +45,7 @@ beforeEach(async () => {
     flush: vi.fn(async () => { if (failFlush) throw new Error('/private/disk-full'); await fs.writeFile(file, JSON.stringify([{ ...cached, ...(conflicting && { helperTemplateId: 'competing-writer' }) }])); }),
   };
 });
-afterEach(async () => { await prepared?.close(); prepared = undefined; await fs.rm(folder, { recursive: true, force: true }); });
+afterEach(async () => { await prepared?.close(); prepared = undefined; await removeTestTempDir(folder); });
 const prepare = async () => prepared = await createAgentHelperTemplateHost(deps).prepare(selected, current);
 it('projects only host template IDs/names and active value, excluding paths/settings/native content', async () => {
   const result = await prepare(); expect(result.view).toMatchObject({ target: selected, value: null, appDefault: { id: 'default', name: 'Host default' } });

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
@@ -106,7 +107,7 @@ afterAll(() => {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
   }
-  fs.rmSync(base, { recursive: true, force: true });
+  removeTestTempDirSync(base);
 });
 
 beforeEach(() => {

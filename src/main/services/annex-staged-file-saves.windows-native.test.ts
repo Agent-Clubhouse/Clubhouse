@@ -9,7 +9,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { StagedFileSaves } from './annex-staged-file-saves';
-import { WindowsStagedFileIO, nativeWindowsSyscalls, type NativeWindowsSyscalls } from './windows-staged-file-io';
+import { WindowsStagedFileIO, nativeWindowsSyscalls, type NativeWindowsStat, type NativeWindowsSyscalls } from './windows-staged-file-io';
 import { PinnedWindowsPath, type WindowsSaveSecurity } from './windows-staged-save-metadata';
 import { fileVersion } from './annex-file-identity';
 import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/annex-files';
@@ -25,9 +25,46 @@ async function begin() {
   await call({ op: 'saveBegin', session, readToken, version, total: draft.length, digest: hash(draft) }); return session;
 }
 async function upload(session: string) { for (let offset = 0; offset < draft.length; offset += 262144) await call({ op: 'saveChunk', session, offset, data: draft.subarray(offset, offset + 262144).toString('base64') }); }
-function withFile<T>(name: string, action: (handle: number) => T, access: 'inspect' | 'read' | 'writeCheck' | 'delete' = 'inspect'): T {
+function withFile<T>(name: string, action: (handle: number) => T, access: 'inspect' | 'read' | 'write' | 'writeCheck' | 'delete' = 'inspect'): T {
   const file = new PinnedWindowsPath(api, name, access); try { return action(file.handle); } finally { file.close(); }
 }
+type DiagnosticStat = Pick<NativeWindowsStat, 'identity' | 'witness' | 'kind' | 'links' | 'size' | 'attributes' | 'reparseTag' | 'times'>;
+/** Failure output contains only fixed field names and equality facts, never native values. */
+function statChanges(before: DiagnosticStat, after: DiagnosticStat) {
+  return {
+    identity: before.identity !== after.identity, witness: before.witness !== after.witness,
+    kind: before.kind !== after.kind, links: before.links !== after.links, size: before.size !== after.size,
+    attributes: before.attributes !== after.attributes, reparse_tag: before.reparseTag !== after.reparseTag,
+    creation_time: before.times.creation !== after.times.creation, access_time: before.times.access !== after.times.access,
+    write_time: before.times.write !== after.times.write, change_time: before.times.change !== after.times.change,
+  };
+}
+/** Only fixed categories cross the failure-output boundary. */
+function nativeErrorCategory(error: unknown) {
+  const candidate = error as { code?: unknown; message?: unknown } | null;
+  const codes = ['EACCES', 'EPERM', 'ENOENT', 'EIO', 'ENOTSUP', 'ENOSYS', 'ENOSPC', 'changed_since_read', 'publication_parent_changed', 'windows_file_path_changed', 'windows_staging_lease_missing'] as const;
+  const details = ['rename_source_changed', 'rename_target_changed', 'rename_directory_boundary', 'rename_name_preservation_unconfirmed', 'security_absent_acl', 'file_basic', 'set_basic_info', 'rename'] as const;
+  return { code: codes.find(code => code === candidate?.code) ?? 'other', detail: details.find(detail => detail === candidate?.message) ?? 'other' };
+}
+it('never includes arbitrary native error fields in durability diagnostics', () => {
+  const secret = { code: 'PRIVATE-CODE', message: 'PRIVATE-PATH', path: 'PRIVATE-PATH', acl: 'PRIVATE-ACL', bytes: 'PRIVATE-BYTES' };
+  expect(nativeErrorCategory(secret)).toEqual({ code: 'other', detail: 'other' });
+  expect(nativeErrorCategory({ ...secret, code: 'EACCES', message: 'rename_source_changed' })).toEqual({ code: 'EACCES', detail: 'rename_source_changed' });
+  expect(nativeErrorCategory(null)).toEqual({ code: 'other', detail: 'other' });
+  expect(JSON.stringify(nativeErrorCategory(secret))).not.toContain('PRIVATE');
+});
+it('bounds native durability diagnostics to fixed field names and booleans on every platform', () => {
+  const before: DiagnosticStat = { identity: 'PRIVATE-ID', witness: 'PRIVATE-WITNESS', kind: 'file', links: 1, size: 10, attributes: 0x20, reparseTag: 0,
+    times: { creation: '1', access: '2', write: '3', change: '4' } };
+  const after = { ...before, identity: 'OTHER-PRIVATE-ID', witness: 'OTHER-PRIVATE-WITNESS', times: { ...before.times, access: '5', change: '6' },
+    path: 'PRIVATE-PATH', acl: Buffer.from('PRIVATE-ACL'), bytes: Buffer.from('PRIVATE-BYTES') };
+  expect(statChanges(before, before)).toEqual({ identity: false, witness: false, kind: false, links: false, size: false, attributes: false, reparse_tag: false,
+    creation_time: false, access_time: false, write_time: false, change_time: false });
+  const changes = statChanges(before, after);
+  expect(changes).toEqual({ identity: true, witness: true, kind: false, links: false, size: false, attributes: false, reparse_tag: false,
+    creation_time: false, access_time: true, write_time: false, change_time: true });
+  expect(JSON.stringify(changes)).not.toContain('PRIVATE');
+});
 describe.skipIf(process.platform !== 'win32' || !native)('real Windows native large-save syscalls', () => {
   beforeEach(async () => {
     api = native!; root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'large-save-native-'))); target = path.join(root, 'file.txt');
@@ -175,9 +212,55 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
     expect(await call({ op: 'saveStatus', session })).toMatchObject({ state: 'aborted', reason: 'host_restarted' }); expect(await fs.readFile(target)).toEqual(original);
   });
   it('keeps a directory durability failure unknown and reconciles by GET without a replacement retry', async () => {
-    let calls = 0; saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io, syncDirectory: async name => { if (++calls === 1) throw new Error('fixture directory flush'); io.checkDirectorySync(name); } });
-    const session = await begin(); await upload(session); expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'unknown' });
-    const identity = io.rawStat(target).identity; expect(await call({ op: 'saveStatus', session })).toMatchObject({ state: 'committed' });
-    expect(io.rawStat(target).identity).toBe(identity); expect(await fs.readFile(target)).toEqual(draft);
+    let injectedFlush = false, publications = 0, statusPhase = false, recoveryFlushReached = false, recoveryFlushSucceeded = false;
+    let metadataInspected = false, metadataMatches = true, metadataInspectionFailed = false;
+    const originalStat = io.rawStat(target), inspect = io.metadata.inspect.bind(io.metadata), metadata = await inspect(target);
+    const phases = { preparation_reached: false, preparation_completed: false, publication_reached: false, publication_completed: false };
+    let preparationError: ReturnType<typeof nativeErrorCategory> | null = null, publicationError: ReturnType<typeof nativeErrorCategory> | null = null, recoveryFlushError: ReturnType<typeof nativeErrorCategory> | null = null;
+    const prepare = io.preparePublication.bind(io), rename = io.renameChecked.bind(io);
+    io.preparePublication = (...args) => {
+      phases.preparation_reached = true;
+      try { const result = prepare(...args); phases.preparation_completed = true; return result; }
+      catch (error) { preparationError = nativeErrorCategory(error); throw error; }
+    };
+    io.renameChecked = (...args) => {
+      const publication = args[1] === target;
+      if (publication) phases.publication_reached = true;
+      try { rename(...args); if (publication) { publications++; phases.publication_completed = true; } }
+      catch (error) { if (publication) publicationError = nativeErrorCategory(error); throw error; }
+    };
+    io.metadata.inspect = async name => {
+      try {
+        const result = await inspect(name);
+        if (statusPhase && name === target) { metadataInspected = true; metadataMatches &&= result === metadata; }
+        return result;
+      } catch (error) {
+        if (statusPhase && name === target) metadataInspectionFailed = true;
+        throw error;
+      }
+    };
+    saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io, syncDirectory: async name => {
+      if (!injectedFlush) { injectedFlush = true; throw new Error('fixture directory flush'); }
+      recoveryFlushReached = true;
+      try { io.checkDirectorySync(name); recoveryFlushSucceeded = true; }
+      catch (error) { recoveryFlushError = nativeErrorCategory(error); throw error; }
+    } });
+    const session = await begin(); await upload(session);
+    const beforeCommit = io.rawStat(target), parentBeforeCommit = io.rawStat(root);
+    const commit = await call({ op: 'saveCommit', session }), publishedStat = io.rawStat(target);
+    const commitDiagnostics = JSON.stringify({ ...phases, preparationError, publicationError, injectedFlush, published_once: publications === 1,
+      commit_outcome_uncertain: commit.reason === 'commit_outcome_uncertain',
+      changed_before_commit: statChanges(originalStat, beforeCommit), changed_after_commit: statChanges(beforeCommit, publishedStat),
+      parent_changed_during_commit: statChanges(parentBeforeCommit, io.rawStat(root)) });
+    expect(commit, commitDiagnostics).toMatchObject({ state: 'unknown' });
+    expect(publications === 1, commitDiagnostics).toBe(true); expect(injectedFlush, commitDiagnostics).toBe(true);
+    expect(publishedStat.identity !== originalStat.identity, commitDiagnostics).toBe(true);
+    statusPhase = true;
+    const status = await call({ op: 'saveStatus', session }), reconciledStat = io.rawStat(target), savedBytes = await fs.readFile(target);
+    const diagnostics = JSON.stringify({ published_once: publications === 1, injectedFlush, recoveryFlushReached, recoveryFlushSucceeded, recoveryFlushError, metadataInspected, metadataMatches, metadataInspectionFailed,
+      draft_matches: savedBytes.equals(draft), integrity_unconfirmed: status.reason === 'status_integrity_unconfirmed', commit_outcome_uncertain: status.reason === 'commit_outcome_uncertain',
+      changed_after_commit: statChanges(originalStat, publishedStat), changed_during_status: statChanges(publishedStat, reconciledStat) });
+    expect(status, diagnostics).toMatchObject({ state: 'committed' });
+    expect(publications === 1).toBe(true); expect(reconciledStat.identity === publishedStat.identity).toBe(true); expect(savedBytes).toEqual(draft);
   });
 });

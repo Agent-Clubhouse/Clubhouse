@@ -4,6 +4,7 @@
  * normalized events. The SDK transport runs the real Agent SDK, pointed at
  * the fake via pathToClaudeCodeExecutable. No model is ever contacted.
  */
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -86,7 +87,7 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
   afterEach(async () => {
     await transport?.close();
     transport = null;
-    fs.rmSync(tmp, { recursive: true, force: true });
+    removeTestTempDirSync(tmp);
   });
 
   async function start(extra: Partial<ClaudeTransportOptions> = {}): Promise<ClaudeTransport> {

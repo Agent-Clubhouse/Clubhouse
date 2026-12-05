@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
@@ -82,7 +83,7 @@ beforeEach(() => {
 afterEach(async () => {
   await flushAllAgentConfigs();
   clearAgentConfigCache();
-  fs.rmSync(root, { recursive: true, force: true });
+  removeTestTempDirSync(root);
 });
 
 describe('dispose checks against a real repository (no remote)', () => {

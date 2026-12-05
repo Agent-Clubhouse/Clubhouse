@@ -341,6 +341,56 @@ describe('agent-lifecycle', () => {
       expect(system.spawnAgent.mock.calls[0][0]).toMatchObject({ resume: true, sessionId: 'sess-1' });
     });
 
+    it('reports a saved session the runtime could not resume as a new session, with why (#4619)', async () => {
+      mocks.listDurable.mockResolvedValue([{ id: 'target', name: 'boss', lastSessionId: 'sess-old' }]);
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false, freshReason: 'session_not_found' });
+      });
+      const result = parsed(await wakeWiredAgent(request));
+      expect(result).toMatchObject({ status: 'running', resumed: false, runtime: 'chat', notResumedReason: 'session_not_found' });
+      expect(result.terminalFallback).toBeUndefined();
+    });
+
+    it('says when a chat agent fell back to the terminal, and why (#4619)', async () => {
+      mocks.listDurable.mockResolvedValue([{ id: 'target', name: 'boss', lastSessionId: 'sess-1' }]);
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'terminal', resumed: true, terminalFallback: 'Claude Code requires sign-in' });
+      });
+      const result = parsed(await wakeWiredAgent(request));
+      expect(result).toMatchObject({ resumed: true, runtime: 'terminal', terminalFallback: 'Claude Code requires sign-in' });
+      expect(result.notResumedReason).toBeUndefined();
+    });
+
+    it('reports a chat start that failed as start_failed, never running or delivered (#4619 review)', async () => {
+      running = false;
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        params.onOutcome?.({ runtime: 'not_started', resumed: false, notStarted: 'start_failed', failure: "Antigravity chat didn't start: no bridge" });
+      });
+      const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });
+      expect(result.isError).toBe(true);
+      expect(parsed(result)).toMatchObject({ status: 'start_failed', messageDelivered: false, reason: "Antigravity chat didn't start: no bridge" });
+      expect(parsed(result).resumed).toBeUndefined();
+    });
+
+    it('reports a cancelled start as not_started, never running or delivered (#4619 review)', async () => {
+      running = false;
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        params.onOutcome?.({ runtime: 'not_started', resumed: false, notStarted: 'cancelled' });
+      });
+      const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });
+      expect(result.isError).toBeFalsy();
+      expect(parsed(result)).toMatchObject({ status: 'not_started', messageDelivered: false, note: expect.stringContaining('cancelled') });
+    });
+
+    it('reports an agent not running after a start that said nothing (#4619 review)', async () => {
+      running = false;
+      system.spawnAgent.mockImplementationOnce(async () => {});
+      const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });
+      expect(parsed(result)).toMatchObject({ status: 'not_started', messageDelivered: false });
+    });
+
     it('preserves an explicit group-tool fresh-session choice while retaining the final create admission', async () => {
       mocks.listDurable.mockResolvedValue([{ id: 'target', name: 'boss', lastSessionId: 'sess-1' }]);
       await wakeWiredAgent({ ...request, resume: false, admission: () => true });

@@ -96,7 +96,8 @@ export function useRunTranscript(agentId: string, live: boolean): RunTranscript 
     }
 
     const removeListener = window.clubhouse.agent.onHookEvent((id: string, event: AgentHookEvent) => {
-      if (id !== agentId) return;
+      // A screen reading says nothing about the transcript, so it doesn't hold off the poll.
+      if (id !== agentId || event.terminalState) return;
       lastHookAt = Date.now();
       if (event.kind === 'notification' && event.message) {
         notesRef.current.push({ kind: 'text', id: `note:${notesRef.current.length}:${event.timestamp}`, ts: event.timestamp || Date.now(), text: event.message });

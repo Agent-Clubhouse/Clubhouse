@@ -212,6 +212,8 @@ export interface ChatStartFacts {
   resumeTiming?: ChatResumeTiming;
   /** Why a start ended in 'failed' (explicit-failure providers), in the user's words. */
   failure?: string;
+  /** Why a start went to the terminal, in the user's words (#4619). */
+  terminalReason?: string;
 }
 
 interface DriverCheck {
@@ -403,6 +405,7 @@ export async function tryStartChatAgent(
   // explicit, no-fallback failure below applies once a driver exists and its start fails.
   if (candidates.length === 0) {
     if (unavailablePreference) notifyFallback(params.agentId, { level: 'warn', code: 'fallback', message: `Opened in the Terminal view: ${unavailablePreference}${copilotRecoveryHint(provider.id, resolved.driver)}` }, params);
+    facts.terminalReason = unavailablePreference ?? `no chat driver is registered for ${cliLabel(provider.id)}`;
     appLog('core:chat', 'info', 'No chat driver registered for provider; using the terminal', {
       meta: { agentId: params.agentId, provider: provider.id },
     });
@@ -426,6 +429,7 @@ export async function tryStartChatAgent(
     if (chatFailsExplicitly(provider.id)) {
       return chatStartFailed(facts, provider.id, `${cliLabel(provider.id)} wasn't found`);
     }
+    facts.terminalReason = `${cliLabel(provider.id)} wasn't found`;
     return 'terminal';
   }
 
@@ -602,6 +606,7 @@ async function runChatStart(
   if (chatFailsExplicitly(provider.id)) {
     return chatStartFailed(facts, provider.id, skipped.join('; ') || 'the chat session ended before it started');
   }
+  facts.terminalReason = login ? `${cliLabel(provider.id)} requires sign-in` : skipped.join('; ') || 'the chat session ended before it started';
   // The terminal is where the CLI's own login flow works.
   notifyFallback(params.agentId, login
     ? {

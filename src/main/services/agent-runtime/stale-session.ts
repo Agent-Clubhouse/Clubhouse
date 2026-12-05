@@ -34,8 +34,15 @@ export function isSessionNotFound(text: string | undefined | null): boolean {
 /** The last chat start error per agent, for the terminal fallback to read. */
 const chatStartFailures = new Map<string, string>();
 
-/** Record why a chat start failed, so the terminal fallback can tell a dead session from other errors. */
+/**
+ * Record why a chat start failed, so the terminal fallback can tell a dead
+ * session from other errors. A driver that said the session is gone wins over
+ * a later driver's vaguer error (#4619): the stream-json fallback reports only
+ * "claude exited (code 1)" for the same dead id, and losing the first answer
+ * sent the wake to a terminal resume of a session that doesn't exist.
+ */
 export function noteChatStartFailure(agentId: string, error: string): void {
+  if (isSessionNotFound(chatStartFailures.get(agentId)) && !isSessionNotFound(error)) return;
   chatStartFailures.set(agentId, error);
 }
 

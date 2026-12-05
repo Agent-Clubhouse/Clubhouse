@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HandoffByHandApproval } from './handoff-by-hand';
 import type { Grant } from '../../shared/agent-grants';
 const state = vi.hoisted(() => ({
-  prepared: { settings: { access: 'ask' }, setup: { blocks: ['identity'], skills: [], mcps: ['clubhouse'] } },
-  template: 'helper-template', projectCurrent: true, rootIno: 1, prepare: vi.fn(), build: vi.fn(), bootstrap: vi.fn(),
+  prepared: { settings: { access: 'ask' }, setup: { blocks: ['identity'], skills: [] as string[], mcps: ['clubhouse'] } },
+  template: 'helper-template', projectCurrent: true, rootDev: 1n, rootIno: 1n, prepare: vi.fn(), build: vi.fn(), bootstrap: vi.fn(),
 }));
-vi.mock('node:fs', () => ({ realpathSync: (p: string) => p, statSync: () => ({ isDirectory: () => true, dev: 1, ino: state.rootIno }) }));
+vi.mock('node:fs', () => ({ realpathSync: (p: string) => p, statSync: (_path: string, options?: { bigint?: boolean }) => ({ isDirectory: () => true,
+  dev: options?.bigint ? state.rootDev : Number(state.rootDev), ino: options?.bigint ? state.rootIno : Number(state.rootIno) }) }));
 vi.mock('./read-only-agent-target-witness', () => ({ captureReadOnlyProjectWitness: () => ({ current: () => state.projectCurrent }) }));
 vi.mock('./managed-agents/agents', () => ({ prepareManagedAgentCreation: state.prepare, createManagedAgent: state.build }));
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({ defaultHelperTemplateId: async () => state.template }) }));
@@ -19,7 +20,7 @@ const context = () => ({ agentId: 'sleeping-dispatcher', projectPath: '/dispatch
   caller: { kind: 'agent' as const, agentId: 'sleeping-dispatcher', projectPath: '/dispatcher', access: 'ask' as const },
   grants: [grant('agent.create'), grant('agent.grant'), grant('connection.bootstrap')], intent: { id: 'handoff', accept: true }, current: vi.fn(), approve: vi.fn<HandoffByHandApproval>(async () => true) });
 beforeEach(() => {
-  vi.clearAllMocks(); state.template = 'helper-template'; state.projectCurrent = true; state.rootIno = 1;
+  vi.clearAllMocks(); state.template = 'helper-template'; state.projectCurrent = true; state.rootDev = state.rootIno = 1n;
   state.prepared = { settings: { access: 'ask' }, setup: { blocks: ['identity'], skills: [], mcps: ['clubhouse'] } };
   state.prepare.mockImplementation(async (_p, _input, checkAccess) => { checkAccess?.(state.prepared.settings.access); return structuredClone(state.prepared); });
   state.build.mockResolvedValue({ id: 'new-helper' });
@@ -32,6 +33,18 @@ beforeEach(() => {
   });
 });
 describe('receiving-helper creation by the paired human', () => {
+  describe.each(['rootDev', 'rootIno'] as const)('synthetic high-bit %s', field => {
+    it.each([false, true])('keeps unchanged evidence and refuses changed evidence after approval (changed=%s)', async changed => {
+      state.rootDev = state.rootIno = 2n ** 60n;
+      const c = context(), grants = structuredClone(c.grants), prepared = structuredClone(state.prepared);
+      c.approve.mockImplementation(async () => { if (changed) state[field]++; return true; });
+      const result = createReceivingHelperByHand(c, project, 'fixture');
+      if (changed) await expect(result).rejects.toThrow('Receiving project changed');
+      else { const created = await result; expect(created).toMatchObject({ agentId: 'new-helper' }); expect(() => JSON.stringify(created)).not.toThrow(); }
+      expect(state.build).toHaveBeenCalledTimes(changed ? 0 : 1);
+      expect(c.grants).toEqual(grants); expect(state.prepared).toEqual(prepared);
+    });
+  });
   it('requires exact managed creation/grant/bootstrap approval with effective settings before any build', async () => {
     const c = context();
     expect(await createReceivingHelperByHand(c, project, 'handoff-1')).toEqual({ agentId: 'new-helper', machine: 'local' });

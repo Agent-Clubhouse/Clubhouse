@@ -9,6 +9,25 @@ import * as path from 'path';
 import { replaceFile } from './settings-store';
 import type { SettingsCommitPrecondition } from './settings-store';
 
+/** A write for an answer that no longer holds (its pairing ended or was replaced): nothing was written. */
+export class StaleAnswerError extends Error {
+  constructor() { super('The answer this change came from no longer holds. Nothing was changed.'); }
+}
+
+/**
+ * `inner`, and also `current`, checked again right before the file is replaced (after every wait),
+ * so a write for an answer that no longer holds leaves the saved file exactly as it was.
+ */
+export function whileCurrent(current: (() => boolean) | undefined, inner?: SettingsCommitPrecondition): SettingsCommitPrecondition | undefined {
+  if (!current) return inner;
+  const stale = () => { if (!current()) throw new StaleAnswerError(); };
+  return {
+    prepare: async () => { await inner?.prepare(); stale(); },
+    check: () => { inner?.check(); stale(); },
+    ...(inner?.atomicCommitted && { atomicCommitted: (body: string) => inner.atomicCommitted!(body) }),
+  };
+}
+
 export async function readJsonFile<T>(file: string, fallback: () => T, validate: (value: unknown) => T): Promise<T> {
   let raw: string;
   try {

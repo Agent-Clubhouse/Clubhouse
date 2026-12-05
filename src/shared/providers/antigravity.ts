@@ -47,6 +47,11 @@ export const ANTIGRAVITY_GLOBAL_PATHS = {
   skills: ['.gemini/config/skills', '.gemini/antigravity-cli/skills', '.gemini/skills'],
 } as const;
 
+/** Whether Clubhouse writes hooks on this platform. Google documents no hook shell for Windows (#3802). */
+export function antigravityHooksSupported(platform: NodeJS.Platform = process.platform): boolean {
+  return platform !== 'win32';
+}
+
 /** The reserved MCP server name for the Clubhouse bridge. */
 export const ANTIGRAVITY_BRIDGE_SERVER_NAME = 'clubhouse';
 

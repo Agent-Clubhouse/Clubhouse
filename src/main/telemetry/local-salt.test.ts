@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -9,7 +10,7 @@ vi.mock('electron', () => ({ app: { getPath: () => dir.path } }));
 import { adoptIdentity, deleteLocalSalt, localSalt, peekLocalSalt } from './local-salt';
 
 beforeEach(() => { dir.path = fs.mkdtempSync(path.join(os.tmpdir(), 'local-salt-')); });
-afterEach(() => { fs.rmSync(dir.path, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(dir.path); });
 
 describe('local record salt (#2920)', () => {
   it('is made once, kept from run to run, holds no install id, and is private to the user', () => {

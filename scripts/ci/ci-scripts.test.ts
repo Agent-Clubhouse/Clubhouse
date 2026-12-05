@@ -72,6 +72,12 @@ describe('classify-changes', () => {
     expect(run(diff({ 'e2e/stable-state-seeds.mjs': ['+x'] }))).toMatchObject({ e2e: true });
   });
 
+  it('a native-module test change runs the build job, where those tests run', () => {
+    expect(run(diff({ 'src/main/services/annex-staged-file-saves.windows-native.test.ts': ['+x'] }))).toMatchObject({ e2e: true });
+    expect(run(diff({ 'src/main/services/annex-staged-file-saves.linux-native.test.ts': ['+x'] }))).toMatchObject({ e2e: true });
+    expect(run(diff({ 'src/main/services/annex-staged-file-saves.test.ts': ['+x'] }))).toMatchObject({ e2e: false });
+  });
+
   it('an ordinary source change gets E2E but not the macOS build', () => {
     expect(run(diff({ 'src/main/services/agent-config.ts': ['+const a = 1;'] })))
       .toEqual({ docsOnly: false, e2e: true, macosBuild: false });

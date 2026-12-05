@@ -1143,6 +1143,17 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
       expect(takeChatStartFailure('rf')).toBeUndefined();
     });
 
+    it('keeps the first driver\'s "no such session" when a later driver fails vaguely (#4619)', async () => {
+      const { sdk, stream } = drivers();
+      sdk.start = async () => { throw new Error('Claude Code returned an error result: No conversation found with session ID: stale'); };
+      stream.start = async () => { throw new Error('claude exited (code 1, signal null)'); };
+      const facts: ChatStartFacts = { attempts: [] };
+      expect(await tryStartChatAgent({ ...params, agentId: 'rv', mission: undefined, resume: true, sessionId: 'stale' }, provider, undefined, null, undefined, facts)).toBe('terminal');
+      expect(takeChatStartFailure('rv')).toMatch(/No conversation found with session ID: stale/);
+      // The reason the terminal start reports to its caller.
+      expect(facts.terminalReason).toMatch(/Claude Code \(Agent SDK\) failed to start: .*No conversation found.*; Claude Code \(stream-json\) failed to start: claude exited/);
+    });
+
     it('treats an auth error at session start as a login, not a broken driver', async () => {
       const { sdk, stream } = drivers();
       let sdkStarts = 0;
@@ -1197,13 +1208,14 @@ describe('chat start facts for telemetry (#2304)', () => {
   it('records no driver and a missing binary as reasons, with no attempts', async () => {
     const none = facts();
     expect(await tryStartChatAgent(params, provider, undefined, null, undefined, none)).toBe('terminal');
-    expect(none).toEqual({ attempts: [], reason: 'no_driver' });
+    expect(none).toEqual({ attempts: [], reason: 'no_driver', terminalReason: 'no chat driver is registered for Claude Code' });
 
     registerChatDriver(new FakeChatDriver('claude_agent_sdk'));
     const missing = { ...provider, getBinaryPath: () => { throw new Error('claude not found at /secret/path'); } } as unknown as OrchestratorProvider;
     const f = facts();
     expect(await tryStartChatAgent(params, missing, undefined, null, undefined, f)).toBe('terminal');
-    expect(f).toEqual({ attempts: [], reason: 'binary_missing', preferredDriver: 'claude_agent_sdk' });
+    // The reason a caller is told never carries the lookup's path.
+    expect(f).toEqual({ attempts: [], reason: 'binary_missing', preferredDriver: 'claude_agent_sdk', terminalReason: 'Claude Code wasn\'t found' });
 
     const noLookup = facts();
     const { getBinaryPath: _unused, ...rest } = provider as unknown as Record<string, unknown>;

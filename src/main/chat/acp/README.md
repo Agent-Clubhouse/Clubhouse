@@ -118,11 +118,41 @@ A provider driver built on this layer isn't registered until these are done:
    A steer written to such an agent is reported `'steer'` once written,
    though it's never read. POSIX runs locally; native Windows evidence needs
    a hosted windows-latest run, and the gate stays open until it passes.
-3. Open: a caller contract for changing effort when the agent offers no
-   model choice. `setModel` refuses any model id there, and current callers
-   (the composer's effort menu, Annex) always pass a model id, so effort
-   can't be changed for such an agent. The approved design is in
-   `../antigravity/GATE-effort.md`.
+3. The effort-only caller contract is implemented: when there is no model
+   choice, the composer and Annex can use `setEffort` instead of inventing a
+   model id for `setModel`. Deterministic proof is listed in
+   `../antigravity/GATE-effort.md`; that no-model case remains fixture evidence,
+   not a claim about every real account.
+
+### Antigravity 1.5.25: token-free model and effort check (2026-12-05)
+
+A real signed-in `agy acp` process received `initialize` and `session/new`,
+with an empty MCP list. No `session/prompt` was sent.
+
+- The session advertised one model through `configOptions`, and four through
+  the older public `models.availableModels` field. Re-selecting the advertised
+  config model with `session/set_config_option` returned that current value.
+- Selecting a different, actually offered legacy model with public
+  `session/set_model` was acknowledged. Public `session/load` readback confirmed
+  the requested `models.currentModelId`; no model id was guessed. Restoring the
+  original model was acknowledged.
+- `thought_level` offered `low`, `medium`, `high`, and `xhigh` for this model.
+  A different offered effort was acknowledged and confirmed in the returned
+  config options, then restored. The final original-effort restore was also
+  acknowledged. This account did offer a model option, so it does not reproduce
+  the model-option-absent case above.
+- `agy --help` on the same 1.5.25 binary lists `--effort` and
+  `low|medium|high|xhigh|max`. That flag's helper launch wiring is separate;
+  a model need not offer every global effort value.
+
+Client limit and #4634 follow-up: the current neutral driver consumes model
+choices from `configOptions` only. Its picker therefore remains limited to the
+one config choice in this check; successful legacy protocol selection does not
+mean all four choices are exposed in Clubhouse. The pinned stable ACP 2.12
+schema omits the older model field/method. Adding a legacy compatibility path
+needs explicit protocol types, choice/current-state reconciliation and selection
+confirmation without replaying or fabricating chat events. Existing Claude and
+Codex pickers are unchanged.
 
 ## Not covered
 

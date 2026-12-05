@@ -1,3 +1,4 @@
+import { sameExactFileIdentity } from '../../util/exact-file-identity';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
 /**
  * Antigravity managed instructions (#3792). Antigravity reads the worktree's
@@ -102,7 +103,7 @@ function blockFor(instructions: string): Buffer {
 async function readOwnFile(file: string): Promise<{ bytes: Buffer; mode: number } | null> {
   let st;
   try {
-    st = await fsp.lstat(file);
+    st = await fsp.lstat(file, { bigint: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
@@ -125,9 +126,9 @@ async function readOwnFile(file: string): Promise<{ bytes: Buffer; mode: number 
     throw err;
   }
   try {
-    const opened = await handle.stat();
-    if (!opened.isFile() || opened.dev !== st.dev || opened.ino !== st.ino) throw unsafe();
-    return { bytes: await handle.readFile(), mode: st.mode & 0o777 };
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || !sameExactFileIdentity(opened, st)) throw unsafe();
+    return { bytes: await handle.readFile(), mode: Number(st.mode & 0o777n) };
   } finally {
     await handle.close();
   }

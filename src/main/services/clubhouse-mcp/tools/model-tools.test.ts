@@ -190,3 +190,12 @@ it('discovers exact model Context choices separately from saved/requested/runtim
   expect(p.getContextWindowOptions).toHaveBeenCalledWith('claude-haiku-5-5', { refresh: true });
   delete p.getContextWindowOptions;
 });
+
+it('reports Antigravity context selection as unsupported for every exact catalogue variant', async () => {
+  providers.push(fakeProvider('antigravity-cli', 'Antigravity CLI', { source: 'live', via: 'command', fetchedAt: 0,
+    models: [{ id: 'gemini-test-high', label: 'Gemini Test (High)' }] }));
+  const body = parse(await callTool('orch', 'list_models', { provider: 'antigravity-cli' }) as never);
+  expect(body.providers[0].models[0]).toMatchObject({ id: 'gemini-test-high', contextWindow: { options: {
+    configurable: false, state: 'unsupported', reason: 'Context-window selection is not supported by Antigravity CLI.',
+  } } });
+});

@@ -1,6 +1,7 @@
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority } from '../services/remote-management-authority';
 import { constants } from 'fs';
 import { replaceInstructionFileIfUnchanged } from './instruction-file-replace';
+import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { createInstructionsExclusively, captureInstructionParents } from './instruction-file-create';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
@@ -25,7 +26,7 @@ import { getShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import type { ModelProbeContext } from './model-probes';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
-import type { ContextWindowOptions } from '../../shared/context-window';
+import { unsupportedContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import { appLog } from '../services/log-service';
 import { captureInstructionDisplayWitness } from '../services/instruction-display-witness';
 
@@ -178,12 +179,12 @@ export abstract class BaseProvider implements OrchestratorProvider {
       const parent = await fsp.realpath(path.dirname(filePath));
       const relative = path.relative(root, parent);
       if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('instructions_outside_worktree');
-      const before = await fsp.lstat(filePath);
+      const before = await fsp.lstat(filePath, { bigint: true });
       observed = true;
-      if (!before.isFile() || before.isSymbolicLink() || before.size > 2 * 1024 * 1024) throw new Error('instructions_unreadable');
+      if (!before.isFile() || before.isSymbolicLink() || before.size > BigInt(2 * 1024 * 1024)) throw new Error('instructions_unreadable');
       file = await fsp.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      const opened = await file.stat();
-      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > 2 * 1024 * 1024) throw new Error('instructions_changed');
+      const opened = await file.stat({ bigint: true });
+      if (!opened.isFile() || !sameExactFileIdentity(opened, before) || opened.size > BigInt(2 * 1024 * 1024)) throw new Error('instructions_changed');
       const buffer = Buffer.alloc(2 * 1024 * 1024 + 1);
       let bytesRead = 0;
       while (bytesRead < buffer.length) {
@@ -192,8 +193,8 @@ export abstract class BaseProvider implements OrchestratorProvider {
         bytesRead += read.bytesRead;
       }
       if (bytesRead > 2 * 1024 * 1024) throw new Error('instructions_too_large');
-      const after = await file.stat();
-      if (after.size !== bytesRead || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs) throw new Error('instructions_changed');
+      const after = await file.stat({ bigint: true });
+      if (!sameExactFileIdentity(after, opened) || after.size !== BigInt(bytesRead) || after.size !== opened.size || after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs) throw new Error('instructions_changed');
       return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, bytesRead));
     } catch (err) {
       if (!observed && (err as NodeJS.ErrnoException).code === 'ENOENT') return '';
@@ -265,7 +266,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
 
   /** No context setting unless the provider has one (#2660). */
   async getContextWindowOptions(_model: string | undefined, _opts?: ListModelsOptions): Promise<ContextWindowOptions> {
-    return { configurable: false, state: 'unsupported', label: 'Context', reason: `${this.displayName} has no context setting.` };
+    return unsupportedContextWindowOptions(this.displayName);
   }
 
   /**

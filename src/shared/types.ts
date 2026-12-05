@@ -92,6 +92,12 @@ export interface AgentSleepInfo {
   idleMinutes?: number;
   by?: string;
   exitCode?: number;
+  /**
+   * Set on 'crashed' when the CLI exited before it ever started (#4619): it
+   * never connected to Clubhouse. `trust_prompt` when its last screen was its
+   * own folder trust question, which only the person can answer in the CLI.
+   */
+  startFailure?: 'trust_prompt' | 'exited_before_ready';
 }
 
 export interface Agent extends ExecutionPolicy {
@@ -1870,6 +1876,8 @@ export type QuickAgentOwner =
 export interface AgentHookEvent {
   /** Host-observed terminal prompt; no answer path. Older peers ignore it. */
   terminalPrompt?: TerminalPrompt;
+  /** Read by the host from the screen of a CLI without hooks; not a hook. Older peers ignore it. */
+  terminalState?: 'idle' | 'working';
   kind: HookEventKind;
   outcome?: TurnOutcome;
   toolName?: string;

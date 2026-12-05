@@ -9,10 +9,11 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import * as path from 'path';
 import { mkdirSync } from 'fs';
 import { app } from 'electron';
-import type { OrchestratorConventions } from '../orchestrators';
+import type { OrchestratorConventions, SpawnOpts, HeadlessOpts } from '../orchestrators';
+import { antigravityAccessArgs, antigravityStartLevel } from '../orchestrators/antigravity/access';
 import { IPC } from '../../shared/ipc-channels';
 import type { FreeAgentPermissionMode } from '../../shared/types';
-import { resolveHelperAccess, type AgentLaunchAccess } from '../../shared/orchestration-policy';
+import { launchAccessFor, resolveHelperAccess, type AgentLaunchAccess } from '../../shared/orchestration-policy';
 
 // Mock config-pipeline
 const mockSnapshotFile = vi.fn();
@@ -243,6 +244,7 @@ const mockProvider = {
   shortName: 'CC',
   checkAvailability: vi.fn(() => Promise.resolve({ available: true })),
   buildSpawnCommand: vi.fn(() => Promise.resolve({ binary: '/usr/local/bin/claude', args: ['--model', 'opus'] })),
+  buildHeadlessCommand: vi.fn(async (opts: HeadlessOpts) => ({ binary: '/test/claude', args: ['-p', opts.mission ?? ''] })),
   getExitCommand: vi.fn(() => '/exit\r'),
   writeHooksConfig: vi.fn(() => Promise.resolve()),
   parseHookEvent: vi.fn(),
@@ -302,9 +304,14 @@ const mockAntigravityProvider = {
   id: 'antigravity-cli',
   displayName: 'Antigravity CLI',
   shortName: 'AG',
+  buildHeadlessCommand: vi.fn(async (opts: HeadlessOpts) => {
+    if (opts.requiresClubhouseTools !== false) throw new Error("Clubhouse tools aren't confirmed in Antigravity headless runs.");
+    return { binary: '/test/agy', args: ['-p', opts.mission ?? ''], processGroup: true, requireSuccessfulResult: true };
+  }),
+  buildSpawnCommand: vi.fn(async (opts: SpawnOpts) => ({ binary: '/test/agy', args: antigravityAccessArgs(antigravityStartLevel(opts)) })),
   conventions: { ...mockClaudeConventions, configDir: '.agents', localInstructionsFile: 'AGENTS.md', mcpConfigFile: '.agents/mcp_config.json' },
   getCapabilities: vi.fn(() => ({
-    headless: false, structuredOutput: false, hooks: false,
+    headless: false, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only' as const, structuredOutput: false, hooks: false,
     sessionResume: false, permissions: true,
   })),
 };
@@ -425,6 +432,53 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
     process.env.USERPROFILE = savedEnv.USERPROFILE;
     fsp.rmSync(home, { recursive: true, force: true });
     untrackAgent('agent-1');
+  });
+
+  it('refuses an agy parent-dependent headless start even if a caller tries to opt out', async () => {
+    mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: true, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+    try {
+      await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'quick', orchestrator: 'antigravity-cli', access: 'full_access', parentAgentId: 'parent', mission: 'Inert', headless: true, requiresClubhouseTools: false, quickOwner: { kind: 'action', actionId: 'review' }, chain: ['review'] })).rejects.toThrow("Clubhouse tools aren't confirmed");
+      expect(mockHeadlessSpawn).not.toHaveBeenCalled();
+      expect(mockPtySpawn).not.toHaveBeenCalled();
+    } finally {
+      mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: false, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+    }
+  });
+
+  it.each(['antigravity-cli', 'claude-code'])('headless quick callers select native persistence only for agy (%s)', async (orchestrator) => {
+    mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: true, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+    mockMcpWaitReady.mockResolvedValue(23456);
+    try {
+      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'quick', orchestrator, access: 'full_access', mission: 'Inert action', headless: true, requiresClubhouseTools: false, quickOwner: { kind: 'action', actionId: 'review' }, chain: ['review'] });
+      const build = orchestrator === 'antigravity-cli' ? mockAntigravityProvider.buildHeadlessCommand : mockProvider.buildHeadlessCommand;
+      expect(build).toHaveBeenCalledWith(expect.objectContaining({ noSessionPersistence: orchestrator !== 'antigravity-cli', access: 'full_access' }));
+      expect(mockHeadlessSpawn).toHaveBeenCalledTimes(1);
+      if (orchestrator === 'antigravity-cli') expect(mockHeadlessSpawn.mock.calls[0][11]).toMatchObject({ processGroup: true, requireSuccessfulResult: true });
+      expect(mockPtySpawn).not.toHaveBeenCalled();
+    } finally {
+      mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: false, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+    }
+  });
+
+  it.each([
+    ['plan', ['--mode', 'plan']],
+    ['ask', ['--settings', '{"agentMode":""}']],
+    ['auto_edit', ['--mode', 'accept-edits']],
+    ['full_access', ['--settings', '{"agentMode":""}', '--dangerously-skip-permissions']],
+  ] as const)('preserves a helper at %s through the terminal launch', async (access, expectedArgs) => {
+    orchestratorLive = { ...launchAccessFor('bypass'), access: 'full_access' };
+    mockGetDurableConfig.mockReturnValue({ id: 'agent-1', parentAgentId: 'parent', requestedAccess: access } as never);
+    mockMcpWaitReady.mockResolvedValue(23456);
+    try {
+      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'durable', orchestrator: 'antigravity-cli', access });
+      expect(mockAntigravityProvider.buildSpawnCommand).toHaveBeenCalledWith(expect.objectContaining({ access }));
+      expect(mockPtySpawn.mock.calls[0][3]).toEqual(expectedArgs);
+    } finally {
+      mockGetDurableConfig.mockReturnValue(null);
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+      orchestratorLive = undefined;
+    }
   });
 
   it('a project server named clubhouse refuses before anything is written or spawned', async () => {

@@ -11,7 +11,7 @@ An orchestrator agent is a different thing. It's an agent that starts and manage
 | **Claude Code** | Anthropic's CLI for Claude. Most complete Clubhouse integration. | Stable |
 | **GitHub Copilot CLI** | GitHub Copilot's CLI. Best for GitHub-centric workflows. | Beta |
 | **Codex CLI** | OpenAI's Codex CLI. Its own sandbox and approval settings. | Beta |
-| **Antigravity CLI** | Google's `agy` CLI. Chat and terminal, no headless mode. See **Antigravity CLI**. | Experimental |
+| **Antigravity CLI** | Google's `agy` CLI. Chat, terminal and Full access headless runs. See **Antigravity CLI**. | Experimental |
 
 ## Setup
 
@@ -41,7 +41,7 @@ While **Rich chat content** is on, paired phones (Clubhouse Go) can read any fil
 
 | Capability | Claude Code | Copilot CLI | Codex CLI | Antigravity CLI |
 |-----------|:-----------:|:-----------:|:---------:|:---------------:|
-| Headless mode | Yes | Yes | Yes | No (not offered; see **Antigravity CLI**) |
+| Headless mode | Yes | Yes | Yes | Yes (Full access, without Clubhouse tools; see **Antigravity CLI**) |
 | Structured output | Yes | Yes | Yes | No |
 | Hooks | Yes | Yes | Yes | Yes on macOS and Linux, no on Windows |
 | Session resume | Yes | Yes | Yes (resume by id when Clubhouse knows it, else `--last`, the most recent) | Yes (by hook-reported id, else most recent in folder) |

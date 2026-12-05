@@ -30,7 +30,7 @@ import { agentRegistry } from '../../agent-registry';
 import { getAgentRuntime } from '../../agent-runtime';
 import { chatEventsToText } from '../../agent-runtime/chat-text';
 import { readChatTranscript, transcriptExists } from '../../agent-runtime/chat-transcript';
-import { getGitInfo } from '../../git-service';
+import { readWorkTreeBranch } from '../../git-service';
 import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
 import * as ptyManager from '../../pty-manager';
 import { resolveOrchestrationPolicies } from '../../orchestration-policy';
@@ -74,11 +74,16 @@ async function connectedAgents(project: Project, includeUnconnected = false): Pr
   });
 }
 
-async function currentBranch(agent: DurableAgentConfig, projectPath: string): Promise<string | null> {
+/** One list_agents call's branch reads by folder, so agents sharing one cost one git process. */
+type BranchReads = Map<string, Promise<string | null>>;
+
+async function currentBranch(agent: DurableAgentConfig, projectPath: string, reads: BranchReads): Promise<string | null> {
+  const folder = agent.worktreePath || projectPath;
   try {
-    const git = await getGitInfo(agent.worktreePath || projectPath);
-    if (git.statusError) return agent.branch ?? null;
-    return git.hasGit ? git.branch || agent.branch || null : null;
+    let read = reads.get(folder);
+    if (!read) reads.set(folder, read = readWorkTreeBranch(folder));
+    const branch = await read;
+    return branch === null ? null : branch || agent.branch || null;
   } catch {
     // telemetry-exempt: the agent is listed without a branch
     return agent.branch ?? null;
@@ -102,11 +107,12 @@ async function describeAgent(
   project: Project,
   { agent, orchestrates, connectedToDispatcher }: ConnectedAgent,
   projects: readonly Project[],
-  callerId: string,
+  callerTargets: ReadonlySet<string>,
+  branchReads: BranchReads,
 ): Promise<Record<string, unknown>> {
   const [helpers, branch, card] = await Promise.all([
     listHelpersEverywhere(project.path, agent.id),
-    currentBranch(agent, project.path),
+    currentBranch(agent, project.path, branchReads),
     cardOf(agent.id),
   ]);
   const helperRows = await Promise.all(helpers.map(async ({ projectPath, config }) => ({
@@ -121,7 +127,7 @@ async function describeAgent(
     project: { name: projectName(project), path: project.path },
     status: helperStatus(agent).status,
     orchestrates,
-    connected_to_dispatcher: connectedToDispatcher || bindingManager.getBindingsForAgent(callerId).some((binding) => binding.targetKind === 'agent' && binding.targetId === agent.id),
+    connected_to_dispatcher: connectedToDispatcher || callerTargets.has(agent.id),
     // Running and connected to the MCP bridge: it can be messaged now.
     connected: !!agentRegistry.get(agent.id) && !!getAgentConnection(agent.id),
     branch,
@@ -145,18 +151,40 @@ async function connectedAgentsOrNone(project: Project, toolName: string, include
 
 export { remoteSnapshotFreshness } from './remote-snapshots';
 
+/** list_agents describes at most this many agents at once, which also bounds its git processes. */
+const LIST_AGENTS_CONCURRENCY = 4;
+
+/** Map with at most `limit` calls running; results keep the input order. */
+async function mapBounded<T, R>(items: readonly T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await map(items[index]);
+    }
+  }));
+  return results;
+}
+
 async function listAgents(callerId: string): Promise<McpToolResult> {
   const projects = await projectStore.list();
-  const rows: Record<string, unknown>[] = [];
+  const durable: Array<{ project: Project; connected: ConnectedAgent }> = [];
   for (const project of projects) {
-    for (const agent of await connectedAgentsOrNone(project, 'list_agents', true)) rows.push(await describeAgent(project, agent, projects, callerId));
+    for (const connected of await connectedAgentsOrNone(project, 'list_agents', true)) durable.push({ project, connected });
   }
+  // The agents the caller is wired to, read once for every row.
+  const callerTargets = new Set(bindingManager.getBindingsForAgent(callerId)
+    .filter((binding) => binding.targetKind === 'agent').map((binding) => binding.targetId));
+  const branchReads: BranchReads = new Map();
+  const rows = await mapBounded(durable, LIST_AGENTS_CONCURRENCY,
+    ({ project, connected }) => describeAgent(project, connected, projects, callerTargets, branchReads));
   for (const [id, registration] of agentRegistry.getAllRegistrations()) {
     if (mcpCallerKind(id) !== 'quick' || rows.some((row) => row.id === id)) continue;
     rows.push({ id, name: id, kind: 'quick', project: { path: registration.projectPath },
       status: helperStatus({ id } as DurableAgentConfig).status,
       connected: !!getAgentConnection(id),
-      connected_to_dispatcher: bindingManager.getBindingsForAgent(callerId).some((binding) => binding.targetKind === 'agent' && binding.targetId === id),
+      connected_to_dispatcher: callerTargets.has(id),
     });
   }
   const remoteSources: Record<string, unknown>[] = [];
@@ -173,7 +201,7 @@ async function listAgents(callerId: string): Promise<McpToolResult> {
         if (typeof agent.id !== 'string' || agent.disposedAt) continue;
         rows.push({
           id: `${agent.id}@${satellite.fingerprint}`,
-          connected_to_dispatcher: bindingManager.getBindingsForAgent(callerId).some((binding) => binding.targetKind === 'agent' && binding.targetId === `${agent.id}@${satellite.fingerprint}`),
+          connected_to_dispatcher: callerTargets.has(`${agent.id}@${satellite.fingerprint}`),
           name: typeof agent.name === 'string' ? agent.name : agent.id,
           ...(typeof agent.projectId === 'string' && { project_id: agent.projectId }),
           ...(typeof agent.parentAgentId === 'string' && { parent_agent_id: agent.parentAgentId }),

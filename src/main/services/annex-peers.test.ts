@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { flushPeerObservations } from './annex-peer-store';
 import { savedPairingIncarnation } from './annex-pairing-incarnation';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -77,7 +78,7 @@ describe('annex-peers', () => {
 
   afterEach(() => {
     resetForTests();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeTestTempDirSync(tmpDir);
   });
 
   it('retains client metadata only for the authenticated current pin and never changes pairing trust', () => {

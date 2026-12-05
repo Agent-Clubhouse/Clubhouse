@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -62,7 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   setProducingRuntime(null);
   _resetLifecycleForTests();
-  fs.rmSync(userData.dir, { recursive: true, force: true });
+  removeTestTempDirSync(userData.dir);
 });
 
 describe('startup tree', () => {

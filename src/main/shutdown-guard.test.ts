@@ -166,8 +166,8 @@ describe('shutdown coordinator (#2053)', () => {
       plan: () => app.plan({ restore: [task('config_restore', () => restore.promise, 10_000)] }),
       onCleanupError: vi.fn(),
     }).run().then(() => { done = true; });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(app.events).toContain('configs-flushed');
+    // Wait for the flush itself rather than a fixed delay; slow runners took longer than 30ms.
+    await vi.waitFor(() => expect(app.events).toContain('configs-flushed'), { timeout: 5_000 });
     expect(done).toBe(false);
     restore.resolve();
     await run;

@@ -174,6 +174,26 @@ describe('agentStatusSlice – handleHookEvent', () => {
     expect(state.agentDetailedStatus['agent-1']?.toolName).toBe('Write');
   });
 
+  describe('a status read from the screen of a CLI without hooks (#4634)', () => {
+    const waiting = { state: 'waiting_input' as const, kind: 'trust' as const, label: 'Folder trust required in terminal' };
+    const read = (terminalState: 'idle' | 'working') => slice.handleHookEvent('agent-1', { kind: 'notification', terminalState, timestamp: Date.now() });
+
+    it.each([['idle', 'Idle'], ['working', 'Working']] as const)('shows %s, ending a wait for the person', (terminalState, message) => {
+      slice.handleHookEvent('agent-1', { kind: 'notification', terminalPrompt: waiting, timestamp: Date.now() });
+      expect(state.agentDetailedStatus['agent-1']?.state).toBe('waiting_input');
+      read(terminalState);
+      expect(state.agentDetailedStatus['agent-1']).toMatchObject({ state: terminalState, message });
+      expect(state.agentDetailedStatus['agent-1']?.terminalPrompt).toBeUndefined();
+    });
+
+    it('does not wake an agent that stopped', () => {
+      state.agents['agent-1'] = { ...state.agents['agent-1'], status: 'sleeping' };
+      read('idle');
+      expect(state.agents['agent-1'].status).toBe('sleeping');
+      expect(state.agentDetailedStatus['agent-1']).toBeUndefined();
+    });
+  });
+
   it('does not auto-clear needs_permission in clearStaleStatuses', () => {
     const pastTimestamp = Date.now() - 60_000; // 60s ago, well past stale threshold
     slice.handleHookEvent('agent-1', {

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -39,8 +40,8 @@ describe('Claude session helpers (Agent SDK, on-disk JSONL)', () => {
   afterEach(() => {
     if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = previous;
-    fs.rmSync(configDir, { recursive: true, force: true });
-    fs.rmSync(cwd, { recursive: true, force: true });
+    removeTestTempDirSync(configDir);
+    removeTestTempDirSync(cwd);
   });
 
   it('lists sessions for a project directory', async () => {

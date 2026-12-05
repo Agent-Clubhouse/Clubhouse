@@ -145,7 +145,11 @@ jobs:
             MACOS_ON=false
             echo "macOS jobs are paused for this run: they are skipped, not passed. Run Validate manually with 'Run macOS jobs' for a macOS check (docs/ci.md)." >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ "$EVENT" = "workflow_dispatch" ] || [ "$FULL_CI" = "true" ]; then
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$MACOS_INPUT" = "true" ]; then
+            # Manual macOS check: the complete matrix, plus the packaged macOS
+            # build + E2E smoke, the only job that launches the packaged app.
+            out complete=true full=true e2e=true macos_build=true
+          elif [ "$EVENT" = "workflow_dispatch" ] || [ "$FULL_CI" = "true" ]; then
             out complete=true full=true e2e=true macos_build=false
           elif [ "$EVENT" = "schedule" ]; then
             # Daily: everything on Linux/Windows, both macOS jobs (catches
@@ -288,6 +292,10 @@ jobs:
       # Includes the frozen v0.4 plugin-API snapshot.
       - run: npx tsc --noEmit
       - run: npm run typecheck:test-matchers
+      # The tests, held to the errors each file already had (#4508).
+      - run: npm run typecheck:tests
+      # The renderer tests' preload bridge mock must match ClubhouseAPI (#4462).
+      - run: npm run typecheck:test-setup
       # Baseline: 20 marker-bearing test files tracked by #1594.
       - run: npm run check:test-coverage-ratchet
       # The plugin-API compatibility gate, independent of the broader test suite.
@@ -863,7 +871,7 @@ jobs:
   # and the terminal's node-pty spawn helper.
   macos-build:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.macos_build == 'true' && needs.changes.outputs.complete != 'true' && needs.changes.outputs.macos == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.macos_build == 'true' && (needs.changes.outputs.complete != 'true' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.macos == 'true' }}
     name: macOS build + E2E smoke
     runs-on: macos-latest
     timeout-minutes: 30
@@ -982,7 +990,18 @@ jobs:
         run: |
           set -euo pipefail
           failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" -q '.jobs[] | select(.conclusion == "failure") | "- " + .name' || true)
-          body=$(printf 'Validate failed on `%s` (%s) at %s.\n\n%s\n\nRun: %s\n' "$EVENT" "${SHA:0:12}" "$(date -u +%Y-%m-%dT%H:%MZ)" "${failed:-"- (job list unavailable)"}" "$RUN_URL")
+          # Pushes that arrive while a run is pending replace it, so this run can
+          # cover several commits. List them since the last completed push run.
+          range=''
+          if [ "$EVENT" = "push" ]; then
+            prev=$(gh api "repos/$GH_REPO/actions/workflows/validate.yml/runs?branch=main&event=push&status=completed&per_page=20" \
+              -q "[.workflow_runs[] | select(.id != $RUN_ID and (.conclusion == \"success\" or .conclusion == \"failure\"))][0].head_sha // empty" || true)
+            if [ -n "$prev" ] && [ "$prev" != "$SHA" ]; then
+              commits=$(gh api "repos/$GH_REPO/compare/$prev...$SHA" -q '.commits[] | "- " + .sha[0:12] + " " + (.commit.message | split("\n")[0])' || true)
+              [ -n "$commits" ] && range=$(printf '\n\nCommits since the last completed main run (%s):\n%s' "${prev:0:12}" "$commits")
+            fi
+          fi
+          body=$(printf 'Validate failed on `%s` (%s) at %s.\n\n%s%s\n\nRun: %s\n' "$EVENT" "${SHA:0:12}" "$(date -u +%Y-%m-%dT%H:%MZ)" "${failed:-"- (job list unavailable)"}" "$range" "$RUN_URL")
           gh label create ci-main-failure --color B60205 --description "Validate failed on main or the daily run" 2>/dev/null || true
           n=$(gh issue list --state open --label ci-main-failure --limit 1 --json number -q '.[0].number // empty')
           if [ -n "$n" ]; then

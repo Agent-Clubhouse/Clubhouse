@@ -36,7 +36,7 @@ let MAX_BYTES = 32 * 1024 * 1024;
 const ALL = '*';
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 
-export type BindingStore = 'connection' | 'project-link' | 'lead-outbox' | 'delivery' | 'handoff' | 'federation';
+export type BindingStore = 'connection' | 'project-link' | 'lead-outbox' | 'delivery' | 'handoff' | 'federation' | 'group-member' | 'group-copy' | 'group-write';
 
 interface Ledger {
   version: 1;
@@ -206,7 +206,7 @@ export function remotePeers(machines: Iterable<string | undefined>): string[] {
  * record store's own update, before it saves: if this can't be written, the
  * update fails and the record is not created.
  */
-export function bindCreatedRecords(store: BindingStore, created: ReadonlyArray<{ key: string; peers: readonly string[] }>): void {
+export function bindCreatedRecords(store: BindingStore, created: ReadonlyArray<{ key: string; peers: readonly string[] }>, options: { keepExisting?: boolean } = {}): void {
   if (!host || created.length === 0 || created.every((record) => record.peers.length === 0)) return;
   const current = writable();
   const bindings = { ...current.bindings };
@@ -214,13 +214,21 @@ export function bindCreatedRecords(store: BindingStore, created: ReadonlyArray<{
   for (const record of created) for (const peer of record.peers) {
     const value = currentIncarnation(peer) ?? UNBOUND;
     const key = entryKey(store, record.key, peer);
-    if (bindings[key] === value) continue;
+    // `keepExisting`: a record added again keeps the binding it had, so re-adding never turns it back on.
+    if (bindings[key] === value || options.keepExisting && bindings[key] !== undefined) continue;
     bindings[key] = value; changed = true;
   }
   if (changed) write({ ...current, bindings });
 }
 
 export type BindingState = 'active' | 'inactive';
+
+/** Whether the ledger holds a binding for the record with every named peer, active or not. Unreadable reads as bound. */
+export function recordBound(store: BindingStore, key: string, peers: readonly string[]): boolean {
+  if (!host) return false;
+  const current = read();
+  return current === 'unreadable' || peers.every((peer) => current.bindings[entryKey(store, key, peer)] !== undefined);
+}
 
 /** Whether a record may act for that peer now. */
 export function bindingState(store: BindingStore, key: string, peer: string): BindingState {
@@ -276,6 +284,25 @@ export function rebindRecord(store: BindingStore, key: string, peers: readonly s
     bindings[entryKey(store, key, peer)] = value;
   }
   write({ ...current, bindings });
+}
+
+/**
+ * Switch records off without deleting them, for a computer that left in a way that
+ * doesn't end the pairing (it left the network but stays paired). Only a person's
+ * {@link rebindRecord} turns them on again.
+ */
+export function switchOffRecords(store: BindingStore, records: ReadonlyArray<{ key: string; peers: readonly string[] }>, options: { keepExisting?: boolean } = {}): void {
+  if (!host || records.length === 0) return;
+  const current = writable();
+  const bindings = { ...current.bindings };
+  let changed = false;
+  for (const record of records) for (const peer of record.peers) {
+    const key = entryKey(store, record.key, peer);
+    // `keepExisting`: an existing binding is evidence of the pairing it was made under; keep it.
+    if (bindings[key] === UNBOUND || options.keepExisting && bindings[key] !== undefined) continue;
+    bindings[key] = UNBOUND; changed = true;
+  }
+  if (changed) write({ ...current, bindings });
 }
 
 export interface EndedPairing { fingerprint: string; incarnation: string }

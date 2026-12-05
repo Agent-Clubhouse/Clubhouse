@@ -65,6 +65,7 @@ npm run test:unit        # Main + shared unit tests
 npm run test:components  # React component tests (jsdom)
 npm run test:e2e         # Playwright E2E tests (requires packaged app)
 npm run typecheck        # TypeScript type checking
+npm run typecheck:tests  # Tests too, against the baseline of known errors (docs/ci.md)
 npm run lint             # ESLint
 npm run validate         # Full pipeline: typecheck → test → make → e2e
 ```

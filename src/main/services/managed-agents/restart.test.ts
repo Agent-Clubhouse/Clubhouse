@@ -177,6 +177,34 @@ describe('restartManagedAgent', () => {
     expect(spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'worker', resume: false }));
   });
 
+  /** Authorization whose refresh after the stop runs `atStart`: the last step before the start fence. */
+  const authorizeThen = (atStart: () => void) => {
+    let calls = 0;
+    return async () => {
+      const call = ++calls;
+      return Object.assign(() => {}, { refresh: async () => { if (call === 2) atStart(); } });
+    };
+  };
+
+  it('a cache reload of the same saved config between the stop and the start is not a change (#4619)', async () => {
+    add('reload', true);
+    // In-memory only shape: a key holding undefined, which agents.json can't store.
+    state.agents.get('reload')!.model = undefined;
+    state.running.add('reload');
+    // The agents.json watcher dropped the cache; the fence's read comes from disk.
+    const authorize = authorizeThen(() => state.agents.set('reload', JSON.parse(JSON.stringify(state.agents.get('reload')))));
+    await expect(restartManagedAgent('/p', 'reload', { fresh: true, authorize })).resolves.toMatchObject({ resumed: false });
+    expect(spawnAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('a real config change between the stop and the start still refuses the start', async () => {
+    add('changed', true);
+    state.running.add('changed');
+    const authorize = authorizeThen(() => state.agents.set('changed', { ...state.agents.get('changed')!, model: 'another-model' }));
+    await expect(restartManagedAgent('/p', 'changed', { fresh: true, authorize })).rejects.toThrow(/Managed restart failed|pinned managed configuration/);
+    expect(spawnAgent).not.toHaveBeenCalled();
+  });
+
   it('does not replace the original runtime identity while waiting for its turn', async () => {
     add('waiting', true);
     state.running.add('waiting');

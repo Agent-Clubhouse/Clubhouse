@@ -19,12 +19,12 @@ describe('smartRoutingSceneShows (#2814, #3896)', () => {
     expect(smartRoutingSceneShows([ready('codex-cli'), ready('copilot-cli')], allowed)).toBe(true);
   });
 
-  it('Copilot with Antigravity: no scene, nothing to balance on and Antigravity is opt-in', () => {
-    expect(smartRoutingSceneShows([ready('copilot-cli'), ready('antigravity-cli')], allowed)).toBe(false);
+  it('Copilot with enabled Antigravity offers the scene because Antigravity has a quota reader', () => {
+    expect(smartRoutingSceneShows([ready('copilot-cli'), ready('antigravity-cli')], allowed)).toBe(true);
   });
 
-  it('Antigravity never counts toward the two while it’s opt-in', () => {
-    expect(smartRoutingSceneShows([ready('claude-code'), ready('antigravity-cli')], allowed)).toBe(false);
+  it('enabled Antigravity counts toward the two Auto candidates', () => {
+    expect(smartRoutingSceneShows([ready('claude-code'), ready('antigravity-cli')], allowed)).toBe(true);
   });
 
   it('Copilot turned off for Smart routing doesn’t count', () => {

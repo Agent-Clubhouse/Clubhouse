@@ -16,6 +16,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { captureGroupCallRegistration } from './group-call-registration';
 import { getAgentRuntime } from './agent-runtime';
 import { processIdentity } from './pty-manager';
+import { capturePairing } from './pairing-bindings';
 
 export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent', 'compact_agent', 'clear_agent'] as const;
 /** Switched on only after the caller/receiver and mixed-version proof is complete. */
@@ -37,6 +38,8 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     const group = body.group!;
     const original = groupProjectRegistry.getSync(group.id);
     const registrationCurrent = captureGroupCallRegistration(group.id);
+    // The pairing with the calling computer as it is now: a call admitted under it stops if it ends or is replaced.
+    const pairingCurrent = capturePairing(machine);
     const basis = canonical([original?.id, original?.host, original?.scope, original?.createdAt]);
     const address = formatAgentAddress({ agentId: body.from.agentId, machine });
     let policy = canonical(callerGrants(address)), revision = getAgentGrantRevision(address);
@@ -54,7 +57,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
     let membership: string | undefined;
     const independent = () => {
       assertOperation();
-      if (!registrationCurrent() || !original || original.createdAt !== group.createdAt
+      if (!registrationCurrent() || !pairingCurrent() || !original || original.createdAt !== group.createdAt
         || (original.host?.machine ?? self) !== group.host
         || canonical([original.id, original.host, original.scope, original.createdAt]) !== basis
         || original.scope?.reach !== 'network' || groupProjectHost.selfMachine() !== self

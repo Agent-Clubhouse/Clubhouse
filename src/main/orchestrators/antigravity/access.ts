@@ -1,15 +1,22 @@
 /**
  * Antigravity access mapping (#3791), from the CLI reference
- * (https://antigravity.google/docs/cli/reference/, read 2026-11-23):
+ * (https://antigravity.google/docs/cli/reference/ and /cli/modes/, checked
+ * against `agy --help` on 1.5.25, 2026-12-04):
  *
  * - Plan: `--mode plan`
- * - Ask first: no flag (the CLI's default mode)
+ * - Ask first: session-only `--settings {"agentMode":""}` (explicit default)
  * - Auto-accept edits: `--mode accept-edits`
- * - Full access: `--dangerously-skip-permissions`
+ * - Full access: explicit default plus `--dangerously-skip-permissions`
  * - Auto: not offered. `--mode auto` needs the terminal sandbox, a minimum
  *   version per platform and a non-business account; without evidence for
  *   all three the CLI would silently run in default mode instead, so a start
  *   at Auto is refused rather than mislabelled.
+ *
+ * Since 1.5.7, omitting agentMode starts in Auto where available. The CLI's
+ * --mode flag only documents non-default modes; --settings selects the
+ * documented empty-string default without changing any saved settings.
+ * Full access pins that base mode too; skip-permissions is an independent
+ * override across execution modes, rather than agy's Auto classifier.
  *
  * The person's own `permissions` rules in their Antigravity settings still
  * apply on top (Deny > Ask > Allow); Clubhouse never edits them.
@@ -33,9 +40,9 @@ export function antigravityStartLevel(opts: Pick<SpawnOpts, 'access' | 'freeAgen
 export function antigravityAccessArgs(level: PermissionLevel): string[] {
   switch (level) {
     case 'plan': return ['--mode', 'plan'];
-    case 'ask': return [];
+    case 'ask': return ['--settings', '{"agentMode":""}'];
     case 'auto_edit': return ['--mode', 'accept-edits'];
-    case 'full_access': return ['--dangerously-skip-permissions'];
+    case 'full_access': return ['--settings', '{"agentMode":""}', '--dangerously-skip-permissions'];
     case 'auto':
       throw new AntigravityAccessError('Antigravity agents cannot start at Auto yet. Choose Auto-accept edits or Full access.');
   }

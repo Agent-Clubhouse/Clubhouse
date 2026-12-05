@@ -433,16 +433,6 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
   const toggleSettings = useUIStore((s) => s.toggleSettings);
   const [showResetDialog, setShowResetDialog] = useState(false);
 
-  const handleClose = async () => {
-    await requestCloseProject(projectId, () => {
-      const current = useUIStore.getState();
-      if (current.explorerTab === 'settings' && current.settingsContext === projectId && current.settingsSubPage === 'project') {
-        // Leave this view at confirmation, before IPC. Its completion must never navigate.
-        useUIStore.setState({ explorerTab: current.previousExplorerTab || 'agents', previousExplorerTab: null });
-      }
-    });
-  };
-
   const handleReset = async () => {
     try {
       if (!(await window.clubhouse.project.resetProject(projectPath))) return false;
@@ -460,11 +450,11 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
     <>
       <SettingsSection title="Remove project">
         <SettingsField label="Close project" help={`Removes ${projectName} from the sidebar. Files on disk stay.`}>
-          <Button onClick={handleClose} kind="ghost">
+          <Button onClick={() => void requestCloseProject(projectId)} kind="ghost">
             Close…
           </Button>
         </SettingsField>
-        <SettingsField label="Reset project" help="Also deletes the .clubhouse folder: agents, canvases and settings.">
+        <SettingsField label="Reset project" help="Also deletes the .clubhouse folder, including agents and their worktrees, canvases, saved connections and settings.">
           <Button onClick={() => setShowResetDialog(true)} kind="danger">
             Reset…
           </Button>
@@ -506,10 +496,10 @@ export function ProjectSettings({ projectId }: { projectId?: string }) {
         <AppearanceFields projectId={project.id} />
       </div>
       {/* Pending wrapper work belongs to the project where it started. */}
-      <LaunchWrapperSection key={project.id} projectId={project.id} projectPath={project.path} />
+      <LaunchWrapperSection key={`wrapper-${project.id}`} projectId={project.id} projectPath={project.path} />
       <LinkedProjectsSection projectId={project.id} />
       <HandoffTransferSettingsSection key={`transfer-${project.id}`} projectId={project.id} />
-      <HandoffSecretSettingsSection key={project.id} projectId={project.id} />
+      <HandoffSecretSettingsSection key={`secrets-${project.id}`} projectId={project.id} />
       <RemoveProjectSection projectId={project.id} projectPath={project.path} projectName={name} />
     </SettingsPage>
   );

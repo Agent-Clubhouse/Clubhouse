@@ -1,5 +1,6 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { mkdtemp, rm, writeFile, realpath } from 'node:fs/promises';
+import { mkdtemp, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -17,7 +18,7 @@ describe('registered selected Git worktree', () => {
     git(project, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
     git(project, 'worktree', 'add', '-b', 'agent', worktree);
   }, 60_000);
-  afterAll(async () => { await rm(root, { recursive: true, force: true }); });
+  afterAll(async () => { await removeTestTempDir(root); });
   const agents = (path: string) => async () => [{ id: 'agent', worktreePath: path }];
   const trees = (path: string) => async () => [{ path }];
   it('stages and commits only the selected registered worktree in a temporary repository', async () => {

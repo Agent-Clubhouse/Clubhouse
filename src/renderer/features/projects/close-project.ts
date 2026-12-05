@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
 import { useProjectStore } from '../../stores/projectStore';
 import { useToastStore } from '../../stores/toastStore';
+import { useUIStore } from '../../stores/uiStore';
 import { parseNamespacedId } from '../../stores/remoteProjectStore';
 
 /** The other computer's project whose close dialog is open; RemoteProjectCloseHost shows it. */
@@ -17,11 +18,19 @@ export function closeProjectFromUi(projectId: string): void {
   void requestCloseProject(projectId);
 }
 
+/** Leave the project's settings, if one of its pages is open, for the view the person came from. */
+function leaveProjectSettings(projectId: string): void {
+  const ui = useUIStore.getState();
+  if (ui.explorerTab !== 'settings' || ui.settingsContext !== projectId) return;
+  useUIStore.setState({ explorerTab: ui.previousExplorerTab || 'agents', previousExplorerTab: null });
+}
+
 /** Shared Close action: unregister the captured project only. No agent stop or file deletion. */
-export async function requestCloseProject(projectId: string, onConfirmed?: () => void): Promise<boolean> {
+export async function requestCloseProject(projectId: string): Promise<boolean> {
   const { promise } = showConfirmDialog('Close this project? Project-specific settings may need to be reconfigured.');
   if (!(await promise)) return false;
-  onConfirmed?.();
+  // Leave at confirmation, before IPC. Its completion must never navigate.
+  leaveProjectSettings(projectId);
   return unregisterProject(projectId);
 }
 

@@ -215,6 +215,19 @@ describe('step runner', () => {
     expect(await createStepRunner(d).run({ kind: 'notify', text: 'x' }, ctx)).toMatchObject({ outcome: 'done', detail: 'Not shown: notifications are off in Settings' });
   });
 
+  it('starts a scheduled Antigravity quick step through the ordinary Full access headless path', async () => {
+    const d = deps();
+    const result = await createStepRunner(d).run({ kind: 'quick', projectId: 'p1', prompt: 'Inert scheduled task', orchestrator: 'antigravity-cli' }, ctx);
+    expect(result.outcome).toBe('done');
+    expect(d.startQuick).toHaveBeenCalledWith(expect.objectContaining({ orchestrator: 'antigravity-cli', access: 'full_access', headless: true, requiresClubhouseTools: false, owner: { kind: 'user' }, quickOwner: { kind: 'action', actionId: 'a1' } }));
+  });
+
+  it('marks an agent-owned agy Action as requiring Clubhouse tools', async () => {
+    const d = deps();
+    await createStepRunner(d).run({ kind: 'quick', projectId: 'p1', prompt: 'Inert', orchestrator: 'antigravity-cli' }, { ...ctx, action: { ...ctx.action, owner: { kind: 'agent', agentId: 'lead' } } });
+    expect(d.startQuick).toHaveBeenCalledWith(expect.objectContaining({ requiresClubhouseTools: true, parentAgentId: 'lead' }));
+  });
+
   it('starts every quick agent headless at Full access, whoever owns the action', async () => {
     const d = deps();
     const agentCtx = { ...ctx, action: { ...ctx.action, owner: { kind: 'agent' as const, agentId: 'lead' } } };

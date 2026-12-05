@@ -106,6 +106,17 @@ Over the 67 PRs measured below, macOS build would have run on **12 (18%)**:
 - the Electron bump in #1941;
 - CI changes: 3.
 
+## The test typecheck
+
+`npm run typecheck` (`tsc --noEmit`) leaves out `*.test.ts(x)` and `test/`. `npm run typecheck:tests` checks them with the product source (`tsconfig.tests.json`) in the typecheck job. They already had errors, so it compares each file's count with `tsconfig.tests.baseline.json` and fails if a count rose, or a file not listed has errors (#4508). `e2e/` specs are out of scope; the files a test imports from there are checked.
+
+- **TS7011 and TS7018 aren't counted** (`IGNORED` in the script). They mark a function or property whose type widened to `any` from a bare `null`, `undefined` or `[]`. Without `strictNullChecks` every untyped literal like that raises one, so `{ error: null }` in a new test would fail. Turning `strictNullChecks` on here would also hold product source to it, which is a separate decision. `npm run typecheck` still reports both codes in product source, and `tsc -p tsconfig.tests.json` still lists them.
+- **A failure** lists the file's errors. Fix the new ones; the baseline can't be raised by the script.
+- **After fixing errors,** lock the lower counts in: `node scripts/ci/tsc-baseline.mjs tsconfig.tests.json tsconfig.tests.baseline.json --update`.
+- **After renaming** a file with errors, move its baseline entry by hand.
+- **A count is per file,** so fixing one error and adding another in the same file passes.
+- **It needs about 6 GB of memory** and half a minute on a recent Mac; the script raises Node's heap limit itself.
+
 ## The Copilot SDK chunk
 
 The `copilot-sdk-chunk` job runs `scripts/check-copilot-sdk-chunk.mjs --static-only` (docs/copilot-test-boundary.md): it checks chunk size and fails if a CLI, FFI host, native binary or test-only v3 SDK alias reaches any chunk. It also exercises Forge's native-package staging and rejects those packages from the staged node_modules. It also fails if `koffi` was compiled from source during `npm ci`. The runtime handshake is separately authorized QA; this CI job does not prove it. Nothing depends on the job, so it can't lengthen the long pole.
@@ -295,7 +306,7 @@ Since 2026-11-16, desktop macOS jobs in Validate are **paused** to free the shar
 
 - No Validate run starts a macOS job: not on PRs, pushes to `main`, the daily schedule or `full-ci`. The `macOS unit` and `macOS build + E2E smoke` jobs show as **skipped**, never as passed, and the run summary says macOS was paused. Linux and Windows checks are unchanged.
 - Coverage gap: macOS-only behaviour (window chrome, Cmd shortcuts, the macOS node-pty spawn helper, macOS packaging) isn't checked per PR or per merge.
-- One-off macOS check: Actions > Validate > Run workflow on `main` with **Run macOS jobs** checked, or `gh workflow run Validate --ref main -f macos=true`. That runs the complete matrix, macOS included, for the chosen ref.
+- One-off macOS check: Actions > Validate > Run workflow on `main` with **Run macOS jobs** checked, or `gh workflow run Validate --ref main -f macos=true`. That runs the complete matrix, macOS included, for the chosen ref, plus the macOS build + E2E smoke, the only job that launches the packaged macOS app (terminal included).
 - To resume: set `MACOS_PAUSED: 'false'` in `.github/workflows/validate.yml` and run one manual macOS check on `main` to catch anything that landed while paused.
 
 `release.yml` and `stable-candidate.yml` are unaffected; they're dispatched by hand for releases.

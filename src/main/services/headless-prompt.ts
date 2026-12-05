@@ -1,7 +1,8 @@
 /**
  * One prompt, one answer: runs a provider's headless command for a short
- * piece of text and returns what the model said. No agent, no session kept,
- * no Clubhouse MCP, no transcript. For small background steps such as the
+ * piece of text and returns what the model said. No Clubhouse agent or
+ * transcript. Native-only providers keep their own session history.
+ * No Clubhouse MCP. For small background steps such as the
  * Dispatcher's Try it out (#3047).
  *
  * It spends tokens, so tests run it against a fake CLI (a script that prints
@@ -13,9 +14,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { getProvider } from '../orchestrators/registry';
 import { isHeadlessCapable, type HeadlessCommandResult, type OrchestratorProvider } from '../orchestrators/types';
-import { killStructuredChild, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
 import { cleanSpawnEnv, getShellEnvironment } from '../util/shell';
 import type { StreamJsonEvent } from './jsonl-parser';
+import type { PermissionLevel } from '../../shared/chat/capabilities';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 
 export interface HeadlessPromptRequest {
   provider: string;
@@ -24,6 +27,8 @@ export interface HeadlessPromptRequest {
   effort?: string | null;
   prompt: string;
   timeoutMs?: number;
+  /** A request, never authority to raise access. */
+  access?: PermissionLevel;
 }
 
 export type HeadlessPromptResult =
@@ -32,7 +37,10 @@ export type HeadlessPromptResult =
 
 export interface HeadlessPromptDeps {
   provider?: (id: string) => OrchestratorProvider | undefined;
-  spawn?: (binary: string, args: string[], opts: { cwd: string; env: Record<string, string> }) => ChildProcess;
+  spawn?: (binary: string, args: string[], opts: { cwd: string; env: Record<string, string>; processGroup?: boolean }) => ChildProcess;
+  /** Main-private authority from the person's saved setting or the caller's existing grant. */
+  authorizedAccess?: PermissionLevel;
+  assertAuthorized?: () => void;
   /** An empty folder to run in, so no project's instructions are read. */
   workDir?: () => string;
 }
@@ -50,14 +58,18 @@ function defaultWorkDir(): string {
 }
 
 /** Exported for tests, which wrap it to wait for each child to exit. */
-export function defaultSpawn(binary: string, args: string[], opts: { cwd: string; env: Record<string, string> }): ChildProcess {
+export function defaultSpawn(binary: string, args: string[], opts: { cwd: string; env: Record<string, string>; processGroup?: boolean }): ChildProcess {
   const cmd = resolveStructuredSpawn(binary, args);
-  return cpSpawn(cmd.binary, cmd.args, {
+  const startedAt = Date.now();
+  const child = cpSpawn(cmd.binary, cmd.args, {
     cwd: opts.cwd,
     env: opts.env,
     stdio: ['ignore', 'pipe', 'pipe'],
+    ...(opts.processGroup && process.platform !== 'win32' && { detached: true }),
     ...(cmd.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
   });
+  if (opts.processGroup) ownStructuredChildTree(child, startedAt);
+  return child;
 }
 
 /** Text blocks of an assistant message, joined. */
@@ -76,11 +88,12 @@ function assistantText(event: StreamJsonEvent): string {
  * stands. Stream-json takes the `result` event's text, or else the last
  * assistant message. Lines that aren't JSON are skipped.
  */
-export function headlessAnswer(output: string, command: Pick<HeadlessCommandResult, 'outputKind' | 'createEventNormalizer'>): string {
+export function headlessAnswer(output: string, command: Pick<HeadlessCommandResult, 'outputKind' | 'createEventNormalizer' | 'requireSuccessfulResult'>): string {
   if (command.outputKind === 'text') return output.trim();
   const normalize = command.createEventNormalizer?.();
   let result: string | undefined;
   let lastAssistant = '';
+  let failed = false;
   for (const line of output.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed.startsWith('{')) continue;
@@ -92,6 +105,7 @@ export function headlessAnswer(output: string, command: Pick<HeadlessCommandResu
       continue;
     }
     for (const event of normalize ? normalize(raw) : [raw]) {
+      if (event.type === 'result' && event.is_error) failed = true;
       if (event.type === 'result' && typeof event.result === 'string' && !event.is_error) result = event.result;
       if (event.type === 'assistant') {
         const text = assistantText(event);
@@ -99,6 +113,7 @@ export function headlessAnswer(output: string, command: Pick<HeadlessCommandResu
       }
     }
   }
+  if (command.requireSuccessfulResult && (failed || result === undefined)) return '';
   return (result ?? lastAssistant).trim();
 }
 
@@ -106,16 +121,23 @@ export function headlessAnswer(output: string, command: Pick<HeadlessCommandResu
 export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: HeadlessPromptDeps = {}): Promise<HeadlessPromptResult> {
   const provider = (deps.provider ?? getProvider)(req.provider);
   if (!provider || !isHeadlessCapable(provider)) return { ok: false, error: `${req.provider} can't run a one-off prompt.` };
+  const access = req.access ?? deps.authorizedAccess ?? 'ask';
+  if (provider.id === ANTIGRAVITY_PROVIDER_ID && access === 'full_access' && deps.authorizedAccess !== 'full_access') {
+    return { ok: false, error: 'This caller has no Full access grant for an Antigravity one-off run.' };
+  }
   let cwd: string;
   let command: HeadlessCommandResult | null;
   try {
+    deps.assertAuthorized?.();
     cwd = (deps.workDir ?? defaultWorkDir)();
     command = await provider.buildHeadlessCommand({
       cwd,
       model: req.model,
       ...(req.effort && { effort: req.effort }),
       mission: req.prompt,
-      noSessionPersistence: true,
+      noSessionPersistence: provider.getCapabilities().headlessSessionPersistence !== 'native-only',
+      ...(provider.id === ANTIGRAVITY_PROVIDER_ID && { access }),
+      ...(provider.getCapabilities().headlessClubhouseTools === false && { requiresClubhouseTools: false }),
       // A short answer needs no tools, and the prompt may quote text an agent wrote.
       disallowedTools: NO_TOOLS,
       permissionMode: 'auto',
@@ -130,7 +152,8 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
   return new Promise<HeadlessPromptResult>((resolve) => {
     let proc: ChildProcess;
     try {
-      proc = (deps.spawn ?? defaultSpawn)(built.binary, built.args, { cwd, env: cleanSpawnEnv({ ...getShellEnvironment(), ...built.env }) });
+      deps.assertAuthorized?.();
+      proc = (deps.spawn ?? defaultSpawn)(built.binary, built.args, { cwd, env: cleanSpawnEnv({ ...getShellEnvironment(), ...built.env }), ...(built.processGroup && { processGroup: true }) });
     } catch (err) {
       // telemetry-exempt: returned to the caller, which falls back and logs
       resolve({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -146,8 +169,12 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
       // The whole tree: a `.cmd` shim runs under cmd.exe, and proc.kill() would
       // stop only cmd.exe and leave the CLI running (#3151).
       // It does nothing for a child that has already exited.
-      void killStructuredChild(proc);
-      resolve(result);
+      if (built.processGroup) {
+        void Promise.resolve().then(() => killStructuredChild(proc, { processGroup: true })).then(() => resolve(result), (error) => resolve({ ok: false, error: error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.' }));
+      } else {
+        void killStructuredChild(proc);
+        resolve(result);
+      }
     };
     const timer = setTimeout(() => finish({ ok: false, error: 'It took too long.' }), req.timeoutMs ?? HEADLESS_PROMPT_TIMEOUT_MS);
     proc.stdout?.setEncoding('utf8');
@@ -160,6 +187,7 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
     proc.stderr?.resume();
     proc.on('error', (err) => finish({ ok: false, error: err.message }));
     proc.on('close', (code) => {
+      if (built.requireSuccessfulResult && code !== 0) return finish({ ok: false, error: `It exited with code ${code}.` });
       const text = headlessAnswer(out, built);
       if (text) finish({ ok: true, text });
       else finish({ ok: false, error: code === 0 ? 'It gave no answer.' : `It exited with code ${code}.` });

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -53,6 +54,7 @@ import { sleepAgent } from './clubhouse-mcp/tools/agent-lifecycle';
 import { withSettingsSurface } from './settings-audit';
 import { groupProjectHost as groupProjectHostForTest } from './group-project-host';
 import { resetGroupCallRegistrationsForTesting } from './group-call-registration';
+import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 
 const LOCAL = Array(16).fill('cd').join(':');
 const machine = Array(16).fill('ab').join(':'), address = `sender@${machine}`;
@@ -63,6 +65,9 @@ async function grants(action: 'agent.sleep' | 'agent.wake' | 'agent.reset', mode
     { action, target: { kind: 'group_members' }, mode },
   ] }));
 }
+// Fixture peers stand in for paired computers without a saved peer file: answer each as a saved, pinned pairing.
+beforeEach(() => seedPairedPeers());
+afterEach(() => clearPairedPeers());
 beforeEach(() => {
   compactFx.runtime = undefined; compactFx.session = 'original-session'; compactFx.process = 'original-process';
   resetGroupCallRegistrationsForTesting(); fx.registrationListeners.clear();
@@ -75,7 +80,7 @@ beforeEach(() => {
   fx.nextProject = '/project'; fx.nextCwd = '/project';
   _resetGrantRequestsForTesting();
 });
-afterEach(() => { _resetGrantRequestsForTesting(); resetAllSettingsStoresForTests(); fs.rmSync(fx.base, { recursive: true, force: true }); vi.clearAllMocks(); });
+afterEach(() => { _resetGrantRequestsForTesting(); resetAllSettingsStoresForTests(); removeTestTempDirSync(fx.base); vi.clearAllMocks(); });
 
 it.each(['off', 'ask'] as const)('lead membership does not imply the receiver member-action grant: %s', async mode => {
   await grants('agent.sleep', mode);

@@ -14,6 +14,7 @@ import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { replaceFile } from './settings-store';
 import { bulletinPath, groupProjectDir } from './group-project-paths';
+import { StaleAnswerError } from './group-project-json-file';
 import { currentGroupWriteScope, groupWritePrecondition, beforeGroupWriteEffect } from './group-project-write-authority';
 
 type BulletinPostResult = Parameters<typeof ATTR.bulletinPostResult>[0];
@@ -499,8 +500,10 @@ class BulletinBoard {
    * add what is new. Returns how many held messages the copy couldn't fill in,
    * so the caller can ask for everything next time.
    */
-  async applyReplica(board: { messages: BulletinMessage[]; ids: Record<string, string[]>; protectedTopics: string[]; inboxOwners: Record<string, string> }): Promise<number> {
+  async applyReplica(board: { messages: BulletinMessage[]; ids: Record<string, string[]>; protectedTopics: string[]; inboxOwners: Record<string, string> }, current: () => boolean = () => true): Promise<number> {
     await this.ensureLoaded();
+    // The answer it came from no longer holds: the copy's board stays as it is.
+    if (!current()) throw new StaleAnswerError();
     const incoming = new Map<string, BulletinMessage[]>();
     for (const m of board.messages) {
       const topic = normalizeChannelName(m.topic);
@@ -801,17 +804,27 @@ export async function flushAllBulletinBoards(): Promise<void> {
 /**
  * Destroy a bulletin board instance and remove its data directory from disk.
  * With `strict`, a failed removal rejects rather than being logged and ignored.
+ * With `current`, nothing is removed unless it is still true right before the removal, after every wait.
  */
-export async function destroyBulletinBoard(projectId: string, options: { strict?: boolean } = {}): Promise<void> {
-  const board = boards.get(projectId);
-  if (board) {
-    board._resetForTesting();
-    boards.delete(projectId);
-  }
+export async function destroyBulletinBoard(projectId: string, options: { strict?: boolean; current?: () => boolean } = {}): Promise<void> {
+  const { current } = options;
+  const dropBoard = () => {
+    const board = boards.get(projectId);
+    if (board) {
+      board._resetForTesting();
+      boards.delete(projectId);
+    }
+  };
+  if (!current) dropBoard();
   // Remove the project's data directory (bulletin.json, membership.json, host.json)
   const dir = groupProjectDir(projectId);
+  const exists = await pathExists(dir);
+  if (current) {
+    if (!current()) throw new StaleAnswerError();
+    dropBoard();
+  }
   try {
-    if (await pathExists(dir)) {
+    if (exists) {
       await fsp.rm(dir, { recursive: true, force: true });
     }
   } catch (err) {

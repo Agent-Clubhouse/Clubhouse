@@ -53,7 +53,9 @@ describe('passive configured MCP IDs', () => {
   });
   it('detects a replaced primary using the shared stat witness', async () => {
     write({ defaultMcps: ['old'] }); const stat = fsp.stat;
-    vi.spyOn(fsp, 'stat').mockImplementationOnce(async target => { fs.renameSync(file(), file() + '.old'); write({ defaultMcps: ['new'] }); return stat(target); });
+    vi.spyOn(fsp, 'stat').mockImplementationOnce(new Proxy(stat, { async apply(target, receiver, args) {
+      fs.renameSync(file(), file() + '.old'); write({ defaultMcps: ['new'] }); return Reflect.apply(target, receiver, args);
+    } }));
     expect((await readProjectMcpIdsForSettings(root)).state).toBe('uncertain');
   });
 });

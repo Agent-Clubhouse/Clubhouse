@@ -24,7 +24,9 @@ const agent: Agent = {
   color: 'emerald',
   orchestrator: 'codex-cli',
 };
-const api = window.clubhouse;
+let api = window.clubhouse;
+// The renderer setup installs a fresh bridge before each test; follow it.
+beforeEach(() => { api = window.clubhouse; });
 
 describe('AgentView', () => {
   beforeEach(() => {

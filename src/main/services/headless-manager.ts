@@ -16,7 +16,7 @@ import * as annexEventBus from './annex-event-bus';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { HeadlessOutputKind } from '../orchestrators/types';
 import { StaleSweeper } from './stale-sweeper';
-import { killStructuredChild, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
 import { validateSpawnCwd } from './pty-manager';
 import { readTranscriptChunk, type TranscriptChunk } from './transcript-cursor';
 import { agentKillRequested, agentKillStage, agentOutput, agentRunStarted, agentSwept } from '../telemetry/agent-telemetry';
@@ -72,6 +72,10 @@ interface HeadlessSession {
   /** What the run was started with, from the spawn: the usage line's fallback when there's no quick-run record. */
   runSettings?: { provider: string; model?: string; effort?: string };
   resultOutcome?: TurnOutcome;
+  processGroup?: boolean;
+  requireSuccessfulResult?: boolean;
+  /** Includes asynchronous Windows descendant cleanup before transcript completion. */
+  finalization?: Promise<void>;
   textBuffer?: string;
   /** Timer for force-kill escalation in kill(). */
   killTimer?: ReturnType<typeof setTimeout>;
@@ -338,14 +342,19 @@ function spawnProcess(
   cwd: string,
   env: Record<string, string>,
   commandPrefix?: string,
+  processGroup = false,
 ): ChildProcess {
   const cmd = resolveStructuredSpawn(binary, args, commandPrefix);
-  return cpSpawn(cmd.binary, cmd.args, {
+  const startedAt = Date.now();
+  const child = cpSpawn(cmd.binary, cmd.args, {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
+    ...(processGroup && process.platform !== 'win32' && { detached: true }),
     ...(cmd.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
   });
+  if (processGroup) ownStructuredChildTree(child, startedAt);
+  return child;
 }
 
 /** Create and initialize a HeadlessSession record. */
@@ -661,9 +670,13 @@ function setupExitHandlers(
   const noteExit = () => { session.exitedAt ??= Date.now(); };
   proc.on('exit', noteExit);
 
-  session.finalize = (code, signal, error) => {
+  const finalize: NonNullable<HeadlessSession['finalize']> = async (code, signal, error) => {
     if (finalized) return;
     finalized = true;
+    if (session.processGroup && process.platform === 'win32') {
+      try { await killStructuredChild(proc, { endStdin: false, processGroup: true, force: true }); }
+      catch (cleanupError) { error = new Error(cleanupError instanceof Error && cleanupError.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.'); }
+    }
     session.logRedactor?.endRun();
     proc.off('exit', noteExit);
     if (session.killTimer) clearTimeout(session.killTimer);
@@ -675,7 +688,16 @@ function setupExitHandlers(
 
     runFinalizationStep(agentId, 'parser flush', () => { session.parser?.flush(); });
     runFinalizationStep(agentId, 'parser detach', detachParser);
+    if (error?.message === 'Process tree cleanup is incomplete.' || error?.message === BACKGROUND_TREE_CLEANUP_ERROR) {
+      session.resultOutcome = 'failed';
+      runFinalizationStep(agentId, 'incomplete tree cleanup', () => appendTranscriptEvent(session, { type: 'result', subtype: 'error_cleanup', is_error: true, result: error!.message }, logStream));
+    }
+    if (session.requireSuccessfulResult && session.resultOutcome === undefined && !session.stopRequested) {
+      session.resultOutcome = 'failed';
+      runFinalizationStep(agentId, 'missing terminal result', () => appendTranscriptEvent(session, { type: 'result', subtype: 'error', is_error: true, result: 'The CLI exited without a terminal result.' }, logStream));
+    }
     const outcome: TurnOutcome = session.stopRequested || !canEmitSessionHooks(session) || session.turn.outcome === 'interrupted' ? 'interrupted'
+      : session.resultOutcome === 'interrupted' ? 'interrupted'
       : error || exitCode !== 0 || session.resultOutcome === 'failed' || session.turn.outcome === 'failed' ? 'failed' : 'completed';
     const errorCategory = error ? 'process_error' : exitCode !== 0 ? 'process_exit' : 'provider_error';
     runFinalizationStep(agentId, 'turn end', () => finishHeadlessTurn(session.turn, outcome, errorCategory));
@@ -740,6 +762,9 @@ function setupExitHandlers(
       });
     }
   };
+  session.finalize = (...args) => {
+    session.finalization ??= Promise.resolve(finalize(...args));
+  };
 
   proc.on('close', (code, signal) => session.finalize!(code, signal ?? null));
   // Keep the error listener after finalization: late errors must be harmless.
@@ -765,8 +790,8 @@ export async function spawnHeadless(
   beforeSpawn?: () => void,
   /** Main-private display observation of this particular created session, with no launch effect. */
   observeCreated?: (isCurrent: () => boolean) => void,
-  /** The CLI, model and effort the run was started with, for its usage line when it isn't a quick run (a durable agent's). */
-  runSettings?: { provider: string; model?: string; effort?: string },
+  /** Display fallback plus opt-in lifecycle and result requirements from the provider command. */
+  runSettings?: { provider: string; model?: string; effort?: string; processGroup?: boolean; requireSuccessfulResult?: boolean },
 ): Promise<void> {
   const quickRun = knownQuickAgents().get(agentId);
   await validateSpawnCwd(cwd);
@@ -795,7 +820,7 @@ export async function spawnHeadless(
   const turn = startHeadlessTurn(agentId);
   let proc: ChildProcess;
   try {
-    proc = spawnProcess(binary, args, cwd, env, commandPrefix);
+    proc = spawnProcess(binary, args, cwd, env, commandPrefix, runSettings?.processGroup);
   } catch (error) {
     finishHeadlessTurn(turn, 'failed', 'process_error');
     throw error;
@@ -815,6 +840,8 @@ export async function spawnHeadless(
 
   const session = createSessionRecord(agentId, proc, outputKind, transcriptPath, onExit, createEventNormalizer, turn, quickRun);
   if (runSettings) session.runSettings = runSettings;
+  session.processGroup = runSettings?.processGroup;
+  session.requireSuccessfulResult = runSettings?.requireSuccessfulResult;
   session.logRedactor = logRedactor.startRun();
   sessions.set(agentId, session);
   try { observeCreated?.(() => sessions.get(agentId) === session && session.process === proc && !!proc.pid); }
@@ -868,9 +895,12 @@ export function kill(agentId: string): void {
   try {
     // The whole tree: on Windows a `.cmd` shim runs under cmd.exe, and
     // proc.kill() would stop only cmd.exe and leave the CLI running (#3160).
-    // SIGTERM elsewhere, as before.
-    void killStructuredChild(proc, { endStdin: false });
+    // An owned POSIX group includes descendants; other POSIX runs keep SIGTERM.
+    void killStructuredChild(proc, { endStdin: false, ...(session.processGroup && { processGroup: true }) })
+      .catch((error) => proc.emit('error', new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.')));
   } catch { /* already dead */ }
+  // The shared group terminator owns escalation even if the parent exits first.
+  if (session.processGroup && process.platform !== 'win32') return;
 
   // Force kill after 5 seconds, guarded by process identity so a
   // replacement session spawned with the same agentId is not affected.
@@ -878,10 +908,13 @@ export function kill(agentId: string): void {
     const current = sessions.get(agentId);
     if (current && current.process === proc) {
       // SIGTERM worked, and a child holding stdout is delaying close. The sweep reports the exit.
-      if (hasExited(proc)) return;
+      if (hasExited(proc) && !(session.processGroup && process.platform === 'win32')) return;
       agentKillStage(agentId, 'sigkill');
       try {
-        if (proc.kill('SIGKILL') === false) throw new Error('Kill signal was not delivered');
+        if (session.processGroup && process.platform === 'win32') {
+          void killStructuredChild(proc, { endStdin: false, processGroup: true, force: true })
+            .catch((error) => proc.emit('error', new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.')));
+        } else if (proc.kill('SIGKILL') === false) throw new Error('Kill signal was not delivered');
       } catch (error) {
         appLog('core:headless', 'warn', 'Failed to kill headless process', {
           meta: { agentId, error: error instanceof Error ? error.message : String(error) },
@@ -905,7 +938,7 @@ const STOP_ALL_TIMEOUT_MS = 7_000;
 export async function stopAll(timeoutMs = STOP_ALL_TIMEOUT_MS): Promise<void> {
   const closes = [...sessions.entries()].map(([agentId, session]) => {
     const proc = session.process;
-    const closed = hasExited(proc)
+    const closed = hasExited(proc) && !session.processGroup
       ? Promise.resolve()
       : new Promise<void>((resolve) => {
         proc.once('close', () => resolve());
@@ -913,7 +946,7 @@ export async function stopAll(timeoutMs = STOP_ALL_TIMEOUT_MS): Promise<void> {
       });
     agentKillRequested(agentId, 'shutdown');
     kill(agentId);
-    return closed;
+    return closed.then(() => session.finalization);
   });
   if (!closes.length && !closingTranscripts.size) return;
   // Each close ends its transcript, so wait for the transcripts after the closes.
@@ -1086,6 +1119,7 @@ interface MappedHookEvent {
 }
 
 function resultOutcome(event: StreamJsonEvent): TurnOutcome {
+  if (event.subtype === 'cancelled') return 'interrupted';
   return event.is_error === true || (typeof event.subtype === 'string' && event.subtype.startsWith('error'))
     ? 'failed' : 'completed';
 }

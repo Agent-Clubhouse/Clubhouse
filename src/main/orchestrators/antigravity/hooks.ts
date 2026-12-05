@@ -25,7 +25,7 @@
 import * as path from 'path';
 import type { NormalizedHookEvent } from '../types';
 import { buildHookCurlCommand, validateHookUrl } from '../shared';
-import { ANTIGRAVITY_PATHS, ANTIGRAVITY_STATUS_HOOK_NAME } from '../../../shared/providers/antigravity';
+import { ANTIGRAVITY_PATHS, ANTIGRAVITY_STATUS_HOOK_NAME, antigravityHooksSupported } from '../../../shared/providers/antigravity';
 import { insertOwnedMember, removeOwnedMember, type FileOptions, type RemoveResult } from './workspace-json';
 
 /** Seconds. Short, so a slow callback can't hold up a tool. */
@@ -34,10 +34,7 @@ export const ANTIGRAVITY_HOOK_TIMEOUT_SEC = 5;
 export const ANTIGRAVITY_HOOK_EVENTS = ['SessionStart', 'PreToolUse', 'PostToolUse', 'Stop'] as const;
 type HookEvent = (typeof ANTIGRAVITY_HOOK_EVENTS)[number];
 
-/** Whether Clubhouse writes hooks on this platform. */
-export function antigravityHooksSupported(platform: NodeJS.Platform = process.platform): boolean {
-  return platform !== 'win32';
-}
+export { antigravityHooksSupported };
 
 /** The answer each event's command prints. */
 const ANSWERS: Record<HookEvent, string> = {

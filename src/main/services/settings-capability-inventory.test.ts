@@ -47,7 +47,7 @@ function files(dir: string): string[] {
   return readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`]);
 }
 
-const REVIEWED_SURFACES = ['app.orchestrators', 'app.updates'] as const;
+const REVIEWED_SURFACES = ['app.orchestrators', 'app.updates', 'app.display', 'app.editor', 'app.keyboard-shortcuts', 'app.goobers', 'app.whats-new', 'app.logging'] as const;
 const SUPPORT_DIMENSIONS = ['read', 'write', 'preview', 'create', 'template', 'local', 'remote', 'agent'] as const;
 
 describe('Settings capability inventory v1 foundation (#4140)', () => {
@@ -144,19 +144,28 @@ describe('Settings capability inventory v1 foundation (#4140)', () => {
     }
     // Ratchet: a surface leaves pending-field-review only with a reviewed per-control entry, listed here.
     const reviewed = inventory.surfaces.filter(row => row.disposition !== 'pending-field-review');
-    expect(reviewed.map(row => [row.id, row.disposition])).toEqual(REVIEWED_SURFACES.map(id => [id, 'field-reviewed']));
+    // Surfaces stay in navigation order; the reviewed list is in review order.
+    expect(reviewed.map(row => [row.id, row.disposition]).sort()).toEqual(REVIEWED_SURFACES.map(id => [id, 'field-reviewed']).sort());
     expect(inventory.fieldReviews.map(review => review.surface)).toEqual([...REVIEWED_SURFACES]);
   });
 
   it('joins every reviewed surface control label to a classified row with every support dimension stated', () => {
     for (const review of inventory.fieldReviews) {
       const source = parse(review.source);
-      let component: ts.Node | undefined;
-      walk(source, node => { if (ts.isFunctionDeclaration(node) && node.name?.text === review.component) component = node; });
-      if (!component) throw new Error(`Missing ${review.component}`);
+      // A review names one component, or every component in a page file that renders controls.
+      const names: readonly string[] = 'components' in review ? review.components : [review.component];
+      const components: ts.Node[] = [];
+      walk(source, node => { if (ts.isFunctionDeclaration(node) && node.name && names.includes(node.name.text)) components.push(node); });
+      expect(components.length, `${review.surface} components`).toBe(names.length);
+      if ('components' in review) {
+        // Every component in the file is listed, so a new one can't add unreviewed controls.
+        const declared: string[] = [];
+        walk(source, node => { if (ts.isFunctionDeclaration(node) && node.name && /^[A-Z]/.test(node.name.text)) declared.push(node.name.text); });
+        expect(declared.sort(), `${review.surface} unlisted components`).toEqual([...names].sort());
+      }
       // Static labels name controls; JSX-element labels are covered by the pinned source hash.
       const labels = new Set<string>();
-      walk(component, node => {
+      for (const component of components) walk(component, node => {
         if (!ts.isJsxAttribute(node) || !['label', 'aria-label'].includes(node.name.getText(source)) || !node.initializer) return;
         if (ts.isStringLiteral(node.initializer)) labels.add(node.initializer.text);
         else if (ts.isJsxExpression(node.initializer) && node.initializer.expression && !ts.isJsxElement(node.initializer.expression)) labels.add(`{${node.initializer.expression.getText(source)}}`);
