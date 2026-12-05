@@ -1,12 +1,15 @@
 import { redactActiveRunText } from '../../../shared/log-redaction';
 import { EventEmitter } from 'events';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('child_process', () => ({ spawn: vi.fn() }));
 import { spawn } from 'child_process';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { launchCopilotServer } from './launch';
 
 describe('Copilot diagnostic stderr tail', () => {
+  // The fake child's PID is not ours: never signal a real process group for it.
+  beforeEach(() => { vi.spyOn(process, 'kill').mockImplementation(() => true); });
+
   it('keeps startup content registered until the failed startup settles', async () => {
     const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), exitCode: null, kill: vi.fn(), pid: 123 });
     vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);

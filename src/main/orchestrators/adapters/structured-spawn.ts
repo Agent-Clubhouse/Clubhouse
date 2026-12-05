@@ -265,8 +265,13 @@ function killOwnedWindowsTree(child: ChildProcess, tree: OwnedTree): Promise<voi
  *   `.cmd` shim runs through cmd.exe, so `child.kill()` alone stops only
  *   cmd.exe and leaves the real CLI (node, or a native binary under it)
  *   running. Falls back to `child.kill()` if taskkill fails or can't run.
- * - Elsewhere sends SIGTERM, as before. The POSIX spawn path execs the CLI,
- *   so there is no wrapper between us and it.
+ * - Elsewhere, with `processGroup` (the caller spawned `detached: true`),
+ *   signals the child's whole process group: SIGTERM, then SIGKILL once the
+ *   child exits or after 5 seconds.
+ * - Otherwise sends SIGTERM to the child alone. That reaches only the direct
+ *   child: an npm-installed CLI is a Node shim that runs the real CLI as its
+ *   own child, which survives (#4697). The Copilot server owns its group
+ *   through chat/copilot/process-group.ts instead.
  *
  * Resolves once the kill has been delivered; callers may ignore the promise.
  */
