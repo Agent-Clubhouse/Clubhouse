@@ -5452,7 +5452,7 @@ async function getAgentIconsDir(): Promise<string> {
 export async function saveAgentIcon(projectPath: string, agentId: string, dataUrl: string): Promise<string> {
   const base64 = dataUrl.replace(/^data:image\/[\w+.-]+;base64,/, '');
   const filename = await writeAgentIconFile(agentId, Buffer.from(base64, 'base64'), 'png');
-  await updateDurable(projectPath, agentId, { icon: filename });
+  await updateDurable(projectPath, agentId, { icon: filename, emoji: null });
   return filename;
 }
 

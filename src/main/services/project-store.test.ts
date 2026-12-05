@@ -1281,6 +1281,38 @@ describe('setIcon', () => {
   });
 });
 
+describe('atomic image and emoji selection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    vi.mocked(fsp.readdir).mockResolvedValue([]);
+    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
+    vi.mocked(fsp.rename).mockResolvedValue(undefined);
+    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
+  });
+  it.each(['file', 'crop'] as const)('atomically replaces a project emoji with a %s image', async kind => {
+    mockStoreFile({ version: 1, projects: [{ id: 'proj_pair', name: 'Pair', path: '/pair', emoji: '🛰️' }] });
+    const filename = kind === 'file' ? await setIcon('proj_pair', '/tmp/image.png')
+      : await saveCroppedIcon('proj_pair', 'data:image/png;base64,aW1hZ2U=');
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => typeof call[1] === 'string' && call[1].includes('"version"'));
+    expect(writes.length).toBeGreaterThan(0);
+    for (const write of writes) {
+      const [saved] = JSON.parse(String(write[1])).projects;
+      expect(saved.icon === filename).toBe(true); expect('emoji' in saved).toBe(false);
+    }
+  });
+  it('atomically replaces a project image with an emoji', async () => {
+    mockStoreFile({ version: 1, projects: [{ id: 'proj_pair', name: 'Pair', path: '/pair', icon: 'proj_pair.old.png' }] });
+    await update('proj_pair', { emoji: '🛰️' });
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => typeof call[1] === 'string' && call[1].includes('"version"'));
+    expect(writes.length).toBeGreaterThan(0);
+    for (const write of writes) {
+      const [saved] = JSON.parse(String(write[1])).projects;
+      expect(saved.emoji === '🛰️').toBe(true); expect('icon' in saved).toBe(false);
+    }
+  });
+});
+
 // ── saveCroppedIcon edge cases ─────────────────────────────────────────
 
 describe('saveCroppedIcon', () => {

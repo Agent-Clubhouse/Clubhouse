@@ -2710,6 +2710,32 @@ describe('saveAgentIcon', () => {
     expect(iconWrite![1]).toEqual(Buffer.from(base64Content, 'base64'));
   });
 
+  it('atomically replaces an emoji with the saved image', async () => {
+    vi.mocked(fsp.readFile).mockImplementation(async p => String(p).endsWith('agents.json')
+      ? JSON.stringify([{ id: AGENT_ID, name: 'Test Agent', emoji: '🛰️' }]) : '');
+    const filename = await saveAgentIcon(PROJECT_PATH, AGENT_ID, 'data:image/png;base64,aW1hZ2U=');
+    await flushAgentConfig(PROJECT_PATH);
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => String(call[0]).includes('agents.json.tmp.'));
+    expect(writes.length).toBeGreaterThan(0);
+    for (const write of writes) {
+      const [saved] = JSON.parse(String(write[1]));
+      expect(saved.icon === filename).toBe(true); expect('emoji' in saved).toBe(false);
+    }
+  });
+
+  it('atomically replaces an image with an emoji', async () => {
+    vi.mocked(fsp.readFile).mockImplementation(async p => String(p).endsWith('agents.json')
+      ? JSON.stringify([{ id: AGENT_ID, name: 'Test Agent', icon: `${AGENT_ID}.old.png` }]) : '');
+    await updateDurable(PROJECT_PATH, AGENT_ID, { emoji: '🛰️' });
+    await flushAgentConfig(PROJECT_PATH);
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => String(call[0]).includes('agents.json.tmp.'));
+    expect(writes.length).toBeGreaterThan(0);
+    for (const write of writes) {
+      const [saved] = JSON.parse(String(write[1]));
+      expect(saved.emoji === '🛰️').toBe(true); expect('icon' in saved).toBe(false);
+    }
+  });
+
   it('updates agent icon field in agents.json', async () => {
     const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
 
