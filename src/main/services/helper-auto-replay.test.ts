@@ -298,4 +298,62 @@ describe('Auto replay', () => {
     const lost = runReplay(base({ end: T0 + 2 * HOUR }));
     expect(lost.sequence).toEqual([A, B]);
   });
+
+  describe('Auto pacing replay (#4770)', () => {
+    const AGY = 'antigravity-cli:default';
+
+    it('learns 5-hour ratio from quota samples, spends leftover end-of-week allowance, and holds back near 5h limit', () => {
+      // Antigravity has weekly capacity 100 and 5h capacity 25 (true ratio = 4 full 5h windows per week).
+      // Starts with 20% weekly used and resets in 20h; Codex starts at 0% weekly and resets in 6 days.
+      // 1 helper/tick (work 4) + outsidePerHour 2 fills AGY's 5h window to 96% by tick 4, triggering 5h hold-back.
+      const pacingConfig = base({
+        subscriptions: [
+          { key: AGY, provider: 'antigravity-cli', capacity: 100, resetsAt: T0 + 20 * HOUR, used: 20, fiveHourCapacity: 25, fiveHourResetsAt: T0 + 5 * HOUR, outsidePerHour: 2 },
+          { key: B, provider: 'codex-cli', capacity: 100, resetsAt: T0 + 6 * DAY, used: 0 },
+        ],
+        end: T0 + 21 * HOUR,
+        tickMs: HOUR,
+        arrivals: () => 1,
+        work: 4,
+        runMs: HOUR,
+        sampleEveryMs: 0,
+      });
+
+      const baseline = runReplay(pacingConfig);
+      const paced = runReplay({ ...pacingConfig, options: { usePacing: true } });
+
+      // Pacing spends much more of Antigravity's expiring weekly allowance than baseline while staying within reserves.
+      expect(paced.unusedAtReset[AGY][0]).toBeLessThan(baseline.unusedAtReset[AGY][0] - 10);
+      expect(paced.unusedAtReset[AGY][0]).toBeGreaterThanOrEqual(5);
+      expect(paced.reasons.pacing_end_of_week).toBeGreaterThan(0);
+      expect(paced.exhaustedAt[AGY]).toBeUndefined();
+      // Ratio was learned from the simulated quota samples (true ratio = 100/25 = 4).
+      expect(paced.decisions.some((d) => d.ok && d.provider === 'antigravity-cli' && d.pacing?.ratioSource === 'learned' && d.pacing.windowsPerWeek === 4)).toBe(true);
+      // When Antigravity's 5h window hits near-limit, it is held back with blockingWindow='fiveHour' and Codex takes over cleanly.
+      expect(paced.refused).toBe(0);
+      expect(paced.picks[B]).toBeGreaterThan(0);
+      expect(paced.decisions.some((d) => d.evaluations.some((e) => e.provider === 'antigravity-cli' && e.excluded === 'quota_near_limit' && e.blockingWindow === 'fiveHour'))).toBe(true);
+    });
+
+    it('degrades cleanly to weekly-only pacing when neither plan has a 5-hour window', () => {
+      const weeklyOnly = base({
+        subscriptions: [
+          { key: A, provider: 'claude-code', capacity: 100, resetsAt: T0 + 18 * HOUR, used: 40 },
+          { key: B, provider: 'codex-cli', capacity: 100, resetsAt: T0 + 6 * DAY, used: 20 },
+        ],
+        end: T0 + 19 * HOUR,
+        tickMs: HOUR,
+        arrivals: () => 1,
+        work: 2.5,
+        runMs: HOUR,
+      });
+      const baseline = runReplay(weeklyOnly);
+      const paced = runReplay({ ...weeklyOnly, options: { usePacing: true } });
+
+      expect(paced.unusedAtReset[A][0]).toBeLessThan(baseline.unusedAtReset[A][0] - 10);
+      expect(paced.unusedAtReset[A][0]).toBeGreaterThanOrEqual(5);
+      expect(paced.reasons.pacing_end_of_week).toBeGreaterThan(0);
+      expect(paced.decisions.some((d) => d.ok && d.pacing?.mode === 'weekly_only' && d.pacing.ratioSource === 'none')).toBe(true);
+    });
+  });
 });
