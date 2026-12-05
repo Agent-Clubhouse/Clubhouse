@@ -201,8 +201,9 @@ export function metaModule(v, outDir) {
  * Uses only Node built-ins because the `codex-schema-drift` CI job runs
  * without `npm ci`.
  */
-function tokenize(source) {
+function tokenize(source, { rejectTemplates = false, relPath = '<input>', collectJsDoc = false } = {}) {
   const tokens = [];
+  const jsdocComments = collectJsDoc ? [] : null;
   let i = 0;
   const len = source.length;
   while (i < len) {
@@ -217,9 +218,15 @@ function tokenize(source) {
       continue;
     }
     if (ch === '/' && source[i + 1] === '*') {
+      const isJsDoc = source[i + 2] === '*' && source[i + 3] !== '/';
       i += 2;
+      const bodyStart = i;
       while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
-      i += 2;
+      const bodyEnd = i;
+      if (i + 1 < len) i += 2;
+      if (collectJsDoc && isJsDoc) {
+        jsdocComments.push(source.slice(bodyStart + 1, bodyEnd));
+      }
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -240,8 +247,11 @@ function tokenize(source) {
       continue;
     }
     if (ch === '`') {
-      // Skip template literals (including nested ${...}) so embedded text is
-      // never misread as an import/export declaration.
+      if (rejectTemplates) {
+        throw new Error(`Unsupported template literal type in ${relPath}`);
+      }
+      // Skip template literals in consumer files so embedded text is never
+      // misread as an import/export declaration.
       i++;
       let depth = 0;
       while (i < len) {
@@ -308,7 +318,7 @@ function tokenize(source) {
     tokens.push({ kind: 'punct', value: ch });
     i++;
   }
-  return tokens;
+  return collectJsDoc ? { tokens, jsdocComments } : tokens;
 }
 
 /**
@@ -435,11 +445,12 @@ export function extractModuleSpecifiers(source) {
 }
 
 /**
- * Extract consumer import/re-export references including requested named exports,
- * so `buildPrunedBindings` can catch missing exports referenced directly by consumers.
+ * Extract consumer import/re-export references including requested named exports
+ * and JSDoc type imports (`@typedef {import('...').Name}`, `@type`, `@param`,
+ * `@import ... from '...'`), so `buildPrunedBindings` discovers JSDoc-only
+ * JS/MJS consumers and validates referenced exports.
  */
-function extractConsumerReferences(source, relPath) {
-  const tokens = tokenize(source);
+function extractConsumerReferencesFromTokens(tokens, relPath) {
   const refs = [];
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
@@ -526,12 +537,45 @@ function extractConsumerReferences(source, relPath) {
   return refs;
 }
 
+function extractJsDocReferences(jsdocComments, relPath) {
+  const refs = [];
+  for (const comment of jsdocComments) {
+    if (!comment.includes('import')) continue;
+    // Strip leading `*` prefixes from multiline JSDoc blocks.
+    const normalized = comment.replace(/^[ \t]*\*[ \t]?/gm, '');
+
+    // JSDoc inline `import('...').Member` (used in @typedef, @type, @param, @returns, etc.).
+    for (const m of normalized.matchAll(/\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)(?:\s*\.\s*([A-Za-z_$][\w$]*))?/g)) {
+      refs.push({
+        spec: m[2],
+        importedNames: m[3] ? [m[3]] : [],
+        needsDefault: false,
+      });
+    }
+
+    // TypeScript 5.5+ JSDoc `@import { Foo } from '...'` / `@import * as Ns from '...'`.
+    for (const m of normalized.matchAll(/@import\b([^\n;]*)/g)) {
+      const syntheticTokens = tokenize(`import ${m[1]};`);
+      refs.push(...extractConsumerReferencesFromTokens(syntheticTokens, relPath));
+    }
+  }
+  return refs;
+}
+
+function extractConsumerReferences(source, relPath) {
+  const { tokens, jsdocComments } = tokenize(source, { collectJsDoc: true });
+  return [
+    ...extractConsumerReferencesFromTokens(tokens, relPath),
+    ...extractJsDocReferences(jsdocComments, relPath),
+  ];
+}
+
 /**
  * Verify a generated binding file is a type-only ES module safe to emit as `.d.ts`,
  * and parse its imports, exports, and declarations for strict closure checking.
  */
 export function parseTypeOnlyModule(source, relPath) {
-  const tokens = tokenize(source);
+  const tokens = tokenize(source, { rejectTemplates: true, relPath });
   const imports = [];
   const localDeclarations = new Map(); // name -> { kind, typeParams, bodyStart, bodyEnd, extendsClauses }
   const localExportLists = []; // [{ imported, exported }]
@@ -779,29 +823,15 @@ export function parseTypeOnlyModule(source, relPath) {
         continue;
       }
 
-      // `export declare ...`
+      // `export declare ...`: only type/interface declarations are validated.
       if (next.kind === 'ident' && next.value === 'declare') {
         i++;
         const declKind = tokens[i];
         if (!declKind || declKind.kind !== 'ident') {
           throw new Error(`Malformed 'export declare' in ${relPath}`);
         }
-        if (declKind.value === 'type' || declKind.value === 'interface') {
-          // Fall through to type / interface parsing below
-        } else if (['const', 'let', 'var', 'function', 'class', 'enum', 'namespace', 'abstract'].includes(declKind.value)) {
-          if (declKind.value === 'abstract') i++;
-          const kw = tokens[i]?.value;
-          i++;
-          const nameTok = tokens[i];
-          if (!nameTok || nameTok.kind !== 'ident') {
-            throw new Error(`Expected identifier in 'export declare ${kw}' in ${relPath}`);
-          }
-          localDeclarations.set(nameTok.value, { kind: 'declare', typeParams: [], ranges: [] });
-          i++;
-          scanToTopLevelSemicolon();
-          continue;
-        } else {
-          throw new Error(`Unexpected 'export declare ${declKind.value}' in ${relPath}`);
+        if (declKind.value !== 'type' && declKind.value !== 'interface') {
+          throw new Error(`Unsupported 'export declare ${declKind.value}' in ${relPath}`);
         }
       }
 
@@ -837,11 +867,12 @@ export function parseTypeOnlyModule(source, relPath) {
         i++;
         const typeParams = parseTypeParameterList();
         const ranges = [];
+        let extendsRange = null;
         if (tokens[i]?.kind === 'ident' && tokens[i].value === 'extends') {
           i++;
           const extStart = i;
           while (i < tokens.length && !(tokens[i].kind === 'punct' && tokens[i].value === '{')) i++;
-          ranges.push([extStart, i]);
+          extendsRange = [extStart, i];
         }
         if (tokens[i]?.kind !== 'punct' || tokens[i].value !== '{') {
           throw new Error(`Expected '{' in interface '${nameTok.value}' in ${relPath}`);
@@ -849,7 +880,7 @@ export function parseTypeOnlyModule(source, relPath) {
         const bodyStart = i;
         skipBalanced('{', '}');
         ranges.push([bodyStart, i]);
-        localDeclarations.set(nameTok.value, { kind: 'interface', typeParams, ranges });
+        localDeclarations.set(nameTok.value, { kind: 'interface', typeParams, extendsRange, ranges });
         continue;
       }
 
@@ -1060,10 +1091,17 @@ function validateClosureSemantics(expectedFiles) {
 function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModuleExports }) {
   const { tokens } = mod;
 
-  function validateRange(start, end, typeParamStack) {
+  function validateRange(start, end, typeParamStack, { allowCommaList = false } = {}) {
     let p = start;
 
     const isTypeParam = (name) => typeParamStack.some((frame) => frame.has(name));
+
+    function expectPunct(ch, context) {
+      if (!(p < end && tokens[p].kind === 'punct' && tokens[p].value === ch)) {
+        throw new Error(`Expected '${ch}' in ${context} in ${rel}, got '${tokens[p]?.value ?? '<eof>'}'`);
+      }
+      p++;
+    }
 
     function checkQualifiedRef(parts) {
       const [head, ...rest] = parts;
@@ -1101,8 +1139,13 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
           return;
         }
         parseType();
-        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') p++;
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') {
+          p++;
+        } else if (!(p < end && tokens[p].kind === 'punct' && tokens[p].value === '>')) {
+          throw new Error(`Unexpected token '${tokens[p]?.value ?? '<eof>'}' in type arguments in ${rel}`);
+        }
       }
+      throw new Error(`Unterminated type argument list in ${rel}`);
     }
 
     function parseLocalTypeParams() {
@@ -1116,10 +1159,11 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
             p++;
             return frame;
           }
-          if (tokens[p].kind === 'ident') {
-            frame.add(tokens[p].value);
-            p++;
+          if (tokens[p].kind !== 'ident') {
+            throw new Error(`Expected type parameter name in ${rel}, got '${tokens[p].value}'`);
           }
+          frame.add(tokens[p].value);
+          p++;
           if (p < end && tokens[p].kind === 'ident' && tokens[p].value === 'extends') {
             p++;
             parseType();
@@ -1128,24 +1172,26 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
             p++;
             parseType();
           }
-          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') p++;
-          else if (!(p < end && tokens[p].kind === 'punct' && tokens[p].value === '>')) p++;
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') {
+            p++;
+          } else if (!(p < end && tokens[p].kind === 'punct' && tokens[p].value === '>')) {
+            throw new Error(`Unexpected token '${tokens[p]?.value ?? '<eof>'}' in type parameters in ${rel}`);
+          }
         }
       } finally {
         typeParamStack.pop();
       }
-      return frame;
+      throw new Error(`Unterminated type parameter list in ${rel}`);
     }
 
     function parseParamList() {
-      p++; // consume '('
+      expectPunct('(', 'parameter list');
       while (p < end) {
         if (tokens[p].kind === 'punct' && tokens[p].value === ')') {
           p++;
           return;
         }
         if (tokens[p].kind === 'punct' && tokens[p].value === '...') p++;
-        // Parameter name followed by `:` or `?:`
         if (
           p < end &&
           tokens[p].kind === 'ident' &&
@@ -1154,20 +1200,23 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
         ) {
           p++;
           if (tokens[p]?.kind === 'punct' && tokens[p].value === '?') p++;
-          if (tokens[p]?.kind === 'punct' && tokens[p].value === ':') p++;
+          expectPunct(':', 'parameter type');
           parseType();
-        } else if (p < end && tokens[p].kind === 'ident' && (tokens[p + 1]?.kind === 'punct' && (tokens[p + 1].value === ',' || tokens[p + 1].value === ')'))) {
-          // Untyped parameter name `(x) => R`
+        } else if (p < end && tokens[p].kind === 'ident' && tokens[p + 1]?.kind === 'punct' && (tokens[p + 1].value === ',' || tokens[p + 1].value === ')')) {
           p++;
         } else {
-          parseType();
+          throw new Error(`Unsupported parameter syntax '${tokens[p]?.value ?? '<eof>'}' in ${rel}`);
         }
-        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') p++;
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') {
+          p++;
+        } else if (!(p < end && tokens[p].kind === 'punct' && tokens[p].value === ')')) {
+          throw new Error(`Unexpected token '${tokens[p]?.value ?? '<eof>'}' in parameter list in ${rel}`);
+        }
       }
+      throw new Error(`Unterminated parameter list in ${rel}`);
     }
 
     function lookaheadIsFunctionType() {
-      // Starting at '(' at index p, check if matching ')' is followed by '=>'.
       let k = p;
       let depth = 0;
       while (k < end) {
@@ -1184,7 +1233,7 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
     }
 
     function parseObjectOrMappedType() {
-      p++; // consume '{'
+      expectPunct('{', 'object type');
       while (p < end) {
         if (tokens[p].kind === 'punct' && tokens[p].value === '}') {
           p++;
@@ -1194,9 +1243,9 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
           p++;
           continue;
         }
-        // Optional +/-readonly modifier
         if (
-          (tokens[p].kind === 'punct' && (tokens[p].value === '-' || tokens[p].value === '+')) &&
+          tokens[p].kind === 'punct' &&
+          (tokens[p].value === '-' || tokens[p].value === '+') &&
           tokens[p + 1]?.kind === 'ident' &&
           tokens[p + 1].value === 'readonly'
         ) {
@@ -1214,7 +1263,7 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
           if (tokens[p]?.kind === 'ident' && tokens[p + 1]?.kind === 'ident' && tokens[p + 1].value === 'in') {
             const keyParam = tokens[p].value;
             p += 2; // consume `K in`
-            parseType(); // constraint evaluated in outer scope
+            parseType();
             const mappedFrame = new Set([keyParam]);
             typeParamStack.push(mappedFrame);
             try {
@@ -1222,48 +1271,38 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
                 p++;
                 parseType();
               }
-              if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ']') p++;
+              expectPunct(']', 'mapped type');
               if (p < end && tokens[p].kind === 'punct' && (tokens[p].value === '-' || tokens[p].value === '+')) p++;
               if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '?') p++;
-              if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
-                p++;
-                parseType();
-              }
+              expectPunct(':', 'mapped type');
+              parseType();
             } finally {
               typeParamStack.pop();
             }
             continue;
           }
-          // Index signature `[key: KeyType]: ValueType`
           if (tokens[p]?.kind === 'ident' && tokens[p + 1]?.kind === 'punct' && tokens[p + 1].value === ':') {
             p += 2;
             parseType();
-          } else {
-            // Computed property `[Expr]: ValueType`
+            expectPunct(']', 'index signature');
+            expectPunct(':', 'index signature');
             parseType();
+            continue;
           }
-          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ']') p++;
-          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '?') p++;
-          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
-            p++;
-            parseType();
-          }
-          continue;
+          throw new Error(`Unsupported computed/bracketed member syntax in ${rel}`);
         }
 
         // Call or construct signature: `new? <T>? (...): ReturnType`
-        if (tokens[p].kind === 'ident' && tokens[p].value === 'new' && (tokens[p + 1]?.kind === 'punct' && (tokens[p + 1].value === '(' || tokens[p + 1].value === '<'))) {
+        if (tokens[p].kind === 'ident' && tokens[p].value === 'new' && tokens[p + 1]?.kind === 'punct' && (tokens[p + 1].value === '(' || tokens[p + 1].value === '<')) {
           p++;
         }
         if (p < end && tokens[p].kind === 'punct' && (tokens[p].value === '(' || tokens[p].value === '<')) {
           const fnFrame = parseLocalTypeParams();
           typeParamStack.push(fnFrame);
           try {
-            if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '(') parseParamList();
-            if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
-              p++;
-              parseType();
-            }
+            parseParamList();
+            expectPunct(':', 'call signature');
+            parseType();
           } finally {
             typeParamStack.pop();
           }
@@ -1278,38 +1317,32 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
             const methodFrame = parseLocalTypeParams();
             typeParamStack.push(methodFrame);
             try {
-              if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '(') parseParamList();
-              if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
-                p++;
-                parseType();
-              }
+              parseParamList();
+              expectPunct(':', 'method signature');
+              parseType();
             } finally {
               typeParamStack.pop();
             }
             continue;
           }
-          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
-            p++;
-            parseType();
-            continue;
-          }
+          expectPunct(':', 'property member');
+          parseType();
           continue;
         }
 
-        // Fallback advance to prevent infinite loops on unexpected punctuation
-        p++;
+        throw new Error(`Unsupported object/interface member syntax '${tokens[p].value}' in ${rel}`);
       }
+      throw new Error(`Unterminated object/interface type in ${rel}`);
     }
 
     function parseTupleType() {
-      p++; // consume '['
+      expectPunct('[', 'tuple type');
       while (p < end) {
         if (tokens[p].kind === 'punct' && tokens[p].value === ']') {
           p++;
           return;
         }
         if (tokens[p].kind === 'punct' && tokens[p].value === '...') p++;
-        // Optional tuple element label `label: T` or `label?: T`
         if (
           p < end &&
           tokens[p].kind === 'ident' &&
@@ -1318,33 +1351,34 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
         ) {
           p++;
           if (tokens[p]?.kind === 'punct' && tokens[p].value === '?') p++;
-          if (tokens[p]?.kind === 'punct' && tokens[p].value === ':') p++;
+          expectPunct(':', 'tuple label');
         }
         parseType();
         if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '?') p++;
-        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') p++;
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') {
+          p++;
+        } else if (!(p < end && tokens[p].kind === 'punct' && tokens[p].value === ']')) {
+          throw new Error(`Unexpected token '${tokens[p]?.value ?? '<eof>'}' in tuple type in ${rel}`);
+        }
       }
+      throw new Error(`Unterminated tuple type in ${rel}`);
     }
 
     function parsePrimaryType(inferCollector) {
-      if (p >= end) return;
+      if (p >= end) {
+        throw new Error(`Unexpected end of type expression in ${rel}`);
+      }
       const t = tokens[p];
 
-      // Prefix operators: `keyof`, `readonly`, `unique`, `typeof`, `infer U`, `new`, `abstract`, `-`/`+` numeric literal
+      if (t.kind === 'template') {
+        throw new Error(`Unsupported template literal type in ${rel}`);
+      }
+      if (t.kind === 'ident' && t.value === 'typeof') {
+        throw new Error(`Unsupported 'typeof' type query in ${rel}`);
+      }
       if (t.kind === 'ident' && (t.value === 'keyof' || t.value === 'readonly' || t.value === 'unique' || t.value === 'abstract')) {
         p++;
         parsePrimaryType(inferCollector);
-        return;
-      }
-      if (t.kind === 'ident' && t.value === 'typeof') {
-        p++;
-        // `typeof x.y` refers to a value; skip identifier chain
-        while (p < end && tokens[p].kind === 'ident') {
-          p++;
-          if (tokens[p]?.kind === 'punct' && tokens[p].value === '.') p++;
-          else break;
-        }
-        parseTypeArgs();
         return;
       }
       if (t.kind === 'ident' && t.value === 'infer' && tokens[p + 1]?.kind === 'ident') {
@@ -1356,7 +1390,7 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
         }
         return;
       }
-      if (t.kind === 'ident' && t.value === 'new' && (tokens[p + 1]?.kind === 'punct' && (tokens[p + 1].value === '(' || tokens[p + 1].value === '<'))) {
+      if (t.kind === 'ident' && t.value === 'new' && tokens[p + 1]?.kind === 'punct' && (tokens[p + 1].value === '(' || tokens[p + 1].value === '<')) {
         p++;
         parsePrimaryType(inferCollector);
         return;
@@ -1365,7 +1399,7 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
         p += 2;
         return;
       }
-      if (t.kind === 'string' || t.kind === 'number' || t.kind === 'template') {
+      if (t.kind === 'string' || t.kind === 'number') {
         p++;
         return;
       }
@@ -1381,11 +1415,9 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
         const fnFrame = parseLocalTypeParams();
         typeParamStack.push(fnFrame);
         try {
-          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '(') parseParamList();
-          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '=>') {
-            p++;
-            parseType();
-          }
+          parseParamList();
+          expectPunct('=>', 'function type');
+          parseType();
         } finally {
           typeParamStack.pop();
         }
@@ -1394,45 +1426,45 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
       if (t.kind === 'punct' && t.value === '(') {
         if (lookaheadIsFunctionType()) {
           parseParamList();
-          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '=>') {
-            p++;
-            parseType();
-          }
+          expectPunct('=>', 'function type');
+          parseType();
           return;
         }
         p++; // consume '('
         parseType();
-        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ')') p++;
+        expectPunct(')', 'parenthesized type');
         return;
       }
-      // Inline `import('./Other').Member`
-      if (t.kind === 'ident' && t.value === 'import' && tokens[p + 1]?.kind === 'punct' && tokens[p + 1].value === '(') {
+      if (t.kind === 'ident' && t.value === 'import') {
+        if (tokens[p + 1]?.kind !== 'punct' || tokens[p + 1].value !== '(') {
+          throw new Error(`Unsupported 'import' syntax in type expression in ${rel}`);
+        }
         const specTok = tokens[p + 2];
         const closeTok = tokens[p + 3];
-        if (specTok?.kind === 'string' && closeTok?.kind === 'punct' && closeTok.value === ')') {
-          const target = resolveInExpected(rel, specTok.value, expectedFiles);
-          if (!target) {
-            throw new Error(`Unresolved inline import type '${specTok.value}' in ${rel}`);
-          }
-          p += 4;
-          let curTarget = target;
-          while (p < end && tokens[p].kind === 'punct' && tokens[p].value === '.' && tokens[p + 1]?.kind === 'ident') {
-            const member = tokens[p + 1].value;
-            const targetExports = getModuleExports(curTarget);
-            if (!targetExports.has(member)) {
-              throw new Error(
-                `Unresolved inline import member '${member}' from '${specTok.value}' (resolved to ${curTarget}) in ${rel}`,
-              );
-            }
-            const desc = targetExports.get(member);
-            p += 2;
-            if (desc.kind === 'namespace') curTarget = desc.target;
-          }
-          parseTypeArgs();
-          return;
+        if (specTok?.kind !== 'string' || closeTok?.kind !== 'punct' || closeTok.value !== ')') {
+          throw new Error(`Unsupported inline import() type syntax in ${rel}`);
         }
+        const target = resolveInExpected(rel, specTok.value, expectedFiles);
+        if (!target) {
+          throw new Error(`Unresolved inline import type '${specTok.value}' in ${rel}`);
+        }
+        p += 4;
+        let curTarget = target;
+        while (p < end && tokens[p].kind === 'punct' && tokens[p].value === '.' && tokens[p + 1]?.kind === 'ident') {
+          const member = tokens[p + 1].value;
+          const targetExports = getModuleExports(curTarget);
+          if (!targetExports.has(member)) {
+            throw new Error(
+              `Unresolved inline import member '${member}' from '${specTok.value}' (resolved to ${curTarget}) in ${rel}`,
+            );
+          }
+          const desc = targetExports.get(member);
+          p += 2;
+          if (desc.kind === 'namespace') curTarget = desc.target;
+        }
+        parseTypeArgs();
+        return;
       }
-      // Type reference `Ident` or `Ns.Member` with optional `<TypeArgs>`
       if (t.kind === 'ident') {
         const parts = [t.value];
         p++;
@@ -1444,6 +1476,8 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
         parseTypeArgs();
         return;
       }
+
+      throw new Error(`Unsupported type syntax '${t.value}' in ${rel}`);
     }
 
     function parsePostfixType(inferCollector) {
@@ -1453,12 +1487,11 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
         if (p < end && !(tokens[p].kind === 'punct' && tokens[p].value === ']')) {
           parseType();
         }
-        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ']') p++;
+        expectPunct(']', 'indexed access or array type');
       }
     }
 
     function parseUnionOrIntersection(inferCollector) {
-      // Optional leading `|` or `&`
       if (p < end && tokens[p].kind === 'punct' && (tokens[p].value === '|' || tokens[p].value === '&')) p++;
       parsePostfixType(inferCollector);
       while (p < end && tokens[p].kind === 'punct' && (tokens[p].value === '|' || tokens[p].value === '&')) {
@@ -1469,37 +1502,38 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
 
     function parseType() {
       parseUnionOrIntersection(null);
-      // Conditional type: `CheckType extends ExtendsType ? TrueType : FalseType`
       if (p < end && tokens[p].kind === 'ident' && tokens[p].value === 'extends') {
         p++;
         const inferred = new Set();
         parseUnionOrIntersection(inferred);
-        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '?') {
-          p++;
-          typeParamStack.push(inferred);
-          try {
-            parseType();
-          } finally {
-            typeParamStack.pop();
-          }
-          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
-            p++;
-            parseType();
-          }
+        expectPunct('?', 'conditional type');
+        typeParamStack.push(inferred);
+        try {
+          parseType();
+        } finally {
+          typeParamStack.pop();
         }
+        expectPunct(':', 'conditional type');
+        parseType();
       }
-      // Type predicate `is T` or `asserts x is T`
       if (p < end && tokens[p].kind === 'ident' && tokens[p].value === 'is') {
         p++;
         parseType();
       }
     }
 
-    while (p < end) {
-      const before = p;
-      parseType();
-      if (p === before) p++;
-      if (p < end && tokens[p].kind === 'punct' && (tokens[p].value === ',' || tokens[p].value === ';')) p++;
+    if (p >= end) {
+      throw new Error(`Empty type expression in ${rel}`);
+    }
+    parseType();
+    if (allowCommaList) {
+      while (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') {
+        p++;
+        parseType();
+      }
+    }
+    if (p !== end) {
+      throw new Error(`Unsupported or unexpected trailing syntax '${tokens[p].value}' in ${rel}`);
     }
   }
 
@@ -1509,6 +1543,9 @@ function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModul
     for (const tp of decl.typeParams) {
       if (tp.constraintRange) validateRange(tp.constraintRange[0], tp.constraintRange[1], stack);
       if (tp.defaultRange) validateRange(tp.defaultRange[0], tp.defaultRange[1], stack);
+    }
+    if (decl.extendsRange) {
+      validateRange(decl.extendsRange[0], decl.extendsRange[1], stack, { allowCommaList: true });
     }
     for (const [rStart, rEnd] of decl.ranges) {
       validateRange(rStart, rEnd, stack);

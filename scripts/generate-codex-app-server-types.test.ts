@@ -151,6 +151,82 @@ describe('codex app-server protocol generator', () => {
       expect(() => buildPrunedBindings(inlineFixture)).toThrow(/Unresolved inline import member 'Missing'/);
     });
 
+    it('rejects unsupported template literal types and typeof queries before token loss', async () => {
+      const { buildPrunedBindings } = await import('./generate-codex-app-server-types.mjs');
+      const templateFixture = makeFixtureRepo(
+        {
+          'Foo.ts': 'export type Foo<T> = T extends string ? `x-${Missing}` : never;\n',
+        },
+        {
+          'src/main/orchestrators/adapters/codex-protocol/index.ts':
+            'export type { Foo } from "./generated/Foo";\n',
+        },
+      );
+      expect(() => buildPrunedBindings(templateFixture)).toThrow(/Unsupported template literal type/);
+
+      const typeofFixture = makeFixtureRepo(
+        {
+          'Foo.ts': 'export type Foo = typeof MissingValue;\n',
+        },
+        {
+          'src/main/orchestrators/adapters/codex-protocol/index.ts':
+            'export type { Foo } from "./generated/Foo";\n',
+        },
+      );
+      expect(() => buildPrunedBindings(typeofFixture)).toThrow(/Unsupported 'typeof' type query/);
+    });
+
+    it('fails closed on unknown, malformed, or unconsumed syntax inside generated bindings', async () => {
+      const { buildPrunedBindings } = await import('./generate-codex-app-server-types.mjs');
+      const trailingFixture = makeFixtureRepo(
+        {
+          'Foo.ts': 'export type Foo = string ExtraToken;\n',
+        },
+        {
+          'src/main/orchestrators/adapters/codex-protocol/index.ts':
+            'export type { Foo } from "./generated/Foo";\n',
+        },
+      );
+      expect(() => buildPrunedBindings(trailingFixture)).toThrow(/unexpected trailing syntax/i);
+
+      const unknownMemberFixture = makeFixtureRepo(
+        {
+          'Foo.ts': 'export type Foo = { @broken };\n',
+        },
+        {
+          'src/main/orchestrators/adapters/codex-protocol/index.ts':
+            'export type { Foo } from "./generated/Foo";\n',
+        },
+      );
+      expect(() => buildPrunedBindings(unknownMemberFixture)).toThrow(/Unsupported object\/interface member syntax/);
+
+      const declareConstFixture = makeFixtureRepo(
+        {
+          'Foo.ts': 'export declare const Foo: MissingType;\n',
+        },
+        {
+          'src/main/orchestrators/adapters/codex-protocol/index.ts':
+            'export type { Foo } from "./generated/Foo";\n',
+        },
+      );
+      expect(() => buildPrunedBindings(declareConstFixture)).toThrow(/Unsupported 'export declare const'/);
+    });
+
+    it('validates the entire committed codex-protocol/generated corpus with fail-closed zero-dependency checks', async () => {
+      const { buildPrunedBindings } = await import('./generate-codex-app-server-types.mjs');
+      const result = buildPrunedBindings({
+        rawOutDir: GENERATED_DIR,
+        rootDir: REPO_ROOT,
+        generatedDir: GENERATED_DIR,
+      });
+      expect(result.expectedFiles.size).toBe(result.totalRawCount);
+      expect(result.expectedFiles.size).toBeGreaterThan(0);
+      expect(result.consumerFiles).toEqual([
+        'src/main/orchestrators/adapters/codex-protocol/__fixtures__/app-server-session.ts',
+        'src/main/orchestrators/adapters/codex-protocol/index.ts',
+      ]);
+    });
+
     it('accepts valid re-exports, aliases, generics, mapped types, recursive types, and property keys', async () => {
       const { buildPrunedBindings } = await import('./generate-codex-app-server-types.mjs');
       const fixture = makeFixtureRepo(
@@ -271,6 +347,46 @@ describe('codex app-server protocol generator', () => {
       const result = buildPrunedBindings(fixture);
       expect(result.consumerFiles).toEqual(['test/codex-fixture.ts']);
       expect([...result.expectedFiles.keys()].sort()).toEqual(['Dep.d.ts', 'Needed.d.ts']);
+    });
+
+    it('discovers genuine JSDoc-only JS/MJS consumers (@typedef import() and @import) and validates named members', async () => {
+      const { buildPrunedBindings } = await import('./generate-codex-app-server-types.mjs');
+      const typedefFixture = makeFixtureRepo(rawTree, {
+        'scripts/jsdoc-typedef-only.mjs': [
+          '/**',
+          " * @typedef {import('../src/main/orchestrators/adapters/codex-protocol/generated/Needed').Needed} Needed",
+          ' */',
+          'export const ok = true;',
+          '',
+        ].join('\n'),
+      });
+      const typedefResult = buildPrunedBindings(typedefFixture);
+      expect(typedefResult.consumerFiles).toEqual(['scripts/jsdoc-typedef-only.mjs']);
+      expect([...typedefResult.expectedFiles.keys()].sort()).toEqual(['Dep.d.ts', 'Needed.d.ts']);
+
+      const atImportFixture = makeFixtureRepo(rawTree, {
+        'e2e/fixtures/jsdoc-at-import.js': [
+          '/**',
+          " * @import { Needed } from '../../src/main/orchestrators/adapters/codex-protocol/generated/Needed'",
+          ' */',
+          'module.exports = {};',
+          '',
+        ].join('\n'),
+      });
+      const atImportResult = buildPrunedBindings(atImportFixture);
+      expect(atImportResult.consumerFiles).toEqual(['e2e/fixtures/jsdoc-at-import.js']);
+      expect([...atImportResult.expectedFiles.keys()].sort()).toEqual(['Dep.d.ts', 'Needed.d.ts']);
+
+      const missingMemberFixture = makeFixtureRepo(rawTree, {
+        'scripts/jsdoc-missing-member.mjs': [
+          '/**',
+          " * @typedef {import('../src/main/orchestrators/adapters/codex-protocol/generated/Needed').Missing} Bad",
+          ' */',
+          'export const ok = true;',
+          '',
+        ].join('\n'),
+      });
+      expect(() => buildPrunedBindings(missingMemberFixture)).toThrow(/imports missing export 'Missing'/);
     });
   });
 
