@@ -56,10 +56,15 @@ function userServer(version: string) {
   };
 }
 
+let tempRoot: string;
 let repo: string;
 
+function gitRaw(...args: string[]): string {
+  return execFileSync('git', args, { cwd: repo, encoding: 'utf-8' });
+}
+
 function git(...args: string[]): string {
-  return execFileSync('git', args, { cwd: repo, encoding: 'utf-8' }).trim();
+  return gitRaw(...args).trim();
 }
 
 function gitWithEnv(env: Record<string, string>, ...args: string[]): string {
@@ -128,9 +133,14 @@ function allBlobTexts(): string[] {
 }
 
 beforeEach(() => {
-  repo = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-checkpoints-session-cfg-'));
+  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-checkpoints-session-cfg-'));
+  repo = path.join(tempRoot, 'repo');
+  fs.mkdirSync(repo);
+  const noGlobalIgnores = path.join(tempRoot, 'no-global-ignores');
+  fs.writeFileSync(noGlobalIgnores, '');
   git('init', '-q', '-b', 'main');
   git('config', 'core.autocrlf', 'false');
+  git('config', 'core.excludesFile', noGlobalIgnores);
   git('config', 'user.email', 'dev@example.com');
   git('config', 'user.name', 'Dev');
   write('src/app.ts', 'export const version = 1;\n');
@@ -140,7 +150,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(repo, { recursive: true, force: true });
+  fs.rmSync(tempRoot, { recursive: true, force: true });
 });
 
 describe('checkpoint session config filtering and restore', { timeout: 30_000 }, () => {
@@ -244,7 +254,7 @@ describe('checkpoint session config filtering and restore', { timeout: 30_000 },
     write('.mcp.json', '{\n    "mcpServers": {\n        "clubhouse": {\n            "command": "npx",\n            "args": ["my-custom-clubhouse-tool", "--flag"]\n        }\n    }\n}\n');
     const end = await createCheckpoint(repo, checkpointRef('a', 's', 't1', 'end'), 'end');
 
-    expect(git('show', `${start}:.mcp.json`)).toBe(rawUserConfig);
+    expect(gitRaw('show', `${start}:.mcp.json`)).toBe(rawUserConfig);
     const revert = await revertChanges(repo, start, end);
     expect(revert.reverted).toEqual(['.mcp.json']);
     expect(read('.mcp.json')).toBe(rawUserConfig);
@@ -425,7 +435,7 @@ describe('checkpoint session config filtering and restore', { timeout: 30_000 },
     write('.mcp.json', { mcpServers: { clubhouse: currentBridgeEntry() } });
     const ckpt = await createCheckpoint(repo, checkpointRef('a', 's', 't1', 'start'), 'start');
 
-    expect(git('show', `${ckpt}:.mcp.json`)).toBe(committed);
+    expect(gitRaw('show', `${ckpt}:.mcp.json`)).toBe(committed);
     expect(await diffFiles(repo, 'HEAD', ckpt)).toEqual([]);
   });
 });

@@ -176,10 +176,9 @@ describe('worktree exports exclude app-managed session config', { timeout: 30_00
 
     // Receiver verification passes on the sanitized staged snapshot.
     const verified = await verifyHandoffSnapshot(snapshot.root, snapshot.manifest, {
-      files: snapshot.manifest.files.length,
-      deletions: snapshot.manifest.deletions.length,
-      total_bytes: snapshot.manifest.total_bytes,
-      manifest_sha256: snapshot.manifest.manifest_sha256,
+      fileCount: snapshot.manifest.files.length,
+      totalBytes: snapshot.manifest.total_bytes,
+      sha256: snapshot.manifest.manifest_sha256,
     });
     expect(verified.manifest.files.map((f) => f.path).sort()).toEqual(['.mcp.json', 'notes.txt', 'src/app.ts']);
   });
