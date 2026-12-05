@@ -386,11 +386,27 @@ function restartRuntimeIdentity(agentId: string): AgentRuntime | string | undefi
 
 export type RestartAuthorization = (() => void) & { refresh?: () => Promise<void> };
 
+/**
+ * The loaded cache record, reloading a dropped entry first (#4728). The
+ * agents.json watcher drops a clean cache entry on every write, the app's own
+ * flushes included, and launch reads go to disk without reloading it. An
+ * unloaded cache is not a change, so it must not read as "not managed".
+ */
+async function loadedRestartConfig(projectPath: string, agentId: string): Promise<Readonly<DurableAgentConfig> | null> {
+  const cached = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+  if (cached) return cached;
+  await agentConfig.initializeDurableProject(projectPath);
+  return agentConfig.peekCachedDurableConfig(projectPath, agentId);
+}
+
 async function restartConfig(projectPath: string, agentId: string) {
   const generation = agentConfig.agentConfigGeneration();
   const agent = await agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true });
-  const current = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (!agent?.managed || !current?.managed) throw new ManagedError('not_managed', 'The managed agent is no longer available. It was not started.');
+  if (!agent) throw new ManagedError('not_found', 'The agent is no longer saved in this project. No new runtime was started.');
+  if (!agent.managed) throw new ManagedError('not_managed', `${agent.name} is no longer Clubhouse managed in its saved settings. No new runtime was started.`);
+  const current = await loadedRestartConfig(projectPath, agentId);
+  if (!current) throw new ManagedError('stale', 'The agent\'s saved settings could not be loaded for the restart. No new runtime was started.');
+  if (!current.managed) throw new ManagedError('stale', 'The agent\'s loaded settings are no longer managed although its saved settings are. No new runtime was started.');
   if (generation !== agentConfig.agentConfigGeneration()
     && !isDeepStrictEqual(restartConfigSnapshot(agent), restartConfigSnapshot(current))) {
     throw new ManagedError('stale', 'Agent configuration changed while restart was preparing.');
@@ -408,9 +424,15 @@ function restartConfigSnapshot(agent: Readonly<DurableAgentConfig>): DurableAgen
   return JSON.parse(JSON.stringify(snapshot)) as DurableAgentConfig;
 }
 
+/** The cache entry was dropped between loading it and a synchronous fence: not a change, but nothing to compare. */
+class RestartConfigUnloadedError extends ManagedError {
+  constructor() { super('stale', 'Agent settings were reloaded from disk during the restart, so they could not be checked. No new runtime was started.'); }
+}
+
 function assertRestartConfig(projectPath: string, agentId: string, pinned: DurableAgentConfig): void {
   const current = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (!current?.managed || !isDeepStrictEqual(restartConfigSnapshot(current), restartConfigSnapshot(pinned))) {
+  if (!current) throw new RestartConfigUnloadedError();
+  if (!current.managed || !isDeepStrictEqual(restartConfigSnapshot(current), restartConfigSnapshot(pinned))) {
     throw new ManagedError('stale', 'The pinned managed configuration is no longer current. No runtime effect was authorized.');
   }
 }
@@ -442,6 +464,9 @@ async function waitForTurnEnd(agentId: string, stillCurrent: () => boolean, time
 
 /** A turn started between the wait and the stop: nothing was stopped, so the restart waits again. */
 class TurnStartedError extends Error {}
+/** The settings cache reloaded before the stop: nothing was stopped, so the restart prepares again. */
+class ReloadedBeforeStopError extends Error {}
+const RELOAD_RETRIES = 3;
 
 /** Whether the agent is mid-turn now, as the app-update restart judges it. */
 export async function isAgentWorking(agentId: string): Promise<boolean> {
@@ -493,7 +518,8 @@ export async function restartManagedAgent(projectPath: string, agentId: string, 
         await authorizeStop?.refresh?.();
         const beforeStop = () => {
           authorizeStop?.();
-          assertRestartConfig(projectPath, agentId, before.agent);
+          try { assertRestartConfig(projectPath, agentId, before.agent); }
+          catch (err) { throw err instanceof RestartConfigUnloadedError ? new ReloadedBeforeStopError(err.message) : err; }
           assertOriginal();
           // Waiting for the turn end promised not to cut one off: a turn that began while this prepared is waited out too.
           if (options.whenTurnEnds && busy(agentId)) throw new TurnStartedError('A turn started before the stop.');
@@ -545,6 +571,7 @@ export async function restartManagedAgent(projectPath: string, agentId: string, 
         return { resumed: resume, ...(noSession && { noSession: true }) };
       });
       const waitUntil = Date.now() + 30 * 60_000;
+      let reloads = 0;
       for (;;) {
         if (options.whenTurnEnds && !(await waitForTurnEnd(agentId, () => !!originalRuntime && restartRuntimeIdentity(agentId) === originalRuntime, Math.max(0, waitUntil - Date.now())))) {
           // Stopped by someone else, or still working after the wait: don't restart behind their back.
@@ -554,6 +581,10 @@ export async function restartManagedAgent(projectPath: string, agentId: string, 
           return await restartOnce();
         } catch (err) {
           if (err instanceof TurnStartedError) continue;
+          if (err instanceof ReloadedBeforeStopError) {
+            if (++reloads < RELOAD_RETRIES) continue;
+            throw new ManagedError('stale', err.message.replace('No new runtime was started.', 'Nothing was stopped.'));
+          }
           throw err;
         }
       }

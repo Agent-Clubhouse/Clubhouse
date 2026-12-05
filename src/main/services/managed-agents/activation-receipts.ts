@@ -79,8 +79,10 @@ export async function restartWithReceipt<T extends { resumed: boolean; noSession
     }
     await appendSettingsAudit({ ...origin, scope: 'agent', targetId: input.agentId, key: 'managed.restart.failed', changed: true, outcome: 'error', code: 'restart_failed' });
     appLog('core:managed', 'warn', 'Managed restart failed', { meta: { agentId: input.agentId, receiptId: receipt.id, code: error instanceof ManagedError ? error.code : 'restart_failed' } });
+    // Our own refusals say why (#4728). Other errors keep the generic text: their messages aren't ours to show.
+    const reason = error instanceof ManagedError ? ` ${error.message.trim().replace(/([^.!?])$/, '$1.')}` : '';
     throw new ManagedError(error instanceof ManagedError ? error.code : 'failed',
-      'Managed restart failed. Inspect its lifecycle receipt and current target state before retrying. Provider loading is not confirmed.');
+      `Managed restart failed.${reason} Inspect its lifecycle receipt and current target state before retrying. Provider loading is not confirmed.`);
   }
   try {
     await save({ ...receipt, outcome: 'completed', finishedAt: new Date().toISOString(), resumed: result.resumed, ...(result.noSession && { noSession: true }) });
