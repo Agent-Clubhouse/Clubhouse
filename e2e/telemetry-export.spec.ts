@@ -9,9 +9,9 @@
  *
  * Seeded setups with `experimental: { telemetry: true }` are upgrades that
  * passed the old gate (flag, preview-eligible, consent) and keep exporting.
- * The rest of them end up off, once, on the first launch (the migration tests).
- * After that a saved `telemetry: false` still means off: only an older build or
- * a hand edit can leave one behind, since every opt-in here saves it as true.
+ * The old-consent + flag-off upgrade case is exercised end to end across two
+ * launches below; older-build opt-out and stable-build Preview-off graduation
+ * cases are covered by `src/main/telemetry/export-graduation.test.ts`.
  */
 import { test, expect } from '@playwright/test';
 import * as fs from 'fs';
@@ -124,7 +124,7 @@ function upgradeSettings(port: number) {
 }
 
 test.describe('Telemetry export', () => {
-  test('OTLP: sends clubhouse.app.sessions with the hand-built resource on quit', async () => {
+  test('OTLP: sends standard lifecycle/sessions, filters standard-only events after switching to errors, and exports renderer errors without message', async () => {
     const mock = await startMockIngestion();
     const { electronApp, window, userDataDir } = await launchApp({
       experimental: { telemetry: true },
@@ -144,32 +144,96 @@ test.describe('Telemetry export', () => {
       await expect(window.locator('body')).toBeVisible();
       await assertRunLayout(window);
       const newLayout = await isNewLayout(window);
-      await quitAndWait(electronApp);
 
-      const metrics = mock.received.filter((r) => r.url === '/v1/metrics');
-      expect(metrics.length).toBeGreaterThan(0);
-      for (const r of mock.received) expect(r.contentType).toContain('application/json');
+      const tracesBody = (items: Received[] = mock.received) => items.filter((r) => r.url === '/v1/traces').map((r) => r.body).join('\n');
+      const logsBody = (items: Received[] = mock.received) => items.filter((r) => r.url === '/v1/logs').map((r) => r.body).join('\n');
 
-      const body = metrics.map((r) => r.body).join('\n');
-      expect(body).toContain('clubhouse.app.sessions');
-      expect(body).toContain('clubhouse.startup.kind');
-      expect(body).toContain('service.instance.id');
-      expect(body).toContain('clubhouse.install.id');
-      // The resource names the shell this session runs: v2 is the new layout, legacy is classic.
-      expect(body).toContain(`{"key":"clubhouse.ui.chrome","value":{"stringValue":"${newLayout ? 'v2' : 'legacy'}"}}`);
-      expectNoMachineIdentifiers(mock.received);
+      // Phase 3b (standard positive): startup ends on renderer-ready; wait for startup span and config snapshot.
+      await expect.poll(() => tracesBody(), { timeout: 20_000 }).toContain('clubhouse.app.startup');
+      await expect.poll(() => logsBody(), { timeout: 20_000 }).toContain('clubhouse.app.config_snapshot');
 
-      // The install id was generated on first enable and persisted 0600.
+      // Switch the running OTLP destination to saved `errors` level via real settings IPC.
+      // setFilter persists the setting and restarts the exporter, flushing the pre-transition
+      // standard runtime (including clubhouse.app.sessions) before returning.
+      const toErrors = await window.evaluate(() => window.clubhouse.telemetrySettings.setFilter('otlp', 'errors', 'all'));
+      expect(toErrors.ok).toBe(true);
+      expect(toErrors.status.running).toBe(true);
+      expect(toErrors.status.destinations.find((d) => d.id === 'otlp')).toMatchObject({ enabled: true, level: 'errors', preset: 'all' });
+
       const settingsPath = path.join(userDataDir!, 'telemetry-settings.json');
-      const saved = JSON.parse(await fs.promises.readFile(settingsPath, 'utf-8'));
-      expect(saved.installId).toMatch(/^[0-9a-f-]{36}$/);
-      expect(body).toContain(saved.installId);
-      // Passed the old gate, so the migration left it on.
-      expect(saved.exportGraduation).toBe(1);
-      expect(saved.destinations.find((d: { id: string }) => d.id === 'otlp').enabled).toBe(true);
+      const savedAtErrors = JSON.parse(await fs.promises.readFile(settingsPath, 'utf-8'));
+      expect(savedAtErrors.installId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(savedAtErrors.exportGraduation).toBe(1);
+      expect(savedAtErrors.destinations.find((d: { id: string }) => d.id === 'otlp')).toMatchObject({ enabled: true, level: 'errors', preset: 'all' });
       if (process.platform !== 'win32') {
         expect(fs.statSync(settingsPath).mode & 0o777).toBe(0o600);
       }
+
+      // Distinguish pre-transition buffered signals: standard startup metrics/traces/logs are already flushed.
+      const preTransition = mock.received.slice();
+      const preMetrics = preTransition.filter((r) => r.url === '/v1/metrics');
+      expect(preMetrics.length).toBeGreaterThan(0);
+      const preMetricsBody = preMetrics.map((r) => r.body).join('\n');
+      expect(preMetricsBody).toContain('clubhouse.app.sessions');
+      expect(preMetricsBody).toContain('clubhouse.startup.kind');
+      expect(preMetricsBody).toContain('service.instance.id');
+      expect(preMetricsBody).toContain('clubhouse.install.id');
+      expect(preMetricsBody).toContain(savedAtErrors.installId);
+      // The resource names the shell this session runs: v2 is the new layout, legacy is classic.
+      expect(preMetricsBody).toContain(`{"key":"clubhouse.ui.chrome","value":{"stringValue":"${newLayout ? 'v2' : 'legacy'}"}}`);
+      expect(tracesBody(preTransition)).toContain('clubhouse.app.startup');
+      expect(logsBody(preTransition)).toContain('clubhouse.app.config_snapshot');
+
+      // Post-transition boundary: emit a real standard-only signal (saveTheme -> clubhouse.theme.changed
+      // + clubhouse.settings.changed) and a real renderer exception (Phase 3a) while saved at `errors`.
+      const errorsStartIdx = mock.received.length;
+      await expect
+        .poll(() => window.evaluate(() => window.clubhouse.telemetry.getState().then((s) => s.enabled)), { timeout: 15_000 })
+        .toBe(true);
+      await window.evaluate(() => window.clubhouse.app.saveTheme({ themeId: 'nord' }));
+      await window.evaluate(() => {
+        void Promise.reject(new TypeError('e2e-secret-renderer-message'));
+      });
+
+      // Wait for the live post-transition batch containing the renderer exception.
+      await expect.poll(() => logsBody(mock.received.slice(errorsStartIdx)), { timeout: 20_000 }).toContain('clubhouse.exception');
+
+      // Transition back to `standard` via real settings IPC: forces a full shutdown/flush of the
+      // `errors`-level exporter so any buffered post-transition records would have been exported.
+      const toStandard = await window.evaluate(() => window.clubhouse.telemetrySettings.setFilter('otlp', 'standard', 'all'));
+      expect(toStandard.ok).toBe(true);
+      expect(toStandard.status.running).toBe(true);
+      expect(toStandard.status.destinations.find((d) => d.id === 'otlp')).toMatchObject({ enabled: true, level: 'standard', preset: 'all' });
+
+      const errorsWindow = mock.received.slice(errorsStartIdx);
+      const errorsLogs = logsBody(errorsWindow);
+      expect(errorsLogs).toContain('clubhouse.exception');
+      expect(errorsLogs).toContain('TypeError');
+      expect(errorsLogs).toContain('clubhouse.window.kind');
+      const errorsAll = errorsWindow.map((r) => r.body).join('\n');
+      expect(errorsAll).not.toContain('e2e-secret-renderer-message');
+      expect(errorsAll).not.toContain('clubhouse.theme.changed');
+      expect(errorsAll).not.toContain('clubhouse.settings.changed');
+
+      // Positive control back at `standard` + clean quit: proves the same real saveTheme IPC emits
+      // standard-only events when allowed and preserves the clean shutdown span tree on quit.
+      const standardResumeIdx = mock.received.length;
+      await window.evaluate(() => window.clubhouse.app.saveTheme({ themeId: 'catppuccin-mocha' }));
+      await quitAndWait(electronApp);
+
+      for (const r of mock.received) expect(r.contentType).toContain('application/json');
+      const postStandard = mock.received.slice(standardResumeIdx);
+      expect(logsBody(postStandard)).toContain('clubhouse.theme.changed');
+      expect(logsBody(postStandard)).toContain('clubhouse.settings.changed');
+      expect(tracesBody(postStandard)).toContain('clubhouse.app.shutdown');
+
+      const all = mock.received.map((r) => r.body).join('\n');
+      expect(all).not.toContain('e2e-secret-renderer-message');
+      expectNoMachineIdentifiers(mock.received);
+
+      // The session record says this run ended cleanly.
+      const session = JSON.parse(await fs.promises.readFile(path.join(userDataDir!, 'telemetry-session.json'), 'utf-8'));
+      expect(session.clean).toBe(true);
     } finally {
       await electronApp.close().catch(() => {});
       mock.server.close();
@@ -179,7 +243,7 @@ test.describe('Telemetry export', () => {
 
   test('Azure Monitor: sends envelopes to the connection-string endpoint on quit', async () => {
     // The exporter upgrades every ingestion endpoint to HTTPS, so the mock
-    // needs TLS; NODE_EXTRA_CA_CERTS makes the app's main process trust it.
+    // needs TLS; NODE_EXTRA_CA_CERTS is isolated to the child app process.
     const pems = selfsigned.generate([{ name: 'commonName', value: '127.0.0.1' }], {
       keySize: 2048,
       days: 1,
@@ -191,14 +255,16 @@ test.describe('Telemetry export', () => {
     fs.writeFileSync(caFile, pems.cert);
     const mock = await startMockIngestion({ key: pems.private, cert: pems.cert });
 
-    const prevCa = process.env.NODE_EXTRA_CA_CERTS;
-    process.env.NODE_EXTRA_CA_CERTS = caFile;
     let launched: Awaited<ReturnType<typeof launchApp>> | undefined;
     try {
       launched = await launchApp({
         experimental: { telemetry: true },
-        // Unpackaged-only override of the App Insights host allowlist (settings.ts).
-        env: { CLUBHOUSE_TELEMETRY_TEST_AZURE_HOST: `127.0.0.1:${mock.port}` },
+        // Unpackaged-only override of the App Insights host allowlist (settings.ts)
+        // plus child-scoped TLS CA trust without mutating parent process.env.
+        env: {
+          CLUBHOUSE_TELEMETRY_TEST_AZURE_HOST: `127.0.0.1:${mock.port}`,
+          NODE_EXTRA_CA_CERTS: caFile,
+        },
         userDataFiles: {
           'telemetry-settings.json': {
             enabled: true,
@@ -229,8 +295,6 @@ test.describe('Telemetry export', () => {
       // The seeded file is the Phase 1 shape with a plaintext secret.
       await expectLegacySecretHandled(launched.userDataDir!, encryption, true);
     } finally {
-      if (prevCa === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
-      else process.env.NODE_EXTRA_CA_CERTS = prevCa;
       await launched?.electronApp.close().catch(() => {});
       mock.server.close();
       fs.rmSync(caDir, { recursive: true, force: true });
@@ -272,93 +336,6 @@ test.describe('Telemetry export', () => {
     }
   });
 
-  test('renderer errors reach the exporter through main, without their message', async () => {
-    // Phase 3a: renderer facade → telemetry:emit → main re-validation → SDK.
-    const mock = await startMockIngestion();
-    const { electronApp, window, userDataDir } = await launchApp({
-      experimental: { telemetry: true },
-      userDataFiles: {
-        'telemetry-settings.json': {
-          enabled: true,
-          level: 'errors',
-          sampleRate: 1,
-          // Export starts only once consent is recorded (Phase 2).
-          consentVersion: 1,
-          destination: { kind: 'otlp', endpoint: `http://127.0.0.1:${mock.port}` },
-        },
-      },
-    });
-    try {
-      await expect(window.locator('body')).toBeVisible();
-      await assertRunLayout(window);
-      // Wait until main has told this renderer that telemetry is on.
-      await expect
-        .poll(() => window.evaluate(() => window.clubhouse.telemetry.getState().then((s) => s.enabled)), { timeout: 15_000 })
-        .toBe(true);
-      await window.evaluate(() => {
-        void Promise.reject(new TypeError('e2e-secret-renderer-message'));
-      });
-      // Renderer batch (2 s) → main → exporter batch (5 s). Poll instead of sleeping.
-      const logsBody = () => mock.received.filter((r) => r.url === '/v1/logs').map((r) => r.body).join('\n');
-      await expect.poll(() => logsBody(), { timeout: 20_000 }).toContain('clubhouse.exception');
-      await quitAndWait(electronApp);
-
-      const logs = logsBody();
-      expect(logs).toContain('clubhouse.exception');
-      expect(logs).toContain('TypeError');
-      expect(logs).toContain('clubhouse.window.kind');
-      const all = mock.received.map((r) => r.body).join('\n');
-      expect(all).not.toContain('e2e-secret-renderer-message');
-      expectNoMachineIdentifiers(mock.received);
-    } finally {
-      await electronApp.close().catch(() => {});
-      mock.server.close();
-      if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true });
-    }
-  });
-
-  test('lifecycle: startup and shutdown span trees and the config snapshot are exported', async () => {
-    // Phase 3b: startup ends on renderer-ready; shutdown is recorded before the final flush.
-    const mock = await startMockIngestion();
-    const { electronApp, window, userDataDir } = await launchApp({
-      experimental: { telemetry: true },
-      userDataFiles: {
-        'telemetry-settings.json': {
-          enabled: true,
-          level: 'standard',
-          sampleRate: 1,
-          // #1952 gates export on recorded consent; ignored before it lands.
-          consentVersion: 1,
-          destination: { kind: 'otlp', endpoint: `http://127.0.0.1:${mock.port}` },
-        },
-      },
-    });
-    try {
-      await expect(window.locator('body')).toBeVisible();
-      await assertRunLayout(window);
-      // The startup span is exported once initApp() reports ready and the exporter batch (5 s) runs.
-      const tracesBody = () => mock.received.filter((r) => r.url === '/v1/traces').map((r) => r.body).join('\n');
-      const logsBody = () => mock.received.filter((r) => r.url === '/v1/logs').map((r) => r.body).join('\n');
-      await expect.poll(() => tracesBody(), { timeout: 20_000 }).toContain('clubhouse.app.startup');
-      await expect.poll(() => logsBody(), { timeout: 20_000 }).toContain('clubhouse.app.config_snapshot');
-      await quitAndWait(electronApp);
-
-      const traces = tracesBody();
-      expect(traces).toContain('clubhouse.app.startup');
-      expect(traces).toContain('clubhouse.app.shutdown');
-      expect(logsBody()).toContain('clubhouse.app.config_snapshot');
-      expectNoMachineIdentifiers(mock.received);
-
-      // The session record says this run ended cleanly.
-      const session = JSON.parse(await fs.promises.readFile(path.join(userDataDir!, 'telemetry-session.json'), 'utf-8'));
-      expect(session.clean).toBe(true);
-    } finally {
-      await electronApp.close().catch(() => {});
-      mock.server.close();
-      if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true });
-    }
-  });
-
   test('upgrade with old consent and the flag off: zero requests, on this launch and the next', async () => {
     const mock = await startMockIngestion();
     const profile = createDisposableProfile({ label: 'telemetry-upgrade-flag-off' });
@@ -379,32 +356,13 @@ test.describe('Telemetry export', () => {
 
       const second = open = await launchApp({ profile });
       await expect(second.window.locator('body')).toBeVisible();
+      expect(await second.window.evaluate(() => window.clubhouse.telemetrySettings.getStatus().then((s) => s.running))).toBe(false);
       await quitAndWait(second.electronApp);
       expect(mock.received).toEqual([]);
     } finally {
       await open?.electronApp.close().catch(() => {});
       mock.server.close();
       profile.dispose();
-    }
-  });
-
-  test('opt-out on an older build: a migrated install with the flag now false sends zero requests', async () => {
-    const mock = await startMockIngestion();
-    const { electronApp, window, userDataDir } = await launchApp({
-      experimental: { telemetry: false },
-      userDataFiles: { 'telemetry-settings.json': { ...upgradeSettings(mock.port), exportGraduation: 1 } },
-    });
-    try {
-      await expect(window.locator('body')).toBeVisible();
-      await quitAndWait(electronApp);
-      expect(mock.received).toEqual([]);
-      const saved = JSON.parse(await fs.promises.readFile(path.join(userDataDir, 'telemetry-settings.json'), 'utf-8'));
-      expect(saved.destinations.filter((d: { enabled: boolean }) => d.enabled)).toEqual([]);
-      expect(saved.destinations.find((d: { id: string }) => d.id === 'framebriar').framebriar.userOff).toBe(true);
-    } finally {
-      await electronApp.close().catch(() => {});
-      mock.server.close();
-      fs.rmSync(userDataDir, { recursive: true, force: true });
     }
   });
 
@@ -436,26 +394,6 @@ test.describe('Telemetry export', () => {
       await open?.electronApp.close().catch(() => {});
       mock.server.close();
       profile.dispose();
-    }
-  });
-
-  test('upgrade with the flag saved on in a stable build with Preview off: zero requests', async () => {
-    const mock = await startMockIngestion();
-    const { electronApp, window, userDataDir } = await launchApp({
-      experimental: { telemetry: true },
-      env: STABLE_BUILD,
-      userDataFiles: { 'update-settings.json': { previewChannel: false }, 'telemetry-settings.json': upgradeSettings(mock.port) },
-    });
-    try {
-      await expect(window.locator('body')).toBeVisible();
-      await quitAndWait(electronApp);
-      expect(mock.received).toEqual([]);
-      const saved = JSON.parse(await fs.promises.readFile(path.join(userDataDir, 'telemetry-settings.json'), 'utf-8'));
-      expect(saved.destinations.filter((d: { enabled: boolean }) => d.enabled)).toEqual([]);
-    } finally {
-      await electronApp.close().catch(() => {});
-      mock.server.close();
-      fs.rmSync(userDataDir, { recursive: true, force: true });
     }
   });
 
