@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -60,7 +61,7 @@ import { installRequestTracking, requestEndedMessage } from './dispatcher-reques
 import { _resetDispatcherRequestsForTesting, getRequest, getRequestsPath, noteRequestDone, requestsUnderWay } from './dispatcher-requests';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-outcomes-test-'));
-afterAll(() => fs.rmSync(h.base, { recursive: true, force: true }));
+afterAll(() => removeTestTempDirSync(h.base));
 
 function publish<T extends keyof ChatEventDataMap>(agentId: string, type: T, data: ChatEventDataMap[T]): void {
   publishChatEvent({ v: 1, agentId, sessionId: 's', seq: 1, ts: Date.now(), type, data } as unknown as ChatEvent);

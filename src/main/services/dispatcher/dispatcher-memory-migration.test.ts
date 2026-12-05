@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -22,7 +23,7 @@ beforeEach(() => {
   archive = path.join(base, 'notes-archive');
 });
 afterEach(() => {
-  fs.rmSync(base, { recursive: true, force: true });
+  removeTestTempDirSync(base);
 });
 
 function write(rel: string, content: string | Buffer): void {

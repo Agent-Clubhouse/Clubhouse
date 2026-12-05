@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -29,7 +30,7 @@ import {
 import { _resetDispatcherWorkHealthForTesting, _whenRecoveredForTesting, noteWorkChatEvent } from './dispatcher-work-health';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-work-recovery-test-'));
-afterAll(() => fs.rmSync(h.base, { recursive: true, force: true }));
+afterAll(() => removeTestTempDirSync(h.base));
 
 const now = 1_700_000_000_000;
 const startFresh = vi.fn(async () => undefined);

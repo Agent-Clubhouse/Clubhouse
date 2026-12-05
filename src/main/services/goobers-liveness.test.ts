@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -36,8 +37,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
-  fs.rmSync(otherRoot, { recursive: true, force: true });
+  removeTestTempDirSync(tmpRoot);
+  removeTestTempDirSync(otherRoot);
 });
 
 function writeAddressFile(host = '127.0.0.1', port = 8080): void {

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
@@ -43,7 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const d of temps.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  for (const d of temps.splice(0)) removeTestTempDirSync(d);
 });
 
 /** A bare origin with this repo's main pushed, and a second clone that can move origin on. */

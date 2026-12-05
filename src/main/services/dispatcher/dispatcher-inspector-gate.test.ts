@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -45,7 +46,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetAllSettingsStoresForTests();
-  fs.rmSync(h.userData, { recursive: true, force: true });
+  removeTestTempDirSync(h.userData);
 });
 
 describe('Dispatcher debug gate', () => {

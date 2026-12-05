@@ -1,4 +1,5 @@
 /** Actual bounded registered metadata reads; every worktree/Git read is an inert port. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -54,7 +55,7 @@ beforeEach(async () => {
     return { isValid: true, branch: row.branch!, uncommittedFiles: [{ path: 'draft.txt', status: 'M' }], unpushedCommits: [], hasRemote: false };
   });
 });
-afterEach(async () => { await fs.rm(state.base, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(state.base); });
 
 it.each([5_000, 5_001])('retains the cumulative registered-project inventory ceiling at %s rows', async total => {
   rows.set('p', [config('root', projects[0].path), ...Array.from({ length: 2_499 }, (_, index) => config(`p-${index}`, projects[0].path))]);

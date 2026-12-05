@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -71,7 +72,7 @@ describe('resolveLivenessAddress', () => {
   });
 
   afterEach(() => {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    removeTestTempDirSync(tmpRoot);
   });
 
   it('reports absent when scheduler/api.address does not exist — no fallback probe (§7.4 step 1)', async () => {

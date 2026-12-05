@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -20,7 +21,7 @@ function temp(): string {
   dirs.push(dir);
   return dir;
 }
-afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { for (const dir of dirs.splice(0)) removeTestTempDirSync(dir); });
 
 const providers = [new ClaudeCodeProvider(), new CodexCliProvider(), new CopilotCliProvider()];
 

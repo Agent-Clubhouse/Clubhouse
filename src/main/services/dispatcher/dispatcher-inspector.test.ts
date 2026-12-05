@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -95,7 +96,7 @@ beforeEach(() => {
 
 afterEach(() => {
   _setBeforeOpenHookForTesting(null);
-  fs.rmSync(base, { recursive: true, force: true });
+  removeTestTempDirSync(base);
 });
 
 describe('instructions', () => {

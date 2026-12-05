@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -25,7 +26,7 @@ const BASE = { chat: DISPATCHER_CHAT_INSTRUCTIONS, work: DISPATCHER_INSTRUCTIONS
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-skills-')); });
-afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(dir); });
 
 describe('the skills Clubhouse ships', () => {
   it('are every SKILL.md in skills/, each under its role, named as its folder', () => {

@@ -1,4 +1,5 @@
 /** Real disposable primary metadata; cache/currentness and removal reports are deliberately modeled. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -55,7 +56,7 @@ beforeEach(async () => {
   for (const view of inventories) { await fs.mkdir(path.join(view.projectPath, '.clubhouse'), { recursive: true }); await disk(view.projectPath, view.agents); live(view.projectPath, view.agents); }
   reports = [report(), report(1)];
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 
 it('observes root absence only when the original removal and both live/disk membership agree', async () => {
   const read = reader(); await disk(p, removedRoot()); live(p, removedRoot());

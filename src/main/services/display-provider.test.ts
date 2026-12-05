@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -15,7 +16,7 @@ beforeEach(() => {
   target = { agent: { id: 'selected', name: 'Selected', color: '', createdAt: '' }, project: { id: 'p', name: 'Selected project', path: root } };
   m.providers.clear(); for (const id of ['claude-code', 'codex-cli', 'copilot-cli']) m.providers.set(id, provider(id));
 });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(root); });
 it('uses the admitted agent and project override before the legacy fallback without reading unrelated inventories', () => {
   legacy({ orchestrator: 'copilot-cli', PRIVATE: 'PRIVATE_PROJECT_SETTING' }); target.project.orchestrator = 'codex-cli'; target.agent.orchestrator = 'claude-code';
   let read = captureDisplayProvider(target); expect(read.selection).toMatchObject({ state: 'ok', value: 'claude-code' }); expect(read.receipt.current()).toBe(true);
