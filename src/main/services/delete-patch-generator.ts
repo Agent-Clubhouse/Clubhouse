@@ -13,7 +13,13 @@ import { readOnlyGit, readOnlyRepositoryRoot } from './read-only-repository-chan
 import { isSafeHandoffPath } from '../../shared/handoff-manifest';
 import { DELETE_PATCH_LIMITS } from './delete-patch-artifacts';
 import { streamLegacyBaseTree, type captureLegacyIgnoredSource } from './legacy-ignored-source';
-import { canonicalJsonText, isSessionConfigPath, sanitizeSessionConfig } from './clubhouse-session-config';
+import {
+  MAX_SESSION_CONFIG_BYTES,
+  canonicalJsonText,
+  isEmptySessionConfigSkeleton,
+  isSessionConfigPath,
+  sanitizeSessionConfig,
+} from './clubhouse-session-config';
 type IgnoredSelection = Awaited<ReturnType<typeof captureLegacyIgnoredSource>>;
 
 export class DeletePatchSourceError extends Error {
@@ -114,6 +120,15 @@ async function sourceSnapshot(root: string, current: () => void, retainMetadata 
   for (const entry of indexRows) {
     const match = /^(100644|100755) ([a-f0-9]{40}) 0\t([\s\S]+)$/.exec(entry);
     if (!match || !isSafeHandoffPath(match[3])) refuse('patch_index_entry_unsupported');
+    if (isSessionConfigPath(match[3])) {
+      const sizeText = text(await patchGit(root, ['cat-file', '-s', match[2]])).trim(); current();
+      if (!/^\d+$/.test(sizeText) || Number(sizeText) > MAX_SESSION_CONFIG_BYTES) refuse('patch_session_config_staged');
+      const stagedBlob = await patchGit(root, ['cat-file', 'blob', match[2]], MAX_SESSION_CONFIG_BYTES + 1024); current();
+      if (stagedBlob.includes(0)) refuse('patch_session_config_staged');
+      let stagedText: string;
+      try { stagedText = text(stagedBlob); } catch { refuse('patch_session_config_staged'); }
+      if (sanitizeSessionConfig(match[3], stagedText!).kind !== 'unchanged') refuse('patch_session_config_staged');
+    }
   }
   const flags = text(await patchGit(root, ['ls-files', '-v', '-z']));
   if (flags.split('\0').some(entry => entry && entry[0] !== 'H')) refuse('patch_index_flags_unsupported');
@@ -152,32 +167,37 @@ async function sourceSnapshot(root: string, current: () => void, retainMetadata 
         content = content.subarray(0, offset);
       } finally { await descriptor.close(); }
       let exportedContent = content;
-      if (isSessionConfigPath(key) && !content.includes(0)) {
-        let decoded: string | null = null;
-        try { decoded = text(content); } catch { /* binary/non-UTF-8: keep raw bytes */ }
-        if (decoded !== null) {
-          const filtered = sanitizeSessionConfig(key, decoded);
-          if (filtered.kind !== 'unchanged') {
-            let headBlob: Buffer | null = null;
-            try { headBlob = await patchGit(root, ['cat-file', 'blob', `${head}:${key}`], DELETE_PATCH_SOURCE_LIMITS.fileBytes); current(); }
-            catch { /* not present in HEAD */ }
-            let cleanHead: Buffer | null = null;
-            if (headBlob && !headBlob.includes(0)) {
-              try {
-                const headText = text(headBlob);
-                if (sanitizeSessionConfig(key, headText).kind === 'unchanged') cleanHead = headBlob;
-              } catch { /* non-UTF-8 HEAD blob */ }
+      if (isSessionConfigPath(key)) {
+        if (content.length > MAX_SESSION_CONFIG_BYTES || content.includes(0)) refuse('patch_session_config_unsupported');
+        let decoded: string;
+        try { decoded = text(content); } catch { refuse('patch_session_config_unsupported'); }
+        const filtered = sanitizeSessionConfig(key, decoded!);
+        if (filtered.kind === 'refuse') refuse('patch_session_config_unsupported');
+        if (filtered.kind !== 'unchanged') {
+          const headLs = text(await patchGit(root, ['ls-tree', '-z', '-l', head, '--', key])).split('\0').filter(Boolean); current();
+          let cleanHead: { bytes: Buffer; text: string } | null = null;
+          if (headLs.length > 0) {
+            const hm = /^(100644|100755) blob ([a-f0-9]{40})\s+(\d+)\t([\s\S]+)$/.exec(headLs[0]);
+            if (hm) {
+              if (Number(hm[3]) > MAX_SESSION_CONFIG_BYTES) refuse('patch_session_config_unsupported');
+              const headBlob = await patchGit(root, ['cat-file', 'blob', hm[2]], MAX_SESSION_CONFIG_BYTES + 1024); current();
+              if (headBlob.includes(0)) refuse('patch_session_config_unsupported');
+              let headText: string;
+              try { headText = text(headBlob); } catch { refuse('patch_session_config_unsupported'); }
+              const headCheck = sanitizeSessionConfig(key, headText!);
+              if (headCheck.kind === 'refuse') refuse('patch_session_config_unsupported');
+              if (headCheck.kind === 'unchanged') cleanHead = { bytes: headBlob, text: headText! };
             }
-            if (filtered.kind === 'omit') {
-              if (cleanHead) exportedContent = cleanHead;
-              else continue;
-            } else {
-              const headCanon = cleanHead ? canonicalJsonText(text(cleanHead)) : null;
-              const nextCanon = canonicalJsonText(filtered.content);
-              exportedContent = cleanHead && headCanon !== null && headCanon === nextCanon
-                ? cleanHead
-                : Buffer.from(filtered.content, 'utf8');
-            }
+          }
+          if (filtered.kind === 'omit') {
+            if (cleanHead && isEmptySessionConfigSkeleton(key, cleanHead.text)) exportedContent = cleanHead.bytes;
+            else continue;
+          } else {
+            const headCanon = cleanHead ? canonicalJsonText(cleanHead.text) : null;
+            const nextCanon = canonicalJsonText(filtered.content);
+            exportedContent = cleanHead && headCanon !== null && headCanon === nextCanon
+              ? cleanHead.bytes
+              : Buffer.from(filtered.content, 'utf8');
           }
         }
       }

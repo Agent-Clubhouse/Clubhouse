@@ -12,7 +12,12 @@ import { readOnlyWorktreeFile } from './read-only-worktree-file';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { redactChangeText } from './read-only-display-text';
 import { replaceAsciiControl } from '../../shared/ascii-control';
-import { isSessionConfigPath, sanitizeSessionConfig } from './clubhouse-session-config';
+import {
+  MAX_SESSION_CONFIG_BYTES,
+  isEmptySessionConfigSkeleton,
+  isSessionConfigPath,
+  sanitizeSessionConfig,
+} from './clubhouse-session-config';
 
 const MAX_PATHS = 2000;
 const MAX_CONTENT = 1024 * 1024;
@@ -218,18 +223,36 @@ export async function readOnlyRepositoryChanges(comparison: ReadOnlyComparison, 
     let newBytes = newBytesRaw;
     let leftPresent = !!left;
     let rightPresent = after ? !!right : current?.state === 'ok';
-    if (evidence === 'text' && isSessionConfigPath(p) && oldBytes && newBytes) {
-      if (leftPresent) {
-        const cleanOld = sanitizeSessionConfig(p, oldBytes.toString('utf8'));
-        if (cleanOld.kind === 'omit') { leftPresent = false; oldBytes = Buffer.alloc(0); }
-        else if (cleanOld.kind === 'replace') oldBytes = Buffer.from(cleanOld.content, 'utf8');
+    const oldTarget = oldPath ?? p;
+    const oldIsSessionConfig = isSessionConfigPath(oldTarget);
+    const newIsSessionConfig = isSessionConfigPath(p);
+    if (oldIsSessionConfig || newIsSessionConfig) {
+      if ((oldIsSessionConfig && leftPresent && ((left?.size ?? 0) > MAX_SESSION_CONFIG_BYTES || evidence !== 'text'))
+        || (newIsSessionConfig && rightPresent && (((after ? right?.size : current?.state === 'ok' ? current.bytes.length : 0) ?? 0) > MAX_SESSION_CONFIG_BYTES || evidence !== 'text'))) {
+        evidence = 'unsafe';
+      } else if (evidence === 'text' && oldBytes && newBytes) {
+        if (leftPresent && oldIsSessionConfig) {
+          const cleanOld = sanitizeSessionConfig(oldTarget, oldBytes.toString('utf8'));
+          if (cleanOld.kind === 'refuse') evidence = 'unsafe';
+          else if (cleanOld.kind === 'omit') { leftPresent = false; oldBytes = Buffer.alloc(0); }
+          else if (cleanOld.kind === 'replace') oldBytes = Buffer.from(cleanOld.content, 'utf8');
+        }
+        if (evidence === 'text' && rightPresent && newIsSessionConfig) {
+          const cleanNew = sanitizeSessionConfig(p, newBytes.toString('utf8'));
+          if (cleanNew.kind === 'refuse') evidence = 'unsafe';
+          else if (cleanNew.kind === 'omit') {
+            if (!oldPath && leftPresent && isEmptySessionConfigSkeleton(oldTarget, oldBytes.toString('utf8'))) {
+              newBytes = oldBytes;
+            } else {
+              rightPresent = false;
+              newBytes = Buffer.alloc(0);
+            }
+          } else if (cleanNew.kind === 'replace') {
+            newBytes = Buffer.from(cleanNew.content, 'utf8');
+          }
+        }
+        if (evidence === 'text' && !leftPresent && !rightPresent) continue;
       }
-      if (rightPresent) {
-        const cleanNew = sanitizeSessionConfig(p, newBytes.toString('utf8'));
-        if (cleanNew.kind === 'omit') { rightPresent = false; newBytes = Buffer.alloc(0); }
-        else if (cleanNew.kind === 'replace') newBytes = Buffer.from(cleanNew.content, 'utf8');
-      }
-      if (!leftPresent && !rightPresent) continue;
     }
     const nextMode = after ? right?.mode : current?.state === 'ok' ? current.mode : undefined;
     const modeChanged = leftPresent && rightPresent && !!left && !!nextMode && (after || fileMode) && left.mode !== nextMode;

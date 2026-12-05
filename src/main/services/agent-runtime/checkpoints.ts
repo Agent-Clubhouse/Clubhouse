@@ -38,8 +38,10 @@ import { randomUUID } from 'crypto';
 import type { ChangeStatus, ChangedFile, RevertResult } from '../../../shared/chat-checkpoints';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 import {
+  MAX_SESSION_CONFIG_BYTES,
   SESSION_CONFIG_FILES,
   canonicalJsonText,
+  isEmptySessionConfigSkeleton,
   isSessionConfigPath,
   sanitizeSessionConfig,
 } from '../clubhouse-session-config';
@@ -63,73 +65,124 @@ const COMMIT_ENV = {
 };
 /** Paths passed to these commands are file names, never patterns. */
 const LITERAL = { GIT_LITERAL_PATHSPECS: '1' };
-const SESSION_CONFIG_GLOBS = SESSION_CONFIG_FILES.flatMap((file) => [`:(glob)${file}`, `:(glob)**/${file}`]);
+const SESSION_CONFIG_EXCLUDE_SPECS = SESSION_CONFIG_FILES.flatMap((file) => [`:(exclude,glob,icase)${file}`, `:(exclude,glob,icase)**/${file}`]);
+const SESSION_CONFIG_LIST_SPECS = SESSION_CONFIG_FILES.flatMap((file) => [`:(glob,icase)${file}`, `:(glob,icase)**/${file}`]);
+const MISSING_GIT_PATH_RE = /unknown revision|bad revision 'HEAD'|Needed a single revision|exists on disk, but not in|does not exist in|Not a valid object name HEAD/i;
 
 type SanitizedIndexOp =
   | { kind: 'remove'; path: string }
   | { kind: 'replace-oid'; path: string; mode: string; oid: string }
   | { kind: 'replace-text'; path: string; mode: string; content: string };
 
-async function readUtf8File(file: string): Promise<string | null> {
+function gitBuffer(cwd: string, args: string[], opts: GitOptions = {}): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = execFile('git', args, {
+      cwd,
+      env: cleanSpawnEnv({ ...cleanInheritedEnv({ ...process.env }), ...opts.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }),
+      maxBuffer: 64 * 1024 * 1024,
+      encoding: 'buffer',
+      timeout: GIT_TIMEOUT_MS,
+      windowsHide: true,
+    }, (err, stdout, stderr) => {
+      if (err) reject(new Error(`git ${args[0]} failed: ${(stderr.toString('utf8') || err.message).trim()}`));
+      else resolve(stdout);
+    });
+    if (opts.input !== undefined) child.stdin?.end(opts.input);
+  });
+}
+
+function decodeStrictUtf8(raw: Buffer, rel: string): string {
+  if (raw.byteLength > MAX_SESSION_CONFIG_BYTES) {
+    throw new Error(`Refusing session config ${rel}: exceeds size limit`);
+  }
+  if (raw.includes(0)) {
+    throw new Error(`Refusing session config ${rel}: binary content`);
+  }
   try {
-    const raw = await fsp.readFile(file);
-    if (raw.includes(0)) return null;
     return new TextDecoder('utf-8', { fatal: true }).decode(raw);
   } catch {
-    return null;
+    throw new Error(`Refusing session config ${rel}: invalid UTF-8`);
   }
 }
 
 async function headFileEntry(root: string, rel: string): Promise<{ mode: string; oid: string; text: string } | null> {
+  let raw: string;
   try {
-    const raw = await git(root, ['ls-tree', '-z', 'HEAD', '--', rel], { env: LITERAL });
-    const entry = splitZ(raw)[0];
-    if (!entry) return null;
-    const match = /^(100644|100755) blob ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(entry);
-    if (!match) return null;
-    const text = await git(root, ['cat-file', 'blob', match[2]]);
-    return { mode: match[1], oid: match[2], text };
-  } catch {
-    return null;
+    raw = await git(root, ['ls-tree', '-z', '-l', 'HEAD', '--', rel], { env: LITERAL });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (MISSING_GIT_PATH_RE.test(message)) return null;
+    throw err;
   }
+  const entry = splitZ(raw)[0];
+  if (!entry) return null;
+  const match = /^(100644|100755) blob ([0-9a-f]{40,64})\s+(\d+)\t([\s\S]+)$/.exec(entry);
+  if (!match) return null;
+  if (Number(match[3]) > MAX_SESSION_CONFIG_BYTES) {
+    throw new Error(`Refusing session config ${rel}: HEAD blob exceeds size limit`);
+  }
+  const blob = await gitBuffer(root, ['cat-file', 'blob', match[2]]);
+  const text = decodeStrictUtf8(blob, rel);
+  return { mode: match[1], oid: match[2], text };
 }
 
-async function prepareSanitizedIndexOps(
-  root: string,
-  env: Record<string, string>,
-  large: string[],
-): Promise<{ excluded: string[]; ops: SanitizedIndexOp[] }> {
-  const largeSet = new Set(large);
+async function reconcileOmitWithHead(root: string, rel: string): Promise<SanitizedIndexOp> {
+  const head = await headFileEntry(root, rel);
+  if (!head) return { kind: 'remove', path: rel };
+  const headFiltered = sanitizeSessionConfig(rel, head.text);
+  if (headFiltered.kind === 'refuse') {
+    throw new Error(`Refusing session config ${rel}: HEAD ${headFiltered.reason}`);
+  }
+  if (headFiltered.kind === 'unchanged' && isEmptySessionConfigSkeleton(rel, head.text)) {
+    return { kind: 'replace-oid', path: rel, mode: head.mode, oid: head.oid };
+  }
+  return { kind: 'remove', path: rel };
+}
+
+async function stageSessionConfigPaths(root: string, env: Record<string, string>): Promise<void> {
   const candidates = [...new Set(splitZ(await git(root, [
-    'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...SESSION_CONFIG_GLOBS,
+    'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...SESSION_CONFIG_LIST_SPECS,
   ], { env })))];
-  const excluded: string[] = [];
   const ops: SanitizedIndexOp[] = [];
 
   for (const rel of candidates) {
-    if (largeSet.has(rel) || !isSessionConfigPath(rel)) continue;
+    if (!isSessionConfigPath(rel)) continue;
     const full = path.join(root, rel);
     const st = await lstatOrNull(full);
-    if (!st || !st.isFile() || st.size > MAX_UNTRACKED_BYTES) continue;
-    const decoded = await readUtf8File(full);
-    if (decoded === null) continue;
+    if (!st) {
+      ops.push({ kind: 'remove', path: rel });
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      const target = await fsp.readlink(full, 'utf-8');
+      ops.push({ kind: 'replace-text', path: rel, mode: '120000', content: target });
+      continue;
+    }
+    if (!st.isFile()) continue;
+    if (st.size > MAX_SESSION_CONFIG_BYTES) {
+      throw new Error(`Refusing to checkpoint ${rel}: exceeds session config size limit`);
+    }
+    const raw = await fsp.readFile(full);
+    const decoded = decodeStrictUtf8(raw, rel);
     const filtered = sanitizeSessionConfig(rel, decoded);
-    if (filtered.kind === 'unchanged') continue;
-
-    excluded.push(rel);
-    const head = await headFileEntry(root, rel);
+    if (filtered.kind === 'refuse') {
+      throw new Error(`Refusing to checkpoint ${rel}: ${filtered.reason}`);
+    }
     if (filtered.kind === 'omit') {
-      if (head) {
-        const headFiltered = sanitizeSessionConfig(rel, head.text);
-        if (headFiltered.kind === 'unchanged') {
-          ops.push({ kind: 'replace-oid', path: rel, mode: head.mode, oid: head.oid });
-        } else if (headFiltered.kind === 'replace') {
-          ops.push({ kind: 'replace-text', path: rel, mode: head.mode, content: headFiltered.content });
-        } else {
-          ops.push({ kind: 'remove', path: rel });
-        }
+      ops.push(await reconcileOmitWithHead(root, rel));
+      continue;
+    }
+
+    const head = await headFileEntry(root, rel);
+    const mode = process.platform === 'win32'
+      ? (head?.mode ?? '100644')
+      : (st.mode & 0o111 ? '100755' : '100644');
+
+    if (filtered.kind === 'unchanged') {
+      if (head && head.text === decoded && head.mode === mode) {
+        ops.push({ kind: 'replace-oid', path: rel, mode: head.mode, oid: head.oid });
       } else {
-        ops.push({ kind: 'remove', path: rel });
+        ops.push({ kind: 'replace-text', path: rel, mode, content: decoded });
       }
       continue;
     }
@@ -142,13 +195,10 @@ async function prepareSanitizedIndexOps(
         continue;
       }
     }
-    const mode = process.platform === 'win32'
-      ? (head?.mode ?? '100644')
-      : (st.mode & 0o111 ? '100755' : '100644');
     ops.push({ kind: 'replace-text', path: rel, mode, content: filtered.content });
   }
 
-  return { excluded, ops };
+  await applySanitizedIndexOps(root, env, ops);
 }
 
 async function applySanitizedIndexOps(root: string, env: Record<string, string>, ops: SanitizedIndexOp[]): Promise<void> {
@@ -166,21 +216,28 @@ async function applySanitizedIndexOps(root: string, env: Record<string, string>,
 
 /**
  * Return a tree without Clubhouse-generated session config entries for any
- * historical checkpoint commit or tree. Fast-paths to the input ref when no
- * config entry needs filtering.
+ * historical checkpoint commit or tree. Fails closed on malformed/over-bound
+ * session config, and preserves tracked empty skeletons in HEAD.
  */
 async function sanitizeTree(root: string, commitOrTree: string): Promise<string> {
-  const entries = splitZ(await git(root, ['ls-tree', '-r', '-z', '--full-tree', commitOrTree]));
+  const entries = splitZ(await git(root, ['ls-tree', '-r', '-z', '-l', '--full-tree', commitOrTree]));
   const ops: SanitizedIndexOp[] = [];
   for (const entry of entries) {
-    const match = /^(100644|100755) blob ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(entry);
-    if (!match || !isSessionConfigPath(match[3])) continue;
-    const blob = await git(root, ['cat-file', 'blob', match[2]]);
-    if (blob.includes('\0')) continue;
-    const filtered = sanitizeSessionConfig(match[3], blob);
+    const match = /^(100644|100755) blob ([0-9a-f]{40,64})\s+(\d+)\t([\s\S]+)$/.exec(entry);
+    if (!match || !isSessionConfigPath(match[4])) continue;
+    const rel = match[4];
+    if (Number(match[3]) > MAX_SESSION_CONFIG_BYTES) {
+      throw new Error(`Refusing session config ${rel}: exceeds size limit`);
+    }
+    const raw = await gitBuffer(root, ['cat-file', 'blob', match[2]]);
+    const decoded = decodeStrictUtf8(raw, rel);
+    const filtered = sanitizeSessionConfig(rel, decoded);
+    if (filtered.kind === 'refuse') {
+      throw new Error(`Refusing session config ${rel}: ${filtered.reason}`);
+    }
     if (filtered.kind === 'unchanged') continue;
-    if (filtered.kind === 'omit') ops.push({ kind: 'remove', path: match[3] });
-    else ops.push({ kind: 'replace-text', path: match[3], mode: match[1], content: filtered.content });
+    if (filtered.kind === 'omit') ops.push(await reconcileOmitWithHead(root, rel));
+    else ops.push({ kind: 'replace-text', path: rel, mode: match[1], content: filtered.content });
   }
   if (!ops.length) return commitOrTree;
 
@@ -199,9 +256,14 @@ async function isWhollyAppManagedOnDisk(root: string, rel: string): Promise<bool
   if (!isSessionConfigPath(rel)) return false;
   const full = path.join(root, rel);
   const st = await lstatOrNull(full);
-  if (!st || !st.isFile() || st.size > MAX_UNTRACKED_BYTES) return false;
-  const decoded = await readUtf8File(full);
-  return decoded !== null && sanitizeSessionConfig(rel, decoded).kind === 'omit';
+  if (!st || !st.isFile() || st.size > MAX_SESSION_CONFIG_BYTES) return false;
+  try {
+    const raw = await fsp.readFile(full);
+    const decoded = decodeStrictUtf8(raw, rel);
+    return sanitizeSessionConfig(rel, decoded).kind === 'omit';
+  } catch {
+    return false;
+  }
 }
 
 interface GitOptions {
@@ -313,9 +375,10 @@ async function seedFromHead(root: string, indexFile: string): Promise<void> {
   }
 }
 
-/** Untracked, non-ignored files over the size cap. */
+/** Untracked, non-ignored files over the size cap (excluding session config paths, which enforce their own bound). */
 async function largeUntracked(root: string, env: Record<string, string>): Promise<string[]> {
-  const files = splitZ(await git(root, ['ls-files', '-z', '--others', '--exclude-standard'], { env }));
+  const files = splitZ(await git(root, ['ls-files', '-z', '--others', '--exclude-standard'], { env }))
+    .filter((f) => !isSessionConfigPath(f));
   const large: string[] = [];
   for (let i = 0; i < files.length; i += 64) {
     const batch = files.slice(i, i + 64);
@@ -326,11 +389,11 @@ async function largeUntracked(root: string, env: Record<string, string>): Promis
 }
 
 async function addOnce(root: string, env: Record<string, string>, excluded: string[]): Promise<void> {
-  if (!excluded.length) {
-    await git(root, ['add', '-A', '--', '.'], { env });
-    return;
-  }
-  const specs = ['.', ...excluded.map((p) => `:(exclude,literal)${p}`)];
+  const specs = [
+    '.',
+    ...SESSION_CONFIG_EXCLUDE_SPECS,
+    ...excluded.map((p) => `:(exclude,literal)${p}`),
+  ];
   await git(root, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { env, input: specs.join('\0') });
 }
 
@@ -362,14 +425,6 @@ export interface CheckpointTreeWitness {
   repos: string[];
 }
 
-async function stageWorkingTree(root: string, env: Record<string, string>): Promise<{ skipped: string[]; repos: string[] }> {
-  const skipped = await largeUntracked(root, env);
-  const sanitized = await prepareSanitizedIndexOps(root, env, skipped);
-  const repos = await addAll(root, env, [...skipped, ...sanitized.excluded]);
-  await applySanitizedIndexOps(root, env, sanitized.ops);
-  return { skipped, repos };
-}
-
 /** Tree of the current working tree (tracked + untracked, minus ignored, large untracked files and app-managed session config). */
 async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
   const indexFile = tempIndexPath();
@@ -379,12 +434,15 @@ async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
     let skipped: string[];
     let repos: string[];
     try {
-      ({ skipped, repos } = await stageWorkingTree(root, env));
+      skipped = await largeUntracked(root, env);
+      repos = await addAll(root, env, skipped);
     } catch {
       // A copied index git can't use here (unusual extensions): start over from HEAD.
       await seedFromHead(root, indexFile);
-      ({ skipped, repos } = await stageWorkingTree(root, env));
+      skipped = await largeUntracked(root, env);
+      repos = await addAll(root, env, skipped);
     }
+    await stageSessionConfigPaths(root, env);
     return { tree: (await git(root, ['write-tree'], { env })).trim(), skipped, repos };
   } finally {
     await fsp.rm(indexFile, { force: true });

@@ -16,7 +16,13 @@ import {
 } from '../../shared/handoff-secrets';
 import { assertInternalHandoffLinks, handoffLinkTarget } from '../../shared/handoff-links';
 import { HandoffSecretPolicy, isTrustedHandoffSecretPolicy } from './handoff-secret-settings';
-import { isSessionConfigPath, sanitizeSessionConfig } from './clubhouse-session-config';
+import {
+  MAX_SESSION_CONFIG_BYTES,
+  canonicalJsonText,
+  isEmptySessionConfigSkeleton,
+  isSessionConfigPath,
+  sanitizeSessionConfig,
+} from './clubhouse-session-config';
 import type { HandoffManifestSummary } from '../../shared/handoffs';
 
 import { handoffGitPlatformFlags, reportHandoffGitFailure } from './handoff-git-diagnostics';
@@ -488,7 +494,7 @@ async function validateSourceLink(root: SourceRoot, name: string, bytes: Uint8Ar
   } catch { throw new HandoffSnapshotError('unsafe_entry', safeHandoffDiagnosticPath(name)); }
 }
 
-async function inspect(root: SourceRoot, source: SourceFile, sink?: (chunk: Uint8Array) => Promise<void>, gitObjectHash?: 'sha1' | 'sha256', policy?: HandoffSecretPolicy, onContent?: (bytes: Uint8Array) => void, beforeRead: () => void = () => {}): Promise<string> {
+async function inspect(root: SourceRoot, source: SourceFile, sink?: (chunk: Uint8Array) => Promise<void>, gitObjectHash?: 'sha1' | 'sha256', policy?: HandoffSecretPolicy, onContent?: (bytes: Uint8Array) => void, beforeRead: () => void = () => {}, skipSecretScan = false): Promise<string> {
   if (source.stat.isSymbolicLink()) {
     const before = await sourceStat(root, source.path, false, true);
     if (!before || stamp(before) !== stamp(source.stat)) throw new HandoffSnapshotError('source_changed', source.path);
@@ -542,7 +548,7 @@ async function inspect(root: SourceRoot, source: SourceFile, sink?: (chunk: Uint
       throw new HandoffSnapshotError('unsupported_repository');
     }
     if (source.link) await validateSourceLink(root, source.path, content!);
-    if (!gitObjectHash) block(scan(source.path, content, policy));
+    if (!gitObjectHash && !skipSecretScan) block(scan(source.path, content, policy));
     const after = await sourceStat(root, source.path);
     if (!after || stamp(after) !== stamp(initial) || stamp(await handle.stat({ bigint: true })) !== stamp(initial)) {
       throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
@@ -562,6 +568,30 @@ function digest(manifest: HandoffWorktreeManifest, bounds: HandoffTransferBounds
   return createHash('sha256').update(canonicalHandoffManifest(manifest, bounds), 'utf8').digest('hex');
 }
 
+async function readBaseSessionConfig(
+  context: SnapshotGit,
+  base: string,
+  rel: string,
+): Promise<{ bytes: Buffer; text: string } | null> {
+  const lsOut = await git(context, ['ls-tree', '-z', '-l', base, '--', rel]);
+  if (lsOut === null) throw new HandoffSnapshotError('git_failed');
+  const entries = paths(lsOut);
+  if (entries.length === 0) return null;
+  const match = /^(100644|100755) blob ([0-9a-f]{40}|[0-9a-f]{64})\s+(\d+)\t([\s\S]+)$/.exec(entries[0]);
+  if (!match) return null;
+  const size = Number(match[3]);
+  if (size > MAX_SESSION_CONFIG_BYTES || size > HANDOFF_SECRET_CONTENT_MAX_BYTES) {
+    throw new HandoffSnapshotError('unsafe_entry', safeHandoffDiagnosticPath(rel));
+  }
+  const raw = await gitBytes(context, ['cat-file', 'blob', match[2]]);
+  if (!raw || raw.includes(0)) throw new HandoffSnapshotError('unsafe_entry', safeHandoffDiagnosticPath(rel));
+  try {
+    return { bytes: raw, text: new TextDecoder('utf-8', { fatal: true }).decode(raw) };
+  } catch {
+    throw new HandoffSnapshotError('unsafe_entry', safeHandoffDiagnosticPath(rel));
+  }
+}
+
 async function preflight(options: Omit<PrepareHandoffSnapshot, 'stagingRoot' | 'handoffId'>) {
   const bounds = validateHandoffBounds(options.bounds ?? HANDOFF_TRANSFER_DEFAULTS);
   if (options.secretPolicy !== undefined && !isTrustedHandoffSecretPolicy(options.secretPolicy)) throw new HandoffSnapshotError('secret_blocked');
@@ -578,7 +608,7 @@ async function preflight(options: Omit<PrepareHandoffSnapshot, 'stagingRoot' | '
   }, bounds);
   metadata(manifest, options.secretPolicy);
   const selected = await selection(sourceRoot, manifest, bounds, context, authority);
-  const sources: SourceFile[] = [];
+  const rawSources: SourceFile[] = [];
   let totalBig = 0n;
   for (const file of selected.all) {
     const stat = await sourceStat(sourceRoot, file, selected.tracked.has(file), true);
@@ -586,49 +616,83 @@ async function preflight(options: Omit<PrepareHandoffSnapshot, 'stagingRoot' | '
     totalBig += stat.size;
     const source: SourceFile = { path: file, stat, link: (stat.isSymbolicLink() ? '120000' : selected.modes.get(file) ?? physicalMode(stat)) === '120000' };
     if (stat.isSymbolicLink()) (selected.modes as Map<string, HandoffManifestFile['mode']>).set(file, '120000');
-    sources.push(source);
+    rawSources.push(source);
   }
-  const total = Number(totalBig);
-  if (selected.all.length > bounds.maxFiles || totalBig > BigInt(bounds.totalBytes) || sources.some((source) => source.stat.size > BigInt(bounds.perFileBytes))) {
-    const largest = [...sources].sort((a, b) => a.stat.size > b.stat.size ? -1 : a.stat.size < b.stat.size ? 1 : compare(a.path, b.path)).slice(0, 10);
-    const error = new HandoffSnapshotError('bounds_exceeded', largest[0]?.path);
-    error.boundsReport = { totalBytes: Math.min(total, Number.MAX_SAFE_INTEGER), fileCount: selected.all.length, bounds,
-      largestFiles: largest.map((source) => ({ path: safeHandoffDiagnosticPath(source.path), size: Math.min(Number(source.stat.size), Number.MAX_SAFE_INTEGER) })) };
-    throw error;
-  }
+  // Filter session config paths BEFORE bounds check and secret scan so omitted
+  // app-generated files never consume transfer budget or fail closed on raw bytes.
   const keptSources: SourceFile[] = [];
   const omittedSources: SourceFile[] = [];
-  for (const source of sources) {
-    if (!source.link && isSessionConfigPath(source.path) && source.stat.size <= BigInt(HANDOFF_SECRET_CONTENT_MAX_BYTES)) {
+  const sessionConfigBound = BigInt(Math.min(MAX_SESSION_CONFIG_BYTES, HANDOFF_SECRET_CONTENT_MAX_BYTES));
+  for (const source of rawSources) {
+    if (!source.link && isSessionConfigPath(source.path)) {
+      if (source.stat.size > sessionConfigBound) {
+        throw new HandoffSnapshotError('unsafe_entry', safeHandoffDiagnosticPath(source.path));
+      }
       let rawBytes: Uint8Array | undefined;
-      source.sha256 = await inspect(sourceRoot, source, undefined, undefined, options.secretPolicy, (bytes) => { rawBytes = bytes; });
-      if (rawBytes && !rawBytes.includes(0)) {
-        let decoded: string | null = null;
-        try { decoded = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes); } catch { /* non-UTF-8: keep raw */ }
-        if (decoded !== null) {
-          const filtered = sanitizeSessionConfig(source.path, decoded);
-          if (filtered.kind === 'omit') {
+      source.sha256 = await inspect(sourceRoot, source, undefined, undefined, undefined, (bytes) => { rawBytes = bytes; }, undefined, true);
+      if (!rawBytes || rawBytes.includes(0)) {
+        throw new HandoffSnapshotError('unsafe_entry', safeHandoffDiagnosticPath(source.path));
+      }
+      let decoded: string;
+      try { decoded = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes); }
+      catch { throw new HandoffSnapshotError('unsafe_entry', safeHandoffDiagnosticPath(source.path)); }
+      const filtered = sanitizeSessionConfig(source.path, decoded);
+      if (filtered.kind === 'refuse') {
+        throw new HandoffSnapshotError('unsafe_entry', safeHandoffDiagnosticPath(source.path));
+      }
+      if (filtered.kind === 'omit') {
+        omittedSources.push(source);
+        totalBig -= source.stat.size;
+        const baseEntry = await readBaseSessionConfig(context, repo.base, source.path);
+        if (baseEntry) {
+          const baseCheck = sanitizeSessionConfig(source.path, baseEntry.text);
+          if (baseCheck.kind === 'refuse') throw new HandoffSnapshotError('unsafe_entry', safeHandoffDiagnosticPath(source.path));
+          if (!(baseCheck.kind === 'unchanged' && isEmptySessionConfigSkeleton(source.path, baseEntry.text))) {
+            manifest.deletions.push(source.path);
+          }
+        }
+        continue;
+      }
+      if (filtered.kind === 'replace') {
+        const cleanBytes = Buffer.from(filtered.content, 'utf8');
+        const baseEntry = await readBaseSessionConfig(context, repo.base, source.path);
+        if (baseEntry && sanitizeSessionConfig(source.path, baseEntry.text).kind === 'unchanged') {
+          const baseCanon = canonicalJsonText(baseEntry.text);
+          const nextCanon = canonicalJsonText(filtered.content);
+          if (baseEntry.bytes.equals(cleanBytes) || (baseCanon !== null && baseCanon === nextCanon)) {
             omittedSources.push(source);
             totalBig -= source.stat.size;
             continue;
           }
-          if (filtered.kind === 'replace') {
-            const cleanBytes = Buffer.from(filtered.content, 'utf8');
-            block(scan(source.path, cleanBytes, options.secretPolicy));
-            source.sanitized = cleanBytes;
-            source.sha256 = createHash('sha256').update(cleanBytes).digest('hex');
-            totalBig = totalBig - source.stat.size + BigInt(cleanBytes.length);
-          }
         }
+        block(scan(source.path, cleanBytes, options.secretPolicy));
+        source.sanitized = cleanBytes;
+        source.sha256 = createHash('sha256').update(cleanBytes).digest('hex');
+        totalBig = totalBig - source.stat.size + BigInt(cleanBytes.length);
+        keptSources.push(source);
+        continue;
       }
+      block(scan(source.path, rawBytes, options.secretPolicy));
       keptSources.push(source);
       continue;
     }
-    if (source.stat.size <= BigInt(HANDOFF_SECRET_CONTENT_MAX_BYTES)) source.sha256 = await inspect(sourceRoot, source, undefined, undefined, options.secretPolicy);
-    else block(scan(source.path, undefined, options.secretPolicy));
     keptSources.push(source);
   }
+  manifest.deletions.sort(compare);
   const finalTotal = Number(totalBig);
+  const effectiveSize = (s: SourceFile) => BigInt(s.sanitized ? s.sanitized.length : s.stat.size);
+  if (keptSources.length + manifest.deletions.length > bounds.maxFiles || totalBig > BigInt(bounds.totalBytes) || keptSources.some((source) => effectiveSize(source) > BigInt(bounds.perFileBytes))) {
+    const largest = [...keptSources].sort((a, b) => effectiveSize(a) > effectiveSize(b) ? -1 : effectiveSize(a) < effectiveSize(b) ? 1 : compare(a.path, b.path)).slice(0, 10);
+    const error = new HandoffSnapshotError('bounds_exceeded', largest[0]?.path);
+    error.boundsReport = { totalBytes: Math.min(finalTotal, Number.MAX_SAFE_INTEGER), fileCount: keptSources.length + manifest.deletions.length, bounds,
+      largestFiles: largest.map((source) => ({ path: safeHandoffDiagnosticPath(source.path), size: Math.min(Number(effectiveSize(source)), Number.MAX_SAFE_INTEGER) })) };
+    throw error;
+  }
+  for (const source of keptSources) {
+    if (!source.link && isSessionConfigPath(source.path)) continue;
+    if (source.stat.size <= BigInt(HANDOFF_SECRET_CONTENT_MAX_BYTES)) source.sha256 = await inspect(sourceRoot, source, undefined, undefined, options.secretPolicy);
+    else block(scan(source.path, undefined, options.secretPolicy));
+  }
   manifest = parseHandoffManifest({
     ...manifest, total_bytes: finalTotal, files: keptSources.map((source) => ({
       path: source.path, size: source.sanitized ? source.sanitized.length : Number(source.stat.size), sha256: source.sha256 ?? '0'.repeat(64),
@@ -681,11 +745,12 @@ export async function prepareHandoffSnapshot(options: PrepareHandoffSnapshot): P
       try {
         if (source.sanitized) {
           let rawBytes: Uint8Array | undefined;
-          await inspect(sourceRoot, source, undefined, undefined, options.secretPolicy, (bytes) => { rawBytes = bytes; });
+          await inspect(sourceRoot, source, undefined, undefined, undefined, (bytes) => { rawBytes = bytes; }, undefined, true);
           if (!rawBytes || rawBytes.includes(0)) throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
           const filtered = sanitizeSessionConfig(source.path, new TextDecoder('utf-8', { fatal: true }).decode(rawBytes));
           if (filtered.kind !== 'replace') throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
           const cleanBytes = Buffer.from(filtered.content, 'utf8');
+          block(scan(source.path, cleanBytes, options.secretPolicy));
           sha256 = createHash('sha256').update(cleanBytes).digest('hex');
           if (source.sha256 !== sha256) throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
           await writeAll(output, cleanBytes);
@@ -701,11 +766,13 @@ export async function prepareHandoffSnapshot(options: PrepareHandoffSnapshot): P
       }
       files.push({ path: source.path, size: writtenSize, sha256, mode: selected.modes.get(source.path) ?? physicalMode(source.stat) });
     }
+    const omittedPaths = new Set(omittedSources.map((s) => s.path));
     for (const source of [...sources, ...omittedSources]) {
       const current = await sourceStat(sourceRoot, source.path, false, true);
       if (!current || stamp(current) !== stamp(source.stat)) throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
     }
     for (const deleted of manifest.deletions) {
+      if (omittedPaths.has(deleted)) continue;
       if (await sourceStat(sourceRoot, deleted, true)) throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(deleted));
     }
     if (JSON.stringify((await selection(sourceRoot, manifest, bounds, context, authority)).all) !== JSON.stringify(selected.all)) {
