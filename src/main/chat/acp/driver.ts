@@ -286,7 +286,7 @@ class AcpDriverSession implements ChatDriverSession {
   private setupDone = false;
   private sessionSetup: SessionSetup | undefined;
   private legacyModelChanging = false;
-  /** An unfinished load may still replay late updates: suppress them until the session closes. */
+  /** An unsettled setter may still apply; an unfinished load may replay. Keep both locked until close. */
   private legacyReadbackAbandoned = false;
   private legacyModelUnconfirmed = false;
   private modeUpdateSequence = 0;
@@ -712,7 +712,7 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   private assertModelReady(): void {
-    if (this.legacyReadbackAbandoned) throw new Error('Model readback did not finish. Stop and reopen the chat before continuing.');
+    if (this.legacyReadbackAbandoned) throw new Error('Model confirmation did not finish. Stop and reopen the chat before continuing.');
     if (this.legacyModelChanging) throw new Error('Wait for legacy model confirmation before continuing.');
   }
 
@@ -762,9 +762,10 @@ class AcpDriverSession implements ChatDriverSession {
       if (!models) throw new Error('Model reload readback did not report the current legacy model.');
       if (models.currentModelId !== modelId) throw new Error('Model reload readback did not confirm the requested model.');
     } catch (error) {
-      // A timed-out load can still send late history. Never release suppression
-      // or allow another operation to mistake that stream for a new turn.
-      if (loadStarted && !loadFinished) this.legacyReadbackAbandoned = true;
+      // Withdrawing a timed-out setter does not fence off a later application.
+      // A timed-out load can also send late history. Keep suppression and refuse
+      // further selections/prompts until the person explicitly stops and reopens.
+      if (error instanceof AcpRequestTimeoutError || (loadStarted && !loadFinished)) this.legacyReadbackAbandoned = true;
       if (!stateReported && this.facts.legacyModels) {
         this.facts = { ...this.facts, legacyModels: { ...this.facts.legacyModels, currentModelId: null } };
         this.legacyModelUnconfirmed = true;

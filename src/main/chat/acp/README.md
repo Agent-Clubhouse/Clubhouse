@@ -173,8 +173,11 @@ reach Clubhouse's transcript; the reload performs no prompt or tool operation.
 Client operations requested during confirmation are refused as protocol errors,
 never approved. A wrong readback reports the actual native model and fails the
 selection. Missing state reports an unknown model and refuses prompts until an
-explicit selection confirms it. An unfinished or timed-out load keeps late replay
-suppressed and requires the person to stop and reopen chat. No retry or process
+explicit selection confirms it. An unfinished or timed-out setter or load keeps
+the session locked and late updates suppressed until the person stops and
+reopens chat. A withdrawn setter may still apply later. Further selections and
+prompts are refused while its outcome is unknown; a late response cannot unlock
+the session. No retry or process
 restart happens automatically. If readback cannot confirm the requested access
 mode, the owned session stops rather than continuing under an unverified mode.
 

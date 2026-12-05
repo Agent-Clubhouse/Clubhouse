@@ -188,6 +188,34 @@ describe('opted-in legacy ACP models', () => {
     expect(agent.sentRequests(ACP_LEGACY_SET_MODEL)).toHaveLength(1);
   });
 
+  it('keeps an ambiguous setter timeout locked until explicit reopen, even if the old setter applies late', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const { agent, session, sink } = await open({ beforeLegacyModelSet: (modelId) => modelId === 'legacy-b' ? held : Promise.resolve() });
+    await expect(session.setModel('legacy-b')).rejects.toThrow(/timed out/);
+    const second = await session.setModel('legacy-c').then(() => ({ ok: true }), (error: Error) => ({ ok: false, error: error.message }));
+    const prompt = await session.send([{ type: 'text', text: 'must stay blocked' }], 'prompt').then(() => ({ ok: true }), (error: Error) => ({ ok: false, error: error.message }));
+    // Settle the inert old request even on the failing pre-fix implementation.
+    release();
+    await vi.waitFor(() => expect(agent.currentLegacyModelId).toBe('legacy-b'));
+    agent.update(session.nativeSessionId!, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'late old operation' } });
+    if (agent.promptsWritten) (await agent.nextPrompt()).end('end_turn');
+    await sink.flush();
+    expect.soft(second).toMatchObject({ ok: false, error: expect.stringMatching(/Stop and reopen/) });
+    expect.soft(prompt).toMatchObject({ ok: false, error: expect.stringMatching(/Stop and reopen/) });
+    expect.soft(sink.info().at(-1)?.data.model).toBeNull();
+    expect.soft(conversation(sink.drafts)).toEqual([]);
+    expect.soft(agent.sentRequests(ACP_LEGACY_SET_MODEL)).toHaveLength(1);
+    expect.soft(agent.sentRequests('session/load')).toEqual([]);
+    expect.soft(agent.promptsWritten).toBe(0);
+    expect(agent.connections).toBe(1);
+    await session.close();
+    const reopened = await open({ legacyModels: { ...MODELS, currentModelId: 'legacy-b' } });
+    await reopened.session.setModel('legacy-c');
+    await vi.waitFor(() => expect(reopened.sink.info().at(-1)?.data.model).toBe('legacy-c'));
+    expect(reopened.agent.promptsWritten).toBe(0);
+  });
+
   it('blocks a racing prompt while confirmation is in flight', async () => {
     let finish!: (value: unknown) => void;
     const { agent, session } = await open({ loadResponse: () => new Promise((resolve) => { finish = resolve; }) });

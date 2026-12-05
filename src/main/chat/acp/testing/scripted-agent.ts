@@ -36,6 +36,8 @@ export interface ScriptedAgentOptions {
   /** Override readback metadata or hold a load reply, without inventing a prompt. */
   loadResponse?(response: Record<string, unknown>): unknown | Promise<unknown>;
   legacyModelError?: { code: number; message: string };
+  /** Hold a setter before it applies, including after client cancellation/timeout. */
+  beforeLegacyModelSet?(modelId: string): Promise<void>;
   /** Answer `session/new` with this error instead. */
   newSessionError?: { code: number; message: string };
   /** Updates sent for a new session before `session/new` is answered. */
@@ -206,6 +208,8 @@ export class ScriptedAcpAgent {
     this.toClient({ jsonrpc: '2.0', id, error: { code, message } });
   }
 
+  get currentLegacyModelId(): string | undefined { return this.legacyModels?.currentModelId; }
+
   private setupResponse(): Record<string, unknown> {
     return { configOptions: this.configOptions, ...(this.modes && { modes: this.modes }), ...(this.legacyModels && { models: this.legacyModels }) };
   }
@@ -256,9 +260,16 @@ export class ScriptedAcpAgent {
         if (!this.legacyModels) return this.replyError(id, ACP_ERROR_CODES.methodNotFound, 'Legacy models not offered');
         if (this.opts.legacyModelError) return this.replyError(id, this.opts.legacyModelError.code, this.opts.legacyModelError.message);
         if (!this.legacyModels.availableModels.some((model) => model.modelId === params.modelId)) return this.replyError(id, ACP_ERROR_CODES.invalidParams, 'Unknown model');
-        this.legacyModels = { ...this.legacyModels, currentModelId: params.modelId as string };
-        // agy 1.5.25 acknowledges with {}, not a model update.
-        return this.reply(id, {});
+        const apply = () => {
+          this.legacyModels = { ...this.legacyModels!, currentModelId: params.modelId as string };
+          // agy 1.5.25 acknowledges with {}, not a model update.
+          this.reply(id, {});
+        };
+        if (this.opts.beforeLegacyModelSet) {
+          void this.opts.beforeLegacyModelSet(params.modelId as string).then(apply, () => this.replyError(id, ACP_ERROR_CODES.internalError, 'Inert model setter failed'));
+          return;
+        }
+        return apply();
       }
       case ACP_AGENT_METHODS.sessionSetMode: {
         if (!this.modes?.availableModes.some((m) => m.id === params.modeId)) return this.replyError(id, ACP_ERROR_CODES.invalidParams, 'Unknown mode');

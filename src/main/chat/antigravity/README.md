@@ -54,7 +54,9 @@ is confirmed by **reload readback**: `session/set_model`, then public
 `session/load`, whose `models.currentModelId` must equal the requested offered ID.
 The reload's conversation updates are suppressed. Missing, wrong, late or timed-out
 readback refuses the selection and reports the actual current model or unknown;
-an unfinished reload requires an explicit stop and reopen. There is no automatic
+an unsettled setter or unfinished reload requires an explicit stop and reopen.
+A timed-out setter can still apply later, so further selections and prompts
+remain refused even after a late response. There is no automatic
 retry or process restart. Other providers and modern-only sessions retain their
 existing pickers. Same-model effort-only changes keep their config-option path.
 
