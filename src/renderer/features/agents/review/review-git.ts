@@ -34,8 +34,8 @@ export function createReviewGit(cwd: string, projectId?: string, agentId?: strin
   };
   return Object.fromEntries(Object.entries(operations).map(([key, operation]) => [key, (...args: unknown[]) => project
     ? window.clubhouse.annexClient.gitOperation(project.satelliteId, project.agentId, { operation, ...(agent && { agentId: agent.agentId, expectedWorktreePath: cwd }), ...params(key as keyof ReviewGit, args) })
-    : key === 'diff' && diffPathScope
-      ? (window.clubhouse.git.diff as (...a: unknown[]) => unknown)(cwd, args[0], args[1], args[2], diffPathScope)
+    : key === 'diff' && diffPathScope && args[2] === undefined
+      ? (window.clubhouse.git.diff as (...a: unknown[]) => unknown)(cwd, args[0], args[1], undefined, diffPathScope)
       : (window.clubhouse.git[key as keyof ReviewGit] as (...a: unknown[]) => unknown)(cwd, ...args),
   ])) as ReviewGit;
 }

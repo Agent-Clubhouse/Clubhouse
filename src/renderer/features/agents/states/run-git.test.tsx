@@ -51,8 +51,10 @@ describe('git for a run in a remote project (#4669)', () => {
   it('keeps a local run on this computer', async () => {
     await createRunGit('/wt', 'proj', 'q').diffNumstat(sha);
     await createRunGit('/wt', 'proj', 'q').diff('a.ts', false, sha);
+    await createRunGit('/wt', 'proj', 'q').diff('a.ts', false);
     expect(diffNumstat).toHaveBeenCalledWith('/wt', sha);
-    expect(diff).toHaveBeenCalledWith('/wt', 'a.ts', false, sha, 'cwd');
+    expect(diff).toHaveBeenNthCalledWith(1, '/wt', 'a.ts', false, sha);
+    expect(diff).toHaveBeenNthCalledWith(2, '/wt', 'a.ts', false, undefined, 'cwd');
     expect(gitOperation).not.toHaveBeenCalled();
   });
 
