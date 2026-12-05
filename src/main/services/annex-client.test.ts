@@ -8634,6 +8634,18 @@ describe('annex-client', () => {
       await expect(annexClient.requestMobileRead(FP, resource!, id)).rejects.toThrow('authorization_revoked');
     });
 
+    it('passes on the Dispatcher settings route\'s off answer with its Forget everything confirmation, and nothing else (#4663)', async () => {
+      const off = { error: 'dispatcher_off', forgetEverything: { expectedState: 'opaque' } };
+      answers.push({ status: 404, body: off });
+      expect(await annexClient.requestMobileRead(FP, 'dispatcher-settings')).toEqual(off);
+      answers.push({ status: 404, body: { error: 'dispatcher_off' } });
+      expect(await annexClient.requestMobileRead(FP, 'dispatcher-settings')).toEqual({ error: 'dispatcher_off' });
+      answers.push({ status: 404, body: { error: 'dispatcher_off', forgetEverything: { expectedState: 42 } } });
+      await expect(annexClient.requestMobileRead(FP, 'dispatcher-settings')).rejects.toThrow('dispatcher_off');
+      answers.push({ status: 404, body: off });
+      await expect(annexClient.requestMobileRead(FP, 'helper-routing')).rejects.toThrow('dispatcher_off');
+    });
+
     it('rejects arbitrary read paths before transport', async () => {
       await expect(annexClient.requestMobileRead(FP, '/api/v1/secret')).rejects.toThrow('Unsupported remote read');
       expect(requests).toHaveLength(0);

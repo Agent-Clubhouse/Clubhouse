@@ -12,6 +12,11 @@
  * stale once its action runs from any surface (the services count them), when
  * the switch turns the Dispatcher off or on, and Forget everything's once the
  * memory has changed since it was read.
+ *
+ * Forget everything works while the Dispatcher is off, as Settings >
+ * Dispatcher offers it whenever its agent exists (#4663): its memory is kept
+ * while it's off. Its token is bound only to what it erases, so the route
+ * gives one while off too (see buildForgetConfirmation).
  */
 
 import { createHash, randomUUID } from 'crypto';
@@ -53,6 +58,17 @@ function activeChat() {
 }
 
 /**
+ * The Dispatcher's agent, which owns the memory Forget everything erases.
+ * Settings > Dispatcher offers Forget everything whenever it exists, on or off
+ * (#4663). Before it was ever created there is nothing to forget: 409 dispatcher_off.
+ */
+function forgetTarget() {
+  const state = dispatcher.getDispatcherState();
+  if (!state.agentId) throw new MobileControlError('dispatcher_off', 409, 'rejected', 'The Dispatcher has not been set up.');
+  return state;
+}
+
+/**
  * What each confirmation is bound to: Clear chat to the conversation it ends
  * and every clear so far, Forget everything to the memory as it is now and
  * every forget so far. Both to each time its switch turned it off or on.
@@ -61,10 +77,27 @@ function confirmationParts(action: ConfirmedAction, memory: Awaited<ReturnType<t
   // Synchronous on purpose: the memory is read before, so the counters are read with nothing awaited
   // between them and the action, which bumps its counter before it awaits anything. Two commands
   // with one token can't both run.
-  const { state, chat } = activeChat();
   const switched = dispatcher.getDispatcherSwitchGeneration();
-  if (action === 'clearChat') return [switched, getClearChatGeneration(), chat.id, chat.lastSessionId ?? null, isAgentRunning(chat.id)];
-  return [switched, getForgetGeneration(), state.agentId, memory];
+  if (action === 'clearChat') {
+    const { chat } = activeChat();
+    return [switched, getClearChatGeneration(), chat.id, chat.lastSessionId ?? null, isAgentRunning(chat.id)];
+  }
+  // Nothing here needs the chat or the switch to be on: only what Forget everything erases.
+  return [switched, getForgetGeneration(), forgetTarget().agentId, memory];
+}
+
+/**
+ * Forget everything's confirmation alone, for the settings route while the
+ * Dispatcher is off (#4663). Null when its agent was never created. Without
+ * a pinned client certificate `expectedState` is null, as in the full settings.
+ */
+export async function buildForgetConfirmation(principal: string | undefined): Promise<{ expectedState: string | null } | null> {
+  if (!dispatcher.getDispatcherState().agentId) return null;
+  if (!principal) return { expectedState: null };
+  const memory = await memoryFingerprint();
+  // Read after the await, as buildDispatcherSettings does. It may have been removed meanwhile.
+  if (!dispatcher.getDispatcherState().agentId) return null;
+  return { expectedState: token('forgetEverything', principal, confirmationParts('forgetEverything', memory)) };
 }
 
 const displayName = (provider: string): string => getProvider(provider)?.displayName ?? provider;
@@ -235,8 +268,9 @@ export async function clearDispatcherChatFromPhone(expectedState: string, princi
 
 /**
  * dispatcher.forgetEverything: its memory goes and starts over empty, as
- * Settings > Dispatcher's Forget everything does. Its chat, agents,
- * connections and Actions stay.
+ * Settings > Dispatcher's Forget everything does, the same call its IPC
+ * makes. Its chat, agents, connections and Actions stay. Allowed while the
+ * Dispatcher is off, as on the desktop (#4663).
  */
 export async function forgetDispatcherFromPhone(expectedState: string, principal: string, assertAuthorized: () => void) {
   const memory = await memoryFingerprint();

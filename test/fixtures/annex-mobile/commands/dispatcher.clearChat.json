@@ -111,6 +111,29 @@
         },
         "status": 400
       }
+    },
+    {
+      "name": "dispatcher_off (Clear chat while off)",
+      "request": {
+        "commandId": "cmd_off_clear",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "expectedState": "a9ec90ff2108d050bd8a9928b75f4657b78587ec9963545d7ab637dcec8580d5",
+        "type": "dispatcher.clearChat",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_off_clear",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "error": {
+            "code": "dispatcher_off",
+            "message": "The Dispatcher is turned off."
+          },
+          "status": "rejected",
+          "version": 1
+        },
+        "status": 409
+      }
     }
   ],
   "type": "dispatcher.clearChat"

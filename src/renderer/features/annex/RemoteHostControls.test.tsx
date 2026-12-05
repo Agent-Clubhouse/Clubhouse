@@ -311,6 +311,39 @@ describe('remote host controls', () => {
     expect(await screen.findByText(label === 'Clear chat' ? 'Host confirmed the chat was cleared.' : 'Host confirmed its memory was forgotten.')).toBeInTheDocument();
   });
 
+  it('offers only Forget everything while the host Dispatcher is off, behind the same confirmation (#4663)', async () => {
+    useAnnexClientStore.setState({ satellites: [{ id: 'host', alias: 'Office', state: 'connected', snapshot: { dispatcher: { enabled: false } } } as never] });
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? { error: 'dispatcher_off', forgetEverything: { expectedState: 'off-forget-token' } } : routing()) as never);
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget everything' }));
+    expect(screen.queryByRole('button', { name: 'Clear chat' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Dispatcher name' })).not.toBeInTheDocument();
+    // Nothing is sent until the person confirms; cancelling sends nothing.
+    expect(remoteCommand).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('confirm-destructive-cancel'));
+    expect(remoteCommand).not.toHaveBeenCalled();
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ removed: 1, heldNews: 0 });
+    fireEvent.click(screen.getByRole('button', { name: 'Forget everything' }));
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    await waitFor(() => expect(remoteCommand).toHaveBeenCalledTimes(1));
+    expect(remoteCommand).toHaveBeenCalledWith('host', { type: 'dispatcher.forgetEverything', expectedState: 'off-forget-token' });
+    expect(await screen.findByText('Host confirmed its memory was forgotten.')).toBeInTheDocument();
+  });
+
+  it('offers nothing to forget while off when the host gives no confirmation or never created its Dispatcher', async () => {
+    useAnnexClientStore.setState({ satellites: [{ id: 'host', alias: 'Office', state: 'connected', snapshot: { dispatcher: { enabled: false } } } as never] });
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? { error: 'dispatcher_off', forgetEverything: { expectedState: null } } : routing()) as never);
+    const view = render(<RemoteHostControls satelliteId="host" />); fireEvent.click(screen.getByRole('button', { name: 'Settings on Office' }));
+    expect(await screen.findByRole('button', { name: 'Forget everything' })).toBeDisabled();
+    view.unmount();
+    vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? { error: 'dispatcher_off' } : routing()) as never);
+    open();
+    await screen.findByRole('button', { name: 'Turn on Dispatcher' });
+    await waitFor(() => expect(remoteRead).toHaveBeenCalledWith('host', 'helper-routing'));
+    expect(screen.queryByRole('button', { name: 'Forget everything' })).not.toBeInTheDocument();
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
   it('changes model selection mode and then role values with separate confirmed operations', async () => {
     open();
     await screen.findByRole('textbox', { name: 'Dispatcher name' });

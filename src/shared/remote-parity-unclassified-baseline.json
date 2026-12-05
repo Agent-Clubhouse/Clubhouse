@@ -84,7 +84,6 @@
     "dispatcher:check-behavior",
     "dispatcher:complete-setup",
     "dispatcher:follow-again",
-    "dispatcher:forget-everything",
     "dispatcher:get-agent-card",
     "dispatcher:get-lead",
     "dispatcher:get-teaching",

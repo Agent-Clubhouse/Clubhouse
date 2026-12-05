@@ -223,7 +223,25 @@
     },
     "response": {
       "body": {
-        "error": "dispatcher_off"
+        "error": "dispatcher_off",
+        "forgetEverything": {
+          "expectedState": "89f144116c43a618b0709a266cab485d90fe3ab89a2c2283009ffe87f22569f9"
+        }
+      },
+      "status": 404
+    }
+  },
+  "offWithMemory": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/dispatcher/settings"
+    },
+    "response": {
+      "body": {
+        "error": "dispatcher_off",
+        "forgetEverything": {
+          "expectedState": "a9ec90ff2108d050bd8a9928b75f4657b78587ec9963545d7ab637dcec8580d5"
+        }
       },
       "status": 404
     }

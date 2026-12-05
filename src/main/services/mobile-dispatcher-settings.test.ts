@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 /** `chat` is the Dispatcher's chat, the agent a phone knows it by (#3036). */
 const S = vi.hoisted(() => ({
   enabled: true,
+  /** Its agent, which owns the memory, exists. Desktop Settings offers Forget everything whenever it does (#4663). */
+  created: true,
   running: false,
   chat: null as Record<string, unknown> | null,
   level: 'standard' as string,
@@ -19,7 +21,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherChatPath: () => '/base/dispatcher-chat',
   getDispatcherChatConfig: () => S.chat,
   getDispatcherState: () => ({
-    enabled: S.enabled, agentId: S.chat ? 'durable_coordinator' : null, chatAgentId: (S.chat?.id as string) ?? null,
+    enabled: S.enabled, agentId: S.created ? 'durable_coordinator' : null, chatAgentId: (S.chat?.id as string) ?? null,
     behavior: { level: S.level, provider: 'claude-code', auto: S.auto }, models: S.models, personality: S.personality,
   }),
   setDispatcherBehavior: vi.fn(async (level: string) => { S.level = level; }),
@@ -48,7 +50,7 @@ import * as dispatcher from './dispatcher/dispatcher-service';
 import { clearDispatcherChat } from './dispatcher/dispatcher-clear-chat';
 import { forgetEverything } from './dispatcher/dispatcher-forget';
 import {
-  buildDispatcherSettings, clearDispatcherChatFromPhone, forgetDispatcherFromPhone, setDispatcherModelsFromPhone, updateDispatcherFromPhone,
+  buildDispatcherSettings, buildForgetConfirmation, clearDispatcherChatFromPhone, forgetDispatcherFromPhone, setDispatcherModelsFromPhone, updateDispatcherFromPhone,
 } from './mobile-dispatcher-settings';
 import { MODELS_BY_HAND_NOTE } from '../../shared/dispatcher-behavior';
 import { PERSONALITY_PRESET_TEXT, PERSONALITY_TEXT_MAX } from '../../shared/dispatcher-personality';
@@ -67,7 +69,7 @@ const setModels = (fields: Record<string, unknown>) =>
 beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(S, {
-    enabled: true, running: false, level: 'standard', auto: { ready: true },
+    enabled: true, created: true, running: false, level: 'standard', auto: { ready: true },
     chat: { id: 'durable_d', name: 'Dispatcher', color: 'indigo', createdAt: '2026-01-01', lastSessionId: 'sess_1' },
     models: { byHand: false, chat: null, work: null },
     personality: { preset: 'concise', text: PERSONALITY_PRESET_TEXT.concise },
@@ -290,12 +292,82 @@ describe('Clear chat and Forget everything, each confirmed (#3206)', () => {
     expect(await refusal(forgetDispatcherFromPhone(read.forgetEverything.expectedState!, PHONE, allow))).toMatchObject({ code: 'stale_state' });
     expect(forgetEverything).toHaveBeenCalledTimes(1);
   });
-  it('rechecks authorization before acting, and is 409 dispatcher_off while it is off', async () => {
+  it('rechecks authorization before acting', async () => {
     const { forgetEverything: confirm } = (await settings());
     const revoked = () => { throw new Error('authorization_revoked'); };
     await expect(forgetDispatcherFromPhone(confirm.expectedState!, PHONE, revoked)).rejects.toThrow('authorization_revoked');
     expect(forgetEverything).not.toHaveBeenCalled();
-    S.enabled = false;
-    expect(await refusal(forgetDispatcherFromPhone(confirm.expectedState!, PHONE, allow))).toMatchObject({ code: 'dispatcher_off' });
+  });
+  it('erases exactly what the desktop\'s Forget everything erases: the same call, with nothing added', async () => {
+    await forgetDispatcherFromPhone((await settings()).forgetEverything.expectedState!, PHONE, allow);
+    // The desktop's IPC handler calls forgetEverything() with no arguments; so does the phone's.
+    expect(vi.mocked(forgetEverything).mock.calls).toEqual([[]]);
+  });
+});
+
+describe('Forget everything while the Dispatcher is off, as Settings > Dispatcher offers it (#4663)', () => {
+  /** Turned off with its switch, as the desktop does: every confirmation read while on goes stale. */
+  const turnOff = () => { S.enabled = false; S.switches++; };
+
+  it('the route gives only Forget everything\'s confirmation while off, and none before it was created', async () => {
+    turnOff();
+    expect(await buildDispatcherSettings(PHONE)).toBeNull();
+    expect((await buildForgetConfirmation(PHONE))?.expectedState).toMatch(/^[0-9a-f]{64}$/);
+    // No pinned certificate, no confirmation: such a client can't send commands.
+    expect(await buildForgetConfirmation(undefined)).toEqual({ expectedState: null });
+    S.created = false;
+    expect(await buildForgetConfirmation(PHONE)).toBeNull();
+  });
+  it('forgets with a confirmation read while off, once, through the same call as the desktop', async () => {
+    turnOff();
+    const { expectedState } = (await buildForgetConfirmation(PHONE))!;
+    expect(await forgetDispatcherFromPhone(expectedState!, PHONE, allow)).toEqual({ removed: 1, heldNews: 2 });
+    expect(vi.mocked(forgetEverything).mock.calls).toEqual([[]]);
+    // Used: a second command with it is stale.
+    expect(await refusal(forgetDispatcherFromPhone(expectedState!, PHONE, allow))).toMatchObject({ code: 'stale_state', statusCode: 409 });
+    expect(forgetEverything).toHaveBeenCalledTimes(1);
+  });
+  it('refuses a missing, made-up, another phone\'s, or Clear chat\'s confirmation while off', async () => {
+    const onRead = await settings();
+    turnOff();
+    const mine = (await buildForgetConfirmation(PHONE))!.expectedState!;
+    for (const [principal, token] of [[PHONE, ''], [PHONE, 'yes'], ['other-phone', mine], [PHONE, onRead.clearChat.expectedState!]] as const) {
+      expect(await refusal(forgetDispatcherFromPhone(token, principal, allow))).toMatchObject({ code: 'stale_state', statusCode: 409 });
+    }
+    expect(forgetEverything).not.toHaveBeenCalled();
+  });
+  it('refuses a confirmation read before the switch turned it off, or before the memory changed', async () => {
+    const onToken = (await settings()).forgetEverything.expectedState!;
+    turnOff();
+    expect(await refusal(forgetDispatcherFromPhone(onToken, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+    const offToken = (await buildForgetConfirmation(PHONE))!.expectedState!;
+    S.memory = { ...S.memory, files: 4, newestMs: 2_000 };
+    expect(await refusal(forgetDispatcherFromPhone(offToken, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+    // Read while off, then turned on: stale too.
+    const again = (await buildForgetConfirmation(PHONE))!.expectedState!;
+    S.enabled = true; S.switches++;
+    expect(await refusal(forgetDispatcherFromPhone(again, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+    expect(forgetEverything).not.toHaveBeenCalled();
+  });
+  it('goes stale after the desktop forgot while off, and rechecks authorization', async () => {
+    turnOff();
+    const token = (await buildForgetConfirmation(PHONE))!.expectedState!;
+    await expect(forgetDispatcherFromPhone(token, PHONE, () => { throw new Error('authorization_revoked'); })).rejects.toThrow('authorization_revoked');
+    S.forgets++;
+    expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+    expect(forgetEverything).not.toHaveBeenCalled();
+  });
+  it('is 409 dispatcher_off before it was ever created, as the desktop offers nothing to forget then', async () => {
+    const token = (await settings()).forgetEverything.expectedState!;
+    S.created = false;
+    expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'dispatcher_off', statusCode: 409 });
+    expect(forgetEverything).not.toHaveBeenCalled();
+  });
+  it('keeps the rest of Settings > Dispatcher off: Clear chat, update and models are still 409 dispatcher_off', async () => {
+    const read = await settings();
+    turnOff();
+    expect(await refusal(clearDispatcherChatFromPhone(read.clearChat.expectedState!, PHONE, allow))).toMatchObject({ code: 'dispatcher_off' });
+    expect(await refusal(updateDispatcherFromPhone({ behavior: 'light' }, PHONE, allow))).toMatchObject({ code: 'dispatcher_off' });
+    expect(await refusal(setDispatcherModelsFromPhone(setModels({ byHand: true }), PHONE, allow))).toMatchObject({ code: 'dispatcher_off' });
   });
 });

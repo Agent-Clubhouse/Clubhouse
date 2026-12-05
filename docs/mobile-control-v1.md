@@ -1478,9 +1478,9 @@ The capabilities' `dispatcher.presence` is `{"version":1,"snapshotField":"dispat
 
 ### Dispatcher settings
 
-Settings > Dispatcher from a phone (#3206): Behavior, Choose models yourself (#3191), name, look and personality, today's usage, and its two resets. Gated on `dispatcher.settings.version >= 1`. Everything here works only while it is on.
+Settings > Dispatcher from a phone (#3206): Behavior, Choose models yourself (#3191), name, look and personality, today's usage, and its two resets. Gated on `dispatcher.settings.version >= 1`. Everything here works only while it is on, except Forget everything, which the desktop offers while it is off too: its memory is kept then (#4663).
 
-`GET /api/v1/mobile/dispatcher/settings` answers 404 `{"error":"dispatcher_off"}` while it is off or not created yet. While it is on:
+`GET /api/v1/mobile/dispatcher/settings` answers 404 `{"error":"dispatcher_off"}` while it is off or not created yet. While it is off and was created, the 404 also carries Forget everything's confirmation, `{"error":"dispatcher_off","forgetEverything":{"expectedState":"opaque"}}`; offer only Forget everything then. While it is on:
 
 ```json
 {"version":1,"epoch":"uuid","agentId":"durable_dispatcher",
@@ -1513,7 +1513,7 @@ Draw `label`, `description`, `help` and `note` as sent; they are the desktop's w
   Tolerate settings and reasons you don't know.
 - **clearChat**, **forgetEverything**: the confirmations ([Confirmations](#confirmations)). `clearChat.applies` is `now` when its chat is running (it starts a new conversation at once) and `next_start` when it sleeps. `expectedState` is null for a client without the pinned certificate, which can't send commands.
 
-Every command below refuses with 409 `dispatcher_off` while it is off. Their results are the settings payload without `version` and `epoch`, except the two resets. A fresh `snapshot` follows a change to its name or look.
+Every command below refuses with 409 `dispatcher_off` while it is off, except `dispatcher.forgetEverything`, which refuses it only before the Dispatcher was ever created. Their results are the settings payload without `version` and `epoch`, except the two resets. A fresh `snapshot` follows a change to its name or look.
 
 **`dispatcher.update`** `{behavior?, name?, color?, emoji?, personality?}`, at least one. Everything is checked before anything is written.
 
@@ -1537,9 +1537,9 @@ A token that doesn't match now is 409 `stale_state` (message: "This changed sinc
 
 **`dispatcher.clearChat`** `{expectedState}`: its conversation starts over, as Start new chat in its menu does. The command keeps the name `clearChat`. Its memory, its agents and their connections, Actions and news waiting for the next check-in all stay. Result `{cleared:"now"|"next_start"}`. A clear that fails is 409 `clear_failed` (outcome `failed`) with the reason. Desktop words: "Start a new chat?" with the button "Start new chat", and "The chat starts over. <name> still remembers what you decided and who is doing what, and keeps working on what it is handling. Your agents, connections and Actions stay as they are."
 
-**`dispatcher.forgetEverything`** `{expectedState}`: its memory goes and starts over empty, as Settings > Dispatcher's Forget everything does. This can't be undone. Its chat, agents, connections and Actions stay. Result `{removed, heldNews}`: folders removed, and news held for the next check-in that was dropped. Desktop words: "Forget everything?" and "<name> forgets its notes on your agents and your work, its timeline, and news waiting for the next check-in. This can’t be undone. Your agents, connections, Actions and its chat stay."
+**`dispatcher.forgetEverything`** `{expectedState}`: its memory goes and starts over empty, as Settings > Dispatcher's Forget everything does, on or off. This can't be undone. Its chat, agents, connections and Actions stay. Result `{removed, heldNews}`: folders removed, and news held for the next check-in that was dropped. Desktop words: "Forget everything?" and "<name> forgets its notes on your agents and your work, its timeline, and news waiting for the next check-in. This can’t be undone. Your agents, connections, Actions and its chat stay."
 
-Fixtures: `dispatcher-settings.json` (the route off, on, and with the models chosen by hand, with `notHonored` from the agent settings in both modes), and `commands/dispatcher.update.json`, `dispatcher.setModels.json`, `dispatcher.clearChat.json` and `dispatcher.forgetEverything.json` with every refusal.
+Fixtures: `dispatcher-settings.json` (the route off, on, off again after a forget (`offWithMemory`), and with the models chosen by hand, with `notHonored` from the agent settings in both modes), and `commands/dispatcher.update.json`, `dispatcher.setModels.json`, `dispatcher.clearChat.json` and `dispatcher.forgetEverything.json` with every refusal.
 
 ## Project state
 

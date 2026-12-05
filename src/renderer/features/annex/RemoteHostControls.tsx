@@ -30,6 +30,13 @@ const validDispatcher = (value: unknown): value is MobileDispatcherSettings => {
     && (v.clearChat.expectedState === null || typeof v.clearChat.expectedState === 'string')
     && (v.forgetEverything.expectedState === null || typeof v.forgetEverything.expectedState === 'string');
 };
+type DispatcherOffRead = { error: 'dispatcher_off'; forgetEverything?: { expectedState: string | null } };
+/** The host's answer while its Dispatcher is off: Forget everything's confirmation, as its Settings offers it then (#4663). */
+const dispatcherOff = (value: unknown): value is DispatcherOffRead => {
+  const v = value as DispatcherOffRead | null;
+  return !!v && v.error === 'dispatcher_off' && (v.forgetEverything === undefined
+    || (!!v.forgetEverything && (v.forgetEverything.expectedState === null || typeof v.forgetEverything.expectedState === 'string')));
+};
 const validRouting = (value: unknown): value is HelperRoutingSettings => {
   const v = value as HelperRoutingSettings | null;
   if (!v || typeof v.revision !== 'string' || !v.providers || typeof v.providers !== 'object' || Array.isArray(v.providers)
@@ -69,6 +76,8 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
   const [budgetRead, setBudgetRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
   const [enabled, setEnabled] = useState(satellite?.snapshot?.dispatcher?.enabled === true);
   const [settings, setSettings] = useState<MobileDispatcherSettings | null>(null);
+  /** Forget everything's confirmation while the host's Dispatcher is off; null while on or never created. */
+  const [offForget, setOffForget] = useState<{ expectedState: string | null } | null>(null);
   const [draft, setDraft] = useState<DispatcherDraft | null>(null);
   const [dispatcherDirty, setDispatcherDirty] = useState(false);
   const [changedFields, setChangedFields] = useState<Set<keyof DispatcherDraft>>(new Set());
@@ -116,9 +125,14 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
     setDispatcherError(null); setRoutingError(null);
     await Promise.allSettled([
       remoteRead(satelliteId, 'dispatcher-settings').then((value) => {
+        if (dispatcherOff(value)) {
+          if (attempt === usageAttempt.current) setUsageRead({ owner, loading: false });
+          setEnabled(false); setSettings(null); setOffForget(value.forgetEverything ?? null);
+          return;
+        }
         if (!validDispatcher(value)) throw new Error('The host did not share editable Dispatcher settings.');
         if (attempt === usageAttempt.current) setUsageRead({ owner, value: value.usage, loading: false });
-        setEnabled(true); setSettings(value);
+        setEnabled(true); setSettings(value); setOffForget(null);
         const fresh = draftOf(value);
         setDraft((previous) => previous ? Object.fromEntries(Object.entries(fresh).map(([field, text]) => [field, changedFields.has(field as keyof DispatcherDraft) ? previous[field as keyof DispatcherDraft] : text])) as DispatcherDraft : fresh);
         if (!modelDirty) { setByHand(value.models.byHand); pickRole(value, role); }
@@ -153,7 +167,9 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
     const result = await remoteCommand<{ enabled?: boolean }>(satelliteId, { type: 'dispatcher.setEnabled', enabled: !enabled });
     if (typeof result?.enabled !== 'boolean') throw new Error('The host did not return the Dispatcher state. Refresh before trying again.');
     setEnabled(result.enabled);
-    if (result.enabled) await load();
+    // Off, the host still offers Forget everything: read its confirmation again.
+    setOffForget(null);
+    await load();
   });
   const saveDispatcher = (): void => void act('Host confirmed the Dispatcher settings.', async () => {
     if (!draft) return;
@@ -184,8 +200,9 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
   const runConfirmed = () => {
     const selected = confirm; setConfirm(null);
     if (selected === 'resetPresets') { saveRouting(false, true); return; }
-    if (!settings || !selected) return;
-    const expectedState = settings[selected].expectedState;
+    if (!selected) return;
+    // Only Forget everything is offered while the host's Dispatcher is off, as on its own Settings.
+    const expectedState = settings ? settings[selected].expectedState : selected === 'forgetEverything' ? offForget?.expectedState : null;
     if (!expectedState) { setError('Reload the host settings before confirming this action.'); return; }
     void act(selected === 'clearChat' ? 'Host confirmed the chat was cleared.' : 'Host confirmed its memory was forgotten.', async () => {
       await remoteCommand(satelliteId, { type: `dispatcher.${selected}`, expectedState });
@@ -230,6 +247,7 @@ function RemoteHostForm({ satelliteId, host, onClose }: { satelliteId: string; h
           <p className="text-xs text-ctp-subtext0">{settings.models.note}</p>
           <div className="flex gap-2"><Button onClick={() => setConfirm('clearChat')} disabled={!settings.clearChat.expectedState}>Clear chat</Button><Button kind="danger" onClick={() => setConfirm('forgetEverything')} disabled={!settings.forgetEverything.expectedState}>Forget everything</Button></div>
         </>}
+        {!enabled && !settings && offForget && <Button kind="danger" onClick={() => setConfirm('forgetEverything')} disabled={!offForget.expectedState}>Forget everything</Button>}
       </fieldset>
       <RemoteDispatcherUsage host={host} connected={connected && !satellite?.needsPairing}
         loading={usageRead?.owner === usageOwner.current.token && usageRead.loading} value={usageRead?.owner === usageOwner.current.token ? usageRead.value : undefined} />
