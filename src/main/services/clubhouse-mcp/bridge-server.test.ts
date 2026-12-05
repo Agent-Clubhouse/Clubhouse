@@ -66,6 +66,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcast(...args),
 }));
 
+import Ajv from 'ajv';
 import * as bridgeServer from './bridge-server';
 import { mcpAdapter } from './mcp-adapter';
 import { registerAgentTools } from './tools/agent-tools';
@@ -296,6 +297,90 @@ describe('BridgeServer', () => {
     expect(call.body.result.isError).toBe(true);
     expect(handler).not.toHaveBeenCalled();
   });
+
+  it.each(['claude-code', 'codex-cli', 'copilot-cli', ANTIGRAVITY_PROVIDER_ID])(
+    'emits open free-form object schemas that pass strict Ajv validation for %s (#4724)',
+    async (orchestrator) => {
+      mockAgentRegistryGet.mockReturnValue({ projectPath: '/test', runtime: 'chat', orchestrator });
+      const noop = vi.fn(async () => ({ content: [] }));
+      const testGrant = { grant: { actions: ['agent.read'] as const, target: 'self' as const } };
+      registerGlobalTool('call_wire_tool_probe', {
+        description: 'Call a wire tool',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            target: { type: 'string' },
+            tool: { type: 'string' },
+            arguments: { type: 'object', description: 'Free-form tool arguments.' },
+          },
+          required: ['target', 'tool'],
+        },
+      }, noop, testGrant);
+      registerGlobalTool('offer_handoff_probe', {
+        description: 'Offer handoff',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            to: { type: 'string' },
+            manifest: { type: 'object', description: 'Prepared manifest summary.' },
+          },
+          required: ['to'],
+        },
+      }, noop, testGrant);
+      registerGlobalTool('answer_helper_question_probe', {
+        description: 'Answer helper question',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            requestId: { type: 'string' },
+            answers: { type: 'object', description: 'Answers keyed by question number.' },
+          },
+          required: ['requestId'],
+        },
+      }, noop, testGrant);
+
+      const { body } = await makeRequest(port, 'POST', '/mcp/agent-1', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'test-nonce');
+      const toolsByName = new Map<string, { inputSchema: Record<string, unknown> }>(
+        body.result.tools.map((t: { name: string; inputSchema: Record<string, unknown> }) => [t.name, t]),
+      );
+
+      // Model strict closed-by-default validation (properties without additionalProperties -> closed).
+      const closeUnspecified = (node: unknown): Record<string, unknown> => {
+        if (!node || typeof node !== 'object' || Array.isArray(node)) return {};
+        const rec = node as Record<string, unknown>;
+        const out: Record<string, unknown> = { ...rec };
+        if (rec.properties && typeof rec.properties === 'object' && !Array.isArray(rec.properties)) {
+          out.properties = Object.fromEntries(
+            Object.entries(rec.properties as Record<string, unknown>).map(([k, v]) => [k, closeUnspecified(v)]),
+          );
+          if (out.type === 'object' && out.additionalProperties === undefined) out.additionalProperties = false;
+        }
+        return out;
+      };
+
+      const ajv = new Ajv({ strict: true });
+      const cases: Array<{ name: string; field: string; payload: Record<string, unknown> }> = [
+        { name: 'call_wire_tool_probe', field: 'arguments', payload: { target: 'agent-2', tool: 'send_message', arguments: { message: 'x' } } },
+        { name: 'offer_handoff_probe', field: 'manifest', payload: { to: 'agent-2', manifest: { fileCount: 1, totalBytes: 42, sha256: 'abc' } } },
+        { name: 'answer_helper_question_probe', field: 'answers', payload: { requestId: 'req-1', answers: { '1': 'yes' } } },
+      ];
+
+      for (const { name, field, payload } of cases) {
+        const schema = toolsByName.get(name)?.inputSchema;
+        expect(schema, `${orchestrator}: missing ${name}`).toBeDefined();
+        const fieldSchema = (schema!.properties as Record<string, Record<string, unknown>>)[field];
+        if (orchestrator === ANTIGRAVITY_PROVIDER_ID) {
+          expect(fieldSchema.properties).toHaveProperty('_clubhouse_omit');
+          expect(fieldSchema.additionalProperties).toBe(true);
+        } else {
+          expect(fieldSchema.properties).toBeUndefined();
+          expect(fieldSchema).not.toHaveProperty('additionalProperties');
+        }
+        const validate = ajv.compile(closeUnspecified(schema));
+        expect(validate(payload), `${orchestrator}/${name}: ${JSON.stringify(validate.errors)}`).toBe(true);
+      }
+    },
+  );
 
   it('handles tools/list with bindings', async () => {
     registerToolTemplate('agent', 'send_message', {

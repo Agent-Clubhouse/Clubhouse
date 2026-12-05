@@ -74,6 +74,9 @@ export function sanitizeGeminiToolSchema(input: unknown): McpToolDefinition['inp
       const entries = Object.entries(properties).map(([key, child]) => [key, visit(child, false, depth + 1)]);
       if (entries.length) {
         out.properties = Object.fromEntries(entries);
+        if (source.additionalProperties === true || record(source.additionalProperties)) {
+          out.additionalProperties = true;
+        }
         if (Array.isArray(source.required)) {
           const required = source.required.filter((key): key is string => typeof key === 'string' && Object.prototype.hasOwnProperty.call(properties, key));
           if (required.length) out.required = [...new Set(required)];
@@ -81,8 +84,12 @@ export function sanitizeGeminiToolSchema(input: unknown): McpToolDefinition['inp
       } else if (!top) {
         // Gemini rejects a nested OBJECT without named properties. Keep its
         // JSON object shape (never require callers to encode it as a string).
-        // This optional sentinel is presentation only and must never be sent.
+        // This optional sentinel is presentation only and must never be sent;
+        // additionalProperties: true keeps strict validators (such as
+        // Antigravity CLI's client-side validator, #4724) from treating the
+        // placeholder-only properties map as closed.
         out.properties = { _clubhouse_omit: { type: 'string', description: 'Compatibility placeholder. Omit this key; use the object keys described by the tool.' } };
+        if (source.additionalProperties !== false) out.additionalProperties = true;
         notes.push('Free-form JSON object; use the keys described by the tool.');
       }
       if (record(source.additionalProperties)) notes.push(`Object values follow: ${JSON.stringify(source.additionalProperties)}.`);
