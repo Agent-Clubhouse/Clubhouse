@@ -472,6 +472,16 @@ it('publishes no waiting offer once the pairing it was saved under has ended', a
   expect(handoffHost().store.get(record.id)).toEqual(record);
 });
 
+it('checks again inside the deferred send, so a pairing that ends just before a direct POST sends nothing', async () => {
+  state.post.mockImplementation(async (_peer, _route, body) => ({ status: 200, body: body.record }));
+  // Directly connected: no reverse admission. The pairing ends after the first check, before the POST.
+  state.beforeOperation = () => { state.recordsOff = true; };
+  const active = handoffHost();
+  const record = await active.coordinator.offer({ ...offer(), to: { machine: state.peer, via: 'dispatcher' } }, localHandoffAgent('sender'));
+  expect(state.post).not.toHaveBeenCalled();
+  expect(active.store.get(record.id)).toEqual(record);
+});
+
 it('publishes no history or cancellation saved under a pairing that has since ended', async () => {
   state.post.mockImplementation(async (_peer, _route, body) => ({ status: 200, body: body.record }));
   const record = await handoffHost().coordinator.offer({ ...offer(), to: { machine: state.peer, via: 'dispatcher' } }, localHandoffAgent('sender'));

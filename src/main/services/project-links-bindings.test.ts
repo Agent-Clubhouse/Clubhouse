@@ -163,3 +163,19 @@ describe('when a pairing ends or is missing', () => {
     expect(fs.readFileSync(path.join(state.base, 'pairing-bindings.json'), 'utf8')).toBe(ledger);
   });
 });
+
+describe('linking a group again that mixes new and earlier pairs', () => {
+  it('refuses before writing anything when a computer in an earlier pair is not paired now', async () => {
+    await asPerson(linkOp);
+    setPeers([]);
+    // A local project joins "mine" after that computer was removed: its pair with "theirs" doesn't exist yet.
+    await asPerson({ type: 'link', a: 'mine', b: 'third' });
+    const saved = projectLinksStore().records();
+    expect(saved.some((r) => r.projects.some((p) => p.projectId === 'third') && r.projects.some((p) => p.projectId === 'app'))).toBe(false);
+    const ledger = fs.readFileSync(path.join(state.base, 'pairing-bindings.json'), 'utf8');
+    // Linking "mine" to "theirs" again: mine–theirs again, third–theirs new.
+    await expect(asPerson(linkOp)).rejects.toThrow('isn’t paired now');
+    expect(projectLinksStore().records()).toEqual(saved);
+    expect(fs.readFileSync(path.join(state.base, 'pairing-bindings.json'), 'utf8')).toBe(ledger);
+  });
+});

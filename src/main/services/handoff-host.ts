@@ -852,6 +852,8 @@ export function handoffHost(): Host {
             if (body.op === 'offer') admission.checkOutgoing();
             else admission.check();
           }
+          // Again here, in the deferred send itself: a pairing can end or change after the check above.
+          if (!handoffBodyActive(body, (id) => store.list().find((r) => r.id === id))) throw new HandoffAuthorizationChanged();
           return await annexClient.postToMachine(peer, '/api/v1/network/handoffs', body, { signal, maxResponseBytes: 512 * 1024 });
         } finally { release?.(); }
       });

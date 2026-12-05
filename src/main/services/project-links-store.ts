@@ -10,7 +10,7 @@ import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
 import { getIdentity } from './annex-identity';
 import { appLog } from './log-service';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
-import { bindCreatedRecords, onPairingRetired, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
+import { bindCreatedRecords, capturePairing, onPairingRetired, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
 
 interface Saved { version: 1; records: ProjectLinkRecord[]; migrated: string[] }
 export interface ProjectLinksChange { source?: string; recordsChanged: boolean }
@@ -169,15 +169,17 @@ export function projectLinkActive(record: ProjectLinkRecord): boolean {
   const peers = linkPeers(record);
   return !record.linked || peers.length === 0 || recordActive('project-link', linkKey(record), peers);
 }
+const NOT_PAIRED = 'A computer in this link isn’t paired now. Pair it again, then link these projects again.';
 function bindProjectLinks(created: readonly ProjectLinkRecord[], relinked: readonly ProjectLinkRecord[]): void {
+  // Refused, before anything is written, while a computer a relinked pair names isn't paired now.
+  if (relinked.some((record) => linkPeers(record).some((peer) => !capturePairing(peer)()))) throw new Error(NOT_PAIRED);
   bindCreatedRecords('project-link', created.map((r) => ({ key: linkKey(r), peers: linkPeers(r) })));
   for (const record of relinked) {
     const peers = linkPeers(record);
     if (!peers.length) continue;
-    // Refused, before anything is saved, while a computer it names isn't paired now.
     try { rebindRecord('project-link', linkKey(record), peers); }
     catch (error) {
-      if (error instanceof Error && error.message === 'pairing_not_current') throw new Error('A computer in this link isn’t paired now. Pair it again, then link these projects again.');
+      if (error instanceof Error && error.message === 'pairing_not_current') throw new Error(NOT_PAIRED);
       throw error;
     }
   }
