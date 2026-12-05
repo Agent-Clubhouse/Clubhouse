@@ -131,6 +131,16 @@ describe('AgentSettingsView renders (#4352)', () => {
     expect(screen.queryByTestId('agent-settings-running')).not.toBeInTheDocument();
   });
 
+  it('does not re-render for another project’s change', async () => {
+    render(<Panel />);
+    await settle();
+    viewRendered.mockClear();
+
+    act(() => useProjectStore.setState((s) => ({ projects: [...s.projects, { id: 'proj-2', name: 'docs', path: '/docs' }] })));
+    act(() => useProjectStore.setState((s) => ({ projects: s.projects.map((p) => (p.id === 'proj-2' ? { ...p, name: 'notes' } : p)) })));
+    expect(viewRendered).not.toHaveBeenCalled();
+  });
+
   it('does not re-render while its agent streams a reply', async () => {
     render(<Panel />);
     await settle();
