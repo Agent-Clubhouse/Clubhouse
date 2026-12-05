@@ -98,19 +98,30 @@ jobs:
           fi
           node scripts/ci/release-notes.mjs "${ARGS[@]}"
 
-  validate-update-scripts:
-    name: Validate Update Scripts (${{ matrix.os }})
+  # Each build waits only for its own OS validation; runner queues stay independent.
+  validate-update-scripts-macos:
+    name: Validate Update Scripts (macos-latest)
     needs: verify-tag
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: true
-      matrix:
-        # Pin Windows to windows-2022 (VS2022). windows-latest rolled to the
-        # windows-2025 image (VS2026), which @electron/node-gyp can't detect,
-        # breaking the node-pty rebuild during `electron-forge make`.
-        # Track this pin in #1652 and revisit when the upstream fix lands or
-        # GitHub announces windows-2022 deprecation, whichever comes first.
-        os: [macos-latest, windows-2022]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: npm
+      - run: npm ci
+      - name: Run update script integration tests
+        run: npx vitest run --project main auto-update-apply
+
+  validate-update-scripts-windows:
+    name: Validate Update Scripts (windows-2022)
+    needs: verify-tag
+    # Pin Windows to windows-2022 (VS2022). windows-latest rolled to the
+    # windows-2025 image (VS2026), which @electron/node-gyp can't detect,
+    # breaking the node-pty rebuild during `electron-forge make`.
+    # Track this pin in #1652 and revisit when the upstream fix lands or
+    # GitHub announces windows-2022 deprecation, whichever comes first.
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -123,7 +134,7 @@ jobs:
 
   build-macos:
     name: Build macOS (${{ matrix.arch }})
-    needs: [verify-tag, validate-update-scripts]
+    needs: [verify-tag, validate-update-scripts-macos]
     runs-on: ${{ matrix.runner }}
     environment: release
     strategy:
@@ -217,7 +228,7 @@ jobs:
 
   build-windows:
     name: Build Windows (${{ matrix.arch }})
-    needs: [verify-tag, validate-update-scripts]
+    needs: [verify-tag, validate-update-scripts-windows]
     # Pin to windows-2022 (VS2022). windows-latest rolled to the windows-2025
     # image (VS2026), which @electron/node-gyp can't detect, breaking the
     # node-pty native rebuild during `electron-forge make`.
