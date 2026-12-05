@@ -130,7 +130,7 @@ function subject(answers: SteerAnswers): ConformanceSubject {
       let last: NativeControl | undefined;
       const driver = createAntigravityAcpDriver({
         mcp: MCP,
-        connect: () => { const agent = new ScriptedAcpAgent({ modes: MODES }); last = control(agent, answers); return agent.connector; },
+        connect: () => { const agent = new ScriptedAcpAgent({ modes: MODES, confirmModeChanges: true }); last = control(agent, answers); return agent.connector; },
       });
       // The suite's runtime starts the driver with its own options; the bridge env is added here.
       const start = driver.start.bind(driver);

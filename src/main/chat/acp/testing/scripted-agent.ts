@@ -39,6 +39,10 @@ export interface ScriptedAgentOptions {
   modes?: SessionModeState;
   /** Answer `session/set_config_option` with this error instead. */
   setConfigError?: { code: number; message: string };
+  /** Emit an effective-mode acknowledgment after a mode selection. */
+  confirmModeChanges?: boolean;
+  /** Override a successful config response to exercise missing/incorrect acknowledgments. */
+  setConfigResponse?: { configOptions?: SessionConfigOption[] };
 }
 
 export interface ScriptedPrompt {
@@ -235,6 +239,7 @@ export class ScriptedAcpAgent {
       case ACP_AGENT_METHODS.sessionSetMode: {
         if (!this.modes?.availableModes.some((m) => m.id === params.modeId)) return this.replyError(id, ACP_ERROR_CODES.invalidParams, 'Unknown mode');
         this.modes = { ...this.modes, currentModeId: params.modeId as string };
+        if (this.opts.confirmModeChanges) this.update(params.sessionId as string, { sessionUpdate: 'current_mode_update', currentModeId: params.modeId as string });
         return this.reply(id, {});
       }
       case ACP_AGENT_METHODS.sessionClose:
@@ -244,7 +249,8 @@ export class ScriptedAcpAgent {
         const option = this.configOptions.find((o) => o.id === params.configId);
         if (!option || option.type !== 'select') return this.replyError(id, ACP_ERROR_CODES.invalidParams, 'Unknown config option');
         this.configOptions = this.configOptions.map((o) => (o.id === option.id ? { ...option, currentValue: params.value as string } : o));
-        return this.reply(id, { configOptions: this.configOptions });
+        if (option.category === 'mode' && this.opts.confirmModeChanges) this.update(params.sessionId as string, { sessionUpdate: 'current_mode_update', currentModeId: params.value as string });
+        return this.reply(id, this.opts.setConfigResponse ?? { configOptions: this.configOptions });
       }
       case ACP_AGENT_METHODS.sessionPrompt: {
         if (this.nextPromptError) {

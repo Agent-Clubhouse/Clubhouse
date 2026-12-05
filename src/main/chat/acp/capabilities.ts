@@ -61,6 +61,12 @@ export interface AcpLevelPolicy {
   /** The mode id for a level, or undefined when the level isn't a session mode. */
   mode(level: PermissionLevel): string | undefined;
   /**
+   * A mode to select explicitly at startup, even if already current. A
+   * process-level launch can pin a base mode here without claiming that the
+   * base mode itself grants that level or can be switched to live.
+   */
+  startMode?(level: PermissionLevel): string | undefined;
+  /**
    * Levels set only by how the process is launched (a CLI flag in
    * `AcpLaunchSpec.args`), so changing to or from one needs a restart.
    */
