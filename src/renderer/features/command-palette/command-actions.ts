@@ -2,6 +2,7 @@ import { useCommandPaletteStore } from '../../stores/commandPaletteStore';
 import { useAgentDetailsStore } from '../agents/details/detailsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { closeProjectFromUi } from '../projects/close-project';
 import { useAgentStore } from '../../stores/agentStore';
 import { usePanelStore } from '../../stores/panelStore';
 import { useChromeStore } from '../../chrome/chromeStore';
@@ -89,9 +90,9 @@ export function getCommandActions(): CommandAction[] {
     {
       id: 'close-project',
       execute: () => {
-        const { activeProjectId, removeProject } = useProjectStore.getState();
+        const { activeProjectId } = useProjectStore.getState();
         if (activeProjectId) {
-          removeProject(activeProjectId);
+          closeProjectFromUi(activeProjectId);
         }
       },
     },

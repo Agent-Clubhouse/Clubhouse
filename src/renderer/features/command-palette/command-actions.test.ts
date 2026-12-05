@@ -12,6 +12,11 @@ const mockPickAndAddProject = vi.fn();
 const mockRemoveProject = vi.fn();
 const mockSetActiveAgent = vi.fn();
 const mockOpenQuickAgentDialog = vi.fn();
+const mockCloseProjectFromUi = vi.fn();
+
+vi.mock('../projects/close-project', () => ({
+  closeProjectFromUi: (id: string) => mockCloseProjectFromUi(id),
+}));
 
 vi.mock('../../stores/commandPaletteStore', () => ({
   useCommandPaletteStore: { getState: () => ({ toggle: mockToggle }) },
@@ -170,9 +175,10 @@ describe('command-actions', () => {
     expect(mockSetActiveAgent).toHaveBeenCalledWith('a2', 'proj-1');
   });
 
-  it('close-project calls removeProject with activeProjectId', () => {
+  it('close-project asks the shared close flow, never removing directly', () => {
     findAction('close-project')?.execute();
-    expect(mockRemoveProject).toHaveBeenCalledWith('proj-1');
+    expect(mockCloseProjectFromUi).toHaveBeenCalledWith('proj-1');
+    expect(mockRemoveProject).not.toHaveBeenCalled();
   });
 
   it('new-quick-agent is marked global so it fires from text inputs', () => {

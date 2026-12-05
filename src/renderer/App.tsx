@@ -39,6 +39,7 @@ import { useChromeFlagStore } from './chrome/chromeFlag';
 import { useChromeStore } from './chrome/chromeStore';
 import { ChromeTitleBar } from './chrome/ChromeTitleBar';
 import { ChromeBody } from './chrome/ChromeBody';
+import { RemoteProjectCloseHost } from './features/projects/RemoteProjectCloseHost';
 import { coreAppViewFor } from './chrome/coreAppViews';
 import { RepositoryImports } from './features/projects/RepositoryImports';
 
@@ -289,6 +290,7 @@ export function App() {
         </div>
         <ChromeBody />
         <CommandPalette />
+        <RemoteProjectCloseHost />
         <QuickPrompt />
         <QuickAgentDialog />
         <WhatsNewDialog />
@@ -321,6 +323,7 @@ export function App() {
             : <NoProjectView />}
         </RailSection>
         <CommandPalette />
+        <RemoteProjectCloseHost />
         <QuickAgentDialog />
         <WhatsNewDialog />
         <FeedbackDialogHost />
@@ -375,6 +378,7 @@ export function App() {
           {appPluginContent}
         </RailSection>
         <CommandPalette />
+        <RemoteProjectCloseHost />
         <QuickAgentDialog />
         <WhatsNewDialog />
         <FeedbackDialogHost />
@@ -404,6 +408,7 @@ export function App() {
           <HelpView />
         </RailSection>
         <CommandPalette />
+        <RemoteProjectCloseHost />
         <QuickAgentDialog />
         <WhatsNewDialog />
         <FeedbackDialogHost />
@@ -433,6 +438,7 @@ export function App() {
         <ProjectPanelLayout />
       </RailSection>
       <CommandPalette />
+      <RemoteProjectCloseHost />
       <QuickAgentDialog />
       <WhatsNewDialog />
       <FeedbackDialogHost />
