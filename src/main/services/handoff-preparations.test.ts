@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { copyGitFixture } from '../../../test/git-fixture';
 const state = vi.hoisted(() => ({ dir: '', repo: '', project: 'registered' }));
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 vi.mock('./handoff-preflight-host', () => ({ callerHandoffSource: async () => ({ project: { id: state.project, path: state.repo }, worktreeRoot: state.repo, bounds: { totalBytes: 1024 ** 3, perFileBytes: 256 * 1024 ** 2, maxFiles: 10000 } }) }));
@@ -20,10 +21,11 @@ function agreement(manifest: HandoffManifestSummary) {
     state: 'offered', history: [{ state: 'offered', operationId: randomUUID(), at, by: { kind: 'agent', address: from } }] });
 }
 beforeEach(async () => {
-  state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-preparations-')); state.repo = path.join(state.dir, 'repo'); state.project = 'registered'; fs.mkdirSync(state.repo); _resetHandoffPreparationsForTesting();
+  state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-preparations-')); state.repo = path.join(state.dir, 'repo'); state.project = 'registered'; _resetHandoffPreparationsForTesting();
   const config = path.join(state.dir, 'empty-git-config'); fs.writeFileSync(config, '');
   vi.stubEnv('GIT_CONFIG_GLOBAL', config); vi.stubEnv('GIT_CONFIG_SYSTEM', config); vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
-  for (const args of [['init', '-b', 'main'], ['config', 'user.name', 'Fixture'], ['config', 'user.email', 'test@example.invalid'], ['-c', `core.hooksPath=${path.join(state.dir, 'no-hooks')}`, 'commit', '--allow-empty', '-qm', 'Base']]) await exec('git', args, { cwd: state.repo });
+  vi.stubEnv('GIT_ATTR_NOSYSTEM', '1');
+  await copyGitFixture(state.repo, { files: {}, message: 'Base' });
   fs.writeFileSync(path.join(state.repo, 'work.txt'), 'handoff bytes');
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); removeTestTempDirSync(state.dir); });
