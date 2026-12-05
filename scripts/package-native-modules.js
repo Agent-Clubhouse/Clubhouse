@@ -61,7 +61,13 @@ function assertNoCopilotPackages(buildPath) {
   }
 }
 
-/** The exact native-package staging step used by Forge afterCopy, for the target being packaged. */
+/**
+ * The exact native-package staging step used by Forge afterCopy, for the target being packaged.
+ * @param {string} projectRoot
+ * @param {string} buildPath
+ * @param {string} [platform] Forge types both as plain strings.
+ * @param {string} [arch]
+ */
 function prepareNativeModules(projectRoot, buildPath, platform = process.platform, arch = process.arch) {
   copyNodePty(projectRoot, buildPath, platform, arch);
   // Local file dependencies are symlinks in development; ship an owned regular tree.
