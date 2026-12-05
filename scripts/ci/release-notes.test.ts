@@ -240,11 +240,11 @@ describe('release-notes', () => {
         .toEqual({ message: null, notes: '# Notes\nRelease: Not a title\n- Stuff' });
     });
 
-    it('preserves body as-is when no Release: prefix is present and strips capital-P Test Plan and bot lines', () => {
+    it('preserves body as-is when no Release: prefix is present and strips capital-P Test Plan and standalone bot trailers', () => {
       const noPrefix = '# New Features\n- Added widget\n\n# Bug Fixes\n- Fixed crash';
       expect(parsePrBody(noPrefix)).toEqual({ message: null, notes: noPrefix });
 
-      const withTrailers = [
+      const withTestPlan = [
         'Release: Plugin System & Agent Improvements',
         '',
         '# New Features',
@@ -252,13 +252,24 @@ describe('release-notes', () => {
         '',
         '## Test Plan',
         '- Run tests',
+      ].join('\n');
+      expect(parsePrBody(withTestPlan)).toEqual({
+        message: 'Plugin System & Agent Improvements',
+        notes: '# New Features\n- Added widget',
+      });
+
+      const withStandaloneTrailers = [
+        'Release: Bug Fixes',
         '',
+        '# Bug Fixes',
+        '- Fix',
+        'Generated with [Claude Code](https://claude.com)',
         '🤖 Auto-generated',
         'Co-Authored-By: Claude <noreply@anthropic.com>',
       ].join('\n');
-      expect(parsePrBody(withTrailers)).toEqual({
-        message: 'Plugin System & Agent Improvements',
-        notes: '# New Features\n- Added widget',
+      expect(parsePrBody(withStandaloneTrailers)).toEqual({
+        message: 'Bug Fixes',
+        notes: '# Bug Fixes\n- Fix',
       });
     });
   });
