@@ -30,7 +30,7 @@ Full access supports unattended and scheduled local work through `agy -p`. Ask f
 
 Antigravity keeps headless and one-off runs in its own session history. Clubhouse does not read, rewrite or delete that history.
 
-Clubhouse tools are not yet confirmed in Antigravity headless runs. Helpers and runs that depend on those tools refuse to start. Independent user-owned Action quick steps can run without them.
+Clubhouse tools are available in Antigravity headless runs, including helpers and agent-owned Action quick steps. Calls follow the normal Clubhouse grant policy. A grant set to Ask first waits for the person’s approval; Full access in Antigravity does not answer it.
 
 ## Supported interfaces
 

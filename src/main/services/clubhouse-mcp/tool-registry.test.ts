@@ -237,6 +237,49 @@ describe('ToolRegistry', () => {
     });
   });
 
+  describe('headless Clubhouse grants (#4634)', () => {
+    afterEach(async () => {
+      agentRegistry.untrack('agent-1');
+      agentRegistry.untrack('agent-2');
+      await updateAgentGrantChanges('agent-1', () => undefined);
+      _resetGrantRequestsForTesting();
+    });
+
+    it.each(['antigravity-cli', 'claude-code', 'codex-cli'])('keeps allowed and Ask first calls on the normal policy path for %s', async (orchestrator) => {
+      registerBuiltinProviders();
+      _resetGrantRequestsForTesting();
+      agentRegistry.register('agent-1', { runtime: 'headless', projectPath: '/test', orchestrator, nonce: 'inert-headless-fixture' });
+      agentRegistry.setLaunchCap('agent-1', { freeAgentMode: false, permissionMode: 'skip-all', access: 'full_access' });
+      agentRegistry.register('agent-2', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
+      const handler = vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'Inert result' }] });
+      registerToolTemplate('agent', 'send_message', { description: 'Send', inputSchema: { type: 'object', properties: { message: { type: 'string' } } } }, handler,
+        { grant: { actions: ['agent.message'], target: 'bound' } });
+      bindingManager.bind('agent-1', { targetId: 'agent-2', targetKind: 'agent', label: 'Target' });
+      const tool = buildToolName(bindingManager.getBindingsForAgent('agent-1')[0], 'send_message');
+      const args = { message: 'Inert fixture' };
+      await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'allow' }] }));
+      expect((await callTool('agent-1', tool, args)).isError).not.toBe(true);
+      expect(handler).toHaveBeenCalledOnce();
+      handler.mockClear();
+
+      await updateAgentGrantChanges('agent-1', () => ({ changes: [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'ask' }] }));
+      expect(refusalReasonOf(await callTool('agent-1', tool, args))).toBe('ask_first');
+      expect(handler).not.toHaveBeenCalled();
+      const [request] = listGrantRequests();
+      expect(request).toBeDefined();
+      // A repeat before a human answers still cannot invoke the tool.
+      expect(refusalReasonOf(await callTool('agent-1', tool, args))).toBe('ask_first');
+      expect(handler).not.toHaveBeenCalled();
+      // Inert fixture for the person's one-time answer; no production auto-answer.
+      expect(takeGrantRequest(request.requestId, true)).not.toBeNull();
+      finishGrantAnswer(request.requestId);
+      expect((await callTool('agent-1', tool, args)).isError).not.toBe(true);
+      expect(handler).toHaveBeenCalledOnce();
+      expect(refusalReasonOf(await callTool('agent-1', tool, args))).toBe('ask_first');
+      expect(handler).toHaveBeenCalledOnce();
+    });
+  });
+
   describe('shortHash', () => {
     it('returns a 4-character string', () => {
       const h = shortHash('durable_1771825997699_05on03');

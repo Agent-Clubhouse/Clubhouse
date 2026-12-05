@@ -75,7 +75,7 @@ describe('AntigravityCliProvider', () => {
       expect(provider.getCapabilities()).toMatchObject({
         headless: true,
         headlessSessionPersistence: 'native-only',
-        headlessClubhouseTools: false,
+        headlessClubhouseTools: true,
         hooks: process.platform !== 'win32',
         sessionResume: true,
         supportsPositionalMission: false,
@@ -244,7 +244,7 @@ describe('AntigravityCliProvider', () => {
     it('uses unmodified -p with explicit Full access and structured results', async () => {
       const built = await provider.buildHeadlessCommand({ ...opts, model: 'model', effort: 'low', systemPrompt: 'Be brief.' });
       expect(built).toMatchObject({ binary: '/home/user/.local/bin/agy', outputKind: 'stream-json', processGroup: true, requireSuccessfulResult: true });
-      expect(built!.args).toEqual(['--settings', '{"agentMode":"","permissions":{"deny":["mcp(clubhouse/*)"]}}', '--dangerously-skip-permissions', '--model', 'model', '--effort', 'low', '-p', 'Be brief.\n\nInert prompt', '--output-format', 'stream-json', '--disable-slash-commands']);
+      expect(built!.args).toEqual(['--settings', '{"agentMode":""}', '--dangerously-skip-permissions', '--model', 'model', '--effort', 'low', '-p', 'Be brief.\n\nInert prompt', '--output-format', 'stream-json', '--disable-slash-commands']);
       expect(built!.createEventNormalizer).toBeTypeOf('function');
     });
     it.each(['low', 'medium', 'high', 'xhigh', 'max'])('passes effort %s unchanged to a headless command without running it', async (effort) => {
@@ -271,10 +271,10 @@ describe('AntigravityCliProvider', () => {
       await expect(provider.buildHeadlessCommand({ ...opts, outputFormat: 'text' })).rejects.toThrow(/stream-json/);
       await expect(provider.buildHeadlessCommand({ ...opts, noDesktopControl: true })).rejects.toThrow(/browser control/);
     });
-    it('refuses a Clubhouse dependency or an unspecified dependency before launching', async () => {
-      await expect(provider.buildHeadlessCommand({ ...opts, requiresClubhouseTools: true })).rejects.toThrow("Clubhouse tools aren't confirmed");
-      await expect(provider.buildHeadlessCommand({ ...opts, requiresClubhouseTools: undefined })).rejects.toThrow("Clubhouse tools aren't confirmed");
-      expect(execFile).not.toHaveBeenCalled();
+    it.each([true, undefined])('allows Clubhouse-dependent runs (%s) through the ordinary bridge', async (requiresClubhouseTools) => {
+      const built = await provider.buildHeadlessCommand({ ...opts, requiresClubhouseTools });
+      expect(built!.args).toContain('-p');
+      expect(JSON.parse(built!.args[built!.args.indexOf('--settings') + 1])).toEqual({ agentMode: '' });
     });
     it('keeps a native-only persistence capability and refuses a missing mission', async () => {
       expect(provider.getCapabilities().headlessSessionPersistence).toBe('native-only');
