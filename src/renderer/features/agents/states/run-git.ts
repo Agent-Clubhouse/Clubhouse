@@ -14,5 +14,5 @@ export function runTargetAgentId(run: { id: string; kind?: string; parentAgentId
 export function createRunGit(cwd: string, projectId?: string, agentId?: string): ReturnType<typeof createReviewGit> {
   const remote = projectId && isRemoteProjectId(projectId) ? parseNamespacedId(projectId) : null;
   const root = remote && useRemoteProjectStore.getState().satelliteProjects[remote.satelliteId]?.find((p) => p.id === projectId)?.path;
-  return createReviewGit(cwd, projectId, cwd === root ? undefined : agentId);
+  return createReviewGit(cwd, projectId, cwd === root ? undefined : agentId, { diffPathScope: 'cwd' });
 }

@@ -4385,10 +4385,9 @@ async function handleGitInfoRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   const cwd = await selectedGitCwd(ctx, project);
   if (!cwd) return;
   try {
-    const info = await gitService.getGitInfo(cwd);
-    sendJson(ctx.res, 200, info);
+    sendGitRead(ctx, await gitRead.readInfo(cwd, project.path));
   } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_info_failed' });
+    sendGitFailure(ctx, err, 'git_info_failed');
   }
 }
 
@@ -4403,10 +4402,9 @@ async function handleGitLogRoute(ctx: AnnexRouteContext, match: RegExpMatchArray
   const limit = parseInt(url.searchParams.get('limit') || '50', 10);
   const offset = parseInt(url.searchParams.get('offset') || '0', 10);
   try {
-    const log = await gitService.getLog(cwd, limit, offset);
-    sendJson(ctx.res, 200, log);
+    sendGitRead(ctx, await gitRead.readLog(cwd, limit, offset, project.path));
   } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_log_failed' });
+    sendGitFailure(ctx, err, 'git_log_failed');
   }
 }
 
@@ -4422,10 +4420,16 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   if (!filePath) { sendJson(ctx.res, 400, { error: 'file_required' }); return; }
   const staged = url.searchParams.get('staged') === 'true';
   const base = url.searchParams.get('base');
+  const rawScope = url.searchParams.get('pathScope');
+  if (rawScope !== null && rawScope !== 'repo' && rawScope !== 'cwd') {
+    sendGitRead(ctx, { status: 400, body: { error: 'invalid_path_scope' } });
+    return;
+  }
+  const pathScope: gitRead.PathScope = rawScope === 'repo' || rawScope === 'cwd' ? rawScope : (base !== null ? 'cwd' : 'repo');
   try {
     sendGitRead(ctx, base === null
-      ? await gitRead.readDiff(cwd, filePath, staged)
-      : await gitRead.readDiffSinceCommit(cwd, filePath, staged, base));
+      ? await gitRead.readDiff(cwd, filePath, staged, pathScope, project.path)
+      : await gitRead.readDiffSinceCommit(cwd, filePath, staged, base, pathScope, project.path));
   } catch (err) {
     sendGitFailure(ctx, err, 'git_diff_failed');
   }
@@ -4453,8 +4457,8 @@ async function handleGitRunReadRoute(ctx: AnnexRouteContext, match: RegExpMatchA
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   try {
     switch (match[2]) {
-      case 'diff-numstat': sendGitRead(ctx, await gitRead.readNumstat(cwd, qs.get('base'))); return;
-      case 'head-sha': sendGitRead(ctx, await gitRead.readHeadSha(cwd)); return;
+      case 'diff-numstat': sendGitRead(ctx, await gitRead.readNumstat(cwd, qs.get('base'), project.path)); return;
+      case 'head-sha': sendGitRead(ctx, await gitRead.readHeadSha(cwd, project.path)); return;
       case 'list-worktrees': sendGitRead(ctx, await gitRead.readWorktrees(cwd, await agentConfig.listDurable(project.path))); return;
       case 'github-repo': sendGitRead(ctx, await gitRead.readGithubRepo(cwd)); return;
     }
@@ -4472,10 +4476,9 @@ async function handleGitShowCommitRoute(ctx: AnnexRouteContext, match: RegExpMat
   const hash = url.searchParams.get('hash');
   if (!hash) { sendJson(ctx.res, 400, { error: 'hash_required' }); return; }
   try {
-    const detail = await gitService.showCommit(cwd, hash);
-    sendJson(ctx.res, 200, detail);
+    sendGitRead(ctx, await gitRead.readShowCommit(cwd, hash, project.path));
   } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_show_commit_failed' });
+    sendGitFailure(ctx, err, 'git_show_commit_failed');
   }
 }
 
@@ -4491,10 +4494,9 @@ async function handleGitCommitDiffRoute(ctx: AnnexRouteContext, match: RegExpMat
   const filePath = url.searchParams.get('file');
   if (!hash || !filePath) { sendJson(ctx.res, 400, { error: 'hash_and_file_required' }); return; }
   try {
-    const diff = await gitService.getCommitFileDiff(cwd, hash, filePath);
-    sendJson(ctx.res, 200, diff);
+    sendGitRead(ctx, await gitRead.readCommitDiff(cwd, hash, filePath, project.path));
   } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_commit_diff_failed' });
+    sendGitFailure(ctx, err, 'git_commit_diff_failed');
   }
 }
 
@@ -4602,19 +4604,26 @@ async function handleGitReviewRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   const base = qs.get('base') || undefined;
   try {
-    let result;
     switch (match[2]) {
-      case 'branch-changes': result = await gitService.getBranchChanges(cwd, base, qs.get('counts') === 'true'); break;
-      case 'branch-log': result = await gitService.getBranchLog(cwd, base); break;
+      case 'branch-changes':
+        sendGitRead(ctx, await gitRead.readBranchChanges(cwd, base, qs.get('counts') === 'true', project.path));
+        return;
+      case 'branch-log':
+        sendGitRead(ctx, await gitRead.readBranchLog(cwd, base, project.path));
+        return;
       case 'branch-file-patch': {
         const file = qs.get('file');
         if (!file) { sendJson(ctx.res, 400, { error: 'file_required' }); return; }
-        result = await gitService.getBranchFilePatch(cwd, file, base); break;
+        sendGitRead(ctx, await gitRead.readBranchFilePatch(cwd, file, base, project.path));
+        return;
       }
-      case 'pull-request-info': result = await gitService.getPullRequestInfo(cwd); break;
+      case 'pull-request-info':
+        sendGitRead(ctx, await gitRead.readPullRequestInfo(cwd, project.path));
+        return;
     }
-    sendJson(ctx.res, 200, result);
-  } catch (err) { sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_read_failed' }); }
+  } catch (err) {
+    sendGitFailure(ctx, err, 'git_read_failed');
+  }
 }
 
 async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {

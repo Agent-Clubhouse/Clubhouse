@@ -4227,6 +4227,7 @@ export interface GitOperationParams {
   limit?: number;
   offset?: number;
   base?: string;
+  pathScope?: 'repo' | 'cwd';
   counts?: boolean;
   isUntracked?: boolean;
   url?: string;
@@ -4262,7 +4263,7 @@ export async function requestGitOperation(
   const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info', 'diff-numstat', 'head-sha', 'list-worktrees', 'github-repo'];
   if (reads.includes(operation)) {
     const qs = new URLSearchParams();
-    for (const key of ['agentId', 'expectedWorktreePath', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'counts'] as const) {
+    for (const key of ['agentId', 'expectedWorktreePath', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'pathScope', 'counts'] as const) {
       if (params[key] !== undefined) qs.set(key, String(params[key]));
     }
     const q = qs.toString();
