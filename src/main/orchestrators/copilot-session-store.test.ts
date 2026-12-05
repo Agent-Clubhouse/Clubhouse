@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // Real fs, with every *Sync function and readdir spied on, so lookups can be
@@ -64,7 +65,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  fs.rmSync(root, { recursive: true, force: true });
+  removeTestTempDirSync(root);
 });
 
 describe('parseWorkspaceYaml', () => {

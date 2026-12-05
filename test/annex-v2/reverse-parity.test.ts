@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../temp-dir';
 import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -107,7 +108,7 @@ describe('full-server audit inventory over one A to B forward', () => {
     await guard?.close();
     if (ipc) await closeServer(ipc);
     if (child) expect(await childExit, output).toBe(0);
-    if (ipcDir) fs.rmSync(ipcDir, { recursive: true, force: true });
+    if (ipcDir) removeTestTempDirSync(ipcDir);
   }, 30_000);
 
   it.each(['A', 'B'] as const)('R01 %s: actual chat pages, cursor and saved session listing', async (who) => {

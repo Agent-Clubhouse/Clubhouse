@@ -1,4 +1,5 @@
 /** Real native policy/identity writer, registered primary and target fences; inert runtime/audit/watch leaves. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as syncFs from 'fs';
@@ -46,7 +47,7 @@ beforeEach(async () => {
   await fsp.writeFile(path.join(worktree, 'AGENTS.md'), 'Codex custom text'); await fsp.writeFile(path.join(worktree, 'CLAUDE.md'), 'Claude custom text');
   fixture.running = false; fixture.beforeAudit = undefined; fixture.handlers.clear(); clearAgentConfigCache(); registerBuiltinProviders(); registerAgentSettingsHandlers();
 });
-afterEach(async () => { for (const host of hosts.splice(0)) host.operations.close(); clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); expect(fixture.deny).not.toHaveBeenCalled(); });
+afterEach(async () => { for (const host of hosts.splice(0)) host.operations.close(); clearAgentConfigCache(); await removeTestTempDir(fixture.home); expect(fixture.deny).not.toHaveBeenCalled(); });
 const sender = { isDestroyed: () => false, on: vi.fn(), once: vi.fn() };
 const event = { sender, senderFrame: { processId: 1, routingId: 1 } };
 const tokens = new Map<string, string>();

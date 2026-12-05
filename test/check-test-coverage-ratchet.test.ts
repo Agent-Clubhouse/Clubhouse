@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from './temp-dir';
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -9,7 +10,7 @@ const marker = 'TODO' + '(TC-CRIT-03)';
 let sandbox: string | undefined;
 
 afterEach(() => {
-  if (sandbox) fs.rmSync(sandbox, { recursive: true, force: true });
+  if (sandbox) removeTestTempDirSync(sandbox);
   sandbox = undefined;
 });
 

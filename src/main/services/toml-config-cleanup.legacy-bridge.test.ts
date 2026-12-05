@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
@@ -87,7 +88,7 @@ describe('stripLegacyClubhouseBridgeToml (#1728)', () => {
   });
 
   afterEach(async () => {
-    await fsp.rm(cwd, { recursive: true, force: true });
+    await removeTestTempDir(cwd);
   });
 
   it('deletes a Clubhouse-only config, and the folder it leaves empty', async () => {

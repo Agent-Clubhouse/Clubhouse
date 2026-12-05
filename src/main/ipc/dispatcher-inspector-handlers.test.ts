@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -85,7 +86,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(h.base, { recursive: true, force: true });
+  removeTestTempDirSync(h.base);
 });
 
 describe('Dispatcher inspector IPC', () => {

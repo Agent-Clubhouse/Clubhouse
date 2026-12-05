@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -11,7 +12,7 @@ const current = () => {};
 const input = { packId: 'Human pack', metadata: { name: 'Human pack' }, mode: 'create', expectedRevision: null,
   files: [{ event: 'notification', extension: '.wav', data: Buffer.from('inert chosen sound').toString('base64') }] };
 beforeEach(async () => { parent = await fs.mkdtemp(path.join(os.tmpdir(), 'sound-import-host-')); root = path.join(parent, 'sounds'); host = createSoundPackImportHost(root); });
-afterEach(async () => { host.operations.close(); await fs.rm(parent, { recursive: true, force: true }); });
+afterEach(async () => { host.operations.close(); await removeTestTempDir(parent); });
 it('bounds concurrent body buffering before review parsing and releases reservations once', () => {
   const release = Array.from({ length: 4 }, () => host.receive());
   expect(() => host.receive()).toThrow('sound_pack_import_busy');

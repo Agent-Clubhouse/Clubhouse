@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as syncFs from 'node:fs';
@@ -17,7 +18,7 @@ beforeEach(async () => {
   state.open.mockResolvedValue({ canceled: false, filePaths: [source] }); state.message.mockReturnValue(0);
   resetAllSettingsStoresForTests();
 });
-afterEach(async () => { resetAllSettingsStoresForTests(); await fs.rm(state.home, { recursive: true, force: true }); });
+afterEach(async () => { resetAllSettingsStoresForTests(); await removeTestTempDir(state.home); });
 it('keeps the ordinary native picker cancel and Replace cancel without any library write', async () => {
   state.open.mockResolvedValueOnce({ canceled: true, filePaths: [] });
   expect(await importSoundPack()).toBeNull(); expect(state.message).not.toHaveBeenCalled();

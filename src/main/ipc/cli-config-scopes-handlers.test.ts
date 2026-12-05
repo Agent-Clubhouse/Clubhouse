@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { EventEmitter } from 'events';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -23,7 +24,7 @@ beforeEach(async () => {
   vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => { if (channel === IPC.AGENT.READ_CLI_CONFIG_SCOPES) invoke = handler as never; });
   registerCliConfigScopesHandlers(); sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false }); event = { sender, senderFrame: sender.mainFrame };
 });
-afterEach(async () => { clearAgentConfigCache(); await fs.rm(state.home, { recursive: true, force: true }); });
+afterEach(async () => { clearAgentConfigCache(); await removeTestTempDir(state.home); });
 it.each(['claude-code', 'codex-cli', 'copilot-cli'])('reads only main-resolved %s for the selected registered agent', async provider => {
   const rows = JSON.parse(await fs.readFile(primary, 'utf8')); rows[0].orchestrator = provider; await fs.writeFile(primary, JSON.stringify(rows)); expect(await invoke(event, project, 'agent')).toEqual({ status: 'ok', scopes: [] }); expect(state.read).toHaveBeenCalledExactlyOnceWith(provider);
   expect(sender.listenerCount('did-start-navigation')).toBe(0); expect(sender.listenerCount('destroyed')).toBe(0);

@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -16,7 +17,7 @@ beforeEach(async () => {
   store = new TerminalDropTempStore(path.join(root, 'private'), 'posix', SEEN_TTL_MS);
   service = new TerminalFileDrops(store, SEEN_TTL_MS); scopes = new AnnexStreamScopes();
 });
-afterEach(async () => { scopes.clear(); service.dispose(); store.dispose(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { scopes.clear(); service.dispose(); store.dispose(); await removeTestTempDir(root); });
 function target(socket: EventEmitter, insert = vi.fn()) {
   const capture = scopes.capture(scopes.issue(socket, owner, () => {}), owner);
   return { current: () => capture.current(), onRetired: capture.onRetired, insert: vi.fn((text: string, current: () => void) => { current(); insert(text); }) };

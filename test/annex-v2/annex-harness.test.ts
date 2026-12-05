@@ -8,6 +8,7 @@
  * server's own proof of how it behaves under these faults. `npm run harness:annex`
  * keeps it running, with a control port, for a client to point at.
  */
+import { removeTestTempDirSync } from '../temp-dir';
 import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
@@ -214,7 +215,7 @@ describe('Annex harness', () => {
     for (const ws of sockets) ws.terminate();
     annexServer.stop();
     annexServer._testing.setPinReusable(false);
-    fs.rmSync(H.dir, { recursive: true, force: true });
+    removeTestTempDirSync(H.dir);
   });
 
   it('never leaves its temp folder', () => {

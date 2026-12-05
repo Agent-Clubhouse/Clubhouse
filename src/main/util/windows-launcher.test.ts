@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { describe, it, expect, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -193,7 +194,7 @@ describe('resolveNodeShim', () => {
   let tmp: string | undefined;
 
   afterEach(async () => {
-    if (tmp) await fs.promises.rm(tmp, { recursive: true, force: true });
+    if (tmp) await removeTestTempDir(tmp);
     tmp = undefined;
   });
 

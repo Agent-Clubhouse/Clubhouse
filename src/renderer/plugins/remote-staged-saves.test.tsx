@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -53,7 +54,7 @@ beforeEach(async () => {
     return result;
   }) as typeof window.clubhouse.annexClient.fileOperation;
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 function mount() {
   const api = createMockAPI({ context: { mode: 'project', projectId: `remote||host||${randomUUID()}`, projectPath: '__remote__' }, ui: { ...createMockAPI().ui, showError: vi.fn() } });
   render(<FileViewer api={api} />);

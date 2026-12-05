@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import nativeFs from 'fs';
@@ -25,7 +26,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   syncBuiltinESMExports();
-  fs.rmSync(state.dir, { recursive: true, force: true });
+  removeTestTempDirSync(state.dir);
 });
 
 const file = () => path.join(state.dir, 'settings.json');

@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -27,7 +28,7 @@ beforeEach(async () => {
   });
   vi.mocked(fs.readdir).mockImplementation(actual.readdir);
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 async function many(directory: string, kind: 'entries' | 'directories') {
   await fs.mkdir(directory, { recursive: true });
   const count = kind === 'entries' ? limits.entries + 20 : limits.directories + 8;

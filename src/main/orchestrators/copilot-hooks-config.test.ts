@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -25,7 +26,7 @@ async function fixture(content?: string) {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
-  await Promise.all(roots.splice(0).map((root) => fsp.rm(root, { recursive: true, force: true })));
+  await Promise.all(roots.splice(0).map((root) => removeTestTempDir(root)));
 });
 
 describe('Copilot hook document boundary', () => {

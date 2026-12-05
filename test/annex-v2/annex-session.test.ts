@@ -7,6 +7,7 @@
  * Slow, so it runs when asked: `npm run harness:annex-session`.
  * docs/annex-harness.md says what it leaves out.
  */
+import { removeTestTempDirSync } from '../temp-dir';
 import { type ChildProcess, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -196,8 +197,8 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     for (const ws of sockets) ws.terminate();
     await stopSatellite().catch(() => {});
     server?.kill();
-    fs.rmSync(satelliteDir, { recursive: true, force: true });
-    fs.rmSync(C.dir, { recursive: true, force: true });
+    removeTestTempDirSync(satelliteDir);
+    removeTestTempDirSync(C.dir);
   }, 60_000);
 
   it('a snapshot over 8 MiB: under the limit with canvases left out, and both clients still get them', async () => {

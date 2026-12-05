@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -19,7 +20,7 @@ describe('welcome-tour-state: an earlier run (#2814)', () => {
   });
 
   afterEach(() => {
-    fs.rmSync(userData, { recursive: true, force: true });
+    removeTestTempDirSync(userData);
   });
 
   it('a fresh profile, even one seeded with settings, is no earlier run', () => {

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -17,7 +18,7 @@ describe('isBrowserFileAccessAllowed (#3869)', () => {
   });
 
   afterEach(() => {
-    fs.rmSync(kvDir, { recursive: true, force: true });
+    removeTestTempDirSync(kvDir);
   });
 
   const write = (name: string, value: unknown) => {

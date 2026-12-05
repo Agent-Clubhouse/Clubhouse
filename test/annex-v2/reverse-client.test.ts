@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../temp-dir';
 import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -79,7 +80,7 @@ describe.each(['A', 'B'] as const)('one forward opened by %s', (opener) => {
       const code = await childExit;
       expect(code, childOutput).toBe(0);
     }
-    if (ipcDir) fs.rmSync(ipcDir, { recursive: true, force: true });
+    if (ipcDir) removeTestTempDirSync(ipcDir);
   }, 30_000);
 
   it('calibrates every blocked reverse address, including the real listener and independent sentinel', async () => {

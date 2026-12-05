@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -42,7 +43,7 @@ beforeEach(async () => {
   root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'clubhouse-agent-cache-display-'))); m.home = root; project = path.join(root, 'project');
   await fsp.mkdir(path.join(project, '.clubhouse'), { recursive: true }); await fsp.writeFile(file(), JSON.stringify([agent()])); resetObservation();
 });
-afterEach(async () => { clearAgentConfigCache(); await fsp.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { clearAgentConfigCache(); await removeTestTempDir(root); });
 
 it.each(['present', 'corrupt', 'backup-only', 'missing'] as const)('keeps cold %s cache unknown without loading, recovering, watching or changing disk', async (mode) => {
   const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');

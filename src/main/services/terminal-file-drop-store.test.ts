@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -11,7 +12,7 @@ let parent: string, root: string, now: number, store: TerminalDropTempStore, ope
 const bytes = Buffer.from([0, 255, 13, 10, 27, 128, 34, 39]);
 const manifest = () => ({ version: 1 as const, files: [{ name: "hostile ' $(echo NO) `NO` &.txt", bytes: bytes.length, digest: createHash('sha256').update(bytes).digest('hex') }] });
 beforeEach(async () => { parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'terminal-drop-test-'))); root = path.join(parent, 'private'); now = Date.now(); operation = randomUUID(); store = new TerminalDropTempStore(root, 'posix', SEEN_TTL_MS, () => now); });
-afterEach(async () => { store.dispose(); await fs.rm(parent, { recursive: true, force: true }); });
+afterEach(async () => { store.dispose(); await removeTestTempDir(parent); });
 it('stores unchanged binary bytes under generated names and inserts no dropped filename or controller path', async () => {
   stage = await store.create(operation, manifest()); await stage.append(0, 0, bytes);
   const prepared = await stage.finish(); prepared.check();

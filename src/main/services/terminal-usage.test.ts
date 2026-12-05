@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -20,7 +21,7 @@ beforeEach(() => {
   logged.lines = [];
   _resetTerminalUsageForTesting();
 });
-afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterEach(() => removeTestTempDirSync(tmp));
 
 function write(name: string, lines: unknown[]): string {
   const file = path.join(tmp, name);

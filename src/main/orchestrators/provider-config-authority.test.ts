@@ -1,4 +1,5 @@
 /** Controlled native files only: no CLI, process, socket or approval answer. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -12,7 +13,7 @@ import { snapshotFile, restoreForAgent, _resetForTesting, stripClubhouseHooks, s
 const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
 let root: string;
 beforeEach(async () => { _resetForTesting(); root = await actual.mkdtemp(path.join(os.tmpdir(), 'provider-config-authority-')); });
-afterEach(async () => { await actual.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 it.each(['shared-hooks', 'copilot-hooks', 'copilot-legacy-move', 'stop-hook-cleanup'] as const)('refuses %s after configuration reads revoke the call', async kind => {
   const copilot = kind.startsWith('copilot');
   const file = path.join(root, ...(copilot ? ['.github', 'hooks', 'hooks.json'] : ['settings.json']));

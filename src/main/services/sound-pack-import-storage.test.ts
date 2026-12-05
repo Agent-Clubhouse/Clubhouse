@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -14,7 +15,7 @@ const input = (value = 'new inert sound'): SoundPackImportInput => ({ packId: 'F
   files: [{ event: 'notification', extension: '.wav', data: Buffer.from(value).toString('base64') }] });
 const current = () => {};
 beforeEach(async () => { temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'sound-import-fixture-')); root = path.join(temporary, 'sounds'); });
-afterEach(async () => { await fs.rm(temporary, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(temporary); });
 const store = (options: Partial<ConstructorParameters<typeof SoundPackImportStorage>[0]> = {}) => new SoundPackImportStorage({ root, ...options });
 async function existing(storage = store()) {
   await storage.publish(input('old inert sound'), current, publication());

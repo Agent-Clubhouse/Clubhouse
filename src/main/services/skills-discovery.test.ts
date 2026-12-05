@@ -3,6 +3,7 @@
  * only and bounded, and runs nothing. Real files, with a marker script that
  * would leave a file behind if anything ran it.
  */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -44,7 +45,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(root, { recursive: true, force: true });
+  removeTestTempDirSync(root);
 });
 
 describe('skills found on disk (#2929)', () => {

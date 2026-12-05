@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../temp-dir';
 import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -97,7 +98,7 @@ describe('#4012 mixed advertised ranges with the representative full-server harn
     await guard?.close();
     if (ipc) await closeServer(ipc);
     if (child) expect(await childExit, output).toBe(0);
-    if (ipcDir) fs.rmSync(ipcDir, { recursive: true, force: true });
+    if (ipcDir) removeTestTempDirSync(ipcDir);
   }, 30_000);
 
   it('observes explicit [2,2] and synthetic [2,3] offers at opposite real servers, selecting shape 2', async () => {

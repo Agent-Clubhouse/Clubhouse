@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../shared/providers/antigravity';
 import * as os from 'os';
@@ -97,7 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   relaunch();
-  fs.rmSync(h.userData, { recursive: true, force: true });
+  removeTestTempDirSync(h.userData);
 });
 
 describe('chat and rich content, in any build', () => {

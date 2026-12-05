@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -13,7 +14,7 @@ import { readUsageRecords, readUsageSummary } from './usage-summary';
 const NOW = Date.parse('2026-11-24T12:00:00.000Z');
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-summary-')); });
-afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+afterEach(() => removeTestTempDirSync(dir));
 
 const line = (meta: Record<string, unknown>, ts = '2026-11-24T10:00:00.000Z') => JSON.stringify({ t: 'diag', ts, ns: 'core:usage', level: 'info', msg: 'Usage turn', meta });
 const quota = { state: 'known' as const, source: 'cli_query' as const, asOf: null, limitingWindow: 'weekly' as const, weekly: { usedPercent: 40, resetsAt: null } };

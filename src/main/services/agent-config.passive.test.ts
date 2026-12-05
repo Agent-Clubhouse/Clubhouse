@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -28,7 +29,7 @@ beforeEach(() => {
   fs.writeFileSync(primary, JSON.stringify([saved]));
   fs.writeFileSync(backup, JSON.stringify([older]));
 });
-afterEach(() => { clearAgentConfigCache(); fs.rmSync(project, { recursive: true, force: true }); });
+afterEach(() => { clearAgentConfigCache(); removeTestTempDirSync(project); });
 
 describe('passive durable reads and deliberate backup recovery (#3686)', () => {
   it('strict snapshots validate without migrating or rewriting healthy storage', async () => {

@@ -1,4 +1,5 @@
 /** Actual registered target + native writer through local human IPC, with inert provider/runtime. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { EventEmitter } from 'events';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -30,7 +31,7 @@ beforeEach(async () => {
   handlers = new Map(); vi.mocked(ipcMain.handle).mockImplementation((name, handler) => { handlers.set(name, handler as never); });
   registerAgentSettingsHandlers(); sender = Object.assign(new EventEmitter(), { mainFrame: { processId: 1, routingId: 2 }, isDestroyed: () => false }); event = { sender, senderFrame: sender.mainFrame };
 });
-afterEach(async () => { sender.emit('destroyed'); clearAgentConfigCache(); vi.restoreAllMocks(); await fs.rm(state.home, { recursive: true, force: true }); });
+afterEach(async () => { sender.emit('destroyed'); clearAgentConfigCache(); vi.restoreAllMocks(); await removeTestTempDir(state.home); });
 const read = (work = worktree, agent = 'agent') => handlers.get(IPC.AGENT.READ_CODEX_MCP_VALUES)!(event, work, root, agent) as Promise<CodexMcpValuesView>;
 const save = (token: string, patch: unknown = changes, other = event) => handlers.get(IPC.AGENT.SAVE_CODEX_MCP_VALUES)!(other, token, patch) as Promise<{ status: string }>;
 it('writes only the original registered Codex MCP target and accepts no caller destination', async () => {

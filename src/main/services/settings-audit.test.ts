@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -46,7 +47,7 @@ afterEach(() => {
   capture.stop();
   _resetSettingsAuditForTesting(false);
   resetAllSettingsStoresForTests();
-  fs.rmSync(W.home, { recursive: true, force: true });
+  removeTestTempDirSync(W.home);
 });
 
 let capture: AuditCapture;

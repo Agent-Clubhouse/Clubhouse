@@ -1,4 +1,5 @@
 /** Disposable provider files and inert target/authority callbacks. No provider/agent startup or real configuration. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -27,7 +28,7 @@ beforeEach(async () => {
     transition: vi.fn(async (_id, action) => action()) as ProviderMcpFileDeps['transition'], warning: getMcpShadowWarning };
   vi.mocked(fs.mkdirSync).mockImplementation(realFs.mkdirSync); vi.mocked(fs.linkSync).mockImplementation(realFs.linkSync); vi.mocked(fs.renameSync).mockImplementation(realFs.renameSync); vi.mocked(fsp.open).mockImplementation(real.open);
 });
-afterEach(async () => { await real.rm(root, { recursive: true, force: true }); await real.rm(external, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); await removeTestTempDir(external); });
 const capture = () => captureAgentProviderMcpFile(root, 'selected', current, deps);
 it('edits full provider-local JSON over 32 KiB without changing another provider file or executing a server', async () => {
   const large = content('x'.repeat(48 * 1024)); await real.writeFile(file, large); await real.writeFile(path.join(root, '.mcp.json'), content('other provider'));

@@ -1,4 +1,5 @@
 /** Disposable files only; no provider CLI, process, socket or app startup. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -16,7 +17,7 @@ beforeEach(async () => {
   vi.mocked(fs.mkdir).mockImplementation(actual.mkdir); vi.mocked(fs.writeFile).mockImplementation(actual.writeFile); vi.mocked(fs.rename).mockImplementation(actual.rename);
   vi.clearAllMocks(); root = await actual.realpath(await actual.mkdtemp(path.join(os.tmpdir(), 'instruction-native-')));
 });
-afterEach(async () => { await actual.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 const guard = () => ({ prepare: vi.fn(async () => {}), check: vi.fn() });
 
 it('replaces exact complete UTF8 including a BOM with two synchronous effect checks', async () => {

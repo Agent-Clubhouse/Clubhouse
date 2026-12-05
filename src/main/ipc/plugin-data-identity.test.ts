@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -56,7 +57,7 @@ afterEach(async () => {
   else process.env.CLUBHOUSE_SAFE_MODE = originalSafeMode;
   if (originalPluginsDir === undefined) delete process.env.CLUBHOUSE_PLUGINS_DIR;
   else process.env.CLUBHOUSE_PLUGINS_DIR = originalPluginsDir;
-  await fs.rm(home, { recursive: true, force: true });
+  await removeTestTempDir(home);
 });
 
 describe('real disk discovery/refresh to plugin data IPC', () => {

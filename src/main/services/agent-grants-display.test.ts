@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -22,7 +23,7 @@ const offer = (mode = 'ask') => ({ action: 'handoff.offer', target: { kind: 'rem
 const disk = () => Object.fromEntries(fs.readdirSync(root).map((name) => { const file = path.join(root, name), stat = fs.statSync(file); return [name, { bytes: fs.readFileSync(file).toString('base64'), ino: stat.ino, mtimeMs: stat.mtimeMs }]; }));
 function temp() { const file = path.join(root, `.agent-grants.json.tmp-${process.pid + 100000}-1`); fs.writeFileSync(file, 'leave alone'); const old = new Date(Date.now() - 3 * 86400000); fs.utimesSync(file, old, old); }
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-passive-grants-')); vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests(); vi.mocked(getDurableConfig).mockClear(); vi.mocked(fs.openSync).mockClear(); });
-afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); removeTestTempDirSync(root); });
 it.each(['missing', 'empty', 'selected-empty'])('reads verified %s defaults without warming, sweeping or resolving replacement agents', (kind) => {
   if (kind !== 'missing') save({ agents: kind === 'selected-empty' ? { selected: { changes: [] } } : {} }); temp(); const before = disk();
   expect(readAgentHoldsActionForDisplay('selected', agent(), 'handoff.offer')).toMatchObject({ state: 'ok', value: false, inputs: [{ source: 'primary' }] });
