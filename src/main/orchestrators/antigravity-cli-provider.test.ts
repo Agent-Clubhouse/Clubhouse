@@ -131,17 +131,19 @@ describe('AntigravityCliProvider', () => {
   });
 
   describe('buildSpawnCommand', () => {
+    const askArgs = ['--settings', '{"agentMode":""}'];
+    const fullArgs = ['--settings', '{"agentMode":""}', '--dangerously-skip-permissions'];
     const cwd = path.join('/', 'work', 'tree');
 
-    it('starts in default mode (Ask first) with no flags', async () => {
-      expect(await provider.buildSpawnCommand({ cwd })).toEqual({ binary: '/home/user/.local/bin/agy', args: [] });
+    it('explicitly selects Ask first instead of inheriting newer agy Auto', async () => {
+      expect(await provider.buildSpawnCommand({ cwd })).toEqual({ binary: '/home/user/.local/bin/agy', args: askArgs });
     });
 
     it.each([
       ['plan', ['--mode', 'plan']],
-      ['ask', []],
+      ['ask', ['--settings', '{"agentMode":""}']],
       ['auto_edit', ['--mode', 'accept-edits']],
-      ['full_access', ['--dangerously-skip-permissions']],
+      ['full_access', ['--settings', '{"agentMode":""}', '--dangerously-skip-permissions']],
     ] as const)('maps access %s to %j', async (access, args) => {
       expect((await provider.buildSpawnCommand({ cwd, access })).args).toEqual(args);
     });
@@ -151,24 +153,24 @@ describe('AntigravityCliProvider', () => {
     });
 
     it('maps the legacy free-agent pair the same way: skip-all is Full access, auto is refused', async () => {
-      expect((await provider.buildSpawnCommand({ cwd, freeAgentMode: true, permissionMode: 'skip-all' })).args).toEqual(['--dangerously-skip-permissions']);
+      expect((await provider.buildSpawnCommand({ cwd, freeAgentMode: true, permissionMode: 'skip-all' })).args).toEqual(fullArgs);
       await expect(provider.buildSpawnCommand({ cwd, freeAgentMode: true, permissionMode: 'auto' })).rejects.toThrow(/cannot start at Auto/);
       await expect(provider.buildSpawnCommand({ cwd, freeAgentMode: true })).rejects.toThrow(/cannot start at Auto/);
     });
 
     it('resumes a known conversation by id, else the most recent', async () => {
-      expect((await provider.buildSpawnCommand({ cwd, resume: true, sessionId: 'conv-1' })).args).toEqual(['--conversation', 'conv-1']);
-      expect((await provider.buildSpawnCommand({ cwd, resume: true })).args).toEqual(['--continue']);
+      expect((await provider.buildSpawnCommand({ cwd, resume: true, sessionId: 'conv-1' })).args).toEqual(['--conversation', 'conv-1', ...askArgs]);
+      expect((await provider.buildSpawnCommand({ cwd, resume: true })).args).toEqual(['--continue', ...askArgs]);
     });
 
     it('passes model and effort, but not the default model', async () => {
-      expect((await provider.buildSpawnCommand({ cwd, model: 'gemini-4-neon-high', effort: 'high' })).args).toEqual(['--model', 'gemini-4-neon-high', '--effort', 'high']);
-      expect((await provider.buildSpawnCommand({ cwd, model: 'default' })).args).toEqual([]);
+      expect((await provider.buildSpawnCommand({ cwd, model: 'gemini-4-neon-high', effort: 'high' })).args).toEqual([...askArgs, '--model', 'gemini-4-neon-high', '--effort', 'high']);
+      expect((await provider.buildSpawnCommand({ cwd, model: 'default' })).args).toEqual(askArgs);
     });
 
     it('sends a mission as an interactive prompt, never as headless -p', async () => {
       const { args } = await provider.buildSpawnCommand({ cwd, systemPrompt: 'Be brief.', mission: 'Fix the bug' });
-      expect(args).toEqual(['--prompt-interactive', 'Be brief.\n\nFix the bug']);
+      expect(args).toEqual([...askArgs, '--prompt-interactive', 'Be brief.\n\nFix the bug']);
       expect(args).not.toContain('-p');
     });
 

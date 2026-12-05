@@ -177,6 +177,60 @@ describe('capabilities', () => {
 });
 
 describe('levels', () => {
+  it.each([
+    ['ask', 'default'],
+    ['plan', 'plan'],
+    ['auto_edit', 'accept-edits'],
+    ['full_access', 'default'],
+  ] as const)('explicitly selects %s as %s even when it is already current', async (level, mode) => {
+    const { agent, commands } = await open({ modes: { ...MODES, currentModeId: mode } }, { level });
+    expect(agent.sentRequests('session/set_mode')).toEqual([{ sessionId: 'session-1', modeId: mode }]);
+    expect(commands[0].args.includes('--dangerously-skip-permissions')).toBe(level === 'full_access');
+  });
+
+  it('explicitly selects Ask first when newer agy starts in Auto', async () => {
+    const { agent } = await open({ modes: { ...MODES, currentModeId: 'auto' } }, { level: 'ask' });
+    expect(agent.sentRequests('session/set_mode')).toEqual([{ sessionId: 'session-1', modeId: 'default' }]);
+  });
+
+  it.each([
+    ['ask', 'default'],
+    ['plan', 'plan'],
+    ['auto_edit', 'accept-edits'],
+    ['full_access', 'default'],
+  ] as const)('selects %s through the advertised mode config option', async (level, mode) => {
+    const option: SessionConfigOption = {
+      id: 'execution-mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode,
+      options: MODES.availableModes.map(({ id, name }) => ({ value: id, name })),
+    };
+    const { agent } = await open({ configOptions: [...OPTIONS, option] }, { level });
+    expect(agent.sentRequests('session/set_config_option')).toEqual([{ sessionId: 'session-1', configId: 'execution-mode', value: mode }]);
+    expect(agent.sentRequests('session/set_mode')).toEqual([]);
+  });
+
+  it.each(['ask', 'full_access'] as const)('refuses %s when the explicit default mode is unavailable', async (level) => {
+    await expect(open({ modes: undefined }, { level })).rejects.toThrow(/doesn't offer mode "default"/);
+  });
+
+  it('does not prompt when explicit Ask first selection fails', async () => {
+    const agent = new ScriptedAcpAgent({ modes: MODES, configOptions: [{
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto',
+      options: [{ value: 'default', name: 'Default' }, { value: 'auto', name: 'Auto' }],
+    }], setConfigError: { code: -32603, message: 'mode selection failed' } });
+    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, connect: () => agent.connector });
+    await expect(driver.start(START)).rejects.toThrow(/mode selection failed/);
+    expect(agent.sentRequests('session/prompt')).toEqual([]);
+  });
+
+  it('keeps Full access and its restart requirement across native base-mode updates', async () => {
+    const { agent, session, drafts } = await open({ modes: { ...MODES, currentModeId: 'auto' } }, { level: 'full_access' });
+    agent.update('session-1', { sessionUpdate: 'current_mode_update', currentModeId: 'accept-edits' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(session.capabilities.liveLevels).toEqual([]);
+    expect(drafts.filter((d) => d.type === 'mode_changed')).toEqual([]);
+    await expect(session.setLevel('ask')).rejects.toThrow(/without a restart/);
+  });
+
   it('starts in the mapped mode; Auto is refused, Full access is the launch flag', async () => {
     const plan = await open({}, { level: 'plan' });
     expect(plan.agent.sentRequests('session/set_mode')).toEqual([{ sessionId: 'session-1', modeId: 'plan' }]);

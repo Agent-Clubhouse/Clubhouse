@@ -19,11 +19,13 @@ export const ANTIGRAVITY_LOGIN_HINT = 'Run `agy` in a terminal to sign in, or `a
 
 /**
  * Levels to the CLI's documented modes (`--mode plan|accept-edits`, and the
- * default). Auto is left out: it needs the terminal sandbox, a minimum
+ * explicit default). Auto is left out: it needs the terminal sandbox, a minimum
  * version per platform and a non-business account, none of which Clubhouse
  * can check, so a start at Auto is refused rather than mislabelled (the same
  * rule as the terminal provider). Full access is the launch flag
- * `--dangerously-skip-permissions`, so it needs a restart either way.
+ * `--dangerously-skip-permissions`, with an explicit default base mode, so
+ * it needs a restart either way. Mode selection is always sent before a
+ * prompt, including when the session initially reports the requested mode.
  *
  * The ACP pages don't document the session mode ids. A level is only applied
  * when the session itself offers the mapped id; otherwise the start is
@@ -39,6 +41,7 @@ const LEVEL_MODES: Readonly<Record<PermissionLevel, string | undefined>> = {
 
 export const ANTIGRAVITY_LEVEL_POLICY: AcpLevelPolicy = {
   mode: (level) => LEVEL_MODES[level],
+  startMode: (level) => level === 'full_access' ? 'default' : LEVEL_MODES[level],
   processLevels: ['full_access'],
 };
 

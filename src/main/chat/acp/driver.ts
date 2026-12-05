@@ -407,12 +407,13 @@ class AcpDriverSession implements ChatDriverSession {
       return;
     }
     this.level = level;
-    // Set by the launch flag (AcpLaunchSpec.args); nothing to send.
-    if (policy.processLevels?.includes(level)) return;
-    const mode = policy.mode(level);
+    const startMode = policy.startMode?.(level);
+    // Set by the launch flag; optionally also pin an explicit base mode.
+    if (policy.processLevels?.includes(level) && startMode === undefined) return;
+    const mode = startMode ?? policy.mode(level);
     if (mode === undefined) throw new Error(`This agent has no mode for the ${PERMISSION_LEVEL_LABELS[level]} level`);
     const choice = modeChoice(this.facts.configOptions, this.facts.modes);
-    if (choice?.current === mode) return;
+    if (startMode === undefined && choice?.current === mode) return;
     if (!choice || !choice.available.includes(mode)) {
       throw new Error(`This agent's session doesn't offer mode "${mode}" for the ${PERMISSION_LEVEL_LABELS[level]} level`);
     }
@@ -794,6 +795,8 @@ class AcpDriverSession implements ChatDriverSession {
     if (u?.sessionUpdate !== 'current_mode_update' || typeof u.currentModeId !== 'string' || !this.facts.modes) return;
     if (this.facts.modes.currentModeId === u.currentModeId) return;
     this.facts = { ...this.facts, modes: { ...this.facts.modes, currentModeId: u.currentModeId } };
+    // A base-mode update cannot remove a process-level permission override.
+    if (this.level && this.spec.levels?.processLevels?.includes(this.level)) return;
     const level = levelForMode(this.spec.levels, u.currentModeId);
     if (level) this.level = level;
     if (report && level) this.push({ type: 'mode_changed', data: { level, nativeMode: u.currentModeId } });
