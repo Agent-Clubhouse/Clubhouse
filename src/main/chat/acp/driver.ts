@@ -281,6 +281,9 @@ class AcpDriverSession implements ChatDriverSession {
   /** Drafts from this session's updates during setup, sent after the opening session_info. */
   private heldDrafts: ChatEventDraft[] = [];
   private setupDone = false;
+  private modeUpdateSequence = 0;
+  private lastModeUpdate: string | undefined;
+  private modeAcknowledgment: { mode: string; resolve(): void; reject(error: Error): void } | undefined;
   /** session/load in flight: its updates replay history Clubhouse already has. */
   private replay: { sessionId: string; started: number; firstReplyMs?: number } | undefined;
   private readonly permissions = new Map<string, PendingPermission>();
@@ -417,15 +420,20 @@ class AcpDriverSession implements ChatDriverSession {
     if (!choice || !choice.available.includes(mode)) {
       throw new Error(`This agent's session doesn't offer mode "${mode}" for the ${PERMISSION_LEVEL_LABELS[level]} level`);
     }
-    await this.setMode(mode);
+    await this.setMode(mode, startMode !== undefined);
   }
 
-  private async setMode(mode: string): Promise<void> {
+  private async setMode(mode: string, requireAcknowledgment = false): Promise<void> {
     if (!this.sessionId) throw new Error('The ACP session is not open');
     const choice = modeChoice(this.facts.configOptions, this.facts.modes);
     if (!choice) throw new Error('This agent offers no session modes');
+    const before = this.modeUpdateSequence;
     if (choice.via === 'set_mode') {
       await this.conn.request(ACP_AGENT_METHODS.sessionSetMode, { sessionId: this.sessionId, modeId: mode }, { timeoutMs: this.timeouts.requestMs });
+      if (requireAcknowledgment) {
+        await this.awaitModeAcknowledgment(mode, before);
+        return;
+      }
       // set_mode answers with nothing, and the agent may or may not confirm
       // with current_mode_update, so the answer itself counts. updateFacts
       // re-sends capabilities if they changed.
@@ -437,7 +445,28 @@ class AcpDriverSession implements ChatDriverSession {
       { sessionId: this.sessionId, configId: choice.via.configId, value: mode },
       { timeoutMs: this.timeouts.requestMs },
     );
+    if (requireAcknowledgment) {
+      const reported = modeChoice(Array.isArray(response?.configOptions) ? response.configOptions : [], undefined);
+      if (reported && reported.current !== mode) throw new Error(`This agent did not acknowledge requested mode "${mode}"`);
+      if (!reported) await this.awaitModeAcknowledgment(mode, before);
+    }
     if (Array.isArray(response?.configOptions)) this.applyConfig(response.configOptions);
+  }
+
+  /** A successful empty RPC response alone does not establish the effective mode. */
+  private awaitModeAcknowledgment(mode: string, after: number): Promise<void> {
+    if (this.conn.ended) return Promise.reject(new AcpDisconnectedError(this.conn.ended));
+    if (this.modeUpdateSequence > after && this.lastModeUpdate === mode) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        if (this.modeAcknowledgment === pending) this.modeAcknowledgment = undefined;
+        if (error) reject(error); else resolve();
+      };
+      const pending = { mode, resolve: () => finish(), reject: (error: Error) => finish(error) };
+      const timer = setTimeout(() => finish(new Error(`This agent did not acknowledge requested mode "${mode}"`)), this.timeouts.requestMs);
+      this.modeAcknowledgment = pending;
+    });
   }
 
   private currentCapabilities(): ChatCapabilities {
@@ -792,7 +821,11 @@ class AcpDriverSession implements ChatDriverSession {
   /** `current_mode_update` keeps the session's mode; reported as a level change when one level maps to it. */
   private applyModeUpdate(update: unknown, report: boolean): void {
     const u = update as { sessionUpdate?: unknown; currentModeId?: unknown } | null;
-    if (u?.sessionUpdate !== 'current_mode_update' || typeof u.currentModeId !== 'string' || !this.facts.modes) return;
+    if (u?.sessionUpdate !== 'current_mode_update' || typeof u.currentModeId !== 'string') return;
+    this.modeUpdateSequence++;
+    this.lastModeUpdate = u.currentModeId;
+    if (this.modeAcknowledgment?.mode === u.currentModeId) this.modeAcknowledgment.resolve();
+    if (!this.facts.modes) return;
     if (this.facts.modes.currentModeId === u.currentModeId) return;
     this.facts = { ...this.facts, modes: { ...this.facts.modes, currentModeId: u.currentModeId } };
     // A base-mode update cannot remove a process-level permission override.
@@ -849,6 +882,7 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   private handleEnd(end: AcpTransportEnd): void {
+    this.modeAcknowledgment?.reject(new AcpDisconnectedError(end));
     if (!this.closing) {
       const how = end.error ? `: ${end.error.message}` : end.code !== null ? ` with code ${end.code}` : end.signal ? ` on ${end.signal}` : '';
       this.push({

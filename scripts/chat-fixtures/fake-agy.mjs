@@ -955,6 +955,7 @@ function runAcp() {
       if (!s) throw { code: ERR.notFound, message: `Session not found: ${params?.sessionId}` };
       if (!modes(s).availableModes.some((m) => m.id === params.modeId)) throw { code: ERR.invalidParams, message: `Unknown mode ${params.modeId}` };
       s.mode = params.modeId;
+      notify(s.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: s.mode });
       return {};
     },
   };

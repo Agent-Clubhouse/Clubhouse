@@ -53,6 +53,20 @@ the ids). Auto has no mode: Clubhouse can't check the sandbox, version and
 account conditions it needs, so a start at Auto is refused. Full access is
 the launch flag. `liveLevels` never includes it.
 
+Every new, resumed or loaded ACP session explicitly selects its startup mode.
+Startup requires the selected mode in the returned config option's
+`currentValue`, or a fresh native `current_mode_update` acknowledgment. An
+unavailable mode or an unacknowledged selection refuses the start, including
+on older CLIs; there is no retry with an implicit mode. Full access selects
+`default` as its base mode and retains the independent skip-permissions flag.
+
+Terminal Ask first and Full access use the documented session-only
+`--settings {"agentMode":""}` override. Clubhouse requires agy 1.5.25 or
+newer and verifies that `--help` advertises `--settings` before those starts.
+The terminal interface offers no machine-readable effective-mode acknowledgment;
+terminal enforcement rests on the documented override. Saved settings are
+unchanged, and unsupported starts are refused without an implicit retry.
+
 ## Clubhouse MCP
 
 The bridge goes in `session/new`, `session/load` and `session/resume` as a

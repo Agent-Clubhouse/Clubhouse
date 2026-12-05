@@ -28,7 +28,7 @@ import { getShellEnvironment, invalidateShellEnvironmentCache } from '../util/sh
 import { resolveProcessLaunch } from '../util/process-launch';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { probeAgyModels } from './antigravity/models';
-import { antigravityAccessArgs, antigravityStartLevel } from './antigravity/access';
+import { AntigravityAccessError, antigravityAccessArgs, antigravityStartLevel } from './antigravity/access';
 import { antigravityHooksSupported, parseAntigravityHookEvent, writeAntigravityHooks } from './antigravity/hooks';
 
 /** stdout of a short command; rejects on a non-zero exit or timeout. */
@@ -50,6 +50,15 @@ const TOOL_VERBS: Record<string, string> = {
 /** The first `x.y.z` in `agy --version` output, or null. */
 export function parseAgyVersion(stdout: string): string | null {
   return /(?:^|[^\d.])(\d+\.\d+\.\d+)(?![\d])/.exec(stdout)?.[1] ?? null;
+}
+
+/** Old releases without the verified session override are refused, never retried implicitly. */
+export const ANTIGRAVITY_EXPLICIT_MODE_MIN_VERSION = '1.5.25';
+
+function supportsExplicitDefault(version: string | null): boolean {
+  if (!version) return false;
+  const [major, minor, patch] = version.split('.').map(Number);
+  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 25)));
 }
 
 export class AntigravityCliProvider extends BaseProvider implements HookCapable, SessionCapable {
@@ -166,13 +175,36 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
 
     const binary = this.findBinary();
     const args: string[] = [];
+    const level = antigravityStartLevel(opts);
+    if (level === 'ask' || level === 'full_access') {
+      // --settings is a documented session-only override. agy has no terminal
+      // protocol for acknowledging the effective mode; never omit the override
+      // or retry without it when the installed CLI cannot take it.
+      const env = getShellEnvironment();
+      const probe = (args: string[]) => {
+        const launch = resolveProcessLaunch(binary, args, env);
+        return runForStdout(launch.binary, launch.args, { env, windowsVerbatimArguments: launch.windowsVerbatimArguments });
+      };
+      let version: string | null;
+      let help: string;
+      try {
+        const [versionOutput, helpOutput] = await Promise.all([probe(['--version']), probe(['--help'])]);
+        version = parseAgyVersion(versionOutput);
+        help = helpOutput;
+      } catch {
+        throw new AntigravityAccessError('Antigravity could not verify support for an explicit access mode. The agent did not start.');
+      }
+      if (!supportsExplicitDefault(version) || !/^\s*--settings(?:\s|=|$)/m.test(help)) {
+        throw new AntigravityAccessError(`Explicit Antigravity access modes require agy ${ANTIGRAVITY_EXPLICIT_MODE_MIN_VERSION} or newer with --settings support. Update agy before starting this agent.`);
+      }
+    }
 
     if (opts.resume) {
       if (opts.sessionId) args.push('--conversation', opts.sessionId);
       else args.push('--continue');
     }
 
-    args.push(...antigravityAccessArgs(antigravityStartLevel(opts)));
+    args.push(...antigravityAccessArgs(level));
 
     if (opts.model && opts.model !== 'default') args.push('--model', opts.model);
     if (opts.effort) args.push('--effort', opts.effort);
