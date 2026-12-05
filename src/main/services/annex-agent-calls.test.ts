@@ -3192,12 +3192,15 @@ describe('held messages: pinned receiver queue and source recovery', () => {
   });
 
   it('refuses a sender whose source no longer has the admitted Allow, with a sender-visible receipt', async () => {
-    stop(); stop = startFixture(createAnnexDeliveryStore(), { heldRecipient: recipient });
+    stop(); const store = createAnnexDeliveryStore(); stop = startFixture(store, { heldRecipient: recipient });
     await setConnectionLink(inbound.from, inbound.to, true);
     const body = heldBody(); await receiveAgentCall(OTHER, body, undefined, authority());
     transport.checkHeldMessage = async () => ({ status: 403, body: { error: 'held_message_unavailable' } });
     ready = true; readySignal?.('receiver');
-    await vi.waitFor(() => expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('refused'));
+    // The service answers from its own store, which publishes a write only after
+    // the file write resolves; a fresh read of the file can see it first.
+    await vi.waitFor(() => expect(store.get().inbox[0].state).toBe('refused'));
+    expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('refused');
     expect(seen).toEqual([]);
     expect(await receiveAgentCall(OTHER, body, undefined, authority())).toMatchObject({ delivery: { state: 'refused', reason: 'authorization_revoked' } });
   });
