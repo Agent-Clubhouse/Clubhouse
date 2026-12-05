@@ -107,6 +107,11 @@ describe('remote parity inventory ratchet', () => {
       expect(baseline.unclassified).toContain(channel);
     }
   });
+  it('keeps managed, Dispatcher, connection and telemetry channels reviewed, with every open gap tracked (#4086)', () => {
+    const rows = Object.entries(REMOTE_PARITY_INVENTORY).filter(([id]) => /^(managed|dispatcher|mcp-binding|telemetry-settings):/.test(id));
+    expect(rows.length).toBeGreaterThan(100);
+    expect(rows.filter(([, row]) => row.kind === 'legacy-unclassified' && !/#\d+/.test(row.reason)).map(([id]) => id)).toEqual([]);
+  });
   it('rejects replacement debt even when the total count stays flat, and accepts a backfill', () => {
     const legacy: ParityEntry = { kind: 'legacy-unclassified', reason: 'test' };
     const classified: ParityEntry = { kind: 'n/a', reason: 'test' };
