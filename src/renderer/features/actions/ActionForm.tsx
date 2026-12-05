@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import {
   AGENT_EVENT_KINDS,
   APP_EVENT_KINDS,
@@ -293,7 +294,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
       onSaved?.(saved);
       onClose();
     } catch (err) {
-      // telemetry-exempt: shown in the form, which keeps what was typed
+      reportChromeActionFailed(action ? 'action_update' : 'action_create', err);
       setError(ipcErrorMessage(err));
     } finally {
       setSaving(false);
@@ -309,7 +310,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
       await api.runNow(action.id, reviewedAction);
       setRunNote('Started a run of the saved action. Its result shows on its card.');
     } catch (err) {
-      // telemetry-exempt: shown in the form
+      reportChromeActionFailed('action_run', err);
       setError(ipcErrorMessage(err));
     } finally {
       setRunning(false);
