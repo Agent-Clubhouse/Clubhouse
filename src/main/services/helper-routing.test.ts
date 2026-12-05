@@ -51,7 +51,7 @@ vi.mock('../orchestrators', () => {
     },
     acceptsModel: (m: string, l: { models: Array<{ id: string; resolvedId?: string }> }) => m === 'default' || l.models.some((e) => e.id === m || e.resolvedId === m),
   });
-  const all = ['claude-code', 'codex-cli', 'copilot-cli'].map(provider);
+  const all = ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].map(provider);
   const other = provider('other-cli');
   const listed = () => (W.extraProvider ? [...all, other] : all);
   return { getProvider: (id: string) => listed().find((p) => p.id === id), getAllProviders: listed };
@@ -936,6 +936,54 @@ describe('Auto (#2671)', () => {
   beforeEach(() => {
     W.quota.set('claude-code', known);
     W.quota.set('codex-cli', known);
+  });
+
+  it.each(['readable', 'unknown', 'disabled', 'signed-out'])('admits Antigravity only with enabled, signed-in readable weekly usage: %s', async (mode) => {
+    const now = Date.parse('2027-01-15T08:00:00.000Z');
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    W.enabled = mode === 'disabled' ? ['claude-code'] : ['antigravity-cli'];
+    W.lists.set('antigravity-cli', live([m('default', [], { isDefault: true })]));
+    if (mode === 'signed-out') W.unavailable.add('antigravity-cli');
+    if (mode !== 'unknown') W.quota.set('antigravity-cli', { ...known, buckets: [
+      { group: 'Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 20, resetsAt: known.weekly.resetsAt },
+    ] });
+    const prepared = await auto();
+    if (prepared.ok === false) { expect(mode).not.toBe('readable'); return; }
+    const result = decideAutoPlan(prepared.plan!, {});
+    if (mode === 'readable') {
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.plan).toMatchObject({ provider: 'antigravity-cli', routing: { resolved: { model: 'default' } } });
+      if (result.ok) expect(result.plan).not.toHaveProperty('model');
+      // Recheck under the start lock: a now-unknown login cannot inherit headroom.
+      W.quota.delete('antigravity-cli');
+      expect(decideAutoPlan(prepared.plan!, {}).ok).toBe(false);
+    } else expect(result.ok).toBe(false);
+    expect(W.saved).toEqual({});
+  });
+
+  it('uses the weekly reserve and real reset window for Antigravity, keeping saved mappings intact', async () => {
+    const now = Date.parse('2027-01-15T08:00:00.000Z');
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    W.enabled = ['claude-code', 'antigravity-cli'];
+    W.copilotAuto = false;
+    W.budget = defaultAutoBudgetPolicy();
+    W.lists.set('antigravity-cli', live([m('default', [], { isDefault: true })]));
+    W.saved = { 'claude-code': { hard: { model: 'opus', effort: 'high' } } };
+    const saved = JSON.stringify(W.saved);
+    W.quota.set('antigravity-cli', { ...known, buckets: [
+      { group: 'Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 82, resetsAt: new Date(now + 24 * 3600_000).toISOString() },
+      { group: 'Models', bucket: 'Daily limit', window: 'daily', usedPercent: 100, resetsAt: new Date(now + 3600_000).toISOString() },
+    ] });
+    expect((await decided()).provider).toBe('antigravity-cli');
+    const quota = W.quota.get('antigravity-cli') as { buckets: Array<{ usedPercent: number }> };
+    quota.buckets[0].usedPercent = 95;
+    expect((await decided()).provider).toBe('claude-code');
+    expect(JSON.stringify(W.saved)).toBe(saved);
+    W.rules = [{ id: 'saved', provider: 'claude-code', startMs: now - 1000, endMs: now + 86400_000, createdAtMs: now - 1000, zone: 'UTC' }];
+    quota.buckets[0].usedPercent = 1;
+    const rules = JSON.stringify(W.rules);
+    expect((await decided()).provider).toBe('claude-code');
+    expect(JSON.stringify(W.rules)).toBe(rules);
   });
 
   it('uses calendar urgency on the real fresh start path while rechecking quota and saved Copilot opt-out under lock', async () => {

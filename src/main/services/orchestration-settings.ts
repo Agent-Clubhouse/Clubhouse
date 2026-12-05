@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayValue } from './display-settings';
 import { DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
-import { AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
+import { autoReserve, AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
 import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, BUILTIN_PRESETS, PRESET_PROVIDERS, isAutoBoundLevel, normalizeSavedPresets, type AutoLevel, type PresetCell, type PresetProvider, type SavedPresets } from '../../shared/helper-routing';
 
 type PresetCellGenerations = Partial<Record<PresetProvider, Partial<Record<AutoLevel, string>>>>;
@@ -162,9 +162,9 @@ export function getAutoBudgetRules(): AutoBudgetRules | undefined {
   for (const restriction of pendingRestrictions) {
     if (!restriction.autoBudget?.enabled) continue;
     // Until enabling commits, retain legacy's 5% ceiling as well as the requested stricter gates.
-    rules ??= { mode: 'reserve_only', reserves: { 'claude-code': 5, 'codex-cli': 5 } };
+    rules ??= { mode: 'reserve_only', reserves: { 'claude-code': 5, 'codex-cli': 5, 'antigravity-cli': 5 } };
     for (const provider of AUTO_RESERVE_PROVIDERS) {
-      rules.reserves[provider] = Math.max(rules.reserves[provider], restriction.autoBudget.reserves[provider]);
+      rules.reserves[provider] = Math.max(autoReserve(rules.reserves, provider), autoReserve(restriction.autoBudget.reserves, provider));
     }
   }
   return rules;

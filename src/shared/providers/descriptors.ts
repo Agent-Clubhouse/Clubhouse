@@ -272,10 +272,14 @@ const ANTIGRAVITY_CLI = {
     terminal: ['plan', 'ask', 'auto_edit', 'full_access'],
   },
   helperRouting: {
-    auto: 'opt_in',
-    // Free `agy usage --json`; routing remains excluded until presets are supported.
+    presets: {
+      easy: { model: 'default', effort: null },
+      medium: { model: 'default', effort: null },
+      hard: { model: 'default', effort: null },
+    },
+    auto: 'candidate',
     quota: 'reader',
-    budgetReserve: false,
+    budgetReserve: true,
   },
   capacityTracked: true,
   experimental: true,

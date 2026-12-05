@@ -1,3 +1,4 @@
+import { classifyQuota } from '../../shared/helper-routing';
 import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
 import { preparePressure } from './helper-burn-pressure';
 import { AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
@@ -450,6 +451,17 @@ function autoAllowed(provider: string): boolean | undefined {
  * quota read can take a CLI handshake. The choice waits for the lock, so a burst
  * of starts sees each other's.
  */
+/** Auto uses only Antigravity's weekly allowance. A readable usage reply proves the CLI's signed-in session. */
+export function antigravityAutoQuota(provider: string, quota: QuotaView, now = Date.now()): QuotaView {
+  if (provider !== 'antigravity-cli' || quota.state === 'unknown') return quota;
+  const weekly = (quota.buckets ?? []).filter((b) => b.window === 'weekly');
+  return { ...classifyQuota(weekly.map((b) => ({ name: 'week',
+    ...(b.usedPercent !== null && { usedPercent: b.usedPercent }),
+    ...(b.resetsAt && { resetsAt: Date.parse(b.resetsAt) }),
+    asOf: quota.asOf ? Date.parse(quota.asOf) : NaN,
+  })).sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0) || (b.resetsAt ?? 0) - (a.resetsAt ?? 0)), now), source: quota.source };
+}
+
 async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> {
   try {
     await orchestrationSettings.ensurePresetCellGenerations();
@@ -475,7 +487,8 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     const configuredGeneration = orchestrationSettings.getPresetCellGeneration(provider, difficulty);
     const { resolved } = await resolveCell(provider, difficulty);
     if (!resolved) { skipped[provider] = 'no_valid_mapping'; return; }
-    const quota = await readProviderQuota(provider, { model: resolved.cell.model });
+    const quota = antigravityAutoQuota(provider, await readProviderQuota(provider, { model: resolved.cell.model }));
+    if (provider === 'antigravity-cli' && (quota.state === 'unknown' || !quota.weekly)) { skipped[provider] = 'quota_incomplete'; return; }
     options.push({ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) });
   }));
   // A stable order for what's shown. The choice doesn't depend on it.
@@ -702,7 +715,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   // Reads happened outside the lock. Recheck mutable eligibility and cached evidence synchronously with load and reservations.
   const options = pending.options.map((option) => ({
     ...option,
-    quota: peekProviderQuota(option.provider, { model: option.cell.cell.model, now }),
+    quota: antigravityAutoQuota(option.provider, peekProviderQuota(option.provider, { model: option.cell.cell.model, now }), now),
   }));
   const eligible = options.filter((option) => {
     const currentGeneration = orchestrationSettings.getPresetCellGeneration(option.provider, difficulty);
@@ -710,6 +723,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     const policySkip = cliDisabled ? undefined : autoPolicySkip(option.provider, autoAllowed(option.provider));
     if (cliDisabled) skipped[option.provider] = 'cli_disabled';
     else if (policySkip) skipped[option.provider] = policySkip;
+    else if (option.provider === 'antigravity-cli' && (option.quota.state === 'unknown' || !option.quota.weekly)) skipped[option.provider] = 'quota_incomplete';
     else if (isProviderCoolingDownNow(option.provider, now)) skipped[option.provider] = 'cooling_down';
     else if (!sameCell(option.configuredCell, orchestrationSettings.getPresets()[option.provider]?.[difficulty] ?? BUILTIN_PRESETS[option.provider][difficulty])
       || (option.configuredGeneration !== undefined && currentGeneration !== undefined
@@ -781,7 +795,8 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     ok: true,
     plan: {
       provider: decision.provider,
-      model: cell.cell.model,
+      // The CLI default is a routing sentinel, never an ACP model id.
+      ...(decision.provider !== 'antigravity-cli' || cell.cell.model !== 'default' ? { model: cell.cell.model } : {}),
       ...(effort && { effort }),
       routing,
       decision: autoDecisionRecord({ decisionId, now, difficulty, orchestratorCli, options, skipped, load, decision, routing, pressure: pressures.get(chosen.provider), taskProfile }),
