@@ -155,16 +155,23 @@ function noteCopied(fields: object): void {
 let history: Partial<Record<DispatcherRole, { seen?: DurableAgentConfig; changedAt: number; unreadAt?: number }>> = {};
 const historyOf = (role: DispatcherRole) => history[role] ??= { changedAt: 0 };
 
-/** Compares a record, as of notification `revision`, with how it was last seen. A copy's own write isn't an edit. */
-function noteSeen(role: DispatcherRole, record: DurableAgentConfig, revision: number, copy = false): void {
+/** Compares a record with how it was last seen, dating a change to notification `at`. Null for a copy's own write, which isn't an edit. */
+function noteSeen(role: DispatcherRole, record: DurableAgentConfig, at: number | null): void {
   const entry = historyOf(role);
   const before = entry.seen ?? agreed?.record;
-  // A change first seen later was made by the notification that couldn't be compared.
-  if (!copy && before && !isEmptyMirror(mirrorUpdates(before, record, { modelsByHand: modelsChosenByHand() }))) {
-    entry.changedAt = entry.unreadAt ?? revision;
-  }
+  if (at !== null && before && !isEmptyMirror(mirrorUpdates(before, record, { modelsByHand: modelsChosenByHand() }))) entry.changedAt = at;
   entry.seen = { ...record };
   delete entry.unreadAt;
+}
+
+/**
+ * What a later read finds, for a record a notification couldn't compare: a
+ * change is dated to that notification. Never used for a write compared as it
+ * was announced, which keeps its own date whatever went unread before it.
+ */
+function noteRead(role: DispatcherRole, record: DurableAgentConfig | null): void {
+  const unreadAt = history[role]?.unreadAt;
+  if (record && unreadAt !== undefined) noteSeen(role, record, unreadAt);
 }
 
 /**
@@ -1075,8 +1082,8 @@ async function refreshAfterChange(changedDir: string, expectedRevision?: number)
   let chat = await readConfig(chatDir);
   // A newer queued callback will re-read both records and own the mirror direction.
   if (expectedRevision !== undefined && expectedRevision !== refreshRevision) return;
-  if (coordinator) noteSeen('work', coordinator, refreshRevision);
-  if (chat) noteSeen('chat', chat, refreshRevision);
+  noteRead('work', coordinator);
+  noteRead('chat', chat);
   const writePrecondition: agentConfig.AgentConfigWritePrecondition | undefined = expectedRevision === undefined ? undefined : {
     origin: mirrorWriteOrigin,
     check: () => { if (expectedRevision !== refreshRevision) throw new SupersededDispatcherRefresh(); },
@@ -1121,7 +1128,7 @@ function watchChanges(): void {
     const role: DispatcherRole = isDispatcherChatPath(projectPath) ? 'chat' : 'work';
     const id = (role === 'chat' ? chatConfig : config)?.id;
     const loaded = id ? agentConfig.peekCachedDurableConfig(projectPath, id) : null;
-    if (loaded) noteSeen(role, loaded, revision, copy);
+    if (loaded) noteSeen(role, loaded, copy ? null : revision);
     else if (!copy) historyOf(role).unreadAt = revision;
     if (copy) return;
     // A CLI change gets the new provider's instructions file.

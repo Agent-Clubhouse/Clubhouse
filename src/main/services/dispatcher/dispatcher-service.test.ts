@@ -1899,6 +1899,27 @@ describe('a notification for a record nobody edited', () => {
     for (const row of records()) expect(row.color).toBe('by-hand');
   });
 
+  it.each(['source', 'chat'] as const)('dates a %s edit made in Clubhouse to itself, not to an earlier report of that record it couldn’t compare', async newer => {
+    await sharing();
+    const [newerDir, olderDir] = newerFirst(newer);
+    const read = vi.mocked(agentConfig.getDurableConfig).getMockImplementation()!;
+    let entered!: () => void, release!: () => void, held = false;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(agentConfig.getDurableConfig).mockImplementation(async (dir, id) => {
+      if (!held) { held = true; entered(); await pending; }
+      return read(dir, id);
+    });
+    try {
+      // A report with nothing new in it, for a record the store doesn't have loaded.
+      notifyUnloaded(newerDir); await reading;
+      h.agents.get(olderDir)![0].color = 'older'; notify(olderDir);
+      h.agents.get(newerDir)![0].color = 'newest'; notify(newerDir);
+      release(); await settle();
+      for (const row of records()) expect(row.color).toBe('newest');
+    } finally { release(); await settle(); vi.mocked(agentConfig.getDurableConfig).mockImplementation(read); }
+  });
+
   /** Switch Choose models yourself, which must find nothing to write on either record. */
   async function switchWritingNothing(byHand: boolean) {
     vi.mocked(agentConfig.updateDurable).mockClear();
