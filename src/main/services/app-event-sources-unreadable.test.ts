@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const disk = vi.hoisted(() => ({ projects: [] as string[], denied: '' }));
+const disk = vi.hoisted(() => ({ projects: [] as string[], denied: '', held: undefined as Promise<void> | undefined }));
 
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
@@ -25,7 +25,15 @@ vi.mock('fs/promises', async (importOriginal) => {
     }
     return real(...args);
   }) as unknown as F;
-  const patched = { readFile: guard(actual.readFile), stat: guard(actual.stat), access: guard(actual.access) };
+  const stat = guard(actual.stat);
+  /** The next look waits for `disk.held`, to leave a read under way across what a test does next. */
+  const heldStat = (async (...args: Parameters<typeof stat>) => {
+    const held = disk.held;
+    disk.held = undefined;
+    await held;
+    return stat(...args);
+  }) as typeof stat;
+  const patched = { readFile: guard(actual.readFile), stat: heldStat, access: guard(actual.access) };
   return { ...actual, ...patched, default: { ...actual, ...patched } };
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -39,8 +47,8 @@ import type { Action, ActionOwner, ActionStep } from '../../shared/actions';
 import {
   AGENTS_FILE_CHECK_INTERVAL_MS, clearAgentConfigCache, flushAgentConfig, renameDurable, settleAgentsFileChecksForTests,
 } from './agent-config';
-import { onAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
-import { diffProjectAgents, knownAgent, startAppEventSources, stopAppEventSources } from './app-event-sources';
+import { onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
+import { diffProjectAgents, knownAgent, settleAgentDiffsForTests, startAppEventSources, stopAppEventSources } from './app-event-sources';
 import { appLog } from './log-service';
 import { ActionsEngine, type EngineState } from './actions/engine';
 
@@ -59,7 +67,8 @@ async function check(): Promise<void> {
   await settleAgentsFileChecksForTests();
   vi.advanceTimersByTime(AGENTS_FILE_CHECK_INTERVAL_MS);
   await settleAgentsFileChecksForTests();
-  // Queued behind the backstop's own diff, which has no handle to wait on.
+  await settleAgentDiffsForTests();
+  // For a change the backstop had already seen, which queues nothing.
   await diffProjectAgents(project);
 }
 
@@ -113,11 +122,13 @@ beforeEach(() => {
   save([row('lead'), row('helper', { parentAgentId: 'lead' })]);
   disk.projects = [project];
   disk.denied = '';
+  disk.held = undefined;
   events = [];
   vi.mocked(appLog).mockClear();
 });
 
 afterEach(async () => {
+  await settleAgentDiffsForTests();
   await settleAgentsFileChecksForTests();
   stopAppEventSources();
   resetAppEventBus();
@@ -210,6 +221,40 @@ describe('agents that can’t be read for a moment (#4350)', () => {
     expect(lifecycle()).toEqual([]);
     expect(knownAgent('helper')).toBeDefined();
     expect(!!knownAgent('lead')).toBe(readable === 'nothing');
+  });
+});
+
+/** Start a diff and hold it at its first look, until the returned function is called. */
+function holdDiff(): () => Promise<void> {
+  let release = () => {};
+  disk.held = new Promise<void>((resolve) => { release = resolve; });
+  const diff = diffProjectAgents(project);
+  return async () => { release(); await diff; await settleAgentsFileChecksForTests(); };
+}
+
+describe('a read still under way when its project is let go (#4649)', () => {
+  it('logs and keeps nothing once the sources have stopped', async () => {
+    await start();
+    await settleAgentsFileChecksForTests();
+    const finish = holdDiff();
+    await vi.waitFor(() => expect(disk.held).toBeUndefined());
+    stopAppEventSources();
+    fs.renameSync(project, path.join(root, 'away'));
+    vi.mocked(appLog).mockClear();
+    await finish();
+    expect(warnings()).toEqual([]);
+    expect(knownAgent('lead')).toBeUndefined();
+  });
+
+  it('does not bring back the agents of a removed project', async () => {
+    await start();
+    await settleAgentsFileChecksForTests();
+    const finish = holdDiff();
+    await vi.waitFor(() => expect(disk.held).toBeUndefined());
+    publishAppEvent({ type: 'project.removed', projectId: 'p1', projectPath: project });
+    await finish();
+    expect(knownAgent('lead')).toBeUndefined();
+    expect(lifecycle()).toEqual([]);
   });
 });
 
