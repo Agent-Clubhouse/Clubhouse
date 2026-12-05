@@ -1472,7 +1472,8 @@ export function registerHelperTools(): void {
         '(see list_projects); that needs cross-project helpers turned on for you. ' +
         'Templates replace personas: every helper is built from a template ' +
         '(the one you name, else your helper template, which is the default helper template unless the person set one for you), with parts added or removed for it only, and persona is ignored. ' +
-        'Naming a template or changing parts needs the person to let orchestrators choose helper templates; otherwise every helper gets your helper template.',
+        'Naming a template or changing parts needs the person to let orchestrators choose helper templates; otherwise every helper gets your helper template. ' +
+        'You own every helper you start: once its work is verified (nothing uncommitted or unpushed, and merged or pushed), record it with hand_off and dispose of it with dispose_helper so idle helpers do not pile up, unless it still holds unique work in progress, unlanded completed source, or a user-preserved named identity or custom setup.',
       inputSchema: {
         type: 'object',
         properties: {

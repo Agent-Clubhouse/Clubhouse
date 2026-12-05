@@ -425,6 +425,15 @@ describe('gating', () => {
     expect(getScopedToolList('kid').map((t) => t.name)).toContain('message_parent');
   });
 
+  it('reminds start_helper callers to hand off and dispose finished helpers while respecting preservation exceptions (#4723)', () => {
+    const startTool = getScopedToolList('orch').find((t) => t.name === 'start_helper');
+    expect(startTool?.description).toContain('hand_off');
+    expect(startTool?.description).toContain('dispose_helper');
+    expect(startTool?.description).toContain('idle helpers');
+    expect(startTool?.description).toContain('unique work in progress');
+    expect(startTool?.description).toContain('unlanded completed source');
+  });
+
   it('refuses start_helper for an agent with orchestration off', async () => {
     addAgent({ id: 'plain' });
     runAgent('plain', false);
