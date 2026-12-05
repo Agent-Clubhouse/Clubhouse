@@ -153,7 +153,8 @@ Antigravity explicitly opts into the older public `models` state and
 `session/set_model` extension. Its valid legacy catalogue and `currentModelId`
 are authoritative when present. The modern config-model alias is a different
 ID space on agy 1.5.25, so it is not merged into that catalogue or substituted
-for the effective legacy model. Without legacy state the existing config-option
+for the effective legacy model. A saved config alias that is not an advertised
+legacy ID refuses; saved settings are not migrated or rewritten. Without legacy state the existing config-option
 picker is unchanged. Thinking effort still comes from `thought_level`, including
 the effort-only contract above; a same-model effort change does not reload.
 The pinned stable ACP 2.12 schema and method constants remain unchanged; the

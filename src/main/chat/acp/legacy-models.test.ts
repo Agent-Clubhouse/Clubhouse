@@ -77,7 +77,7 @@ describe('opted-in legacy ACP models', () => {
   });
 
   it.each((['new', 'resume', 'load'] as const).flatMap((surface) => (['missing', 'wrong'] as const).map((reply) => [surface, reply] as const)))('refuses an unconfirmed startup model after %s (%s), with no prompt or restart', async (surface, reply) => {
-    const agent = new ScriptedAcpAgent({
+    const agent: ScriptedAcpAgent = new ScriptedAcpAgent({
       initialize: { ...INIT, agentCapabilities: { ...INIT.agentCapabilities, ...(surface === 'resume' && { sessionCapabilities: { resume: {}, close: {} } }) } },
       sessions: { existing: [] }, legacyModels: MODELS, configOptions: CONFIG,
       loadResponse: (response) => agent.sentRequests(ACP_LEGACY_SET_MODEL).length ? { ...response, models: reply === 'missing' ? undefined : MODELS } : response,
