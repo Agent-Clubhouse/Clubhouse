@@ -18,7 +18,7 @@ import { HeadlessOutputKind } from '../orchestrators/types';
 import { StaleSweeper } from './stale-sweeper';
 import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn, structuredTreeCleanupError, treeCleanupDiagnostics } from '../orchestrators/adapters/structured-spawn';
 import { validateSpawnCwd } from './pty-manager';
-import { readTranscriptChunk, type TranscriptChunk } from './transcript-cursor';
+import { readTranscriptChunk, type TranscriptChunk, type TranscriptOpener } from './transcript-cursor';
 import { agentKillRequested, agentKillStage, agentOutput, agentRunStarted, agentSwept } from '../telemetry/agent-telemetry';
 import type { HookEventKind, TurnOutcome } from '../../shared/types';
 import { finishHeadlessTurn, publishFromHookEvent, startHeadlessTurn, type HeadlessTurn } from './app-event-bus';
@@ -228,6 +228,8 @@ export function stopStaleSweep(): void {
 function getLogsDir(): string {
   return path.join(app.getPath('userData'), 'agent-logs');
 }
+/** Where run records are kept: the root the remote run route anchors its reads to (#4668). */
+export const headlessLogsDir = getLogsDir;
 
 async function ensureLogsDir(): Promise<void> {
   await fsPromises.mkdir(getLogsDir(), { recursive: true });
@@ -962,14 +964,29 @@ export async function stopAll(timeoutMs = STOP_ALL_TIMEOUT_MS): Promise<void> {
   if (late) appLog('core:headless', 'warn', 'Headless runs did not all close before shutdown went on', { meta: { runs: closes.length, timeoutMs } });
 }
 
-export async function readTranscript(agentId: string): Promise<string | null> {
+/**
+ * With `open` (the remote run route's guarded opener, #4668), every disk read
+ * below goes through the descriptor it returns. Without it, reads are as before.
+ */
+async function readWhole(open: TranscriptOpener | undefined, filePath: string): Promise<string> {
+  if (!open) return fsPromises.readFile(filePath, 'utf-8');
+  const fh = await open(filePath);
+  try { return await fh.readFile('utf-8'); } finally { await fh.close(); }
+}
+async function openLines(open: TranscriptOpener | undefined, filePath: string): Promise<{ stream(): NodeJS.ReadableStream; size(): Promise<number>; close(): Promise<void> }> {
+  if (!open) return { stream: () => fs.createReadStream(filePath, { encoding: 'utf-8' }), size: async () => (await fsPromises.stat(filePath)).size, close: async () => {} };
+  const fh = await open(filePath);
+  return { stream: () => fh.createReadStream({ encoding: 'utf-8', autoClose: false }), size: async () => (await fh.stat()).size, close: () => fh.close() };
+}
+
+export async function readTranscript(agentId: string, open?: TranscriptOpener): Promise<string | null> {
   // First check in-memory session
   const session = sessions.get(agentId);
   if (session) {
     // When old events have been evicted, disk has the complete transcript
     if (session.transcriptEvicted) {
       try {
-        return await fsPromises.readFile(session.transcriptPath, 'utf-8');
+        return await readWhole(open, session.transcriptPath);
       } catch {
         // Fall through to partial in-memory transcript
       }
@@ -990,7 +1007,7 @@ export async function readTranscript(agentId: string): Promise<string | null> {
   // Fall back to disk for completed sessions
   const transcriptPath = path.join(getLogsDir(), `${agentId}.jsonl`);
   try {
-    return await fsPromises.readFile(transcriptPath, 'utf-8');
+    return await readWhole(open, transcriptPath);
   } catch {
     return null;
   }
@@ -1012,7 +1029,7 @@ export interface TranscriptPage {
  * are appended — no file I/O required even when old events have been evicted.
  * For completed sessions (no in-memory session), falls back to disk.
  */
-export async function getTranscriptInfo(agentId: string): Promise<TranscriptInfo | null> {
+export async function getTranscriptInfo(agentId: string, open?: TranscriptOpener): Promise<TranscriptInfo | null> {
   // Active session — use running counters (O(1), no file I/O)
   const session = sessions.get(agentId);
   if (session) {
@@ -1024,10 +1041,11 @@ export async function getTranscriptInfo(agentId: string): Promise<TranscriptInfo
 
   // Completed session — stream from disk
   const transcriptPath = path.join(getLogsDir(), `${agentId}.jsonl`);
+  let lines: Awaited<ReturnType<typeof openLines>> | undefined;
   try {
-    const stat = await fsPromises.stat(transcriptPath);
-    const stream = fs.createReadStream(transcriptPath, { encoding: 'utf-8' });
-    const rl = createInterface({ input: stream, crlfDelay: Infinity });
+    lines = await openLines(open, transcriptPath);
+    const stat = { size: await lines.size() };
+    const rl = createInterface({ input: lines.stream(), crlfDelay: Infinity });
 
     let lineCount = 0;
     for await (const line of rl) {
@@ -1037,6 +1055,8 @@ export async function getTranscriptInfo(agentId: string): Promise<TranscriptInfo
     return { totalEvents: lineCount, fileSizeBytes: stat.size };
   } catch {
     return null;
+  } finally {
+    await lines?.close().catch(() => {}); // telemetry-exempt: closing a read-only descriptor
   }
 }
 
@@ -1045,9 +1065,9 @@ export async function getTranscriptInfo(agentId: string): Promise<TranscriptInfo
  * run monitor pages with this: it never re-reads the file, never consumes a
  * line that's still being written, and steps over malformed lines.
  */
-export async function readTranscriptFrom(agentId: string, cursor: number): Promise<TranscriptChunk | null> {
+export async function readTranscriptFrom(agentId: string, cursor: number, open?: TranscriptOpener): Promise<TranscriptChunk | null> {
   const transcriptPath = sessions.get(agentId)?.transcriptPath ?? path.join(getLogsDir(), `${agentId}.jsonl`);
-  return readTranscriptChunk(transcriptPath, cursor);
+  return readTranscriptChunk(transcriptPath, cursor, { open });
 }
 
 /**
@@ -1064,6 +1084,7 @@ export async function readTranscriptPage(
   agentId: string,
   offset: number,
   limit: number,
+  open?: TranscriptOpener,
 ): Promise<TranscriptPage | null> {
   // In-memory session (not evicted)
   const session = sessions.get(agentId);
@@ -1076,8 +1097,10 @@ export async function readTranscriptPage(
   // Disk: stream lines to avoid loading the entire file into memory and
   // only JSON.parse the lines within the requested page window.
   const transcriptPath = session?.transcriptPath ?? path.join(getLogsDir(), `${agentId}.jsonl`);
+  let lines: Awaited<ReturnType<typeof openLines>> | undefined;
   try {
-    const stream = fs.createReadStream(transcriptPath, { encoding: 'utf-8' });
+    lines = await openLines(open, transcriptPath);
+    const stream = lines.stream();
     const rl = createInterface({ input: stream, crlfDelay: Infinity });
 
     let lineIndex = 0;
@@ -1097,6 +1120,8 @@ export async function readTranscriptPage(
     return { events, totalEvents: lineIndex };
   } catch {
     return null;
+  } finally {
+    await lines?.close().catch(() => {}); // telemetry-exempt: closing a read-only descriptor
   }
 }
 

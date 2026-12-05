@@ -356,7 +356,8 @@ const ChatStreamInner = memo(function ChatStreamInner({
   // Stored refs can load over Annex; path-based enrichment stays on the agent's own host.
   const remoteChat = useRemoteChat();
   const rich = useRichChatContent();
-  const localPaths = rich && !remoteChat && !isRemoteAgentId(state.agentId);
+  // A remote agent's paths are read on its host (#4668), through its namespaced id; never here.
+  const chipAgent = rich && (isRemoteAgentId(state.agentId) || !remoteChat) ? state.agentId : null;
   // Tool calls whose permission request is still open (only those say "waiting for approval").
   const awaitingKey = state.pendingPermissions.map((p) => p.toolCallId ?? '').join('\n');
   const awaiting = useMemo(() => new Set(awaitingKey.split('\n').filter(Boolean)), [awaitingKey]);
@@ -829,7 +830,7 @@ const ChatStreamInner = memo(function ChatStreamInner({
         ))}
         <TranscriptExpansionProvider store={expansionStore}>
           <RichLinkProvider agentId={state.agentId}>
-          <FileChipProvider agentId={localPaths ? state.agentId : null}>
+          <FileChipProvider agentId={chipAgent}>
             {visibleBlocks.map((b, index) => (
               <div key={b.key} data-testid="chat-stream-block" data-block-index={start + index} data-block-key={b.key}>
                 {runs && runOfBlock && (() => {

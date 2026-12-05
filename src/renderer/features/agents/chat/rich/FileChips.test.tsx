@@ -410,3 +410,18 @@ it.each(['remote||satellite||p1', 'p1'])('uses the project resource policy in a 
   expect(screen.getByAltText('absolute')).not.toHaveAttribute('src');
   useFilePreviewStore.getState().close();
 });
+
+it('previews a remote chat\'s chip from its host, with no Open or Reveal on this computer (#4668)', async () => {
+  setFlag(true);
+  const remoteId = 'remote||satellite||a1';
+  const { container } = await renderRich(<Markdown text={MD} />, remoteId);
+  const chip = await waitFor(() => { const el = container.querySelector('code[data-chat-file]'); expect(el).not.toBeNull(); return el!; });
+  expect(statPaths).toHaveBeenCalledWith(remoteId, expect.any(Array));
+  fireEvent.click(chip);
+  expect((await screen.findByTestId('monaco')).textContent).toBe('export const x = 1;\n');
+  expect(readFilePreview).toHaveBeenCalledWith(remoteId, 'src/main.ts');
+  expect(screen.getByText('On the other computer (read-only)')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Open in Files' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Show in|Open in Finder/ })).toBeNull();
+  expect(fileAction).not.toHaveBeenCalled();
+});

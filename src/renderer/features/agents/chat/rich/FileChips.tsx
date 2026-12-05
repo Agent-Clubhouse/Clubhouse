@@ -282,7 +282,8 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
 
 function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; target: Target; onClose: () => void }) {
   const projectId = useAgentStore((s) => s.agents[agentId]?.projectId);
-  const allowLocalFiles = !isRemoteAgentId(agentId) && !!projectId && !isRemoteProjectId(projectId);
+  const remote = isRemoteAgentId(agentId);
+  const allowLocalFiles = !remote && !!projectId && !isRemoteProjectId(projectId);
   const el = useRef<HTMLDivElement>(null);
   // Focus moves into the preview and back to the chip when it closes.
   useEffect(() => {
@@ -355,12 +356,15 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
       </div>
       {preview === undefined && <div className="p-4 text-[12.5px] text-ctp-overlay1 flex-1">Loading…</div>}
       {preview === null && <div className="p-4 text-[12.5px] text-ctp-subtext0 flex-1">This file is no longer available.</div>}
-      {preview && <PreviewBody preview={preview} target={target} allowLocalFiles={allowLocalFiles} allowHtmlPreview />}
+      {/* A remote chat's file is read on its host (#4668): no HTML preview, which loads the file here, and no Open or Reveal, which act on this computer. */}
+      {preview && <PreviewBody preview={preview} target={target} allowLocalFiles={allowLocalFiles} allowHtmlPreview={!remote} />}
       <div className="flex items-center gap-2 px-3 py-2 border-t border-surface-0">
         {error && <span className="mr-auto text-[12px] text-ctp-error" role="alert">{error}</span>}
         <span className="ml-auto" />
-        <Button kind="ghost" onClick={() => void act('open')}>Open in Files</Button>
-        <Button kind="ghost" onClick={() => void act('reveal')}>{revealLabel()}</Button>
+        {remote ? <span className="text-[11.5px] text-ctp-overlay1">On the other computer (read-only)</span> : <>
+          <Button kind="ghost" onClick={() => void act('open')}>Open in Files</Button>
+          <Button kind="ghost" onClick={() => void act('reveal')}>{revealLabel()}</Button>
+        </>}
       </div>
     </div>,
     document.body,

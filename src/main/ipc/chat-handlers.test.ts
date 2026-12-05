@@ -31,7 +31,8 @@ vi.mock('electron', () => ({
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, toPNG: () => Buffer.from('encoded-png') }) },
 }));
 const remoteImages = vi.hoisted(() => ({ read: vi.fn(), upload: vi.fn() }));
-vi.mock('../services/annex-client', () => ({ requestChatMedia: remoteImages.read, requestChatImageUpload: remoteImages.upload }));
+const remoteFiles = vi.hoisted(() => ({ stat: vi.fn(), preview: vi.fn(), link: vi.fn() }));
+vi.mock('../services/annex-client', () => ({ requestChatMedia: remoteImages.read, requestChatImageUpload: remoteImages.upload, remoteChatFiles: remoteFiles }));
 const richContent = vi.hoisted(() => ({ on: true }));
 vi.mock('../services/agent-runtime/handshake-retry', () => ({ retryAgentHandshake: vi.fn(async () => ({ status: 'passed', message: 'synthetic handshake only' })) }));
 vi.mock('../services/experimental-settings', () => ({ isGraduatedFeatureOn: () => richContent.on }));
@@ -368,10 +369,34 @@ describe('remote image IPC never resolves a controller-local path', () => {
     expect(fs.existsSync(path.join(paths.userData, 'chat-attachments'))).toBe(false);
   });
   it('refuses every remote path-only API and reveal even when renderer attempts them directly', async () => {
-    for (const [channel, args] of [[IPC.CHAT.STAT_PATHS, [['/etc/passwd']]], [IPC.CHAT.READ_FILE_PREVIEW, ['/etc/passwd']], [IPC.CHAT.IMPORT_LOCAL_IMAGE, ['/etc/passwd']], [IPC.CHAT.FILE_ACTION, ['/etc/passwd', 'link']], [IPC.CHAT.MEDIA_ACTION, [ref, 'reveal']]] as const) {
+    for (const [channel, args] of [[IPC.CHAT.IMPORT_LOCAL_IMAGE, ['/etc/passwd']], [IPC.CHAT.FILE_ACTION, ['/etc/passwd', 'open']], [IPC.CHAT.FILE_ACTION, ['/etc/passwd', 'reveal']], [IPC.CHAT.MEDIA_ACTION, [ref, 'reveal']]] as const) {
       await expect(call(channel, id, ...args)).rejects.toThrow(/another computer/);
     }
     expect(remoteImages.read).not.toHaveBeenCalled();
+    for (const fn of Object.values(remoteFiles)) expect(fn).not.toHaveBeenCalled();
+  });
+  it('reads a remote chat\'s file chips, previews and links on its host, never on this computer (#4668)', async () => {
+    remoteFiles.stat.mockResolvedValue([{ path: '/etc/passwd', exists: true, kind: 'text' }]);
+    remoteFiles.preview.mockResolvedValue({ kind: 'text', name: 'passwd', size: 3, text: 'abc' });
+    remoteFiles.link.mockResolvedValue({ kind: 'file', path: '/host/src/a.ts' });
+    await expect(call(IPC.CHAT.STAT_PATHS, id, ['/etc/passwd'])).resolves.toEqual([{ path: '/etc/passwd', exists: true, kind: 'text' }]);
+    expect(remoteFiles.stat).toHaveBeenCalledWith('host-a', 'agent', ['/etc/passwd']);
+    await expect(call(IPC.CHAT.READ_FILE_PREVIEW, id, '/etc/passwd')).resolves.toMatchObject({ text: 'abc' });
+    expect(remoteFiles.preview).toHaveBeenCalledWith('host-a', 'agent', '/etc/passwd');
+    await expect(call(IPC.CHAT.FILE_ACTION, id, 'src/a.ts', 'link')).resolves.toEqual({ kind: 'file', path: '/host/src/a.ts' });
+    expect(remoteFiles.link).toHaveBeenCalledWith('host-a', 'agent', 'src/a.ts');
+  });
+  it('keeps the rich content gate around remote file reads, before and after the host answers (#4668)', async () => {
+    richContent.on = false;
+    await expect(call(IPC.CHAT.STAT_PATHS, id, ['/x'])).rejects.toThrow('off');
+    await expect(call(IPC.CHAT.FILE_ACTION, id, 'x', 'link')).rejects.toThrow('off');
+    for (const fn of Object.values(remoteFiles)) expect(fn).not.toHaveBeenCalled();
+    richContent.on = true;
+    remoteFiles.preview.mockImplementation(async () => { richContent.on = false; return { kind: 'text', name: 'a', size: 1, text: 'a' }; });
+    await expect(call(IPC.CHAT.READ_FILE_PREVIEW, id, '/x')).rejects.toThrow('off');
+    richContent.on = true;
+    await expect(call(IPC.CHAT.STAT_PATHS, 'remote||host', ['/x'])).rejects.toThrow('remote image target');
+    expect(remoteFiles.stat).not.toHaveBeenCalled();
   });
   it('copies only fetched bytes, awaits clipboard, and fails closed on stale/revoked targets', async () => {
     await call(IPC.CHAT.MEDIA_ACTION, id, ref, 'copy');

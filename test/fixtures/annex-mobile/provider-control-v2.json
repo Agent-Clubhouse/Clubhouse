@@ -8638,6 +8638,10 @@
             "telemetry.framebriar.enabled",
             "update.autoUpdate",
             "update.previewChannel",
+            "chatRuntime.claude-code",
+            "chatRuntime.codex-cli",
+            "chatRuntime.copilot-cli",
+            "chatRuntime.antigravity-cli",
             "app.restart",
             "annex.reset"
           ]

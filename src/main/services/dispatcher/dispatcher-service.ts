@@ -147,6 +147,34 @@ function noteCopied(fields: object): void {
 }
 
 /**
+ * When each record's shared fields last changed, for when both differ from what
+ * they shared. The newest notification can't say: the file watcher reports a
+ * write some time later, perhaps after a newer edit to the other record.
+ * `unreadAt` is the last notification for a record that wasn't loaded to compare.
+ */
+let history: Partial<Record<DispatcherRole, { seen?: DurableAgentConfig; changedAt: number; unreadAt?: number }>> = {};
+const historyOf = (role: DispatcherRole) => history[role] ??= { changedAt: 0 };
+
+/** Compares a record with how it was last seen, dating a change to notification `at`. Null for a copy's own write, which isn't an edit. */
+function noteSeen(role: DispatcherRole, record: DurableAgentConfig, at: number | null): void {
+  const entry = historyOf(role);
+  const before = entry.seen ?? agreed?.record;
+  if (at !== null && before && !isEmptyMirror(mirrorUpdates(before, record, { modelsByHand: modelsChosenByHand() }))) entry.changedAt = at;
+  entry.seen = { ...record };
+  delete entry.unreadAt;
+}
+
+/**
+ * What a later read finds, for a record a notification couldn't compare: a
+ * change is dated to that notification. Never used for a write compared as it
+ * was announced, which keeps its own date whatever went unread before it.
+ */
+function noteRead(role: DispatcherRole, record: DurableAgentConfig | null): void {
+  const unreadAt = history[role]?.unreadAt;
+  if (record && unreadAt !== undefined) noteSeen(role, record, unreadAt);
+}
+
+/**
  * The name the user gave it (#3053), cleaned, or the working name: what its
  * chat and existing tool addresses call it. Explicit controller displays use
  * the work role without changing the saved identity or tool names.
@@ -1054,6 +1082,8 @@ async function refreshAfterChange(changedDir: string, expectedRevision?: number)
   let chat = await readConfig(chatDir);
   // A newer queued callback will re-read both records and own the mirror direction.
   if (expectedRevision !== undefined && expectedRevision !== refreshRevision) return;
+  noteRead('work', coordinator);
+  noteRead('chat', chat);
   const writePrecondition: agentConfig.AgentConfigWritePrecondition | undefined = expectedRevision === undefined ? undefined : {
     origin: mirrorWriteOrigin,
     check: () => { if (expectedRevision !== refreshRevision) throw new SupersededDispatcherRefresh(); },
@@ -1062,10 +1092,12 @@ async function refreshAfterChange(changedDir: string, expectedRevision?: number)
     if (coordinator && chat && isDispatcherEnabled()) {
       // A notification isn't proof of an edit: the file watcher also reports a
       // copy's own write, perhaps after a newer edit to the other record.
-      // The record that changed is the one to copy; if both did, the one named.
+      // The record that changed is the one to copy; if both did, the one that
+      // changed last, and the one named when that can't be told.
       let fromChat = isDispatcherChatPath(changedDir);
       const [named, other] = fromChat ? [chat, coordinator] : [coordinator, chat];
-      if (!editedSinceAgreed(named) && editedSinceAgreed(other)) fromChat = !fromChat;
+      const [namedRole, otherRole] = fromChat ? ['chat', 'work'] as const : ['work', 'chat'] as const;
+      if (editedSinceAgreed(other) && (!editedSinceAgreed(named) || historyOf(otherRole).changedAt > historyOf(namedRole).changedAt)) fromChat = !fromChat;
       if (fromChat) coordinator = await mirror(chat, coordinator, getDispatcherPath(), writePrecondition);
       else chat = await mirror(coordinator, chat, chatDir, writePrecondition);
     }
@@ -1089,11 +1121,18 @@ function watchChanges(): void {
   if (stopWatching) return;
   const unsubscribers = [agentConfig.onAgentConfigChanged((projectPath, origin) => {
     if (!isDispatcherCoordinatorPath(projectPath) && !isDispatcherChatPath(projectPath)) return;
+    const copy = origin === mirrorWriteOrigin;
     // Native mirror acceptance must not supersede the real change that queued it.
-    if (origin === mirrorWriteOrigin) return;
+    const revision = copy ? refreshRevision : ++refreshRevision;
+    // Compared now, while an in-app write is still the latest: the queued refresh may read much later.
+    const role: DispatcherRole = isDispatcherChatPath(projectPath) ? 'chat' : 'work';
+    const id = (role === 'chat' ? chatConfig : config)?.id;
+    const loaded = id ? agentConfig.peekCachedDurableConfig(projectPath, id) : null;
+    if (loaded) noteSeen(role, loaded, copy ? null : revision);
+    else if (!copy) historyOf(role).unreadAt = revision;
+    if (copy) return;
     // A CLI change gets the new provider's instructions file.
     const queuedIn = generation;
-    const revision = ++refreshRevision;
     void enqueue(() => (queuedIn === generation ? refreshAfterChange(projectPath, revision) : Promise.resolve())).catch((err) => {
       appLog(NS, 'warn', 'Dispatcher config refresh failed', {
         meta: { error: err instanceof Error ? err.message : String(err) },
@@ -1200,6 +1239,7 @@ export function _resetDispatcherForTesting(): void {
   noteDispatcherOrigin(null);
   chatConfig = null;
   agreed = null;
+  history = {};
   instructionsWrittenFor.clear();
   // The chain is kept, so _whenIdleForTesting still waits for work queued before the reset.
   generation++;

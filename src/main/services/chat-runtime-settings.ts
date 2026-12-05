@@ -3,7 +3,7 @@
  * choice. With the flag saved off, every agent runs in the terminal.
  */
 
-import { createSettingsStore } from './settings-store';
+import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import * as experimentalSettings from './experimental-settings';
 import { readDisplaySettings, ownDisplayValue, displayInput, agentDisplayInput, type DisplayValue } from './display-settings';
 import { CHAT_DRIVER_IDS } from '../../shared/chat';
@@ -37,9 +37,28 @@ const store = createSettingsStore<ChatRuntimeSettings>('chat-runtime-settings.js
 
 export function isChatTipRuntimeReadUncertain(): boolean { return chatTipRuntimeReadUncertain; }
 export const getSettings = store.get;
-export async function saveSettings(settings: ChatRuntimeSettings): Promise<void> {
-  await store.save(settings);
+export async function saveSettings(settings: ChatRuntimeSettings, precondition?: SettingsCommitPrecondition): Promise<void> {
+  await store.save(settings, precondition);
   chatTipRuntimeReadUncertain = !validRuntimeSettings(settings);
+}
+
+/** A saved driver the app no longer has (copilot_acp, #2868) is dropped on the next save. */
+const DRIVER_IDS: ReadonlySet<string> = new Set<string>(CHAT_DRIVER_IDS);
+
+/**
+ * What a save keeps of a provider map: each provider's mode (chat or terminal)
+ * and a driver the app still has. Shared by Settings › Agents & providers and a
+ * controller's remote app settings (#4668), so both save the same shape.
+ */
+export function cleanRuntimeSettings(settings: Record<string, unknown>): ChatRuntimeSettings {
+  const clean: ChatRuntimeSettings = {};
+  for (const [provider, raw] of Object.entries(settings)) {
+    const value = raw as { mode?: unknown; driver?: unknown } | null;
+    if (!value || typeof value !== 'object' || (value.mode !== 'chat' && value.mode !== 'terminal')) continue;
+    const driver = typeof value.driver === 'string' && DRIVER_IDS.has(value.driver) ? value.driver as ChatDriverId : undefined;
+    clean[provider] = { mode: value.mode, ...(driver ? { driver } : {}) };
+  }
+  return clean;
 }
 
 /** Chat is on in every build unless the flag is saved off, or the file that may say so can't be read. */

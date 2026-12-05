@@ -62,3 +62,16 @@ it('opts a local HTML file into the isolated rendered preview', async () => {
   expect(screen.getByRole('group', { name: 'HTML view' })).toBeInTheDocument();
   expect(screen.queryByTestId('readonly-editor')).toBeNull();
 });
+
+it('reads a remote chat\'s file from its host, never this computer, with no rendered HTML (#4668)', async () => {
+  const readFilePreview = vi.fn(async () => ({ kind: 'text' as const, size: 15, name: 'report.html', text: '<h1>Report</h1>' }));
+  Object.assign(window.clubhouse.chat, { readFilePreview });
+  render(<FilePreviewHost />);
+  act(() => useFilePreviewStore.getState().open('/host/report.html', 3, undefined, 'remote||sat||agent'));
+  expect(await screen.findByTestId('readonly-editor')).toHaveTextContent('<h1>Report</h1>');
+  expect(readFilePreview).toHaveBeenCalledWith('remote||sat||agent', '/host/report.html');
+  expect(preview).not.toHaveBeenCalled();
+  expect(screen.getByText('(Read-only, on the other computer)')).toBeInTheDocument();
+  expect(screen.queryByTestId('html-preview')).toBeNull();
+  expect(screen.queryByRole('group', { name: 'HTML view' })).toBeNull();
+});
