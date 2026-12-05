@@ -3,7 +3,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { classify, changedLinesByFile } from './classify-changes.mjs';
+import { classify, changedLinesByFile, e2eTestHelperImports } from './classify-changes.mjs';
 
 const CLASSIFY = path.join(__dirname, 'classify-changes.mjs');
 
@@ -33,6 +33,31 @@ describe('classify-changes', () => {
   it('a unit-test-only change skips the E2E build', () => {
     expect(run(diff({ 'src/main/a.test.ts': ['+x'], 'src/main/__fixtures__/f.json': ['+{}'] })))
       .toEqual({ docsOnly: false, e2e: false, macosBuild: false });
+  });
+
+  it('a test/ helper that an E2E spec imports needs E2E', () => {
+    const d = diff({ 'test/windows-security-fingerprint.ts': ['+x'], 'test/windows-security-fingerprint.test.ts': ['+y'] });
+    const imported = (f: string) => f === 'test/windows-security-fingerprint.ts';
+    expect(classify([...changedLinesByFile(d).keys()], changedLinesByFile(d), imported)).toMatchObject({ e2e: true });
+    expect(classify(['test/unit-only-helper.ts'], new Map(), imported)).toMatchObject({ e2e: false });
+    expect(classify(['test/windows-security-fingerprint.test.ts'], new Map(), () => true)).toMatchObject({ e2e: false });
+  });
+
+  it('finds the test/ helpers that e2e/ imports', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'classify-root-'));
+    try {
+      fs.mkdirSync(path.join(root, 'e2e', 'sub'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'e2e', 'sub', 'a.spec.ts'), "import { x } from '../../test/helper';\nimport { y } from './local';\n");
+      fs.writeFileSync(path.join(root, 'e2e', 'b.ts'), "const z = await import('../test/dir/other.ts');\n");
+      expect([...e2eTestHelperImports(root)].sort()).toEqual(['test/dir/other', 'test/helper']);
+      expect(e2eTestHelperImports(path.join(root, 'missing')).size).toBe(0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the repo has E2E specs importing test/ helpers, including the Windows security one', () => {
+    expect(e2eTestHelperImports(path.join(__dirname, '..', '..')).has('test/windows-security-fingerprint')).toBe(true);
   });
 
   it('the dispatch-only stable candidate files need neither E2E nor the macOS build', () => {

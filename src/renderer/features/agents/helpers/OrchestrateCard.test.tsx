@@ -71,6 +71,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+
+  cleanup();
   useHelperStartRequestStore.setState({ requests: {} });
   useProjectStore.setState({ projects: [] });
   useAgentStore.setState({ agents: {} } as never);
@@ -84,7 +86,7 @@ function Harness({ agent = lead }: { agent?: Agent }) {
 }
 
 async function renderCard(agent?: Agent) {
-  render(<Harness agent={agent} />);
+  await renderSettled(<Harness agent={agent} />);
   return await screen.findByTestId('orchestrate-toggle');
 }
 
@@ -107,7 +109,7 @@ describe('Orchestration card (#2232)', () => {
   it('turns orchestration on for a sleeping agent and says when the tools appear', async () => {
     const toggle = await renderCard();
     expect(toggle).toHaveAttribute('aria-checked', 'false');
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
     expect(window.clubhouse.agent.setOrchestrationPolicy).toHaveBeenCalledWith(PROJECT, 'lead', { orchestrate: true });
     expect(screen.getByTestId('orchestrate-note')).toHaveTextContent('Saved. The helper tools appear the next time epic-lead starts.');
@@ -116,7 +118,7 @@ describe('Orchestration card (#2232)', () => {
 
   it('says nothing about a next start when the agent is running', async () => {
     const toggle = await renderCard({ ...lead, status: 'running' });
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
     expect(screen.queryByTestId('orchestrate-note')).not.toBeInTheDocument();
   });
@@ -130,10 +132,10 @@ describe('Orchestration card (#2232)', () => {
     expect(within(access).getByRole('option', { name: 'Full access' })).toBeDisabled();
     expect(within(access).getByRole('option', { name: 'Same as epic-lead' })).not.toBeDisabled();
 
-    fireEvent.change(access, { target: { value: 'standard' } });
+    await act(async () => { fireEvent.change(access, { target: { value: 'standard' } }); });
     await waitFor(() => expect(window.clubhouse.agent.setOrchestrationPolicy).toHaveBeenLastCalledWith(PROJECT, 'lead', { access: 'standard' }));
 
-    fireEvent.change(screen.getByTestId('orchestrate-control'), { target: { value: 'ask-everything' } });
+    await act(async () => { fireEvent.change(screen.getByTestId('orchestrate-control'), { target: { value: 'ask-everything' } }); });
     await waitFor(() => expect(window.clubhouse.agent.setOrchestrationPolicy).toHaveBeenLastCalledWith(PROJECT, 'lead', { control: 'ask-everything' }));
     await waitFor(() => expect(screen.getByTestId('details-card-orchestrate-summary')).toHaveTextContent('ask for everything · up to 5'));
   });
@@ -153,26 +155,26 @@ describe('Orchestration card (#2232)', () => {
     const input = await screen.findByTestId('orchestrate-max-helpers') as HTMLInputElement;
     await waitFor(() => expect(screen.getByTestId('orchestrate-max-helpers-note')).toHaveTextContent('Up to 8, your app-wide limit. Change it in Settings → Helpers.'));
 
-    fireEvent.change(input, { target: { value: '9' } });
-    fireEvent.blur(input);
+    await act(async () => { fireEvent.change(input, { target: { value: '9' } }); });
+    await act(async () => { fireEvent.blur(input); });
     expect(screen.getByTestId('orchestrate-max-helpers-note')).toHaveTextContent('Enter a whole number from 1 to 8.');
     expect(window.clubhouse.agent.setOrchestrationPolicy).not.toHaveBeenCalled();
 
-    fireEvent.change(input, { target: { value: '0' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
+    await act(async () => { fireEvent.change(input, { target: { value: '0' } }); });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
     expect(window.clubhouse.agent.setOrchestrationPolicy).not.toHaveBeenCalled();
 
-    fireEvent.change(input, { target: { value: '3' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
+    await act(async () => { fireEvent.change(input, { target: { value: '3' } }); });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
     await waitFor(() => expect(window.clubhouse.agent.setOrchestrationPolicy).toHaveBeenCalledWith(PROJECT, 'lead', { maxHelpers: 3 }));
     expect(screen.getByTestId('orchestrate-max-helpers-note')).toHaveTextContent('Up to 8');
   });
 
   it('links the limit note to Settings → Helpers (#2353)', async () => {
     stored.orchestrate = true;
-    useUIStore.setState({ explorerTab: 'agents', settingsContext: 'pa', settingsSubPage: 'display' } as never);
+    await act(async () => { useUIStore.setState({ explorerTab: 'agents', settingsContext: 'pa', settingsSubPage: 'display' } as never); });
     await renderCard();
-    fireEvent.click(await screen.findByTestId('orchestrate-open-helpers-settings'));
+    await act(async () => { fireEvent.click(await screen.findByTestId('orchestrate-open-helpers-settings')); });
     expect(useUIStore.getState()).toMatchObject({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'helpers' });
   });
 
@@ -180,7 +182,7 @@ describe('Orchestration card (#2232)', () => {
     stored.orchestrate = true;
     window.clubhouse.agent.setOrchestrationPolicy = vi.fn(async () => ({ ok: false, message: 'Orchestration policy is locked' }));
     await renderCard();
-    fireEvent.change(await screen.findByTestId('orchestrate-control'), { target: { value: 'ask-everything' } });
+    await act(async () => { fireEvent.change(await screen.findByTestId('orchestrate-control'), { target: { value: 'ask-everything' } }); });
     expect(await screen.findByTestId('orchestrate-error')).toHaveTextContent('Orchestration policy is locked');
     expect(screen.getByTestId('details-card-orchestrate-summary')).toHaveTextContent('hands-off');
   });
@@ -188,11 +190,11 @@ describe('Orchestration card (#2232)', () => {
   it('shows the cross-project switch only while orchestrating, and saves it', async () => {
     await renderCard();
     expect(screen.queryByTestId('orchestrate-cross-project')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('orchestrate-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('orchestrate-toggle')); });
     const cross = await screen.findByTestId('orchestrate-cross-project');
     expect(cross).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByText('Let this agent start helpers in other projects.')).toBeInTheDocument();
-    fireEvent.click(cross);
+    await act(async () => { fireEvent.click(cross); });
     await waitFor(() => expect(cross).toHaveAttribute('aria-checked', 'true'));
     expect(window.clubhouse.agent.setOrchestrationPolicy).toHaveBeenLastCalledWith(PROJECT, 'lead', { crossProjectHelpers: true });
   });
@@ -218,7 +220,7 @@ describe('Orchestration card (#2232)', () => {
     await renderCard({ ...lead, status: 'running' });
     const cross = await screen.findByTestId('orchestrate-cross-project');
     await waitFor(() => expect(cross).toHaveAttribute('aria-checked', 'true'));
-    fireEvent.click(cross);
+    await act(async () => { fireEvent.click(cross); });
     await waitFor(() => expect(cross).toHaveAttribute('aria-checked', 'false'));
     expect(screen.getByTestId('orchestrate-note')).toHaveTextContent('Existing helpers in other projects keep running.');
   });
@@ -228,7 +230,7 @@ describe('Orchestration card (#2232)', () => {
     await renderCard({ ...lead, status: 'running' });
     const cross = await screen.findByTestId('orchestrate-cross-project');
     await waitFor(() => expect(cross).toHaveAttribute('aria-checked', 'true'));
-    fireEvent.click(cross);
+    await act(async () => { fireEvent.click(cross); });
     await waitFor(() => expect(cross).toHaveAttribute('aria-checked', 'false'));
     expect(screen.queryByTestId('orchestrate-note')).not.toBeInTheDocument();
   });
@@ -237,7 +239,7 @@ describe('Orchestration card (#2232)', () => {
     stored.orchestrate = true;
     const toggle = await renderCard();
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
     expect(screen.queryByTestId('turn-off-orchestration')).not.toBeInTheDocument();
   });
@@ -269,7 +271,7 @@ describe('Turning orchestration off with helpers (#2232)', () => {
   async function openDialog() {
     const toggle = await renderCard();
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     const dialog = await screen.findByTestId('turn-off-orchestration');
     return { toggle, dialog };
   }
@@ -303,7 +305,7 @@ describe('Turning orchestration off with helpers (#2232)', () => {
 
   it('cancel leaves everything as it was', async () => {
     const { toggle } = await openDialog();
-    fireEvent.click(screen.getByTestId('turn-off-cancel'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-cancel')); });
     await waitFor(() => expect(screen.queryByTestId('turn-off-orchestration')).not.toBeInTheDocument());
     expect(window.clubhouse.agent.turnOffOrchestration).toHaveBeenCalledWith(PROJECT, 'lead', 'cancel');
     expect(toggle).toHaveAttribute('aria-checked', 'true');
@@ -314,7 +316,7 @@ describe('Turning orchestration off with helpers (#2232)', () => {
       ok: true, message: 'Kept 2 helper(s)', helperIds: ['h1', 'h2'], policy: resolved({ ...stored, orchestrate: false }),
     }));
     const { toggle } = await openDialog();
-    fireEvent.click(screen.getByTestId('turn-off-keep'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-keep')); });
     await waitFor(() => expect(screen.queryByTestId('turn-off-orchestration')).not.toBeInTheDocument());
     expect(window.clubhouse.agent.turnOffOrchestration).toHaveBeenCalledWith(PROJECT, 'lead', 'keep', undefined);
     expect(toggle).toHaveAttribute('aria-checked', 'false');
@@ -328,7 +330,7 @@ describe('Turning orchestration off with helpers (#2232)', () => {
       return { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'], policy: resolved({ ...stored, orchestrate: false }) };
     });
     const { toggle } = await openDialog();
-    fireEvent.click(screen.getByTestId('turn-off-dispose'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-dispose')); });
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
     expect(window.clubhouse.agent.turnOffOrchestration).toHaveBeenCalledWith(PROJECT, 'lead', 'dispose', undefined);
     expect(useAgentStore.getState().agents.h1).toBeUndefined();
@@ -347,7 +349,7 @@ describe('Turning orchestration off with helpers (#2232)', () => {
       return { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'], policy: resolved({ ...stored, orchestrate: false }) };
     });
     const { toggle } = await openDialog();
-    fireEvent.click(screen.getByTestId('turn-off-dispose'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-dispose')); });
     const list = await screen.findByTestId('turn-off-blocked');
     expect(list).toHaveTextContent('impl-ipc');
     expect(list).toHaveTextContent('3 files not committed');
@@ -357,7 +359,7 @@ describe('Turning orchestration off with helpers (#2232)', () => {
     expect(screen.getByTestId('turn-off-blocked-note')).toHaveTextContent('Delete anyway deletes this work');
     expect(toggle).toHaveAttribute('aria-checked', 'true');
 
-    fireEvent.click(screen.getByTestId('turn-off-force'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-force')); });
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
     expect(window.clubhouse.agent.turnOffOrchestration).toHaveBeenLastCalledWith(PROJECT, 'lead', 'dispose', true);
   });
@@ -372,7 +374,7 @@ describe('Turning orchestration off with helpers (#2232)', () => {
       ],
     }));
     await openDialog();
-    fireEvent.click(screen.getByTestId('turn-off-dispose'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-dispose')); });
     const list = await screen.findByTestId('turn-off-blocked');
     expect(list).toHaveTextContent('Couldn’t be checked because its remote has never been fetched');
     // Each kind is counted and worded on its own.
@@ -391,7 +393,7 @@ describe('Turning orchestration off with helpers (#2232)', () => {
       return { ok: false, message: 'Deleted 1 of 2 helpers', helperIds: ['h2'], failed: [{ agentId: 'h1', name: 'impl-ipc', reason: 'EBUSY' }] };
     });
     await openDialog();
-    fireEvent.click(screen.getByTestId('turn-off-dispose'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-dispose')); });
     expect(await screen.findByTestId('turn-off-error')).toHaveTextContent('Deleted 1 of 2 helpers. impl-ipc (an error, details in the log) couldn’t be deleted.');
     // The one that went leaves the rail; the other stays.
     expect(useAgentStore.getState().agents.h2).toBeUndefined();
@@ -409,11 +411,11 @@ describe('Turning orchestration off with helpers (#2232)', () => {
       };
     });
     const { toggle } = await openDialog();
-    fireEvent.click(screen.getByTestId('turn-off-dispose'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-dispose')); });
     expect(await screen.findByTestId('turn-off-partial')).toHaveTextContent(
       'Orchestration is off, but impl-ipc (an error, details in the log) couldn’t be settled and stays as it was.',
     );
-    fireEvent.click(screen.getByTestId('turn-off-close'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-close')); });
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
     expect(screen.queryByTestId('turn-off-orchestration')).not.toBeInTheDocument();
     expect(useAgentStore.getState().agents.h2).toBeUndefined();
@@ -426,7 +428,7 @@ describe('Turning orchestration off with helpers (#2232)', () => {
       policy: resolved({ ...stored, orchestrate: false }),
     }));
     await openDialog();
-    fireEvent.click(screen.getByTestId('turn-off-dispose'));
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-dispose')); });
     const partial = await screen.findByTestId('turn-off-partial');
     expect(partial.textContent).toBe('Orchestration is off, but late-helper has work that deleting would lose, or couldn\'t be checked.');
   });
@@ -435,7 +437,9 @@ describe('Turning orchestration off with helpers (#2232)', () => {
     const SITE = path.join('/work', 'site');
     const loadDurableAgents = useAgentStore.getState().loadDurableAgents;
 
-    afterEach(() => { useAgentStore.setState({ loadDurableAgents }); });
+    afterEach(() => {
+
+      cleanup(); useAgentStore.setState({ loadDurableAgents }); });
 
     beforeEach(() => {
       helperIds = ['h1', 'x1'];
@@ -461,12 +465,12 @@ describe('Turning orchestration off with helpers (#2232)', () => {
 
     it('reloads every project that held a helper', async () => {
       const load = vi.fn(async () => undefined);
-      useAgentStore.setState({ loadDurableAgents: load } as never);
+      await act(async () => { useAgentStore.setState({ loadDurableAgents: load } as never); });
       window.clubhouse.agent.turnOffOrchestration = vi.fn(async () => ({
         ok: true, message: 'Kept 2 helper(s)', helperIds: ['h1', 'x1'], policy: resolved({ ...stored, orchestrate: false }),
       }));
       const { toggle } = await openDialog();
-      fireEvent.click(screen.getByTestId('turn-off-keep'));
+      await act(async () => { fireEvent.click(screen.getByTestId('turn-off-keep')); });
       await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
       expect(load).toHaveBeenCalledWith('p1', PROJECT);
       expect(load).toHaveBeenCalledWith('p2', SITE);
@@ -479,7 +483,7 @@ describe('Orchestration cards in Agent details', () => {
     stored.orchestrate = true;
     dispatcherOn = true;
     const chat = { ...createChatViewState(lead.id), capabilities: { ...MINIMAL_CHAT_CAPABILITIES, subagents: 'full' as const } };
-    render(<AgentDetails agent={{ ...lead, status: 'running' }} chat={chat} />);
+    await renderSettled(<AgentDetails agent={{ ...lead, status: 'running' }} chat={chat} />);
     await screen.findByTestId('details-card-orchestrate');
     const cards = Array.from(screen.getByTestId('agent-details').children)
       .map((el) => el.getAttribute('data-testid')).filter((id) => id?.startsWith('details-card-'));
@@ -491,17 +495,17 @@ describe('Orchestration cards in Agent details', () => {
 
   it('opens waiting approvals once beside an awake agent and respects closing the card', async () => {
     stored.orchestrate = true;
-    useHelperStartRequestStore.setState({ requests: { waiting: {
+    await act(async () => { useHelperStartRequestStore.setState({ requests: { waiting: {
       requestId: 'waiting', orchestratorId: lead.id, orchestratorName: lead.name, projectPath: PROJECT,
       args: { name: 'review', task: 'Review changes' }, createdAt: '2026-11-10T10:00:00Z', expiresAt: '2026-11-11T10:00:00Z',
-    } } });
+    } } }); });
     const awake = { ...lead, status: 'running' as const };
-    const { rerender } = render(<AgentDetails agent={awake} />);
+    const { rerender } = await renderSettled(<AgentDetails agent={awake} />);
     await screen.findByTestId('helper-request-waiting');
     const card = screen.getByTestId('details-card-orchestrate');
     expect(card).toHaveAttribute('data-open', 'true');
-    fireEvent.click(screen.getByTestId('details-card-orchestrate-toggle'));
-    rerender(<AgentDetails agent={awake} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-orchestrate-toggle')); });
+    await act(async () => { rerender(<AgentDetails agent={awake} />); });
     expect(card).not.toHaveAttribute('data-open');
     await act(async () => {});
   });
@@ -513,7 +517,7 @@ describe('Orchestration cards in Agent details', () => {
     window.clubhouse.agent.listHelpers = vi.fn(async (_p: string, id: string) => configs
       .filter((c) => c.parentAgentId === id)
       .map((config) => ({ projectId: 'p1', projectPath: PROJECT, config }))) as never;
-    render(<AgentDetails agent={lead} />);
+    await renderSettled(<AgentDetails agent={lead} />);
     expect(await screen.findByTestId('details-card-orchestrate')).toBeInTheDocument();
     expect(screen.queryByTestId('details-card-helpers')).not.toBeInTheDocument();
     act(() => useAgentDetailsStore.getState().reveal({ agentId: lead.id, card: 'helpers' }));
@@ -524,7 +528,7 @@ describe('Orchestration cards in Agent details', () => {
 
   it('leaves the orchestration cards out for a helper and for an agent that doesn\'t orchestrate', async () => {
     configs = [config('lead', 'epic-lead', { parentAgentId: 'boss' })];
-    render(<AgentDetails agent={lead} />);
+    await renderSettled(<AgentDetails agent={lead} />);
     await screen.findByTestId('details-card-session');
     await waitFor(() => expect(window.clubhouse.agent.listDurable).toHaveBeenCalled());
     expect(screen.queryByTestId('details-card-orchestrate')).not.toBeInTheDocument();
@@ -537,7 +541,7 @@ describe('The Dispatcher card in Agent details (#3049)', () => {
   it('shows a top-level card with its switch while the Dispatcher is on, before Orchestration', async () => {
     dispatcherOn = true;
     stored = { ...stored, connectToDispatcher: true };
-    render(<AgentDetails agent={lead} />);
+    await renderSettled(<AgentDetails agent={lead} />);
     const card = await screen.findByTestId('details-card-dispatcher');
     expect(card).toHaveAccessibleName('Dispatcher');
     await waitFor(() => expect(screen.getByTestId('dispatcher-card-switch')).toHaveAttribute('aria-checked', 'true'));
@@ -547,13 +551,13 @@ describe('The Dispatcher card in Agent details (#3049)', () => {
   });
 
   it('leaves it out while the Dispatcher is off, and for a helper', async () => {
-    render(<AgentDetails agent={lead} />);
+    await renderSettled(<AgentDetails agent={lead} />);
     await screen.findByTestId('details-card-orchestrate');
     expect(screen.queryByTestId('details-card-dispatcher')).not.toBeInTheDocument();
     cleanup();
     dispatcherOn = true;
     configs = [config('lead', 'epic-lead', { parentAgentId: 'boss' })];
-    render(<AgentDetails agent={lead} />);
+    await renderSettled(<AgentDetails agent={lead} />);
     await screen.findByTestId('details-card-session');
     await waitFor(() => expect(window.clubhouse.agent.listDurable).toHaveBeenCalled());
     expect(screen.queryByTestId('details-card-dispatcher')).not.toBeInTheDocument();
@@ -568,8 +572,8 @@ describe('turn-off failure reasons', () => {
     }));
     stored = { ...stored, orchestrate: true };
     const toggle = await renderCard();
-    fireEvent.click(toggle);
-    fireEvent.click(await screen.findByTestId('turn-off-dispose'));
+    await act(async () => { fireEvent.click(toggle); });
+    await act(async () => { fireEvent.click(await screen.findByTestId('turn-off-dispose')); });
     expect(await screen.findByTestId('turn-off-error')).toHaveTextContent('impl-ipc (it is still being created in another Clubhouse window) couldn’t be deleted.');
   });
 });
@@ -608,11 +612,11 @@ describe('Orchestration card following config changes', () => {
     const toggle = await renderCard();
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
     const reads = vi.mocked(window.clubhouse.agent.getOrchestrationPolicy).mock.calls.length;
-    onConfigs(path.join('/work', 'other'));
+    await act(async () => { onConfigs(path.join('/work', 'other')); });
     await new Promise((r) => setTimeout(r, 0));
     expect(vi.mocked(window.clubhouse.agent.getOrchestrationPolicy).mock.calls.length).toBe(reads);
     window.clubhouse.agent.getOrchestrationPolicy = vi.fn(async () => resolved({ ...stored, orchestrate: true }));
-    onConfigs(PROJECT);
+    await act(async () => { onConfigs(PROJECT); });
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
   });
 });
@@ -622,9 +626,16 @@ describe('Sleeping view', () => {
 
   it('stays out of the way for an agent that never orchestrated', async () => {
     window.clubhouse.agent.getOrchestrationPolicy = vi.fn(async () => resolved({ ...stored, orchestrate: false, connectToDispatcher: false }));
-    render(<SleepingOrchestration agent={lead} projectPath={PROJECT} />);
+    await renderSettled(<SleepingOrchestration agent={lead} projectPath={PROJECT} />);
     await waitFor(() => expect(window.clubhouse.agent.getOrchestrationPolicy).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByTestId('sleeping-orchestration')).not.toBeInTheDocument();
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

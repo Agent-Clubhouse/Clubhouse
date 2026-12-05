@@ -14,18 +14,20 @@ import * as path from 'path';
 import { installFakeClis, type FakeClis } from '../chat-fake-cli';
 import { chatFixturePath } from '../../src/main/orchestrators/adapters/testing/fake-cli';
 import { launchApp, type LaunchedApp } from '../launch';
+import { closeAnnexApp, type AnnexAppRole } from './close-app';
 import { createDisposableProfile, type DisposableProfile } from '../app-profile';
 import { GeometryLog, originalSize, setWindowSize, WINDOW_SIZES } from '../approval-geometry';
 import { enableAnnexViaPreload } from './helpers';
 import { connectMcp, raiseAskFirst } from '../mcp-agent';
 
 const apps: LaunchedApp[] = [];
+const roles = new WeakMap<LaunchedApp, AnnexAppRole>();
 const profiles: DisposableProfile[] = [];
 let fakes: FakeClis | undefined;
 let scratch: string | undefined;
 test.setTimeout(300_000);
 test.afterEach(async () => {
-  const closed = await Promise.allSettled(apps.map((app) => app.electronApp.close()));
+  const closed = await Promise.allSettled(apps.map((app) => closeAnnexApp(app, roles.get(app)!)));
   for (const result of closed) if (result.status === 'rejected') throw result.reason;
   apps.length = 0;
   for (const profile of profiles) profile.dispose();
@@ -34,7 +36,7 @@ test.afterEach(async () => {
   if (scratch) await fs.promises.rm(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   scratch = undefined;
 });
-async function desktop(name: string) {
+async function desktop(name: AnnexAppRole) {
   const profile = createDisposableProfile({ label: name });
   profiles.push(profile);
   const app = await launchApp({
@@ -47,6 +49,7 @@ async function desktop(name: string) {
     },
   });
   apps.push(app);
+  roles.set(app, name);
   await app.window.evaluate(() => window.clubhouse.dispatcher.setEnabled(true));
   return app;
 }

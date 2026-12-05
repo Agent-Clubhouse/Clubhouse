@@ -25,7 +25,7 @@ const stateFor = (p: FixtureProvider, mode?: 'full' | 'ids_only' | 'none') => {
   const s = fold(chatFixture(p, 'agent_map'));
   return mode ? { ...s, capabilities: { ...s.capabilities!, subagents: mode } } : s;
 };
-const renderState = (state: ChatViewState) => render(<ChatViewBody agent={agent} state={state} actions={actions} providerName="P" />);
+const renderState = async (state: ChatViewState) => await renderSettled(<ChatViewBody agent={agent} state={state} actions={actions} providerName="P" />);
 
 beforeEach(() => {
   useChatDraftStore.setState({ drafts: {} });
@@ -33,9 +33,9 @@ beforeEach(() => {
 });
 
 /** Show Agent details and open its Subagents card. */
-function openSubagents() {
-  fireEvent.click(screen.getByTestId('agent-details-toggle'));
-  fireEvent.click(screen.getByTestId('details-card-subagents-toggle'));
+async function openSubagents() {
+  await act(async () => { fireEvent.click(screen.getByTestId('agent-details-toggle')); });
+  await act(async () => { fireEvent.click(screen.getByTestId('details-card-subagents-toggle')); });
 }
 
 describe('buildAgentMap', () => {
@@ -73,13 +73,13 @@ describe('buildAgentMap', () => {
 });
 
 describe('Subagents card', () => {
-  it('answers on one line, then opens to the root agent and both subagents', () => {
-    renderState(stateFor('claude'));
+  it('answers on one line, then opens to the root agent and both subagents', async () => {
+    (await renderState(stateFor('claude')));
     expect(screen.queryByTestId('agent-details')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('agent-details-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-details-toggle')); });
     expect(screen.getByTestId('details-card-subagents-summary')).toHaveTextContent('1 running · 1 finished');
     expect(screen.queryByTestId('chat-agent-map')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('details-card-subagents-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-subagents-toggle')); });
     const panel = screen.getByTestId('chat-agent-map');
     expect(within(panel).getByTestId('agent-map-root')).toHaveTextContent('gallant-swift');
     // Running first, then finished (#3250).
@@ -93,37 +93,37 @@ describe('Subagents card', () => {
     expect(screen.getByTestId('agent-details-toggle')).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('expands a subagent to its last steps', () => {
-    renderState(stateFor('codex'));
-    openSubagents();
+  it('expands a subagent to its last steps', async () => {
+    (await renderState(stateFor('codex')));
+    (await openSubagents());
     const node = screen.getAllByTestId('agent-map-node')[0];
-    fireEvent.click(within(node).getByRole('button', { expanded: false }));
+    await act(async () => { fireEvent.click(within(node).getByRole('button', { expanded: false })); });
     const stream = within(node).getByTestId('agent-map-stream');
     expect(within(stream).getAllByTestId('chat-tool-row')).toHaveLength(2);
     expect(stream).toHaveTextContent('Read ChipStyles.ts');
   });
 
-  it('opens from a subagent card in the conversation, expanded to that subagent', () => {
-    renderState(stateFor('claude'));
+  it('opens from a subagent card in the conversation, expanded to that subagent', async () => {
+    (await renderState(stateFor('claude')));
     const cards = screen.getAllByTestId('chat-subagent');
-    fireEvent.click(within(cards[1]).getByTestId('chat-subagent-open-map'));
+    await act(async () => { fireEvent.click(within(cards[1]).getByTestId('chat-subagent-open-map')); });
     expect(screen.getByTestId('details-card-subagents')).toHaveAttribute('data-open', 'true');
     const node = screen.getAllByTestId('agent-map-node')[0];
     expect(within(node).getByRole('button', { expanded: true })).toBeInTheDocument();
     expect(within(node).getByTestId('agent-map-stream')).toBeInTheDocument();
   });
 
-  it('jumps from the card back to the subagent in the conversation', () => {
+  it('jumps from the card back to the subagent in the conversation', async () => {
     vi.useFakeTimers();
     const intoView = vi.fn();
     Element.prototype.scrollIntoView = intoView;
     const scrolled = vi.fn();
     Element.prototype.scrollTo = scrolled;
-    renderState(stateFor('claude'));
-    openSubagents();
+    (await renderState(stateFor('claude')));
+    (await openSubagents());
     const node = screen.getAllByTestId('agent-map-node')[1];
-    fireEvent.click(within(node).getByRole('button', { expanded: false }));
-    fireEvent.click(within(node).getByText('Show in session'));
+    await act(async () => { fireEvent.click(within(node).getByRole('button', { expanded: false })); });
+    await act(async () => { fireEvent.click(within(node).getByText('Show in session')); });
     const card = screen.getAllByTestId('chat-subagent')[0];
     expect(card).toHaveAttribute('data-jump-highlight', 'true');
     // Only the stream scrolls; scrollIntoView would also scroll the app shell (window shifts up).
@@ -134,12 +134,12 @@ describe('Subagents card', () => {
     vi.useRealTimers();
   });
 
-  it('says names and status are not reported for ids-only drivers, and links inline work to the card', () => {
-    renderState(stateFor('claude', 'ids_only'));
+  it('says names and status are not reported for ids-only drivers, and links inline work to the card', async () => {
+    (await renderState(stateFor('claude', 'ids_only')));
     expect(screen.queryByTestId('chat-subagent')).not.toBeInTheDocument();
     const jumps = screen.getAllByTestId('chat-subagent-jump');
     expect(jumps).toHaveLength(2);
-    fireEvent.click(jumps[1]);
+    await act(async () => { fireEvent.click(jumps[1]); });
     const panel = screen.getByTestId('chat-agent-map');
     expect(within(panel).getByTestId('agent-map-ids-only')).toBeInTheDocument();
     const nodes = within(panel).getAllByTestId('agent-map-node');
@@ -150,42 +150,42 @@ describe('Subagents card', () => {
     expect(screen.getByTestId('details-card-subagents-summary')).toHaveTextContent('2 threads');
   });
 
-  it.each(['none'] as const)('hides the jump links and the Subagents card when subagents are %s', (mode) => {
-    renderState(stateFor('claude', mode));
+  it.each(['none'] as const)('hides the jump links and the Subagents card when subagents are %s', async (mode) => {
+    (await renderState(stateFor('claude', mode)));
     expect(screen.queryByTestId('chat-subagent-jump')).not.toBeInTheDocument();
     expect(screen.queryByTestId('chat-subagent-open-map')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('agent-details-toggle'));
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-details-toggle')); });
     // A card the driver can't fill is left out (#2094).
     expect(screen.getByTestId('agent-details')).toBeInTheDocument();
     expect(screen.queryByTestId('details-card-subagents')).not.toBeInTheDocument();
   });
 
-  it('leaves out the Subagents card for a driver that reports none', () => {
-    renderState(fold(chatFixture('copilot', 'agent_map', undefined, FEWER_CAPABILITIES)));
-    fireEvent.click(screen.getByTestId('agent-details-toggle'));
+  it('leaves out the Subagents card for a driver that reports none', async () => {
+    (await renderState(fold(chatFixture('copilot', 'agent_map', undefined, FEWER_CAPABILITIES))));
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-details-toggle')); });
     expect(screen.getByTestId('agent-details')).toBeInTheDocument();
     expect(screen.queryByTestId('details-card-subagents')).not.toBeInTheDocument();
   });
 
-  it('sums per-turn tokens in the Session card when the driver sends no session total (Copilot)', () => {
-    renderState(fold(chatFixture('copilot', 'conversation')));
-    fireEvent.click(screen.getByTestId('agent-details-toggle'));
-    fireEvent.click(screen.getByTestId('details-card-session-toggle'));
+  it('sums per-turn tokens in the Session card when the driver sends no session total (Copilot)', async () => {
+    (await renderState(fold(chatFixture('copilot', 'conversation'))));
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-details-toggle')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('details-card-session-toggle')); });
     const session = screen.getByTestId('details-card-session');
     expect(session).not.toHaveTextContent('none yet');
     expect(session).toHaveTextContent(/27(\.0)?k tokens/);
   });
 
-  it('says none yet before there is a subagent', () => {
-    renderState(fold(chatFixture('claude', 'conversation')));
-    fireEvent.click(screen.getByTestId('agent-details-toggle'));
+  it('says none yet before there is a subagent', async () => {
+    (await renderState(fold(chatFixture('claude', 'conversation'))));
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-details-toggle')); });
     expect(screen.getByTestId('details-card-subagents-summary')).toHaveTextContent('none yet');
   });
 
-  it('hides details from its own button', () => {
-    renderState(stateFor('claude'));
-    openSubagents();
-    fireEvent.click(screen.getByTestId('agent-details-close'));
+  it('hides details from its own button', async () => {
+    (await renderState(stateFor('claude')));
+    (await openSubagents());
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-details-close')); });
     expect(screen.queryByTestId('agent-details')).not.toBeInTheDocument();
   });
 });
@@ -197,16 +197,16 @@ function extend(events: ChatEvent[], ...more: Array<Pick<ChatEvent, 'type' | 'da
 }
 
 describe('agent map review fixes', () => {
-  it('clears the previous outline when a second jump follows quickly', () => {
-    renderState(stateFor('claude'));
-    openSubagents();
+  it('clears the previous outline when a second jump follows quickly', async () => {
+    (await renderState(stateFor('claude')));
+    (await openSubagents());
     const [second, first] = screen.getAllByTestId('agent-map-node');
-    fireEvent.click(within(first).getByRole('button', { expanded: false }));
-    fireEvent.click(within(first).getByText('Show in session'));
+    await act(async () => { fireEvent.click(within(first).getByRole('button', { expanded: false })); });
+    await act(async () => { fireEvent.click(within(first).getByText('Show in session')); });
     const cards = screen.getAllByTestId('chat-subagent');
     expect(cards[0]).toHaveAttribute('data-jump-highlight', 'true');
-    fireEvent.click(within(second).getByRole('button', { expanded: false }));
-    fireEvent.click(within(second).getByText('Show in session'));
+    await act(async () => { fireEvent.click(within(second).getByRole('button', { expanded: false })); });
+    await act(async () => { fireEvent.click(within(second).getByText('Show in session')); });
     expect(cards[0]).not.toHaveAttribute('data-jump-highlight');
     expect(cards[0].className).not.toContain('outline');
     expect(cards[1]).toHaveAttribute('data-jump-highlight', 'true');
@@ -232,22 +232,22 @@ describe('agent map review fixes', () => {
     expect(map.nodes[1].status).toBe('cancelled');
   });
 
-  it('says so when the conversation has nothing to jump to', () => {
+  it('says so when the conversation has nothing to jump to', async () => {
     const s = stateFor('claude');
     const state = { ...s, subagents: { ...s.subagents, ghost: { subagentId: 'ghost', name: 'ghost', status: 'completed' as const } } };
-    renderState(state);
-    openSubagents();
+    (await renderState(state));
+    (await openSubagents());
     const node = screen.getAllByTestId('agent-map-node').find((n) => n.getAttribute('data-subagent-id') === 'ghost')!;
-    fireEvent.click(within(node).getByRole('button', { expanded: false }));
-    fireEvent.click(within(node).getByText('Show in session'));
+    await act(async () => { fireEvent.click(within(node).getByRole('button', { expanded: false })); });
+    await act(async () => { fireEvent.click(within(node).getByText('Show in session')); });
     expect(within(node).getByTestId('agent-map-jump-missed')).toHaveTextContent('Not in the loaded session.');
   });
 
   it('hides details on Escape and returns focus to the toolbar button', async () => {
-    renderState(stateFor('codex'));
-    openSubagents();
+    (await renderState(stateFor('codex')));
+    (await openSubagents());
     const column = screen.getByTestId('agent-details');
-    fireEvent.keyDown(column, { key: 'Escape' });
+    await act(async () => { fireEvent.keyDown(column, { key: 'Escape' }); });
     expect(screen.queryByTestId('agent-details')).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId('agent-details-toggle')).toHaveFocus());
   });
@@ -271,25 +271,32 @@ describe('a long-running orchestrator\'s subagents (#3250)', () => {
     expect(subagentSummary(buildAgentMap(settled))).toBe('none running · 3 finished');
   });
 
-  it('lists running first, then the newest finished, with the rest behind Show all', () => {
-    renderState(withFinished(8));
-    openSubagents();
+  it('lists running first, then the newest finished, with the rest behind Show all', async () => {
+    (await renderState(withFinished(8)));
+    (await openSubagents());
     const ids = () => screen.getAllByTestId('agent-map-node').map((n) => n.getAttribute('data-subagent-id'));
     expect(ids()).toHaveLength(1 + FINISHED_SHOWN);
     expect(ids()[0]).toBe('sub-2');
     expect(ids().slice(1)).toEqual(['old-7', 'old-6', 'old-5', 'old-4', 'old-3']);
-    fireEvent.click(screen.getByTestId('agent-map-show-all'));
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-map-show-all')); });
     expect(ids()).toHaveLength(10);
     expect(ids()[9]).toBe('sub-1');
     expect(screen.getByTestId('agent-map-show-all')).toHaveTextContent('Show fewer');
-    fireEvent.click(screen.getByTestId('agent-map-show-all'));
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-map-show-all')); });
     expect(ids()).toHaveLength(1 + FINISHED_SHOWN);
   });
 
-  it('shows a finished subagent past the cap when it is opened from the conversation', () => {
-    renderState(withFinished(8));
-    fireEvent.click(within(screen.getAllByTestId('chat-subagent')[0]).getByTestId('chat-subagent-open-map'));
+  it('shows a finished subagent past the cap when it is opened from the conversation', async () => {
+    (await renderState(withFinished(8)));
+    await act(async () => { fireEvent.click(within(screen.getAllByTestId('chat-subagent')[0]).getByTestId('chat-subagent-open-map')); });
     const node = screen.getAllByTestId('agent-map-node').find((n) => n.getAttribute('data-subagent-id') === 'sub-1')!;
     expect(within(node).getByRole('button', { expanded: true })).toBeInTheDocument();
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

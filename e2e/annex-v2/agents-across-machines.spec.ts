@@ -26,6 +26,7 @@ import { buildChatScript, writeChatScript } from '../../src/main/orchestrators/a
 import type { DeliveryFile } from '../../src/main/services/annex-delivery-store';
 import type { McpToolResult } from '../../src/main/services/clubhouse-mcp/types';
 import { launchApp, type LaunchedApp } from '../launch';
+import { closeAnnexApp, type AnnexAppRole } from './close-app';
 import { assertDisposableProfile, createDisposableProfile, type DisposableProfile } from '../app-profile';
 import { untrackOpenApp } from '../e2e-cleanup';
 import { terminateOwnedProcess } from '../owned-process-receipts';
@@ -65,26 +66,19 @@ async function killOwnedDesktop(app: LaunchedApp, child: ChildProcess, pid: numb
   if (!exited(child)) throw new Error('Owned desktop termination did not observe process exit');
 }
 
-async function close(app: LaunchedApp | undefined): Promise<void> {
+async function close(app: LaunchedApp | undefined, role: AnnexAppRole): Promise<void> {
   if (!app) return;
   const errors: unknown[] = [];
   const child = app.electronApp.process();
-  const pid = child.pid;
-  const profile = app.profile;
   try {
     if (!exited(child)) await restoreDeliveryInstrumentation(app);
   } catch (error) {
     errors.push(error);
   }
   try {
-    await app.electronApp.close();
-    if (!exited(child)) await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    await closeAnnexApp(app, role);
   } catch (error) {
-    if (!exited(child)) {
-      errors.push(error);
-      try { await killOwnedDesktop(app, child, pid, profile); }
-      catch (terminationError) { errors.push(terminationError); }
-    }
+    errors.push(error);
   }
   if (exited(child)) untrackOpenApp(app.electronApp);
   else errors.push(new Error('Owned desktop is still live; retaining the entire fixture cohort'));
@@ -116,7 +110,7 @@ test.afterEach(async () => {
     errors.push(error);
   } finally {
     const children = [here, there].filter((app): app is LaunchedApp => app !== undefined).map((app) => app.electronApp.process());
-    const closed = await Promise.allSettled([close(here), close(there)]);
+    const closed = await Promise.allSettled([close(here, 'Desk'), close(there, 'Studio')]);
     for (const result of closed) {
       if (result.status === 'rejected') errors.push(result.reason);
     }
