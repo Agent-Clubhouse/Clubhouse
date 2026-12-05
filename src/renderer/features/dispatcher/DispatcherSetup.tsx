@@ -18,6 +18,7 @@
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import type { Agent } from '../../../shared/types';
 import type { DispatcherState } from '../../../shared/dispatcher-types';
@@ -97,7 +98,7 @@ export function DispatcherSetup({ state, reopened = false, onClose }: Dispatcher
       reset();
       onClose();
     } catch (err) {
-      // telemetry-exempt: shown above the buttons, and nothing was changed.
+      reportChromeActionFailed('dispatcher_setup_save', err);
       setError(`Couldn’t save the setup. ${ipcErrorMessage(err)}`);
     } finally {
       setSaving(false);
@@ -118,7 +119,7 @@ export function DispatcherSetup({ state, reopened = false, onClose }: Dispatcher
       reset();
       onClose();
     } catch (err) {
-      // telemetry-exempt: shown above the buttons; setup stays open.
+      reportChromeActionFailed('dispatcher_setup_skip', err);
       setError(`Couldn’t skip setup. ${ipcErrorMessage(err)}`);
     } finally {
       setSaving(false);
@@ -185,8 +186,10 @@ function LookStep({ draft, update }: StepProps) {
     setPickError(null);
     void window.clubhouse.agent.pickIcon()
       .then((url: string | null) => { if (url) setCropUrl(url); })
-      // telemetry-exempt: shown under the image row.
-      .catch((err: unknown) => setPickError(`Couldn’t open the image. ${ipcErrorMessage(err)}`));
+      .catch((err: unknown) => {
+        reportChromeActionFailed('dispatcher_setup_image', err);
+        setPickError(`Couldn’t open the image. ${ipcErrorMessage(err)}`);
+      });
   };
 
   return (
@@ -268,7 +271,7 @@ function BehaviorStep({ draft, update, currentProvider, modelsByHand }: StepProp
     let live = true;
     window.clubhouse.dispatcher.checkBehavior(draft.provider, draft.behavior)
       .then((result) => { if (live) setAuto(result); })
-      // telemetry-exempt: with no answer the step says nothing about Auto.
+      // telemetry-exempt: advisory readiness probe on mount/selection, not a user-initiated action; falls back to omitting the hint.
       .catch(() => { if (live) setAuto({ ready: true }); });
     return () => { live = false; };
   }, [draft.provider, draft.behavior]);
@@ -358,7 +361,7 @@ function PersonalityStep({ draft, update }: StepProps) {
       });
       setTried({ result, key });
     } catch (err) {
-      // telemetry-exempt: shown in the preview as the reason there is no reply.
+      reportChromeActionFailed('dispatcher_try_personality', err);
       setTried({ result: { ok: false, error: `Couldn’t get a reply. ${ipcErrorMessage(err)}` }, key });
     } finally {
       setTrying(false);

@@ -408,6 +408,10 @@ export const ATTR = {
     'agent_settings_save', 'agent_cli_config_read',
     // Pins, marks and activity reaching main (#2458).
     'project_state_sync',
+    // Actions and Dispatcher UI action failures (§12.4, #4729).
+    'action_create', 'action_update', 'action_run', 'action_toggle', 'action_delete',
+    'dispatcher_setup_save', 'dispatcher_setup_skip', 'dispatcher_setup_image', 'dispatcher_try_personality',
+    'dispatcher_clear_chat', 'dispatcher_restart',
   ]),
   // App lifecycle (§4.1, Phase 3b)
   shutdownStep: enumAttr('clubhouse.shutdown.step', [

@@ -15,6 +15,7 @@ import { create } from 'zustand';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { useToastStore } from '../../stores/toastStore';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import type { StartFreshScope } from '../../../shared/dispatcher-types';
 
 const useClearChatRequest = create<{ name: string | null }>(() => ({ name: null }));
@@ -61,7 +62,7 @@ export function ClearChatHost() {
       await window.clubhouse.dispatcher.clearChat();
       close();
     } catch (err) {
-      // telemetry-exempt: shown to the person, who can try again
+      reportChromeActionFailed('dispatcher_clear_chat', err);
       useToastStore.getState().addToast(`Couldn't start a new chat. ${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
       setBusy(false);
@@ -123,7 +124,7 @@ export function StartFreshHost() {
       else await window.clubhouse.dispatcher.startFresh(scope);
       close();
     } catch (err) {
-      // telemetry-exempt: shown to the person, who can try again
+      reportChromeActionFailed('dispatcher_restart', err);
       useToastStore.getState().addToast(`Couldn't restart the Dispatcher. ${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
       setBusy(false);
