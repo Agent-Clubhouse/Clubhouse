@@ -55,7 +55,7 @@ describe('tool definitions', () => {
 
   it('accept only an optional computer', () => {
     for (const name of ['check_app_update', 'request_app_update']) {
-      expect(fake.tools.get(name)!.definition.inputSchema).toEqual({ type: 'object', properties: { computer: expect.any(Object) }, additionalProperties: false });
+      expect(fake.tools.get(name)!.definition.inputSchema).toEqual({ type: 'object', properties: { computer: expect.any(Object) } });
     }
   });
 });

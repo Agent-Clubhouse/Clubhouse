@@ -32,7 +32,7 @@ export function registerAppUpdateTools(): void {
     description: 'Check for a Clubhouse update on this computer or a paired computer, as the person\'s Check for updates does. '
       + 'Returns the current version, the available version, and the state: none, available, downloading (with progress), ready, or unsupported; checking is true while a check is still running. '
       + 'A pending update request and its state are included. This never requests, approves or installs an update. To install, use request_app_update; the restart needs the person\'s approval on that computer.',
-    inputSchema: { type: 'object', properties: { computer: COMPUTER_ARG }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { computer: COMPUTER_ARG } },
   }, async (_agentId, args) => {
     const target = computerArg(args);
     if (!target.ok) return text('Give only an optional computer fingerprint from list_devices.', true);
@@ -67,7 +67,7 @@ export function registerAppUpdateTools(): void {
     description: 'On this computer or a paired computer, ask the person to approve installing the ready Clubhouse update. '
       + 'The restart needs the person\'s approval on that computer: they choose Restart now, Restart when idle, or Cancel in Needs you there. '
       + 'This call only raises that approval. It never answers, approves or applies the update, even with an Allow grant. Do not retry to install it.',
-    inputSchema: { type: 'object', properties: { computer: COMPUTER_ARG }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { computer: COMPUTER_ARG } },
   }, async (_agentId, args) => {
     const target = computerArg(args);
     if (!target.ok) return text('Give only an optional computer fingerprint from list_devices.', true);
