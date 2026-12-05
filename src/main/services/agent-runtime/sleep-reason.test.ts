@@ -14,7 +14,7 @@ import { IPC } from '../../../shared/ipc-channels';
 const AT = new Date('2026-10-18T03:01:06.000Z');
 
 describe('terminal start failures (#4619)', () => {
-  const base = { exitCode: 1, killed: false, connected: false, bridgeOffered: true };
+  const base = { provider: 'claude-code', exitCode: 1, killed: false, connected: false, bridgeOffered: true };
   it('a CLI that exited with an error before it reached Clubhouse never started', () => {
     expect(terminalStartFailure({ ...base, buffer: 'Error: something went wrong' })).toBe('exited_before_ready');
   });
@@ -29,6 +29,14 @@ describe('terminal start failures (#4619)', () => {
     ['a run without the Clubhouse MCP, which has nothing to connect to', { bridgeOffered: false }],
   ])('is not a start failure: %s', (_label, over) => {
     expect(terminalStartFailure({ ...base, buffer: 'trust this folder', ...over })).toBeUndefined();
+  });
+  it.each(['codex-cli', 'copilot-cli'])('says nothing for %s, which may connect after real work', (provider) => {
+    expect(terminalStartFailure({ ...base, provider, buffer: 'did a lot of work\nError: exit' })).toBeUndefined();
+    expect(terminalStartFailure({ ...base, provider, buffer: 'Do you trust the files in this folder?' })).toBeUndefined();
+  });
+  it('a trust phrase earlier in the output, not on the last screen, is no trust question', () => {
+    const earlier = 'Do you trust the files in this folder?\n' + Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') + '\nError: something else';
+    expect(terminalStartFailure({ ...base, buffer: earlier })).toBe('exited_before_ready');
   });
   it('is carried on the crashed reason, and never on a stop', () => {
     expect(sleepInfoForExit(undefined, 1, AT, 'trust_prompt')).toEqual({ reason: 'crashed', at: AT.toISOString(), exitCode: 1, startFailure: 'trust_prompt' });

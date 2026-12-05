@@ -271,6 +271,20 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         if (!admission(durable)) throw new Error('The connection was revoked before input.');
       } }) }),
     });
+    // Returned without a running agent (#4619 review): say so, never "running".
+    if (outcome?.runtime === 'not_started' || (!outcome && !isAlive(targetId))) {
+      const failed = outcome?.notStarted === 'start_failed';
+      appLog('core:mcp', 'warn', 'wake_agent: target did not start', { meta: { callerId, targetId, projectPath, notStarted: outcome?.notStarted ?? 'unknown' } });
+      return jsonResult({
+        ...target, status: failed ? 'start_failed' : 'not_started', ...undelivered,
+        ...(failed && outcome?.failure && { reason: outcome.failure }),
+        note: failed
+          ? 'It did not start. The reason is shown on the agent, where the person can retry or open the terminal.'
+          : outcome?.notStarted === 'cancelled'
+            ? 'The start was cancelled: it was stopped, or another start replaced it. Check get_status before waking it again.'
+            : 'It is not running after the start: it may have exited at once. Check get_status for why.',
+      }, failed);
+    }
     // What actually happened, not what was asked (#4619): a saved session the
     // runtime couldn't resume starts a new one, and a chat agent can land in the terminal.
     const resumed = outcome ? outcome.resumed : resume;

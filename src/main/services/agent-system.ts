@@ -182,13 +182,22 @@ export type FreshStartReason = 'session_not_found' | 'session_quarantined' | 'se
 
 /** Where a start ended up, for a caller (wake_agent) to report. */
 export interface SpawnOutcome {
-  runtime: 'chat' | 'terminal' | 'headless';
+  /**
+   * `not_started`: spawnAgent returned without a running agent: its chat
+   * start failed with no terminal fallback (`failure` says why), or the start
+   * was cancelled by a stop or a newer start (#4619 review).
+   */
+  runtime: 'chat' | 'terminal' | 'headless' | 'not_started';
   /** Whether it continued the saved session. */
   resumed: boolean;
   /** Set when a resume was asked for and a new session started instead. */
   freshReason?: FreshStartReason;
   /** Set when the agent's runtime is chat but it opened in the terminal: why. */
   terminalFallback?: string;
+  /** With `not_started`: why. */
+  notStarted?: 'start_failed' | 'cancelled';
+  /** With `start_failed`: the reason the agent shows, in the user's words. */
+  failure?: string;
 }
 
 export function isHeadlessAgent(agentId: string): boolean {
@@ -459,13 +468,15 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
   let params = inParams;
   // Why a requested resume became a new session, for the caller (#4619).
   let freshReason: FreshStartReason | undefined;
-  const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: { resumed?: boolean; terminalFallback?: string } = {}) => {
+  const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: { resumed?: boolean; terminalFallback?: string; notStarted?: SpawnOutcome['notStarted']; failure?: string } = {}) => {
     try {
       inParams.onOutcome?.({
         runtime,
-        resumed: extra.resumed ?? !!params.resume,
+        resumed: runtime === 'not_started' ? false : extra.resumed ?? !!params.resume,
         ...(freshReason && { freshReason }),
         ...(extra.terminalFallback && { terminalFallback: extra.terminalFallback }),
+        ...(extra.notStarted && { notStarted: extra.notStarted }),
+        ...(extra.failure && { failure: extra.failure }),
       });
     } catch { /* telemetry-exempt: a report callback never affects the started runtime. */ }
   };
@@ -912,13 +923,17 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     }
     // Killed, or replaced by a newer start for this agent: that one owns the
     // agent now, so this spawn opens nothing (in particular no terminal).
-    if (chatStart === 'cancelled') return;
+    if (chatStart === 'cancelled') {
+      reportOutcome('not_started', { notStarted: 'cancelled' });
+      return;
+    }
     if (chatStart === 'failed') {
       // No terminal (#3785): the agent shows why chat didn't start, its
       // composer keeps what was typed, and the person picks Retry or the terminal.
       untrackAgent(params.agentId);
       broadcastAgentExit(params.agentId, 1);
       announceChatStartFailure(params.agentId, chatFacts, params);
+      reportOutcome('not_started', { notStarted: 'start_failed', failure: chatFacts.failure ?? "Chat didn't start." });
       return;
     }
     if (chatStart === 'chat') {
@@ -1386,7 +1401,7 @@ async function spawnPtyAgent(
     if (params.kind === 'durable') {
       // A kill nobody asked for through killAgent is Clubhouse's own (quitting): no reason to show.
       // A CLI that quit before it ever started is a failed start, not a sleep (#4619).
-      const startFailure = kill ? undefined : terminalStartFailure({ exitCode, killed: killed === true, connected, bridgeOffered, buffer });
+      const startFailure = kill ? undefined : terminalStartFailure({ provider: provider.id, exitCode, killed: killed === true, connected, bridgeOffered, buffer });
       if (startFailure) {
         appLog('core:agent', 'warn', 'The CLI exited before it started', { meta: { agentId: exitAgentId, exitCode, startFailure, runMs: Date.now() - spawnedAt } });
       }

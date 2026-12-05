@@ -363,6 +363,34 @@ describe('agent-lifecycle', () => {
       expect(result.notResumedReason).toBeUndefined();
     });
 
+    it('reports a chat start that failed as start_failed, never running or delivered (#4619 review)', async () => {
+      running = false;
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        params.onOutcome?.({ runtime: 'not_started', resumed: false, notStarted: 'start_failed', failure: "Antigravity chat didn't start: no bridge" });
+      });
+      const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });
+      expect(result.isError).toBe(true);
+      expect(parsed(result)).toMatchObject({ status: 'start_failed', messageDelivered: false, reason: "Antigravity chat didn't start: no bridge" });
+      expect(parsed(result).resumed).toBeUndefined();
+    });
+
+    it('reports a cancelled start as not_started, never running or delivered (#4619 review)', async () => {
+      running = false;
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        params.onOutcome?.({ runtime: 'not_started', resumed: false, notStarted: 'cancelled' });
+      });
+      const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });
+      expect(result.isError).toBeFalsy();
+      expect(parsed(result)).toMatchObject({ status: 'not_started', messageDelivered: false, note: expect.stringContaining('cancelled') });
+    });
+
+    it('reports an agent not running after a start that said nothing (#4619 review)', async () => {
+      running = false;
+      system.spawnAgent.mockImplementationOnce(async () => {});
+      const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });
+      expect(parsed(result)).toMatchObject({ status: 'not_started', messageDelivered: false });
+    });
+
     it('preserves an explicit group-tool fresh-session choice while retaining the final create admission', async () => {
       mocks.listDurable.mockResolvedValue([{ id: 'target', name: 'boss', lastSessionId: 'sess-1' }]);
       await wakeWiredAgent({ ...request, resume: false, admission: () => true });

@@ -2417,6 +2417,16 @@ describe('agent-system', () => {
         expect(lastSleeps()[0]).not.toHaveProperty('startFailure');
       });
 
+      it('is not judged for a CLI that may connect later (Codex)', async () => {
+        sessionCapable(mockCodexProvider);
+        mockMcpWaitReady.mockResolvedValueOnce(23456);
+        const { onExit } = await wake('codex-cli');
+        onExit('agent-1', 1, 'worked for a while\r\nError: stream closed\r\n');
+        await vi.waitFor(() => expect(lastSleeps()).toHaveLength(1));
+        expect(lastSleeps()[0]).toEqual(expect.objectContaining({ reason: 'crashed', exitCode: 1 }));
+        expect(lastSleeps()[0]).not.toHaveProperty('startFailure');
+      });
+
       it('is not judged without the Clubhouse MCP, which it could never reach', async () => {
         const { onExit } = await wake('claude-code');
         onExit('agent-1', 1, 'Do you trust the files in this folder?');
@@ -2465,6 +2475,37 @@ describe('agent-system', () => {
         } finally {
           mockTryStartChatAgent.mockImplementation(realStart);
           enabled.mockRestore();
+        }
+      });
+
+      it('a chat start that failed with no terminal reports not_started and why', async () => {
+        const realStart = mockTryStartChatAgent.getMockImplementation()!;
+        mockTryStartChatAgent.mockImplementationOnce(async (...args: unknown[]) => {
+          (args[5] as { failure?: string }).failure = "Antigravity chat didn't start: the bridge never authenticated";
+          return 'failed';
+        });
+        const outcomes: unknown[] = [];
+        try {
+          mockPtySpawn.mockClear();
+          await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: 'claude-code', onOutcome: (o) => outcomes.push(o) });
+          expect(mockPtySpawn).not.toHaveBeenCalled();
+          expect(outcomes).toEqual([{ runtime: 'not_started', resumed: false, notStarted: 'start_failed', failure: "Antigravity chat didn't start: the bridge never authenticated" }]);
+        } finally {
+          mockTryStartChatAgent.mockImplementation(realStart);
+        }
+      });
+
+      it('a cancelled start reports not_started', async () => {
+        const realStart = mockTryStartChatAgent.getMockImplementation()!;
+        mockTryStartChatAgent.mockImplementationOnce(async () => 'cancelled');
+        const outcomes: unknown[] = [];
+        try {
+          mockPtySpawn.mockClear();
+          await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: 'claude-code', onOutcome: (o) => outcomes.push(o) });
+          expect(mockPtySpawn).not.toHaveBeenCalled();
+          expect(outcomes).toEqual([{ runtime: 'not_started', resumed: false, notStarted: 'cancelled' }]);
+        } finally {
+          mockTryStartChatAgent.mockImplementation(realStart);
         }
       });
 

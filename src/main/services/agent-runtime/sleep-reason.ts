@@ -42,8 +42,14 @@ export function sleepInfoForExit(kill: KillRequest | undefined, exitCode: number
   return exitCode === 0 ? { reason: 'exited', at: time } : { reason: 'crashed', at: time, exitCode, ...(startFailure && { startFailure }) };
 }
 
-/** How much of a terminal's last output to look at for its trust question. */
-const START_FAILURE_TAIL = 2_000;
+/**
+ * CLIs verified to connect to the Clubhouse MCP as they start, before any
+ * turn. Only for these does "exited without connecting" mean it never started:
+ * another CLI may connect later, after real work (#4619 review).
+ */
+const CONNECTS_AT_START: ReadonlySet<string> = new Set(['claude-code']);
+/** The last screen: this many non-empty lines at the end of the output. */
+const LAST_SCREEN_LINES = 8;
 /**
  * A CLI's own folder trust question, as its last screen shows it. Only read
  * to say why the CLI didn't start: Clubhouse never answers it (#4619).
@@ -53,15 +59,22 @@ const TRUST_PROMPT = [
   /\b(?:folder|project|workspace|directory)\b[^\n]{0,80}\btrust(?:ed)?\b/i,
 ];
 
+/** The last few non-empty lines of a terminal's output, without escape codes. */
+function lastScreen(buffer: string | undefined): string {
+  const lines = stripVTControlCharacters(buffer?.slice(-4_000) ?? '').split(/\r\n|\r|\n/).map((line) => line.trim()).filter(Boolean);
+  return lines.slice(-LAST_SCREEN_LINES).join('\n');
+}
+
 /**
  * Why a terminal CLI that exited with an error on its own never started, or
- * undefined when it did start (it connected to Clubhouse), was stopped, or
- * exited cleanly.
+ * undefined when it did start (it connected to Clubhouse), was stopped,
+ * exited cleanly, or is a CLI whose connection time says nothing about that.
  */
-export function terminalStartFailure(exit: { exitCode: number; killed: boolean; connected: boolean; bridgeOffered: boolean; buffer?: string }): AgentSleepInfo['startFailure'] {
+export function terminalStartFailure(exit: { provider: string; exitCode: number; killed: boolean; connected: boolean; bridgeOffered: boolean; buffer?: string }): AgentSleepInfo['startFailure'] {
+  if (!CONNECTS_AT_START.has(exit.provider)) return undefined;
   if (exit.exitCode === 0 || exit.killed || exit.connected || !exit.bridgeOffered) return undefined;
-  const tail = stripVTControlCharacters(exit.buffer?.slice(-START_FAILURE_TAIL) ?? '');
-  return TRUST_PROMPT.some((re) => re.test(tail)) ? 'trust_prompt' : 'exited_before_ready';
+  const screen = lastScreen(exit.buffer);
+  return TRUST_PROMPT.some((re) => re.test(screen)) ? 'trust_prompt' : 'exited_before_ready';
 }
 
 /** Persist the reason on the durable config and tell the renderer. Never throws. */
