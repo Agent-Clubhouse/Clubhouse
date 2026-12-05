@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { createMockAPI } from '../../testing';
 import { useToastStore } from '../../../stores/toastStore';
+import type { CanvasWidgetMetadata } from '../../../../shared/plugin-types';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
 import { TerminalCanvasWidget } from '../terminal/TerminalCanvasWidget';
 import { FileViewerCanvasWidget } from '../files/FileViewerCanvasWidget';
@@ -78,7 +79,7 @@ describe('canvas cards of a remote project’s worktrees (#4669)', () => {
     expect(send).toHaveBeenCalledWith('sat', 'canvas-widget-terminal:t', report);
   });
 
-  const viewer = (metadata: Record<string, unknown>, onUpdateMetadata = vi.fn()) => {
+  const viewer = (metadata: CanvasWidgetMetadata, onUpdateMetadata = vi.fn()) => {
     render(<FileViewerCanvasWidget widgetId="f" api={mockApi()} metadata={metadata} onUpdateMetadata={onUpdateMetadata} size={{ width: 500, height: 400 }} />);
     return onUpdateMetadata;
   };
