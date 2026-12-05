@@ -401,6 +401,63 @@ describe('preload IPC bridge', () => {
       );
     });
   });
+
+  describe('dev-only IPC guard', () => {
+    async function withNodeEnv(value: string | undefined, fn: () => Promise<void>): Promise<void> {
+      const original = process.env.NODE_ENV;
+      if (value === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = value;
+      try {
+        await fn();
+      } finally {
+        if (original === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = original;
+      }
+    }
+
+    it('allows devSimulateUpdateRestart and onDevSimulateUpdateRestart in development mode', async () => {
+      await withNodeEnv('development', async () => {
+        const payload = { agentNames: { a1: 'Alpha' } };
+        await expect(api.app.devSimulateUpdateRestart(payload)).resolves.toBe('bridge-result');
+        expect(invoke).toHaveBeenCalledWith('app:dev-simulate-update-restart', payload);
+
+        const callback = vi.fn();
+        const unsubscribe = api.app.onDevSimulateUpdateRestart(callback);
+        expect(ipcRenderer.on).toHaveBeenCalledWith('app:dev-simulate-update-restart', expect.any(Function));
+        const listener = vi.mocked(ipcRenderer.on).mock.calls
+          .find((call) => call[0] === 'app:dev-simulate-update-restart')![1];
+        listener({} as never);
+        expect(callback).toHaveBeenCalledTimes(1);
+
+        unsubscribe();
+        expect(ipcRenderer.removeListener).toHaveBeenCalledWith('app:dev-simulate-update-restart', listener);
+      });
+    });
+
+    it('blocks dev-only APIs in production mode', async () => {
+      await withNodeEnv('production', async () => {
+        await expect(api.app.devSimulateUpdateRestart({ agentNames: {} })).rejects.toThrow('dev-only API');
+        expect(invoke).not.toHaveBeenCalled();
+
+        const unsubscribe = api.app.onDevSimulateUpdateRestart(vi.fn());
+        expect(ipcRenderer.on).not.toHaveBeenCalled();
+        unsubscribe();
+        expect(ipcRenderer.removeListener).not.toHaveBeenCalled();
+      });
+    });
+
+    it('blocks dev-only APIs when NODE_ENV is undefined', async () => {
+      await withNodeEnv(undefined, async () => {
+        await expect(api.app.devSimulateUpdateRestart({ agentNames: {} })).rejects.toThrow('dev-only API');
+        expect(invoke).not.toHaveBeenCalled();
+
+        const unsubscribe = api.app.onDevSimulateUpdateRestart(vi.fn());
+        expect(ipcRenderer.on).not.toHaveBeenCalled();
+        unsubscribe();
+        expect(ipcRenderer.removeListener).not.toHaveBeenCalled();
+      });
+    });
+  });
 });
 
 

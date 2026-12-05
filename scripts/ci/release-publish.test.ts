@@ -438,6 +438,41 @@ describe('release.yml publish wiring', () => {
     expect(SCRIPT_TEXT).toContain('ACCOUNT="${RELEASE_ACCOUNT:-stclubhousereleases}"');
     expect(SCRIPT_TEXT).toContain('CONTAINER="${RELEASE_CONTAINER:-releases}"');
   });
+
+  it('passes release text through environment bindings instead of run expressions', () => {
+    const lines = WORKFLOW_TEXT.split(/\r?\n/);
+    const runScripts: string[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const match = lines[i].match(/^(\s*)run: \|$/);
+      if (!match) continue;
+      const runIndent = match[1].length;
+      const script: string[] = [];
+      for (i += 1; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (line.trim() !== '' && line.search(/\S/) <= runIndent) {
+          i -= 1;
+          break;
+        }
+        script.push(line.slice(runIndent + 2));
+      }
+      runScripts.push(script.join('\n'));
+    }
+
+    const publishJob = WORKFLOW_TEXT.slice(WORKFLOW_TEXT.indexOf('\n  publish:'));
+    expect(runScripts.join('\n')).not.toMatch(
+      /\$\{\{\s*needs\.verify-tag\.outputs\.(release_message|release_notes)\s*\}\}/,
+    );
+    expect(publishJob).toContain(
+      'RELEASE_MESSAGE: ${{ needs.verify-tag.outputs.release_message }}',
+    );
+    expect(publishJob).toContain(
+      'RELEASE_NOTES: ${{ needs.verify-tag.outputs.release_notes }}',
+    );
+    expect(publishJob).toContain('MESSAGE="$RELEASE_MESSAGE"');
+    expect(publishJob).toContain('NOTES="$RELEASE_NOTES"');
+    expect(SCRIPT_TEXT).toContain('RELEASE_TITLE="v${VERSION} — ${RELEASE_MESSAGE}"');
+    expect(SCRIPT_TEXT).toContain('RELEASE_BODY="$RELEASE_NOTES"');
+  });
 });
 
 describe('release.yml tag parsing', () => {
