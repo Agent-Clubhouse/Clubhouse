@@ -182,7 +182,7 @@ function terminalFailureClass(error: unknown): string {
  * output, its directory or anything from the environment.
  */
 function logTerminalFailure(action: 'open' | 'restart' | 'cap', remote: boolean, failure: string): void {
-  rendererLog('ui:terminal', 'warn', action === 'cap' ? 'Terminal sessions over the cap' : `Terminal ${action} failed`, { meta: { action, remote, failure } });
+  rendererLog('ui:terminal:failure', 'warn', action === 'cap' ? 'Terminal sessions over the cap' : `Terminal ${action} failed`, { meta: { action, remote, failure } });
 }
 
 export function MainPanel({ api }: { api: PluginAPI }) {

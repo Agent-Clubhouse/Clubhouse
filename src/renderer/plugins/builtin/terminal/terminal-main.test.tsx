@@ -260,7 +260,7 @@ describe('Terminal MainPanel', () => {
       const log = vi.spyOn(logger, 'rendererLog');
       render(<MainPanel api={api} />);
       expect(await screen.findByRole('status')).toHaveTextContent('9 terminals are open in this project and all are running commands, so none were closed.');
-      expect(log).toHaveBeenCalledWith('ui:terminal', 'warn', 'Terminal sessions over the cap', { meta: { action: 'cap', remote: false, failure: 'all_busy' } });
+      expect(log).toHaveBeenCalledWith('ui:terminal:failure', 'warn', 'Terminal sessions over the cap', { meta: { action: 'cap', remote: false, failure: 'all_busy' } });
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
       const state = usePluginStore.getState();
       expect(state.permissionViolations).toEqual(previousStore.permissionViolations);

@@ -54,7 +54,7 @@ it('shows a bounded Annex open failure with the shipped Terminal manifest and AP
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Could not open terminal: Host refused attach');
     // The log names the action and a stable class, never the error text.
-    expect(log).toHaveBeenCalledWith('ui:terminal', 'warn', 'Terminal open failed', { meta: { action: 'open', remote: true, failure: 'Error' } });
+    expect(log).toHaveBeenCalledWith('ui:terminal:failure', 'warn', 'Terminal open failed', { meta: { action: 'open', remote: true, failure: 'Error' } });
     expect(JSON.stringify(log.mock.calls)).not.toContain('Host refused');
     expect(alert).not.toHaveTextContent('hidden-tail');
     expect(spawn).toHaveBeenCalledWith('host', 'plugin:terminal:' + makeSessionId(projectId, 'agent', agent.id), 'project', 'agent');
@@ -215,7 +215,7 @@ it('keeps the live shell and reports a refused close instead of starting a repla
     const log = vi.spyOn(logger, 'rendererLog');
     fireEvent.click(screen.getByTestId('terminal-restart-btn'));
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not restart terminal: Host refused close');
-    expect(log).toHaveBeenCalledWith('ui:terminal', 'warn', 'Terminal restart failed', { meta: { action: 'restart', remote: true, failure: 'Error' } });
+    expect(log).toHaveBeenCalledWith('ui:terminal:failure', 'warn', 'Terminal restart failed', { meta: { action: 'restart', remote: true, failure: 'Error' } });
     expect(JSON.stringify(log.mock.calls)).not.toContain('Host refused');
     // Permission violations schedule disablement on the next timer turn.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
