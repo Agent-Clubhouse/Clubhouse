@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  checkBetaTitle,
   extract,
   isPreviewTag,
   main,
@@ -337,5 +338,24 @@ describe('release-notes', () => {
       expect(m?.[2]).toBe('# Bug Fixes\n- a\nRELEASE_NOTES_EOF\nis_preview=false\nEOF\n$(touch pwned)');
       expect(fs.existsSync(path.join(repo.dir, 'pwned'))).toBe(false);
     });
+  });
+});
+
+describe('checkBetaTitle', () => {
+  it('accepts a short summary, without requiring the previous title to be kept', () => {
+    expect(checkBetaTitle('New UI, Dispatcher & Managed Agents')).toEqual({ items: 3, problem: null });
+  });
+  it('flags a title longer than the character cap', () => {
+    expect(checkBetaTitle('Redesigned UI, Managed Agents, Actions, Dynamic Orchestration & Usage').problem).toMatch(/characters/);
+  });
+  it('flags a title with too many items', () => {
+    expect(checkBetaTitle('UI, Chat, Agents, Actions & Usage').problem).toMatch(/5 items/);
+  });
+  it('flags an empty title', () => {
+    expect(checkBetaTitle('  ').problem).toMatch(/empty/);
+  });
+  it('the CLI exits 1 on a problem and 0 otherwise, with or without a previous title', () => {
+    expect(main(['check-beta-title', '--proposed', 'UI, Chat, Agents, Actions & Usage'])).toBe(1);
+    expect(main(['check-beta-title', '--previous', 'Antigravity Fixes', '--proposed', 'New UI, Dispatcher & Managed Agents'])).toBe(0);
   });
 });
