@@ -572,6 +572,9 @@ describe('original group write authority', () => {
       });
       void task.catch(() => undefined); tasks.push(task);
     };
+    // Whichever listener's update changes the registry first queues the registry
+    // timer, perhaps after the wait began, so wait for the list as it grows (#4653).
+    const settle = async (from = 0) => { for (let i = from; i < tasks.length; i++) await tasks[i]; };
     const stopHost = A.host!.groupProjectHost.onChange(change => {
       if (change.groupProjectId !== id || change.part !== 'board' || hostSeen) return;
       hostSeen = true;
@@ -596,7 +599,7 @@ describe('original group write authority', () => {
     });
     try {
       expect((await send(item(id, { op: 'post', sender: 'user', topic: 'work', body: 'event origin' }), admission().authority)).results[0].status).toBe('applied');
-      await Promise.all(tasks);
+      await settle();
       expect([hostSeen, registrySeen, eventSeen]).toEqual([true, true, true]);
       expect(snapshots).toEqual([undefined, undefined, undefined]);
       expect(await as(A, h => h.groupProjectHost.get(id))).toMatchObject({ description: 'ordinary queued listener' });
@@ -604,7 +607,7 @@ describe('original group write authority', () => {
       // Exercise registry.markDirty dispatch inside another actual fenced write, not only a later local reaction.
       const previous = tasks.length; registrySeen = false;
       expect((await send({ ...item(id, { op: 'update', fields: { description: 'fenced registry update' } }), id: 'registry-write' }, admission().authority)).results[0].status).toBe('applied');
-      await Promise.all(tasks.slice(previous));
+      await settle(previous);
       expect(registrySeen).toBe(true); expect(snapshots.every(scope => scope === undefined)).toBe(true);
     } finally { stopHost(); stopRegistry(); stopEvent(); spy.mockRestore(); }
   });
