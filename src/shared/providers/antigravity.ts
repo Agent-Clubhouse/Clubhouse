@@ -10,6 +10,20 @@
 
 export const ANTIGRAVITY_PROVIDER_ID = 'antigravity-cli';
 
+/** `agy --help` 1.5.25: global --effort values; a model can advertise a smaller set. */
+export const ANTIGRAVITY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export function antigravityEffortError(effort: string | undefined, advertised?: readonly string[]): string | undefined {
+  if (effort === undefined) return undefined;
+  if (!(ANTIGRAVITY_EFFORTS as readonly string[]).includes(effort)) return `Antigravity effort must be one of: ${ANTIGRAVITY_EFFORTS.join(', ')}.`;
+  if (advertised !== undefined && !advertised.includes(effort)) {
+    const offered = ANTIGRAVITY_EFFORTS.filter((level) => advertised.includes(level));
+    return offered.length ? `The selected Antigravity model offers effort: ${offered.join(', ')}. Call list_models for details.`
+      : 'The selected Antigravity model does not advertise adjustable effort. Omit effort or choose another model from list_models.';
+  }
+  return undefined;
+}
+
 /** Preview-only experimental flag; the provider is hidden while it is off. */
 export const ANTIGRAVITY_EXPERIMENTAL_FLAG = 'antigravityProvider';
 

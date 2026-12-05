@@ -5,6 +5,7 @@
  * that list can be stale.
  */
 
+import { antigravityEffortError } from '../../shared/providers/antigravity';
 import { appLog } from './log-service';
 import { observeHelperModelCatalog } from './helper-model-catalog';
 import { getProvider } from '../orchestrators';
@@ -67,8 +68,8 @@ export async function checkHelperModel(cli: string | undefined, model: string): 
 }
 
 /** The list's entry for `model`: by id or resolved id, without a `[1m]`; no model means the CLI's default. */
-function modelEntry(list: ModelList, model: string | undefined): ModelInfo | undefined {
-  if (!model || model === 'default') return list.models.find((m) => m.isDefault);
+function modelEntry(list: ModelList, model: string | undefined, includeDefaultId = false): ModelInfo | undefined {
+  if (!model || model === 'default') return list.models.find((m) => m.isDefault || (includeDefaultId && m.id === 'default'));
   const base = model.replace(/\[1m\]$/i, '');
   return list.models.find((m) => m.id === model || m.id === base || m.resolvedId === base);
 }
@@ -81,24 +82,33 @@ function modelEntry(list: ModelList, model: string | undefined): ModelInfo | und
  * has no levels at all (Copilot's fallback `--help` list, say), or it doesn't
  * have the model (an alias the CLI accepts). Copilot's live list, from the
  * SDK's models.list, reports each model's levels, so it refuses like the
- * others (#2868). Antigravity helper launches do not yet pass a separate effort;
- * they refuse it with exact-variant guidance instead of silently ignoring it. Never throws.
+ * others (#2868). Antigravity validates its documented --effort values even without per-model
+ * metadata, and respects advertised per-model levels when present. Never throws.
  */
 export async function checkHelperEffort(cli: string | undefined, model: string | undefined, effort: string): Promise<ModelCheck> {
-  if (cli === 'antigravity-cli') return { ok: false, message: 'Separate Antigravity helper effort is not supported here. Choose an exact model variant from list_models and omit effort.' };
+  const agy = cli === 'antigravity-cli';
+  const invalid = agy ? antigravityEffortError(effort) : undefined;
+  if (invalid) return { ok: false, message: invalid };
   const unchecked = (why: string): ModelCheck => ({
     ok: true,
     warning: `Could not check effort "${effort}" for ${cli ?? 'this CLI'}: ${why} The helper is started with it anyway; if its CLI rejects it, it fails to start or uses its default.`,
   });
   const provider = cli ? getProvider(cli as OrchestratorId) : undefined;
-  if (!provider?.listModels) return unchecked('it has no model list.');
+  if (!provider?.listModels) return agy ? { ok: true } : unchecked('it has no model list.');
   let list: ModelList | null;
   try {
     list = await modelListFor(provider);
   } catch (err) {
     // telemetry-exempt: logged; the caller is warned in the start_helper result
     appLog('core:mcp', 'warn', 'start_helper: could not list models', { meta: { cli, error: err instanceof Error ? err.name : 'unknown' } });
-    return unchecked(`${errorText(err)}.`);
+    return agy ? { ok: true } : unchecked(`${errorText(err)}.`);
+  }
+  if (agy) {
+    const entry = list ? modelEntry(list, model, true) : undefined;
+    const problem = antigravityEffortError(effort, entry?.efforts);
+    if (!problem) return { ok: true };
+    return list?.source === 'live' ? { ok: false, message: problem }
+      : { ok: true, warning: `${problem} The fallback catalogue may be stale; agy will validate --effort at launch.` };
   }
   if (!list || !list.models.some((m) => m.efforts?.length)) return unchecked('its model list doesn\'t report effort levels.');
   const entry = modelEntry(list, model);

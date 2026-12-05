@@ -203,6 +203,28 @@ describe('AntigravityCliProvider', () => {
       expect(args).not.toContain('-p');
     });
 
+    it.each(['low', 'medium', 'high', 'xhigh', 'max'])('passes effort %s exactly once on terminal starts and resumes', async (effort) => {
+      for (const resume of [false, true]) {
+        const { args } = await provider.buildSpawnCommand({ cwd, model: 'exact-model', effort, resume, ...(resume && { sessionId: 'saved' }) });
+        expect(args.filter((arg) => arg === '--effort')).toHaveLength(1);
+        expect(args[args.indexOf('--effort') + 1]).toBe(effort);
+        expect(args[args.indexOf('--model') + 1]).toBe('exact-model');
+      }
+    });
+
+    it.each(['minimal', 'turbo', 'HIGH', '', 'high; command'])('refuses invalid direct effort %j before probing or launching', async (effort) => {
+      await expect(provider.buildSpawnCommand({ cwd, effort })).rejects.toThrow('Antigravity effort must be one of');
+      expect(execFile).not.toHaveBeenCalled();
+    });
+
+    it('respects fresh model-specific effort metadata, without treating absent or stale metadata as a restriction', async () => {
+      const peek = vi.spyOn(provider, 'peekModels').mockReturnValue({ source: 'live', via: 'command', fetchedAt: Date.now(), models: [{ id: 'exact-model', label: 'Exact Model', efforts: ['high'] }] });
+      await expect(provider.buildSpawnCommand({ cwd, model: 'exact-model', effort: 'low' })).rejects.toThrow('model offers effort: high');
+      peek.mockReturnValue({ source: 'live', via: 'command', fetchedAt: 0, models: [{ id: 'exact-model', label: 'Exact Model', efforts: ['high'] }] });
+      expect((await provider.buildSpawnCommand({ cwd, model: 'exact-model', effort: 'low' })).args).toContain('low');
+      peek.mockRestore();
+    });
+
     it('refuses a Dispatcher launch: no documented switch turns off its browser control', async () => {
       await expect(provider.buildSpawnCommand({ cwd, noDesktopControl: true })).rejects.toThrow(/browser control/);
     });
@@ -224,6 +246,15 @@ describe('AntigravityCliProvider', () => {
       expect(built).toMatchObject({ binary: '/home/user/.local/bin/agy', outputKind: 'stream-json', processGroup: true, requireSuccessfulResult: true });
       expect(built!.args).toEqual(['--settings', '{"agentMode":"","permissions":{"deny":["mcp(clubhouse/*)"]}}', '--dangerously-skip-permissions', '--model', 'model', '--effort', 'low', '-p', 'Be brief.\n\nInert prompt', '--output-format', 'stream-json', '--disable-slash-commands']);
       expect(built!.createEventNormalizer).toBeTypeOf('function');
+    });
+    it.each(['low', 'medium', 'high', 'xhigh', 'max'])('passes effort %s unchanged to a headless command without running it', async (effort) => {
+      const built = await provider.buildHeadlessCommand({ ...opts, model: 'exact-model', effort });
+      expect(built!.args[built!.args.indexOf('--effort') + 1]).toBe(effort);
+      expect(built!.args[built!.args.indexOf('--model') + 1]).toBe('exact-model');
+    });
+    it('refuses an invalid headless effort before any probe', async () => {
+      await expect(provider.buildHeadlessCommand({ ...opts, effort: 'turbo' })).rejects.toThrow('Antigravity effort must be one of');
+      expect(execFile).not.toHaveBeenCalled();
     });
     it.each(['ask', 'plan', 'auto_edit', 'auto'] as const)('refuses %s without raising access', async (access) => {
       await expect(provider.buildHeadlessCommand({ ...opts, access })).rejects.toThrow(/existing Full access grant/);
