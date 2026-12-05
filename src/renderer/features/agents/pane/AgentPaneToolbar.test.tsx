@@ -220,6 +220,33 @@ describe('chatActivity', () => {
       expect(at(null, [{ window: 'week:Fable', utilization: 0.4 }])).toMatchObject({ text: '40% wk Fable', label: 'Weekly Fable limit 40%' });
       expect(chatUsage({ ...base, capabilities: { usage: 'none' } as never })).toBeNull();
     });
+
+    it('keeps plan quota reachable when context is unsupported and renders context as unknown (#4705)', () => {
+      const agyCaps = { usage: 'none', limits: true } as never;
+      const limits = [
+        { window: 'week', utilization: 0.04, resetsAt: Date.parse('2026-12-12T19:33:14Z') },
+        { window: '5h', utilization: 0.02, resetsAt: Date.parse('2026-12-06T00:33:14Z') },
+      ];
+      const u = chatUsage({ ...base, capabilities: agyCaps, usage: { ...base.usage, context: null, limits } });
+      expect(u).toMatchObject({ fillPct: 4, text: '4% wk', label: 'Weekly limit 4%', tone: 'normal' });
+      expect(u?.lines[0]).toBe('Context: unknown');
+      expect(u?.lines[1]).toMatch(/^Weekly limit: 4%, resets /);
+      expect(u?.lines[2]).toMatch(/^5-hour limit: 2%, resets /);
+
+      // Even at 0% quota used, the wheel stays reachable and context stays unknown (never 0%).
+      const zero = chatUsage({ ...base, capabilities: agyCaps, usage: { ...base.usage, context: null, limits: [{ window: 'week', utilization: 0 }] } });
+      expect(zero).toMatchObject({ fillPct: 0, text: '0% wk', label: 'Weekly limit 0%', tone: 'normal' });
+      expect(zero?.lines[0]).toBe('Context: unknown');
+      expect(zero?.lines[1]).toBe('Weekly limit: 0%');
+
+      const agyAgent = { ...agent, orchestrator: 'antigravity-cli' } as Agent;
+      render(<ChatHeader agent={agyAgent} state={{ ...base, provider: 'antigravity-cli', capabilities: agyCaps, usage: { ...base.usage, context: null, limits } }} />);
+      const meter = screen.getByTestId('pane-usage');
+      expect(meter).toHaveTextContent('4% wk');
+      expect(meter.getAttribute('aria-label')).toContain('Context: unknown');
+      expect(meter.getAttribute('aria-label')).toContain('Weekly limit: 4%');
+      expect(meter.getAttribute('aria-label')).toContain('5-hour limit: 2%');
+    });
   });
 
   it('says what a waiting agent needs', () => {

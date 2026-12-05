@@ -14,9 +14,10 @@ import type { StructuredSpawnCommand } from '../../orchestrators/adapters/struct
 import { isLoginRequiredError } from '../../services/agent-runtime/login-error';
 import { ACP_ERROR_CODES, type InitializeRequest, type SessionConfigOption, type SessionModeState } from '../acp/protocol';
 import { ScriptedAcpAgent, type ScriptedAgentOptions } from '../acp/testing/scripted-agent';
-import { AntigravityChatStartError, createAntigravityAcpDriver } from './driver';
+import { agyQuotaToUsageLimits, AntigravityChatStartError, createAntigravityAcpDriver } from './driver';
 import { ANTIGRAVITY_LOGIN_HINT, antigravityAcpArgs } from './launch';
 import type { AcpStdioMcpServer, AntigravityAcpMcp } from './mcp';
+import { parseAgyUsage } from '../../orchestrators/quota-probes';
 
 const MODES: SessionModeState = {
   currentModeId: 'default',
@@ -120,6 +121,7 @@ describe('capabilities', () => {
     const { session } = await open();
     expect(session.capabilities).toMatchObject({
       steer: true, queue: 'client', interrupt: true, questions: true,
+      usage: 'none', limits: true,
       modelSwitch: 'live', effortSwitch: 'live',
       liveLevels: ['plan', 'ask', 'auto_edit'],
       login: 'terminal', systemPrompt: false, subagents: 'none',
@@ -368,5 +370,144 @@ describe('inert permission requests', () => {
     await session.respondPermission(event.data.requestId, 'reject');
     expect((await request.response).result).toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } });
     expect(agent.answers).toBe(1);
+  });
+});
+
+describe('plan quota (#4705)', () => {
+  const agyUsageFixture = (weeklyRemaining = 0.96, fiveHourRemaining = 0.98) => ({
+    command: {
+      data: {
+        groups: [{
+          name: 'Gemini Models',
+          buckets: [
+            { name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: weeklyRemaining, reset_time: '2026-12-12T19:33:14Z' },
+            { name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: fiveHourRemaining, reset_time: '2026-12-06T00:33:14Z' },
+          ],
+        }],
+      },
+    },
+  });
+
+  it('reuses parsed agy quota buckets to emit session usage limits on open without spending tokens', async () => {
+    const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
+    const readPlanQuota = vi.fn(async () => parseAgyUsage(agyUsageFixture(0.96, 0.98), Date.now()));
+    const driver = createAntigravityAcpDriver({
+      mcp: fakeMcp().mcp,
+      logDir: '/logs',
+      clientVersion: '1.2.3',
+      timeouts: { requestMs: 30 },
+      connect: () => agent.connector,
+      readPlanQuota,
+    });
+    const session = await driver.start(START);
+    const drafts: ChatEventDraft[] = [];
+    void (async () => { for await (const d of session.events) drafts.push(d); })();
+
+    expect(session.capabilities.limits).toBe(true);
+    expect(session.capabilities.usage).toBe('none');
+    await vi.waitFor(() => expect(drafts.some((d) => d.type === 'usage')).toBe(true));
+    expect(drafts.find((d) => d.type === 'usage')?.data).toEqual({
+      scope: 'session',
+      limits: [
+        { window: 'week', utilization: 0.04, resetsAt: Date.parse('2026-12-12T19:33:14Z') },
+        { window: '5h', utilization: 0.02, resetsAt: Date.parse('2026-12-06T00:33:14Z') },
+      ],
+    });
+    expect(readPlanQuota).toHaveBeenCalledTimes(1);
+    expect(readPlanQuota.mock.calls[0][0]).toMatchObject({ binary: START.binaryPath });
+    expect(readPlanQuota.mock.calls[0][0].env).toBeUndefined();
+    expect(agent.promptsWritten).toBe(0);
+    await session.close();
+  });
+
+  it('keeps the session open when reading plan quota fails', async () => {
+    const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
+    const readPlanQuota = vi.fn(async () => { throw new Error('agy usage unavailable'); });
+    const driver = createAntigravityAcpDriver({
+      mcp: fakeMcp().mcp,
+      timeouts: { requestMs: 30 },
+      connect: () => agent.connector,
+      readPlanQuota,
+    });
+    const session = await driver.start(START);
+    const drafts: ChatEventDraft[] = [];
+    void (async () => { for await (const d of session.events) drafts.push(d); })();
+
+    await vi.waitFor(() => expect(readPlanQuota).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(drafts.filter((d) => d.type === 'usage')).toEqual([]);
+    expect(drafts.filter((d) => d.type === 'error')).toEqual([]);
+    expect(session.isClosed()).toBe(false);
+    await session.close();
+  });
+
+  it('refreshes plan quota after a completed turn and stops retrying after repeated failures', async () => {
+    const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
+    let call = 0;
+    const readPlanQuota = vi.fn(async () => {
+      call++;
+      if (call === 1) return parseAgyUsage(agyUsageFixture(0.96, 0.98), Date.now());
+      if (call === 2) return parseAgyUsage(agyUsageFixture(0.90, 0.80), Date.now());
+      throw new Error('agy usage unavailable');
+    });
+    const driver = createAntigravityAcpDriver({
+      mcp: fakeMcp().mcp,
+      timeouts: { requestMs: 30 },
+      connect: () => agent.connector,
+      readPlanQuota,
+      planLimitsMinIntervalMs: 0,
+    });
+    const session = await driver.start(START);
+    const drafts: ChatEventDraft[] = [];
+    void (async () => { for await (const d of session.events) drafts.push(d); })();
+
+    await vi.waitFor(() => expect(drafts.filter((d) => d.type === 'usage')).toHaveLength(1));
+
+    const runTurn = async () => {
+      const pending = agent.nextPrompt();
+      await session.send([{ type: 'text', text: 'ping' }], 'prompt');
+      (await pending).end('end_turn');
+    };
+
+    await runTurn();
+    await vi.waitFor(() => expect(drafts.filter((d) => d.type === 'usage')).toHaveLength(2));
+    expect(drafts.filter((d) => d.type === 'usage')[1].data).toEqual({
+      scope: 'session',
+      limits: [
+        { window: 'week', utilization: 0.1, resetsAt: Date.parse('2026-12-12T19:33:14Z') },
+        { window: '5h', utilization: 0.2, resetsAt: Date.parse('2026-12-06T00:33:14Z') },
+      ],
+    });
+
+    // 3 consecutive failures disable further probes; a 4th turn doesn't call again.
+    await runTurn();
+    await vi.waitFor(() => expect(readPlanQuota).toHaveBeenCalledTimes(3));
+    await runTurn();
+    await vi.waitFor(() => expect(readPlanQuota).toHaveBeenCalledTimes(4));
+    await runTurn();
+    await vi.waitFor(() => expect(readPlanQuota).toHaveBeenCalledTimes(5));
+    await runTurn();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(readPlanQuota).toHaveBeenCalledTimes(5);
+    await session.close();
+  });
+
+  it('maps multi-group and empty PlanQuotaReading values cleanly', () => {
+    expect(agyQuotaToUsageLimits({ kind: 'not_applicable' })).toBeNull();
+    expect(agyQuotaToUsageLimits({ kind: 'windows', windows: [] })).toBeNull();
+    const multi = parseAgyUsage({
+      command: {
+        data: {
+          groups: [
+            { name: 'Group A', buckets: [{ name: 'Weekly', window: 'weekly', remaining_fraction: 0, reset_time: '2026-12-12T19:33:14Z' }] },
+            { name: 'Group B', buckets: [{ name: 'Five Hour', window: '5h', remaining_fraction: 0.5, reset_time: '2026-12-06T00:33:14Z' }] },
+          ],
+        },
+      },
+    }, Date.now());
+    expect(agyQuotaToUsageLimits(multi)).toEqual([
+      { window: 'week:Group A', utilization: 1, resetsAt: Date.parse('2026-12-12T19:33:14Z') },
+      { window: 'Group B 5h', utilization: 0.5, resetsAt: Date.parse('2026-12-06T00:33:14Z') },
+    ]);
   });
 });

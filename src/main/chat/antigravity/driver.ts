@@ -12,8 +12,13 @@
  * (src/main/chat/acp/README.md, "Before registration").
  */
 
+import * as os from 'os';
+import type { UsageLimit } from '../../../shared/chat/events';
 import type { ChatDriver, ChatDriverProbe, ChatDriverSession, ChatDriverStartOptions } from '../../../shared/chat/runtime';
+import type { PlanQuotaReading } from '../../../shared/helper-routing';
 import { ANTIGRAVITY_BRIDGE_SERVER_NAME } from '../../../shared/providers/antigravity';
+import type { ModelProbeContext } from '../../orchestrators/model-probes';
+import { probeAgyQuota } from '../../orchestrators/quota-probes';
 import type { AcpLog } from '../acp/connection';
 import { createAcpChatDriver, type AcpDriverDeps } from '../acp/driver';
 import { antigravityAcpLaunchSpec, type AntigravityLaunchOptions } from './launch';
@@ -22,13 +27,65 @@ import type { AntigravityAcpMcp, AcpMcpServer } from './mcp';
 export interface AntigravityAcpDriverDeps extends AcpDriverDeps, AntigravityLaunchOptions {
   /** The bridge builder and server planner (H2's mcp-config module). */
   mcp: AntigravityAcpMcp;
+  /** Optional override for the token-free plan quota probe (`probeAgyQuota`). */
+  readPlanQuota?: (ctx: ModelProbeContext) => Promise<PlanQuotaReading>;
+  /** Optional minimum interval between plan quota reads (tests). */
+  planLimitsMinIntervalMs?: number;
+}
+
+const PLAN_QUOTA_TIMEOUT_MS = 5_000;
+
+/**
+ * Map a parsed Antigravity `PlanQuotaReading` (from `probeAgyQuota` / `parseAgyUsage`)
+ * to chat `UsageLimit` entries without re-parsing `agy usage --json` (#4705).
+ */
+export function agyQuotaToUsageLimits(reading: PlanQuotaReading): UsageLimit[] | null {
+  if (reading.kind !== 'windows' || reading.windows.length === 0) return null;
+  const groups = new Set(reading.windows.map((w) => w.group).filter(Boolean));
+  const multiGroup = groups.size > 1;
+  const usedKeys = new Set<string>();
+  const limits: UsageLimit[] = [];
+  for (const w of reading.windows) {
+    const rawWindow = w.window ?? w.name;
+    const base = rawWindow === 'weekly' ? 'week' : rawWindow;
+    let key = multiGroup && w.group
+      ? (base === 'week' ? `week:${w.group}` : `${w.group} ${base}`)
+      : base;
+    if (usedKeys.has(key) && w.bucket) key = `${key} (${w.bucket})`;
+    usedKeys.add(key);
+    limits.push({
+      window: key,
+      ...(w.usedPercent !== undefined && { utilization: Math.min(1, Math.max(0, w.usedPercent / 100)) }),
+      ...(w.limitReached && { status: 'exceeded' as const }),
+      ...(w.resetsAt !== undefined && { resetsAt: w.resetsAt }),
+    });
+  }
+  return limits.length ? limits : null;
 }
 
 /** A start refused before anything was launched; the message says why. */
 export class AntigravityChatStartError extends Error {}
 
 export function createAntigravityAcpDriver(deps: AntigravityAcpDriverDeps): ChatDriver {
-  const inner = createAcpChatDriver(antigravityAcpLaunchSpec(deps), deps);
+  // Scripted in-memory transports (`deps.connect`) don't spawn a real host binary unless `readPlanQuota` is injected.
+  const readPlanQuota = deps.readPlanQuota ?? (deps.connect ? undefined : probeAgyQuota);
+  const spec = antigravityAcpLaunchSpec(deps);
+  const inner = createAcpChatDriver({
+    ...spec,
+    ...(readPlanQuota && {
+      readPlanLimits: async ({ binaryPath, signal, log }) => {
+        const reading = await readPlanQuota({
+          binary: binaryPath,
+          cwd: os.tmpdir(),
+          signal,
+          timeoutMs: PLAN_QUOTA_TIMEOUT_MS,
+          log,
+        });
+        return agyQuotaToUsageLimits(reading);
+      },
+    }),
+    ...(deps.planLimitsMinIntervalMs !== undefined && { planLimitsMinIntervalMs: deps.planLimitsMinIntervalMs }),
+  }, deps);
   return {
     id: inner.id,
     provider: inner.provider,
