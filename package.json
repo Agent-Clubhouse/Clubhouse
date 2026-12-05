@@ -12,6 +12,7 @@
     "publish": "electron-forge publish",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:changed": "node scripts/ci/related-tests.mjs",
     "test:watch": "vitest",
     "test:unit": "vitest run --project main --project shared",
     "qa:copilot-runtime": "vitest run --config vitest.copilot-runtime.config.ts",
