@@ -33,6 +33,7 @@ import { agentConfigGeneration, onAgentConfigChanged, peekDurableConfigs, readDu
 import { onProjectsChanged, peekProjects } from './project-store';
 import { getDispatcherState, isDispatcherAgentId, onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { effectiveAgentGrants, effectiveAgentGrantsForInspection } from './agent-grants-service';
+import { capturePairing, recordActive } from './pairing-bindings';
 import { connectionAuthority, listConnectionDirectionsForInspection, localConnectionWakeOn, onConnectionGrantsChanged } from './connection-grants-store';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { notifyToolGateChange, onOrchestrationGateChange, isOrchestrationEnabled, isCrossProjectEnabled, orchestrationControl } from './clubhouse-mcp/orchestration-gate';
@@ -41,7 +42,7 @@ import { callTool, setHandoffParticipantCheck } from './clubhouse-mcp/tool-regis
 import { bindHandoffAgreementRecipient, handoffAgreementCallApproved, handoffAgreementCallCurrent } from './clubhouse-mcp/handoff-permissions';
 import { withCapacityDeadline } from './handoff-capacity';
 import { HANDOFF_ACTIVE_LIMIT, HANDOFF_PEER_LIMIT, HandoffService, type HandoffAuthorization } from './handoff-service';
-import { HandoffStore, inspectHandoffRecords } from './handoff-store';
+import { HandoffStore, handoffPeers, inspectHandoffRecords } from './handoff-store';
 import { HandoffCoordinator, type HandoffSyncAdmission, type HandoffProducerAdmission } from './handoff-coordinator';
 import { HandoffCommandStore, inspectHandoffCancellations } from './handoff-command-store';
 import { publishFederationHandoff } from './dispatcher-federation-policy';
@@ -394,8 +395,18 @@ export function readHandoffState() {
     isDispatcher: agent => isDispatcherAgentId(agent.agentId) }), commands: { list: () => structuredClone(commands) } };
 }
 
+/** Whether a sync body's handoff may still be sent: one switched off by an ended pairing is never published. */
+function handoffBodyActive(body: Record<string, unknown>, saved: (id: string) => Handoff | undefined): boolean {
+  const named = body.record as Pick<Handoff, 'id' | 'from' | 'to'> | undefined;
+  const id = named?.id ?? (body.command as { id?: unknown } | undefined)?.id;
+  const record = named ?? (typeof id === 'string' ? saved(id) : undefined);
+  return !record || recordActive('handoff', record.id, handoffPeers(record));
+}
+
 async function authorize(request: HandoffAuthorization): Promise<boolean> {
   const { record, actor, action, stage } = request;
+  // A handoff saved under a pairing that has since ended stays, shown as it was, and admits nothing more.
+  if (!recordActive('handoff', record.id, handoffPeers(record))) return false;
   if (record.to.machine !== ownMachine() && !isNetworkComputer(record.to.machine)) return false;
   if (record.from.machine !== ownMachine() && (!isNetworkComputer(record.from.machine) || !acceptsRemote())) return false;
   const receiver = 'agentId' in record.to ? record.to : (() => {
@@ -671,6 +682,8 @@ function grantPolicyStamp(agents: HandoffAgent[]): string {
  * Revisions detect revoke-and-restore; notifications invalidate connection and
  * orchestration policy too. Disposal follows actual work, including timeouts. */
 function transferAuthority(record: Handoff, peer: string) {
+  // The pairing with each other computer in this handoff, as it is now: a removal or new pairing ends the lease.
+  const pairings = [...new Set([peer, record.from.machine, record.to.machine])].map(capturePairing);
   const agents = [record.from, ...(record.acceptance ? [record.acceptance.by, record.acceptance.target] : [])];
   const localIds = new Set(agents.filter((a) => a.machine === ownMachine()).map((a) => a.agentId));
   const stamp = () => JSON.stringify([agentConfigGeneration(), grantPolicyStamp(agents),
@@ -713,6 +726,7 @@ function transferAuthority(record: Handoff, peer: string) {
   return {
     check: () => {
       if (changed || stamp() !== expected || bindingStamp('permissions') !== bindings.permissions || peer !== ownMachine() && !isNetworkComputer(peer)
+        || !pairings.every((current) => current())
         || record.to.machine !== ownMachine() && !isNetworkComputer(record.to.machine)
         || record.from.machine !== ownMachine() && (!isNetworkComputer(record.from.machine) || !acceptsRemote())
         || 'agentId' in record.to && !(record.to.machine === ownMachine() && isDispatcherAgentId(record.to.agentId))
@@ -828,6 +842,8 @@ export function handoffHost(): Host {
       return owner;
     },
     post: async (peer, body, admission) => {
+      // Nothing saved under a pairing that has since ended goes out, under a new pairing or otherwise.
+      if (!handoffBodyActive(body, (id) => store.list().find((r) => r.id === id))) throw new HandoffAuthorizationChanged();
       const release = admission?.holdPost();
       const response = await withCapacityDeadline(async (signal) => {
         try {
@@ -836,6 +852,8 @@ export function handoffHost(): Host {
             if (body.op === 'offer') admission.checkOutgoing();
             else admission.check();
           }
+          // Again here, in the deferred send itself: a pairing can end or change after the check above.
+          if (!handoffBodyActive(body, (id) => store.list().find((r) => r.id === id))) throw new HandoffAuthorizationChanged();
           return await annexClient.postToMachine(peer, '/api/v1/network/handoffs', body, { signal, maxResponseBytes: 512 * 1024 });
         } finally { release?.(); }
       });
@@ -844,7 +862,7 @@ export function handoffHost(): Host {
     },
     authorizeOutgoing: async (record) => {
       const peer = record.from.machine === machine ? record.to.machine : record.from.machine;
-      if (!isNetworkComputer(peer)) return false;
+      if (!isNetworkComputer(peer) || !recordActive('handoff', record.id, handoffPeers(record))) return false;
       // Authoritative history remains queryable after revocation. A sender's
       // not-yet-delivered offer still needs its current grant and connection.
       if (record.from.machine !== machine || record.state !== 'offered') return true;

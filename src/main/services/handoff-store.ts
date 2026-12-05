@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'util';
 import { HANDOFF_LIMITS, parseHandoff, type Handoff } from '../../shared/handoffs';
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
 import { createSettingsStore, type SettingsStore } from './settings-store';
+import { bindCreatedRecords, remotePeers } from './pairing-bindings';
 
 interface HandoffFile {
   schemaVersion: 1;
@@ -57,6 +58,9 @@ export function inspectHandoffRecords(): Handoff[] {
   if (raw === undefined) return [];
   return parseFile(raw).records;
 }
+
+/** The other computers a handoff is with: the pairings it is bound to. */
+export const handoffPeers = (record: Pick<Handoff, 'from' | 'to'>) => remotePeers([record.from.machine, record.to.machine]);
 
 export class HandoffStore implements HandoffStorage {
   private readonly disk: SettingsStore<HandoffFile>;
@@ -124,6 +128,8 @@ export class HandoffStore implements HandoffStorage {
       if (next.id !== id) throw new Error('Conflicting handoff id.');
       if (current) assertHandoffExtension(current, next);
       else if (file.records.length >= HANDOFF_LIMITS.records) throw new Error('Handoff store is full.');
+      // A new handoff with another computer is bound to the pairing with it now; if that can't be recorded, it isn't saved.
+      if (!current) bindCreatedRecords('handoff', [{ key: id, peers: handoffPeers(next) }]);
       if (current && isDeepStrictEqual(current, next)) return structuredClone(current);
       const updated: HandoffFile = {
         schemaVersion: 1, records: [...file.records.filter((item) => item.id !== id), next],

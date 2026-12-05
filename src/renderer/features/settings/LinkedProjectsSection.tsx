@@ -23,6 +23,7 @@ export function LinkedProjectsSection({ projectId }: { projectId: string }) {
   const unlink = useNetworkSidebarStore((s) => s.unlink);
   const keepSeparate = useNetworkSidebarStore((s) => s.keepSeparate);
   const keptSeparate = useNetworkSidebarStore((s) => s.keptSeparate);
+  const inactiveLinks = useNetworkSidebarStore((s) => s.inactiveLinks);
   const handoffLinkError = useNetworkSidebarStore((s) => s.handoffLinkError);
   const linkErrorRetryable = useNetworkSidebarStore((s) => s.linkErrorRetryable);
   const retryHandoffLinks = useNetworkSidebarStore((s) => s.retryHandoffLinks);
@@ -44,6 +45,10 @@ export function LinkedProjectsSection({ projectId }: { projectId: string }) {
     ?? ({ id, name: parseNamespacedId(id) ? 'A project on a computer not connected now' : 'A project no longer here', path: '', satelliteName: '' } as Project));
   const candidates = everyProject.filter((p) => !group.includes(p.id));
   const separated = candidates.filter((p) => keptSeparate.includes(pairKey(projectId, p.id)));
+  // Linked before that computer was removed or paired again: kept, off until linked again here.
+  const wasLinked = new Set((linkGroupOf(inactiveLinks, projectId) ?? []).filter((id) => id !== projectId && !group.includes(id)));
+  const off = [...wasLinked].map((id) => everyProject.find((p) => p.id === id)
+    ?? ({ id, name: parseNamespacedId(id) ? 'A project on a computer not connected now' : 'A project no longer here', path: '', satelliteName: '' } as Project));
   const selected = choice?.projectId === projectId ? candidates.find((p) => p.id === choice.targetId) : undefined;
   const source = projects.find((p) => p.id === projectId);
   const sourceName = source?.displayName || source?.name || 'this project';
@@ -53,7 +58,7 @@ export function LinkedProjectsSection({ projectId }: { projectId: string }) {
 
   // Shown once another computer's projects are known, or a link exists: without a network there's nothing to link across.
   const anyRemote = remoteProjects.length > 0;
-  if (linked.length === 0 && suggestions.length === 0 && separated.length === 0 && !anyRemote && !handoffLinkError) return null;
+  if (linked.length === 0 && suggestions.length === 0 && separated.length === 0 && off.length === 0 && !anyRemote && !handoffLinkError) return null;
 
   return (
     <SettingsSection title="Linked projects">
@@ -75,6 +80,11 @@ export function LinkedProjectsSection({ projectId }: { projectId: string }) {
       {linked.map((p) => (
         <SettingsField key={p.id} label={label(p)} help={<>{p.path && <div className="break-all">{p.path}</div>}Unlink to show these projects separately and stop link suggestions for this pair.</>} testId="linked-project">
           <Button onClick={() => unlink(p.id)} kind="ghost">Unlink</Button>
+        </SettingsField>
+      ))}
+      {off.map((p) => (
+        <SettingsField key={p.id} label={label(p)} help={<>Off since that computer was removed or paired again. Link again to show them together and use it for handoffs. {p.path && <span className="break-all">{p.path}</span>}</>} testId="inactive-linked-project">
+          <Button onClick={() => link(projectId, p.id)} kind="ghost">Link again</Button>
         </SettingsField>
       ))}
       {separated.map((p) => (

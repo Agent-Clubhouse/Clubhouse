@@ -62,6 +62,7 @@ import { agentRegistry } from '../../agent-registry';
 import { _resetProjectLinksStoreForTesting, changeProjectLinks, projectLinksStore } from '../../project-links-store';
 import { resetAllSettingsStoresForTests } from '../../settings-store';
 import { _resetRepoKeysForTesting } from '../../project-repo-keys';
+import { _resetPairingBindingsForTesting } from '../../pairing-bindings';
 import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest, dropCallApprovalsFor } from '../../grant-requests';
 import { withSettingsSurface } from '../../settings-audit';
 import { decideGrant } from '../grant-check';
@@ -115,6 +116,7 @@ beforeEach(() => {
   state.peers = [peer()];
   state.changes = undefined;
   state.origins = [];
+  _resetPairingBindingsForTesting();
   resetAllSettingsStoresForTests();
   _resetProjectLinksStoreForTesting();
   _resetGrantRequestsForTesting();

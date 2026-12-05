@@ -1,4 +1,5 @@
 import { sharedHandoffProjectsLinked, inspectSharedHandoffProjectsLinked } from './project-links-store';
+import { recordActive, remotePeers } from './pairing-bindings';
 import { createSettingsStore, peekStoredSettingsSync, type SettingsStore } from './settings-store';
 import { currentSettingsOrigin, auditChanged } from './settings-audit';
 function parse(raw: unknown): string[][] {
@@ -28,12 +29,20 @@ function store() {
     },
   });
 }
+/**
+ * Legacy groups predate pairing bindings: they keep working for a computer
+ * only until it is removed or paired again, like any unbound record.
+ */
+function legacyGroupActive(localProject: string, sourceMachine: string, sourceProject: string, localSource: boolean): boolean {
+  if (localSource) return true;
+  return recordActive('project-link', `legacy\0${localProject}\0${sourceMachine.toLowerCase()}\0${sourceProject}`, remotePeers([sourceMachine]));
+}
 export function handoffProjectsLinked(localProject: string, sourceMachine: string, sourceProject: string, localSource = false): boolean {
   try {
     const shared = sharedHandoffProjectsLinked(localProject, sourceMachine, sourceProject, localSource);
     if (shared !== undefined) return shared;
   } catch { return false; /* telemetry-exempt: unreadable shared routing fails closed */ }
-  if (unavailable) return false;
+  if (unavailable || !legacyGroupActive(localProject, sourceMachine, sourceProject, localSource)) return false;
   if (!committed) { const value = store().get(); if (unreadable) return false; committed = parse(value.groups); }
   const remote = `remote||${sourceMachine}||${sourceProject}`;
   return committed.some((group) => group.includes(localProject) && (group.includes(remote) || localSource && group.includes(sourceProject)));
@@ -43,6 +52,7 @@ export function inspectHandoffProjectsLinked(localProject: string, sourceMachine
   try {
     const shared = inspectSharedHandoffProjectsLinked(localProject, sourceMachine, sourceProject, localSource);
     if (shared !== undefined) return shared;
+    if (!legacyGroupActive(localProject, sourceMachine, sourceProject, localSource)) return false;
     const raw = peekStoredSettingsSync('handoff-project-links.json', { maxBytes: 1024 * 1024 });
     if (raw === 'missing' || raw === 'unreadable') return false;
     const remote = `remote||${sourceMachine}||${sourceProject}`;

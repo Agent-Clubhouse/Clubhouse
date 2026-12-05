@@ -67,6 +67,48 @@ export function setHookServerEnabled(
   }));
 }
 
+/** Refusal when a save would turn off the last installed CLI. Nothing is saved or rewritten. */
+export class LastAvailableCliError extends Error {
+  constructor() { super('At least one installed CLI must stay turned on.'); this.name = 'LastAvailableCliError'; }
+}
+
+let checkedSaves: Promise<unknown> = Promise.resolve();
+
+/**
+ * Merge a partial save over the stored settings, refusing an `enabled` list that would
+ * turn off every installed CLI. The same rule as the Agents & CLIs page: turning off a CLI
+ * that isn't installed is allowed, and adding CLIs always is. Checks and saves run one at a
+ * time so two saves that each look safe can't together turn off every installed CLI.
+ * `isAvailable` probes one CLI; an unknown CLI or a failed probe counts as not installed.
+ */
+export function updateSettingsChecked(
+  partial: Partial<OrchestratorSettings>,
+  isAvailable: (id: string) => Promise<boolean>,
+): Promise<OrchestratorSettings> {
+  const run = checkedSaves.catch((): void => undefined).then(async () => {
+    const next = partial.enabled;
+    if (next !== undefined) {
+      if (!Array.isArray(next) || !next.every((id) => typeof id === 'string')) throw new Error('enabled must be a list of CLI ids');
+      const current = store.get().enabled ?? [];
+      const removed = current.filter((id) => !next.includes(id));
+      if (removed.length > 0) {
+        const available = async (id: string) => {
+          try { return await isAvailable(id); } catch {
+            // telemetry-exempt: a failed probe means not installed, the same answer the page shows.
+            return false;
+          }
+        };
+        let keepsOne = false;
+        for (const id of new Set(next)) if (await available(id)) { keepsOne = true; break; }
+        if (!keepsOne) for (const id of removed) if (await available(id)) throw new LastAvailableCliError();
+      }
+    }
+    return store.update((current) => ({ ...current, ...partial }));
+  });
+  checkedSaves = run;
+  return run;
+}
+
 /**
  * One-time auto-detection of available orchestrators.
  *
