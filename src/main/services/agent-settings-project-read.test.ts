@@ -44,10 +44,10 @@ describe('bounded passive project source-control projection', () => {
   it('marks replaced primary evidence uncertain', async () => {
     write({ agentDefaults: { sourceControlProvider: 'github' } });
     const stat = fsp.stat;
-    vi.spyOn(fsp, 'stat').mockImplementationOnce(async target => {
+    vi.spyOn(fsp, 'stat').mockImplementationOnce(new Proxy(stat, { async apply(target, receiver, args) {
       fs.renameSync(file(), file() + '.old'); write({ agentDefaults: { sourceControlProvider: 'azure-devops' } });
-      return stat(target);
-    });
+      return Reflect.apply(target, receiver, args);
+    } }));
     expect((await readProjectSourceControlForSettings(root)).state).toBe('uncertain');
   });
 });
