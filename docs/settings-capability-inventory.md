@@ -305,3 +305,49 @@ editor it renders (`HelperAutoRules`) keeps its existing specialized row.
 `annex-helper-settings-host.ts`, `annex-helper-settings.ts`,
 `mobile-helper-routing.ts`, `helper-preset-tools.ts` and
 `disposed-helper-cleanup.ts` are pinned. These reviews add no new capability.
+
+### Dispatcher (`app.dispatcher`)
+
+This review lists every component in `DispatcherSettingsView.tsx`,
+`DispatcherConnectedAgents.tsx` and `DispatcherLeadSection.tsx`. A review can
+now name such sections in `renders`, and the ratchet checks their components
+and labels as it does the page's own. `OtherMachinesList`, a read-only
+presence list, is not part of it.
+
+- Turn on Dispatcher, Behavior, Personality and Choose models yourself are
+  saved in `dispatcher-settings.json` through the Dispatcher IPC. Main
+  broadcasts the new state to every window. Choose models yourself keeps its
+  picks when turned off and puts back the provider from before.
+- Name, Color, Icon, Runs on and Auto-sleep are on the Dispatcher's own agent
+  record, through the existing agent IPC. Runs on asks first and starts a
+  fresh session on the next wake.
+- The phone and paired desktops use the existing Dispatcher settings read and
+  the `dispatcher.setEnabled`, `dispatcher.update` (name, color, emoji,
+  Behavior, personality), `dispatcher.setModels` and
+  `dispatcher.forgetEverything` commands.
+- MCP can read `dispatcher_enabled` through `read_settings`. The Dispatcher
+  can change its own color, emoji or image with `update_agent`, but can't
+  rename itself. No MCP tool writes the other fields.
+- On a phone or paired desktop, `agent.update` for the Dispatcher goes to its
+  own handler. It writes Auto-sleep at any time and refuses name, color and
+  emoji there. A different CLI is refused unless its models are chosen by
+  hand (then it's saved as the chat pick); otherwise it goes through the
+  existing provider preview and change, which need it stopped and refuse it
+  while models are chosen by hand.
+- Connected agents is each agent's `connectToDispatcher`, the same switch as
+  its Dispatcher card. MCP and the Dispatcher can't change an existing
+  connection.
+- Lead is saved in `dispatcher-lead.json` and shared with the other computers
+  in the Annex Network over the existing connection exchange. Only Settings
+  sets it; no tool or grant reaches it. Follow again and Dismiss act on the
+  took-back state and its notice.
+- New CLI offers the existing restart confirm. The usage rows are read-only.
+  Forget everything asks first and keeps agents, connections, Actions and the
+  chat. As in Settings, a phone can also use it while the Dispatcher is off,
+  once its agent exists.
+
+`dispatcher-settings.ts`, `mobile-dispatcher-settings.ts`,
+`dispatcher-forget.ts`, `dispatcher-handlers.ts`,
+`dispatcher-federation-lead.ts`, `agent-provider-control.ts` and
+`orchestration-policy.ts` are pinned. This review
+adds no new capability.
