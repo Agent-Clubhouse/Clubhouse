@@ -77,6 +77,10 @@ export const dispatcher = {
       ipcRenderer.invoke(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL, machine, requestId, answer, reviewedDigest, updateMode),
     /** Clear the notices about expired or refused waiting messages. */
     dismissLeadNotice: (): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.DISMISS_LEAD_NOTICE),
+    /** Send a message held because its computer was removed or paired again. */
+    sendHeldLeadMessage: (id: string): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.SEND_HELD_LEAD_MESSAGE, id),
+    /** Discard a held message. */
+    discardHeldLeadMessage: (id: string): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.DISCARD_HELD_LEAD_MESSAGE, id),
     onLeadChanged: (callback: (state: DispatcherLeadState) => void): (() => void) => {
       const listener = (_event: Electron.IpcRendererEvent, state: DispatcherLeadState) => callback(state);
       ipcRenderer.on(IPC.DISPATCHER.LEAD_CHANGED, listener);

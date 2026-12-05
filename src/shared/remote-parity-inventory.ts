@@ -706,6 +706,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "dispatcher:follow-again": legacy,
   "dispatcher:queue-for-lead": legacy,
   "dispatcher:dismiss-lead-notice": {"kind":"host-only","reason":"Dismisses this desktop\u2019s outbox/local-news presentation notices and returns its refreshed lead view."},
+  "dispatcher:send-held-lead-message": {"kind":"host-only","reason":"Sends a message held since the lead\u2019s computer was removed or paired again; only a person in a window on this computer decides."},
+  "dispatcher:discard-held-lead-message": {"kind":"host-only","reason":"Discards a held message; only a person in a window on this computer decides."},
   "dispatcher:answer-remote-approval": {"kind":"remote","equivalent":{"command":"grant.answer"},"reason":"Existing human UI command on the target host."},
   "dispatcher:inspect-instructions": legacy,
   "dispatcher:inspect-skills": legacy,

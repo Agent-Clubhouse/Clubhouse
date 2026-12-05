@@ -7,6 +7,11 @@ import { createSettingsStore } from './settings-store';
 import { createRequestPauseDisplayReader, projectRequestPauseForDisplay, type RequestPauseDisplayReader } from './federation-pause-display';
 import { federationStatusChanged } from './dispatcher-federation-policy';
 import { appLog } from './log-service';
+import { bindCreatedRecords, recordActive } from './pairing-bindings';
+
+/** Requests and news are bound to the pairing they were admitted under; an ended pairing leaves them inactive, never erased. */
+export const federationRecordActive = (r: Pick<FederatedRequest, 'id' | 'machineId'>): boolean => recordActive('federation', `request:${r.id}`, [r.machineId.toLowerCase()]);
+const federationRecords = (file: FederationRequestFile | undefined): FederatedRequest[] => file ? [...file.requests, ...Object.values(file.news ?? {}), ...Object.values(file.pendingNews ?? {})] : [];
 
 export const LEGACY_DEPTH_PAUSE = 'The cross-machine causal depth limit was reached.';
 export const LEGACY_RATE_PAUSE = 'The controller link rate limit was reached.';
@@ -118,6 +123,10 @@ export function createFederationRequestStore(filename = 'dispatcher-federation-r
       const value = get();
       change(value);
       if (value.requests.length > FEDERATED_REQUEST_LIMITS.records || Buffer.byteLength(JSON.stringify(value, null, 2)) > 16 * 1024 * 1024) throw new Error('Federated request records are full.');
+      const known = new Set(federationRecords(committed).map((r) => `${r.id}\0${r.machineId.toLowerCase()}`));
+      // Fails closed: a record that cannot be bound to the current pairing is not saved.
+      bindCreatedRecords('federation', federationRecords(value).filter((r) => !known.has(`${r.id}\0${r.machineId.toLowerCase()}`))
+        .map((r) => ({ key: `request:${r.id}`, peers: [r.machineId.toLowerCase()] })));
       const pausesBefore = JSON.stringify([committed?.paused, committed?.pauseEpochs]);
       await store.save(value, { prepare: async () => {}, check: () => { if (!current()) throw new Error('Federation authorization changed.'); } });
       committed = structuredClone(value);
@@ -193,8 +202,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     const pauseDescriptor = Object.getOwnPropertyDescriptor(d.store, 'readPauseForDisplay');
     if (pauseDescriptor && 'value' in pauseDescriptor && typeof pauseDescriptor.value === 'function') displayPause = pauseDescriptor.value;
   } catch { /* telemetry-exempt: optional display support cannot break ordinary service construction. */ }
-  const current = (r: FederatedRequest) => !r.localRequestId && d.authorizedNews ? d.authorizedNews(r.machineId, r.epoch)
-    : d.authorized(r.machineId, r.direction === 'incoming' ? r.origin.agentId : r.targetId, r.epoch);
+  const current = (r: FederatedRequest) => federationRecordActive(r) && (!r.localRequestId && d.authorizedNews ? d.authorizedNews(r.machineId, r.epoch)
+    : d.authorized(r.machineId, r.direction === 'incoming' ? r.origin.agentId : r.targetId, r.epoch));
   const read = (id: string) => d.store.get().requests.find((r) => r.id === id);
   const replace = async (id: string, change: (r: FederatedRequest, file: FederationRequestFile) => void, guard?: () => boolean) => {
     await d.store.update((file) => {
@@ -274,7 +283,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       }
       const now = d.now();
       // Retain ids beyond transport retries and unseen notices, including notices from retired links.
-      file.requests = file.requests.filter((q) => q.id === r.retryOf || now < q.expiresAt + FINAL_REPORT_GRACE_MS || q.noticePending
+      // A request saved under a pairing that has since ended is kept as it is, never swept: it is the person's to review.
+      file.requests = file.requests.filter((q) => q.id === r.retryOf || !federationRecordActive(q) || now < q.expiresAt + FINAL_REPORT_GRACE_MS || q.noticePending
         || typeof q.localFinalReportTimeoutAt === 'number' && Number.isFinite(q.localFinalReportTimeoutAt) && now < q.localFinalReportTimeoutAt + FINAL_REPORT_GRACE_MS
         || current(q) && (!terminal(q.outcome) && (q.promptState === 'pending' || q.promptState === 'claimed')
           || q.replyPrompts?.some((p) => p.state === 'pending' || !terminal(q.outcome) && p.state === 'claimed')
@@ -470,7 +480,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         file.crossings[origin.machineId] = [...recent, d.now()];
         (file.news ??= {})[origin.machineId] = sample;
         // Only unresolved runtime admissions need a second dedup marker.
-        for (const [id, saved] of Object.entries(file.pendingNews ?? {})) if (saved.expiresAt <= d.now()) delete file.pendingNews![id];
+        // News saved under a pairing that has since ended is kept too; only current, expired markers go.
+        for (const [id, saved] of Object.entries(file.pendingNews ?? {})) if (saved.expiresAt <= d.now() && federationRecordActive(saved)) delete file.pendingNews![id];
         (file.pendingNews ??= {})[admissionId] = sample;
       }, () => current(sample));
       if (pressure) { d.recordLimit(); throw pressure; }

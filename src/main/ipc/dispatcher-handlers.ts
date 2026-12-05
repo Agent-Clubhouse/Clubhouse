@@ -23,7 +23,8 @@ import type { DispatcherTeaching } from '../../shared/dispatcher-teaching';
 import { readDispatcherTeaching } from '../services/dispatcher/dispatcher-teaching';
 import { answerFollowerApproval } from '../services/dispatcher-lead-approvals';
 import { chooseLead, followLeadAgain, getLeadState, onLeadChanged, takeBackFromLead } from '../services/dispatcher-federation-lead';
-import { dismissLeadOutboxNotice, leadOutboxState, onLeadOutboxChanged, queueForLead } from '../services/dispatcher-lead-outbox';
+import { discardHeldLeadMessage, dismissLeadOutboxNotice, leadOutboxState, onLeadOutboxChanged, queueForLead, sendHeldLeadMessage } from '../services/dispatcher-lead-outbox';
+import { humanRoleWindow } from '../services/human-role-window';
 import { dismissLocalNews, localNewsState, onLocalNewsChanged } from '../services/dispatcher-follower-news';
 import type { DispatcherLeadState } from '../../shared/dispatcher-lead';
 import type { AppUpdateMode } from '../../shared/app-update';
@@ -160,6 +161,17 @@ export function registerDispatcherHandlers(): void {
     dismissLocalNews();
     return leadView();
   });
+  // A held message (its computer was removed or paired again) is only a person's to send or discard, from this computer's own window.
+  ipcMain.handle(IPC.DISPATCHER.SEND_HELD_LEAD_MESSAGE, withValidatedArgs([stringArg({ maxLength: 200 })], async (event, id): Promise<DispatcherLeadState> => {
+    humanRoleWindow(event).current();
+    await sendHeldLeadMessage(id as string);
+    return leadView();
+  }));
+  ipcMain.handle(IPC.DISPATCHER.DISCARD_HELD_LEAD_MESSAGE, withValidatedArgs([stringArg({ maxLength: 200 })], async (event, id): Promise<DispatcherLeadState> => {
+    humanRoleWindow(event).current();
+    await discardHeldLeadMessage(id as string);
+    return leadView();
+  }));
   // On the lead (#3354): only a person's click in its chat reaches this. No tool, controller or message does.
   ipcMain.handle(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL, withValidatedArgs(
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 40 }), stringArg({ optional: true, maxLength: 64 }), stringArg({ optional: true, maxLength: 20 })],

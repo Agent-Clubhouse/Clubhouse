@@ -1,6 +1,7 @@
 /** Membership owns controller links. The pinned computer publishes its controller,
  * never its visible chat. Offline metadata is retained, but revocation wins on
  * every lookup, including attempts already waiting in durable delivery. */
+import { bindCreatedRecords, capturePairing, recordActive } from './pairing-bindings';
 import { DEFAULT_DISPATCHER_NAME, DISPATCHER_CONTROLLER_NAME } from '../../shared/dispatcher-name';
 import { cleanDispatcherName } from '../../shared/dispatcher-personality';
 import { formatAgentAddress } from '../../shared/agent-address';
@@ -59,6 +60,8 @@ export function remoteFederationController(machine: string): FederationControlle
   const peer = listPeers().find((p) => p.fingerprint.toLowerCase() === machine.toLowerCase() && p.role === 'member' && p.kind !== 'phone');
   const saved = controllers.get().controllers[machine.toLowerCase()];
   if (!peer || !saved || saved.pairingId !== peer.pairingId || (saved.ownPairingId ?? 'legacy') !== (ownPairing()?.id ?? 'legacy')) return undefined;
+  // A publication saved under a pairing that has since ended stays saved but does not act.
+  if (!recordActive('federation', `controller:${machine.toLowerCase()}`, [machine.toLowerCase()])) return undefined;
   return { ...saved, displayName: typeof saved.displayName === 'string' ? cleanDispatcherName(saved.displayName) || DEFAULT_DISPATCHER_NAME : undefined };
 
 }
@@ -147,18 +150,26 @@ export async function learnFederationController(machine: string, raw: unknown, p
     || (value.state !== undefined && !isPublishedDispatcherState(value.state))) return;
   const info = { agentId: value.agentId, name: value.name, ...(value.displayName !== undefined && { displayName: cleanDispatcherName(value.displayName) || DEFAULT_DISPATCHER_NAME }), enabled: value.enabled, ...(value.state && { state: value.state }),
     ownPairingId: selfPairing, ...(peer.pairingId && { pairingId: peer.pairingId }) };
-  if (JSON.stringify(remoteFederationController(machine)) === JSON.stringify(info)) return;
+  const known = remoteFederationController(machine);
+  if (JSON.stringify(known) === JSON.stringify(info)) return;
+  // The same publication, kept off because no current pairing could take it: saving it again would change nothing.
+  if (!known && !capturePairing(machine)() && JSON.stringify(controllers.get().controllers[machine.toLowerCase()]) === JSON.stringify(info)) return;
+  // The pairing with that computer as the publication arrived: it is bound to this one only.
+  const receivedUnder = capturePairing(machine);
   const stale = new Error('Controller publication belongs to an earlier network pairing or service.');
   try {
-    await controllers.update((file) => {
-      const members = new Set(listPeers().filter((p) => p.role === 'member' && p.kind !== 'phone').map((p) => p.fingerprint.toLowerCase()));
-      return { controllers: { ...Object.fromEntries(Object.entries(file.controllers).filter(([id]) => members.has(id))), [machine.toLowerCase()]: info } };
-    }, { prepare: async () => {}, check: () => { if (!current()) throw stale; } });
+    await controllers.update((file) => (
+      // Publications from computers no longer paired are kept, inactive, never erased here.
+      { controllers: { ...file.controllers, [machine.toLowerCase()]: info } }
+    ), { prepare: async () => {}, check: () => { if (!current() || !receivedUnder()) throw stale; } });
   } catch (err) {
     if (err === stale) return;
     throw err;
   }
-  if (!current()) return;
+  // Only once the publication is saved is it bound, to the pairing it arrived under; nothing is awaited in between.
+  // Until then, or if that pairing ended meanwhile, it stays saved and inactive.
+  if (!current() || !receivedUnder()) return;
+  bindCreatedRecords('federation', [{ key: `controller:${machine.toLowerCase()}`, peers: [machine.toLowerCase()] }]);
   for (const listener of listeners) listener();
 }
 

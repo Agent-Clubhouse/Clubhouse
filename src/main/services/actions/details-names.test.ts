@@ -18,6 +18,9 @@ import { readActionCard } from '../remote-details-cards';
 import { card } from '../remote-details-presentation';
 import { remoteFederationController } from '../dispatcher-federation';
 import { resetAllSettingsStoresForTests } from '../settings-store';
+import { configurePairingBindings, _resetPairingBindingsForTesting } from '../pairing-bindings';
+import { freshSavedPairing } from '../annex-pairing-incarnation';
+import type { AnnexPeer } from '../../../shared/types';
 let root: string;
 async function snapshot() {
   const out: Record<string, { bytes: string; mtimeMs: number; ino: number }> = {};
@@ -26,11 +29,15 @@ async function snapshot() {
 }
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-actions-cold-names-')); vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests();
+  // Desk is saved and pinned, as a paired computer is; the ledger is only read here.
+  const desk = freshSavedPairing({ fingerprint: m.machine, role: 'member', kind: 'desktop', pairingId: 'pair', alias: 'Desk', publicKey: 'k', pairedAt: '', tlsCertificateFingerprint: 't' } as AnnexPeer);
+  _resetPairingBindingsForTesting();
+  configurePairingBindings({ peer: (fp) => fp === m.machine.toLowerCase() ? desk : undefined, approved: () => true, self: () => undefined, file: () => path.join(root, 'pairing-bindings.json') });
   m.local.clear(); m.local.set('selected', 'Selected'); m.groups.clear(); m.groups.set('group', { name: 'Retained Group' });
   m.satellite = { alias: 'Desk', state: 'connected', snapshot: { machine: { fingerprint: m.machine, name: 'Desk' }, agents: { p: [{ id: 'remote-agent', kind: 'durable', projectId: 'p', name: 'Retained Remote' }] }, quickAgents: {} } };
   m.actions = [{ id: 'own', name: 'Reminder', owner: { kind: 'agent', agentId: 'selected' }, enabled: false, createdAt: 1, updatedAt: 1, overlap: 'skip', trigger: { kind: 'once', at: 1000 }, steps: [{ kind: 'message', agentId: 'selected', text: 'PRIVATE_LOCAL_PROMPT' }, { kind: 'message', agentId: `remote-agent@${m.machine}`, text: 'PRIVATE_REMOTE_PROMPT' }] }];
 });
-afterEach(async () => { resetAllSettingsStoresForTests(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { _resetPairingBindingsForTesting(); resetAllSettingsStoresForTests(); await fs.rm(root, { recursive: true, force: true }); });
 it.each(['cold-federation', 'cold-membership', 'warm'] as const)('preserves real federation/membership files and stale temp artifacts while resolving selected cached names: %s', async (mode) => {
   const valid = JSON.stringify({ controllers: { [m.machine]: { agentId: 'controller-other', name: 'Dispatcher controller', enabled: true, pairingId: 'pair' } } });
   await fs.writeFile(path.join(root, 'dispatcher-federation.json'), mode === 'cold-federation' ? 'broken federation' : valid);

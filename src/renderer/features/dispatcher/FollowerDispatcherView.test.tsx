@@ -117,6 +117,19 @@ describe('the follower’s Dispatcher pane (#3352, #3353)', () => {
     expect(outboxLines({ ...OUTBOX, failed: 'Refused.' }, 'Laptop')).toEqual({ waiting: null, problem: 'Refused.' });
   });
 
+  it('shows messages held since the lead’s computer was paired again, with Send and Discard', async () => {
+    window.clubhouse.dispatcher.sendHeldLeadMessage = vi.fn(async () => { throw new Error('That computer is not paired now.'); });
+    window.clubhouse.dispatcher.discardHeldLeadMessage = vi.fn(async () => useLeadStore.getState().state!);
+    render(<FollowerDispatcherView lead={lead({}, { outbox: { ...OUTBOX, held: [{ id: 'h1', machine: 'laptop', text: 'Old words', queuedAt: '2026-11-13T09:00:00.000Z' }] } })} localChatId="local-chat" localName="Rex" />);
+    expect(screen.getByTestId('follower-held').textContent).toContain('kept here and not sent');
+    expect(screen.getByTestId('follower-held-message').textContent).toContain('Old words');
+    fireEvent.click(screen.getByTestId('follower-held-send'));
+    await waitFor(() => expect(window.clubhouse.dispatcher.sendHeldLeadMessage).toHaveBeenCalledWith('h1'));
+    await waitFor(() => expect(screen.getByText(/Couldn’t send it/)).toBeTruthy());
+    fireEvent.click(screen.getByTestId('follower-held-discard'));
+    await waitFor(() => expect(window.clubhouse.dispatcher.discardHeldLeadMessage).toHaveBeenCalledWith('h1'));
+  });
+
   it('says when news stayed in this computer’s chat, and that a question there needs Take back', async () => {
     render(<FollowerDispatcherView lead={lead({}, { localNews: { count: 1, needsUser: true } })} localChatId="local-chat" localName="Rex" />);
     expect(screen.getByTestId('follower-local-news').textContent).toContain('An update from this computer’s Dispatcher is in its own chat, because the lead couldn’t take it. One needs your answer');

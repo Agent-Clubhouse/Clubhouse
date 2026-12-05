@@ -121,7 +121,16 @@ export interface LeadOutboxState {
   expired: number;
   /** Why the last waiting message couldn't be delivered, when the lead refused it. */
   failed: string | null;
+  /**
+   * Messages written before the computer they were for was removed or paired
+   * again: kept here, unsent, until the person sends or discards each one.
+   */
+  held?: LeadOutboxHeld[];
 }
+
+export interface LeadOutboxHeld { id: string; machine: string; text: string; queuedAt: string }
+/** At most this many held messages are listed. */
+export const LEAD_OUTBOX_HELD_SHOWN = 20;
 
 /** How long a message waits for an offline lead before it's dropped. */
 export const LEAD_OUTBOX_EXPIRY_MS = 24 * 60 * 60 * 1000;

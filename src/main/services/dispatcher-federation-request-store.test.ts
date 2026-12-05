@@ -8,7 +8,10 @@ vi.mock('electron', () => ({ app: { getPath: () => fixture.dir, isPackaged: fals
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
 import { appLog } from './log-service';
-import { createFederatedRequests, createFederationRequestStore } from './dispatcher-federation-requests';
+import { createFederatedRequests, createFederationRequestStore, federationRecordActive } from './dispatcher-federation-requests';
+import type { AnnexPeer } from '../../shared/types';
+import { freshSavedPairing } from './annex-pairing-incarnation';
+import { _resetPairingBindingsForTesting, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 beforeEach(() => { vi.clearAllMocks(); fixture.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'federation-request-store-')); });
 afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(fixture.dir); });
 describe('durable federation request records', () => {
@@ -117,5 +120,54 @@ describe('durable federation request records', () => {
     expect(() => store.get()).toThrow('unreadable');
     await expect(store.update(() => {})).rejects.toThrow('unreadable');
     expect(fs.readFileSync(path.join(fixture.dir, 'dispatcher-federation-requests.json'), 'utf8')).toBe(raw);
+  });
+});
+
+describe('federation requests admitted under a pairing that has since ended', () => {
+  afterEach(() => { _resetPairingBindingsForTesting(); });
+  it('stay saved but are not sent again, and are bound only when admitted', async () => {
+    const make = () => freshSavedPairing({ fingerprint: 'REMOTE', publicKey: 'k', alias: 'Remote', pairedAt: '2026-12-01T00:00:00.000Z', role: 'member', kind: 'desktop', tlsCertificateFingerprint: 't' } as AnnexPeer);
+    let peer = make();
+    configurePairingBindings({ peer: (fp) => fp === 'remote' ? peer : undefined, approved: () => true, self: () => 'here', file: () => undefined });
+    const store = createFederationRequestStore();
+    let fail = true;
+    const send = vi.fn(async () => { if (fail) throw new Error('offline'); return { deliveryId: 'later' }; });
+    const api = createFederatedRequests({ store, now: () => 1_000_000, self: () => ({ machineId: 'here', machineName: 'here', agentId: 'controller', agentName: 'Dispatcher' }),
+      authorized: () => true, epoch: () => ({ sender: 'pair-a', receiver: 'pair-b' }), send, delivery: () => undefined, createLocal: vi.fn(), present: vi.fn(), record: vi.fn(), recordLimit: vi.fn(), fault: vi.fn() });
+    const request = await api.offer('controller', 'remote', 'receiver', 'local-request', 'Inspect the project.');
+    expect(federationRecordActive(request)).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    const next = make(); retireEndedPairings([peer], [next]); peer = next;
+    fail = false;
+    await api.reconcile();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(federationRecordActive(request)).toBe(false);
+    expect(createFederationRequestStore().get().requests.map((r) => r.id)).toEqual([request.id]);
+  });
+
+  it('survive expiry and a later unrelated admission, with their news', async () => {
+    const make = (fp: string) => freshSavedPairing({ fingerprint: fp.toUpperCase(), publicKey: 'k', alias: fp, pairedAt: '2026-12-01T00:00:00.000Z', role: 'member', kind: 'desktop', tlsCertificateFingerprint: 't' } as AnnexPeer);
+    let remote = make('remote');
+    const other = make('other');
+    configurePairingBindings({ peer: (fp) => fp === 'remote' ? remote : fp === 'other' ? other : undefined, approved: () => true, self: () => 'here', file: () => undefined });
+    const store = createFederationRequestStore();
+    let now = 1_000_000;
+    const api = createFederatedRequests({ store, now: () => now, self: () => ({ machineId: 'here', machineName: 'here', agentId: 'controller', agentName: 'Dispatcher' }),
+      authorized: () => true, authorizedNews: () => true, epoch: () => ({ sender: 'pair-a', receiver: 'pair-b' }), send: vi.fn(async () => ({ deliveryId: 'sent' })), delivery: () => undefined,
+      createLocal: vi.fn(), present: vi.fn(), record: vi.fn(), recordLimit: vi.fn(), fault: vi.fn() });
+    const request = await api.offer('controller', 'remote', 'receiver', 'local-request', 'Inspect the project.');
+    const origin = (machineId: string) => ({ machineId, machineName: machineId, agentId: 'their-controller', agentName: 'Dispatcher' });
+    const news = await api.news(origin('remote'), 'controller', { rootId: 'remote-news', depth: 1 }, {});
+    const pendingIds = () => Object.values(createFederationRequestStore().get().pendingNews ?? {}).map((r) => r.id);
+    expect(pendingIds()).toContain(news.id);
+    // The pairing with "remote" ends; long after everything would have expired, unrelated work is admitted.
+    const next = make('remote'); retireEndedPairings([remote], [next]); remote = next;
+    now += 30 * 24 * 60 * 60_000;
+    await api.offer('controller', 'other', 'receiver', 'other-request', 'Something else.');
+    await api.news(origin('other'), 'controller', { rootId: 'other-news', depth: 1 }, {});
+    const saved = createFederationRequestStore().get();
+    expect(saved.requests.map((r) => r.id)).toContain(request.id);
+    expect(pendingIds()).toContain(news.id);
+    expect(federationRecordActive(request)).toBe(false);
   });
 });

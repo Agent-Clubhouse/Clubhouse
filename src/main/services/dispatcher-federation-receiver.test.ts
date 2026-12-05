@@ -67,6 +67,11 @@ import { updateAgentGrantChanges } from './agent-grants-store';
 import { setMcpCaller } from './clubhouse-mcp/mcp-call-gate';
 import { setDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { deliverToChat } from './dispatcher/dispatcher-channel';
+import { configurePairingBindings, _resetPairingBindingsForTesting } from './pairing-bindings';
+import { freshSavedPairing } from './annex-pairing-incarnation';
+import type { AnnexPeer } from '../../shared/types';
+// The peer is saved and pinned, as a paired computer is: work bound to an unknown pairing stays off.
+const pairedPeer = freshSavedPairing({ fingerprint: PEER, alias: 'Laptop', role: 'member', kind: 'desktop', publicKey: 'k', pairedAt: '', tlsCertificateFingerprint: 't' } as AnnexPeer);
 let stopRequests = () => {};
 let stop = () => {};
 let stopSource = () => {};
@@ -80,6 +85,11 @@ beforeEach(async () => {
   fs.rmSync(path.join(state.base, 'dispatcher-federation-requests.json'), { force: true });
   fs.rmSync(path.join(state.base, '.clubhouse-dev', 'dispatcher-requests.json'), { force: true });
   forgetHookTurn('controller');
+  _resetPairingBindingsForTesting();
+  configurePairingBindings({
+    peer: (fingerprint) => fingerprint === PEER.toLowerCase() ? pairedPeer : undefined, approved: () => true,
+    self: () => SELF.toLowerCase(), file: () => path.join(state.base, 'pairing-bindings.json'),
+  });
   state.runtime = 'chat';
   state.running = false; state.enabled = true; state.busy = false; state.inputState = undefined; state.pendingWork = false; state.pairing = 'peer-pairing';
   state.config.mockResolvedValue({ id: 'controller', name: 'Dispatcher', orchestrator: 'claude-code', model: 'fake' });
@@ -97,7 +107,7 @@ beforeEach(async () => {
     authorizeQueuedCall: async () => ({ allowed: true }),
   });
 });
-afterEach(() => { stopRequests(); stop(); stopSource(); vi.clearAllMocks(); });
+afterEach(() => { stopRequests(); stop(); stopSource(); vi.clearAllMocks(); _resetPairingBindingsForTesting(); });
 afterAll(() => { removeTestTempDirSync(state.base); });
 describe('production sleeping-controller delivery (#3345)', () => {
   it.each(['send_message', 'send_file'])('admits a network member project agent directly through %s with its true origin', async (tool) => {
