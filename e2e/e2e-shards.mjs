@@ -61,7 +61,6 @@ export const E2E_SHARDS = {
     'plugin-multifile.spec.ts',
     'popout-window.spec.ts',
     'smoke-settings-persistence.spec.ts',
-    'terminal-e2e.spec.ts',
   ],
 };
 

@@ -38,7 +38,6 @@ export const CLASSIC_SHARDS = {
     'canvas-create.spec.ts',
     'mermaid-preview.spec.ts',
     'terminal.spec.ts',
-    'terminal-e2e.spec.ts',
   ],
 };
 

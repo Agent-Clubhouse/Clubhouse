@@ -113,9 +113,12 @@ test.describe('Terminal Plugin Tab', () => {
     await navigateToTerminal();
     const title = await getTitleBarText(window);
     expect(title).toContain('Terminal');
+    const terminalTab = window.getByTestId(TERMINAL_TAB);
+    // Both layouts mark the active tab with data-active="true"; on the new
+    // layout the active tab always stays in the title bar's row, never in More.
+    await expect(terminalTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
     if (await isNewLayout(window)) {
-      // The active tab always stays in the title bar's row, never in More.
-      await expect(window.getByTestId(TERMINAL_TAB)).toHaveAttribute('aria-selected', 'true');
+      await expect(terminalTab).toHaveAttribute('aria-selected', 'true');
     }
   });
 });
@@ -225,6 +228,63 @@ test.describe('Terminal Command Execution', () => {
 // ---------------------------------------------------------------------------
 
 test.describe('Terminal Resize', () => {
+  test('terminal survives Electron BrowserWindow resize and restore', async () => {
+    await navigateToTerminal();
+
+    const status = window.locator('[data-testid="terminal-status"]');
+    await expect(status).toContainText('Running', { timeout: 15_000 });
+
+    const shellTerminal = window.locator('[data-testid="shell-terminal"]');
+    const xtermElement = shellTerminal.locator('.xterm');
+    await expect(xtermElement).toBeVisible({ timeout: 5_000 });
+
+    const getMainWindowSize = () => electronApp.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(
+        (w) => !w.webContents.getURL().startsWith('devtools://'),
+      );
+      if (!win) throw new Error('Main BrowserWindow not found');
+      const [width, height] = win.getSize();
+      return { width, height };
+    });
+
+    const setMainWindowSize = (size: { width: number; height: number }) =>
+      electronApp.evaluate(({ BrowserWindow }, nextSize) => {
+        const win = BrowserWindow.getAllWindows().find(
+          (w) => !w.webContents.getURL().startsWith('devtools://'),
+        );
+        if (win) {
+          win.setSize(nextSize.width, nextSize.height);
+        }
+      }, size);
+
+    const origSize = await getMainWindowSize();
+    const origInnerWidth = await window.evaluate(() => globalThis.innerWidth);
+    const targetSize = {
+      width: Math.max(900, origSize.width - 200),
+      height: Math.max(600, origSize.height - 100),
+    };
+
+    try {
+      await setMainWindowSize(targetSize);
+      if (targetSize.width < origSize.width) {
+        await expect.poll(() => window.evaluate(() => globalThis.innerWidth), { timeout: 5_000 })
+          .toBeLessThan(origInnerWidth);
+      }
+
+      await expect(xtermElement).toBeVisible({ timeout: 5_000 });
+      await expect(status).toContainText('Running', { timeout: 5_000 });
+    } finally {
+      await setMainWindowSize(origSize);
+    }
+
+    if (targetSize.width < origSize.width) {
+      await expect.poll(() => window.evaluate(() => globalThis.innerWidth), { timeout: 5_000 })
+        .toBeGreaterThanOrEqual(origInnerWidth - 4);
+    }
+    await expect(xtermElement).toBeVisible({ timeout: 5_000 });
+    await expect(status).toContainText('Running', { timeout: 5_000 });
+  });
+
   test('resizing the window does not crash the terminal', async () => {
     await navigateToTerminal();
 
@@ -351,9 +411,10 @@ test.describe('Terminal Restart and Cleanup', () => {
     // The terminal should still be running (session persists)
     await expect(status).toContainText('Running', { timeout: 10_000 });
 
-    // Shell terminal should be visible after reconnect
+    // Shell terminal and xterm widget should be visible after reconnect
     const shellTerminalAfter = window.locator('[data-testid="shell-terminal"]');
     await expect(shellTerminalAfter).toBeVisible({ timeout: 10_000 });
+    await expect(shellTerminalAfter.locator('.xterm')).toBeVisible({ timeout: 10_000 });
   });
 
   test('terminal main panel is hidden when switching to agents tab', async () => {
@@ -371,7 +432,16 @@ test.describe('Terminal Restart and Cleanup', () => {
     );
 
     // Terminal main panel should no longer be visible
-    await expect(mainPanel).not.toBeVisible({ timeout: 5_000 });
+    await expect(mainPanel).toBeHidden({ timeout: 5_000 });
+
+    if (await isNewLayout(window)) {
+      // An inactive tab may move into the More menu, where it has no test id
+      // until the menu opens, so check Agents took over and Terminal is not selected.
+      await expect(window.getByTestId('explorer-tab-agents')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 });
+      await expect(window.locator(`[data-testid="${TERMINAL_TAB}"][aria-selected="true"]`)).toHaveCount(0);
+    } else {
+      await expect(window.getByTestId(TERMINAL_TAB)).toHaveAttribute('data-active', 'false', { timeout: 5_000 });
+    }
   });
 });
 
