@@ -9,6 +9,7 @@ const W = vi.hoisted(() => ({
   samples: [] as unknown[][],
   cooldowns: [] as unknown[][],
   logs: [] as unknown[],
+  history: [] as Array<[string, Array<{ name: string; usedPercent?: number }>]>,
   registrations: new Map<string, { projectPath: string; orchestrator: string }>(),
 }));
 
@@ -28,6 +29,7 @@ vi.mock('../orchestrators', () => ({
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => W.registrations.get(id) } }));
 vi.mock('./agent-runtime/chat-event-bus', () => ({ onChatEvent: (listener: (event: unknown) => void) => { W.chat = listener; return () => { W.chat = null; }; } }));
 vi.mock('./log-service', () => ({ appLog: (...args: unknown[]) => { W.logs.push(args); } }));
+vi.mock('./quota-history', () => ({ recordQuotaHistory: (provider: string, windows: Array<{ name: string; usedPercent?: number }>) => { W.history.push([provider, windows.map((w) => ({ ...w }))]); } }));
 vi.mock('../telemetry/feature-events', () => ({
   helperQuotaRead: (...args: unknown[]) => { W.telemetry.push(args); },
   helperAutoCooldown: (...args: unknown[]) => { W.cooldowns.push(args); },
@@ -55,6 +57,7 @@ beforeEach(() => {
   W.samples = [];
   W.cooldowns = [];
   W.logs = [];
+  W.history = [];
   W.registrations = new Map();
   _resetProviderQuotaForTesting();
 });
@@ -682,4 +685,17 @@ describe('Antigravity quota failures and samples (#4769)', () => {
     });
     expect(W.telemetry.at(-1)).toEqual(['antigravity-cli', 'known', true]);
   });
+});
+
+it('keeps each read and each session report for the burn-rate projection (#4788)', async () => {
+  watchSessionQuota();
+  W.registrations.set('c-1', { projectPath: '/p', orchestrator: 'claude-code' });
+  W.read = async () => reading(10);
+  await readProviderQuota('claude-code');
+  W.chat!({ type: 'usage', agentId: 'c-1', data: { scope: 'session', limits: [{ window: 'week', utilization: 0.12 }] } });
+  expect(W.history.map(([provider, windows]) => [provider, windows.map((w) => w.usedPercent)])).toEqual([['claude-code', [10]], ['claude-code', [12]]]);
+  W.history = [];
+  W.read = async () => { throw new Error('offline'); };
+  await forceProviderQuota('claude-code');
+  expect(W.history).toEqual([]);
 });

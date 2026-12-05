@@ -109,6 +109,8 @@ vi.mock('../services/sound-service', () => ({
 
 const readHelperRouting = vi.hoisted(() => vi.fn(async () => ({ revision: 'r0.0' })));
 vi.mock('../services/helper-routing', () => ({ readHelperRouting, updateHelperPresets: vi.fn(), HelperRoutingError: class extends Error {} }));
+const readUsageSummary = vi.hoisted(() => vi.fn(async () => ({})));
+vi.mock('../services/usage-summary', () => ({ readUsageSummary }));
 
 vi.mock('../services/log-service', () => ({
   appLog: vi.fn(),
@@ -1142,6 +1144,25 @@ describe('app-handlers', () => {
     ])('refuses %s, and reads nothing', (_name, arg) => {
       expect(() => handleHandlers.get(IPC.APP.GET_HELPER_ROUTING)!({}, arg)).toThrow(/arg1 must be/);
       expect(readHelperRouting).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('GET_USAGE_SUMMARY (#4788)', () => {
+    it('reads from what is cached, or asks each CLI again with { refreshQuota: true }', async () => {
+      await handleHandlers.get(IPC.APP.GET_USAGE_SUMMARY)!({}, 7);
+      expect(readUsageSummary).toHaveBeenLastCalledWith(7, undefined);
+      await handleHandlers.get(IPC.APP.GET_USAGE_SUMMARY)!({}, 1, { refreshQuota: true });
+      expect(readUsageSummary).toHaveBeenLastCalledWith(1, { refreshQuota: true });
+    });
+
+    it.each<[string, unknown]>([
+      ['refreshQuota false', { refreshQuota: false }],
+      ['a key it does not take', { refreshQuota: true, dir: '/x' }],
+      ['a boolean', true],
+    ])('refuses %s, and reads nothing', (_name, arg) => {
+      readUsageSummary.mockClear();
+      expect(() => handleHandlers.get(IPC.APP.GET_USAGE_SUMMARY)!({}, 1, arg)).toThrow(/arg2 must be/);
+      expect(readUsageSummary).not.toHaveBeenCalled();
     });
   });
 

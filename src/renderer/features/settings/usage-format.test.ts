@@ -1,35 +1,56 @@
 import { describe, expect, it } from 'vitest';
-import type { QuotaView } from '../../../shared/helper-routing';
+import type { QuotaBar } from '../../../shared/quota-pace';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
-import { quotaText, roleName, usageText } from './usage-format';
+import { asOfText, projectionText, resetText, roleName, usageText, usedFill, usedText } from './usage-format';
 
 const totals = (over: Partial<UsageRollupTotals>): UsageRollupTotals => ({
   turns: 2, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 100, missing: {}, sources: {},
   input: 1_200_000, cachedInput: 1_100_000, cacheWrite: null, output: 40_000, reasoning: null, ...over,
 });
 
-describe('quotaText', () => {
-  const view = (over: Partial<QuotaView>): QuotaView => ({ state: 'known', source: 'cli_query', asOf: '2026-11-24T10:00:00Z', limitingWindow: 'weekly', weekly: { usedPercent: 61.6, resetsAt: null }, ...over });
+const NOW = Date.parse('2026-12-05T12:00:00.000Z');
+const bar = (over: Partial<QuotaBar>): QuotaBar => ({ key: 'weekly', label: 'Weekly', limitName: 'weekly limit', windowMs: null, usedPercent: 61.6, resetsAt: null, ...over });
 
-  it('shows the limiting window as the provider reported it', () => {
-    expect(quotaText('reader', view({}))).toBe('62% of the weekly limit used');
-    expect(quotaText('reader', view({ limitingWindow: 'fiveHour', fiveHour: { usedPercent: 10, resetsAt: null, limitReached: true } }))).toBe('Limit reached');
+describe('plan limit text', () => {
+  it('reads every window as percent used', () => {
+    expect(usedText(bar({}), NOW)).toBe('62% used');
+    expect(usedText(bar({ usedPercent: 0 }), NOW)).toBe('0% used');
+    expect(usedText(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe('Limit reached');
+    expect(usedFill(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe(100);
   });
 
-  it('shows every generic bucket with its group, window, remaining percentage and reset', () => {
-    const text = quotaText('reader', view({ buckets: [
-      { group: 'Gemini Models', bucket: 'Gemini limit', window: 'weekly', usedPercent: 4, resetsAt: '2027-01-20T08:00:00.000Z' },
-      { group: 'Other Models', bucket: 'Other limit', window: 'daily', usedPercent: 25, resetsAt: null },
-    ] }));
-    expect(text).toContain('Gemini Models: Gemini limit (weekly), 96% remaining, resets ');
-    expect(text).toContain('Other Models: Other limit (daily), 75% remaining');
+  it('says unknown, never a percentage, when there is none or the window has reset since', () => {
+    expect(usedText(bar({ usedPercent: null }), NOW)).toBe('unknown');
+    const past = bar({ resetsAt: new Date(NOW - 1).toISOString() });
+    expect(usedText(past, NOW)).toBe('unknown');
+    expect(resetText(past, NOW)).toBe('Reset since this reading');
   });
 
-  it('says unknown, never a percentage, when the provider can’t say', () => {
-    expect(quotaText('unknown', view({}))).toBe('unknown');
-    expect(quotaText('reader', undefined)).toBe('unknown');
-    expect(quotaText('reader', view({ state: 'unknown', unknownReason: 'read_failed' }))).toBe('unknown');
-    expect(quotaText('reader', view({ weekly: { usedPercent: null, resetsAt: null } }))).toBe('unknown');
+  it('names the reset’s day and time, and the date when it is more than a week off', () => {
+    const soon = new Date(NOW + 2 * 86_400_000);
+    expect(resetText(bar({ resetsAt: soon.toISOString() }), NOW)).toBe(`Resets ${soon.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`);
+    const far = new Date(NOW + 20 * 86_400_000);
+    expect(resetText(bar({ resetsAt: far.toISOString() }), NOW)).toBe(`Resets ${far.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`);
+    expect(resetText(bar({}), NOW)).toBeUndefined();
+    expect(resetText(bar({ resetsAt: 'soon' }), NOW)).toBeUndefined();
+  });
+
+  it('says how old a reading is', () => {
+    const at = (ms: number) => asOfText(new Date(NOW - ms).toISOString(), NOW);
+    expect(at(-5_000)).toBe('as of just now');
+    expect(at(2 * 60_000 + 30_000)).toBe('as of 2m ago');
+    expect(at(3 * 3_600_000)).toBe('as of 3h ago');
+    expect(at(3 * 86_400_000)).toBe('as of 3d ago');
+    expect(asOfText(null, NOW)).toBeUndefined();
+  });
+
+  it('words a projection by its lookback and outcome', () => {
+    expect(projectionText(bar({}), { lookback: '2h', outcome: 'runs_out', earlyMs: 47 * 3_600_000 })).toBe('At the last 2 hours’ rate, weekly limit reached ~2 days early');
+    expect(projectionText(bar({}), { lookback: '24h', outcome: 'left', leftPercent: 20 })).toBe('At the last 24 hours’ rate, ~20% left at reset');
+    const early = (earlyMs: number) => projectionText(bar({ limitName: '5-hour limit' }), { lookback: '2h', outcome: 'runs_out', earlyMs });
+    expect(early(30 * 3_600_000)).toBe('At the last 2 hours’ rate, 5-hour limit reached ~30 hours early');
+    expect(early(44 * 60_000)).toBe('At the last 2 hours’ rate, 5-hour limit reached ~45 minutes early');
+    expect(early(60_000)).toBe('At the last 2 hours’ rate, 5-hour limit reached about when it resets');
   });
 });
 

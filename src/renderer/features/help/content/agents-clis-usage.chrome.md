@@ -32,6 +32,9 @@ Clubhouse checks each CLI's version when chat starts. A CLI older than chat supp
 **Settings > Usage** shows plan limits as each CLI reports them, and the tokens your agents used. It reads files on this computer only and spends no tokens.
 
 - **Plan limits** shows each plan's limits for Claude Code, Codex CLI and newer Antigravity CLIs (via the free `agy usage --json` command). Older Antigravity CLIs show unknown. Clubhouse can't read the plan for Copilot CLI.
+  - Each limit is a bar filled to the percent used, with when it resets underneath. The tick on a bar is even pace: the share of the window already gone. Fill past the tick means you're using the limit faster than that.
+  - The page opens with the limits it last showed, marked with their age, and asks each CLI again.
+  - With enough recent readings, a line says where the last 2 hours' or 24 hours' rate leads, such as "weekly limit reached ~2 days early" or "~20% left at reset".
 - **Tokens used** covers **Today** or the **Last 7 days**.
 - **By role** splits that between the Dispatcher, orchestrators, helpers, quick agents and other agents.
 

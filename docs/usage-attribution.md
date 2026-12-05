@@ -58,10 +58,29 @@ the same totals inside the app, for today or the last 7 days (UTC). The main
 process reads them from the local log through the same aggregator
 (`src/main/services/usage-summary.ts`).
 
-- **Plan limits.** One row per provider descriptor. A provider whose
-  descriptor says `quota: 'reader'` shows its token-free reading, such as
-  "62% of the weekly limit used". Every other provider, and any reading that
-  failed or is unknown, shows "unknown", never a percentage.
+- **Plan limits.** One row per provider descriptor, with providers whose
+  limits can't be read (GitHub Copilot) last. A provider whose descriptor says
+  `quota: 'reader'` shows one bar per window of its token-free reading:
+  "62% used", and "Resets <day and time>". Antigravity's model groups are
+  named once over their windows. Every other provider, and a limit never read,
+  shows "unknown", never a percentage.
+  - **Pace.** A tick marks the share of the window already gone, where used
+    would be at an even pace. Only a window whose length and reset are known
+    has one (`src/shared/quota-pace.ts`).
+  - **On opening.** The page shows the limits it last showed, with their age
+    ("as of 2m ago"), and asks each CLI again. A read that fails keeps them. A
+    login that reports no plan limits clears them. This cache is in the
+    window's local storage: window names, percentages and times.
+  - **Projection.** From the readings of the last 2 hours and the last 24
+    hours, one line each: how early the limit is reached at that rate, or how
+    much is left at reset. A lookback needs at least 3 readings of the same
+    window, spanning 30 minutes (2 hours) or 6 hours (24 hours), the newest no
+    older than 30 minutes. Otherwise the page says nothing.
+  - **Readings kept.** `usage-quota-history.json` in the app's data folder
+    holds time, percent used and reset time per provider and window, for 25
+    hours. It is written when a limit read finishes or a chat session reports
+    limits; there is no timer. It doesn't depend on Logging and is never
+    exported.
 - **Tokens used.** One row per provider. A row has turns, input (with
   cached), output and reasoning. A figure no turn reported reads "unknown".
   A provider with no lines reads "No usage logged".
