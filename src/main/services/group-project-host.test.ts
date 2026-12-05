@@ -37,6 +37,7 @@ import { GroupProjectHostError, groupProjectHost } from './group-project-host';
 import type { GroupProjectChange } from '../../shared/group-project-types';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { onAppEvent } from './app-event-bus';
+import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 
 const dataDir = () => path.join(fixture.home, '.clubhouse-dev', 'group-projects');
 const hostFile = (id: string) => path.join(dataDir(), id, 'host.json');
@@ -53,6 +54,9 @@ async function restart(): Promise<void> {
   groupProjectHost._resetForTesting();
 }
 
+// Fixture peers stand in for paired computers without a saved peer file: answer each as a saved, pinned pairing.
+beforeEach(() => seedPairedPeers());
+afterEach(() => clearPairedPeers());
 beforeEach(async () => {
   const cache = path.join(process.cwd(), 'node_modules', '.cache');
   await fsp.mkdir(cache, { recursive: true });

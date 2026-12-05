@@ -7,6 +7,7 @@
  */
 import { AsyncLocalStorage } from 'async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { seedPairedPeers } from '../../../test/paired-peers-fixture';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import {
@@ -155,6 +156,8 @@ async function load(m: Machine): Promise<void> {
   m.grants = await import('./grant-requests');
   m.host.groupProjectHost.setNetworkLink(linkFor(m));
   m.remote.groupProjectRemoteCreate.setLink(createLinkFor(m));
+  // These machines stand in for paired computers without a saved peer file: answer each as a saved, pinned pairing.
+  await seedPairedPeers(() => m.fp);
   const membership = m.membership;
   m.remote.groupProjectRemoteCreate.setHostDeps({
     approvalPlace: () => (m.dispatcherOn ? { agentId: 'dispatcher', agentName: 'Dispatcher', projectPath: '/dispatcher' } : null),
