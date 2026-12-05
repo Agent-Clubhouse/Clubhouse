@@ -159,6 +159,8 @@ export interface SpawnAgentParams extends ExecutionPolicy {
    * than open a terminal where it could stop at a prompt.
    */
   headless?: boolean;
+  /** Main-owned declaration for independent quick work; a helper's parent always requires Clubhouse tools. */
+  requiresClubhouseTools?: boolean;
   /** CLI agent name to load (e.g. --agent k8s-assistant) */
   agentFile?: string;
   /** Source directory for agent file (e.g. --source ~/.copilot/agents/) */
@@ -960,7 +962,10 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         systemPrompt: params.systemPrompt,
         allowedTools,
         agentId: params.agentId,
-        noSessionPersistence: true,
+        noSessionPersistence: provider.getCapabilities().headlessSessionPersistence !== 'native-only',
+        ...(provider.getCapabilities().headlessClubhouseTools === false && {
+          requiresClubhouseTools: params.requiresClubhouseTools !== false || !!params.parentAgentId || !!durableConfig?.parentAgentId,
+        }),
         freeAgentMode: params.freeAgentMode,
         // A headless run can't ask, so it runs on its own: below Full access at
         // Auto, where a check decides, never skipping every prompt (#2761).
@@ -977,11 +982,11 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         // Plugin-enabled lookup is treated as always-true: plugins live renderer-side,
         // main has no real-time view. Binary-on-PATH check still catches the common case.
         let { binary: headlessBin, args: headlessArgs } = headlessResult;
-        // The Clubhouse MCP always runs, so a headless quick agent gets the
-        // bridge as a terminal one does: in the folder's MCP config (snapshot
+        // Providers with confirmed headless MCP get the bridge as a terminal
+        // quick agent does: in the folder's MCP config (snapshot
         // first, restored on exit), which Claude reads, and in the launch flags
         // for CLIs that take MCP servers only that way (Codex, Copilot).
-        const mcpPort = await waitMcpBridgeReady().catch(() => 0);
+        const mcpPort = provider.getCapabilities().headlessClubhouseTools === false ? 0 : await waitMcpBridgeReady().catch(() => 0);
         if (provider.id === ANTIGRAVITY_PROVIDER_ID) await refuseAntigravityMcpCollisions(params.projectPath, undefined, null);
         // Not for a TOML CLI (Codex): the launch flags below are its only path (#1728).
         if (mcpPort > 0 && provider.conventions.settingsFormat !== 'toml') {
@@ -1060,7 +1065,9 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
           // The caller's fence, after the spawn's own awaits and just before the process starts (#3613).
           params.beforeCreate,
           quickRun ? observeQuickRuntime : undefined,
-          { provider: provider.id, ...(params.model && { model: params.model }), ...(params.effort && { effort: params.effort }) },
+          { provider: provider.id, ...(params.model && { model: params.model }), ...(params.effort && { effort: params.effort }),
+            ...(headlessResult.processGroup && { processGroup: true }),
+            ...(headlessResult.requireSuccessfulResult && { requireSuccessfulResult: true }) },
         )));
         facts.noPid = !headlessManager.hasPid(params.agentId);
         announceAwake(params.agentId);

@@ -82,7 +82,7 @@ export const TASKKILL_TIMEOUT_MS = 5_000;
  *
  * Resolves once the kill has been delivered; callers may ignore the promise.
  */
-export function killStructuredChild(child: ChildProcess, opts: { endStdin?: boolean } = {}): Promise<void> {
+export function killStructuredChild(child: ChildProcess, opts: { endStdin?: boolean; processGroup?: boolean; force?: boolean } = {}): Promise<void> {
   // A caller that doesn't own stdin (the Agent SDK writes to it) passes
   // endStdin: false, so a later write by its owner can't hit write-after-end.
   if (opts.endStdin !== false) {
@@ -91,6 +91,32 @@ export function killStructuredChild(child: ChildProcess, opts: { endStdin?: bool
     } catch {
       // Already closed; nothing to flush.
     }
+  }
+  // Only callers that spawned with detached:true on POSIX may own this group.
+  // Keep the final group kill independent of the parent's close: descendants
+  // may keep the pipes open or ignore SIGTERM after their parent has exited.
+  if (opts.processGroup && process.platform !== 'win32' && child.pid !== undefined) {
+    const pid = child.pid;
+    const signalGroup = (signal: NodeJS.Signals) => {
+      try { process.kill(-pid, signal); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+    };
+    if (opts.force || hasExited(child)) {
+      signalGroup('SIGKILL');
+      return Promise.resolve();
+    }
+    signalGroup('SIGTERM');
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        child.off('exit', finish);
+        try { signalGroup('SIGKILL'); } catch { /* the owner retains its stop timeout */ }
+        resolve();
+      };
+      const timer = setTimeout(finish, 5_000);
+      timer.unref?.();
+      child.once('exit', finish);
+    });
   }
   if (hasExited(child)) return Promise.resolve();
 

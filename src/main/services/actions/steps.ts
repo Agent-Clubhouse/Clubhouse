@@ -40,7 +40,7 @@ export interface StepDeps {
   /** wakeWiredAgent's JSON result: status, and whether a mission was delivered. */
   wake(req: { callerId: string; targetId: string; targetName: string; mission?: string; missionRouted?: RoutedMessagePart[] }): Promise<{ ok: boolean; status?: string; messageDelivered?: boolean; text: string }>;
   sleep(req: { callerId: string; targetId: string; targetName: string }): Promise<{ ok: boolean; status?: string; text: string }>;
-  startQuick(req: { project: { id: string; path: string }; cwd: string; prompt: string; orchestrator: string; model?: string; difficulty?: HelperDifficulty; owner: ActionOwner; access: AccessLevel; headless: true; name: string; quickOwner: QuickAgentOwner; parentAgentId?: string; chain: string[] }): Promise<{ id: string; name: string; routing?: HelperRouting }>;
+  startQuick(req: { project: { id: string; path: string }; cwd: string; prompt: string; orchestrator: string; model?: string; difficulty?: HelperDifficulty; owner: ActionOwner; access: AccessLevel; headless: true; requiresClubhouseTools?: boolean; name: string; quickOwner: QuickAgentOwner; parentAgentId?: string; chain: string[] }): Promise<{ id: string; name: string; routing?: HelperRouting }>;
   notify(title: string, body: string): { shown: boolean; reason?: string };
   /** The Dispatcher, reached only through its one delivery path. Unset: no agent is the Dispatcher. */
   dispatcher?: {
@@ -279,6 +279,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
               // unattended run never waits at a prompt (#3033).
               access: QUICK_STEP_ACCESS,
               headless: true,
+              ...((orchestrator === 'antigravity-cli' || orchestrator === 'auto') && { requiresClubhouseTools: ctx.action.owner.kind === 'agent' }),
               name: ctx.action.name,
               quickOwner: { kind: 'action', actionId: ctx.action.id },
               ...(ctx.action.owner.kind === 'agent' && { parentAgentId: ctx.action.owner.agentId }),

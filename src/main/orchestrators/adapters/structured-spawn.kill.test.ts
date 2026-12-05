@@ -49,6 +49,40 @@ afterEach(() => {
 });
 
 describe('killStructuredChild', () => {
+  it('on POSIX kills the owned group and finishes descendant cleanup on parent exit', async () => {
+    setPlatform('darwin');
+    const signal = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const child = fakeChild();
+    try {
+      const stopping = killStructuredChild(asChild(child), { processGroup: true });
+      expect(signal).toHaveBeenCalledWith(-4242, 'SIGTERM');
+      child.exitCode = 0;
+      child.emit('exit', 0, null);
+      await stopping;
+      expect(signal).toHaveBeenCalledWith(-4242, 'SIGKILL');
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally { signal.mockRestore(); }
+  });
+
+  it('on POSIX escalates an owned group even when the parent ignores SIGTERM', async () => {
+    setPlatform('darwin');
+    vi.useFakeTimers();
+    const signal = vi.spyOn(process, 'kill').mockReturnValue(true);
+    try {
+      const stopping = killStructuredChild(asChild(fakeChild()), { processGroup: true });
+      await vi.advanceTimersByTimeAsync(5000);
+      await stopping;
+      expect(signal.mock.calls).toEqual([[-4242, 'SIGTERM'], [-4242, 'SIGKILL']]);
+    } finally { signal.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('preserves Windows taskkill /T /F when process-group cleanup is requested', async () => {
+    setPlatform('win32');
+    taskkillFinishes(null);
+    await killStructuredChild(asChild(fakeChild()), { processGroup: true });
+    expect(mockExecFile).toHaveBeenCalledWith('taskkill', ['/PID', '4242', '/T', '/F'], expect.anything(), expect.any(Function));
+  });
+
   it('on POSIX ends stdin and sends SIGTERM to the child', async () => {
     setPlatform('darwin');
     const child = fakeChild();

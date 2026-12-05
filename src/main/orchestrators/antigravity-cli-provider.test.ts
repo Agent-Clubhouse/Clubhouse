@@ -27,6 +27,7 @@ vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 import { execFile } from 'child_process';
 import { findBinaryInPath } from './shared';
 import { AntigravityCliProvider, parseAgyVersion } from './antigravity-cli-provider';
+import { ANTIGRAVITY_NO_TOOLS } from './antigravity/headless';
 import { parseAgyModels, probeAgyModels } from './antigravity/models';
 import type { ModelList } from './types';
 
@@ -70,9 +71,11 @@ describe('AntigravityCliProvider', () => {
       });
     });
 
-    it('keeps headless off; hooks on POSIX only; resumes by hook-reported id', () => {
+    it('supports independent headless runs; hooks on POSIX only; resumes by hook-reported id', () => {
       expect(provider.getCapabilities()).toMatchObject({
-        headless: false,
+        headless: true,
+        headlessSessionPersistence: 'native-only',
+        headlessClubhouseTools: false,
         hooks: process.platform !== 'win32',
         sessionResume: true,
         supportsPositionalMission: false,
@@ -211,6 +214,40 @@ describe('AntigravityCliProvider', () => {
     it('adds no environment variables of its own (the launch shell env is inherited as for every provider)', async () => {
       const result = await provider.buildSpawnCommand({ cwd, access: 'full_access' });
       expect(result.env).toBeUndefined();
+    });
+  });
+
+  describe('buildHeadlessCommand', () => {
+    const opts = { cwd: '/work', requiresClubhouseTools: false, mission: 'Inert prompt', access: 'full_access' as const };
+    it('uses unmodified -p with explicit Full access and structured results', async () => {
+      const built = await provider.buildHeadlessCommand({ ...opts, model: 'model', effort: 'low', systemPrompt: 'Be brief.' });
+      expect(built).toMatchObject({ binary: '/home/user/.local/bin/agy', outputKind: 'stream-json', processGroup: true, requireSuccessfulResult: true });
+      expect(built!.args).toEqual(['--settings', '{"agentMode":"","permissions":{"deny":["mcp(clubhouse/*)"]}}', '--dangerously-skip-permissions', '--model', 'model', '--effort', 'low', '-p', 'Be brief.\n\nInert prompt', '--output-format', 'stream-json', '--disable-slash-commands']);
+      expect(built!.createEventNormalizer).toBeTypeOf('function');
+    });
+    it.each(['ask', 'plan', 'auto_edit', 'auto'] as const)('refuses %s without raising access', async (access) => {
+      await expect(provider.buildHeadlessCommand({ ...opts, access })).rejects.toThrow(/existing Full access grant/);
+      expect(execFile).not.toHaveBeenCalled();
+    });
+    it('maps the one-off no-tools contract to documented deny rules for this session only', async () => {
+      const built = await provider.buildHeadlessCommand({ ...opts, disallowedTools: [...ANTIGRAVITY_NO_TOOLS] });
+      expect(JSON.parse(built!.args[built!.args.indexOf('--settings') + 1])).toEqual({ agentMode: '', permissions: { deny: ['read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'command(*)', 'mcp(*)'] } });
+      expect(built!.args).toContain('--dangerously-skip-permissions');
+    });
+    it('refuses direct no-persistence and unsupported tool/output restrictions', async () => {
+      await expect(provider.buildHeadlessCommand({ ...opts, noSessionPersistence: true })).rejects.toThrow(/session history/);
+      await expect(provider.buildHeadlessCommand({ ...opts, disallowedTools: ['Bash'] })).rejects.toThrow(/custom tool restriction/);
+      await expect(provider.buildHeadlessCommand({ ...opts, outputFormat: 'text' })).rejects.toThrow(/stream-json/);
+      await expect(provider.buildHeadlessCommand({ ...opts, noDesktopControl: true })).rejects.toThrow(/browser control/);
+    });
+    it('refuses a Clubhouse dependency or an unspecified dependency before launching', async () => {
+      await expect(provider.buildHeadlessCommand({ ...opts, requiresClubhouseTools: true })).rejects.toThrow("Clubhouse tools aren't confirmed");
+      await expect(provider.buildHeadlessCommand({ ...opts, requiresClubhouseTools: undefined })).rejects.toThrow("Clubhouse tools aren't confirmed");
+      expect(execFile).not.toHaveBeenCalled();
+    });
+    it('keeps a native-only persistence capability and refuses a missing mission', async () => {
+      expect(provider.getCapabilities().headlessSessionPersistence).toBe('native-only');
+      expect(await provider.buildHeadlessCommand({ cwd: '/work', access: 'full_access' })).toBeNull();
     });
   });
 

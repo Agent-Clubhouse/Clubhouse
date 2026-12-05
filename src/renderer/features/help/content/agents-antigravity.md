@@ -1,8 +1,8 @@
 # Antigravity CLI
 
-Antigravity CLI is Google's `agy` command line agent. Clubhouse runs it in chat, through its Agent Client Protocol (ACP) server, or in a terminal (the CLI view), as you choose for each agent. It is experimental and off by default. It never becomes your default CLI, and the Dispatcher does not offer it.
+Antigravity CLI is Google's `agy` command line agent. Clubhouse runs it in chat, through its Agent Client Protocol (ACP) server, in a terminal (the CLI view), or through `agy -p` for supported headless work, as you choose for each agent. It is experimental and off by default. It never becomes your default CLI, and the Dispatcher does not offer it.
 
-This page paraphrases Google's documentation as read on 2026-11-23. Google changes these pages without dated notes, so follow the links when a detail matters to you.
+This page paraphrases Google's documentation as read on 2026-12-05. Google changes these pages without dated notes, so follow the links when a detail matters to you.
 
 ## Set it up
 
@@ -18,21 +18,25 @@ Clubhouse does not change Antigravity's trust list. The first time `agy` opens a
 |------|-------|-------|
 | CLI view | `agy` installed and signed in | The `agy` terminal app runs as it does in your own terminal. |
 | Chat | `agy` with ACP support and a cached sign-in | Google's changelog shows `agy acp` added in 1.5.0. Chat needs 1.5.10 or newer, because earlier releases have documented ACP cancel and permission fixes, and Clubhouse checks the version before it opens chat. |
-| Headless | Not offered | See **Why headless is not offered**. |
+| Headless | Full access and agy 1.5.25 or newer | Runs through the unmodified `agy -p` CLI. |
 
 In chat, `agy` reports some errors from Google's service as an ordinary reply that ends the turn normally. Such a turn can show as finished, with the error in its text. Clubhouse does not read Antigravity's own session files to tell these apart, because their format is not documented.
 
 Chat and the CLI view never stand in for each other. If chat can't start, the agent says so and you choose whether to retry or open it in the CLI view. Clubhouse does not replay a message into a different view.
 
-## Why headless is not offered
+## Headless and one-off runs
 
-Antigravity supports headless mode, `agy -p`. Clubhouse has not integrated that mode, so headless quick agents do not run on Antigravity. Chat uses ACP and the CLI view uses the interactive CLI.
+Full access supports unattended and scheduled local work through `agy -p`. Ask first refuses because a headless run cannot ask a person for approval. A one-off prompt needs Full access from the person's saved setting or its caller's existing grant; a prompt cannot grant itself access.
 
-## Terms and plans
+Antigravity keeps headless and one-off runs in its own session history. Clubhouse does not read, rewrite or delete that history.
 
-Google's [FAQ](https://antigravity.google/docs/faq/), checked on 2026-12-04, permits third-party interfaces to the unmodified Antigravity runtime, including [ACP](https://antigravity.google/docs/ide/extensions/acp/), tools or subagents of another harness, and headless CLI use. It prohibits direct use of Antigravity credentials outside that runtime, using the harness as a raw model proxy, and sharing, pooling or reselling individual entitlements. Violations may suspend Antigravity access, without affecting the broader Google account.
+Clubhouse tools are not yet confirmed in Antigravity headless runs. Helpers and runs that depend on those tools refuse to start. Independent user-owned Action quick steps can run without them.
 
-Clubhouse launches your unmodified `agy` through ACP or the CLI. It does not reuse OAuth tokens, call internal Antigravity APIs or act as a raw model proxy. Plan limits come only from the free `agy usage --json` command. Clubhouse does not rotate or switch accounts.
+## Supported interfaces
+
+Google's [FAQ](https://antigravity.google/docs/faq/) permits running the unmodified Antigravity CLI through supported interfaces, including headless `agy -p` and ACP. It does not explicitly address unattended or scheduled use. Clubhouse uses the unmodified CLI and its supported interfaces, with no model proxy, credential reuse or internal Antigravity APIs.
+
+Plan limits come only from the free `agy usage --json` command. Clubhouse does not rotate or switch accounts.
 
 ## Your Antigravity profile
 
@@ -51,7 +55,7 @@ On Windows Clubhouse writes no hooks. Google does not say which shell runs a hoo
 
 Resume uses the session id a hook reports, and otherwise the most recent session in the agent's folder. Clubhouse does not list or read your Antigravity sessions or transcripts, and nothing under `~/.gemini` is scanned.
 
-Your own entries in these files are kept, and Clubhouse restores them when the agent stops. If one of these files already has a `clubhouse` MCP server or a `clubhouse-status` hook that Clubhouse did not add, or your global Antigravity MCP settings name a `clubhouse` server, the agent does not start and says why. An agent also stops with a reason if its Clubhouse MCP connection does not sign in to Clubhouse soon after it starts. Antigravity also reads rules from parent folders, so a rules file above the agent's folder can apply too.
+Your own entries in these files are kept, and Clubhouse restores them when the agent stops. If one of these files already has a `clubhouse` MCP server or a `clubhouse-status` hook that Clubhouse did not add, or your global Antigravity MCP settings name a `clubhouse` server, the agent does not start and says why. In chat and the CLI view, an agent also stops with a reason if its Clubhouse MCP connection does not sign in to Clubhouse soon after it starts. Antigravity also reads rules from parent folders, so a rules file above the agent's folder can apply too.
 
 ## Models and effort
 

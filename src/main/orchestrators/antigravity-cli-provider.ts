@@ -13,6 +13,9 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import type {
   HookCapable,
+  HeadlessCapable,
+  HeadlessOpts,
+  HeadlessCommandResult,
   NormalizedHookEvent,
   OrchestratorConventions,
   ProviderCapabilities,
@@ -32,6 +35,7 @@ import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../shared/provide
 import { probeAgyModels } from './antigravity/models';
 import { AntigravityAccessError, antigravityAccessArgs, antigravityStartLevel } from './antigravity/access';
 import { antigravityHooksSupported, parseAntigravityHookEvent, writeAntigravityHooks } from './antigravity/hooks';
+import { ANTIGRAVITY_DENY_ACTIONS, ANTIGRAVITY_NO_TOOLS, createAntigravityHeadlessNormalizer } from './antigravity/headless';
 
 /** stdout of a short command; rejects on a non-zero exit or timeout. */
 function runForStdout(binary: string, args: string[], options: { env: Record<string, string>; windowsVerbatimArguments?: boolean }): Promise<string> {
@@ -63,7 +67,7 @@ function supportsExplicitDefault(version: string | null): boolean {
   return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 25)));
 }
 
-export class AntigravityCliProvider extends BaseProvider implements HookCapable, SessionCapable {
+export class AntigravityCliProvider extends BaseProvider implements HookCapable, SessionCapable, HeadlessCapable {
   readonly id = ANTIGRAVITY_PROVIDER_ID;
   readonly displayName = 'Antigravity CLI';
   readonly shortName = 'AGY';
@@ -136,8 +140,10 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
 
   getCapabilities(): ProviderCapabilities {
     return {
-      // Off until the eligibility decision (#3786) names the auth types it may run under.
-      headless: false,
+      // Full access runs without Clubhouse tools; dependent runs refuse below.
+      headless: true,
+      headlessSessionPersistence: 'native-only',
+      headlessClubhouseTools: false,
       structuredOutput: false,
       // Hook commands are verified for POSIX shells only (antigravity/hooks.ts).
       hooks: antigravityHooksSupported(),
@@ -224,6 +230,34 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     }
 
     return { binary, args };
+  }
+
+  // ── HeadlessCapable (#4631) ─────────────────────────────────────────────
+
+  async buildHeadlessCommand(opts: HeadlessOpts): Promise<HeadlessCommandResult | null> {
+    if (!opts.mission) return null;
+    assertExecutionPolicy(this.id, 'headless', opts, opts.resume);
+    if (opts.noSessionPersistence) throw new AntigravityAccessError('Antigravity keeps headless runs in its own session history; disabling persistence is not supported.');
+    if (antigravityStartLevel(opts) !== 'full_access') {
+      throw new AntigravityAccessError('Antigravity headless runs require an existing Full access grant. Ask first cannot run without a person to answer approvals.');
+    }
+    if (this.getCapabilities().headlessClubhouseTools === false && opts.requiresClubhouseTools !== false) {
+      throw new AntigravityAccessError("Clubhouse tools aren't confirmed in Antigravity headless runs.");
+    }
+    if (opts.outputFormat && opts.outputFormat !== 'stream-json') throw new AntigravityAccessError('Antigravity headless runs require stream-json output.');
+    if (opts.disallowedTools?.length && (opts.disallowedTools.length !== ANTIGRAVITY_NO_TOOLS.length || !ANTIGRAVITY_NO_TOOLS.every((tool) => opts.disallowedTools!.includes(tool)))) {
+      throw new AntigravityAccessError('Antigravity cannot apply this custom tool restriction.');
+    }
+    const command = await this.buildSpawnCommand({ ...opts, mission: undefined, systemPrompt: undefined });
+    const settingsIndex = command.args.indexOf('--settings') + 1;
+    if (this.getCapabilities().headlessClubhouseTools === false) {
+      command.args[settingsIndex] = JSON.stringify({ agentMode: '', permissions: { deny: ['mcp(clubhouse/*)'] } });
+    }
+    if (opts.disallowedTools?.length) {
+      command.args[settingsIndex] = JSON.stringify({ agentMode: '', permissions: { deny: ANTIGRAVITY_DENY_ACTIONS } });
+    }
+    command.args.push('-p', [opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'), '--output-format', 'stream-json', '--disable-slash-commands');
+    return { ...command, outputKind: 'stream-json', processGroup: true, requireSuccessfulResult: true, createEventNormalizer: createAntigravityHeadlessNormalizer };
   }
 
   // ── HookCapable (#3795) ─────────────────────────────────────────────────

@@ -72,6 +72,8 @@ interface HeadlessSession {
   /** What the run was started with, from the spawn: the usage line's fallback when there's no quick-run record. */
   runSettings?: { provider: string; model?: string; effort?: string };
   resultOutcome?: TurnOutcome;
+  processGroup?: boolean;
+  requireSuccessfulResult?: boolean;
   textBuffer?: string;
   /** Timer for force-kill escalation in kill(). */
   killTimer?: ReturnType<typeof setTimeout>;
@@ -338,14 +340,20 @@ function spawnProcess(
   cwd: string,
   env: Record<string, string>,
   commandPrefix?: string,
+  processGroup = false,
 ): ChildProcess {
   const cmd = resolveStructuredSpawn(binary, args, commandPrefix);
-  return cpSpawn(cmd.binary, cmd.args, {
+  const child = cpSpawn(cmd.binary, cmd.args, {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
+    ...(processGroup && process.platform !== 'win32' && { detached: true }),
     ...(cmd.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
   });
+  if (processGroup && process.platform !== 'win32') child.once('exit', () => {
+    try { void killStructuredChild(child, { endStdin: false, processGroup: true, force: true }); } catch { /* already gone */ }
+  });
+  return child;
 }
 
 /** Create and initialize a HeadlessSession record. */
@@ -675,7 +683,12 @@ function setupExitHandlers(
 
     runFinalizationStep(agentId, 'parser flush', () => { session.parser?.flush(); });
     runFinalizationStep(agentId, 'parser detach', detachParser);
+    if (session.requireSuccessfulResult && session.resultOutcome === undefined && !session.stopRequested) {
+      session.resultOutcome = 'failed';
+      runFinalizationStep(agentId, 'missing terminal result', () => appendTranscriptEvent(session, { type: 'result', subtype: 'error', is_error: true, result: 'The CLI exited without a terminal result.' }, logStream));
+    }
     const outcome: TurnOutcome = session.stopRequested || !canEmitSessionHooks(session) || session.turn.outcome === 'interrupted' ? 'interrupted'
+      : session.resultOutcome === 'interrupted' ? 'interrupted'
       : error || exitCode !== 0 || session.resultOutcome === 'failed' || session.turn.outcome === 'failed' ? 'failed' : 'completed';
     const errorCategory = error ? 'process_error' : exitCode !== 0 ? 'process_exit' : 'provider_error';
     runFinalizationStep(agentId, 'turn end', () => finishHeadlessTurn(session.turn, outcome, errorCategory));
@@ -765,8 +778,8 @@ export async function spawnHeadless(
   beforeSpawn?: () => void,
   /** Main-private display observation of this particular created session, with no launch effect. */
   observeCreated?: (isCurrent: () => boolean) => void,
-  /** The CLI, model and effort the run was started with, for its usage line when it isn't a quick run (a durable agent's). */
-  runSettings?: { provider: string; model?: string; effort?: string },
+  /** Display fallback plus opt-in lifecycle and result requirements from the provider command. */
+  runSettings?: { provider: string; model?: string; effort?: string; processGroup?: boolean; requireSuccessfulResult?: boolean },
 ): Promise<void> {
   const quickRun = knownQuickAgents().get(agentId);
   await validateSpawnCwd(cwd);
@@ -795,7 +808,7 @@ export async function spawnHeadless(
   const turn = startHeadlessTurn(agentId);
   let proc: ChildProcess;
   try {
-    proc = spawnProcess(binary, args, cwd, env, commandPrefix);
+    proc = spawnProcess(binary, args, cwd, env, commandPrefix, runSettings?.processGroup);
   } catch (error) {
     finishHeadlessTurn(turn, 'failed', 'process_error');
     throw error;
@@ -815,6 +828,8 @@ export async function spawnHeadless(
 
   const session = createSessionRecord(agentId, proc, outputKind, transcriptPath, onExit, createEventNormalizer, turn, quickRun);
   if (runSettings) session.runSettings = runSettings;
+  session.processGroup = runSettings?.processGroup;
+  session.requireSuccessfulResult = runSettings?.requireSuccessfulResult;
   session.logRedactor = logRedactor.startRun();
   sessions.set(agentId, session);
   try { observeCreated?.(() => sessions.get(agentId) === session && session.process === proc && !!proc.pid); }
@@ -868,9 +883,11 @@ export function kill(agentId: string): void {
   try {
     // The whole tree: on Windows a `.cmd` shim runs under cmd.exe, and
     // proc.kill() would stop only cmd.exe and leave the CLI running (#3160).
-    // SIGTERM elsewhere, as before.
-    void killStructuredChild(proc, { endStdin: false });
+    // An owned POSIX group includes descendants; other POSIX runs keep SIGTERM.
+    void killStructuredChild(proc, { endStdin: false, ...(session.processGroup && { processGroup: true }) });
   } catch { /* already dead */ }
+  // The shared group terminator owns escalation even if the parent exits first.
+  if (session.processGroup && process.platform !== 'win32') return;
 
   // Force kill after 5 seconds, guarded by process identity so a
   // replacement session spawned with the same agentId is not affected.
@@ -1086,6 +1103,7 @@ interface MappedHookEvent {
 }
 
 function resultOutcome(event: StreamJsonEvent): TurnOutcome {
+  if (event.subtype === 'cancelled') return 'interrupted';
   return event.is_error === true || (typeof event.subtype === 'string' && event.subtype.startsWith('error'))
     ? 'failed' : 'completed';
 }

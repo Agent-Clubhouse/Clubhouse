@@ -74,6 +74,8 @@ export interface StartQuickAgentParams {
   interactive?: boolean;
   /** No one is watching: headless whatever the project's spawn mode, or fail (#3033). */
   headless?: boolean;
+  /** Main-owned dependency declaration; helpers cannot opt out of their parent's tools. */
+  requiresClubhouseTools?: boolean;
   quickOwner?: QuickAgentOwner;
   chain?: string[];
   /**
@@ -120,6 +122,7 @@ export async function startQuickAgent(p: StartQuickAgentParams): Promise<QuickAg
       ...(p.access && { access: p.access }),
       ...(p.interactive && { interactive: true }),
       ...(p.headless && { headless: true }),
+      ...(typeof p.requiresClubhouseTools === 'boolean' && { requiresClubhouseTools: p.requiresClubhouseTools }),
       ...(p.beforeCreate && { beforeCreate: p.beforeCreate }),
     });
   } catch (err) {

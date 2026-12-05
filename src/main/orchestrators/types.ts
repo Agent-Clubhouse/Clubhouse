@@ -49,6 +49,8 @@ export interface HeadlessOpts extends SpawnOpts {
   outputFormat?: string;
   noSessionPersistence?: boolean;
   disallowedTools?: string[];
+  /** Main-owned dependency declaration, not inferred from prompt text. */
+  requiresClubhouseTools?: boolean;
 }
 
 export type HeadlessOutputKind = 'stream-json' | 'text';
@@ -78,6 +80,10 @@ export interface HeadlessCommandResult {
   args: string[];
   env?: Record<string, string>;
   outputKind?: HeadlessOutputKind;  // defaults to 'stream-json'
+  /** Own a POSIX process group so cancellation also stops descendants. */
+  processGroup?: boolean;
+  /** Require a successful terminal result, including for zero process exit codes. */
+  requireSuccessfulResult?: boolean;
   /**
    * Translate one line of the CLI's JSONL into the stream-json shape the shared
    * headless pipeline consumes, returning zero or more events.
@@ -176,6 +182,10 @@ export interface OrchestratorConventions {
 
 export interface ProviderCapabilities {
   headless: boolean;
+  /** Absent preserves existing callers; native-only explicitly opts into the CLI's history. */
+  headlessSessionPersistence?: 'native-only';
+  /** Explicit false refuses headless starts that depend on Clubhouse tools. */
+  headlessClubhouseTools?: boolean;
   structuredOutput: boolean;
   hooks: boolean;
   sessionResume: boolean;

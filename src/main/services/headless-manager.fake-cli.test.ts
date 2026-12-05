@@ -29,6 +29,7 @@ vi.mock('../telemetry/agent-telemetry', async (importOriginal) => ({
   agentKillStage: vi.fn(),
 }));
 
+import { createAntigravityHeadlessNormalizer } from '../orchestrators/antigravity/headless';
 import { IPC } from '../../shared/ipc-channels';
 import { summarizeHeadlessTranscript } from '../../shared/headless-transcript';
 import { TimelineBuilder } from '../../renderer/features/agents/states/timeline';
@@ -126,6 +127,35 @@ describe('headless-manager with a fake CLI (#2813)', () => {
     vi.useRealTimers();
     resetAppEventBus();
     fs.rmSync(hoisted.userData.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const startAgy = (mode: string) => spawnHeadless(
+    AGENT, hoisted.userData.dir, process.execPath, [FAKE_CLI, mode, holderPidFile], undefined, 'stream-json', onExit,
+    undefined, createAntigravityHeadlessNormalizer, undefined, undefined,
+    { provider: 'antigravity-cli', processGroup: true, requireSuccessfulResult: true },
+  );
+
+  it.each([
+    ['agy-exit', 'completed'], ['agy-error', 'failed'], ['agy-nonzero', 'failed'], ['agy-soft-deny', 'failed'], ['agy-no-result', 'failed'],
+  ])('maps %s into the existing run outcome %s', async (mode, outcome) => {
+    await startAgy(mode);
+    await until(() => exits().length === 1, 'agy exit');
+    expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome }]);
+    const events = await transcriptEvents();
+    expect(events.some((event) => (event as { type?: string }).type === 'result')).toBe(true);
+  });
+
+  it.runIf(process.platform !== 'win32')('cancellation kills agy and its child even when the child ignores SIGTERM', async () => {
+    await startAgy('agy-tree');
+    await until(holderStarted, 'agy descendant ready');
+    const parent = cliPid();
+    const descendant = holderPid();
+    expect(isAlive(parent)).toBe(true);
+    expect(isAlive(descendant)).toBe(true);
+    kill(AGENT);
+    await until(() => !isAlive(parent) && !isAlive(descendant), 'the whole agy process group to stop');
+    await until(() => exits().length === 1, 'the cancelled run to close');
+    expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'interrupted' }]);
   });
 
   it('a normal exit reports at once, with the summary', async () => {
