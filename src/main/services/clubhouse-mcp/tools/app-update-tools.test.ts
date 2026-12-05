@@ -91,6 +91,25 @@ describe('check_app_update', () => {
     expect(JSON.parse(result.content[0].text)).toEqual({ computer: 'aa:bb', checking: false, status: { ...READY, state: 'downloading', downloadProgress: 40 } });
   });
 
+  it('trims the computer before matching this computer or forwarding it', async () => {
+    fake.check.mockResolvedValue(READY);
+    fake.remoteCheck.mockResolvedValue(READY);
+    await call('check_app_update', { computer: '  local-computer  ' });
+    expect(fake.check).toHaveBeenCalledTimes(1);
+    await call('check_app_update', { computer: ' AA:BB\n' });
+    expect(fake.remoteCheck).toHaveBeenCalledWith('AA:BB');
+    fake.remoteRequest.mockResolvedValue({ state: 'pending_approval' });
+    expect(JSON.parse((await call('request_app_update', { computer: '\tAA:BB ' })).content[0].text)).toMatchObject({ computer: 'aa:bb' });
+    expect(fake.remoteRequest).toHaveBeenCalledWith('AA:BB');
+  });
+
+  it('returns a paired computer’s unsupported update as a refusal in its wording, never a local status', async () => {
+    fake.remoteCheck.mockRejectedValue(new fake.RemoteAppUpdateRefusal('update_unsupported', 'Updates are managed by your package manager.'));
+    expect(await call('check_app_update', { computer: 'aa:bb' })).toEqual({ content: [{ type: 'text', text: 'Updates are managed by your package manager.' }], isError: true });
+    expect(fake.check).not.toHaveBeenCalled();
+    expect(fake.status).not.toHaveBeenCalled();
+  });
+
   it('reports a paired computer’s running check as checking', async () => {
     fake.remoteCheck.mockRejectedValue(new fake.RemoteAppUpdateRefusal('update_check_running', 'An update check is already running.'));
     expect(JSON.parse((await call('check_app_update', { computer: 'aa:bb' })).content[0].text)).toEqual({ computer: 'aa:bb', checking: true, status: null, reason: 'An update check is already running.' });

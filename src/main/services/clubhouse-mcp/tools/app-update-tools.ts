@@ -15,7 +15,8 @@ function computerArg(args: Record<string, unknown>): { ok: true; computer: strin
   if (Object.keys(args).some((key) => key !== 'computer')) return { ok: false };
   if (args.computer === undefined) return { ok: true, computer: null };
   if (typeof args.computer !== 'string' || !args.computer.trim()) return { ok: false };
-  return { ok: true, computer: args.computer.toLowerCase() === getIdentity()?.fingerprint.toLowerCase() ? null : args.computer };
+  const computer = args.computer.trim();
+  return { ok: true, computer: computer.toLowerCase() === getIdentity()?.fingerprint.toLowerCase() ? null : computer };
 }
 
 /** Fixed app wording crosses to the agent; unexpected diagnostics stay in local logs. */

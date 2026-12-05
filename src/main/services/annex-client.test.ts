@@ -8688,10 +8688,23 @@ describe('annex-client', () => {
       await expect(annexClient.requestRemoteAppUpdate(FP)).rejects.toMatchObject({ name: 'RemoteAppUpdateRefusal', code: 'update_not_ready', message: 'Wait until the update is ready to install.' });
       answers.push({ status: 403, body: { status: 'rejected', error: { code: 'authorization_revoked', message: 'authorization_revoked' } } });
       await expect(annexClient.requestRemoteAppUpdate(FP)).rejects.toMatchObject({ code: 'authorization_revoked', message: 'The host refused update access. Reconnect or pair again before retrying.' });
-      answers.push({ status: 500, body: { status: 'failed', error: { code: 'command_failed', message: 'command_failed' } } });
-      await expect(annexClient.checkRemoteAppUpdate(FP)).rejects.toMatchObject({ code: 'command_failed', message: 'The target computer did not confirm an update check. Try again.' });
+      answers.push({ status: 409, body: { status: 'rejected', error: { code: 'update_unsupported', message: 'Updates are managed by your package manager.' } } });
+      await expect(annexClient.checkRemoteAppUpdate(FP)).rejects.toMatchObject({ code: 'update_unsupported', message: 'Updates are managed by your package manager.' });
+    });
+
+    it('treats failed, unknown-code, pending and outcome-unknown update receipts as unconfirmed (#4702)', async () => {
+      const check = 'The target computer did not confirm an update check. Check its update status before retrying.';
+      const request = 'The target computer did not confirm an update approval request. Check its update status before retrying.';
+      answers.push({ status: 200, body: { epoch: 'ep' } });
+      // A failed receipt never relays host text, even for an allowlisted code.
+      answers.push({ status: 500, body: { status: 'failed', error: { code: 'update_not_ready', message: '/Users/private-host-user/updater.log' } } });
+      await expect(annexClient.checkRemoteAppUpdate(FP)).rejects.toMatchObject({ name: 'RemoteAppUpdateRefusal', code: 'update_not_ready', message: check });
+      answers.push({ status: 409, body: { status: 'rejected', error: { code: 'some_new_code', message: 'Unreviewed host text' } } });
+      await expect(annexClient.requestRemoteAppUpdate(FP)).rejects.toMatchObject({ name: 'RemoteAppUpdateRefusal', code: 'some_new_code', message: request });
       answers.push({ status: 202, body: { status: 'pending' } });
-      await expect(annexClient.requestRemoteAppUpdate(FP)).rejects.toThrow('did not confirm an update approval request');
+      await expect(annexClient.requestRemoteAppUpdate(FP)).rejects.toMatchObject({ name: 'RemoteAppUpdateRefusal', code: 'command_pending', message: request });
+      answers.push({ status: 504, body: { status: 'failed', error: { code: 'command_outcome_unknown', message: 'command_outcome_unknown' } } });
+      await expect(annexClient.requestRemoteAppUpdate(FP)).rejects.toMatchObject({ name: 'RemoteAppUpdateRefusal', code: 'command_outcome_unknown', message: request });
     });
 
     it.each(MOBILE_COMMAND_TYPES)('forwards the existing phone command %s and retains host rejection', async (type) => {
