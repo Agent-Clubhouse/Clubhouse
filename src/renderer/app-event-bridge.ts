@@ -545,6 +545,8 @@ function initHookEventListener(): () => void {
   const removeHookListener = window.clubhouse.agent.onHookEvent(
     (agentId: string, event: { kind: string; toolName?: string; toolInput?: Record<string, unknown>; message?: string; toolVerb?: string; timestamp: number }) => {
       useAgentStore.getState().handleHookEvent(agentId, event as AgentHookEvent);
+      // A status read from the screen, not something the agent's CLI reported.
+      if ((event as AgentHookEvent).terminalState) return;
       const agent = useAgentStore.getState().agents[agentId];
       if (!agent) return;
       const name = agent.name;

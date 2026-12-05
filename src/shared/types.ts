@@ -1876,6 +1876,8 @@ export type QuickAgentOwner =
 export interface AgentHookEvent {
   /** Host-observed terminal prompt; no answer path. Older peers ignore it. */
   terminalPrompt?: TerminalPrompt;
+  /** Read by the host from the screen of a CLI without hooks; not a hook. Older peers ignore it. */
+  terminalState?: 'idle' | 'working';
   kind: HookEventKind;
   outcome?: TurnOutcome;
   toolName?: string;

@@ -268,6 +268,26 @@ describe('pty-manager', () => {
   });
 
   describe('getSerializedBuffer', () => {
+    it('reports idle read from the screen of agy where it has no hooks (#4634)', async () => {
+      const id = 'agy-screen-agent';
+      const platform = process.platform;
+      agentRegistry.register(id, { projectPath: '/test', orchestrator: 'antigravity-cli', runtime: 'pty' });
+      try {
+        await spawnAndActivate(id);
+        mockProcess.onData.mock.calls.at(-1)![0]('ready');
+        const parsed = vi.mocked(headlessTerminal.feedData).mock.calls.at(-1)![3]!;
+        const rule = '─'.repeat(40);
+        Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+        parsed(`${rule}\n> \n${rule}\n? for shortcuts`);
+        expect(broadcastToAllWindows).toHaveBeenCalledWith('agent:hook-event', id, { kind: 'notification', terminalState: 'idle', timestamp: expect.any(Number) });
+        expect(terminalPromptState.get(id)).toBeUndefined();
+        mockProcess.onExit.mock.calls.at(-1)![0]({ exitCode: 0 });
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+        agentRegistry.untrack(id);
+      }
+    });
+
     it('detects CLI input locally with Annex off and forgets it on process exit', async () => {
       const id = 'prompt-agent';
       agentRegistry.register(id, { projectPath: '/test', orchestrator: 'codex-cli', runtime: 'pty' });
