@@ -47,7 +47,7 @@ function files(dir: string): string[] {
   return readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`]);
 }
 
-const REVIEWED_SURFACES = ['app.orchestrators', 'app.updates', 'app.display', 'app.editor', 'app.keyboard-shortcuts', 'app.goobers', 'app.whats-new', 'app.logging', 'app.about', 'app.helpers', 'app.smart-selection'] as const;
+const REVIEWED_SURFACES = ['app.orchestrators', 'app.updates', 'app.display', 'app.editor', 'app.keyboard-shortcuts', 'app.goobers', 'app.whats-new', 'app.logging', 'app.about', 'app.helpers', 'app.smart-selection', 'app.dispatcher'] as const;
 const SUPPORT_DIMENSIONS = ['read', 'write', 'preview', 'create', 'template', 'local', 'remote', 'agent'] as const;
 
 describe('Settings capability inventory v1 foundation (#4140)', () => {
@@ -151,25 +151,31 @@ describe('Settings capability inventory v1 foundation (#4140)', () => {
 
   it('joins every reviewed surface control label to a classified row with every support dimension stated', () => {
     for (const review of inventory.fieldReviews) {
-      const source = parse(review.source);
       // A review names one component, or every component in a page file that renders controls.
-      const names: readonly string[] = 'components' in review ? review.components : [review.component];
-      const components: ts.Node[] = [];
-      walk(source, node => { if (ts.isFunctionDeclaration(node) && node.name && names.includes(node.name.text)) components.push(node); });
-      expect(components.length, `${review.surface} components`).toBe(names.length);
-      if ('components' in review) {
-        // Every component in the file is listed, so a new one can't add unreviewed controls.
-        const declared: string[] = [];
-        walk(source, node => { if (ts.isFunctionDeclaration(node) && node.name && /^[A-Z]/.test(node.name.text)) declared.push(node.name.text); });
-        expect(declared.sort(), `${review.surface} unlisted components`).toEqual([...names].sort());
-      }
+      // `renders` adds sections the page renders from their own files, each with every component listed.
+      const parts: { file: string; names: readonly string[]; all: boolean }[] = [
+        { file: review.source, names: 'components' in review ? review.components : [review.component], all: 'components' in review },
+        ...('renders' in review ? review.renders.map(part => ({ file: part.source, names: part.components, all: true })) : []),
+      ];
       // Static labels name controls; JSX-element labels are covered by the pinned source hash.
       const labels = new Set<string>();
-      for (const component of components) walk(component, node => {
-        if (!ts.isJsxAttribute(node) || !['label', 'aria-label'].includes(node.name.getText(source)) || !node.initializer) return;
-        if (ts.isStringLiteral(node.initializer)) labels.add(node.initializer.text);
-        else if (ts.isJsxExpression(node.initializer) && node.initializer.expression && !ts.isJsxElement(node.initializer.expression)) labels.add(`{${node.initializer.expression.getText(source)}}`);
-      });
+      for (const { file, names, all } of parts) {
+        const source = parse(file);
+        const components: ts.Node[] = [];
+        walk(source, node => { if (ts.isFunctionDeclaration(node) && node.name && names.includes(node.name.text)) components.push(node); });
+        expect(components.length, `${review.surface} components in ${file}`).toBe(names.length);
+        if (all) {
+          // Every component in the file is listed, so a new one can't add unreviewed controls.
+          const declared: string[] = [];
+          walk(source, node => { if (ts.isFunctionDeclaration(node) && node.name && /^[A-Z]/.test(node.name.text)) declared.push(node.name.text); });
+          expect(declared.sort(), `${review.surface} unlisted components in ${file}`).toEqual([...names].sort());
+        }
+        for (const component of components) walk(component, node => {
+          if (!ts.isJsxAttribute(node) || !['label', 'aria-label'].includes(node.name.getText(source)) || !node.initializer) return;
+          if (ts.isStringLiteral(node.initializer)) labels.add(node.initializer.text);
+          else if (ts.isJsxExpression(node.initializer) && node.initializer.expression && !ts.isJsxElement(node.initializer.expression)) labels.add(`{${node.initializer.expression.getText(source)}}`);
+        });
+      }
       const classified = review.controls.flatMap(control => [...control.uiLabels]);
       expect(new Set(classified).size, `${review.surface} duplicate labels`).toBe(classified.length);
       expect([...labels].sort(), `${review.surface} unclassified or stale control labels`).toEqual([...classified].sort());
