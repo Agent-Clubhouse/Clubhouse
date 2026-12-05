@@ -910,7 +910,6 @@ export function createBridgeMock() {
       getPopoutParams: () => null,
       focusMain: asyncNoop,
       onNavigateToAgent: () => noop,
-      onNavigateToPluginSettings: () => noop,
       getAgentState: async () => ({ agents: {}, agentDetailedStatus: {}, agentIcons: {} }),
       onRequestAgentState: () => noop,
       respondAgentState: noop,

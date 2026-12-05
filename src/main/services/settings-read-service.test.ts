@@ -790,13 +790,13 @@ describe('limits', () => {
 });
 
 describe('reads change nothing', () => {
-  /** A project whose first load would write: a duplicate, a legacy flag, an interrupted creation. */
+  /** A project whose first load would write: a duplicate, a malformed helper field, an interrupted creation. */
   function coldProject(): string {
     const cold = path.join(root, 'cold');
     writeAgents(cold, [
       agent('c1', { idleSleep: 15 }),
       agent('c1'),
-      { ...agent('c2'), structuredMode: true },
+      { ...agent('c2'), disposable: false },
       agent('c3', { creation: { state: 'creating', startedAt: '2026-01-01' } }),
       // Owned by project one, so loading this project would hand it a new id.
       agent('a1'),

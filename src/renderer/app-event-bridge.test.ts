@@ -16,7 +16,6 @@ const mockRemovers = {
   onCanvasMutation: vi.fn(),
   onRequestDurableReload: vi.fn(),
   onNavigateToAgent: vi.fn(),
-  onNavigateToPluginSettings: vi.fn(),
   onExit: vi.fn(),
   onHookEvent: vi.fn(),
   onAgentWaking: vi.fn(),
@@ -68,7 +67,6 @@ vi.stubGlobal('window', {
       onCanvasMutation: vi.fn(() => mockRemovers.onCanvasMutation),
       onRequestDurableReload: vi.fn(() => mockRemovers.onRequestDurableReload),
       onNavigateToAgent: vi.fn(() => mockRemovers.onNavigateToAgent),
-      onNavigateToPluginSettings: vi.fn(() => mockRemovers.onNavigateToPluginSettings),
     },
     groupProject: { onDeleted: vi.fn(() => vi.fn()) },
     project: {
@@ -322,12 +320,6 @@ vi.mock('./plugins/builtin/canvas/canvas-sync', () => ({
   applyCanvasMutation: vi.fn(),
 }));
 
-const mockShowStructuredModeRemovedNotice = vi.fn(async () => {});
-vi.mock('./services/structured-mode-removal-notice', () => ({
-  showStructuredModeRemovedNotice: () => mockShowStructuredModeRemovedNotice(),
-}));
-
-
 vi.mock('./stores/soundStore', () => ({
   useSoundStore: Object.assign(
     vi.fn(),
@@ -431,7 +423,6 @@ describe('initAppEventBridge', () => {
     expect(window.clubhouse.window.onRequestCanvasState).toHaveBeenCalled();
     expect(window.clubhouse.window.onCanvasMutation).toHaveBeenCalled();
     expect(window.clubhouse.window.onNavigateToAgent).toHaveBeenCalled();
-    expect(window.clubhouse.window.onNavigateToPluginSettings).toHaveBeenCalled();
   });
 
   it('shows catalog changes once in the main window with a Smart routing action', () => {
@@ -476,17 +467,6 @@ describe('initAppEventBridge', () => {
     expect(setExplorerTab).toHaveBeenCalledWith('agents', 'p1');
     expect(useAgentDetailsStore.getState().focus).toMatchObject({ agentId: 'a1', card: 'connections' });
     expect(useAgentDetailsStore.getState().open).toBe(true);
-  });
-
-  it('shows the one-time structured-mode-removed notice on init', () => {
-    expect(mockShowStructuredModeRemovedNotice).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not let a failing structured-mode-removed notice break init', () => {
-    cleanup();
-    mockShowStructuredModeRemovedNotice.mockRejectedValueOnce(new Error('IPC down'));
-    expect(() => { cleanup = initAppEventBridge(); }).not.toThrow();
-    expect(mockShowStructuredModeRemovedNotice).toHaveBeenCalledTimes(2);
   });
 
   it('subscribes to chat events and unsubscribes on cleanup', () => {
