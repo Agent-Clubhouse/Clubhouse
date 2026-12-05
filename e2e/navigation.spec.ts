@@ -48,6 +48,12 @@ async function expectTitleNot(text: string) {
 /** New layout: the sidebar's "Agents" crumb, shown while Settings, Help or a tab's list has the sidebar. */
 const sidebarCrumbBack = () => window.getByTestId('list-breadcrumb').getByRole('button', { name: 'Agents', exact: true });
 
+/** New layout: the pane shows the named project's start page. */
+async function expectStartPage(name: string) {
+  const startPage = window.getByTestId('start-page');
+  await expect(startPage.getByRole('heading', { level: 1, name, exact: true })).toBeVisible({ timeout: 10_000 });
+}
+
 // ---------------------------------------------------------------------------
 // Setup / Teardown
 // ---------------------------------------------------------------------------
@@ -76,6 +82,9 @@ test.describe('Project Rail', () => {
 
   test('add first project and verify it becomes active', async () => {
     await addProject(electronApp, window, FIXTURE_A);
+    if (await isNewLayout(window)) {
+      await expect(await projectButton(window, 'project-a')).toBeVisible({ timeout: 10_000 });
+    }
     await assertActiveProject(window, 'project-a');
   });
 
@@ -87,11 +96,26 @@ test.describe('Project Rail', () => {
   test('clicking project-a in rail switches back', async () => {
     await selectProject(window, 'project-a');
     await assertActiveProject(window, 'project-a');
+    if (await isNewLayout(window)) {
+      await expectStartPage('project-a');
+      await expect(await projectButton(window, 'project-b')).toHaveAttribute('data-active', 'false');
+      await expect(
+        window.getByTestId('project-tree').locator('[role="treeitem"][aria-label="project-a"]'),
+      ).toHaveAttribute('aria-expanded', 'true');
+    }
   });
 
   test('clicking project-b in rail switches to it', async () => {
     await selectProject(window, 'project-b');
     await assertActiveProject(window, 'project-b');
+    if (await isNewLayout(window)) {
+      await expectStartPage('project-b');
+      await expect(window.getByTestId('agent-list')).toBeVisible({ timeout: 5_000 });
+      await expect(await projectButton(window, 'project-a')).toHaveAttribute('data-active', 'false');
+      await expect(
+        window.getByTestId('project-tree').locator('[role="treeitem"][aria-label="project-b"]'),
+      ).toHaveAttribute('aria-expanded', 'true');
+    }
   });
 });
 
