@@ -1,3 +1,4 @@
+import { addressFromNamespacedId } from '../../shared/agent-address';
 import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
 import * as runtimeProjects from '../services/project-store';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
@@ -206,6 +207,14 @@ function assertCreatable(projectPath: string): void {
   if (dispatcher.isDispatcherPath(projectPath)) {
     throw tagError(new Error("The Dispatcher can't be duplicated."), 'validation');
   }
+}
+
+/** A remote agent's run (`remote||machine||agentId`), or null for a local one. Malformed remote ids are refused, never read locally. */
+function remoteRunTarget(agentId: string): { machine: string; agentId: string } | null {
+  if (!agentId.startsWith('remote||')) return null;
+  const target = addressFromNamespacedId(agentId);
+  if (!target?.machine || !target.agentId || target.machine.length > 256 || target.agentId.length > 256) throw new Error('Invalid remote run');
+  return { machine: target.machine, agentId: target.agentId };
 }
 
 export function registerAgentHandlers(): void {
@@ -695,9 +704,12 @@ export function registerAgentHandlers(): void {
     },
   ));
 
+  // A remote run (#4668) is read from the host's run records over the pinned connection.
   ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT, withValidatedArgs(
     [stringArg()],
     async (_event, agentId) => {
+      const remote = remoteRunTarget(agentId);
+      if (remote) return (await import('../services/annex-client')).remoteRunTranscript.full(remote.machine, remote.agentId);
       return headlessManager.readTranscript(agentId);
     },
   ));
@@ -705,6 +717,8 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(IPC.AGENT.GET_TRANSCRIPT_INFO, withValidatedArgs(
     [stringArg()],
     async (_event, agentId) => {
+      const remote = remoteRunTarget(agentId);
+      if (remote) return (await import('../services/annex-client')).remoteRunTranscript.info(remote.machine, remote.agentId);
       return headlessManager.getTranscriptInfo(agentId);
     },
   ));
@@ -712,6 +726,8 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT_PAGE, withValidatedArgs(
     [stringArg(), numberArg({ integer: true, min: 0 }), numberArg({ integer: true, min: 1 })],
     async (_event, agentId, offset, limit) => {
+      const remote = remoteRunTarget(agentId);
+      if (remote) return (await import('../services/annex-client')).remoteRunTranscript.page(remote.machine, remote.agentId, offset, limit);
       return headlessManager.readTranscriptPage(agentId, offset, limit);
     },
   ));
@@ -719,6 +735,8 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT_FROM, withValidatedArgs(
     [stringArg(), numberArg({ integer: true, min: 0 })],
     async (_event, agentId, cursor) => {
+      const remote = remoteRunTarget(agentId);
+      if (remote) return (await import('../services/annex-client')).remoteRunTranscript.from(remote.machine, remote.agentId, cursor);
       return headlessManager.readTranscriptFrom(agentId, cursor);
     },
   ));

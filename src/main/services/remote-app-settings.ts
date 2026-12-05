@@ -17,6 +17,8 @@ import { settingsChanged } from '../telemetry/feature-events';
 import { getTelemetrySettings } from '../telemetry/settings';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
 import { getRemoteAnnexSettingsHost, remoteAnnexServerListening, restartFromSettings } from './remote-app-settings-host';
+import { getProvider } from '../orchestrators';
+import { DEFAULT_CHAT_PROVIDER_MODE, cleanRuntimeSettings, saveSettings as saveChatRuntimeSettings } from './chat-runtime-settings';
 
 export class RemoteAppSettingsError extends Error {
   constructor(readonly code: 'invalid_settings' | 'settings_changed' | 'settings_unreadable' | 'authorization_changed' | 'setting_unavailable') { super(code); }
@@ -63,6 +65,8 @@ function sources(key: RemoteAppSettingKey, context = readContext()): unknown {
   if (key.startsWith('annex.')) return context.primary('annex-settings.json');
   if (key.startsWith('update.')) return context.primary('update-settings.json');
   if (key.startsWith('telemetry.')) return [context.primary('telemetry-settings.json'), context.primary(), context.secret()];
+  // The provider map, the experimental flags that hold Chat and the Antigravity CLI, and which CLIs are turned on.
+  if (key.startsWith('chatRuntime.')) return [context.primary('chat-runtime-settings.json'), context.primary(), context.primary('orchestrator-settings.json')];
   return [instanceId, context.primary(), context.primary('annex-settings.json'), context.primary('telemetry-settings.json')];
 }
 function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAppSetting {
@@ -85,6 +89,7 @@ function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAp
     return { key, revision, stored, effective: stored ?? fallback, source: unreadable ? 'unreadable' : stored === null ? 'default' : 'saved', writable: !unreadable,
       reason: 'Saved update preference; running updater state is not observed.' };
   }
+  if (key.startsWith('chatRuntime.')) return chatRuntimeRow(key, key.slice('chatRuntime.'.length), revision, context);
   if (key.startsWith('telemetry.')) {
     const settings = context.telemetry();
     const entry = settings.destinations.find((d) => d.kind === field);
@@ -109,6 +114,36 @@ function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAp
   return { key, revision, stored: unreadable ? null : stored as boolean | string | null, effective,
     source: unreadable || previewUnavailable ? 'unreadable' : stored === null ? 'default' : 'saved', writable: !unreadable && !previewOff,
     ...(previewOff && { reason: previewUnavailable ? 'Preview eligibility evidence is unavailable on this host.' : 'This host build is not eligible for experimental features.' }) };
+}
+
+/**
+ * A built-in CLI's Chat or Terminal default (#4668), as Settings › Agents &
+ * providers shows it: the saved mode, or Chat. Writable only where that page
+ * offers it: with Chat on, for a CLI this computer has and that is turned on
+ * in Agents & CLIs (OrchestratorSettingsView shows View only for those).
+ */
+function chatRuntimeRow(key: RemoteAppSettingKey, provider: string, revision: string, context: ReturnType<typeof readContext>): RemoteAppSetting {
+  const raw = context.primary('chat-runtime-settings.json');
+  const entry = typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, provider) ? (raw as Record<string, unknown>)[provider] : undefined;
+  const mode = entry && typeof entry === 'object' ? (entry as { mode?: unknown }).mode : undefined;
+  const unreadable = raw === 'unreadable' || (typeof raw === 'object' && (Array.isArray(raw) || entry !== undefined && mode !== undefined && mode !== 'chat' && mode !== 'terminal'));
+  const stored = !unreadable && (mode === 'chat' || mode === 'terminal') ? mode : null;
+  // From the persisted flags this row's revision covers, as the host decides at each start: on unless saved off.
+  const flags = context.primary();
+  const chatOn = typeof flags === 'object' ? !Array.isArray(flags) && isGraduatedFlagOn(flags as Record<string, boolean | undefined>, 'chat') : flags === 'missing';
+  const available = !!getProvider(provider);
+  // The persisted list the page reads (orchestrator-settings.json `enabled`, Claude Code when unsaved).
+  const orchestrators = context.primary('orchestrator-settings.json');
+  const enabledList = orchestrators === 'missing' ? ['claude-code']
+    : typeof orchestrators === 'object' && !Array.isArray(orchestrators)
+      ? orchestrators.enabled === undefined ? ['claude-code'] : Array.isArray(orchestrators.enabled) ? orchestrators.enabled : null
+      : null;
+  const enabled = !!enabledList?.includes(provider);
+  const reason = !chatOn ? 'Chat is off on this computer, so its agents open in Terminal.'
+    : !available ? 'This CLI is not available on this computer.'
+      : !enabled ? 'This CLI is turned off in Agents & CLIs on this computer.' : undefined;
+  return { key, revision, stored, effective: stored ?? DEFAULT_CHAT_PROVIDER_MODE, source: unreadable ? 'unreadable' : stored === null ? 'default' : 'saved',
+    writable: !unreadable && chatOn && available && enabled, ...(reason && { reason }) };
 }
 
 /** A bounded allowlist; credentials, hash salts, arbitrary flags and pairing codes never leave the host. */
@@ -161,6 +196,15 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
       if (key === 'annex.on') return { ...primary, enableServer: value as boolean, enableClient: value as boolean, ...(value && { networkEnabled: true }) };
       return { ...primary, [key.split('.')[1]]: value, ...(key === 'annex.alias' && typeof value === 'string' && value.trim() && { deviceName: value }) };
     }, precondition);
+  } else if (key.startsWith('chatRuntime.')) {
+    // The same map Settings › Agents & providers saves, the same cleaning, one provider's mode changed.
+    check();
+    const raw = persisted('chat-runtime-settings.json');
+    if (raw === 'unreadable' || (typeof raw === 'object' && Array.isArray(raw))) throw new RemoteAppSettingsError('settings_unreadable');
+    const current = typeof raw === 'object' ? raw as Record<string, unknown> : {};
+    const provider = key.slice('chatRuntime.'.length);
+    const previous = current[provider] && typeof current[provider] === 'object' ? current[provider] as Record<string, unknown> : {};
+    await saveChatRuntimeSettings(cleanRuntimeSettings({ ...current, [provider]: { ...previous, mode: value } }), precondition);
   } else if (key === 'app.restart') {
     // Admission is synchronous; the existing bounded local shutdown owns the restart thereafter.
     check();

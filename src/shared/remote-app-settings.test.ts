@@ -10,9 +10,11 @@ describe('remote app settings contract', () => {
   });
   it('validates every catalog control individually and rejects arbitrary keys or batches', () => {
     for (const definition of REMOTE_APP_SETTING_DEFINITIONS) {
-      const patch = { version: 1, expectedRevision: valid.expectedRevision, key: definition.key, value: definition.kind === 'text' ? definition.key === 'annex.color' ? 'indigo' : 'Studio' : true };
+      const value = definition.kind === 'text' ? definition.key === 'annex.color' ? 'indigo' : 'Studio' : definition.kind === 'choice' ? definition.choices[1] : true;
+      const patch = { version: 1, expectedRevision: valid.expectedRevision, key: definition.key, value };
       expect(parseRemoteAppSettingsPatch(patch)).toEqual(patch);
       expect(parseRemoteAppSettingsPatch({ ...patch, value: definition.kind === 'text' ? false : 'true' })).toBeNull();
+      if (definition.kind === 'choice') expect(parseRemoteAppSettingsPatch({ ...patch, value: true })).toBeNull();
     }
     for (const key of ['experimental.telemetry', 'experimental.futureFlag', 'annex.pairingPin', 'annex.enableServer', 'annex.enableClient', 'annex.networkEnabled', 'annex.autoReconnect', 'app.keepAwake', '__proto__']) {
       expect(parseRemoteAppSettingsPatch({ version: 1, expectedRevision: valid.expectedRevision, key, value: true })).toBeNull();

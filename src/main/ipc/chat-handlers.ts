@@ -8,8 +8,8 @@ import { retryAgentHandshake } from '../services/agent-runtime/handshake-retry';
 import * as fsp from 'fs/promises';
 import { app, BrowserWindow, clipboard, ClipboardItem, ipcMain, nativeImage, net, shell, type IpcMainInvokeEvent } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
-import type { ChatAgentRuntimeInfo, ChatDriverId, ChatQuestionAnswers, ChatRuntimeSettings, ContentBlock, MessageDelivery, PermissionLevel, PermissionResponseExtras } from '../../shared/chat';
-import { CHAT_ATTACHMENTS_MAX, CHAT_DRIVER_IDS, CHAT_IMAGE_MAX_BYTES, PERMISSION_LEVELS, RICH_CHAT_CONTENT_FLAG, isMediaRef } from '../../shared/chat';
+import type { ChatAgentRuntimeInfo, ChatQuestionAnswers, ChatRuntimeSettings, ContentBlock, MessageDelivery, PermissionLevel, PermissionResponseExtras } from '../../shared/chat';
+import { CHAT_ATTACHMENTS_MAX, CHAT_IMAGE_MAX_BYTES, PERMISSION_LEVELS, RICH_CHAT_CONTENT_FLAG, isMediaRef } from '../../shared/chat';
 import { getAgentRuntime, readChatTranscript, listChatSessions, onChatEvent } from '../services/agent-runtime';
 import { getAgentRuntimeInfo, type AgentRuntimeQuery } from '../services/agent-runtime/runtime-info';
 import { createStatusBridge } from '../services/agent-runtime/chat-status-bridge';
@@ -32,6 +32,10 @@ function remoteImageTarget(agentId: string): { machine: string; agentId: string 
 }
 function localPathOnly(agentId: string): void {
   if (agentId.startsWith('remote||')) throw new Error('Files on another computer cannot be opened on this computer');
+}
+/** A remote chat's files are read on its host (#4668), through the phone routes; never on this computer. */
+async function remoteChatFiles() {
+  return (await import('../services/annex-client')).remoteChatFiles;
 }
 async function imageBytes(agentId: string, mediaRef: string) {
   const target = remoteImageTarget(agentId);
@@ -127,8 +131,6 @@ function validateRuntimeQuery(query: AgentRuntimeQuery, argName: string): void {
 }
 
 const DELIVERIES: ReadonlySet<string> = new Set(['auto', 'prompt', 'steer', 'queued']);
-/** A saved driver the app no longer has (copilot_acp, #2868) is dropped on the next save. */
-const DRIVER_IDS: ReadonlySet<ChatDriverId> = new Set<ChatDriverId>(CHAT_DRIVER_IDS);
 
 let unsubscribe: (() => void) | null = null;
 
@@ -280,7 +282,12 @@ export function registerChatHandlers(): void {
     [stringArg(), arrayArg(stringArg({ maxLength: 1024 }), { maxLength: MAX_STAT_PATHS })],
     async (event, agentId, paths) => {
       assertRichMedia(event);
-      localPathOnly(agentId);
+      const remote = remoteImageTarget(agentId);
+      if (remote) {
+        const infos = await (await remoteChatFiles()).stat(remote.machine, remote.agentId, paths);
+        assertRichMedia(event);
+        return infos;
+      }
       return statChatPaths(agentId, paths);
     },
   ));
@@ -289,7 +296,12 @@ export function registerChatHandlers(): void {
     [stringArg(), stringArg({ maxLength: 1024 })],
     async (event, agentId, filePath) => {
       assertRichMedia(event);
-      localPathOnly(agentId);
+      const remote = remoteImageTarget(agentId);
+      if (remote) {
+        const preview = await (await remoteChatFiles()).preview(remote.machine, remote.agentId, filePath);
+        assertRichMedia(event);
+        return preview;
+      }
       return readChatFilePreview(agentId, filePath);
     },
   ));
@@ -308,6 +320,15 @@ export function registerChatHandlers(): void {
   handleRich(IPC.CHAT.FILE_ACTION, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 1024 }), stringArg()],
     async (event, agentId, filePath, action) => {
+      // A remote chat's link resolves on its host and shows in the preview read from there.
+      // Open and reveal act on this computer's Files view and file manager, so they stay local only.
+      const remote = remoteImageTarget(agentId);
+      if (remote && action === 'link') {
+        assertRichMedia(event);
+        const target = await (await remoteChatFiles()).link(remote.machine, remote.agentId, filePath);
+        assertRichMedia(event);
+        return target;
+      }
       localPathOnly(agentId);
       assertRichMedia(event);
       // A Markdown link the agent wrote (#3189): a file chat can show goes back to
@@ -401,13 +422,7 @@ export function registerChatHandlers(): void {
   ipcMain.handle(IPC.CHAT.SAVE_RUNTIME_SETTINGS, withValidatedArgs(
     [objectArg<ChatRuntimeSettings>()],
     async (_event, settings) => {
-      const clean: ChatRuntimeSettings = {};
-      for (const [provider, value] of Object.entries(settings)) {
-        if (!value || (value.mode !== 'chat' && value.mode !== 'terminal')) continue;
-        const driver = value.driver && DRIVER_IDS.has(value.driver) ? value.driver : undefined;
-        clean[provider] = { mode: value.mode, ...(driver ? { driver } : {}) };
-      }
-      await chatRuntimeSettings.saveSettings(clean);
+      await chatRuntimeSettings.saveSettings(chatRuntimeSettings.cleanRuntimeSettings(settings as Record<string, unknown>));
     },
   ));
 

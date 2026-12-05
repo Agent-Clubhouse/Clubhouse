@@ -614,6 +614,8 @@ Errors:
 
 The same rules as `/content` apply: the pinned client certificate of a paired phone controller, a known agent that isn't disposed, the rich content setting, and authorization and the setting rechecked after the read. `Cache-Control` is `no-store`. Paths are never logged or sent to telemetry. Older desktops have no `chatLinks` capability and answer this route 404 `not_found`; fall back to `/content` there.
 
+A paired desktop uses `/stat`, `/content?path=` and this route for a remote chat's file chips, their previews and its file links (#4668): a file opens in a read-only preview read from the host. It has no Open in Files or Reveal there (both act on that desktop's own files), and a folder link shows nothing.
+
 ## Chat file candidates
 
 Capability `chatStat: {version:1, path:"/api/v1/mobile/agents/{agentId}/stat", maxPaths:200}` advertises
@@ -640,6 +642,17 @@ refused paths retain `content_unavailable` without a code. The legacy error stay
 The reserved 404 `{error:"content_unavailable",code:"expired"}` identifies retained deliveries removed by cleanup;
 retention integration is deferred to #4317. Generic refusals never claim a file is missing.
 `chat-stat.json` captures stat and missing/refused content responses.
+
+## Headless run transcripts
+
+`GET /api/v1/mobile/agents/{agentId}/run-transcript?op=…`, with pinned mTLS (a bearer token is 403 `client_certificate_required`). The transcript of a headless run, read from the host's run records with the readers its own run views use (#4668). `agentId` is a run the host knows (a durable agent, a tracked quick agent, or a quick run it recorded) and only letters, digits, `_` and `-`; anything else is 404 `agent_not_found`.
+
+- `op=full`: the whole transcript text (JSON lines).
+- `op=info`: `{totalEvents, fileSizeBytes}`.
+- `op=page&offset=N&limit=M`: `{events, totalEvents}`, with `limit` from 1 to 1000.
+- `op=from&cursor=N`: `{events, cursor, skipped, more, reset}` from a byte cursor, the run monitor's reader.
+
+The answer is `{version:1, op, result}`, with `result` null when the run has no record. Any other query is 400 `invalid_query`. An answer over 16 MiB is 413 `transcript_too_large`: it is refused, never cut short. The record is read only as a regular file with one link in the host's run records folder, through the descriptor it was checked on: a record that is a link, a hard link, a folder or any other kind of file is 404 `run_record_unavailable`, and none of it is sent. Authorization is checked again after the read (403 `authorization_revoked`). A paired desktop uses this for a remote run's transcript views.
 
 ## Project files
 

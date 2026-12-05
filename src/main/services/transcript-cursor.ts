@@ -24,7 +24,13 @@ export interface TranscriptChunk {
 export interface ChunkOptions {
   maxBytes?: number;
   maxEvents?: number;
+  /** Opens the record; a refusal reads as no transcript. Default: an ordinary read-only open. */
+  open?: TranscriptOpener;
 }
+
+/** Opens a transcript record for reading. The remote run route passes a guarded one (#4668). */
+export type TranscriptOpener = (filePath: string) => Promise<fsPromises.FileHandle>;
+export const openTranscriptFile: TranscriptOpener = (filePath) => fsPromises.open(filePath, 'r');
 
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const DEFAULT_MAX_EVENTS = 200;
@@ -56,7 +62,7 @@ export async function readTranscriptChunk(filePath: string, cursor: number, opts
   const maxEvents = opts.maxEvents ?? DEFAULT_MAX_EVENTS;
   let fh: fsPromises.FileHandle;
   try {
-    fh = await fsPromises.open(filePath, 'r');
+    fh = await (opts.open ?? openTranscriptFile)(filePath);
   } catch {
     // telemetry-exempt: no transcript yet; the caller polls again
     return null;

@@ -162,9 +162,29 @@ test('a controller reads and drives a chat agent on another desktop', async () =
   await controller.window.getByTestId('chat-image-viewer').getByRole('button', { name: 'Close', exact: true }).click();
   // The returned tool image is a satellite mediaRef too, independent of the uploaded echo.
   await expect(remoteView.getByTestId('chat-tool-images').getByTestId('chat-image-thumb')).toBeVisible();
+  // A remote chat's file link resolves on the satellite and its preview is read there (#4668):
+  // the controller's file action and preview each go to the host once, and the host answers
+  // its /link and /content reads. No other path API runs on the controller.
+  const hostReads = () => satellite!.electronApp.evaluate(() => ({
+    stat: 0, content: 0, media: 0, link: 0,
+    ...(globalThis as unknown as { __clubhouseMobileRichReads?: Record<string, number> }).__clubhouseMobileRichReads,
+  }));
+  const beforeHost = await hostReads();
+  const beforeLink = await pathCalls();
+  expect(beforeLink).toEqual(beforePaths);
   await remoteView.getByRole('link', { name: 'remote fixture file' }).click();
-  await expect(controller.window.getByTestId('local-file-preview')).toHaveCount(0);
-  expect(await pathCalls()).toEqual(beforePaths);
+  const preview = controller.window.getByTestId('local-file-preview');
+  await expect(preview).toContainText('(Read-only, on the other computer)');
+  // Stored images (`media`) may still be loading; only the file reads are pinned.
+  await expect.poll(async () => { const { media: _media, ...reads } = await hostReads(); return reads; })
+    .toEqual({ stat: beforeHost.stat, link: beforeHost.link + 1, content: beforeHost.content + 1 });
+  expect(await pathCalls()).toEqual({
+    ...beforePaths,
+    'chat:file-action': beforePaths['chat:file-action'] + 1,
+    'chat:read-file-preview': beforePaths['chat:read-file-preview'] + 1,
+  });
+  await preview.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(preview).toHaveCount(0);
   const uploaded = await controller.window.evaluate(async ([fp, id]) => {
     const result = await window.clubhouse.annexClient.chatPage(fp, id, { limit: 200 }) as { events: Array<{ type: string; data: { content?: Array<{ type: string; mediaRef?: string; path?: string; data?: unknown }> } }> };
     return result.events.filter((event) => event.type === 'user_message').flatMap((event) => event.data.content ?? []).filter((block) => block.type === 'image');

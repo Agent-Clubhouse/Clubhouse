@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false as boolean | undefined }));
+const state = vi.hoisted(() => ({ directory: '', safeMode: false, preview: false as boolean | undefined, providers: ['claude-code', 'codex-cli', 'copilot-cli'] as string[] }));
+vi.mock('../orchestrators', () => ({ getProvider: (id: string) => (state.providers.includes(id) ? { id } : undefined) }));
 vi.mock('fs', async (original) => {
   const actual = await original<typeof import('fs')>();
   return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
@@ -32,7 +33,7 @@ import { settingsChanged } from '../telemetry/feature-events';
 import type { RemoteAppSettingKey } from '../../shared/remote-app-settings';
 const file = () => path.join(state.directory, 'experimental-settings.json');
 const patch = (revision: string, enabled = false) => ({ version: 1, expectedRevision: revision, richChatContent: enabled });
-beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; state.preview = false; resetAllSettingsStoresForTests(); vi.clearAllMocks(); vi.mocked(setEnabled).mockReset(); });
+beforeEach(() => { state.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-settings-')); state.safeMode = false; state.preview = false; state.providers = ['claude-code', 'codex-cli', 'copilot-cli']; resetAllSettingsStoresForTests(); vi.clearAllMocks(); vi.mocked(setEnabled).mockReset(); });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(state.directory, { recursive: true, force: true }); });
 
 describe('human remote app settings, temporary settings only', () => {
@@ -250,7 +251,7 @@ describe('remote settings follow-ups (#4059)', () => {
     const primary = vi.spyOn(settingsStore, 'peekStoredSettingsSync');
     const read = vi.mocked(fs.readFileSync).mockClear();
     readRemoteAppSettings();
-    expect(primary.mock.calls.map(([name]) => name).sort()).toEqual(['annex-settings.json', 'experimental-settings.json', 'telemetry-settings.json', 'update-settings.json']);
+    expect(primary.mock.calls.map(([name]) => name).sort()).toEqual(['annex-settings.json', 'chat-runtime-settings.json', 'experimental-settings.json', 'orchestrator-settings.json', 'telemetry-settings.json', 'update-settings.json']);
     expect(read.mock.calls.filter(([name]) => String(name) === secret)).toHaveLength(1);
   });
 });
@@ -331,5 +332,88 @@ describe('reviewed update preference parity (#4269)', () => {
     expect(JSON.parse(fs.readFileSync(file(), 'utf8')).autoUpdate).toBe(true);
     expect(updates.getSettings().autoUpdate).toBe(true);
     expect(updater.startPeriodicChecks).not.toHaveBeenCalled(); expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
+  });
+});
+
+describe('a CLI\'s Chat or Terminal default from a controller (#4668)', () => {
+  const runtimeFile = () => path.join(state.directory, 'chat-runtime-settings.json');
+  const row = (key: string) => readRemoteAppSettings().catalog!.find((r) => r.key === key)!;
+  const write = (key: string, value: string, revision = row(key).revision, assertCurrent = () => {}) =>
+    patchRemoteAppSettings({ version: 1, expectedRevision: revision, key, value }, assertCurrent);
+  const orchestratorFile = () => path.join(state.directory, 'orchestrator-settings.json');
+  const turnOn = (...enabled: string[]) => fs.writeFileSync(orchestratorFile(), JSON.stringify({ enabled, autoDetected: true }));
+  beforeEach(() => turnOn('claude-code', 'codex-cli', 'copilot-cli'));
+
+  it('shows each built-in CLI\'s saved mode, or Chat, as Settings › Agents & providers does', () => {
+    fs.writeFileSync(runtimeFile(), JSON.stringify({ 'codex-cli': { mode: 'terminal' } }));
+    expect(row('chatRuntime.claude-code')).toMatchObject({ stored: null, effective: 'chat', source: 'default', writable: true });
+    expect(row('chatRuntime.codex-cli')).toMatchObject({ stored: 'terminal', effective: 'terminal', source: 'saved', writable: true });
+  });
+
+  it('saves one CLI\'s mode through the local cleaner, keeping its driver and the other CLIs', async () => {
+    fs.writeFileSync(runtimeFile(), JSON.stringify({ 'claude-code': { mode: 'chat', driver: 'claude_stream_json' }, 'codex-cli': { mode: 'terminal' }, 'copilot-cli': { mode: 'chat', driver: 'copilot_acp' } }));
+    const view = await write('chatRuntime.claude-code', 'terminal');
+    expect(view.result).toEqual({ status: 'completed' });
+    expect(JSON.parse(fs.readFileSync(runtimeFile(), 'utf8'))).toEqual({
+      'claude-code': { mode: 'terminal', driver: 'claude_stream_json' }, 'codex-cli': { mode: 'terminal' },
+      // The same cleaning as the local save: a driver the app no longer has is dropped.
+      'copilot-cli': { mode: 'chat' },
+    });
+    expect(view.catalog!.find((r) => r.key === 'chatRuntime.claude-code')).toMatchObject({ stored: 'terminal', effective: 'terminal' });
+  });
+
+  it('refuses a stale revision after a local save, and writes nothing', async () => {
+    const revision = row('chatRuntime.codex-cli').revision;
+    fs.writeFileSync(runtimeFile(), JSON.stringify({ 'codex-cli': { mode: 'terminal' } }));
+    await expect(write('chatRuntime.codex-cli', 'chat', revision)).rejects.toMatchObject({ code: 'settings_changed' });
+    expect(JSON.parse(fs.readFileSync(runtimeFile(), 'utf8'))).toEqual({ 'codex-cli': { mode: 'terminal' } });
+  });
+
+  it('is not writable, and refuses, where the local page doesn\'t offer it: Chat off, or a CLI this computer lacks', async () => {
+    fs.writeFileSync(file(), JSON.stringify({ chat: false }));
+    expect(row('chatRuntime.claude-code')).toMatchObject({ writable: false, reason: expect.stringContaining('Chat is off') });
+    await expect(write('chatRuntime.claude-code', 'terminal')).rejects.toMatchObject({ code: 'setting_unavailable' });
+    fs.writeFileSync(file(), '{}');
+    expect(row('chatRuntime.antigravity-cli')).toMatchObject({ writable: false, reason: expect.stringContaining('not available') });
+    await expect(write('chatRuntime.antigravity-cli', 'terminal')).rejects.toMatchObject({ code: 'setting_unavailable' });
+    expect(fs.existsSync(runtimeFile())).toBe(false);
+  });
+
+  it('is not writable for a CLI that is registered but turned off in Agents & CLIs, as the page hides its View', async () => {
+    turnOn('claude-code');
+    expect(row('chatRuntime.codex-cli')).toMatchObject({ writable: false, reason: expect.stringContaining('turned off') });
+    await expect(write('chatRuntime.codex-cli', 'terminal')).rejects.toMatchObject({ code: 'setting_unavailable' });
+    expect(row('chatRuntime.claude-code')).toMatchObject({ writable: true });
+    // Unsaved: Claude Code only, as the page's default. A malformed list offers nothing.
+    fs.rmSync(orchestratorFile());
+    expect(row('chatRuntime.claude-code').writable).toBe(true);
+    expect(row('chatRuntime.codex-cli').writable).toBe(false);
+    fs.writeFileSync(orchestratorFile(), JSON.stringify({ enabled: 'codex-cli' }));
+    expect(row('chatRuntime.codex-cli').writable).toBe(false);
+    expect(fs.existsSync(runtimeFile())).toBe(false);
+  });
+
+  it('refuses, and writes nothing, when the CLI is turned off while the write is pending', async () => {
+    // How many times a successful write checks, so the last check is the one at the final replacement.
+    let checks = 0;
+    await write('chatRuntime.codex-cli', 'chat', undefined, () => { checks++; });
+    const before = fs.readFileSync(runtimeFile(), 'utf8');
+    let call = 0;
+    const pending = write('chatRuntime.codex-cli', 'terminal', undefined, () => { if (++call === checks) turnOn('claude-code'); });
+    await expect(pending).rejects.toMatchObject({ code: expect.stringMatching(/^(settings_changed|setting_unavailable)$/) });
+    expect(call).toBe(checks);
+    expect(fs.readFileSync(runtimeFile(), 'utf8')).toBe(before);
+    expect(row('chatRuntime.codex-cli')).toMatchObject({ stored: 'chat', writable: false });
+  });
+
+  it('refuses an unreadable map, a value that isn\'t chat or terminal, and a retired request', async () => {
+    fs.writeFileSync(runtimeFile(), '{not json');
+    expect(row('chatRuntime.claude-code')).toMatchObject({ source: 'unreadable', writable: false });
+    await expect(write('chatRuntime.claude-code', 'terminal')).rejects.toMatchObject({ code: 'settings_unreadable' });
+    fs.rmSync(runtimeFile());
+    await expect(write('chatRuntime.claude-code', 'auto')).rejects.toMatchObject({ code: 'invalid_settings' });
+    await expect(write('chatRuntime.claude-code', 'terminal', undefined, () => { throw new RemoteAppSettingsError('authorization_changed'); }))
+      .rejects.toMatchObject({ code: 'authorization_changed' });
+    expect(fs.existsSync(runtimeFile())).toBe(false);
   });
 });

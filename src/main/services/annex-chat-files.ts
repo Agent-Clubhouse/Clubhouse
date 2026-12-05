@@ -1,0 +1,109 @@
+/**
+ * File chips, previews and links in a remote chat (#4668), answered by the
+ * host's existing phone routes over the pinned connection: `/stat` for chips,
+ * `/content?path=` for a chip's preview, `/link?href=` for a Markdown link.
+ * The host resolves every path with its desktop chat rules and size checks
+ * (no project-root confinement, #2478); this side validates the answers and
+ * never echoes a refusal body. Nothing here touches this computer's files.
+ */
+import type { ChatFileInfo, ChatFileKind, ChatFilePreview } from '../../shared/chat';
+import { MOBILE_CONTENT_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
+
+export interface ChatFilesRequest { method: 'GET'; path: string; timeoutMs: number; maxResponseBytes: number }
+export type ChatFilesTransport = (machine: string, input: ChatFilesRequest) => Promise<{ status: number; body: Buffer }>;
+
+/** The host's `/stat` batch cap (MAX_STAT_PATHS), and its per-path length. */
+const MAX_PATHS = 200;
+const MAX_PATH_LENGTH = 1024;
+const METADATA_MAX_BYTES = 256 * 1024;
+const PREVIEW_MAX_BYTES = MOBILE_CONTENT_MAX_BASE64 + METADATA_MAX_BYTES;
+const KINDS: ReadonlySet<string> = new Set<ChatFileKind>(['text', 'image', 'video', 'audio', 'pdf', 'zip', 'other']);
+
+export class RemoteChatFileError extends Error {}
+
+function target(machine: string, agentId: string): void {
+  if (!machine || machine.length > 256 || !agentId || agentId.length > 256 || /[\0\r\n]/.test(machine + agentId)) throw new RemoteChatFileError('Invalid remote chat');
+}
+const base = (agentId: string) => `/api/v1/mobile/agents/${encodeURIComponent(agentId)}`;
+
+async function getJson(request: ChatFilesTransport, machine: string, path: string, max: number): Promise<Record<string, unknown>> {
+  const response = await request(machine, { method: 'GET', path, timeoutMs: 30_000, maxResponseBytes: max });
+  if (response.body.byteLength > max) throw new RemoteChatFileError('The other computer’s answer was too large');
+  if (response.status !== 200) {
+    // Never echo the host's body: it could name paths.
+    throw new RemoteChatFileError(response.status === 404 ? 'This file isn’t available on the other computer' : `The other computer refused the file request (HTTP ${response.status})`);
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(response.body.toString('utf8')); }
+  catch { throw new RemoteChatFileError('Invalid answer from the other computer'); } // telemetry-exempt: never echo response bytes
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new RemoteChatFileError('Invalid answer from the other computer');
+  return parsed as Record<string, unknown>;
+}
+
+/** File chips: which of the paths an agent named are files on the host, and what kind. */
+export async function statRemoteChatPaths(request: ChatFilesTransport, machine: string, agentId: string, paths: string[]): Promise<ChatFileInfo[]> {
+  target(machine, agentId);
+  if (!Array.isArray(paths) || !paths.length) return [];
+  if (paths.length > MAX_PATHS || paths.some((p) => typeof p !== 'string' || !p || p.length > MAX_PATH_LENGTH)) throw new RemoteChatFileError('Invalid paths');
+  const query = new URLSearchParams(paths.map((p) => ['path', p]));
+  const body = await getJson(request, machine, `${base(agentId)}/stat?${query}`, METADATA_MAX_BYTES);
+  const answers = body.paths;
+  if (body.version !== 1 || !Array.isArray(answers) || answers.length !== paths.length) throw new RemoteChatFileError('Invalid answer from the other computer');
+  return answers.map((raw, i) => {
+    const answer = raw as { path?: unknown; exists?: unknown; kind?: unknown } | null;
+    if (!answer || answer.path !== paths[i] || typeof answer.exists !== 'boolean' || answer.kind !== undefined && !KINDS.has(String(answer.kind))) {
+      throw new RemoteChatFileError('Invalid answer from the other computer');
+    }
+    return answer.exists
+      ? { path: paths[i], exists: true, ...(answer.kind !== undefined && { kind: answer.kind as ChatFileKind }) }
+      : { path: paths[i], exists: false };
+  });
+}
+
+/** A chip's preview, read on the host with its preview rules and size checks. */
+export async function previewRemoteChatFile(request: ChatFilesTransport, machine: string, agentId: string, filePath: string): Promise<ChatFilePreview> {
+  target(machine, agentId);
+  if (typeof filePath !== 'string' || !filePath || filePath.length > MAX_PATH_LENGTH) throw new RemoteChatFileError('Invalid path');
+  const body = await getJson(request, machine, `${base(agentId)}/content?${new URLSearchParams({ path: filePath })}`, PREVIEW_MAX_BYTES);
+  const { base64, ...metadata } = body as Record<string, unknown> & { base64?: unknown };
+  if (!KINDS.has(String(metadata.kind)) || typeof metadata.name !== 'string' || metadata.name.length > 1024
+    || !Number.isSafeInteger(metadata.size) || (metadata.size as number) < 0
+    || metadata.text !== undefined && typeof metadata.text !== 'string'
+    || metadata.mimeType !== undefined && typeof metadata.mimeType !== 'string'
+    || metadata.truncated !== undefined && typeof metadata.truncated !== 'boolean'
+    || metadata.tooLarge !== undefined && typeof metadata.tooLarge !== 'boolean') throw new RemoteChatFileError('Invalid preview from the other computer');
+  const preview: ChatFilePreview = {
+    kind: metadata.kind as ChatFileKind, name: metadata.name, size: metadata.size as number,
+    ...(metadata.text !== undefined && { text: metadata.text as string }),
+    ...(metadata.truncated !== undefined && { truncated: metadata.truncated as boolean }),
+    ...(metadata.mimeType !== undefined && { mimeType: metadata.mimeType as string }),
+    ...(metadata.tooLarge !== undefined && { tooLarge: metadata.tooLarge as boolean }),
+    ...(Array.isArray(metadata.entries) && { entries: metadata.entries as ChatFilePreview['entries'] }),
+    ...(Number.isSafeInteger(metadata.entryCount) && { entryCount: metadata.entryCount as number }),
+    ...(metadata.caps && typeof metadata.caps === 'object' && { caps: metadata.caps as ChatFilePreview['caps'] }),
+  };
+  if (base64 !== undefined) {
+    if (typeof base64 !== 'string' || base64.length > MOBILE_CONTENT_MAX_BASE64 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
+      throw new RemoteChatFileError('Invalid preview from the other computer');
+    }
+    const data = Buffer.from(base64, 'base64');
+    if (data.byteLength > MOBILE_CONTENT_MAX_BYTES || data.toString('base64') !== base64) throw new RemoteChatFileError('Invalid preview from the other computer');
+    preview.data = new Uint8Array(data);
+  }
+  return preview;
+}
+
+/**
+ * A Markdown link in a remote chat: a file to show in the preview, read from
+ * the host. A folder, or anything the host won't show, is refused: revealing
+ * one opens this computer's file manager, which can't show the host's.
+ */
+export async function resolveRemoteChatLink(request: ChatFilesTransport, machine: string, agentId: string, href: string): Promise<{ kind: 'file'; path: string }> {
+  target(machine, agentId);
+  if (typeof href !== 'string' || !href || href.length > MAX_PATH_LENGTH) throw new RemoteChatFileError('Invalid link');
+  const body = await getJson(request, machine, `${base(agentId)}/link?${new URLSearchParams({ href })}`, METADATA_MAX_BYTES);
+  if (body.version !== 1) throw new RemoteChatFileError('Invalid answer from the other computer');
+  if (body.type === 'file' && typeof body.path === 'string' && body.path && body.path.length <= 4096) return { kind: 'file', path: body.path };
+  if (body.type === 'directory') throw new RemoteChatFileError('Folders on another computer can’t be shown here');
+  throw new RemoteChatFileError('This file isn’t available on the other computer');
+}
