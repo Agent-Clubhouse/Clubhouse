@@ -92,10 +92,14 @@ The beta tag will be `v<version>` (e.g., `v0.34.0-beta.1`).
 
 ### Release Title
 
-A brief phrase (not a full sentence, no period) capturing the marquee theme. Guidelines:
-- If there is a standout feature, name it: `"New Group Projects Board"`
-- If multiple features, generalize: `"Plugin System & Agent Improvements"`
-- If only fixes/internals: `"Bug Fixes & Performance Improvements"`
+A brief phrase (not a full sentence, no period): a short summary of the biggest and best things since the last stable. Keep it to about 50 characters and at most 4 items.
+
+- **Judge it fresh each beta.** Rank everything since the last stable and name the top items. If there is a standout feature, name it (`"New Group Projects Board"`); if several, name the top few or generalize (`"Plugin System & Agent Improvements"`); if only fixes and internals, `"Bug Fixes & Performance Improvements"`.
+- **Never grow it by appending.** A later beta's title is not the previous title plus the new thing. Something new gets in only if it outranks an item already there, and then it replaces that item.
+- **Keep it recognisably continuous.** When the headline items haven't changed, keep the previous beta's title as is; change it only when the ranking warrants it.
+- **Never name only the latest delta** (for example `Antigravity Fixes, HTML Preview & Safer Deletes`). The latest delta belongs under `## New in this beta`.
+- Get the previous title from the previous beta's release (`gh release view v<base>-beta.<N-1> --json name`) and check the proposal: `node scripts/ci/release-notes.mjs check-beta-title --previous "<previous>" --proposed "<proposed>"`. It exits 1 when the title is over 50 characters or names more than 4 items, and prints both titles. It doesn't compare them; that judgement is yours and the user's.
+- In the preparation report, show the previous and proposed titles side by side, with a one-line reason for any change.
 
 ### Running release log
 
@@ -113,7 +117,7 @@ In the private preparation report, show the full raw commit list (one-liners) wi
 
 Use `AskUserQuestion` or direct prompting to ask the user:
 - Is the version correct?
-- Is the release title good?
+- Is the release title good? (Show the previous beta's title beside it.)
 - Any edits to the running release log?
 - Ready to proceed?
 

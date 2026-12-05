@@ -16,6 +16,11 @@
 //
 // check (and normalise in place) replacement notes or a release message.
 //
+//   node scripts/ci/release-notes.mjs check-beta-title --proposed TITLE [--previous TITLE]
+//
+// checks that a release title stays a short summary (at most 50 characters and
+// 4 items) and prints it beside the previous title for the preparation report.
+//
 //   node scripts/ci/release-notes.mjs rewrite-manifest --file FILE --version V
 //       --notes-file FILE [--message-file FILE] [--history] --out FILE
 //
@@ -140,6 +145,24 @@ export class ReleaseNotesError extends Error {}
  * `github.pullsForCommit(sha)` lists the PRs GitHub links to a commit and
  * `github.pullBody(n)` returns a PR's body.
  */
+export const TITLE_MAX_CHARS = 50;
+export const TITLE_MAX_ITEMS = 4;
+
+/**
+ * Checks a proposed release title. A title is a freshly judged short summary of the
+ * biggest things since the last stable, not the previous title with items appended,
+ * so the only mechanical rule is a length cap. Returns the item count and a problem, if any.
+ */
+export function checkBetaTitle(proposed) {
+  const title = String(proposed).trim();
+  const items = title.split(/\s*(?:,|&|\band\b)\s*/i).filter(Boolean).length;
+  let problem = null;
+  if (!title) problem = 'the title is empty';
+  else if (title.length > TITLE_MAX_CHARS) problem = `is ${title.length} characters; keep it to ${TITLE_MAX_CHARS} or fewer`;
+  else if (items > TITLE_MAX_ITEMS) problem = `names ${items} items; keep it to ${TITLE_MAX_ITEMS} or fewer`;
+  return { items, problem };
+}
+
 export function extract({ git, github, tag, allowPastBump = false }) {
   const version = versionForTag(tag);
   const tagSha = git(['rev-parse', `${tag}^{commit}`]).trim();
@@ -394,6 +417,18 @@ export function main(argv, {
     return 0;
   }
 
+  if (command === 'check-beta-title') {
+    const proposed = need(args, 'proposed');
+    const { items, problem } = checkBetaTitle(proposed);
+    console.log(`previous=${args.previous ?? '(none)'}`);
+    console.log(`proposed=${proposed} (${proposed.trim().length} chars, ${items} items)`);
+    if (problem) {
+      console.log(`problem=${problem}`);
+      return 1;
+    }
+    return 0;
+  }
+
   if (command === 'rewrite-manifest') {
     const readTrimmed = (f) => fs.readFileSync(f, 'utf8').replace(/\r\n?/g, '\n').trim();
     const result = rewriteManifest(fs.readFileSync(need(args, 'file'), 'utf8'), {
@@ -407,7 +442,7 @@ export function main(argv, {
     return 0;
   }
 
-  throw new ReleaseNotesError(`Unknown command "${command ?? ''}". Use extract, validate, validate-message or rewrite-manifest.`);
+  throw new ReleaseNotesError(`Unknown command "${command ?? ''}". Use extract, validate, validate-message, check-beta-title or rewrite-manifest.`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

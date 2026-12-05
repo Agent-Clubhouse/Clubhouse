@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "paths": {}
+  },
+  "include": ["src/**/*", "test/**/*.ts", "test/**/*.tsx", "test/vitest-globals.d.ts"],
+  "exclude": []
+}

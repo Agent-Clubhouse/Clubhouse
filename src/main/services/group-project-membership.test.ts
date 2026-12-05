@@ -12,8 +12,11 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'crypto';
-import type { DurableAgentConfig } from '../../shared/types';
+import type { AnnexPeer, DurableAgentConfig } from '../../shared/types';
+import { freshSavedPairing } from './annex-pairing-incarnation';
+import { _resetPairingBindingsForTesting, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 import type { GroupProject } from '../../shared/group-project-types';
+import { applyMembershipPatch } from '../../shared/group-project-network';
 
 const fx = vi.hoisted(() => ({
   home: '',
@@ -80,6 +83,7 @@ import * as coverageService from './group-project-coverage';
 import { listCoverage } from './group-project-coverage';
 import { initGroupProjectLifecycle, _resetLifecycleForTesting } from './group-project-lifecycle';
 import { roleModeOf, setGroupProjectRole } from './group-project-roles';
+import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 import {
   _resetMembershipForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
   GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, releaseCreationMembershipBindings, releaseMembershipBindings, onMembershipChanged, setAutomaticMembership, confirmUnlinkedMembers, quickMemberName, memberPolicyKey, reconcileMembership, recordMemberDisabledTools, savedMemberDisabledTools, watchGroupProjectMembership,
@@ -137,6 +141,9 @@ function restart(): void {
 const getMembership = (id: string) => groupProjectHost.getMembership(id);
 const updateMembership: typeof groupProjectHost.updateMembership = (id, fn) => groupProjectHost.updateMembership(id, fn);
 
+// Fixture peers stand in for paired computers without a saved peer file: answer each as a saved, pinned pairing.
+beforeEach(() => seedPairedPeers());
+afterEach(() => clearPairedPeers());
 beforeEach(async () => {
   const cache = path.join(process.cwd(), 'node_modules', '.cache');
   await fsp.mkdir(cache, { recursive: true });
@@ -1288,5 +1295,98 @@ describe('agents that can’t be read for a moment (#4350)', () => {
     await reconcileMembership();
     expect((await getMembership('gp1')).explicit).toEqual([]);
     expect(membersOf('gp1')).toEqual([]);
+  });
+});
+
+describe('members on another computer added under a pairing that has since ended', () => {
+  let peer: AnnexPeer;
+  const laptop = () => freshSavedPairing({ fingerprint: REMOTE.toUpperCase(), publicKey: 'k', alias: 'Laptop', pairedAt: '2026-12-01T00:00:00.000Z', role: 'member', kind: 'desktop', tlsCertificateFingerprint: 't' } as AnnexPeer);
+  const pairAgain = () => { const next = laptop(); retireEndedPairings([peer], [next]); peer = next; };
+  const memberIds = async () => (await describeMembership('gp_linked')).members.map((m) => m.agentId);
+  beforeEach(() => {
+    peer = laptop();
+    configurePairingBindings({ peer: (fp) => fp === REMOTE ? peer : undefined, approved: () => true, self: () => SELF, file: () => undefined });
+  });
+  afterEach(() => { vi.restoreAllMocks(); _resetPairingBindingsForTesting(); });
+
+  it('stay saved but are not members, and only a person adds one again', async () => {
+    await linkedGroup(); linkCopy(); await reconcileMembership();
+    expect(await memberIds()).toContain(remoteAddress('remote'));
+    pairAgain();
+    expect(await memberIds()).not.toContain(remoteAddress('remote'));
+    expect((await getMembership('gp_linked')).explicit.map((e) => e.address)).toContain(remoteAddress('remote'));
+    await reconcileMembership();
+    expect(await memberIds()).not.toContain(remoteAddress('remote'));
+    for (const [surface, actor] of [['mcp', 'lead'], ['mobile', 'phone'], ['annex_desktop', REMOTE], ['ui', 'lead'], ['system', undefined]] as const) {
+      await expect(withSettingsSurface(surface, actor, () => addMember('gp_linked', remoteAddress('remote')))).rejects.toThrow('Only the person');
+    }
+    await withSettingsSurface('ui', undefined, () => addMember('gp_linked', remoteAddress('remote')));
+    expect(await memberIds()).toContain(remoteAddress('remote'));
+  });
+
+  it('a write that is not a person\'s own never removes, re-adds or re-binds a switched-off member', async () => {
+    await linkedGroup(); linkCopy(); await reconcileMembership();
+    pairAgain();
+    const saved = await getMembership('gp_linked');
+    const row = saved.explicit.find((e) => e.address === remoteAddress('remote'))!;
+    // As the other computer's system membership patch does: take the row out, then put it back as new.
+    await updateMembership('gp_linked', (m) => applyMembershipPatch(m, { removeExplicit: [row.address], addExplicit: [], addExcluded: [], removeExcluded: [], set: {} }));
+    await updateMembership('gp_linked', (m) => applyMembershipPatch(m, { removeExplicit: [], addExplicit: [{ ...row, addedAt: '2026-12-05T00:00:00.000Z' }], addExcluded: [], removeExcluded: [], set: {} }));
+    expect(await getMembership('gp_linked')).toEqual(saved);
+    expect(await memberIds()).not.toContain(remoteAddress('remote'));
+  });
+
+  it('a person removing a switched-off member leaves it switched off if anything adds it again, across a restart', async () => {
+    const dir = await fsp.mkdtemp(path.join(fx.home, 'ledger-'));
+    const configure = () => configurePairingBindings({ peer: (fp) => fp === REMOTE ? peer : undefined, approved: () => true, self: () => SELF, file: () => path.join(dir, 'pairing-bindings.json') });
+    configure();
+    await linkedGroup(); linkCopy(); await reconcileMembership();
+    pairAgain();
+    await withSettingsSurface('ui', undefined, () => updateMembership('gp_linked', (m) => { m.explicit = m.explicit.filter((e) => e.address !== remoteAddress('remote')); }));
+    _resetPairingBindingsForTesting(); configure();
+    await reconcileMembership();
+    expect((await getMembership('gp_linked')).explicit.map((e) => e.address)).toContain(remoteAddress('remote'));
+    expect(await memberIds()).not.toContain(remoteAddress('remote'));
+    await expect(addMember('gp_linked', remoteAddress('remote'))).rejects.toThrow('Only the person');
+  });
+
+  it('a rejoined computer whose inventory no longer lists a switched-off member keeps its row, and it stays off when it reappears', async () => {
+    await linkedGroup(); linkCopy();
+    fx.satellites[0].snapshot = remoteSnapshot([agent('remote'), agent('kept')]);
+    await reconcileMembership();
+    // One automatic row and one a person added: both kinds of saved row.
+    await updateMembership('gp_linked', (m) => { m.explicit.push({ address: remoteAddress('picked'), kind: 'durable', name: 'Picked', projectId: 'remote_project', projectName: 'Remote Alpha', addedAt: 'x' }); });
+    await groupProjectHost.machineRemoved(REMOTE);
+    const saved = await getMembership('gp_linked');
+    fx.satellites[0].snapshot = remoteSnapshot([agent('kept')]);
+    await reconcileMembership();
+    expect(await getMembership('gp_linked')).toEqual(saved);
+    fx.satellites[0].snapshot = remoteSnapshot([agent('remote'), agent('kept'), agent('picked')]);
+    await reconcileMembership();
+    expect(await getMembership('gp_linked')).toEqual(saved);
+    expect(await memberIds()).not.toEqual(expect.arrayContaining([remoteAddress('remote')]));
+    expect(await memberIds()).not.toContain(remoteAddress('picked'));
+  });
+
+  it('a person turning one member back on binds only that member, and an ordinary catch-up under the same pairing still adds new agents', async () => {
+    await linkedGroup(); linkCopy();
+    fx.satellites[0].snapshot = remoteSnapshot([agent('remote'), agent('kept')]);
+    await reconcileMembership();
+    pairAgain();
+    await withSettingsSurface('ui', undefined, () => addMember('gp_linked', remoteAddress('remote')));
+    expect(await memberIds()).toContain(remoteAddress('remote'));
+    expect(await memberIds()).not.toContain(remoteAddress('kept'));
+    fx.satellites[0].snapshot = remoteSnapshot([agent('remote'), agent('kept'), agent('later')]);
+    await reconcileMembership();
+    expect(await memberIds()).toEqual(expect.arrayContaining([remoteAddress('remote'), remoteAddress('later')]));
+    expect(await memberIds()).not.toContain(remoteAddress('kept'));
+  });
+
+  it('a computer that leaves the network keeps its member rows, switched off even when it comes back', async () => {
+    await linkedGroup(); linkCopy(); await reconcileMembership();
+    const saved = (await getMembership('gp_linked')).explicit;
+    await groupProjectHost.machineRemoved(REMOTE);
+    expect((await getMembership('gp_linked')).explicit).toEqual(saved);
+    expect(await memberIds()).not.toContain(remoteAddress('remote'));
   });
 });

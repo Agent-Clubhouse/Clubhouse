@@ -40,7 +40,7 @@ import {
   applyMembershipPatch, isEmptyPatch, membershipPatch, qualifyQueuedPatch,
   type MembershipPatch, type QueuedWrite, type ReplicaSnapshot, type SyncRequest, type SyncResponse, type WriteAuthor, type WriteOp, type WriteRequest, type WriteResponse, type WriteResult,
 } from '../../shared/group-project-network';
-import { readJsonFile, writeJsonFile } from './group-project-json-file';
+import { readJsonFile, StaleAnswerError, whileCurrent, writeJsonFile } from './group-project-json-file';
 import * as annexIdentity from './annex-identity';
 import { networkEnabled } from './annex-settings';
 import * as annexPeers from './annex-peers';
@@ -62,6 +62,8 @@ import { projectLinksStore } from './project-links-store';
 import type { GroupScopeMemberOutcome } from '../../shared/remote-group-scope-apply';
 import type { ScopeRecordTransition } from './group-project-registry';
 import type { McpBinding } from './clubhouse-mcp/types';
+import { bindGroupCopy, bindMembershipChange, groupMemberActive, keepInactiveMembers, personInLocalWindow, switchOffMembersOf } from './group-project-bindings';
+import { capturePairing } from './pairing-bindings';
 
 let scopeProjectRevision = 0;
 let watchingScopeProjects = false;
@@ -788,9 +790,13 @@ class GroupProjectHostService {
       const hostMachine = this.hostMachineOf(project);
       const current = await readMembershipFile(id, hostMachine);
       const draft = structuredClone(current);
-      const next = validateMembership((await fn(draft)) ?? draft, hostMachine);
+      const changed = validateMembership((await fn(draft)) ?? draft, hostMachine);
+      // Only a person in a window on this computer may remove or change a switched-off member's row.
+      const next = personInLocalWindow() ? changed : validateMembership(keepInactiveMembers(id, current, changed), hostMachine);
       if (sameJson(current, next)) return { membership: current, seq: await this.seqOf(id) };
       const seq = await reserve();
+      // Fails closed: a member on another computer that can't be bound to the pairing with it now is not added.
+      bindMembershipChange(id, current, next);
       await writeMembershipFile(id, next);
       const candidates = confirmedDepartures(current, next);
       departed.push(...candidates);
@@ -1649,16 +1655,21 @@ class GroupProjectHostService {
    * Keep a refusal for the directory, once per write id (a replay after a crash finds it), and settle the
    * write's status as refused unless the write was applied and only part of it wasn't.
    */
-  private async recordRefusal(item: OutboxItem, reason: string, options: { settle?: boolean } = {}): Promise<void> {
+  /** `assertCurrent`: throws once the answer this refusal comes from no longer holds; checked after every wait, before each write. */
+  private async recordRefusal(item: OutboxItem, reason: string, options: { settle?: boolean; assertCurrent?: () => void } = {}): Promise<void> {
+    const { assertCurrent } = options;
     const refusal: GroupProjectNetworkRefusal = {
       id: item.id, groupProjectId: item.groupProjectId, op: item.write.op, reason, at: new Date().toISOString(), author: item.author,
     };
-    if (options.settle !== false) await this.settle(item, { status: 'refused', reason });
+    if (options.settle !== false) await this.settle(item, { status: 'refused', reason }, assertCurrent);
+    assertCurrent?.();
     const fresh = await this.serial(this.fileChains, 'refusals', async () => {
       const current = await this.loadRefusals();
+      assertCurrent?.();
       if (current.some((r) => r.id === item.id)) return false;
       const items = [...current, refusal].slice(-REFUSALS_MAX);
-      await writeJsonFile(networkRefusalsPath(), { version: 1, items } satisfies StoredList<GroupProjectNetworkRefusal>);
+      const precondition = assertCurrent ? { prepare: async () => { assertCurrent(); }, check: assertCurrent } : undefined;
+      await writeJsonFile(networkRefusalsPath(), { version: 1, items } satisfies StoredList<GroupProjectNetworkRefusal>, precondition ? { precondition } : {});
       this.refusals = items;
       return true;
     });
@@ -1880,7 +1891,10 @@ class GroupProjectHostService {
   private async archiveUnknown(items: OutboxItem[], current?: () => void): Promise<void> {
     for (const item of items) {
       current?.();
-      if (!await this.settle(item, { status: 'unknown', since: item.queuedAt, reason: UNKNOWN_WRITE }, current)) throw new Error('Could not preserve the unknown outcome in history.');
+      if (!await this.settle(item, { status: 'unknown', since: item.queuedAt, reason: UNKNOWN_WRITE }, current)) {
+        current?.();
+        throw new Error('Could not preserve the unknown outcome in history.');
+      }
       current?.();
       await this.removeFromOutbox(new Set([item.id]), current);
     }
@@ -2021,7 +2035,8 @@ class GroupProjectHostService {
   }
 
   /** Only an exact deterministic host record identifies a lost post. Absence and matching fields prove nothing. */
-  private async reconcileUnknown(host: string): Promise<void> {
+  /** `assertCurrent`: throws once the answer the board came from no longer holds; checked after every wait, before each write. */
+  private async reconcileUnknown(host: string, assertCurrent?: () => void): Promise<void> {
     for (const item of await this.loadOutbox()) {
       if (item.host !== host || item.attempt?.version !== 1 || item.attempt.host !== host || !item.attempt.sourceMachine || item.write.op !== 'post') continue;
       const project = await this.replicaFor(item.groupProjectId);
@@ -2029,7 +2044,8 @@ class GroupProjectHostService {
       const id = `msg_${Date.parse(item.queuedAt) || 0}_${createHash('sha256').update(`${item.attempt.sourceMachine}\u0000${item.id}`).digest('hex').slice(0, 12)}`;
       const message = await getBulletinBoard(item.groupProjectId).getMessageById(id);
       if (!message || message.body !== item.write.body || message.topic !== normalizeChannelName(item.write.topic) || message.sender !== item.write.sender) continue;
-      if (await this.settle(item, { status: 'applied' })) await this.removeFromOutbox(new Set([item.id]));
+      assertCurrent?.();
+      if (await this.settle(item, { status: 'applied' }, assertCurrent)) await this.removeFromOutbox(new Set([item.id]), assertCurrent);
     }
   }
 
@@ -2063,21 +2079,29 @@ class GroupProjectHostService {
   }
 
   /** Recorded before a copy is dropped, so a late answer from its host can't bring it back. */
-  private recordReplicaTombstone(tombstone: ReplicaTombstone): Promise<void> {
+  /** False, writing nothing, when `current` says the answer it came from no longer holds. */
+  private recordReplicaTombstone(tombstone: ReplicaTombstone, current: () => boolean = () => true): Promise<boolean> {
     return this.serial(this.fileChains, 'replica-tombstones', async () => {
       const now = Date.now();
       const items = [...(await this.loadReplicaTombstones())
         .filter((t) => !(t.groupProjectId === tombstone.groupProjectId && t.host === tombstone.host))
         .filter((t) => now - Date.parse(t.at) < TOMBSTONE_TTL_MS), tombstone].slice(-TOMBSTONE_MAX);
-      await writeJsonFile(replicaTombstonesPath(), { version: 1, items } satisfies StoredList<ReplicaTombstone>);
+      if (!current()) return false;
+      try {
+        await writeJsonFile(replicaTombstonesPath(), { version: 1, items } satisfies StoredList<ReplicaTombstone>, { precondition: whileCurrent(current) });
+      } catch (err) {
+        if (err instanceof StaleAnswerError) return false;
+        throw err;
+      }
       this.replicaTombstones = items;
+      return true;
     });
   }
 
-  private forgetReplicaTombstone(id: string, host: string): Promise<void> {
+  private forgetReplicaTombstone(id: string, host: string, current?: () => boolean): Promise<void> {
     return this.serial(this.fileChains, 'replica-tombstones', async () => {
       const items = (await this.loadReplicaTombstones()).filter((t) => !(t.groupProjectId === id && t.host === host));
-      await writeJsonFile(replicaTombstonesPath(), { version: 1, items } satisfies StoredList<ReplicaTombstone>);
+      await writeJsonFile(replicaTombstonesPath(), { version: 1, items } satisfies StoredList<ReplicaTombstone>, { precondition: whileCurrent(current) });
       this.replicaTombstones = items;
     });
   }
@@ -2117,38 +2141,53 @@ class GroupProjectHostService {
     const held = (await groupProjectRegistry.list()).filter((p) => this.isReplica(p) && p.host?.machine === host);
     const known: Record<string, number> = {};
     for (const p of held) known[p.id] = await this.seqOf(p.id).catch(() => 0);
+    // The answer acts only under the pairing it was asked under: each change re-checks it as it commits,
+    // and an answer that outlives that pairing is dropped, leaving what is saved as it is.
+    const pairing = capturePairing(host);
     const response = await this.link.sync(host, { v: 1, known });
+    try { await this.applySyncAnswer(host, response, held, known, pairing); } catch (err) {
+      // Dropped whole from the first step that found its pairing gone: what is saved stays as it is.
+      if (!(err instanceof StaleAnswerError)) throw err;
+    }
+  }
+
+  private async applySyncAnswer(host: string, response: Awaited<ReturnType<GroupProjectNetworkLink['sync']>>, held: GroupProject[], known: Record<string, number>, pairing: () => boolean): Promise<void> {
+    if (!pairing() || !this.link) return;
     const hostName = this.link.machineName(host);
     const listed = new Set([...response.unchanged, ...response.projects.map((p) => p.record.id)]);
     for (const tombstone of response.tombstones) {
       // Recorded whether or not a copy is held: a snapshot of it is refused from now on.
-      await this.recordReplicaTombstone({ groupProjectId: tombstone.groupProjectId, host, seq: tombstone.seq, at: new Date().toISOString(), kind: 'deleted' });
-      if (held.some((p) => p.id === tombstone.groupProjectId)) await this.purgeReplica(tombstone.groupProjectId, `It was deleted on ${hostName || 'its host'}.`);
+      if (!await this.recordReplicaTombstone({ groupProjectId: tombstone.groupProjectId, host, seq: tombstone.seq, at: new Date().toISOString(), kind: 'deleted' }, pairing)) return;
+      if (held.some((p) => p.id === tombstone.groupProjectId)) await this.purgeReplica(tombstone.groupProjectId, `It was deleted on ${hostName || 'its host'}.`, pairing);
     }
     for (const snapshot of response.projects) {
       if (response.tombstones.some((t) => t.groupProjectId === snapshot.record.id)) continue;
-      await this.applySnapshot(host, snapshot);
+      if (!pairing()) return;
+      await this.applySnapshot(host, snapshot, pairing);
     }
     for (const p of held) {
       if (!listed.has(p.id) && !response.tombstones.some((t) => t.groupProjectId === p.id)) {
-        await this.recordReplicaTombstone({ groupProjectId: p.id, host, seq: known[p.id] ?? 0, at: new Date().toISOString(), kind: 'unshared' });
-        await this.purgeReplica(p.id, `${hostName || 'Its host'} no longer shares it with your network.`);
+        if (!await this.recordReplicaTombstone({ groupProjectId: p.id, host, seq: known[p.id] ?? 0, at: new Date().toISOString(), kind: 'unshared' }, pairing)) return;
+        await this.purgeReplica(p.id, `${hostName || 'Its host'} no longer shares it with your network.`, pairing);
       }
     }
     for (const id of response.unchanged) {
-      if (held.some((p) => p.id === id)) await this.markSynced(id);
+      if (!pairing()) return;
+      if (held.some((p) => p.id === id)) await this.markSynced(id, pairing);
     }
-    await this.reconcileUnknown(host);
+    if (!pairing()) return;
+    await this.reconcileUnknown(host, () => { if (!pairing()) throw new StaleAnswerError(); });
   }
 
-  private async markSynced(id: string): Promise<void> {
-    await writeJsonFile(replicaStatePath(id), { version: 1, syncedAt: new Date().toISOString() } satisfies ReplicaState);
+  private async markSynced(id: string, current?: () => boolean): Promise<void> {
+    await writeJsonFile(replicaStatePath(id), { version: 1, syncedAt: new Date().toISOString() } satisfies ReplicaState, { precondition: whileCurrent(current) });
   }
 
   /** Store the host's current state of one group project as this computer's copy. */
-  private applySnapshot(host: string, snapshot: ReplicaSnapshot): Promise<void> {
+  private applySnapshot(host: string, snapshot: ReplicaSnapshot, current: () => boolean = () => true): Promise<void> {
     const id = snapshot.record.id;
     return this.run(id, async () => {
+      if (!current()) return;
       if (await groupProjectRegistry.hasRecord(id)) {
         const existing = await groupProjectRegistry.get(id);
         if (existing && !this.isReplica(existing)) {
@@ -2161,12 +2200,15 @@ class GroupProjectHostService {
       const dropped = (await this.loadReplicaTombstones()).find((t) => t.groupProjectId === id && t.host === host);
       if (dropped && (dropped.kind === 'deleted' || snapshot.seq <= dropped.seq)) return;
       // Shared again since: its marker goes, so its cards are no longer stripped.
-      if (dropped) await this.forgetReplicaTombstone(id, host);
+      if (!current()) return;
+      if (dropped) await this.forgetReplicaTombstone(id, host, current);
       const { seq: _seq, hostName: _hostName, network: _network, ...record } = snapshot.record;
       const previous = await this.seqOf(id).catch(() => 0);
       // Older than what this copy has: an answer overtaken by a newer one.
       if (previous > 0 && snapshot.seq < previous) return;
-      await groupProjectRegistry.putReplica({ ...record, host: { machine: host } });
+      // Checked again after the registry's own wait. Bound only below, once its membership is saved too.
+      const copy = await groupProjectRegistry.putReplica({ ...record, host: { machine: host } }, current);
+      if (!copy) return;
       let previousMembership: GroupProjectMembership | undefined;
       try { previousMembership = await readMembershipFile(id, host); } catch (err) {
         // telemetry-exempt: unreadable old membership cannot confirm any departures
@@ -2174,13 +2216,18 @@ class GroupProjectHostService {
       }
       const membership = validateMembership(snapshot.membership, host);
       const departed = previousMembership ? confirmedDepartures(previousMembership, membership) : [];
-      await writeMembershipFile(id, membership);
-      const missing = await getBulletinBoard(id).applyReplica(snapshot.board);
+      if (!current()) return;
+      await writeMembershipFile(id, membership, current);
+      // The copy and the membership it arrived with are accepted together: until both are saved, a
+      // copy last bound under an earlier pairing stays switched off and admits no one.
+      if (!current()) throw new StaleAnswerError();
+      bindGroupCopy(copy);
+      const missing = await getBulletinBoard(id).applyReplica(snapshot.board, current);
       // A copy missing messages the host still holds asks for everything next time.
       const seq = missing > 0 ? 0 : snapshot.seq;
-      await writeJsonFile(hostStatePath(id), { version: 1, seq } satisfies HostState);
+      await writeJsonFile(hostStatePath(id), { version: 1, seq } satisfies HostState, { precondition: whileCurrent(current) });
       this.seqs.set(id, seq);
-      await this.markSynced(id);
+      await this.markSynced(id, current);
       this.emit({ groupProjectId: id, seq: snapshot.seq, part: 'record', ...(departed.length && { departed }) });
       // Each post that arrived is announced as the host's change, so this computer tells its own
       // members (#3362). Not on a first copy: its history isn't news.
@@ -2193,20 +2240,32 @@ class GroupProjectHostService {
   }
 
   /** Drop this computer's copy: deleted on the host, or no longer shared. Writes waiting for it are refused. */
-  private purgeReplica(id: string, reason: string): Promise<void> {
+  private purgeReplica(id: string, reason: string, current: () => boolean = () => true): Promise<void> {
+    // Every step checks the answer still holds after its waits, right before it writes or removes anything.
+    const fence = () => { if (!current()) throw new StaleAnswerError(); };
     return this.run(id, async () => {
       const project = await groupProjectRegistry.get(id);
       if (!project || !this.isReplica(project)) return;
       const last = await this.view(project);
       const pending = (await this.loadOutbox()).filter(i => i.groupProjectId === id);
-      await this.archiveUnknown(pending.filter(i => i.attempt !== undefined));
+      fence();
+      await this.archiveUnknown(pending.filter(i => i.attempt !== undefined), fence);
       const waiting = pending.filter(i => i.attempt === undefined);
-      for (const item of waiting) await this.recordRefusal(item, reason);
-      await this.removeFromOutbox(new Set(waiting.map((i) => i.id)));
-      await groupProjectRegistry.delete(id);
+      for (const item of waiting) {
+        fence();
+        await this.recordRefusal(item, reason, { assertCurrent: fence });
+      }
+      fence();
+      await this.removeFromOutbox(new Set(waiting.map((i) => i.id)), fence);
+      fence();
+      // Checked again inside, after the registry's own wait, right before the record goes.
+      await groupProjectRegistry.delete(id, current);
+      fence();
       await groupProjectRegistry.flush();
       this.seqs.delete(id);
-      await destroyBulletinBoard(id);
+      fence();
+      // And again inside, after its own wait, right before the folder is removed.
+      await destroyBulletinBoard(id, { current });
       appLog('core:group-project', 'info', 'Removed a copy of a network group project', { meta: { id, reason } });
       this.emit({ groupProjectId: id, seq: last.seq ?? 0, part: 'deleted', project: last });
     });
@@ -2229,9 +2288,8 @@ class GroupProjectHostService {
         for (const item of waiting) await this.recordRefusal(item, `${this.hostNameOf(project)} left your network.`);
         await this.removeFromOutbox(new Set(waiting.map((i) => i.id)));
       } else if (!this.isReplica(project) && project.scope?.reach === 'network') {
-        await this.updateMembership(project.id, (draft) => {
-          draft.explicit = draft.explicit.filter((e) => parseAgentAddress(e.address).machine !== fp);
-        });
+        // Its members stay listed and are kept (never deleted), switched off until a person adds them again.
+        switchOffMembersOf(project.id, fp, await this.getMembership(project.id));
         for (const b of bindingManager.getAllBindings()) {
           if (b.targetKind === 'group-project' && b.targetId === project.id && parseAgentAddress(b.agentId).machine === fp) bindingManager.unbind(b.agentId, project.id);
         }
@@ -2410,6 +2468,7 @@ class GroupProjectHostService {
       const provenance: WriteProvenance = earlier?.provenance ? { ...earlier.provenance, phase: 'claimed' }
         : { version: 1, authorityKey: authority.key, payloadHash, phase: 'claimed', policy: policy(), policyRevision: policyRevision() };
       const link = this.link, generation = this.writeGeneration;
+      const pairingCurrent = capturePairing(machine);
       let membership: GroupProjectMembership | undefined;
       let memberAddress: string | undefined;
       const verifiedDepartures = new Set<string>();
@@ -2424,7 +2483,7 @@ class GroupProjectHostService {
         check: () => {
           authority.assertRequest();
           if (memberAddress && verifiedDepartures.has(memberAddress)) throw new Error('The original writer left this group project.');
-          if (this.link !== link || this.writeGeneration !== generation || !this.link?.isMember(machine)
+          if (this.link !== link || this.writeGeneration !== generation || !this.link?.isMember(machine) || !pairingCurrent()
             || policy() !== provenance.policy || policyRevision() !== provenance.policyRevision
             || membership && memberAddress && memberWitness(membership, memberAddress) !== provenance.memberWitness) throw new Error('The original group write authority was retired.');
           if (scope.targetPrepared) {
@@ -2530,7 +2589,7 @@ class GroupProjectHostService {
       if (parsed.machine && parsed.machine !== machine) return 'An agent author must belong to the authenticated computer.';
       const address = memberAddress(parsed.agentId, machine, this.hostMachineOf(project));
       const [members, membership] = await Promise.all([this.resolveMembers(project.id), this.getMembership(project.id)]);
-      const isMember = !membership.excluded.some((entry) => entry.address === address)
+      const isMember = !membership.excluded.some((entry) => entry.address === address) && groupMemberActive(project.id, address)
         && (members.some((m) => m.address === address) || membership.explicit.some((e) => e.address === address));
       currentGroupWriteScope(project.id)?.bindMembership?.(membership, address);
       assertGroupWriteCurrent(project.id);
