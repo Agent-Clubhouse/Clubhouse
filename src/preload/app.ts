@@ -129,7 +129,7 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.SAVE_WELCOME_TOUR, state),
   getUpdateSettings: () =>
     ipcRenderer.invoke(IPC.APP.GET_UPDATE_SETTINGS),
-  saveUpdateSettings: (settings: { autoUpdate: boolean; previewChannel: boolean; lastCheck: string | null; dismissedVersion: string | null; lastSeenVersion: string | null }) =>
+  saveUpdateSettings: (settings: { autoUpdate?: boolean; previewChannel?: boolean; lastSeenVersion?: string }) =>
     ipcRenderer.invoke(IPC.APP.SAVE_UPDATE_SETTINGS, settings),
   checkForUpdates: () =>
     ipcRenderer.invoke(IPC.APP.CHECK_FOR_UPDATES),

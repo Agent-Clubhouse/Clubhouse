@@ -75,11 +75,25 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   },
 
   saveSettings: async (settings: UpdateSettings) => {
-    set({ settings });
+    // Send only the preferences that changed; main merges them over the saved file, so this
+    // window's copies of updater-owned fields (dismissed version, last seen) can't overwrite it.
+    const before = get().settings;
+    const patch: { autoUpdate?: boolean; previewChannel?: boolean } = {};
+    if (settings.autoUpdate !== before.autoUpdate) patch.autoUpdate = settings.autoUpdate;
+    if (settings.previewChannel !== before.previewChannel) patch.previewChannel = settings.previewChannel;
+    if (Object.keys(patch).length === 0) return;
+    set((s) => ({ settings: { ...s.settings, ...patch } }));
     try {
-      await window.clubhouse.app.saveUpdateSettings(settings);
+      await window.clubhouse.app.saveUpdateSettings(patch);
     } catch {
-      // Revert on error
+      // telemetry-exempt: main logs its own save failures; the switch goes back to what's saved.
+      // Revert only what this save changed and nothing has changed since.
+      set((s) => {
+        const reverted = { ...s.settings };
+        if (patch.autoUpdate !== undefined && reverted.autoUpdate === patch.autoUpdate) reverted.autoUpdate = before.autoUpdate;
+        if (patch.previewChannel !== undefined && reverted.previewChannel === patch.previewChannel) reverted.previewChannel = before.previewChannel;
+        return { settings: reverted };
+      });
     }
   },
 
@@ -161,10 +175,8 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     try {
       await window.clubhouse.app.clearPendingReleaseNotes();
       const currentVersion = await window.clubhouse.app.getVersion();
-      const { settings } = get();
-      const updated = { ...settings, lastSeenVersion: currentVersion };
-      set({ settings: updated });
-      await window.clubhouse.app.saveUpdateSettings(updated);
+      set((s) => ({ settings: { ...s.settings, lastSeenVersion: currentVersion } }));
+      await window.clubhouse.app.saveUpdateSettings({ lastSeenVersion: currentVersion });
     } catch {
       // Non-critical
     }

@@ -147,20 +147,33 @@ describe('updateStore', () => {
   });
 
   describe('saveSettings', () => {
-    it('updates local state and calls IPC', async () => {
+    const shown = { autoUpdate: true, previewChannel: false, lastCheck: null, lastCheckError: null, dismissedVersion: null, lastSeenVersion: '0.26.0' };
+
+    it('updates local state and sends only the changed preference (#4140)', async () => {
+      useUpdateStore.setState({ settings: { ...shown } });
       mockSaveUpdateSettings.mockResolvedValue(undefined);
 
-      const newSettings = {
-        autoUpdate: false,
-        lastCheck: '2026-02-17T12:00:00Z',
-        dismissedVersion: null,
-        lastSeenVersion: '0.26.0',
-      };
-
-      await useUpdateStore.getState().saveSettings(newSettings);
+      await useUpdateStore.getState().saveSettings({ ...shown, autoUpdate: false });
 
       expect(useUpdateStore.getState().settings.autoUpdate).toBe(false);
-      expect(mockSaveUpdateSettings).toHaveBeenCalledWith(newSettings);
+      // Never this window's copies of updater-owned fields, so a stale dismissedVersion can't be written back.
+      expect(mockSaveUpdateSettings).toHaveBeenCalledWith({ autoUpdate: false });
+    });
+
+    it('puts the switch back when the save fails (#4140)', async () => {
+      useUpdateStore.setState({ settings: { ...shown } });
+      mockSaveUpdateSettings.mockRejectedValue(new Error('disk full'));
+
+      await useUpdateStore.getState().saveSettings({ ...shown, previewChannel: true });
+
+      expect(useUpdateStore.getState().settings.previewChannel).toBe(false);
+      expect(useUpdateStore.getState().settings.autoUpdate).toBe(true);
+    });
+
+    it('sends nothing when no preference changed', async () => {
+      useUpdateStore.setState({ settings: { ...shown } });
+      await useUpdateStore.getState().saveSettings({ ...shown });
+      expect(mockSaveUpdateSettings).not.toHaveBeenCalled();
     });
   });
 
@@ -422,9 +435,8 @@ describe('updateStore', () => {
       expect(state.whatsNew).toBeNull();
       expect(state.settings.lastSeenVersion).toBe('0.27.0');
       expect(mockClearPendingReleaseNotes).toHaveBeenCalled();
-      expect(mockSaveUpdateSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ lastSeenVersion: '0.27.0' }),
-      );
+      // Only the last seen version: the rest of this window's copy is never written back (#4140).
+      expect(mockSaveUpdateSettings).toHaveBeenCalledWith({ lastSeenVersion: '0.27.0' });
     });
   });
 

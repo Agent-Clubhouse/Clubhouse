@@ -18,7 +18,7 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as badgeSettings from '../services/badge-settings';
 
 import * as autoUpdateService from '../services/auto-update-service';
-import { saveUpdateSettings } from '../services/update-settings-control';
+import { saveUpdatePreferences } from '../services/update-settings-control';
 import * as soundService from '../services/sound-service';
 import { readImageSafe } from '../services/clipboard-guard';
 import * as sessionSettings from '../services/session-settings';
@@ -26,7 +26,7 @@ import * as fsp from 'fs/promises';
 import * as logSettings from '../services/log-settings';
 import { isPreviewEligible } from '../services/preview-eligible';
 import { takeRemovedProfilesNotice } from '../services/provider-profiles-removed';
-import { ExperimentalSettings, SoundEvent, SoundSettings, UpdateSettings } from '../../shared/types';
+import { ExperimentalSettings, SoundEvent, SoundSettings } from '../../shared/types';
 import * as annexServer from '../services/annex-server';
 import * as experimentalSettings from '../services/experimental-settings';
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
@@ -352,9 +352,10 @@ export function registerAppHandlers(): void {
   });
 
   ipcMain.handle(IPC.APP.SAVE_UPDATE_SETTINGS, withValidatedArgs(
-    [objectArg<UpdateSettings>()],
+    [objectArg<Record<string, unknown>>()],
     async (_event, settings) => {
-      await saveUpdateSettings(settings);
+      // Only the fields the window owns, merged over the saved file (#4140).
+      await saveUpdatePreferences(settings);
     },
   ));
 
