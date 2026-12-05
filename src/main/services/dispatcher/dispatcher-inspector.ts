@@ -20,7 +20,8 @@
  * experimental settings, where a build that isn't preview-eligible reads the
  * flag as off.
  */
-import { constants, type Stats } from 'fs';
+import { constants, type BigIntStats } from 'fs';
+import { sameExactFileIdentity, statTimeMilliseconds } from '../../util/exact-file-identity';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import type { DispatcherRole } from '../../../shared/dispatcher-behavior';
@@ -116,7 +117,7 @@ function relativeInside(root: string, target: string): string[] | null {
  * part by part. Null when a part is missing. Throws an InspectorError for a
  * link or a non-folder in the way, or a target outside `root`.
  */
-async function confinedLstat(root: string, target: string): Promise<{ real: string; stat: Stats } | null> {
+async function confinedLstat(root: string, target: string): Promise<{ real: string; stat: BigIntStats } | null> {
   const parts = relativeInside(path.resolve(root), path.resolve(target));
   if (!parts) throw new InspectorError('outside');
   let realRoot: string;
@@ -125,10 +126,10 @@ async function confinedLstat(root: string, target: string): Promise<{ real: stri
     throw err;
   }
   let current = realRoot;
-  let stat: Stats | undefined;
+  let stat: BigIntStats | undefined;
   for (let i = 0; i < parts.length; i++) {
     current = path.join(current, parts[i]);
-    try { stat = await fsp.lstat(current); } catch (err) {
+    try { stat = await fsp.lstat(current, { bigint: true }); } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
       throw err;
     }
@@ -145,16 +146,16 @@ export function _setBeforeOpenHookForTesting(hook: typeof beforeOpenHook): void 
 }
 
 /** Up to `cap` bytes of a plain file, opened without following links and checked to be the single-link file lstat saw. */
-async function readCapped(real: string, before: Stats, cap: number): Promise<{ content: string; truncated: boolean }> {
+async function readCapped(real: string, before: BigIntStats, cap: number): Promise<{ content: string; truncated: boolean }> {
   if (beforeOpenHook) await beforeOpenHook(real);
   // O_NOFOLLOW doesn't exist on Windows; the dev/ino check below still catches a swap there.
   const file = await fsp.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
-    const opened = await file.stat();
-    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) throw new InspectorError('changed');
-    if (opened.nlink > 1) throw new InspectorError('hard_link');
+    const opened = await file.stat({ bigint: true });
+    if (!opened.isFile() || !sameExactFileIdentity(opened, before)) throw new InspectorError('changed');
+    if (opened.nlink > 1n) throw new InspectorError('hard_link');
     // Sized from the open file, so growth after the lstat is cut at the cap too.
-    const want = Math.min(opened.size, cap);
+    const want = Number(opened.size < BigInt(cap) ? opened.size : BigInt(cap));
     const buffer = Buffer.alloc(want);
     let read = 0;
     while (read < want) {
@@ -162,7 +163,7 @@ async function readCapped(real: string, before: Stats, cap: number): Promise<{ c
       if (!bytesRead) break;
       read += bytesRead;
     }
-    const truncated = opened.size > cap;
+    const truncated = opened.size > BigInt(cap);
     // A cut inside a character drops that character rather than showing a broken one.
     const content = new TextDecoder('utf-8').decode(buffer.subarray(0, read), { stream: truncated });
     return { content, truncated };
@@ -173,12 +174,12 @@ async function readCapped(real: string, before: Stats, cap: number): Promise<{ c
 
 /** A plain single-link file inside `root`, or null when it isn't there. Throws InspectorErrors. */
 async function readConfined(root: string, target: string, cap: number, withContent = true): Promise<{
-  stat: Stats; content?: string; truncated?: boolean;
+  stat: BigIntStats; content?: string; truncated?: boolean;
 } | null> {
   const found = await confinedLstat(root, target);
   if (!found) return null;
   if (!found.stat.isFile()) throw new InspectorError('not_file');
-  if (found.stat.nlink > 1) throw new InspectorError('hard_link');
+  if (found.stat.nlink > 1n) throw new InspectorError('hard_link');
   if (!withContent) return { stat: found.stat };
   return { stat: found.stat, ...await readCapped(found.real, found.stat, cap) };
 }
@@ -189,7 +190,7 @@ async function inspectFile(root: string, target: string, cap: number, withConten
     const read = await readConfined(root, target, cap, withContent);
     if (!read) return { path: target, exists: false };
     return {
-      path: target, exists: true, size: read.stat.size, mtimeMs: read.stat.mtimeMs,
+      path: target, exists: true, size: Number(read.stat.size), mtimeMs: statTimeMilliseconds(read.stat.mtimeNs),
       ...(read.content !== undefined && { content: read.content }),
       ...(read.truncated && { truncated: true }),
     };
@@ -268,8 +269,8 @@ async function roleSkills(ctx: InspectorContext, role: DispatcherRole): Promise<
   if (!found.stat.isDirectory()) throw new InspectorError('not_file');
   const listed = await fsp.readdir(found.real, { withFileTypes: true });
   // readdir follows a link swapped in after the check: look again, and list nothing if it isn't the same folder.
-  const after = await fsp.lstat(found.real);
-  if (after.isSymbolicLink() || !after.isDirectory() || after.dev !== found.stat.dev || after.ino !== found.stat.ino) {
+  const after = await fsp.lstat(found.real, { bigint: true });
+  if (after.isSymbolicLink() || !after.isDirectory() || !sameExactFileIdentity(after, found.stat)) {
     throw new InspectorError('changed');
   }
   const managed = await managedNames(folder, root);
@@ -380,7 +381,7 @@ export async function inspectMemoryPage(ctx: InspectorContext, page: string): Pr
     const shaped = boundedMemoryText(read.content ?? '');
     const topic = name.startsWith('topics/') ? parseTopicPage(shaped.text) : null;
     return {
-      page: name, text: shaped.text, size: read.stat.size, mtimeMs: read.stat.mtimeMs,
+      page: name, text: shaped.text, size: Number(read.stat.size), mtimeMs: statTimeMilliseconds(read.stat.mtimeNs),
       ...((shaped.truncated || read.truncated) && { truncated: true }),
       ...(topic?.created !== undefined && { created: topic.created }),
       ...(topic?.updated !== undefined && { updated: topic.updated }),

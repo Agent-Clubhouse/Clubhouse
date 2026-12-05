@@ -15,3 +15,8 @@ function available(value: unknown): value is ExactFileIdentity {
 export function sameExactFileIdentity(left: unknown, right: unknown): boolean {
   return available(left) && available(right) && left.dev === right.dev && left.ino === right.ino;
 }
+
+/** Keep ordinary numeric timestamp DTOs, including their sub-millisecond part. */
+export function statTimeMilliseconds(nanoseconds: bigint): number {
+  return Number(nanoseconds / 1_000_000_000n) * 1000 + Number(nanoseconds % 1_000_000_000n) / 1_000_000;
+}

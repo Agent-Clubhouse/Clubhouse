@@ -3,6 +3,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { appLog } from '../../log-service';
 import { createMessageFile } from './message-file';
+import { sameExactFileIdentity, type ExactFileIdentity } from '../../../util/exact-file-identity';
 
 export const MESSAGE_FILE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const MESSAGE_FILE_BUDGET_BYTES = 256 * 1024 * 1024;
@@ -19,19 +20,19 @@ export function isExpiredMessageFile(candidate: string): boolean {
   return parts.length === 2 && /^clubhouse-a2a-\d+-[\w-]+$/.test(parts[0]) && /^[\da-f-]+\.md$/i.test(parts[1]);
 }
 
-type DirectoryIdentity = { dev: number; ino: number };
+type DirectoryIdentity = ExactFileIdentity;
 
 async function directoryIdentity(directory: string): Promise<DirectoryIdentity | undefined> {
-  const stat = await fs.lstat(directory).catch((error: NodeJS.ErrnoException): undefined => {
+  const stat = await fs.lstat(directory, { bigint: true }).catch((error: NodeJS.ErrnoException): undefined => {
     if (error.code === 'ENOENT') return undefined;
     throw error;
   });
-  return stat?.isDirectory() && !stat.isSymbolicLink() ? { dev: stat.dev, ino: stat.ino } : undefined;
+  return stat?.isDirectory() && !stat.isSymbolicLink() && sameExactFileIdentity(stat, stat) ? { dev: stat.dev, ino: stat.ino } : undefined;
 }
 
 async function unchanged(directory: string, expected: DirectoryIdentity): Promise<boolean> {
   const current = await directoryIdentity(directory);
-  return !!current && current.dev === expected.dev && current.ino === expected.ino;
+  return sameExactFileIdentity(current, expected);
 }
 
 async function verifiedRoot(root: string): Promise<DirectoryIdentity> {

@@ -105,7 +105,7 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('managed native 
     await fs.writeFile(plan.targetPath, state.text);
     const equivalent = await preview();
     const unchanged = await prepareManagedProviderTransition(equivalent, async () => {});
-    await unchanged(); expect((await fs.stat(plan.targetPath)).ino).toBe(equivalent.target!.ino);
+    await unchanged(); expect((await fs.stat(plan.targetPath, { bigint: true })).ino).toBe(equivalent.target!.ino);
   });
   it('supports retry after interruption between native preparation and config commit', async () => {
     const original = structuredClone(agent);

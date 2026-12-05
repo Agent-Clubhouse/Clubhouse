@@ -17,15 +17,19 @@ import { resolveRuntimeMode } from './chat-runtime-settings';
 import { readLaunchWrapper, readProjectAgentDefaults } from './agent-settings-service';
 import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from './provider-selection-catalog';
 import { agentRegistry } from './agent-registry';
+import { sameExactFileIdentity, statTimeMilliseconds, type ExactFileIdentity } from '../util/exact-file-identity';
+import { stringifyWithExactIntegers } from '../util/exact-json';
 
-const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const digest = (v: unknown) => createHash('sha256').update(stringifyWithExactIntegers(v)).digest('hex');
 const refuse = (code: string): never => { throw new MobileControlError(code); };
 const MAX_BYTES = 2 * 1024 * 1024;
-interface FileState { dev: number; ino: number; size: number; mtime: number; ctime: number; mode: number; text: string }
-interface RootState { real: string; dev: number; ino: number }
+interface FileState extends ExactFileIdentity { size: number; mtime: number; ctime: number; mode: number; text: string }
+interface RootState extends ExactFileIdentity { real: string }
 export interface ManagedProviderPlan {
   fingerprint: string;
   blocked: string | null;
+  /** Private witness: only an explicit reviewed Apply may replace a stale marker. */
+  markerStale: boolean;
   root: RootState;
   sourcePath: string;
   targetPath: string;
@@ -37,24 +41,29 @@ export interface ManagedProviderPlan {
   catalogFiles: string[];
   catalogEvidence: string[];
 }
+function assertPlanIdentity(plan: ManagedProviderPlan): void {
+  if (!sameExactFileIdentity(plan.root, plan.root)
+    || (plan.source !== null && !sameExactFileIdentity(plan.source, plan.source))
+    || (plan.target !== null && !sameExactFileIdentity(plan.target, plan.target))) return refuse('stale_state');
+}
 function fileStateSync(file: string): FileState | null {
   let fd: number | undefined;
   try {
     fd = sync.openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const st = sync.fstatSync(fd);
-    if (!st.isFile() || st.size > MAX_BYTES) return refuse('managed_instructions_unreadable');
+    const st = sync.fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.size > BigInt(MAX_BYTES)) return refuse('managed_instructions_unreadable');
     const bytes = Buffer.alloc(MAX_BYTES + 1);
     const size = sync.readSync(fd, bytes, 0, bytes.length, 0);
-    const after = sync.fstatSync(fd);
-    const named = sync.lstatSync(file);
-    if (named.isSymbolicLink() || st.dev !== named.dev || st.ino !== named.ino || st.size !== size || after.size !== size || st.mtimeMs !== after.mtimeMs || st.ctimeMs !== after.ctimeMs) return refuse('stale_state');
-    return { dev: st.dev, ino: st.ino, size, mtime: st.mtimeMs, ctime: st.ctimeMs, mode: st.mode, text: bytes.subarray(0, size).toString('utf8') };
+    const after = sync.fstatSync(fd, { bigint: true });
+    const named = sync.lstatSync(file, { bigint: true });
+    if (named.isSymbolicLink() || !sameExactFileIdentity(st, named) || !sameExactFileIdentity(st, after) || st.size !== BigInt(size) || after.size !== BigInt(size) || st.mtimeNs !== after.mtimeNs || st.ctimeNs !== after.ctimeNs) return refuse('stale_state');
+    return { dev: st.dev, ino: st.ino, size, mtime: statTimeMilliseconds(st.mtimeNs), ctime: statTimeMilliseconds(st.ctimeNs), mode: Number(st.mode), text: bytes.subarray(0, size).toString('utf8') };
   } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null; throw err; }
   finally { if (fd !== undefined) sync.closeSync(fd); }
 }
 function rootStateSync(cwd: string): RootState {
-  const st = sync.lstatSync(cwd);
-  if (!st.isDirectory() || st.isSymbolicLink()) return refuse('managed_workspace_unsupported');
+  const st = sync.lstatSync(cwd, { bigint: true });
+  if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_workspace_unsupported');
   return { real: sync.realpathSync(cwd), dev: st.dev, ino: st.ino };
 }
 /** Unknown/unreadable never means empty. No skills directory is created. */
@@ -65,7 +74,7 @@ function assertNoAmbientSkills(root: string): void {
       at = path.join(at, part);
       try {
         const st = sync.lstatSync(at);
-        if (!st.isDirectory() || st.isSymbolicLink()) return refuse('managed_delivery_unsupported');
+        if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_delivery_unsupported');
       } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') break; throw err; }
     }
     try { if (sync.readdirSync(path.join(root, rel)).length) return refuse('managed_delivery_unsupported'); }
@@ -91,7 +100,7 @@ function assertIsolated(rows: readonly DurableAgentConfig[], root: RootState, ag
 }
 function nativeSettingsEvidence(root: string): string {
   const dir = path.join(root, '.codex');
-  try { const st = sync.lstatSync(dir); if (!st.isDirectory() || st.isSymbolicLink()) return refuse('managed_delivery_unsupported'); }
+  try { const st = sync.lstatSync(dir); if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_delivery_unsupported'); }
   catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
   return digest([fileStateSync(path.join(dir, 'config.toml')), fileStateSync(path.join(dir, 'hooks.json'))]);
 }
@@ -104,8 +113,8 @@ function assertReadOnlyLane(projectPath: string, agent: DurableAgentConfig, prov
   launchSettingsEvidence(projectPath);
 }
 async function rootState(cwd: string): Promise<RootState> {
-  const st = await fs.lstat(cwd);
-  if (!st.isDirectory() || st.isSymbolicLink()) return refuse('managed_workspace_unsupported');
+  const st = await fs.lstat(cwd, { bigint: true });
+  if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_workspace_unsupported');
   return { real: await fs.realpath(cwd), dev: st.dev, ino: st.ino };
 }
 /** Plain files only; distinguish absent from empty, and bind identity as well as bytes. */
@@ -113,8 +122,8 @@ async function readFile(file: string): Promise<FileState | null> {
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   try {
     handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const st = await handle.stat();
-    if (!st.isFile() || st.size > MAX_BYTES) return refuse('managed_instructions_unreadable');
+    const st = await handle.stat({ bigint: true });
+    if (!st.isFile() || st.size > BigInt(MAX_BYTES)) return refuse('managed_instructions_unreadable');
     const bytes = Buffer.alloc(MAX_BYTES + 1);
     let used = 0;
     while (used < bytes.length) {
@@ -122,17 +131,18 @@ async function readFile(file: string): Promise<FileState | null> {
       if (!read.bytesRead) break;
       used += read.bytesRead;
     }
-    const after = await handle.stat();
-    if (used > MAX_BYTES || after.size !== used || st.size !== after.size || st.mtimeMs !== after.mtimeMs || st.ctimeMs !== after.ctimeMs) return refuse('stale_state');
-    const named = await fs.lstat(file);
-    if (named.isSymbolicLink() || named.dev !== st.dev || named.ino !== st.ino) return refuse('stale_state');
-    return { dev: st.dev, ino: st.ino, size: used, mtime: st.mtimeMs, ctime: st.ctimeMs, mode: st.mode, text: bytes.subarray(0, used).toString('utf8') };
+    const after = await handle.stat({ bigint: true });
+    if (used > MAX_BYTES || after.size !== BigInt(used) || st.size !== after.size || st.mtimeNs !== after.mtimeNs || st.ctimeNs !== after.ctimeNs) return refuse('stale_state');
+    const named = await fs.lstat(file, { bigint: true });
+    if (named.isSymbolicLink() || !sameExactFileIdentity(named, st) || !sameExactFileIdentity(st, after)) return refuse('stale_state');
+    return { dev: st.dev, ino: st.ino, size: used, mtime: statTimeMilliseconds(st.mtimeNs), ctime: statTimeMilliseconds(st.ctimeNs), mode: Number(st.mode), text: bytes.subarray(0, used).toString('utf8') };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
   } finally { await handle?.close(); }
 }
-export async function previewManagedProviderTransition(projectPath: string, agent: DurableAgentConfig, current: OrchestratorProvider, provider: OrchestratorProvider): Promise<ManagedProviderPlan> {
+export async function previewManagedProviderTransition(projectPath: string, agent: DurableAgentConfig, current: OrchestratorProvider, provider: OrchestratorProvider,
+  options: { reestablishMarker?: boolean } = {}): Promise<ManagedProviderPlan> {
   assertManagedProviderPlatform();
   if (!agent.managed || !agent.worktreePath || path.resolve(agent.worktreePath) === path.resolve(projectPath)) return refuse('managed_workspace_unsupported');
   const sourceRel = instructionsFileRel(current);
@@ -154,14 +164,15 @@ export async function previewManagedProviderTransition(projectPath: string, agen
   const catalogFiles = [path.join(assetCatalogDir(), 'catalog.json'), ...[...resolved.blocks, ...resolved.skills, ...resolved.mcps].map((p) => path.join(assetCatalogDir(), 'revisions', p.id, `${p.revision}.json`))];
   const catalogEvidence = catalogFiles.map((file) => digest(fileStateSync(file)));
   const [source, target] = await Promise.all([readFile(sourcePath), readFile(targetPath)]);
-  const blocked = agent.providerTransition && current.id === provider.id
-    && (agent.providerTransition.composition !== composition || agent.providerTransition.nativeFingerprint !== nativeFingerprint(root, target)) ? 'managed_transition_stale'
+  const markerStale = !!agent.providerTransition && current.id === provider.id
+    && (agent.providerTransition.composition !== composition || agent.providerTransition.nativeFingerprint !== nativeFingerprint(root, target));
+  const blocked = markerStale && !options.reestablishMarker ? 'managed_transition_stale'
     : resolved.missing.length ? 'managed_parts_missing'
     : source?.text !== instructions ? 'managed_source_conflict'
       : target !== null && target.text !== instructions ? 'managed_target_conflict' : null;
   const launchFingerprint = digest([launchSettingsEvidence(projectPath), nativeSettingsEvidence(root.real)]);
   const fingerprint = digest({ root, sourceRel, targetRel, source, target, composition, instructions, blocked, launchFingerprint, catalogEvidence });
-  return { fingerprint, blocked, root, sourcePath, targetPath, source, target, composition, instructions, launchFingerprint, catalogFiles, catalogEvidence };
+  return { fingerprint, blocked, markerStale, root, sourcePath, targetPath, source, target, composition, instructions, launchFingerprint, catalogFiles, catalogEvidence };
 }
 
 export function providerSettingsCommitFence(projectPath: string): () => void {
@@ -172,6 +183,7 @@ export function managedProviderCommitFence(projectPath: string, plan: ManagedPro
   assertManagedProviderPlatform();
   return (agent) => {
     assertManagedProviderPlatform();
+    assertPlanIdentity(plan);
     if (managedGrantedSkillIds(agent).length || agent.managed?.skills.length) return refuse('stale_state');
     const primary = fileStateSync(path.join(projectPath, '.clubhouse', 'agents.json'));
     const rows: unknown = primary ? JSON.parse(primary.text) : null;
@@ -191,6 +203,7 @@ export function managedProviderCommitFence(projectPath: string, plan: ManagedPro
 export function managedProviderMarker(agentId: string, plan: ManagedProviderPlan): ManagedProviderTransition {
   assertManagedProviderPlatform();
   if (!plan.target || plan.target.text !== plan.instructions || plan.blocked) return refuse('managed_instructions_unprepared');
+  assertPlanIdentity(plan);
   return { version: 2, agentId, provider: 'codex-cli', delivery: 'read_only_managed', composition: plan.composition, nativeFingerprint: nativeFingerprint(plan.root, plan.target) };
 }
 
@@ -262,6 +275,7 @@ export async function prepareManagedProviderTransition(plan: ManagedProviderPlan
   assertManagedProviderPlatform();
   await assertCurrent();
   if (plan.blocked) return refuse(plan.blocked);
+  assertPlanIdentity(plan);
   if (plan.target) return async () => {};
   let created: FileState | null = null;
   let createdByOperation = false;
@@ -288,10 +302,11 @@ export async function prepareManagedProviderTransition(plan: ManagedProviderPlan
       await handle.writeFile(plan.instructions, 'utf8');
       await handle.sync();
     } finally {
-      const st = await handle.stat();
-      const bytes = Buffer.alloc(st.size);
+      const st = await handle.stat({ bigint: true });
+      if (!sameExactFileIdentity(st, st)) return refuse('stale_state');
+      const bytes = Buffer.alloc(Number(st.size));
       await handle.read(bytes, 0, bytes.length, 0);
-      created = { dev: st.dev, ino: st.ino, size: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs, mode: st.mode, text: bytes.toString('utf8') };
+      created = { dev: st.dev, ino: st.ino, size: Number(st.size), mtime: statTimeMilliseconds(st.mtimeNs), ctime: statTimeMilliseconds(st.ctimeNs), mode: Number(st.mode), text: bytes.toString('utf8') };
       await handle.close(); handle = undefined;
     }
     if (digest(await readFile(plan.sourcePath)) !== digest(plan.source)) return refuse('stale_state');
