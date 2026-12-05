@@ -1885,7 +1885,7 @@ class GroupProjectHostService {
     for (const i of outbox) {
       const lane = writeLane(i);
       if (held.has(lane)) waitsFor.set(i.id, `an earlier change for ${waitingFor}`);
-      else if (!this.writeActive(i)) { held.add(lane); waitsFor.set(i.id, `${waitingFor}'s earlier pairing to be turned back on`); }
+      else if (!this.writeActive(i)) { held.add(lane); waitsFor.set(i.id, `a person's decision (its pairing with ${waitingFor} ended)`); }
     }
     const queued = outbox
       .filter((i) => OPERATION_SECTION[i.write.op] || i.attempt !== undefined)
@@ -1978,6 +1978,14 @@ class GroupProjectHostService {
     return recordActive('group-write', item.id, remotePeers([item.host]));
   }
 
+  /**
+   * For cleanup that picked changes while their pairing held: throws once any of them no longer
+   * may act, so each later save or removal (checked right before it commits) leaves them as they are.
+   */
+  private whileActive(items: readonly OutboxItem[], also: () => void = () => {}): () => void {
+    return () => { also(); if (!items.every((item) => this.writeActive(item))) throw new StaleAnswerError(); };
+  }
+
   /** The durable claim precedes BOTH send paths. Transport exceptions never prove non-dispatch. */
   private async sendClaimed(host: string, batch: OutboxItem[], pairing: () => boolean = () => true): Promise<{ response?: WriteResponse; notSent: boolean }> {
     // Freeze qualification before dispatch, including legacy outbox entries. A pending
@@ -2046,7 +2054,7 @@ class GroupProjectHostService {
     // A change whose pairing ended is kept as it is, answered or not.
     const removable = (await this.loadOutbox()).filter(item => item.host === host && answered.has(item.id) && this.writeActive(item));
     fence();
-    if (removable.length) await this.removeFromOutbox(new Set(removable.map(item => item.id)), fence);
+    if (removable.length) await this.removeFromOutbox(new Set(removable.map(item => item.id)), this.whileActive(removable, fence));
     for (;;) {
       // A write whose pairing ended never expires or goes: it stays for the person to handle.
       const expired = (await this.loadOutbox()).filter(i => i.host === host && i.attempt === undefined && this.writeActive(i) && Date.now() - Date.parse(i.queuedAt) > OUTBOX_EXPIRY_MS);
@@ -2314,13 +2322,15 @@ class GroupProjectHostService {
   /** Drop this computer's copy: deleted on the host, or no longer shared. Writes waiting for it are refused, except those whose pairing ended: they stay. */
   private purgeReplica(id: string, reason: string, current: () => boolean = () => true): Promise<void> {
     // Every step checks the answer still holds after its waits, right before it writes or removes anything.
-    const fence = () => { if (!current()) throw new StaleAnswerError(); };
+    let fence = () => { if (!current()) throw new StaleAnswerError(); };
     return this.run(id, async () => {
       const project = await groupProjectRegistry.get(id);
       if (!project || !this.isReplica(project)) return;
       const last = await this.view(project);
       // Changes whose pairing ended stay as they are, for a person to handle.
       const pending = (await this.loadOutbox()).filter(i => i.groupProjectId === id && this.writeActive(i));
+      // From here each save or removal also needs every change picked to still be active.
+      fence = this.whileActive(pending, fence);
       fence();
       await this.archiveUnknown(pending.filter(i => i.attempt !== undefined), fence);
       const waiting = pending.filter(i => i.attempt === undefined);
@@ -2357,10 +2367,18 @@ class GroupProjectHostService {
         await writeJsonFile(replicaStatePath(project.id), { ...state, hostRemoved: true } satisfies ReplicaState);
         // Changes whose pairing ended stay as they are, for a person to handle.
         const pending = (await this.loadOutbox()).filter(i => i.groupProjectId === project.id && this.writeActive(i));
-        await this.archiveUnknown(pending.filter(i => i.attempt !== undefined));
-        const waiting = pending.filter(i => i.attempt === undefined);
-        for (const item of waiting) await this.recordRefusal(item, `${this.hostNameOf(project)} left your network.`);
-        await this.removeFromOutbox(new Set(waiting.map((i) => i.id)));
+        // If one of them stops being active meanwhile, nothing more is recorded or removed for them.
+        const fence = this.whileActive(pending);
+        try {
+          await this.archiveUnknown(pending.filter(i => i.attempt !== undefined), fence);
+          const waiting = pending.filter(i => i.attempt === undefined);
+          for (const item of waiting) { fence(); await this.recordRefusal(item, `${this.hostNameOf(project)} left your network.`, { assertCurrent: fence }); }
+          fence();
+          await this.removeFromOutbox(new Set(waiting.map((i) => i.id)), fence);
+        } catch (err) {
+          if (!(err instanceof StaleAnswerError)) throw err;
+          appLog('core:group-project', 'info', 'Left waiting changes whose pairing ended as they are', { meta: { id: project.id } });
+        }
       } else if (!this.isReplica(project) && project.scope?.reach === 'network') {
         // Its members stay listed and are kept (never deleted), switched off until a person adds them again.
         switchOffMembersOf(project.id, fp, await this.getMembership(project.id));

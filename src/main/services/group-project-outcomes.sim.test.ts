@@ -6,6 +6,7 @@
  * offline, or lose an answer after the host has applied the write.
  */
 import { AsyncLocalStorage } from 'async_hooks';
+import { syncBuiltinESMExports } from 'module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { seedPairedPeers } from '../../../test/paired-peers-fixture';
 import * as fs from 'fs';
@@ -645,7 +646,7 @@ describe('waiting changes stay with the pairing they were made under', () => {
     const [, later] = await outboxIds(B);
     expect(await outboxIds(B)).toEqual([p1, later]);
     expect((await operations(B, id)).operations.map((o) => [o.id, o.outcome])).toEqual([
-      [p1, expect.objectContaining({ status: 'queued', waitingFor: "Desk's earlier pairing to be turned back on" })],
+      [p1, expect.objectContaining({ status: 'queued', waitingFor: "a person's decision (its pairing with Desk ended)" })],
       [later, expect.objectContaining({ status: 'queued', waitingFor: 'an earlier change for Desk' })],
     ]);
     expect(await description(id)).toBe('');
@@ -690,7 +691,7 @@ describe('waiting changes stay with the pairing they were made under', () => {
     expect(await description(id)).toBe('');
     expect(outboxBytes()).toBe(before);
     // Nothing was recorded: the same change, still queued, now saying what it waits for.
-    expect((await operations(B, id)).operations).toEqual(statuses.operations.map((o) => ({ ...o, outcome: { ...o.outcome, waitingFor: "Desk's earlier pairing to be turned back on" } })));
+    expect((await operations(B, id)).operations).toEqual(statuses.operations.map((o) => ({ ...o, outcome: { ...o.outcome, waitingFor: "a person's decision (its pairing with Desk ended)" } })));
     // A later flush under P2 doesn't send it either, and keeps it.
     await flush();
     expect(sent).toEqual([]);
@@ -833,6 +834,51 @@ describe('waiting changes stay with the pairing they were made under', () => {
     expect(outboxBytes()).toBe(before);
     expect(await statusOf(id, waiting)).toBe('queued');
     expect(await statusOf(id, posted)).toBe('unknown');
+  });
+
+  /** The next save of B's change history waits after writing its temporary file, before it replaces the file. */
+  const pauseHistorySave = () => {
+    const g = gate(), open = fs.promises.open;
+    let armed = true;
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      const file = String(args[0]);
+      if (armed && file.startsWith(B.home) && path.basename(file).startsWith('.network-operations.json.tmp-')) {
+        armed = false;
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, 'sync').mockImplementationOnce(async () => { await sync(); g.reach(); await g.released; });
+      }
+      return handle;
+    });
+    syncBuiltinESMExports();
+    return { ...g, restore: () => { spy.mockRestore(); syncBuiltinESMExports(); } };
+  };
+  const historyIds = () => (fs.existsSync(path.join(B.home, '.clubhouse-dev', 'group-projects', 'network-operations.json')) ? ringIds(B) : []);
+
+  it.each(['unknown', 'waiting'] as const)('removing the host while it records an active %s change, then P2 replacing P1, leaves the change as it is', async (kind) => {
+    const id = await sharedProject();
+    if (kind === 'unknown') {
+      await asMember(id);
+      loseAnswers = 1;
+      await as(B, (h) => h.groupProjectHost.post(id, 'builder@Studio', 'work', 'answer lost', { author: agentB })).catch(() => undefined);
+    } else {
+      await queueWhileAway(id, 'waiting under P1');
+    }
+    const [target] = await outboxIds(B);
+    expect(B.pairing!.recordActive('group-write', target, [A.fp])).toBe(true);
+    const before = outboxBytes(), history = historyIds(), status = await statusOf(id, target);
+    const pause = pauseHistorySave();
+    let removing: Promise<unknown> | undefined;
+    try {
+      // Picked while P1 holds; paused inside the save that would archive or refuse it.
+      removing = as(B, (h) => h.groupProjectHost.machineRemoved(A.fp)).then((value) => value, (error: unknown) => error);
+      expect(await reachedInTime(pause.reached)).toBe(true);
+      pairAgain();
+    } finally { pause.release(); await removing; pause.restore(); }
+    expect(outboxBytes()).toBe(before);
+    expect(historyIds()).toEqual(history);
+    expect(await statusOf(id, target)).toBe(status);
+    expect(status).toBe(kind === 'unknown' ? 'unknown' : 'queued');
   });
 
   it('a copy dropped under P2 keeps changes whose pairing ended', async () => {
