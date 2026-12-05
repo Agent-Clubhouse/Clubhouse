@@ -348,6 +348,7 @@ import { useProjectStore } from './stores/projectStore';
 import { useUIStore } from './stores/uiStore';
 import { useToastStore } from './stores/toastStore';
 import { fileState } from './plugins/builtin/files/state';
+import { pluginEventBus } from './plugins/plugin-events';
 import { usePendingPermissionStore } from './stores/pendingPermissionStore';
 import { useAgentDetailsStore } from './features/agents/details/detailsStore';
 import { useBulletinReadStore } from './stores/bulletinReadStore';
@@ -928,6 +929,19 @@ describe('initAppEventBridge', () => {
     });
 
     expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
+  it('applies a status read from the screen without treating it as the CLI’s own hook', async () => {
+    const handleHookEvent = vi.fn();
+    vi.mocked(useAgentStore.getState).mockReturnValue({
+      agents: { a1: createAgent('a1', 'proj-1') }, activeAgentId: null, agentDetailedStatus: {}, agentIcons: {}, handleHookEvent,
+    } as never);
+    vi.mocked(pluginEventBus.emit).mockClear();
+    const hookCallback = vi.mocked(window.clubhouse.agent.onHookEvent).mock.calls[0][0];
+    const event = { kind: 'notification', terminalState: 'idle', timestamp: Date.now() };
+    hookCallback('a1', event);
+    expect(handleHookEvent).toHaveBeenCalledWith('a1', event);
+    expect(pluginEventBus.emit).not.toHaveBeenCalledWith('agent:hook', expect.anything());
   });
 
   describe('quick agent auto-exit on stop', () => {

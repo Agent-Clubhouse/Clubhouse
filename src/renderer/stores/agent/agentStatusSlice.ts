@@ -112,6 +112,16 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
       const agent = get().agents[agentId];
       if (!agent) return;
 
+      // Read from the screen of a CLI without hooks (#4634). It can end a waiting
+      // state, because the prompt box is back, but doesn't wake an agent.
+      if (event.terminalState) {
+        if (agent.status !== 'running') return;
+        set((s) => ({ agentDetailedStatus: { ...s.agentDetailedStatus, [agentId]: {
+          state: event.terminalState, message: event.terminalState === 'working' ? 'Working' : 'Idle', timestamp: event.timestamp,
+        } } }));
+        return;
+      }
+
       // If a sleeping/error agent sends a non-stop hook event, it was woken
       // externally (e.g. via annex). Transition to 'running' so the store
       // reflects the actual PTY state.

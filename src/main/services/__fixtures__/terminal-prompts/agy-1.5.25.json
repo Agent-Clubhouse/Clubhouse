@@ -1,0 +1,29 @@
+{
+  "source": "agy 1.5.25 on macOS arm64, screens after launch with nothing typed. Account, plan, model and folder replaced.",
+  "screens": {
+    "trust": {
+      "cols": 120,
+      "screen": "Accessing workspace:\n\n/tmp/example\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n                                                                                         auto · Example Model · high"
+    },
+    "signIn": {
+      "cols": 120,
+      "screen": "\n     ▄▀▀▄\n    ▀▀▀▀▀▀\n   ▀▀▀▀▀▀▀▀\n  ▄▀▀    ▀▀▄\n ▄▀▀      ▀▀▄\n\n Welcome to the Antigravity CLI. You are currently not signed in.\n\n Select login method:\n > 1. Google OAuth\n   2. Use a Google Cloud project\n\n   ↑/↓ Navigate · enter Select"
+    },
+    "idle": {
+      "cols": 120,
+      "screen": "\n      ▄▀▀▄        Antigravity CLI 1.5.25\n     ▀▀▀▀▀▀       someone@example.com (Example Quota)\n    ▀▀▀▀▀▀▀▀      Example Model (High)\n   ▄▀▀    ▀▀▄     /tmp/example\n  ▄▀▀      ▀▀▄\n\n\n ┃ Auto is now the default agent mode\n ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.\n ┃ esc to dismiss\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                          auto · Example Model · high"
+    },
+    "idlePlan": {
+      "cols": 120,
+      "screen": "\n      ▄▀▀▄        Antigravity CLI 1.5.25\n     ▀▀▀▀▀▀       someone@example.com (Example Quota)\n    ▀▀▀▀▀▀▀▀      Example Model (High)\n   ▄▀▀    ▀▀▄     /tmp/example\n  ▄▀▀      ▀▀▄\n\n\n ┃ Auto is now the default agent mode\n ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.\n ┃ esc to dismiss\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n> Plan mode: research & plan only (shift+tab to cycle)\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                          plan · Example Model · high"
+    },
+    "idleSmall": {
+      "cols": 80,
+      "screen": "\n      ▄▀▀▄        Antigravity CLI 1.5.25\n     ▀▀▀▀▀▀       someone@example.com (Example Quota)\n    ▀▀▀▀▀▀▀▀      Example Model (High)\n   ▄▀▀    ▀▀▄     /tmp/example\n  ▄▀▀      ▀▀▄\n\n\n ┃ Auto is now the default agent mode\n ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.\n ┃ esc to dismiss\n────────────────────────────────────────────────────────────────────────────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                  auto · Example Model · high"
+    },
+    "idleNarrow": {
+      "cols": 50,
+      "screen": "      ▄▀▀▄\n     ▀▀▀▀▀▀\n    ▀▀▀▀▀▀▀▀\n   ▄▀▀    ▀▀▄\n  ▄▀▀      ▀▀▄\n\n  Antigravity CLI 1.5.25\n  someone@example.com (Example Quota)\n  Example Model (High)\n  /tmp/example\n\n\n ┃ Auto is now the default agent mode\n ┃ Press Shift+Tab to switch agent modes, or\n ┃ change Agent Mode in /config.\n ┃ esc to dismiss\n──────────────────────────────────────────────────\n> Accept-edits mode: file edits auto-approved ...\n──────────────────────────────────────────────────\n? for shortcuts"
+    }
+  }
+}

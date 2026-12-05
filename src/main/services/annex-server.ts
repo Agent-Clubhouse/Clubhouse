@@ -615,6 +615,10 @@ function hookEventToDetailedStatus(event: AgentHookEvent): AgentDetailedStatus {
     permission_resolved: 'idle',
   };
 
+  if (event.terminalState) {
+    return { state: event.terminalState, message: event.terminalState === 'working' ? 'Working' : 'Idle', timestamp: event.timestamp };
+  }
+
   const state = KIND_STATE_MAP[event.kind] || 'idle';
   let message = 'Idle';
 
@@ -8857,7 +8861,8 @@ function startServer(strict = false): Promise<void> {
     detailedStatusCache.set(agentId, detailedStatus);
     noteAgentActivity(agentId);
     broadcastAndBuffer('hook:event', { agentId, event, detailedStatus });
-    if (detailedStatus.terminalPrompt) {
+    // A screen reading has no other event to move a controller's agent row.
+    if (detailedStatus.terminalPrompt || event.terminalState) {
       broadcastAndBuffer('agent:status', { agentId, id: agentId, status: 'running', detailedStatus });
     }
   });

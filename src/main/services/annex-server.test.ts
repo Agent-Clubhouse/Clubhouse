@@ -4971,6 +4971,17 @@ describe('annex-server', () => {
       } finally { terminalPromptState.clear('durable_1'); }
     });
 
+    it.each([['idle', 'Idle'], ['working', 'Working']] as const)('sends a controller %s read from the screen, as a status change (#4634)', async (terminalState, message) => {
+      vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
+      await startAndPair();
+      const since = _eventReplay.pushEvent('test:marker', null);
+      vi.mocked(annexEventBus.onHookEvent).mock.calls.at(-1)![0]('durable_1', { kind: 'notification', terminalState, timestamp: Date.now() });
+      const events = _eventReplay.getEventsSince(since)!;
+      expect(events.find((e) => e.type === 'agent:status')?.payload).toMatchObject({
+        agentId: 'durable_1', status: 'running', detailedStatus: { state: terminalState, message },
+      });
+    });
+
     it('falls back to the creation time, then reports the latest recorded activity', async () => {
       expect((await snapshotAgents()).agents.proj_1[0].lastActivityAt).toBe(Date.parse('2025-01-01T00:00:00.000Z'));
       annexServer._testing.noteAgentActivity('durable_1', NOW);
