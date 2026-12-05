@@ -16190,10 +16190,116 @@ describe('annex-server', () => {
       });
     });
 
+    describe('diff paths stay inside the selected folder', () => {
+      const MARKER = 'other-folder-marker';
+      let top: string, folder: string;
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd: folder, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      beforeAll(async () => {
+        top = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-diff-paths-')));
+        folder = path.join(top, 'project');
+        await fsp.mkdir(path.join(folder, 'sub'), { recursive: true });
+        await fsp.mkdir(path.join(top, 'elsewhere'));
+        for (const name of ['other.txt', 'b.txt']) await fsp.writeFile(path.join(top, 'elsewhere', name), `${MARKER}\n`);
+        git('init', '.');
+        await fsp.writeFile(path.join(folder, 'a.txt'), 'one\n');
+        await fsp.writeFile(path.join(folder, 'sub', 'b.txt'), 'bee\n');
+        await fsp.writeFile(path.join(folder, 'gone.txt'), 'gone\n');
+        git('add', '-A');
+        git('commit', '-m', 'start');
+        await fsp.writeFile(path.join(folder, 'sub', 'b.txt'), 'bee\nsea\n');
+        git('add', 'sub/b.txt');
+        await fsp.writeFile(path.join(folder, 'a.txt'), 'one\ntwo\n');
+        await fsp.rm(path.join(folder, 'gone.txt'));
+        await fsp.symlink(path.join(top, 'elsewhere', 'other.txt'), path.join(folder, 'file-link'), 'file');
+        await fsp.symlink(path.join(top, 'elsewhere'), path.join(folder, 'folder-link'), 'junction');
+        await fsp.symlink(path.join(top, 'elsewhere', 'absent.txt'), path.join(folder, 'empty-link'), 'file');
+        await fsp.symlink(path.join(folder, 'a.txt'), path.join(folder, 'near-link'), 'file');
+      }, 60_000);
+      afterAll(async () => {
+        await fsp.rm(path.join(folder, 'folder-link'), { recursive: true, force: true });
+        await fsp.rm(top, { recursive: true, force: true });
+      });
+      const link = async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        await startAndPair();
+        return targetLink();
+      };
+      const diff = (file: string, staged: boolean, rest = '') => `/api/v1/projects/${PROJECT.id}/git/diff?file=${encodeURIComponent(file)}&staged=${staged}${rest}`;
+      /** A refusal carries a code and nothing about the file, in the answer or the log. */
+      const expectRefused = async (ask: ReturnType<typeof targetLink>['ask'], url: string) => {
+        vi.mocked(appLog).mockClear();
+        const reply = await ask('GET', url);
+        expect(reply, url).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+        for (const text of [JSON.stringify(reply), JSON.stringify(vi.mocked(appLog).mock.calls)]) {
+          expect(text).not.toContain(MARKER);
+          expect(text).not.toContain('elsewhere');
+        }
+      };
+
+      it.each([['file-link', false], ['file-link', true], ['folder-link/other.txt', false], ['folder-link/other.txt', true]])('refuses %s (staged=%s)', async (file, staged) => {
+        const { ask } = await link();
+        await expectRefused(ask, diff(file, staged));
+      });
+
+      it.each(['empty-link', 'folder-link/absent.txt'])('refuses a link with nothing to read: %s', async (file) => {
+        const { ask } = await link();
+        for (const staged of [false, true]) await expectRefused(ask, diff(file, staged));
+      });
+
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('refuses a file that cannot be read', async () => {
+        const { ask } = await link();
+        const locked = path.join(folder, 'locked.txt');
+        await fsp.writeFile(locked, 'x\n', { mode: 0 });
+        try {
+          await expectRefused(ask, diff('locked.txt', false));
+        } finally { await fsp.rm(locked, { force: true }); }
+      });
+
+      it('refuses when the selected folder is missing', async () => {
+        const { ask } = await link();
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: path.join(top, 'missing') }] as any);
+        await expectRefused(ask, diff('a.txt', false));
+      });
+
+      it('answers ordinary working and staged diffs, deleted files and links within the folder', async () => {
+        const { ask } = await link();
+        expect(await ask('GET', diff('a.txt', false))).toMatchObject({ status: 200, body: { original: 'one\n', modified: 'one\ntwo\n' } });
+        expect(await ask('GET', diff('sub/b.txt', true))).toMatchObject({ status: 200, body: { original: 'bee\n', modified: 'bee\nsea\n' } });
+        expect(await ask('GET', diff('gone.txt', false))).toMatchObject({ status: 200, body: { original: 'gone\n', modified: '' } });
+        expect(await ask('GET', diff('near-link', false))).toMatchObject({ status: 200, body: { modified: 'one\ntwo\n' } });
+        expect(await ask('GET', diff('near-link', true))).toMatchObject({ status: 200, body: { modified: '' } });
+      });
+
+      it('refuses a folder swapped for a link while git was reading', async () => {
+        const { ask } = await link();
+        const held = path.join(folder, 'sub');
+        let swapped = false;
+        gitHold.show = async () => {
+          await fsp.rename(held, `${held}.moved`);
+          await fsp.symlink(path.join(top, 'elsewhere'), held, 'junction');
+          swapped = true;
+        };
+        try {
+          await expectRefused(ask, diff('sub/b.txt', false));
+          expect(swapped).toBe(true);
+        } finally {
+          gitHold.show = null;
+          if (swapped) { await fsp.rm(held, { force: true }); await fsp.rename(`${held}.moved`, held); }
+        }
+      });
+
+      it('applies the same check to a diff since a commit', async () => {
+        const { ask } = await link();
+        await expectRefused(ask, diff('file-link', false, `&base=${git('rev-parse', 'HEAD')}`));
+      });
+    });
+
     it.each([9 * 1024 * 1024, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1])('GET Git diff envelope real target dispatch preserves the finite boundary at %i bytes', async (size) => {
       await startAndPair();
       const link = await bulkLink();
-      vi.mocked(projectStore.list).mockResolvedValue([PROJECT]);
+      // The diff route checks paths against a folder that exists.
+      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-diff-envelope-'));
+      vi.mocked(projectStore.list).mockResolvedValue([{ ...PROJECT, path: folder }]);
       const original = 'old\n';
       const base = { original, modified: 'é' };
       const value = { original, modified: 'é' + 'x'.repeat(size - Buffer.byteLength(JSON.stringify(base))) };
@@ -16213,10 +16319,10 @@ describe('annex-server', () => {
           expect(result.body.equals(body)).toBe(true);
           expect(link.outgoing.sent.some((frame) => frame.binary)).toBe(true);
         }
-        expect(read).toHaveBeenCalledExactlyOnceWith(PROJECT.path, 'src/notes.ts', true);
+        expect(read).toHaveBeenCalledExactlyOnceWith(folder, 'src/notes.ts', true, undefined, expect.any(Function));
         expect(link.incoming.readyState).toBe(1);
         expect(link.outgoing.readyState).toBe(1);
-      } finally { read.mockRestore(); }
+      } finally { read.mockRestore(); await fsp.rm(folder, { recursive: true, force: true }); }
     }, 15_000);
 
     it('P6 bulk reaches real attachment staging and retains the uploader identity for chat.send', async () => {

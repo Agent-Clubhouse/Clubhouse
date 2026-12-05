@@ -3,7 +3,7 @@
  * routes (#4669). The caller resolves the project and worktree (`cwd`) from the
  * host's own registrations; nothing here takes a folder from the request.
  */
-import { lstat, realpath } from 'node:fs/promises';
+import { access, constants, lstat, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import type { RemoteWorktreeEntry } from '../../shared/remote-worktree';
 import * as gitService from './git-service';
@@ -39,19 +39,24 @@ async function locate(cwd: string, file: string): Promise<Spot | GitReadReply> {
   const root = path.resolve(cwd);
   const target = path.resolve(root, file);
   if (target === root || !within(root, target)) return refuse(403, 'path_traversal');
-  const rootReal = await realpath(root);
-  const folder = await folderIdentity(rootReal);
+  const rootReal = await realpath(root).catch((): null => null);
+  const folder = rootReal && await folderIdentity(rootReal).catch((): null => null);
+  if (!rootReal || !folder) return refuse(403, 'path_traversal');
   // A deleted file has no real path: its nearest existing folder decides.
   for (let probe = target; ; probe = path.dirname(probe)) {
     try {
       const real = await realpath(probe);
       if (!within(rootReal, real)) return refuse(403, 'path_traversal');
+      // A file that can't be read is refused rather than shown as empty, staged or not.
+      if (probe === target) await access(real, constants.R_OK);
       const relative = probe === target ? path.relative(rootReal, real).split(path.sep).join('/') : '';
       return { root: rootReal, folder, relative: relative || null };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       // telemetry-exempt: a missing path is expected for deleted files; anything else refuses the read.
       if (code !== 'ENOENT' && code !== 'ENOTDIR') return refuse(403, 'path_traversal');
+      // A link that leads nowhere is not a deleted file.
+      if ((await lstat(probe).catch((): null => null))?.isSymbolicLink()) return refuse(403, 'path_traversal');
     }
   }
 }
@@ -79,14 +84,12 @@ async function readWorking(spot: Spot): Promise<{ text: string } | GitReadReply>
   }
 }
 
-/** A file at a run's start commit and now. The reply names the commit, so a controller can tell it was used. */
-export async function readDiffSinceCommit(cwd: string, file: string, staged: boolean, base: string): Promise<GitReadReply> {
-  const spot = await locate(cwd, file);
-  if (!('root' in spot)) return spot;
-  const commit = await requireCommit(cwd, base);
-  if (!('sha' in commit)) return commit;
+type FileDiff = { original: string; modified: string };
+
+/** Both sides of a diff, the working copy read from `spot`, with the run folder still the one it was found in. */
+async function diffFrom(spot: Spot, cwd: string, file: string, staged: boolean, base?: string): Promise<{ diff: FileDiff } | GitReadReply> {
   const refusals: GitReadReply[] = [];
-  const diff = await gitService.getFileDiff(cwd, file, staged, commit.sha, async () => {
+  const diff = await gitService.getFileDiff(cwd, file, staged, base, async () => {
     const working = await readWorking(spot);
     if ('text' in working) return working.text;
     refusals.push(working);
@@ -94,7 +97,25 @@ export async function readDiffSinceCommit(cwd: string, file: string, staged: boo
   });
   if (refusals.length) return refusals[0];
   if (!await unmoved(spot)) return refuse(403, 'path_traversal');
-  return { status: 200, body: { ...diff, base: commit.sha } };
+  return { diff };
+}
+
+/** A file at HEAD and now, in the working tree or the index. */
+export async function readDiff(cwd: string, file: string, staged: boolean): Promise<GitReadReply> {
+  const spot = await locate(cwd, file);
+  if (!('root' in spot)) return spot;
+  const read = await diffFrom(spot, cwd, file, staged);
+  return 'diff' in read ? { status: 200, body: read.diff } : read;
+}
+
+/** A file at a run's start commit and now. The reply names the commit, so a controller can tell it was used. */
+export async function readDiffSinceCommit(cwd: string, file: string, staged: boolean, base: string): Promise<GitReadReply> {
+  const spot = await locate(cwd, file);
+  if (!('root' in spot)) return spot;
+  const commit = await requireCommit(cwd, base);
+  if (!('sha' in commit)) return commit;
+  const read = await diffFrom(spot, cwd, file, staged, commit.sha);
+  return 'diff' in read ? { status: 200, body: { ...read.diff, base: commit.sha } } : read;
 }
 
 /** Line counts against a run's start commit, or against HEAD without one. */

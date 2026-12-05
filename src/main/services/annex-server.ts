@@ -4353,9 +4353,9 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   const staged = url.searchParams.get('staged') === 'true';
   const base = url.searchParams.get('base');
   try {
-    if (base !== null) { sendGitRead(ctx, await gitRead.readDiffSinceCommit(cwd, filePath, staged, base)); return; }
-    const diff = await gitService.getFileDiff(cwd, filePath, staged);
-    sendJson(ctx.res, 200, diff);
+    sendGitRead(ctx, base === null
+      ? await gitRead.readDiff(cwd, filePath, staged)
+      : await gitRead.readDiffSinceCommit(cwd, filePath, staged, base));
   } catch (err) {
     sendGitFailure(ctx, err, 'git_diff_failed');
   }
