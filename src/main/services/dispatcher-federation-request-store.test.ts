@@ -144,4 +144,30 @@ describe('federation requests admitted under a pairing that has since ended', ()
     expect(federationRecordActive(request)).toBe(false);
     expect(createFederationRequestStore().get().requests.map((r) => r.id)).toEqual([request.id]);
   });
+
+  it('survive expiry and a later unrelated admission, with their news', async () => {
+    const make = (fp: string) => freshSavedPairing({ fingerprint: fp.toUpperCase(), publicKey: 'k', alias: fp, pairedAt: '2026-12-01T00:00:00.000Z', role: 'member', kind: 'desktop', tlsCertificateFingerprint: 't' } as AnnexPeer);
+    let remote = make('remote');
+    const other = make('other');
+    configurePairingBindings({ peer: (fp) => fp === 'remote' ? remote : fp === 'other' ? other : undefined, approved: () => true, self: () => 'here', file: () => undefined });
+    const store = createFederationRequestStore();
+    let now = 1_000_000;
+    const api = createFederatedRequests({ store, now: () => now, self: () => ({ machineId: 'here', machineName: 'here', agentId: 'controller', agentName: 'Dispatcher' }),
+      authorized: () => true, authorizedNews: () => true, epoch: () => ({ sender: 'pair-a', receiver: 'pair-b' }), send: vi.fn(async () => ({ deliveryId: 'sent' })), delivery: () => undefined,
+      createLocal: vi.fn(), present: vi.fn(), record: vi.fn(), recordLimit: vi.fn(), fault: vi.fn() });
+    const request = await api.offer('controller', 'remote', 'receiver', 'local-request', 'Inspect the project.');
+    const origin = (machineId: string) => ({ machineId, machineName: machineId, agentId: 'their-controller', agentName: 'Dispatcher' });
+    const news = await api.news(origin('remote'), 'controller', { rootId: 'remote-news', depth: 1 }, {});
+    const pendingIds = () => Object.values(createFederationRequestStore().get().pendingNews ?? {}).map((r) => r.id);
+    expect(pendingIds()).toContain(news.id);
+    // The pairing with "remote" ends; long after everything would have expired, unrelated work is admitted.
+    const next = make('remote'); retireEndedPairings([remote], [next]); remote = next;
+    now += 30 * 24 * 60 * 60_000;
+    await api.offer('controller', 'other', 'receiver', 'other-request', 'Something else.');
+    await api.news(origin('other'), 'controller', { rootId: 'other-news', depth: 1 }, {});
+    const saved = createFederationRequestStore().get();
+    expect(saved.requests.map((r) => r.id)).toContain(request.id);
+    expect(pendingIds()).toContain(news.id);
+    expect(federationRecordActive(request)).toBe(false);
+  });
 });

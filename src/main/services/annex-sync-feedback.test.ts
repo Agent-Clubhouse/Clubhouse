@@ -40,6 +40,9 @@ async function endpoint(id: string, other: string, legacy = false) {
   const signal = await import('./annex-device-signal');
   const persistence = await import('./annex-peer-store');
   const federation = await import('./dispatcher-federation');
+  // The other computer is paired, as one sending controller publications is: answer it as a saved, pinned pairing.
+  const paired = (await import('./annex-pairing-incarnation')).freshSavedPairing({ ...member(other), tlsCertificateFingerprint: 'pinned' });
+  (await import('./pairing-bindings')).configurePairingBindings({ peer: (fp) => (fp === other ? paired : undefined), approved: () => true, self: () => id, file: () => undefined });
   peers.addPeer(member(other));
   await federation.learnFederationController(other, controller);
   const ui = vi.fn(); const presence = vi.fn(() => peers.getPeer(other)?.lastSeen);

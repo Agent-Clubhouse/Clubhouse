@@ -207,6 +207,34 @@ describe('a controller publication saved under a pairing that has since ended', 
     expect(controllerDirection(local, remote)).toBeDefined();
   });
 
+  it('binds a newer publication only with its accepted save: a refused save leaves the ledger as it was', async () => {
+    const ledgerFile = path.join(state.base, 'pairing-bindings-refused-save.json');
+    fs.rmSync(ledgerFile, { force: true });
+    configurePairingBindings({ peer: (fp) => state.peers.find((p) => p.fingerprint.toLowerCase() === fp), approved: () => true, self: () => 'here', file: () => ledgerFile });
+    await learnFederationController('desk', info('controller-desk'));
+    // Paired again: the same published pairing ids, a new private pairing. The old publication is off.
+    pairAgain();
+    expect(remoteFederationController('desk')).toBeUndefined();
+    const ledger = fs.readFileSync(ledgerFile, 'utf8');
+    const saved = () => JSON.parse(fs.readFileSync(path.join(state.base, 'dispatcher-federation.json'), 'utf8')).controllers.desk;
+    const before = saved();
+    // A newer publication whose guard is current when it arrives and stale by the time it would be saved.
+    let checks = 0;
+    await learnFederationController('desk', info('controller-desk-new'), { epoch: { sender: state.selfPairing, receiver: 'legacy' }, current: () => checks++ === 0 });
+    expect(checks).toBeGreaterThan(1);
+    expect(fs.readFileSync(ledgerFile, 'utf8')).toBe(ledger);
+    expect(saved()).toEqual(before);
+    expect(remoteFederationController('desk')).toBeUndefined();
+    // And a newer publication whose save fails on disk.
+    const failed = vi.spyOn(fs.promises, 'rename').mockRejectedValue(new Error('disk unavailable'));
+    try {
+      await expect(learnFederationController('desk', info('controller-desk-new'))).rejects.toThrow();
+    } finally { failed.mockRestore(); }
+    expect(fs.readFileSync(ledgerFile, 'utf8')).toBe(ledger);
+    expect(saved()).toEqual(before);
+    expect(remoteFederationController('desk')).toBeUndefined();
+  });
+
   it('keeps the publication of a computer no longer paired when another computer publishes', async () => {
     const laptop = freshSavedPairing(peer('laptop'));
     state.peers = [current, laptop];

@@ -15,7 +15,7 @@ import { freshSavedPairing } from './annex-pairing-incarnation';
 import { _resetPairingBindingsForTesting, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 import { withSettingsSurface } from './settings-audit';
 import {
-  _resetLeadOutboxForTesting, discardHeldLeadMessage, flushLeadOutbox, leadOutboxState, queueForLead, sendHeldLeadMessage, startLeadOutbox,
+  _resetLeadOutboxForTesting, discardHeldLeadMessage, flushLeadOutbox, leadOutboxState, onLeadOutboxChanged, queueForLead, sendHeldLeadMessage, startLeadOutbox,
 } from './dispatcher-lead-outbox';
 
 const SELF = Array(16).fill('aa').join(':');
@@ -25,6 +25,7 @@ let peer: AnnexPeer | undefined;
 let connected = false;
 let failWrites = false;
 const sent: unknown[] = [];
+const readOutbox = () => (files.get('dispatcher-lead-outbox.json') ?? { items: [] }) as { items: Array<{ text: string; unsent?: boolean; attemptEpoch?: string }> };
 
 const pairAgain = () => { const next = laptop(); retireEndedPairings(peer ? [peer] : [], [next]); peer = next; };
 const asPerson = <T>(run: () => Promise<T>) => withSettingsSurface('ui', undefined, run);
@@ -118,5 +119,36 @@ describe('a message for the lead written before its computer was paired again', 
     await flushLeadOutbox(LEAD);
     expect(sent).toEqual([]);
     expect(leadOutboxState(LEAD).held).toHaveLength(1);
+  });
+
+  it('a pairing that ends while the attempt is being saved sends nothing and leaves the message unsent', async () => {
+    _resetLeadOutboxForTesting();
+    const woken: string[] = [];
+    startLeadOutbox({
+      connected: () => connected,
+      dispatcherAgentId: () => 'lead-chat',
+      chatSession: async () => ({ sessionId: 'sess', live: true }),
+      epoch: async () => 'epoch-1',
+      receipt: async () => null,
+      send: async (_machine, command) => { sent.push(command.text); return { status: 'completed', result: { delivery: 'prompt' } }; },
+      wake: async (_machine, _agent, text) => { woken.push(text); return { status: 'completed', result: { started: true } }; },
+      onConnected: () => () => {},
+    });
+    await queueForLead(LEAD, 'words');
+    let retired = false;
+    // Same epoch and service throughout: only the pairing ends, inside the attempt-marker save.
+    const off = onLeadOutboxChanged(() => {
+      if (!retired && readOutbox().items.some((i) => i.attemptEpoch === 'epoch-1')) { retired = true; pairAgain(); }
+    });
+    try {
+      connected = true;
+      await flushLeadOutbox(LEAD);
+    } finally { off(); }
+    expect(retired).toBe(true);
+    expect(sent).toEqual([]);
+    expect(woken).toEqual([]);
+    expect(leadOutboxState(LEAD).held).toEqual([expect.objectContaining({ text: 'words' })]);
+    expect(readOutbox().items).toEqual([expect.objectContaining({ text: 'words', unsent: true })]);
+    expect(readOutbox().items[0].attemptEpoch).toBeUndefined();
   });
 });

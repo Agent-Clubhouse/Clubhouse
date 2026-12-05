@@ -252,6 +252,13 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
           if (!pairing() || !read().items.some((i) => i.id === item.id && sendable(i))) return;
           const before = read();
           await save({ ...before, items: before.items.map(i => i.id === item.id ? { ...i, unsent: false, attemptEpoch: epoch } : i) });
+          // Again after saving the attempt, with nothing awaited before the send: the pairing may have ended meanwhile.
+          if (!pairing() || !read().items.some((i) => i.id === item.id && sendable(i))) {
+            // Nothing was sent: it stays unsent, so it is still the person's to send or discard.
+            const after = read();
+            await save({ ...after, items: after.items.map(i => i.id === item.id ? { ...i, unsent: true, attemptEpoch: undefined } : i) });
+            return;
+          }
           receipt = (live && sessionId
             ? await hooks.send(fp, { type: 'chat.send', agentId, sessionId, text: item.text, delivery: 'auto' }, item.id, epoch)
             : await hooks.wake(fp, agentId, item.text, item.id, epoch)) as MobileReceipt | null;

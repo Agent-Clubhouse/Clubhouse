@@ -283,7 +283,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       }
       const now = d.now();
       // Retain ids beyond transport retries and unseen notices, including notices from retired links.
-      file.requests = file.requests.filter((q) => q.id === r.retryOf || now < q.expiresAt + FINAL_REPORT_GRACE_MS || q.noticePending
+      // A request saved under a pairing that has since ended is kept as it is, never swept: it is the person's to review.
+      file.requests = file.requests.filter((q) => q.id === r.retryOf || !federationRecordActive(q) || now < q.expiresAt + FINAL_REPORT_GRACE_MS || q.noticePending
         || typeof q.localFinalReportTimeoutAt === 'number' && Number.isFinite(q.localFinalReportTimeoutAt) && now < q.localFinalReportTimeoutAt + FINAL_REPORT_GRACE_MS
         || current(q) && (!terminal(q.outcome) && (q.promptState === 'pending' || q.promptState === 'claimed')
           || q.replyPrompts?.some((p) => p.state === 'pending' || !terminal(q.outcome) && p.state === 'claimed')
@@ -479,7 +480,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         file.crossings[origin.machineId] = [...recent, d.now()];
         (file.news ??= {})[origin.machineId] = sample;
         // Only unresolved runtime admissions need a second dedup marker.
-        for (const [id, saved] of Object.entries(file.pendingNews ?? {})) if (saved.expiresAt <= d.now()) delete file.pendingNews![id];
+        // News saved under a pairing that has since ended is kept too; only current, expired markers go.
+        for (const [id, saved] of Object.entries(file.pendingNews ?? {})) if (saved.expiresAt <= d.now() && federationRecordActive(saved)) delete file.pendingNews![id];
         (file.pendingNews ??= {})[admissionId] = sample;
       }, () => current(sample));
       if (pressure) { d.recordLimit(); throw pressure; }

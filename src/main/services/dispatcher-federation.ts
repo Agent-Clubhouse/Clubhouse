@@ -154,19 +154,22 @@ export async function learnFederationController(machine: string, raw: unknown, p
   if (JSON.stringify(known) === JSON.stringify(info)) return;
   // The same publication, kept off because no current pairing could take it: saving it again would change nothing.
   if (!known && !capturePairing(machine)() && JSON.stringify(controllers.get().controllers[machine.toLowerCase()]) === JSON.stringify(info)) return;
+  // The pairing with that computer as the publication arrived: it is bound to this one only.
+  const receivedUnder = capturePairing(machine);
   const stale = new Error('Controller publication belongs to an earlier network pairing or service.');
   try {
-    await controllers.update((file) => {
-      // A newer publication received under the current pairing replaces the old one and is bound to it.
+    await controllers.update((file) => (
       // Publications from computers no longer paired are kept, inactive, never erased here.
-      bindCreatedRecords('federation', [{ key: `controller:${machine.toLowerCase()}`, peers: [machine.toLowerCase()] }]);
-      return { controllers: { ...file.controllers, [machine.toLowerCase()]: info } };
-    }, { prepare: async () => {}, check: () => { if (!current()) throw stale; } });
+      { controllers: { ...file.controllers, [machine.toLowerCase()]: info } }
+    ), { prepare: async () => {}, check: () => { if (!current() || !receivedUnder()) throw stale; } });
   } catch (err) {
     if (err === stale) return;
     throw err;
   }
-  if (!current()) return;
+  // Only once the publication is saved is it bound, to the pairing it arrived under; nothing is awaited in between.
+  // Until then, or if that pairing ended meanwhile, it stays saved and inactive.
+  if (!current() || !receivedUnder()) return;
+  bindCreatedRecords('federation', [{ key: `controller:${machine.toLowerCase()}`, peers: [machine.toLowerCase()] }]);
   for (const listener of listeners) listener();
 }
 
