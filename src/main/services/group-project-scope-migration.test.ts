@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -92,7 +93,7 @@ afterEach(async () => {
   bindingManager._resetForTesting();
   _resetOrchestratorConnectionsForTesting();
   vi.restoreAllMocks();
-  await fsp.rm(fixture.home, { recursive: true, force: true });
+  await removeTestTempDir(fixture.home);
 });
 
 describe('one-shot legacy group project scope migration', () => {

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -31,7 +32,7 @@ beforeEach(() => {
     file: () => { if (failWrites) throw new Error('disk full'); return path.join(state.dir, 'pairing-bindings.json'); },
   });
 });
-afterEach(() => { _resetPairingBindingsForTesting(); fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { _resetPairingBindingsForTesting(); removeTestTempDirSync(state.dir); });
 
 describe('handoffs with another computer', () => {
   it('are bound to the pairing they were made under and stay, admitting nothing, after it ends', async () => {

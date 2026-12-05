@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -49,7 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(state.dir, { recursive: true, force: true });
+  removeTestTempDirSync(state.dir);
 });
 
 describe('native incoming decision admission', () => {

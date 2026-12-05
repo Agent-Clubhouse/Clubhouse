@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
@@ -44,7 +45,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await owner().close(() => Promise.resolve(), () => {
-    vi.unstubAllEnvs(); fs.rmSync(lifetime.directory, { recursive: true, force: true });
+    vi.unstubAllEnvs(); removeTestTempDirSync(lifetime.directory);
   });
 });
 afterAll(() => { lifetime.current?.assertRetired(); });

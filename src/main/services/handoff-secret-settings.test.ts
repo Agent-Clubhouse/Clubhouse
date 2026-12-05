@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -17,7 +18,7 @@ beforeEach(() => {
   state.projects = [{ id: 'project', path: path.join(state.dir, 'project') }, { id: 'other', path: path.join(state.dir, 'other') }];
   state.ready = true; state.receipt.mockReset().mockResolvedValue(undefined); _resetHandoffSecretSettingsForTesting();
 });
-afterEach(() => { fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(state.dir); });
 describe('person-controlled handoff exceptions', () => {
   it('requires a person UI origin, a registered project, and exact bounded paths', async () => {
     await expect(setHandoffSecretSettings('project', ['fixture.txt'])).rejects.toThrow('Only the person');

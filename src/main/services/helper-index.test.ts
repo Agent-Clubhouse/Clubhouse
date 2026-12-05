@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -67,7 +68,7 @@ beforeEach(() => {
 afterEach(async () => {
   await flushAllAgentConfigs();
   clearAgentConfigCache();
-  fs.rmSync(root, { recursive: true, force: true });
+  removeTestTempDirSync(root);
 });
 
 // On this machine's real filesystem, so Windows CI checks real NTFS IDs and paths (#2628).

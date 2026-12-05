@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -16,7 +17,7 @@ beforeEach(async () => {
   fs.mkdirSync(staging, { recursive: true });
   short = path.join(fixture, 'short');
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); fs.rmSync(fixture, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); removeTestTempDirSync(fixture); });
 const create = (roots = [short]) => createHandoffQuarantine(staging, { roots, windows: true });
 const old = (directory: string) => {
   const date = new Date(Date.now() - HANDOFF_QUARANTINE_MAX_AGE - 10_000);

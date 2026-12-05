@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -55,7 +56,7 @@ function fixture(sameMachine = false) {
 
 describe('reverse sync actual history and command queue assembly', () => {
   beforeEach(() => { disk.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-sync-queue-')); });
-  afterEach(() => { fs.rmSync(disk.dir, { recursive: true, force: true }); });
+  afterEach(() => { removeTestTempDirSync(disk.dir); });
   function barrier() {
     let release!: () => void;
     const promise = new Promise<void>((resolve) => { release = resolve; });

@@ -1,4 +1,5 @@
 /** Restart delivery with the real host, board JSON and notification receipt JSON. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
@@ -24,7 +25,7 @@ async function restart() {
   await groupProjectRegistry.flush(); await groupProjectHost.flushBoards();
   groupProjectRegistry._resetForTesting(); _resetAllBoardsForTesting(); groupProjectHost._resetForTesting();
 }
-afterEach(async () => { await restart(); vi.restoreAllMocks(); await fsp.rm(fx.home, { recursive: true, force: true }); });
+afterEach(async () => { await restart(); vi.restoreAllMocks(); await removeTestTempDir(fx.home); });
 it('reconnects after loss of all delivery memory with one unread summary, then persists its receipt', async () => {
   fx.home = await fsp.mkdtemp(path.join(os.tmpdir(), 'gp-delivery-'));
   const gp = await groupProjectHost.create('Restart');

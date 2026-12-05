@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -10,7 +11,7 @@ import { handoffProjectsLinked, setHandoffProjectLinks, _resetHandoffProjectLink
 const machine = Array(16).fill('ab').join(':');
 const save = (groups: string[][]) => withSettingsSurface('ui', undefined, () => setHandoffProjectLinks(groups));
 beforeEach(() => { state.root = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-project-links-')); _resetHandoffProjectLinksForTesting(); });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(state.root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(state.root); });
 it('uses only person-owned project groups and pins remote identities to their computer', async () => {
   await expect(withSettingsSurface('mcp', 'agent', () => setHandoffProjectLinks([['local', `remote||${machine}||remote-project`]]))).rejects.toThrow('Only the person');
   await save([['local', `remote||${machine}||remote-project`]]); _resetHandoffProjectLinksForTesting();

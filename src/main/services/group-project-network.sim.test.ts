@@ -4,6 +4,7 @@
  * folder and identity, and requests between them go through JSON and the same
  * validators the wire uses. A test can take either machine offline.
  */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { AsyncLocalStorage } from 'async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
@@ -155,9 +156,9 @@ afterEach(async () => {
     m.delivery!._resetDeliveryForTesting();
     m.persisted!._resetPersistedBindingSourcesForTesting();
     m.bindings!.bindingManager._resetForTesting();
-    await fsp.rm(m.home, { recursive: true, force: true });
+    await removeTestTempDir(m.home);
   }
-  await fsp.rm(world.fallbackHome, { recursive: true, force: true });
+  await removeTestTempDir(world.fallbackHome);
 });
 
 const network = { scope: { level: 'app', reach: 'network' } } as const;

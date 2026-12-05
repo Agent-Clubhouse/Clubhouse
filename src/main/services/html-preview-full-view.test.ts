@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -13,7 +14,7 @@ beforeEach(async () => {
   f.root = await fs.mkdtemp(path.join(os.tmpdir(), 'html full #view-test-'));
 });
 afterEach(async () => {
-  await fs.rm(f.root, { recursive: true, force: true });
+  await removeTestTempDir(f.root);
 });
 const folder = () => path.join(f.root, 'clubhouse-html-full-view');
 it('creates only an exclusive private temp copy and hands its encoded file URL to the browser on explicit invocation', async () => {

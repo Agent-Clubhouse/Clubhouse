@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -29,7 +30,7 @@ beforeEach(async () => {
   resetAllSettingsStoresForTests();
 });
 afterEach(async () => {
-  await fs.rm(f.root, { recursive: true, force: true });
+  await removeTestTempDir(f.root);
 });
 it.each(['missing', 'corrupt', 'backup-only'])(
   'passively fails closed on %s without recovery or marker writes',

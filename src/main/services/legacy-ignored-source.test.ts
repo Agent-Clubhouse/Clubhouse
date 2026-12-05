@@ -1,4 +1,5 @@
 /** Actual disposable Git/rule files and owned read-process termination; no Save/delete port. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -34,7 +35,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(root, '.gitignore'), '.env\nnode_modules/\n'); await git('add', 'tracked', '.gitignore'); await git('commit', '-m', 'fixture');
   await fs.writeFile(path.join(root, '.env'), 'PRIVATE_CONTENT_NEVER_RETURNED'); await fs.mkdir(path.join(root, 'node_modules')); await fs.writeFile(path.join(root, 'node_modules/ignored.bin'), 'PRIVATE_BULKY_CONTENT');
 });
-afterEach(async () => { m.child?.kill('SIGKILL'); vi.unstubAllEnvs(); await fs.rm(temporary, { recursive: true, force: true }); });
+afterEach(async () => { m.child?.kill('SIGKILL'); vi.unstubAllEnvs(); await removeTestTempDir(temporary); });
 nativeIt('uses pinned Git listing, collapses the ignored tree and returns metadata without contents', async () => {
   const result = await captureLegacyIgnoredSource(root, current); result.assertCurrentSync(); await result.recheck();
   expect(result.summary).toMatchObject({ files: 1, folders: 1, namedFiles: ['.env'], folderNames: ['node_modules/'] });

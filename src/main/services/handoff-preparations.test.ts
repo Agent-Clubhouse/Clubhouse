@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { randomUUID } from 'crypto';
@@ -25,7 +26,7 @@ beforeEach(async () => {
   for (const args of [['init', '-b', 'main'], ['config', 'user.name', 'Fixture'], ['config', 'user.email', 'test@example.invalid'], ['-c', `core.hooksPath=${path.join(state.dir, 'no-hooks')}`, 'commit', '--allow-empty', '-qm', 'Base']]) await exec('git', args, { cwd: state.repo });
   fs.writeFileSync(path.join(state.repo, 'work.txt'), 'handoff bytes');
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); removeTestTempDirSync(state.dir); });
 it('binds only an owned preparation, survives restart and refuses another agreement or project', async () => {
   const preview = await prepareCallerHandoff('owner', 'worktree');
   expect(preview.ready).toBe(true); expect(preview.manifest.files).toMatchObject([{ path: 'work.txt' }]);

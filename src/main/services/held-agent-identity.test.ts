@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -6,7 +7,7 @@ import { heldAgentIdentityKey, readHeldAgentIdentity } from './held-agent-identi
 let root: string, primary: string;
 const config = { id: 'recipient', name: 'Recipient', createdAt: 'original', worktreePath: '/original/worktree' };
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'held-agent-identity-')); await fs.mkdir(path.join(root, '.clubhouse')); primary = path.join(root, '.clubhouse', 'agents.json'); await fs.writeFile(primary, JSON.stringify([config])); });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 describe('held sender and recipient primary identity', () => {
   it('keeps identity compact and permits ordinary large nonidentity edits without a remote-only size cap', async () => {
     const original = readHeldAgentIdentity(root, config.id)!;

@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
@@ -7,7 +8,7 @@ vi.mock('./group-project-host', () => ({ groupProjectHost: { list: async () => {
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: (key: string) => key === 'userData' ? `${fx.home}/app-data` : fx.home } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 beforeEach(async () => { fx.groups = ['gp', 'other']; fx.agents = ['dev', 'other']; fx.broken.clear(); fx.failList = false; fx.home = await fsp.mkdtemp(path.join(os.tmpdir(), 'gp-receipts-')); });
-afterEach(async () => { await fsp.rm(fx.home, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(fx.home); });
 it('persists monotonic receipts and per-recipient wake budget across module reload', async () => {
   let store = await import('./group-project-notification-store');
   await Promise.all([store.markNotified('gp', 'dev', 4), store.markNotified('gp', 'dev', 2)]);

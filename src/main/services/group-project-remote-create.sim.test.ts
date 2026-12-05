@@ -5,6 +5,7 @@
  * identity. Requests go through JSON and the wire's own validators. A test can
  * take a computer offline, make one an older version, or lose an answer.
  */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { AsyncLocalStorage } from 'async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fsp from 'fs/promises';
@@ -200,9 +201,9 @@ afterEach(async () => {
   vi.useRealTimers();
   for (const m of machines) {
     await unload(m);
-    await fsp.rm(m.home, { recursive: true, force: true });
+    await removeTestTempDir(m.home);
   }
-  await fsp.rm(world.fallbackHome, { recursive: true, force: true });
+  await removeTestTempDir(world.fallbackHome);
 });
 
 const appWide = { scope: { level: 'app', reach: 'network' }, membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] } } as const;

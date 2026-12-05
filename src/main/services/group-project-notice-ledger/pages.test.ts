@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../../test/temp-dir';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -12,7 +13,7 @@ const homes: string[] = [];
 async function home() { const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'q5-pages-')); homes.push(directory); return directory; }
 afterEach(async () => {
   vi.restoreAllMocks();
-  await Promise.all(homes.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
+  await Promise.all(homes.splice(0).map((directory) => removeTestTempDir(directory)));
 });
 /**
  * Budget for the two bulk tests below. The page writes are real (create, write,

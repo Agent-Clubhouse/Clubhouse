@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -15,7 +16,7 @@ beforeEach(async () => {
   await save(primary, path.basename(old)); await save(backup);
   sources = [{ file: primary, rows: value => value }, { file: backup, optional: true, rows: value => value }];
 });
-afterEach(async () => { await fsp.rm(dir, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(dir); });
 it('keeps primary and backup images, then removes only an unchanged unreferenced old image', async () => {
   const cleanup = captureIconCleanup(dir, 'i', sources)!;
   await save(primary, 'i.new.png'); await save(backup, path.basename(old));

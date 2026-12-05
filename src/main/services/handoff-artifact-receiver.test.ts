@@ -1,4 +1,5 @@
 /** Two fake computers share only bounded transport replies; files are disposable and no Git is called. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -21,7 +22,7 @@ beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'artifact-resume-'))); sender = path.join(root, 'sender'); receiver = path.join(root, 'receiver');
   await fs.mkdir(sender, { mode: 0o700 }); await fs.mkdir(receiver, { mode: 0o700 }); live = true;
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); expect(leaves.deny).not.toHaveBeenCalled(); });
+afterEach(async () => { await removeTestTempDir(root); expect(leaves.deny).not.toHaveBeenCalled(); });
 const current = () => { if (!live) throw new HandoffArtifactError('cancelled'); };
 const authorize = async () => current();
 const bytes = () => handoffArtifactZip(HANDOFF_ARTIFACT_CHUNK_BYTES + 128);

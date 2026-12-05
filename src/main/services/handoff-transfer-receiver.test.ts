@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -18,7 +19,7 @@ beforeEach(() => {
   incoming = path.join(root, 'incoming'); outgoing = path.join(root, 'outgoing');
   fs.mkdirSync(incoming); fs.mkdirSync(outgoing); fs.mkdirSync(path.join(outgoing, 'files'));
 });
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(() => removeTestTempDirSync(root));
 function fixture(bytes = Buffer.alloc(600 * 1024, 17)) {
   const id = randomUUID(); const name = 'fixtures/selected.bin';
   const manifest: HandoffWorktreeManifest = { v: 1, repo: { branch: 'main', base: 'a'.repeat(40), remote: null }, include: { tracked_changes: true, untracked: true, ignored: ['fixtures/*.bin'] }, exclude: ['**/node_modules/**'],

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -87,7 +88,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   _resetHelperAutoStateForTesting();
   resetAllSettingsStoresForTests();
-  fs.rmSync(W.dir, { recursive: true, force: true });
+  removeTestTempDirSync(W.dir);
 });
 
 describe('reset-aware reserves with real persistence and prepared starts', () => {
