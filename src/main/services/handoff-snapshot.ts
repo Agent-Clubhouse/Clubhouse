@@ -16,6 +16,7 @@ import {
 } from '../../shared/handoff-secrets';
 import { assertInternalHandoffLinks, handoffLinkTarget } from '../../shared/handoff-links';
 import { HandoffSecretPolicy, isTrustedHandoffSecretPolicy } from './handoff-secret-settings';
+import { isSessionConfigPath, sanitizeSessionConfig } from './clubhouse-session-config';
 import type { HandoffManifestSummary } from '../../shared/handoffs';
 
 import { handoffGitPlatformFlags, reportHandoffGitFailure } from './handoff-git-diagnostics';
@@ -70,6 +71,7 @@ interface SourceFile {
   stat: fs.BigIntStats;
   sha256?: string;
   link?: boolean;
+  sanitized?: Buffer;
 }
 
 interface SourceRoot {
@@ -594,19 +596,48 @@ async function preflight(options: Omit<PrepareHandoffSnapshot, 'stagingRoot' | '
       largestFiles: largest.map((source) => ({ path: safeHandoffDiagnosticPath(source.path), size: Math.min(Number(source.stat.size), Number.MAX_SAFE_INTEGER) })) };
     throw error;
   }
+  const keptSources: SourceFile[] = [];
+  const omittedSources: SourceFile[] = [];
   for (const source of sources) {
+    if (!source.link && isSessionConfigPath(source.path) && source.stat.size <= BigInt(HANDOFF_SECRET_CONTENT_MAX_BYTES)) {
+      let rawBytes: Uint8Array | undefined;
+      source.sha256 = await inspect(sourceRoot, source, undefined, undefined, options.secretPolicy, (bytes) => { rawBytes = bytes; });
+      if (rawBytes && !rawBytes.includes(0)) {
+        let decoded: string | null = null;
+        try { decoded = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes); } catch { /* non-UTF-8: keep raw */ }
+        if (decoded !== null) {
+          const filtered = sanitizeSessionConfig(source.path, decoded);
+          if (filtered.kind === 'omit') {
+            omittedSources.push(source);
+            totalBig -= source.stat.size;
+            continue;
+          }
+          if (filtered.kind === 'replace') {
+            const cleanBytes = Buffer.from(filtered.content, 'utf8');
+            block(scan(source.path, cleanBytes, options.secretPolicy));
+            source.sanitized = cleanBytes;
+            source.sha256 = createHash('sha256').update(cleanBytes).digest('hex');
+            totalBig = totalBig - source.stat.size + BigInt(cleanBytes.length);
+          }
+        }
+      }
+      keptSources.push(source);
+      continue;
+    }
     if (source.stat.size <= BigInt(HANDOFF_SECRET_CONTENT_MAX_BYTES)) source.sha256 = await inspect(sourceRoot, source, undefined, undefined, options.secretPolicy);
     else block(scan(source.path, undefined, options.secretPolicy));
+    keptSources.push(source);
   }
+  const finalTotal = Number(totalBig);
   manifest = parseHandoffManifest({
-    ...manifest, total_bytes: total, files: sources.map((source) => ({
-      path: source.path, size: Number(source.stat.size), sha256: source.sha256 ?? '0'.repeat(64),
+    ...manifest, total_bytes: finalTotal, files: keptSources.map((source) => ({
+      path: source.path, size: source.sanitized ? source.sanitized.length : Number(source.stat.size), sha256: source.sha256 ?? '0'.repeat(64),
       mode: selected.modes.get(source.path) ?? physicalMode(source.stat),
     })),
   }, bounds);
   metadata(manifest, options.secretPolicy);
   options.secretPolicy?.assertCurrent();
-  return { bounds, sourceRoot, root, context, repo, authority, manifest, selected, sources, total };
+  return { bounds, sourceRoot, root, context, repo, authority, manifest, selected, sources: keptSources, omittedSources, total: finalTotal };
 }
 
 /** Reads the actual caller's selected files without allocating staging or sending bytes. */
@@ -632,7 +663,7 @@ export async function prepareHandoffSnapshot(options: PrepareHandoffSnapshot): P
   let allocated: string | undefined;
   try {
     if (!UUID.test(options.handoffId)) throw new HandoffSnapshotError('invalid_staging');
-    const { bounds, sourceRoot, root, context, repo, authority, selected, sources, total, manifest: initialManifest } = await preflight(options);
+    const { bounds, sourceRoot, root, context, repo, authority, selected, sources, omittedSources, total, manifest: initialManifest } = await preflight(options);
     let manifest = initialManifest;
     const staging = (await directory(options.stagingRoot)).root;
     if (root === staging || staging.startsWith(`${root}${path.sep}`) || root.startsWith(`${staging}${path.sep}`)) throw new HandoffSnapshotError('invalid_staging');
@@ -646,16 +677,31 @@ export async function prepareHandoffSnapshot(options: PrepareHandoffSnapshot): P
       await fs.promises.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
       const output = await fs.promises.open(destination, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
       let sha256: string;
+      let writtenSize: number;
       try {
-        sha256 = await inspect(sourceRoot, source, (chunk) => writeAll(output, chunk), undefined, options.secretPolicy);
-        if (source.sha256 && source.sha256 !== sha256) throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
+        if (source.sanitized) {
+          let rawBytes: Uint8Array | undefined;
+          await inspect(sourceRoot, source, undefined, undefined, options.secretPolicy, (bytes) => { rawBytes = bytes; });
+          if (!rawBytes || rawBytes.includes(0)) throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
+          const filtered = sanitizeSessionConfig(source.path, new TextDecoder('utf-8', { fatal: true }).decode(rawBytes));
+          if (filtered.kind !== 'replace') throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
+          const cleanBytes = Buffer.from(filtered.content, 'utf8');
+          sha256 = createHash('sha256').update(cleanBytes).digest('hex');
+          if (source.sha256 !== sha256) throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
+          await writeAll(output, cleanBytes);
+          writtenSize = cleanBytes.length;
+        } else {
+          sha256 = await inspect(sourceRoot, source, (chunk) => writeAll(output, chunk), undefined, options.secretPolicy);
+          if (source.sha256 && source.sha256 !== sha256) throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
+          writtenSize = Number(source.stat.size);
+        }
         await output.sync();
       } finally {
         await output.close();
       }
-      files.push({ path: source.path, size: Number(source.stat.size), sha256, mode: selected.modes.get(source.path) ?? physicalMode(source.stat) });
+      files.push({ path: source.path, size: writtenSize, sha256, mode: selected.modes.get(source.path) ?? physicalMode(source.stat) });
     }
-    for (const source of sources) {
+    for (const source of [...sources, ...omittedSources]) {
       const current = await sourceStat(sourceRoot, source.path, false, true);
       if (!current || stamp(current) !== stamp(source.stat)) throw new HandoffSnapshotError('source_changed', safeHandoffDiagnosticPath(source.path));
     }
