@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { requestCloseProject, useRemoteCloseStore } from './close-project';
+import { closeProjectFromUi, requestCloseProject, useRemoteCloseStore } from './close-project';
 import { RemoteProjectCloseHost } from './RemoteProjectCloseHost';
 import { getCommandActions } from '../command-palette/command-actions';
 import { useCommandSource } from '../command-palette/use-command-source';
@@ -209,5 +209,43 @@ describe('Close project from the sidebar menu on another computer', () => {
     expect(window.clubhouse.project.remove).not.toHaveBeenCalled();
     useRemoteProjectStore.setState({ satelliteProjects: {} });
     useAnnexClientStore.setState({ satellites: [] });
+  });
+});
+
+describe("Close project while one of its settings pages is open", () => {
+  const openSettings = (context: string, subPage: 'project' | 'plugins') => useUIStore.setState({
+    explorerTab: 'settings', previousExplorerTab: 'plugin:terminal', settingsContext: context, settingsSubPage: subPage,
+  });
+  const entries = {
+    'sidebar menu': { target: 'p2', close: async () => { await act(async () => { closeProjectFromUi('p2'); }); } },
+    'classic rail menu': { target: 'p2', close: async () => { openClose('classic'); await act(async () => {}); } },
+    shortcut: { target: 'p1', close: () => closeFrom('shortcut') },
+    palette: { target: 'p1', close: () => closeFrom('palette') },
+  };
+
+  describe.each(Object.keys(entries) as Array<keyof typeof entries>)('from the %s', (entry) => {
+    const { target, close } = entries[entry];
+
+    it.each(['project', 'plugins'] as const)('returns to the previous view from the %s page', async (subPage) => {
+      openSettings(target, subPage);
+      await close();
+      expect(window.clubhouse.project.remove).toHaveBeenCalledWith(target);
+      expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:terminal', previousExplorerTab: null, settingsContext: 'app' });
+    });
+
+    it('stays put when cancelled', async () => {
+      vi.mocked(showConfirmDialog).mockReturnValue({ promise: Promise.resolve(false), cleanup: vi.fn() });
+      openSettings(target, 'project');
+      await close();
+      expect(useUIStore.getState()).toMatchObject({ explorerTab: 'settings', settingsContext: target });
+    });
+
+    it("stays on another project's settings", async () => {
+      const other = target === 'p1' ? 'p2' : 'p1';
+      openSettings(other, 'project');
+      await close();
+      expect(window.clubhouse.project.remove).toHaveBeenCalledWith(target);
+      expect(useUIStore.getState()).toMatchObject({ explorerTab: 'settings', settingsContext: other });
+    });
   });
 });

@@ -433,16 +433,6 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
   const toggleSettings = useUIStore((s) => s.toggleSettings);
   const [showResetDialog, setShowResetDialog] = useState(false);
 
-  const handleClose = async () => {
-    await requestCloseProject(projectId, () => {
-      const current = useUIStore.getState();
-      if (current.explorerTab === 'settings' && current.settingsContext === projectId && current.settingsSubPage === 'project') {
-        // Leave this view at confirmation, before IPC. Its completion must never navigate.
-        useUIStore.setState({ explorerTab: current.previousExplorerTab || 'agents', previousExplorerTab: null });
-      }
-    });
-  };
-
   const handleReset = async () => {
     try {
       if (!(await window.clubhouse.project.resetProject(projectPath))) return false;
@@ -460,7 +450,7 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
     <>
       <SettingsSection title="Remove project">
         <SettingsField label="Close project" help={`Removes ${projectName} from the sidebar. Files on disk stay.`}>
-          <Button onClick={handleClose} kind="ghost">
+          <Button onClick={() => void requestCloseProject(projectId)} kind="ghost">
             Close…
           </Button>
         </SettingsField>

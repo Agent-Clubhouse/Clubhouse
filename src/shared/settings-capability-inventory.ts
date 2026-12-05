@@ -246,7 +246,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/PluginMarketplaceDialog.tsx","sha256":"78c41521092e0ba2dbb157e5036ab18af227ce5e3661948a4e4b3c8b19fe1a28"},
     {"file":"src/renderer/features/settings/PluginStatusLines.tsx","sha256":"a09b6c2ab21288d11f2c09db942c3ff41b0135ee70a0986cdcfa75a213bf855a"},
     {"file":"src/renderer/features/settings/ProjectAgentDefaultsSection.tsx","sha256":"f6611a5fcff809d7ca974dda9cf203d4b07db4d271991b5a0b5e49f5ae864e33"},
-    {"file":"src/renderer/features/settings/ProjectSettings.tsx","sha256":"73814309c59545a581f39c154da868459dbd275cf5b3381d8530139a3847f0af"},
+    {"file":"src/renderer/features/settings/ProjectSettings.tsx","sha256":"12de7d0db3b24fadc518123831c36044ce15b274100c220e427d352444b885a0"},
     {"file":"src/renderer/features/settings/RecoveredPatchesSection.tsx","sha256":"f464c2b38c32a6794b972d0ec8ac1b532acf532aeac8f3fb85d75ae56913cd10"},
     {"file":"src/renderer/features/settings/RemoteAgentAppDefaults.tsx","sha256":"a9328ac7989367f1b2d3dca75e523ddc2b9a52e330591a41ce6328c9f13b4599","disposition":"read-only-remote-app-defaults","reason":"Private GET /api/v1/app/agent-defaults: stored/default/primary next-start/observed effective evidence remain separate, with unavailable host cache explicit. No writes, CLI polling, running agents, project/agent overrides or SettingsActor expansion. Original human window/pair/transport/source publication witnesses; live paired acceptance deferred."},
     {"file":"src/renderer/features/settings/RemoteAppSettingsPanel.tsx","sha256":"a2d55b583e3b492238e17c5970786feffd1eec3e111a4ff2a9758e2824582687"},
