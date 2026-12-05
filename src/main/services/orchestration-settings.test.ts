@@ -10,8 +10,10 @@ vi.mock('electron', () => ({
   app: { getPath: () => userData },
 }));
 
-import { getHelperAutoRules, saveHelperAutoRules, ensurePresetCellGenerations, getCopilotAuto, getGlobalHelperCap, getPresetCellGeneration, getPresets, getPresetsRevision, getSettings, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, getAutoBudgetSetting, getAutoBudgetRules, saveAutoBudgetPolicy, stageAutoBudgetRestriction } from './orchestration-settings';
+import { parseTree, findNodeAtLocation } from 'jsonc-parser';
+import { getHelperAutoRules, saveHelperAutoRules, bumpPresetsRevision, ensurePresetCellGenerations, getCopilotAuto, getGlobalHelperCap, getPresetCellGeneration, getPresets, getPresetsRevision, getSettings, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, getAutoBudgetSetting, getAutoBudgetRules, saveAutoBudgetPolicy, stageAutoBudgetRestriction } from './orchestration-settings';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
+import { AUTO_LEVELS, PRESET_PROVIDERS } from '../../shared/helper-routing';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
 const file = path.join(userData, 'orchestration-settings.json');
@@ -302,4 +304,105 @@ it('persists provider rules and returns detached snapshots', async () => {
   await expect(saveHelperAutoRules([rule, rule])).rejects.toThrow('duplicate');
   await saveHelperAutoRules([]);
   expect(getHelperAutoRules()).toEqual([]);
+});
+
+describe('writes keep every other stored field exactly as it was (#4642)', () => {
+  const uuid = (n: number) => `0000000${n}-0000-4000-8000-000000000000`;
+  const legacyGenerations = Object.fromEntries(PRESET_PROVIDERS.filter((p) => p !== 'antigravity-cli')
+    .map((p, i) => [p, Object.fromEntries(AUTO_LEVELS.map((level) => [level, uuid(i)]))]));
+  // Legacy, unknown and exact-number literals the reader normalizes away or never reads.
+  const fixture = (generations: string) => `{
+  "globalHelperCap": 4.0,
+  "legacyHelperMode": "parallel",
+  "futureField": {"nested": [1, 2.50, 1e3, -0], "flag": null},
+  "autoHelpers": false,
+  "copilotAuto": true,
+  "helperPresetsRevision": 7,
+  "helperPresets": {
+    "claude-code": {"easy": {"model": "sonnet", "effort": "low", "legacyNote": "kept"}, "hard": "legacy-string"},
+    "retired-provider": {"easy": {"model": "old"}}
+  },
+  "helperPresetCellGenerations": ${generations},
+  "helperAutoRules": [{"id": "legacy-rule", "provider": "retired-cli", "startMs": 1.0e3}],
+  "helperAutoBudget": {"version": 99, "enabled": true, "futureReserve": 1.50}
+}
+`;
+  const coldFixture = fixture('{"other-provider": {"hard": "legacy-secret"}}');
+  const warmFixture = fixture(JSON.stringify({ ...legacyGenerations, 'other-provider': { hard: 'legacy-secret' } }));
+
+  function load(text: string): void {
+    fs.writeFileSync(file, text);
+    resetAllSettingsStoresForTests();
+  }
+
+  /** Put each intended field's original bytes back; the rest of the file must then match exactly. */
+  function restoreFields(after: string, before: string, keys: string[]): string {
+    const spans = keys.map((key) => {
+      const now = findNodeAtLocation(parseTree(after)!, [key])!, was = findNodeAtLocation(parseTree(before)!, [key])!;
+      return { offset: now.offset, length: now.length, text: before.slice(was.offset, was.offset + was.length) };
+    }).sort((a, b) => b.offset - a.offset);
+    return spans.reduce((text, span) => text.slice(0, span.offset) + span.text + text.slice(span.offset + span.length), after);
+  }
+
+  const writes: Array<{ name: string; start: string; keys: string[]; run: () => Promise<void> }> = [
+    { name: 'global helper cap', start: coldFixture, keys: ['globalHelperCap'], run: () => saveSettings({ globalHelperCap: 6 }) },
+    { name: 'saveAutoHelpers', start: coldFixture, keys: ['autoHelpers', 'helperPresetsRevision'], run: () => saveAutoHelpers(true) },
+    { name: 'saveCopilotAuto', start: coldFixture, keys: ['copilotAuto', 'helperPresetsRevision'], run: () => saveCopilotAuto(false) },
+    { name: 'saveAutoBudgetPolicy', start: coldFixture, keys: ['helperAutoBudget', 'helperPresetsRevision'], run: () => saveAutoBudgetPolicy(defaultAutoBudgetPolicy()) },
+    { name: 'bumpPresetsRevision', start: coldFixture, keys: ['helperPresetsRevision'], run: () => bumpPresetsRevision() },
+    { name: 'legacy generation metadata', start: coldFixture, keys: ['helperPresetCellGenerations'], run: () => ensurePresetCellGenerations() },
+    { name: 'Antigravity generation metadata', start: warmFixture, keys: ['helperPresetCellGenerations'], run: () => ensurePresetCellGenerations({ antigravityEnabled: true }) },
+    { name: 'savePresets', start: coldFixture, keys: ['helperPresets', 'helperPresetsRevision', 'helperPresetCellGenerations'],
+      run: () => savePresets({ ...getPresets(), 'codex-cli': { easy: { model: 'gpt-6.1-terra', effort: null } } }) },
+    { name: 'saveHelperAutoRules', start: coldFixture, keys: ['helperAutoRules', 'helperPresetsRevision'],
+      run: () => saveHelperAutoRules([{ id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' }]) },
+  ];
+
+  it.each(writes)('$name changes only its own fields', async ({ start, keys, run }) => {
+    load(start);
+    await run();
+    const after = fs.readFileSync(file, 'utf8');
+    expect(after).not.toBe(start);
+    expect(restoreFields(after, start, keys)).toBe(start);
+  });
+
+  it('keeps legacy and unread entries inside the fields a write does change', async () => {
+    load(coldFixture);
+    await ensurePresetCellGenerations({ antigravityEnabled: true });
+    await savePresets({ ...getPresets(), 'codex-cli': { easy: { model: 'gpt-6.1-terra', effort: null } } });
+    await saveAutoBudgetPolicy(defaultAutoBudgetPolicy());
+    await saveHelperAutoRules([{ id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' }]);
+    const after = fs.readFileSync(file, 'utf8');
+    const saved = JSON.parse(after);
+    expect(after).toContain('"claude-code": {"easy": {"model": "sonnet", "effort": "low", "legacyNote": "kept"}, "hard": "legacy-string"}');
+    expect(after).toContain('"retired-provider": {"easy": {"model": "old"}}');
+    expect(after).toContain('"other-provider": {"hard": "legacy-secret"}');
+    expect(saved.helperPresets['codex-cli']).toEqual({ easy: { model: 'gpt-6.1-terra', effort: null } });
+    expect(saved.helperAutoRules).toEqual([{ id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' }, { id: 'legacy-rule', provider: 'retired-cli', startMs: 1000 }]);
+    expect(saved.helperAutoBudget).toMatchObject(defaultAutoBudgetPolicy());
+    expect(after).toContain('"globalHelperCap": 4.0');
+    expect(after).toContain('"futureField": {"nested": [1, 2.50, 1e3, -0], "flag": null}');
+    for (const provider of PRESET_PROVIDERS) for (const level of AUTO_LEVELS) expect(getPresetCellGeneration(provider, level)).toMatch(/^[a-f0-9-]{36}$/);
+    resetAllSettingsStoresForTests();
+    expect(getPresets()['codex-cli']).toEqual({ easy: { model: 'gpt-6.1-terra', effort: null } });
+    expect(getHelperAutoRules().map((r) => r.id)).toEqual(['r1']);
+  });
+
+  it('writes nothing when a save changes no stored value', async () => {
+    load(coldFixture);
+    const { mtimeMs } = fs.statSync(file);
+    await saveSettings({ globalHelperCap: 4 });
+    expect(fs.readFileSync(file, 'utf8')).toBe(coldFixture);
+    expect(fs.statSync(file).mtimeMs).toBe(mtimeMs);
+  });
+
+  it('still saves over a missing or unreadable file', async () => {
+    await saveSettings({ globalHelperCap: 6 });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).globalHelperCap).toBe(6);
+    load('{ not json');
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try { await saveAutoHelpers(true); } finally { warned.mockRestore(); }
+    resetAllSettingsStoresForTests();
+    expect(getSettings()).toMatchObject({ globalHelperCap: 20, autoHelpers: true });
+  });
 });
