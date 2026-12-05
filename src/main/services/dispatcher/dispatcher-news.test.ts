@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -35,7 +36,7 @@ const T0 = 1_700_000_000_000;
 let now = T0;
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-news-test-'));
-afterAll(() => fs.rmSync(h.base, { recursive: true, force: true }));
+afterAll(() => removeTestTempDirSync(h.base));
 
 function deps(overrides: Partial<GroupChatDeps> = {}) {
   return {

@@ -1,4 +1,5 @@
 /* eslint-disable no-restricted-syntax -- TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -28,7 +29,7 @@ describe('file-service', () => {
   });
 
   afterEach(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeTestTempDirSync(tmpDir);
   });
 
   describe('readTree', () => {

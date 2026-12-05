@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -42,7 +43,7 @@ describe('finished-quick-agents-store (#2467)', () => {
   });
   afterEach(async () => {
     await flushFinishedQuickAgentsForTests();
-    fs.rmSync(userData.dir, { recursive: true, force: true });
+    removeTestTempDirSync(userData.dir);
   });
 
   it('moves a merged project\'s list to the one kept, newest first, without repeats (#3236)', async () => {

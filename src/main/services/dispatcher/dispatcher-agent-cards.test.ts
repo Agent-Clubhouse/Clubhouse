@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -94,7 +95,7 @@ beforeEach(() => {
   cards = new AgentCards(deps());
 });
 afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeTestTempDirSync(dir);
 });
 
 describe('the card text', () => {

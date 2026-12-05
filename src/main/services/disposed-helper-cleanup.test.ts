@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -61,7 +62,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(W.userData, { recursive: true, force: true });
+  removeTestTempDirSync(W.userData);
 });
 
 describe('removeDisposedHelpersOf (#3186)', () => {

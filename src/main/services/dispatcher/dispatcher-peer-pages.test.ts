@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -13,7 +14,7 @@ beforeEach(() => {
   root = path.join(base, 'memory');
   fs.mkdirSync(root);
 });
-afterEach(() => { fs.rmSync(base, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(base); });
 
 const FP = 'ab:cd:ef:01:23';
 const remote = (extra: Partial<RemoteDispatcherPresence> = {}): RemoteDispatcherPresence => ({

@@ -2,6 +2,7 @@
  * The bind handler's group project decision (#3355, #3357), run against the
  * real host and the real membership record: what a drawn or restored wire does.
  */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -101,7 +102,7 @@ beforeEach(async () => {
 afterEach(async () => {
   reset();
   groupProjectRegistry._resetForTesting();
-  await fsp.rm(fx.home, { recursive: true, force: true });
+  await removeTestTempDir(fx.home);
 });
 
 describe('binding a wire to a group project (real host and membership record)', () => {

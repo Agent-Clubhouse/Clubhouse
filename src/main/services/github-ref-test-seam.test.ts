@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -20,7 +21,7 @@ describe('github-ref test seam (CLUBHOUSE_TEST_GITHUB_REFS)', () => {
   afterEach(async () => {
     delete process.env[GITHUB_REFS_ENV];
     (app as { isPackaged: boolean }).isPackaged = false;
-    await fs.promises.rm(dir, { recursive: true, force: true });
+    await removeTestTempDir(dir);
   });
 
   const requests = async () => (await fs.promises.readFile(path.join(dir, GITHUB_REFS_REQUESTS_FILE), 'utf8'))

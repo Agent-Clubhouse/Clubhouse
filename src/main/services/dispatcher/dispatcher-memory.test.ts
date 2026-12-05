@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -41,7 +42,7 @@ beforeEach(() => {
   root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-memory-')), 'memory');
 });
 afterEach(() => {
-  fs.rmSync(path.dirname(root), { recursive: true, force: true });
+  removeTestTempDirSync(path.dirname(root));
 });
 
 describe('layout', () => {

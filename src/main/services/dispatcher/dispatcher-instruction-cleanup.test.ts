@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -38,7 +39,7 @@ describe('withoutLegacyMemoryIndex', () => {
 describe('removeLegacyMemoryIndexCopies', () => {
   let dir: string;
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-cleanup-')); });
-  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  afterEach(() => { removeTestTempDirSync(dir); });
 
   function provider(id: string, file: string): OrchestratorProvider {
     return {

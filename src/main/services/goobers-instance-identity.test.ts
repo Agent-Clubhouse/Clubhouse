@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -65,7 +66,7 @@ describe('readInstanceIdentitySummary', () => {
   });
 
   afterEach(() => {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    removeTestTempDirSync(tmpRoot);
   });
 
   it('reads a well-formed config/manifest.yaml', async () => {

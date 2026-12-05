@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -46,7 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   _resetDispatcherUsageForTesting();
   removeAllChatEventListeners();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  removeTestTempDirSync(tmp);
 });
 
 function emit(agentId: string, type: string, data: unknown, turnId?: string): void {

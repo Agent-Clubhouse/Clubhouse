@@ -2,6 +2,7 @@
  * #3039: one search over the Dispatcher's memory and transcripts. Fixture
  * folders and fixture transcripts in each CLI's format only; no CLI runs.
  */
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -31,7 +32,7 @@ import {
 
 let root: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-search-')); });
-afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(root); });
 
 function write(file: string, content: string): string {
   fs.mkdirSync(path.dirname(file), { recursive: true });

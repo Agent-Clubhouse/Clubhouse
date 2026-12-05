@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -18,7 +19,7 @@ beforeEach(async () => {
   git('add', '.'); git('commit', '-m', 'initial');
   config = { id: 'one', name: 'One', createdAt: 'original', color: 'blue', branch: 'main', worktreePath: dir };
 });
-afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(dir); });
 
 it('detects new work and further edits to an already dirty file without storing contents', async () => {
   const clean = await deleteReviewFingerprint(config, work);

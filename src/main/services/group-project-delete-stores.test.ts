@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -31,7 +32,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   groupProjectRegistry._resetForTesting(); _resetAllBoardsForTesting(); groupProjectHost._resetForTesting();
-  await fs.rm(fixture.home, { recursive: true, force: true });
+  await removeTestTempDir(fixture.home);
 });
 
 it.each(['local', 'reviewed'])('%s deletion removes only the local cascade stores, bindings and canvas references', async mode => {

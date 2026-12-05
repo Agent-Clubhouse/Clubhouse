@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -27,7 +28,7 @@ import { DEFAULT_INDEX, memoryAccessPath, memoryWrite, readMemoryAccess, recordM
 import { getDispatcherMemoryPath, getDispatcherPath } from './dispatcher-paths';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-test-'));
-afterAll(() => fs.rmSync(h.base, { recursive: true, force: true }));
+afterAll(() => removeTestTempDirSync(h.base));
 
 const memory = () => getDispatcherMemoryPath();
 const inBase = (...parts: string[]) => path.join(h.base, ...parts);

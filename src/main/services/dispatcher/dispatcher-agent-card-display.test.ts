@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -24,7 +25,7 @@ beforeEach(() => {
   deps = { memoryRoot: memory, storePath: () => store, now: () => clock, activeDispatcherId: vi.fn(unexpected), dispatcherName: vi.fn(unexpected), isDispatcherPath: vi.fn(unexpected), listProjects: vi.fn(unexpected), listAgents: vi.fn(unexpected), connectedIds: vi.fn(unexpected), isWiredToDispatcher: vi.fn(unexpected), send: vi.fn(unexpected), log: vi.fn(), changed: vi.fn() };
   cards = new AgentCards(deps);
 });
-afterEach(() => { setAgentCardSource(null); vi.restoreAllMocks(); syncBuiltinESMExports(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { setAgentCardSource(null); vi.restoreAllMocks(); syncBuiltinESMExports(); removeTestTempDirSync(root); });
 it('returns only the selected card fields without ordinary cache loads, requests, callbacks, notes or unrelated rows', async () => {
   put(); page(); const status = vi.spyOn(cards, 'status'), sync = vi.spyOn(cards, 'sync'), deliver = vi.spyOn(cards, 'deliver'), before = disk();
   const result = await cards.viewForDisplay('selected', project);

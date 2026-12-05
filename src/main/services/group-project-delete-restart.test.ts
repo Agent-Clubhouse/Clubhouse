@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -47,7 +48,7 @@ afterEach(async () => {
   groupProjectRegistry._resetForTesting();
   _resetAllBoardsForTesting();
   groupProjectHost._resetForTesting();
-  await fs.rm(fixture.home, { recursive: true, force: true });
+  await removeTestTempDir(fixture.home);
 });
 
 describe('group project deletion recovery with the host journal', () => {

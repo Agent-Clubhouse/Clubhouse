@@ -1,4 +1,5 @@
 /** Real disposable artifact retention; native effects and membership observations are inert. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -61,7 +62,7 @@ beforeEach(async () => {
     return { state: 'observed' as const, check: () => { if (versions[index] !== version) throw new Error('membership_changed'); } };
   });
 });
-afterEach(async () => { await store.close(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await store.close(); await removeTestTempDir(root); });
 
 it('requires all dual outputs/guards before returning a main-private observation sink', async () => {
   const ledger = await prepare(); expect(before).toHaveBeenCalledOnce(); expect(beforeSync).toHaveBeenCalledOnce();

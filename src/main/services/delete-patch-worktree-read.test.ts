@@ -1,4 +1,5 @@
 /** Real Git and registered metadata only in disposable repositories. No removal, handoff or live project access. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -39,7 +40,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(worktree, 'tracked.txt'), 'working\n'); allowed = true; stores = []; handles = [];
   original = { projectPath: project, agentId: 'agent', root: worktree, base, registration: 'c'.repeat(64), branch: 'agent' };
 });
-afterEach(async () => { for (const handle of handles) handle.dispose(); for (const store of stores) await store.close(); await fs.rm(state.base, { recursive: true, force: true }); });
+afterEach(async () => { for (const handle of handles) handle.dispose(); for (const store of stores) await store.close(); await removeTestTempDir(state.base); });
 const read = () => inspectDeletePatchWorktree(original, ['agent'], current);
 async function hostPlan() {
   await fs.writeFile(path.join(state.base, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Registered', path: project }] }));

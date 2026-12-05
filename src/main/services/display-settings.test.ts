@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -7,7 +8,7 @@ import { createSettingsStore } from './settings-store';
 import { DISPLAY_SETTINGS_MAX_BYTES, readDisplaySettings } from './display-settings';
 let root: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-display-cache-')); vi.spyOn(app, 'getPath').mockReturnValue(root); });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(root); });
 const filename = 'passive.json';
 const primary = () => path.join(root, filename);
 const disk = () => Object.fromEntries(fs.readdirSync(root).map((name) => { const file = path.join(root, name), stat = fs.statSync(file); return [name, { bytes: fs.readFileSync(file).toString('base64'), ino: stat.ino, mtimeMs: stat.mtimeMs }]; }));

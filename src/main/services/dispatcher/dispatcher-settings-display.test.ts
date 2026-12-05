@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -18,7 +19,7 @@ beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-dispatcher-enablement-display-')));
   vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests(); resetNewChromeCacheForTests();
 });
-afterEach(() => { resetAllSettingsStoresForTests(); resetNewChromeCacheForTests(); vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { resetAllSettingsStoresForTests(); resetNewChromeCacheForTests(); vi.restoreAllMocks(); removeTestTempDirSync(root); });
 it('does not initialize the layout or sweep cold settings when no session layout has been established', () => {
   flags({}); temp('dispatcher-settings.json'); temp('experimental-settings.json');
   const ordinary = vi.spyOn(experimental, 'getSettings'), before = disk();

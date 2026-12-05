@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -17,7 +18,7 @@ beforeEach(() => {
   timeline = path.join(root, 'timeline');
 });
 afterEach(() => {
-  fs.rmSync(path.dirname(root), { recursive: true, force: true });
+  removeTestTempDirSync(path.dirname(root));
 });
 
 function day(key: string, lines: string[]): void {
