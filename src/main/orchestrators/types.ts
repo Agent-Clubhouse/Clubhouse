@@ -509,6 +509,8 @@ export interface OrchestratorProvider {
   listModels?(opts?: ListModelsOptions): Promise<ModelList>;
   /** Detached cached evidence only, for synchronous process-creation fences. Never probes. */
   peekModels?(opts?: ListModelsOptions): ModelList | null;
+  /** Drop cached model lists so the next read queries the CLI again (e.g. after a plan change). */
+  invalidateModelCache?(): void;
   /** What the CLI says about its plan limits (#2671). Token-free. Only providers that can report have it. */
   readPlanQuota?(opts?: ListModelsOptions): Promise<import('../../shared/helper-routing').PlanQuotaReading>;
   /**

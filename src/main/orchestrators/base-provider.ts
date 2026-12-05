@@ -119,8 +119,12 @@ export abstract class BaseProvider implements OrchestratorProvider {
    */
   protected probeLiveModels?(ctx: ModelProbeContext): Promise<ModelInfo[] | null>;
 
+  /** How long a live model list is reused before the CLI is asked again; subclasses with fast token-free probes may shorten this. */
+  protected readonly modelListTtlMs: number = MODEL_LIST_TTL_MS;
+
   private readonly modelCache = new Map<string, { list: ModelList; expires: number }>();
   private readonly modelLoads = new Map<string, Promise<ModelList>>();
+  private modelCacheGeneration = 0;
   private readonly contextCatalogCache = new Map<string, { value: unknown; expires: number }>();
   private readonly contextCatalogLoads = new Map<string, Promise<unknown>>();
 
@@ -248,20 +252,32 @@ export abstract class BaseProvider implements OrchestratorProvider {
     const key = JSON.stringify(Object.entries(opts.env ?? {}).sort());
     const cached = this.modelCache.get(key);
     if (cached && !opts.refresh && cached.expires > Date.now()) return copyModelList(cached.list);
+    const generation = this.modelCacheGeneration;
     let load = this.modelLoads.get(key);
     if (!load) {
-      load = this.loadModels(opts).finally(() => this.modelLoads.delete(key));
-      this.modelLoads.set(key, load);
+      const created = this.loadModels(opts).finally(() => {
+        if (this.modelLoads.get(key) === created) this.modelLoads.delete(key);
+      });
+      load = created;
+      this.modelLoads.set(key, created);
     }
     const list = await load;
-    const ttl = list.source === 'live' ? MODEL_LIST_TTL_MS : FALLBACK_MODEL_LIST_TTL_MS;
-    this.modelCache.set(key, { list, expires: list.fetchedAt + ttl });
+    if (this.modelCacheGeneration === generation) {
+      const ttl = list.source === 'live' ? this.modelListTtlMs : FALLBACK_MODEL_LIST_TTL_MS;
+      this.modelCache.set(key, { list, expires: list.fetchedAt + ttl });
+    }
     return copyModelList(list);
   }
   peekModels(opts: ListModelsOptions = {}): ModelList | null {
     const key = JSON.stringify(Object.entries(opts.env ?? {}).sort());
     const cached = this.modelCache.get(key);
     return cached ? copyModelList(cached.list) : null;
+  }
+  /** Clear cached model lists and fence off any in-flight probe from repopulating stale choices (#4706). */
+  invalidateModelCache(): void {
+    this.modelCacheGeneration++;
+    this.modelCache.clear();
+    this.modelLoads.clear();
   }
 
   /** No context setting unless the provider has one (#2660). */
