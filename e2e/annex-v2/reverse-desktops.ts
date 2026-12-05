@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../test/temp-dir';
 import { test as base, expect } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -255,7 +256,7 @@ export const test = base.extend<{ reverse: ReverseDesktops; reverseScenario: 'qu
       catch (error) { errors.push(error); }
       if (apps.every((app) => app.profile.disposed)) {
         for (const cli of fakes) await cli.cleanup();
-        await fs.promises.rm(scratch, { recursive: true, force: true });
+        await removeTestTempDir(scratch);
       } else {
         errors.push(new Error('Retaining profiles, fake CLIs and capture files because an owned desktop has not exited'));
       }

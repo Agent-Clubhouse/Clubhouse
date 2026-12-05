@@ -5,6 +5,7 @@
  * retired built-in ships now (#3958), so these tests add a block, a skill and
  * a template (test/retired-builtins-fixture.ts).
  */
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -99,7 +100,7 @@ beforeAll(async () => {
     }
   });
 }, 60_000);
-afterAll(() => { fs.rmSync(seed, { recursive: true, force: true }); });
+afterAll(() => { removeTestTempDirSync(seed); });
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-retired-'));

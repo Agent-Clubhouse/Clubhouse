@@ -56,6 +56,7 @@ vi.mock('../services/orchestrator-settings', () => ({
   // Run the updater against existing settings so tests can assert the merge.
   updateSettings: vi.fn((fn: (cur: unknown) => unknown) => fn({ enabled: ['claude-code'], hookServerEnabled: { 'claude-code': true } })),
   setHookServerEnabled: vi.fn(() => Promise.resolve({ enabled: ['claude-code'] })),
+  updateSettingsChecked: vi.fn(async () => ({ enabled: ['claude-code'] })),
 }));
 
 vi.mock('../services/hook-server-toggle', () => ({
@@ -653,16 +654,21 @@ describe('app-handlers', () => {
     expect(result).toEqual({ enabled: ['claude-code'] });
   });
 
-  it('SAVE_ORCHESTRATOR_SETTINGS merges into existing settings (preserving siblings)', async () => {
+  it('SAVE_ORCHESTRATOR_SETTINGS saves through the checked merge with a provider probe (#4140)', async () => {
     const handler = handleHandlers.get(IPC.APP.SAVE_ORCHESTRATOR_SETTINGS)!;
     await handler({}, { enabled: ['claude-code', 'aider'] });
-    expect(orchestratorSettings.updateSettings).toHaveBeenCalledTimes(1);
-    // The updater merges the partial over existing settings, so hookServerEnabled survives.
-    const updater = (orchestratorSettings.updateSettings as unknown as Mock).mock.calls[0][0];
-    expect(updater({ enabled: ['claude-code'], hookServerEnabled: { 'claude-code': true } })).toEqual({
-      enabled: ['claude-code', 'aider'],
-      hookServerEnabled: { 'claude-code': true },
-    });
+    expect(orchestratorSettings.updateSettingsChecked).toHaveBeenCalledTimes(1);
+    expect(orchestratorSettings.updateSettings).not.toHaveBeenCalled();
+    const [partial, probe] = (orchestratorSettings.updateSettingsChecked as unknown as Mock).mock.calls[0];
+    expect(partial).toEqual({ enabled: ['claude-code', 'aider'] });
+    // An unregistered CLI counts as not installed.
+    await expect(probe('no-such-cli')).resolves.toBe(false);
+  });
+
+  it('SAVE_ORCHESTRATOR_SETTINGS rejects a refused save and reports no change (#4140)', async () => {
+    vi.mocked(orchestratorSettings.updateSettingsChecked).mockRejectedValueOnce(new Error('At least one installed CLI must stay turned on.'));
+    await expect(handleHandlers.get(IPC.APP.SAVE_ORCHESTRATOR_SETTINGS)!({}, { enabled: [] })).rejects.toThrow('At least one installed CLI must stay turned on.');
+    expect(settingsChanged).not.toHaveBeenCalledWith('orchestrators');
   });
 
   it('SET_ORCHESTRATOR_HOOK_SERVER persists the pref and runs the side effect', async () => {

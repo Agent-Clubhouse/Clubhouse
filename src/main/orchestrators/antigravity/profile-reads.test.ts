@@ -3,6 +3,7 @@
  * only from the global MCP config, BOM and comment tolerant, all under a temp
  * HOME whose bytes must not change.
  */
+import { removeTestTempDir } from '../../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -18,7 +19,7 @@ const mcpFile = () => path.join(home, '.gemini', 'config', 'mcp_config.json');
 const put = async (file: string, text: string) => { await fsp.mkdir(path.dirname(file), { recursive: true }); await fsp.writeFile(file, text); };
 
 beforeEach(async () => { home = await fsp.mkdtemp(path.join(os.tmpdir(), 'agy-profile-')); });
-afterEach(async () => { await fsp.rm(home, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(home); });
 
 describe('parseJsonc', () => {
   it('accepts a BOM, line and block comments, and trailing commas', () => {

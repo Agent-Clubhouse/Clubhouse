@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react';
 import type { ActionView } from '../../../shared/actions';
 import { ActionsSettingsView, filterActions } from './ActionsSettingsView';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
@@ -31,29 +31,29 @@ beforeEach(() => {
 describe('Settings > Actions', () => {
   it('creates a group-owned Action from a board event', async () => {
     const load = vi.spyOn(useGroupProjectStore.getState(), 'loadProjects').mockResolvedValue();
-    useGroupProjectStore.setState({ projects: [{ id: 'gp1', name: 'Release', description: '', instructions: '', createdAt: '', metadata: {} }], loaded: true });
+    await act(async () => { useGroupProjectStore.setState({ projects: [{ id: 'gp1', name: 'Release', description: '', instructions: '', createdAt: '', metadata: {} }], loaded: true }); });
     window.clubhouse.actions.create = vi.fn(async (input) => action(input));
     try {
-      render(<ActionForm open onClose={vi.fn()} />);
+      await renderSettled(<ActionForm open onClose={vi.fn()} />);
       const form = screen.getByTestId('action-form');
-      fireEvent.change(within(form).getByLabelText('Owner'), { target: { value: 'gp1' } });
-      fireEvent.change(within(form).getByLabelText('Runs'), { target: { value: 'event' } });
-      fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'group_project.message_posted' } });
-      fireEvent.change(within(form).getByLabelText('Group project'), { target: { value: 'group_project:gp1' } });
-      fireEvent.change(within(form).getByLabelText('Topic (optional)'), { target: { value: 'updates' } });
-      fireEvent.change(within(form).getByLabelText('Step 1 type'), { target: { value: 'group_post' } });
-      fireEvent.change(within(form).getByLabelText('Topic'), { target: { value: 'summary' } });
-      fireEvent.change(within(form).getByLabelText('Message'), { target: { value: 'Received' } });
-      fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
+      await act(async () => { fireEvent.change(within(form).getByLabelText('Owner'), { target: { value: 'gp1' } }); });
+      await act(async () => { fireEvent.change(within(form).getByLabelText('Runs'), { target: { value: 'event' } }); });
+      await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'group_project.message_posted' } }); });
+      await act(async () => { fireEvent.change(within(form).getByLabelText('Group project'), { target: { value: 'group_project:gp1' } }); });
+      await act(async () => { fireEvent.change(within(form).getByLabelText('Topic (optional)'), { target: { value: 'updates' } }); });
+      await act(async () => { fireEvent.change(within(form).getByLabelText('Step 1 type'), { target: { value: 'group_post' } }); });
+      await act(async () => { fireEvent.change(within(form).getByLabelText('Topic'), { target: { value: 'summary' } }); });
+      await act(async () => { fireEvent.change(within(form).getByLabelText('Message'), { target: { value: 'Received' } }); });
+      await act(async () => { fireEvent.click(within(form).getByRole('button', { name: 'Save' })); });
       await waitFor(() => expect(window.clubhouse.actions.create).toHaveBeenCalledWith(expect.objectContaining({
         trigger: { kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId: 'gp1', topic: 'updates' } },
         steps: [{ kind: 'group_post', topic: 'summary', text: 'Received' }],
       }), 'gp1'));
-    } finally { load.mockRestore(); useGroupProjectStore.setState({ projects: [], loaded: false }); }
+    } finally { load.mockRestore(); await act(async () => { useGroupProjectStore.setState({ projects: [], loaded: false }); }); }
   });
   it('shows network group Actions as read-only on their host', async () => {
-    useAnnexClientStore.setState({ satellites: [{ id: 'remote', alias: 'Studio', snapshot: { groupProjectActions: [{ id: 'a', name: 'Daily board', groupProjectId: 'gp1', groupProjectName: 'Release', enabled: true, description: 'Every day at 9:00 AM → Post to general' }] } }] } as never);
-    render(<ActionsSettingsView />);
+    await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 'remote', alias: 'Studio', snapshot: { groupProjectActions: [{ id: 'a', name: 'Daily board', groupProjectId: 'gp1', groupProjectName: 'Release', enabled: true, description: 'Every day at 9:00 AM → Post to general' }] } }] } as never); });
+    await renderSettled(<ActionsSettingsView />);
     const section = await screen.findByRole('region', { name: 'Actions on other computers' });
     expect(section).toHaveTextContent('Daily board');
     expect(section).toHaveTextContent('Release');
@@ -64,25 +64,25 @@ describe('Settings > Actions', () => {
   it('offers device and kind filters and starts newly selected device events with a two-minute recheck', async () => {
     const loadDevices = vi.spyOn(useAnnexStore.getState(), 'loadDevices').mockResolvedValue();
     window.clubhouse.actions.create = vi.fn(async (input) => action(input));
-    render(<ActionForm open onClose={vi.fn()} />);
+    await renderSettled(<ActionForm open onClose={vi.fn()} />);
     const form = screen.getByTestId('action-form');
-    fireEvent.change(within(form).getByLabelText('Runs'), { target: { value: 'event' } });
-    fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'device.online' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Runs'), { target: { value: 'event' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'device.online' } }); });
     expect(within(form).getByLabelText('Device')).toBeTruthy();
     expect(within(form).getByLabelText('Device kind')).toHaveValue('');
     expect(within(form).getByLabelText('Timing')).toHaveValue('delay');
     expect(within(form).getByLabelText('Wait unit')).toHaveValue('seconds');
     expect(within(form).getByLabelText('Wait first')).toHaveValue(120);
     expect(within(form).getByText(/This computer's view only/)).toBeTruthy();
-    fireEvent.change(within(form).getByLabelText('Wait first'), { target: { value: '180' } });
-    fireEvent.change(within(form).getByLabelText('Device kind'), { target: { value: 'phone' } });
-    fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'device.offline' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Wait first'), { target: { value: '180' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Device kind'), { target: { value: 'phone' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'device.offline' } }); });
     expect(within(form).getByLabelText('Wait first')).toHaveValue(180);
     expect(within(form).getByLabelText('Device kind')).toHaveValue('phone');
-    fireEvent.change(within(form).getByLabelText('Wait first'), { target: { value: '120' } });
-    fireEvent.change(within(form).getByLabelText('Step 1 type'), { target: { value: 'notify' } });
-    fireEvent.change(within(form).getByLabelText('Notice text'), { target: { value: 'Check the device' } });
-    fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Wait first'), { target: { value: '120' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Step 1 type'), { target: { value: 'notify' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Notice text'), { target: { value: 'Check the device' } }); });
+    await act(async () => { fireEvent.click(within(form).getByRole('button', { name: 'Save' })); });
     await waitFor(() => expect(window.clubhouse.actions.create).toHaveBeenCalledWith(expect.objectContaining({
       trigger: { kind: 'event', event: 'device.offline', source: { kind: 'device', deviceKind: 'phone' }, delaySeconds: 120 },
     })));
@@ -90,17 +90,17 @@ describe('Settings > Actions', () => {
     loadDevices.mockRestore();
   });
 
-  it('keeps an older quick step on the project provider until Auto is explicitly selected', () => {
-    render(<ActionForm open action={action({ steps: [{ kind: 'quick', projectId: 'p1', prompt: 'Review changes' }] })} onClose={vi.fn()} onSaved={vi.fn()} />);
+  it('keeps an older quick step on the project provider until Auto is explicitly selected', async () => {
+    await renderSettled(<ActionForm open action={action({ steps: [{ kind: 'quick', projectId: 'p1', prompt: 'Review changes' }] })} onClose={vi.fn()} onSaved={vi.fn()} />);
     const form = screen.getByTestId('action-form');
     expect(within(form).getByLabelText('Task')).toHaveValue('Review changes');
     expect((within(form).getByLabelText('Provider') as HTMLSelectElement).value).toBe('');
     expect(within(form).queryByLabelText('Difficulty')).toBeNull();
-    fireEvent.change(within(form).getByLabelText('Provider'), { target: { value: 'auto' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Provider'), { target: { value: 'auto' } }); });
     expect((within(form).getByLabelText('Difficulty') as HTMLSelectElement).value).toBe('medium');
-    fireEvent.change(within(form).getByLabelText('Difficulty'), { target: { value: 'hard' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Difficulty'), { target: { value: 'hard' } }); });
     expect((within(form).getByLabelText('Difficulty') as HTMLSelectElement).value).toBe('hard');
-    fireEvent.change(within(form).getByLabelText('Provider'), { target: { value: '' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Provider'), { target: { value: '' } }); });
     expect(within(form).queryByLabelText('Difficulty')).toBeNull();
   });
 
@@ -110,65 +110,65 @@ describe('Settings > Actions', () => {
       { owner: { kind: 'user' }, actions: [{ id: 'a1', name: 'Morning plan' }], runs24h: 2, runs7d: 3, failures24h: 1, failures7d: 1 },
       { owner: { kind: 'dispatcher' }, actions: [], runs24h: 1, runs7d: 4, failures24h: 0, failures7d: 2 },
     ]);
-    const { rerender } = render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'By owner' }));
+    const { rerender } = await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByRole('tab', { name: 'By owner' }));
     const usage = await screen.findByTestId('actions-owner-usage');
     expect(await within(usage).findByText('You')).toBeTruthy();
     expect(within(usage).getByText('Last 24 hours: 2 recent runs, 1 failure.')).toBeTruthy();
     expect(within(usage).getByText('Last 7 days: 3 recent runs, 1 failure.')).toBeTruthy();
     expect(within(usage).getByText(/last 7 days is not a full total/)).toBeTruthy();
     expect(within(usage).getAllByTestId('actions-owner')).toHaveLength(2);
-    rerender(<ActionsSettingsView />);
+    await act(async () => { rerender(<ActionsSettingsView />); });
     expect(window.clubhouse.actions.usage).toHaveBeenCalledTimes(1);
     expect(window.clubhouse.actions.history).not.toHaveBeenCalled();
-    fireEvent.click(within(usage).getByRole('button', { name: 'Morning plan' }));
+    await act(async () => { fireEvent.click(within(usage).getByRole('button', { name: 'Morning plan' })); });
     expect(await screen.findByTestId('action-card')).toBeTruthy();
   });
 
   it('keeps owner usage available after all saved Actions are gone and reports load failures', async () => {
     window.clubhouse.actions.usage = vi.fn(async () => { throw new Error('History unavailable'); });
-    render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'By owner' }));
+    await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByRole('tab', { name: 'By owner' }));
     expect((await screen.findByRole('alert')).textContent).toContain('History unavailable');
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
-  it('offers quick agents as trigger sources without offering them as durable step targets', () => {
+  it('offers quick agents as trigger sources without offering them as durable step targets', async () => {
     const previous = useAgentStore.getState().agents;
-    useAgentStore.setState({ agents: { ...previous, quick: { id: 'quick', name: 'Quick review', projectId: 'p1', kind: 'quick', status: 'running', color: 'gray' } } });
+    await act(async () => { useAgentStore.setState({ agents: { ...previous, quick: { id: 'quick', name: 'Quick review', projectId: 'p1', kind: 'quick', status: 'running', color: 'gray' } } }); });
     try {
-      render(<ActionForm open onClose={vi.fn()} initial={{
+      await renderSettled(<ActionForm open onClose={vi.fn()} initial={{
         trigger: { kind: 'event', event: 'agent.quick_finished', source: { kind: 'agent', agentId: 'quick' } },
         steps: [{ kind: 'wake', agentId: '' }],
       }} />);
       expect(screen.getByRole('option', { name: 'Quick review' })).toHaveValue('agent:quick');
       expect(within(screen.getByTestId('action-step-0')).queryByRole('option', { name: 'Quick review' })).toBeNull();
     } finally {
-      useAgentStore.setState({ agents: previous });
+      await act(async () => { useAgentStore.setState({ agents: previous }); });
     }
   });
   it('offers any readable agent for turns and quick finishes with bounded grouping', async () => {
     list = [action({
       trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'any' }, coalesceSeconds: 15 },
     })];
-    render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByText('Morning plan'));
+    await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByText('Morning plan'));
     const card = await screen.findByTestId('action-card');
     expect(within(card).getByText(/any readable agent finishes a turn, grouped for 15 seconds from the first turn/)).toBeTruthy();
-    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Edit' })); });
     const form = await screen.findByTestId('action-form');
     const group = within(form).getByLabelText('Group turns for (seconds)') as HTMLInputElement;
     expect([group.min, group.max, group.value]).toEqual(['10', '600', '15']);
     expect(within(form).getByText(/allowed by default for the Dispatcher and can be turned off/)).toBeTruthy();
     expect(within(form).queryByLabelText('Wait first')).toBeNull();
     expect(within(form).getByLabelText('Timing')).toBeDisabled();
-    fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.turn_failed' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.turn_failed' } }); });
     expect(within(form).getByRole('option', { name: 'Any readable agent' })).toBeTruthy();
-    fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.quick_finished' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.quick_finished' } }); });
     expect(within(form).getByRole('option', { name: 'Any readable agent' })).toBeTruthy();
     expect(within(form).getByLabelText('Group finishes for (seconds)')).toHaveValue(15);
     expect(within(form).getByText(/Includes durable and quick agents/)).toBeTruthy();
-    fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.slept' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.slept' } }); });
     expect(within(form).queryByRole('option', { name: 'Any readable agent' })).toBeNull();
     expect(within(form).queryByLabelText('Group turns for (seconds)')).toBeNull();
     expect(within(form).getByLabelText('Group events for (seconds)')).toBeTruthy();
@@ -181,22 +181,22 @@ describe('Settings > Actions', () => {
       steps: [{ kind: 'message', agentId: 'pm', text: 'Check' }],
     });
     window.clubhouse.actions.update = vi.fn(async () => saved);
-    render(<ActionForm open action={saved} onClose={vi.fn()} />);
+    await renderSettled(<ActionForm open action={saved} onClose={vi.fn()} />);
     const form = screen.getByTestId('action-form');
     expect((within(form).getByLabelText('When the agent is busy') as HTMLSelectElement).value).toBe('queue');
     expect(within(form).getByLabelText('Keep only the latest queued message')).not.toBeChecked();
-    fireEvent.change(within(form).getByLabelText('Timing'), { target: { value: 'coalesce' } });
-    fireEvent.change(within(form).getByLabelText('Group events for (seconds)'), { target: { value: '15' } });
-    fireEvent.change(within(form).getByLabelText('Timing'), { target: { value: 'delay' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Timing'), { target: { value: 'coalesce' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Group events for (seconds)'), { target: { value: '15' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Timing'), { target: { value: 'delay' } }); });
     expect(within(form).queryByLabelText('Group events for (seconds)')).toBeNull();
-    fireEvent.change(within(form).getByLabelText('Wait first'), { target: { value: '30' } });
-    fireEvent.change(within(form).getByLabelText('Wait unit'), { target: { value: 'seconds' } });
-    fireEvent.change(within(form).getByLabelText('Throttle maximum runs (optional)'), { target: { value: '2' } });
-    fireEvent.change(within(form).getByLabelText('Throttle window (minutes)'), { target: { value: '5' } });
-    fireEvent.change(within(form).getByLabelText('When the agent is busy'), { target: { value: 'steer' } });
-    fireEvent.click(within(form).getByLabelText('Keep only the latest queued message'));
-    fireEvent.change(within(form).getByLabelText('Maximum queue wait (minutes, optional)'), { target: { value: '3' } });
-    fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Wait first'), { target: { value: '30' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Wait unit'), { target: { value: 'seconds' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Throttle maximum runs (optional)'), { target: { value: '2' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Throttle window (minutes)'), { target: { value: '5' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('When the agent is busy'), { target: { value: 'steer' } }); });
+    await act(async () => { fireEvent.click(within(form).getByLabelText('Keep only the latest queued message')); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Maximum queue wait (minutes, optional)'), { target: { value: '3' } }); });
+    await act(async () => { fireEvent.click(within(form).getByRole('button', { name: 'Save' })); });
     await waitFor(() => expect(window.clubhouse.actions.update).toHaveBeenCalledWith(saved.id, {
       name: 'Morning plan', overlap: 'skip',
       trigger: { kind: 'event', event: 'app.started', source: { kind: 'app' }, delaySeconds: 30, throttle: { maxRuns: 2, perMinutes: 5 } },
@@ -208,24 +208,24 @@ describe('Settings > Actions', () => {
     list = [action({
       trigger: { kind: 'event', event: 'app.returned', source: { kind: 'app' }, afterLocalTime: '08:00', oncePerDay: true },
     })];
-    render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByText('Morning plan'));
+    await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByText('Morning plan'));
     const card = await screen.findByTestId('action-card');
     expect(within(card).getByText(/at or after 8:00 AM local time, once per calendar day/)).toBeTruthy();
-    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Edit' })); });
     const form = await screen.findByTestId('action-form');
     expect((within(form).getByLabelText('After local time (optional)') as HTMLInputElement).value).toBe('08:00');
     expect((within(form).getByLabelText('Once per calendar day') as HTMLInputElement).checked).toBe(true);
-    fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.turn_ended' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.turn_ended' } }); });
     expect((within(form).getByLabelText('Once per calendar day') as HTMLInputElement).checked).toBe(true);
   });
 
   it('offers the return event with a configurable absence threshold', async () => {
-    render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByTestId('actions-new'));
+    await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByTestId('actions-new'));
     const form = await screen.findByTestId('action-form');
-    fireEvent.change(within(form).getByLabelText('Runs'), { target: { value: 'event' } });
-    fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'app.returned' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Runs'), { target: { value: 'event' } }); });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'app.returned' } }); });
     const absence = within(form).getByLabelText('Away for (minutes)') as HTMLInputElement;
     expect(absence.min).toBe('5');
     expect(absence.placeholder).toBe('30');
@@ -235,80 +235,80 @@ describe('Settings > Actions', () => {
 
   it('shows remaining runs and the end time on a bounded action card', async () => {
     list = [action({ maxRuns: 5, runsUsed: 2, endsAt: new Date(2027, 0, 5, 9).getTime() })];
-    render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByText('Morning plan'));
+    await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByText('Morning plan'));
     const card = await screen.findByTestId('action-card');
     expect(within(card).getByText(/3 of 5 runs remaining\. Ends Jan 5, 2027 at 9:00 AM/)).toBeTruthy();
   });
 
   it('offers optional recurring limits and hides them for once', async () => {
-    render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByTestId('actions-new'));
+    await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByTestId('actions-new'));
     const form = await screen.findByTestId('action-form');
     expect(within(form).getByLabelText('Ends at (optional)')).toBeTruthy();
     expect(within(form).getByLabelText('Maximum runs (optional)')).toBeTruthy();
-    fireEvent.change(within(form).getByLabelText('Runs'), { target: { value: 'once' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Runs'), { target: { value: 'once' } }); });
     expect(within(form).queryByLabelText('Maximum runs (optional)')).toBeNull();
     expect(within(form).queryByLabelText('Ends at (optional)')).toBeNull();
   });
 
   it('shows what actions do and three starters when there are none', async () => {
-    render(<ActionsSettingsView />);
+    await renderSettled(<ActionsSettingsView />);
     const empty = await screen.findByTestId('actions-empty');
     expect(within(empty).getAllByRole('button', { name: 'Use' })).toHaveLength(3);
-    fireEvent.click(within(empty).getAllByRole('button', { name: 'Use' })[0]);
+    await act(async () => { fireEvent.click(within(empty).getAllByRole('button', { name: 'Use' })[0]); });
     expect(await screen.findByTestId('action-form')).toBeTruthy();
   });
 
   describe('Action form dismissal', () => {
     const ways = ['Escape', 'backdrop', 'Close', 'Cancel'];
-    const dismiss = (way: string) => {
+    const dismiss = async (way: string) => {
       const form = screen.getByTestId('action-form');
-      if (way === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
-      else if (way === 'backdrop') fireEvent.click(form.parentElement!);
-      else fireEvent.click(within(form).getByRole('button', { name: way }));
+      if (way === 'Escape') await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
+      else if (way === 'backdrop') await act(async () => { fireEvent.click(form.parentElement!); });
+      else await act(async () => { fireEvent.click(within(form).getByRole('button', { name: way })); });
     };
 
-    it.each(ways)('closes a pristine new form via %s', (way) => {
+    it.each(ways)('closes a pristine new form via %s', async (way) => {
       const onClose = vi.fn();
-      render(<ActionForm open onClose={onClose} />);
-      dismiss(way);
+      await renderSettled(<ActionForm open onClose={onClose} />);
+      (await dismiss(way));
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    it.each(ways)('closes a pristine edit form via %s', (way) => {
+    it.each(ways)('closes a pristine edit form via %s', async (way) => {
       const onClose = vi.fn();
-      render(<ActionForm open action={action({})} onClose={onClose} />);
-      dismiss(way);
+      await renderSettled(<ActionForm open action={action({})} onClose={onClose} />);
+      (await dismiss(way));
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    it('treats a prefilled starter as pristine', () => {
+    it('treats a prefilled starter as pristine', async () => {
       const onClose = vi.fn();
-      render(<ActionForm open initial={action({})} onClose={onClose} />);
-      dismiss('Escape');
+      await renderSettled(<ActionForm open initial={action({})} onClose={onClose} />);
+      (await dismiss('Escape'));
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    it.each(ways)('confirms dirty dismissal via %s', (way) => {
+    it.each(ways)('confirms dirty dismissal via %s', async (way) => {
       const onClose = vi.fn();
-      render(<ActionForm open action={action({})} onClose={onClose} />);
-      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'My changed action' } });
-      dismiss(way);
+      await renderSettled(<ActionForm open action={action({})} onClose={onClose} />);
+      await act(async () => { fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'My changed action' } }); });
+      (await dismiss(way));
       expect(onClose).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Keep editing' })); });
       expect(screen.getByLabelText('Name')).toHaveValue('My changed action');
-      dismiss(way);
-      fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+      (await dismiss(way));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Discard changes' })); });
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    it('treats reverted changes as pristine', () => {
+    it('treats reverted changes as pristine', async () => {
       const onClose = vi.fn();
-      render(<ActionForm open action={action({})} onClose={onClose} />);
-      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Changed' } });
-      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Morning plan' } });
-      dismiss('Escape');
+      await renderSettled(<ActionForm open action={action({})} onClose={onClose} />);
+      await act(async () => { fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Changed' } }); });
+      await act(async () => { fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Morning plan' } }); });
+      (await dismiss('Escape'));
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
@@ -319,23 +319,23 @@ describe('Settings > Actions', () => {
       if (operation === 'Save') api.update = vi.fn(() => pending);
       else api.runNow = vi.fn(() => pending);
       const onClose = vi.fn();
-      render(<ActionForm open action={action({})} onClose={onClose} />);
-      fireEvent.click(within(screen.getByTestId('action-form')).getByRole('button', { name: operation }));
-      for (const way of ways) dismiss(way);
+      await renderSettled(<ActionForm open action={action({})} onClose={onClose} />);
+      await act(async () => { fireEvent.click(within(screen.getByTestId('action-form')).getByRole('button', { name: operation })); });
+      for (const way of ways) (await dismiss(way));
       expect(onClose).not.toHaveBeenCalled();
       expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).toBeNull();
       fail(new Error('Operation failed'));
       expect(await screen.findByText('Operation failed')).toBeVisible();
-      dismiss('Close');
+      (await dismiss('Close'));
       expect(onClose).toHaveBeenCalledTimes(1);
     });
   });
 
   it('says a quick agent step runs with Full access, with no Access choice', async () => {
-    render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByTestId('actions-new'));
+    await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByTestId('actions-new'));
     const form = await screen.findByTestId('action-form');
-    fireEvent.change(within(form).getByLabelText('Step 1 type'), { target: { value: 'quick' } });
+    await act(async () => { fireEvent.change(within(form).getByLabelText('Step 1 type'), { target: { value: 'quick' } }); });
     expect(within(form).getByTestId('action-form-quick-access').textContent).toBe('Agent steps run with Full access, so they never stop to ask.');
     expect(within(form).queryByLabelText('Access')).toBeNull();
   });
@@ -345,7 +345,7 @@ describe('Settings > Actions', () => {
       action({}),
       action({ id: 'a2', name: 'Tidy', owner: { kind: 'dispatcher' }, enabled: false, offReason: 'Turned off: pm was deleted' }),
     ];
-    render(<ActionsSettingsView />);
+    await renderSettled(<ActionsSettingsView />);
     const rows = await screen.findAllByTestId('action-row');
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByText('Weekdays at 9:00 AM → Notify you')).toBeTruthy();
@@ -361,40 +361,40 @@ describe('Settings > Actions', () => {
       trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'nobody' } },
       steps: [{ kind: 'message', agentId: 'disp', text: 'You asked to be told when this happens.' }],
     })];
-    render(<ActionsSettingsView />);
+    await renderSettled(<ActionsSettingsView />);
     const rows = await screen.findAllByTestId('action-row');
     expect(within(rows[0]).getByText('When an agent goes to sleep → Tell the Dispatcher')).toBeTruthy();
   });
 
   it('names the Dispatcher by its display name as the creator (#3184)', async () => {
-    useDispatcherStore.setState({ state: { config: { name: 'Navi' } } } as never);
+    await act(async () => { useDispatcherStore.setState({ state: { config: { name: 'Navi' } } } as never); });
     try {
       list = [
         action({ id: 'a2', name: 'Tidy', owner: { kind: 'dispatcher' } }),
         action({ id: 's1', name: 'Tell', owner: { kind: 'dispatcher' }, subscription: true, trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'nobody' } }, steps: [{ kind: 'message', agentId: 'disp', text: 'hi' }] }),
       ];
-      render(<ActionsSettingsView />);
+      await renderSettled(<ActionsSettingsView />);
       const rows = await screen.findAllByTestId('action-row');
       expect(within(rows[0]).getAllByText('Navi').length).toBeGreaterThan(0);
       expect(within(rows[0]).queryByText('Dispatcher')).toBeNull();
       expect(within(rows[1]).getByText('When an agent goes to sleep → Tell Navi')).toBeTruthy();
     } finally {
-      useDispatcherStore.setState({ state: null } as never);
+      await act(async () => { useDispatcherStore.setState({ state: null } as never); });
     }
   });
 
   it('turns an action off from its row', async () => {
     list = [action({})];
-    render(<ActionsSettingsView />);
+    await renderSettled(<ActionsSettingsView />);
     const toggle = await screen.findByRole('switch', { name: 'Morning plan' });
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await waitFor(() => expect(window.clubhouse.actions.setEnabled).toHaveBeenCalledWith('a1', false));
   });
 
   it('opens the card from a row', async () => {
     list = [action({ problem: 'Couldn’t wake pm: it is gone.' })];
-    render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByText('Morning plan'));
+    await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByText('Morning plan'));
     const card = await screen.findByTestId('action-card');
     expect(within(card).getByText(/Last run couldn’t finish/)).toBeTruthy();
     expect(await within(card).findByText('No runs yet.')).toBeTruthy();
@@ -407,8 +407,8 @@ describe('Settings > Actions', () => {
       startedAt: 1, endedAt: 2, outcome: 'done' as const,
       steps: [{ kind: 'message' as const, outcome: 'done' as const, detail: "Queued for pm's next turn", delivery: 'queued' as const, agentId: 'pm' }],
     }]);
-    render(<ActionsSettingsView />);
-    fireEvent.click(await screen.findByText('Morning plan'));
+    await renderSettled(<ActionsSettingsView />);
+    await clickWhenReady(screen.findByText('Morning plan'));
     const run = await screen.findByTestId('action-run');
     expect(within(run).getByText("Queued for pm's next turn")).toBeTruthy();
     expect(within(run).getByText('The action fired. The message was queued, not confirmed delivered.')).toBeTruthy();
@@ -423,17 +423,29 @@ describe('Settings > Actions', () => {
   });
 });
 
-it('offers canonical remote message targets by computer only for agent ownership, never as a source or wake target', () => {
+it('offers canonical remote message targets by computer only for agent ownership, never as a source or wake target', async () => {
   const machine = 'aa:'.repeat(15) + 'aa';
   const id = `remote||${machine}||worker`;
-  useAnnexStore.setState({ devices: [{ fingerprint: machine, alias: 'Laptop', state: 'connected', role: 'member', kind: 'desktop' }] } as never);
-  useRemoteProjectStore.setState({ remoteAgents: { [id]: { id, name: 'Worker', kind: 'durable', projectId: 'remote-project' } } } as never);
+  await act(async () => { useAnnexStore.setState({ devices: [{ fingerprint: machine, alias: 'Laptop', state: 'connected', role: 'member', kind: 'desktop' }] } as never); });
+  await act(async () => { useRemoteProjectStore.setState({ remoteAgents: { [id]: { id, name: 'Worker', kind: 'durable', projectId: 'remote-project' } } } as never); });
   try {
-    render(<ActionForm open onClose={vi.fn()} action={action({ owner: { kind: 'agent', agentId: 'local' }, steps: [{ kind: 'message', agentId: `worker@${machine}`, text: 'Hello' }] })} />);
+    await renderSettled(<ActionForm open onClose={vi.fn()} action={action({ owner: { kind: 'agent', agentId: 'local' }, steps: [{ kind: 'message', agentId: `worker@${machine}`, text: 'Hello' }] })} />);
     expect(screen.getByRole('option', { name: 'Worker on Laptop' })).toHaveValue(`worker@${machine}`);
-    fireEvent.change(screen.getByLabelText('Step 1 type'), { target: { value: 'wake' } });
+    await act(async () => { fireEvent.change(screen.getByLabelText('Step 1 type'), { target: { value: 'wake' } }); });
     expect(screen.queryByRole('option', { name: 'Worker on Laptop' })).toBeNull();
-    fireEvent.change(screen.getByLabelText('Runs'), { target: { value: 'event' } });
+    await act(async () => { fireEvent.change(screen.getByLabelText('Runs'), { target: { value: 'event' } }); });
     expect(screen.queryByRole('option', { name: 'Worker on Laptop' })).toBeNull();
-  } finally { useRemoteProjectStore.setState({ remoteAgents: {} }); useAnnexStore.setState({ devices: [] }); }
+  } finally { await act(async () => { useRemoteProjectStore.setState({ remoteAgents: {} }); }); await act(async () => { useAnnexStore.setState({ devices: [] }); }); }
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
+
+async function clickWhenReady(target: Promise<HTMLElement>) {
+  const element = await target;
+  await act(async () => { fireEvent.click(element); });
+}

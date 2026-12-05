@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -81,7 +82,7 @@ afterEach(async () => {
   for (const runtime of runtimes.splice(0)) { await runtime.stop(); unregisterChatRuntime(runtime.agentId, runtime); }
   for (const stop of stops.splice(0)) stop();
   await _settleLocalWorkForTesting();
-  _setLocalWorkStoreForTesting(); vi.restoreAllMocks(); fs.rmSync(fixture.base, { recursive: true, force: true });
+  _setLocalWorkStoreForTesting(); vi.restoreAllMocks(); removeTestTempDirSync(fixture.base);
 });
 describe('durable local delegation through real chat-runtime/ALS input', () => {
   it('keeps independent assignments independent when their task labels and result text repeat', async () => {

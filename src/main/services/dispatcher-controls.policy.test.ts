@@ -7,6 +7,7 @@
  * Faked, because each reads app-wide settings or state outside the fixture: the
  * project list, MCP and helper-cap settings, whether the Dispatcher is on.
  */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -128,8 +129,8 @@ afterEach(async () => {
   await flushAllAgentConfigs();
   setOrchestrationEnabled(LEAD, false);
   setOrchestrationEnabled(OTHER, false);
-  fs.rmSync(state.base, { recursive: true, force: true });
-  fs.rmSync(state.project, { recursive: true, force: true });
+  removeTestTempDirSync(state.base);
+  removeTestTempDirSync(state.project);
 });
 
 describe('the Dispatcher setting helpers through the real policy', () => {

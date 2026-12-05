@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { describe, it, expect, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,7 +13,7 @@ import { isPlainSessionId } from './session-output-dir';
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'session-output-'));
 
 afterAll(() => {
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  removeTestTempDirSync(tmpRoot);
 });
 
 describe('sessionOutputDir', () => {

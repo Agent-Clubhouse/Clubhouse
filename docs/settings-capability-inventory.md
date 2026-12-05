@@ -8,7 +8,7 @@ Part of #4140. This is static repository evidence, not a discovery API or an aut
 
 The foundation records all 44 generic settings keys, their reader expressions, the five retained aliases, both registered generic tool schemas, the seven SettingsDefinition domains, and bounded plugin/managed-asset generator contracts. The full pinned catalog source covers resolver helpers and retirement decisions as well as individual expressions. Definition types, defaults and ranges remain owned by their source definitions; this inventory does not duplicate default values or infer support from a default.
 
-The 41 app/project/agent page families reuse the current locations in `AccessoryPanel.tsx` and `agentSettingsPages.ts`. This is the current UI map underlying #2750/#3925, not an implementation of proposed regrouping. The 152 Settings UI, managed UI, navigation and built-in manifest source files are pinned for review. The review roots include `src/renderer/features/agents/settings`, the pages and save hooks of local agent settings (#4352). New files within the declared review roots and new built-in manifests fail the test; changes to pinned files also require review. These deliberately conservative pins catch changes to controls and generators, but are not a semantic proof of per-control completeness.
+The 41 app/project/agent page families reuse the current locations in `AccessoryPanel.tsx` and `agentSettingsPages.ts`. This is the current UI map underlying #2750/#3925, not an implementation of proposed regrouping. The 164 Settings UI, managed UI, navigation and built-in manifest source files are pinned for review. The review roots include `src/renderer/features/agents/settings`, the pages and save hooks of local agent settings (#4352). New files within the declared review roots and new built-in manifests fail the test; changes to pinned files also require review. These deliberately conservative pins catch changes to controls and generators, but are not a semantic proof of per-control completeness.
 
 **This does not complete #4140.** Page families are explicitly `pending-field-review` until a `fieldReviews` entry classifies their controls (see below). Definition families and dynamic generators have pending capability joins. The inventory's `deferred` list records remaining work: per-control persisted ownership; types/defaults/inheritance; specialized read/preview/write/create/template/local/remote support; grant/action, scope and human confirmation; canonical service, audit, readback, broadcasts and concurrency. Stores outside SettingsDefinition and renderer-local preference storage still need field-level classification. A pending entry is neither an exclusion nor a statement that a capability is unsupported. Audit participation alone is not capability completeness.
 
@@ -110,3 +110,21 @@ The project scope (`project.orchestrators`) remains pending.
 This is classification and read evidence only. It adds no write, MCP tool,
 grant, approval or remote capability. Runtime and device acceptance remain
 separate.
+
+### Updates (`app.updates`)
+
+The review covers `UpdateSettingsView`:
+
+- Automatic updates and Preview versions, saved in `update-settings.json`
+  (`autoUpdate` and `previewChannel`).
+- Status, the updater's in-memory state.
+- Last checked, which the updater writes. Users can't edit it.
+- The Check now and Download manually actions.
+
+Both preferences already have a paired-host read and a revisioned write
+through the `/api/v1/app/settings` catalog, which is unchanged. Neither is in
+the generic catalog, and no MCP tool reads or writes them. Local saves send the
+renderer's whole cached `UpdateSettings` object, and the last write wins.
+
+`update-settings.ts` and `update-settings-control.ts` are pinned under
+`contractSources`. This review adds no new capability.

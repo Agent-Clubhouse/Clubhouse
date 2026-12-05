@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import { captureAuditEvents, type AuditCapture } from '../../telemetry/__test-utils__/audit-capture';
 import * as os from 'node:os';
@@ -40,7 +41,7 @@ beforeAll(async () => {
   W.home = seed;
   await createManagedAgentsService({ ...noAgents, catalog: createAssetCatalogStore({ dir: path.join(seed, 'catalog') }), state: createManagedStateStore(path.join(seed, 'managed')) }).ensureBuiltins();
 }, 60_000);
-afterAll(() => { fs.rmSync(seed, { recursive: true, force: true }); });
+afterAll(() => { removeTestTempDirSync(seed); });
 
 beforeEach(async () => {
   capture = captureAuditEvents();
@@ -66,7 +67,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   _resetSettingsAuditForTesting(false);
-  fs.rmSync(W.home, { recursive: true, force: true });
+  removeTestTempDirSync(W.home);
 });
 
 describe('managed agents settings audit (D13)', () => {

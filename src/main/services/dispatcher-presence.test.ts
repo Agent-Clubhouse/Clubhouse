@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -44,7 +45,7 @@ afterEach(() => {
   _resetDispatcherPresenceForTesting();
   resetDeviceSignalForTests();
 });
-afterAll(() => { fs.rmSync(state.base, { recursive: true, force: true }); });
+afterAll(() => { removeTestTempDirSync(state.base); });
 
 describe('remote Dispatcher presence (#3349)', () => {
   it('lists each other computer member\'s Dispatcher with machine label and state, never phones or one-to-one peers', async () => {

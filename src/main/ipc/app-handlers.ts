@@ -10,6 +10,7 @@ import { getCliInstallStatus, installCli, uninstallCli } from '../services/cli-i
 import * as notificationService from '../services/notification-service';
 import * as themeService from '../services/theme-service';
 import * as orchestratorSettings from '../services/orchestrator-settings';
+import { getProvider } from '../orchestrators';
 import { onOrchestratorHookServerChanged } from '../services/hook-server-toggle';
 import * as headlessSettings from '../services/headless-settings';
 import * as freeAgentSettings from '../services/free-agent-settings';
@@ -212,7 +213,8 @@ export function registerAppHandlers(): void {
     async (_event, settings) => {
       // Merge into existing settings so a partial save (e.g. just `enabled`)
       // never clobbers sibling fields such as `hookServerEnabled`.
-      await orchestratorSettings.updateSettings((current) => ({ ...current, ...settings }));
+      // Refused, with nothing saved, when it would turn off the last installed CLI.
+      await orchestratorSettings.updateSettingsChecked(settings, async (id) => (await getProvider(id)?.checkAvailability())?.available === true);
       settingsChanged('orchestrators');
     },
   ));

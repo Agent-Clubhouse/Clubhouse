@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -9,7 +10,7 @@ import type { FederatedRequest } from '../../shared/dispatcher-federation-reques
 import { appLog } from './log-service';
 import { createFederatedRequests, createFederationRequestStore } from './dispatcher-federation-requests';
 beforeEach(() => { vi.clearAllMocks(); fixture.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'federation-request-store-')); });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(fixture.dir, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(fixture.dir); });
 describe('durable federation request records', () => {
   it('reloads committed pauses and rolls back a failed atomic save', async () => {
     const store = createFederationRequestStore();

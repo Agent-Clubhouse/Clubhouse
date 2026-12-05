@@ -3,6 +3,7 @@
  * way `.agents/hooks.json` uses them: one top-level member. Everything lives
  * under a temp folder used as HOME and worktree.
  */
+import { removeTestTempDir } from '../../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -58,7 +59,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   setAntigravityReceiptStore(previous);
-  await fsp.rm(tmp, { recursive: true, force: true });
+  await removeTestTempDir(tmp);
 });
 
 describe('top-level owned member', () => {

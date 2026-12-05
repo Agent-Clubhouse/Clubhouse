@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -64,8 +65,8 @@ describe('the workspace hooks file (receipt-backed, workspace-json)', () => {
   });
   afterEach(() => {
     setAntigravityReceiptStore(previousStore);
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.rmSync(home, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
+    removeTestTempDirSync(home);
   });
 
   it('creates the file with only its hook, and removal deletes the file it created', async () => {
