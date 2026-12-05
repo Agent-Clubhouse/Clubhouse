@@ -35,6 +35,13 @@ describe('run reads for a paired controller (#4669)', () => {
     // A branch spelled like a sha that names no object.
     git('branch', 'beef', start);
     await writeFile(join(repo, 'a.txt'), 'one\ntwo\nthree\n');
+    // The same name staged differently at the root and in the subfolder; the working copies stay as committed.
+    await writeFile(join(repo, 'same.txt'), 'top staged\n');
+    await writeFile(join(repo, 'sub', 'same.txt'), 'nested staged\n');
+    git('add', 'same.txt', 'sub/same.txt');
+    await writeFile(join(repo, 'same.txt'), 'top\n');
+    await writeFile(join(repo, 'sub', 'same.txt'), 'nested\n');
+    await symlink(join(repo, 'a.txt'), join(repo, 'near'), 'file');
     await symlink(join(root, 'outside'), join(repo, 'linked'), 'junction');
     git('worktree', 'add', '-q', '-b', 'agent', join(root, 'agent-tree'), start);
     git('worktree', 'add', '-q', '-b', 'loose', join(root, 'loose-tree'), start);
@@ -65,6 +72,15 @@ describe('run reads for a paired controller (#4669)', () => {
   it('reads both sides from the run folder when it is below the repository root', async () => {
     expect(await readDiffSinceCommit(join(repo, 'sub'), 'same.txt', false, start))
       .toEqual({ status: 200, body: { original: 'nested\n', modified: 'nested\n', base: start } });
+    expect(await readDiffSinceCommit(join(repo, 'sub'), 'same.txt', true, start))
+      .toEqual({ status: 200, body: { original: 'nested\n', modified: 'nested staged\n', base: start } });
+    expect(await readDiffSinceCommit(repo, 'same.txt', true, start))
+      .toEqual({ status: 200, body: { original: 'top\n', modified: 'top staged\n', base: start } });
+  });
+
+  it('follows a link that stays in the run folder', async () => {
+    expect(await readDiffSinceCommit(repo, 'near', false, start))
+      .toEqual({ status: 200, body: { original: '', modified: 'one\ntwo\nthree\n', base: start } });
   });
 
   it('refuses a base that is not a commit sha here', async () => {

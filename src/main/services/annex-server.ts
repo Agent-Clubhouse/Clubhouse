@@ -4354,8 +4354,13 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
     const diff = await gitService.getFileDiff(cwd, filePath, staged);
     sendJson(ctx.res, 200, diff);
   } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_diff_failed' });
+    sendGitFailure(ctx, err, 'git_diff_failed');
   }
+}
+
+/** A failure is answered under the same check as a result: Git's message is no more public than its output. */
+function sendGitFailure(ctx: AnnexRouteContext, err: unknown, fallback: string): void {
+  sendGitRead(ctx, { status: 500, body: { error: err instanceof Error ? err.message : fallback } });
 }
 
 /** A read that took more git after the target check answers only a peer that is still allowed. */
@@ -4380,7 +4385,7 @@ async function handleGitRunReadRoute(ctx: AnnexRouteContext, match: RegExpMatchA
       case 'list-worktrees': sendGitRead(ctx, await gitRead.readWorktrees(cwd, await agentConfig.listDurable(project.path))); return;
       case 'github-repo': sendGitRead(ctx, await gitRead.readGithubRepo(cwd)); return;
     }
-  } catch (err) { sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_read_failed' }); }
+  } catch (err) { sendGitFailure(ctx, err, 'git_read_failed'); }
 }
 
 async function handleGitShowCommitRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {

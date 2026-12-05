@@ -428,8 +428,10 @@ export async function getFileDiff(
   filePath: string,
   staged: boolean,
   base?: string,
+  /** Reads the working copy in place of a plain read, for callers that pin the path. Its errors propagate. */
+  readWorking?: () => Promise<string>,
 ): Promise<{ original: string; modified: string }> {
-  return gitOp('diff', async () => ({ value: await readFileDiff(dirPath, filePath, staged, base) }));
+  return gitOp('diff', async () => ({ value: await readFileDiff(dirPath, filePath, staged, base, readWorking) }));
 }
 
 async function readFileDiff(
@@ -437,6 +439,7 @@ async function readFileDiff(
   filePath: string,
   staged: boolean,
   base?: string,
+  readWorking?: () => Promise<string>,
 ): Promise<{ original: string; modified: string }> {
   validateFilePath(filePath);
   const ref = base || 'HEAD';
@@ -455,10 +458,13 @@ async function readFileDiff(
   if (staged) {
     // Staged version from the index
     try {
-      modified = await gitExec(['show', `:${filePath}`], dirPath, undefined, 'diff');
+      // With a base both sides are relative to the run folder.
+      modified = await gitExec(['show', base ? `:./${filePath}` : `:${filePath}`], dirPath, undefined, 'diff');
     } catch {
       modified = '';
     }
+  } else if (readWorking) {
+    modified = await readWorking();
   } else {
     // Working tree version from disk
     try {

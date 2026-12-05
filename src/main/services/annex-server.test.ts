@@ -1,4 +1,21 @@
 import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent } from '../../shared/chat';
+const gitHold = vi.hoisted(() => ({ show: null as null | (() => Promise<void>) }));
+// Real child processes. A test may hold one `git show` answer while it changes the files underneath.
+vi.mock('child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('child_process')>();
+  const execFile = new Proxy(actual.execFile, {
+    apply(target, self, args: unknown[]) {
+      const hold = gitHold.show;
+      if (hold && args[0] === 'git' && (args[1] as string[])[0] === 'show') {
+        gitHold.show = null;
+        const done = args.at(-1) as (...result: unknown[]) => void;
+        args = [...args.slice(0, -1), (...result: unknown[]) => { void hold().then(() => done(...result), (err: unknown) => done(err, '', '')); }];
+      }
+      return Reflect.apply(target, self, args);
+    },
+  });
+  return { ...actual, execFile, default: { ...actual, execFile } };
+});
 const phoneGroupCreateFixture = vi.hoisted(() => ({ run: vi.fn() }));
 vi.mock('./mobile-group-create', () => ({ runMobileGroupCreate: phoneGroupCreateFixture.run }));
 const otherPreferencesReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
@@ -16081,6 +16098,60 @@ describe('annex-server', () => {
         expect(numstat).not.toHaveBeenCalled();
         expect(diff).not.toHaveBeenCalled();
         numstat.mockRestore(); diff.mockRestore();
+      });
+
+      it.each([
+        ['folder', 'held/note.txt'], ['file', 'held/note.txt'], ['run folder', 'held/note.txt'],
+      ])('refuses a %s swapped for a link while git was reading, with nothing from outside', async (what, file) => {
+        const { ask } = await link();
+        const elsewhere = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-swap-')));
+        await fsp.mkdir(path.join(elsewhere, 'held'));
+        for (const at of [path.join(elsewhere, 'note.txt'), path.join(elsewhere, 'held', 'note.txt')]) await fsp.writeFile(at, 'OUTSIDE-BYTES\n');
+        await fsp.mkdir(path.join(folder, 'held'), { recursive: true });
+        await fsp.writeFile(path.join(folder, file), 'inside\n');
+        const target = what === 'folder' ? path.join(folder, 'held') : what === 'file' ? path.join(folder, file) : folder;
+        const outside = what === 'folder' ? path.join(elsewhere, 'held') : what === 'file' ? path.join(elsewhere, 'note.txt') : elsewhere;
+        // Before the swap the same request reads the file.
+        expect(await ask('GET', route(`diff?file=${encodeURIComponent(file)}&base=${start}`))).toMatchObject({ status: 200, body: { modified: 'inside\n' } });
+        let swapped = false;
+        gitHold.show = async () => {
+          await fsp.rename(target, `${target}.moved`);
+          await fsp.symlink(outside, target, what === 'file' ? 'file' : 'junction');
+          swapped = true;
+        };
+        try {
+          const reply = await ask('GET', route(`diff?file=${encodeURIComponent(file)}&base=${start}`));
+          expect(swapped).toBe(true);
+          expect(JSON.stringify(reply)).not.toContain('OUTSIDE-BYTES');
+          expect(reply).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+        } finally {
+          gitHold.show = null;
+          if (swapped) { await fsp.rm(target, { force: true }); await fsp.rename(`${target}.moved`, target); }
+          await fsp.rm(path.join(folder, 'held'), { recursive: true, force: true });
+          await fsp.rm(elsewhere, { recursive: true, force: true });
+        }
+      });
+
+      it.each([
+        ['diff-numstat', 'getDiffNumstat' as const], ['diff?file=a.txt', 'getFileDiff' as const], ['diff?file=a.txt&base=START', 'getFileDiff' as const],
+      ])('tells a peer removed while git was failing nothing of the failure: %s', async (rest, method) => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        // Asked directly: the reverse link has its own last check, which would hide a missing one in the route.
+        const { port, token } = await startAndPair();
+        const url = route(rest.replace('START', start));
+        const ask = () => request(port, 'GET', url, undefined, authHeaders(token));
+        const failure = (retire: boolean) => async (): Promise<never> => {
+          if (retire) current = { ...MEMBER, tlsCertificateFingerprint: 'replacement' };
+          throw new Error('PRIVATE-failure-detail');
+        };
+        const read = vi.spyOn(gitService, method).mockImplementationOnce(failure(false)).mockImplementationOnce(failure(true));
+        try {
+          // A peer still allowed is told why.
+          expect(await ask()).toMatchObject({ status: 500, body: expect.stringContaining('PRIVATE-failure-detail') });
+          const reply = await ask();
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(JSON.stringify(reply)).not.toContain('PRIVATE-failure-detail');
+        } finally { read.mockRestore(); current = MEMBER; }
       });
 
       it('answers nothing to a peer removed while git was reading', async () => {
