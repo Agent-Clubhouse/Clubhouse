@@ -7,10 +7,12 @@
  * - Wire definition ID namespacing on the controller
  * - Agent card "connecting" state when agent not yet in store
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { broadcastCanvasState } from './canvas-sync';
 import { createCanvasStore } from './canvas-store';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
+import { initAnnexClientListener, useAnnexClientStore } from '../../../stores/annexClientStore';
+import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 
 describe('remote canvas wire sync', () => {
   let store: ReturnType<typeof createCanvasStore>;
@@ -194,58 +196,147 @@ describe('remote canvas wire sync', () => {
     });
   });
 
-  // ── Wire definition namespacing ─────────────────────────────────────
+  // ── Controller-side canvas:state namespacing (real annexClientStore) ─
 
-  describe('wire definition namespacing', () => {
-    // This mirrors the logic in annexClientStore's canvas:state handler
-    function namespaceWires(
-      wires: Array<{ agentId: string; targetId: string; targetKind: string; label: string }>,
-      satelliteId: string,
-    ) {
-      return wires.map((w) => {
-        const patched = { ...w };
-        if (patched.agentId && !patched.agentId.startsWith('remote||')) {
-          patched.agentId = `remote||${satelliteId}||${patched.agentId}`;
-        }
-        if (patched.targetId && !patched.targetId.startsWith('remote||')) {
-          patched.targetId = `remote||${satelliteId}||${patched.targetId}`;
-        }
-        return patched;
+  describe('canvas:state namespacing via annexClientStore', () => {
+    let receive: (event: { satelliteId: string; type: string; payload: unknown }) => void;
+    let cleanup: (() => void) | null = null;
+
+    beforeEach(() => {
+      Object.assign(window.clubhouse.annexClient, {
+        getSatellites: vi.fn(async () => []),
+        onSatellitesChanged: vi.fn(() => vi.fn()),
+        onDiscoveredChanged: vi.fn(() => vi.fn()),
+        onSatelliteEvent: vi.fn((cb: typeof receive) => {
+          receive = cb;
+          return vi.fn();
+        }),
       });
+      useAnnexClientStore.setState({ satellites: [], satellitePaused: {} });
+      useRemoteProjectStore.setState({ remoteCanvasState: {}, remoteAppCanvasState: {} });
+      cleanup = initAnnexClientListener();
+    });
+
+    afterEach(() => {
+      cleanup?.();
+      cleanup = null;
+      useAnnexClientStore.setState({ satellites: [], satellitePaused: {} });
+      useRemoteProjectStore.setState({ remoteCanvasState: {}, remoteAppCanvasState: {} });
+    });
+
+    function emitCanvasState(
+      satelliteId: string,
+      projectId: string,
+      state: {
+        views?: unknown[];
+        wireDefinitions?: Array<{ agentId: string; targetId: string; targetKind: string; label: string }>;
+        zoneWireDefinitions?: Array<{ id: string; sourceZoneId: string; targetId: string; targetType: string }>;
+      },
+    ) {
+      vi.useFakeTimers();
+      try {
+        receive({
+          satelliteId,
+          type: 'canvas:state',
+          payload: {
+            projectId,
+            state: {
+              canvasId: 'c1',
+              name: 'Main',
+              views: state.views ?? [],
+              viewport: { panX: 0, panY: 0, zoom: 1 },
+              nextZIndex: 1,
+              zoomedViewId: null,
+              wireDefinitions: state.wireDefinitions,
+              zoneWireDefinitions: state.zoneWireDefinitions,
+            },
+          },
+        });
+        vi.runOnlyPendingTimers();
+      } finally {
+        vi.useRealTimers();
+      }
+      return useRemoteProjectStore.getState().remoteCanvasState[`remote||${satelliteId}||${projectId}`];
     }
 
-    it('namespaces agent and target IDs in wire definitions', () => {
-      const wires = [
-        { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Wire' },
-      ];
+    it('namespaces view agentId, projectId, and metadata without double-namespacing', () => {
+      const committed = emitCanvasState('sat-1', 'proj-1', {
+        views: [
+          {
+            id: 'cv_1',
+            type: 'agent',
+            agentId: 'durable_foo',
+            projectId: 'proj-123',
+            metadata: { agentId: 'durable_foo', projectId: 'proj-123', agentName: 'Test' },
+          },
+          {
+            id: 'cv_2',
+            type: 'agent',
+            agentId: 'remote||sat-1||already',
+            projectId: 'remote||sat-1||proj-already',
+          },
+          {
+            id: 'cv_3',
+            type: 'agent',
+            title: 'Empty',
+          },
+        ],
+      });
 
-      const namespaced = namespaceWires(wires, 'sat-abc');
-
-      expect(namespaced[0].agentId).toBe('remote||sat-abc||agent-1');
-      expect(namespaced[0].targetId).toBe('remote||sat-abc||agent-2');
+      const views = (committed.canvases[0] as { views: Array<Record<string, unknown>> }).views;
+      expect(views[0].agentId).toBe('remote||sat-1||durable_foo');
+      expect(views[0].projectId).toBe('remote||sat-1||proj-123');
+      expect(views[0].metadata).toEqual({
+        agentId: 'remote||sat-1||durable_foo',
+        projectId: 'remote||sat-1||proj-123',
+        agentName: 'Test',
+      });
+      expect(views[1].agentId).toBe('remote||sat-1||already');
+      expect(views[1].projectId).toBe('remote||sat-1||proj-already');
+      expect(views[2].agentId).toBeUndefined();
+      expect(views[2].projectId).toBeUndefined();
     });
 
-    it('does not double-namespace already namespaced IDs', () => {
-      const wires = [
-        { agentId: 'remote||sat-abc||agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Wire' },
-      ];
+    it('namespaces wire definition agent and target IDs without double-namespacing', () => {
+      const committed = emitCanvasState('sat-abc', 'proj-1', {
+        wireDefinitions: [
+          { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Wire' },
+          { agentId: 'remote||sat-abc||agent-1', targetId: 'browser-view-1', targetKind: 'browser', label: 'Browse' },
+          { agentId: 'agent-2', targetId: 'gp-123', targetKind: 'group-project', label: 'Group' },
+        ],
+      });
 
-      const namespaced = namespaceWires(wires, 'sat-abc');
-
-      expect(namespaced[0].agentId).toBe('remote||sat-abc||agent-1');
-      expect(namespaced[0].targetId).toBe('remote||sat-abc||agent-2');
+      const wires = committed.wireDefinitions as Array<{ agentId: string; targetId: string }>;
+      expect(wires[0]).toMatchObject({
+        agentId: 'remote||sat-abc||agent-1',
+        targetId: 'remote||sat-abc||agent-2',
+      });
+      expect(wires[1]).toMatchObject({
+        agentId: 'remote||sat-abc||agent-1',
+        targetId: 'remote||sat-abc||browser-view-1',
+      });
+      expect(wires[2]).toMatchObject({
+        agentId: 'remote||sat-abc||agent-2',
+        targetId: 'remote||sat-abc||gp-123',
+      });
     });
 
-    it('namespaces browser/group-project target IDs', () => {
-      const wires = [
-        { agentId: 'agent-1', targetId: 'browser-view-1', targetKind: 'browser', label: 'Browse' },
-        { agentId: 'agent-2', targetId: 'gp-123', targetKind: 'group-project', label: 'Group' },
-      ];
+    it('namespaces zone wire agent and group-project targets but leaves zone/browser targets and sourceZoneId verbatim', () => {
+      const committed = emitCanvasState('sat-1', 'proj-1', {
+        zoneWireDefinitions: [
+          { id: 'a', sourceZoneId: 'z1', targetId: 'agent-2', targetType: 'agent' },
+          { id: 'b', sourceZoneId: 'z1', targetId: 'gp-1', targetType: 'group-project' },
+          { id: 'c', sourceZoneId: 'z1', targetId: 'z2', targetType: 'zone' },
+          { id: 'd', sourceZoneId: 'z1', targetId: 'browser-1', targetType: 'browser' },
+        ],
+      });
 
-      const namespaced = namespaceWires(wires, 'sat-xyz');
-
-      expect(namespaced[0].targetId).toBe('remote||sat-xyz||browser-view-1');
-      expect(namespaced[1].targetId).toBe('remote||sat-xyz||gp-123');
+      const zoneWires = committed.zoneWireDefinitions as Array<{ sourceZoneId: string; targetId: string }>;
+      expect(zoneWires[0].targetId).toBe('remote||sat-1||agent-2');
+      expect(zoneWires[1].targetId).toBe('remote||sat-1||gp-1');
+      expect(zoneWires[2].targetId).toBe('z2');
+      expect(zoneWires[3].targetId).toBe('browser-1');
+      expect(zoneWires.every((w) => w.sourceZoneId === 'z1')).toBe(true);
     });
   });
 
@@ -268,39 +359,6 @@ describe('remote canvas wire sync', () => {
     it('omits zoneWireDefinitions when no zone wires exist', () => {
       broadcastCanvasState(store, store.getState().activeCanvasId);
       expect(broadcastSpy.mock.calls[0][0].zoneWireDefinitions).toBeUndefined();
-    });
-  });
-
-  describe('zone wire namespacing', () => {
-    // Mirrors the zone-wire namespacing in annexClientStore's canvas:state handler.
-    function namespaceZoneWires(
-      wires: Array<{ id: string; sourceZoneId: string; targetId: string; targetType: string }>,
-      satelliteId: string,
-    ) {
-      const ns = (id: string) => id.startsWith('remote||') ? id : `remote||${satelliteId}||${id}`;
-      return wires.map((w) => {
-        const patched = { ...w };
-        if (patched.targetType === 'agent' || patched.targetType === 'group-project') {
-          patched.targetId = ns(patched.targetId);
-        }
-        return patched;
-      });
-    }
-
-    it('namespaces agent and group-project targets but not zone/browser/queue', () => {
-      const wires = [
-        { id: 'a', sourceZoneId: 'z1', targetId: 'agent-2', targetType: 'agent' },
-        { id: 'b', sourceZoneId: 'z1', targetId: 'gp-1', targetType: 'group-project' },
-        { id: 'c', sourceZoneId: 'z1', targetId: 'z2', targetType: 'zone' },
-        { id: 'd', sourceZoneId: 'z1', targetId: 'browser-1', targetType: 'browser' },
-      ];
-      const ns = namespaceZoneWires(wires, 'sat-1');
-      expect(ns[0].targetId).toBe('remote||sat-1||agent-2');
-      expect(ns[1].targetId).toBe('remote||sat-1||gp-1');
-      expect(ns[2].targetId).toBe('z2');
-      expect(ns[3].targetId).toBe('browser-1');
-      // sourceZoneId (a view id) is never namespaced
-      expect(ns.every((w) => w.sourceZoneId === 'z1')).toBe(true);
     });
   });
 });

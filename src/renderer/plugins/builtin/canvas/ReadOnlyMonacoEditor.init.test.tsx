@@ -103,4 +103,20 @@ describe('ReadOnlyMonacoEditor — async initialization', () => {
     fake.editors[0].commands.get(SAVE)!();
     expect(onSave).not.toHaveBeenCalled();
   });
+
+  it('defaults to read-only and updates Monaco readOnly/domReadOnly options when toggled', async () => {
+    const { rerender } = render(<ReadOnlyMonacoEditor value="const x = 1;" filePath="a.ts" />);
+    await waitFor(() => expect(fake.release).not.toBeNull());
+    await act(async () => { fake.release!(); });
+    await waitFor(() => expect(fake.editors.length).toBe(1));
+
+    expect(fake.editors[0].options.readOnly).toBe(true);
+    expect(fake.editors[0].options.domReadOnly).toBe(true);
+
+    rerender(<ReadOnlyMonacoEditor value="const x = 1;" filePath="a.ts" readOnly={false} />);
+    expect(fake.editors[0].updateOptions).toHaveBeenLastCalledWith({ readOnly: false, domReadOnly: false });
+
+    rerender(<ReadOnlyMonacoEditor value="const x = 1;" filePath="a.ts" readOnly />);
+    expect(fake.editors[0].updateOptions).toHaveBeenLastCalledWith({ readOnly: true, domReadOnly: true });
+  });
 });

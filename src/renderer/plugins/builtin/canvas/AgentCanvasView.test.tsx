@@ -80,7 +80,7 @@ function makeView(overrides: Partial<AgentCanvasViewType> = {}): AgentCanvasView
 }
 
 function stubApi(options: {
-  agents?: Array<{ id: string; name: string; status: string; kind: string; projectId: string }>;
+  agents?: Array<{ id: string; name?: string; status: string; kind: string; projectId: string; orchestrator?: string; model?: string }>;
   mode?: string;
   projects?: Array<{ id: string; name: string; path: string }>;
   createDurable?: (opts: { projectId?: string; name: string; color: string }) => Promise<string>;
@@ -607,5 +607,128 @@ describe('AgentCanvasView and the Dispatcher (#3184)', () => {
     render(<AgentCanvasView view={makeView({ agentId: 'disp' })} api={stubApi({ agents })} onUpdate={noop} />);
     expect(screen.getByTestId('canvas-dispatcher-card')).toHaveTextContent('Navi has its own pane and can’t be on a canvas.');
     expect(screen.getByRole('button', { name: 'Open Navi' })).toBeTruthy();
+  });
+});
+
+describe('AgentCanvasView — picker assignment, durable filtering, and hook ordering', () => {
+  it('sets displayName, title, projectId, and searchable metadata when picking an agent', () => {
+    const onUpdate = vi.fn();
+    const api = stubApi({
+      projects: [{ id: 'proj-1', name: 'Clubhouse', path: '/projects/clubhouse' }],
+      agents: [{
+        id: 'a1',
+        name: 'faithful-urchin',
+        status: 'sleeping',
+        kind: 'durable',
+        projectId: 'proj-1',
+        orchestrator: 'claude-code',
+        model: 'claude-sonnet-4-5',
+      }],
+    });
+
+    render(<AgentCanvasView view={makeView({ agentId: null })} api={api} onUpdate={onUpdate} />);
+    fireEvent.click(screen.getByTestId('canvas-agent-pick-a1'));
+
+    expect(onUpdate).toHaveBeenCalledWith({
+      agentId: 'a1',
+      projectId: 'proj-1',
+      title: 'faithful-urchin',
+      displayName: 'faithful-urchin',
+      metadata: {
+        agentId: 'a1',
+        projectId: 'proj-1',
+        agentName: 'faithful-urchin',
+        projectName: 'Clubhouse',
+        orchestrator: 'claude-code',
+        model: 'claude-sonnet-4-5',
+      },
+    });
+  });
+
+  it('falls back to agent id for title and displayName when agent name is missing or empty', () => {
+    for (const name of [undefined, '']) {
+      const onUpdate = vi.fn();
+      const api = stubApi({
+        agents: [{ id: 'a1', name, status: 'sleeping', kind: 'durable', projectId: 'proj-1' }],
+      });
+      const { unmount } = render(<AgentCanvasView view={makeView({ agentId: null })} api={api} onUpdate={onUpdate} />);
+      fireEvent.click(screen.getByTestId('canvas-agent-pick-a1'));
+
+      expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({
+        agentId: 'a1',
+        title: 'a1',
+        displayName: 'a1',
+      }));
+      unmount();
+    }
+  });
+
+  it('excludes quick agents regardless of status and filters by selected project in app mode', () => {
+    const agents = [
+      { id: 'a1', name: 'alpha', kind: 'durable', status: 'running', projectId: 'p1' },
+      { id: 'a2', name: 'beta', kind: 'quick', status: 'running', projectId: 'p1' },
+      { id: 'a3', name: 'gamma', kind: 'durable', status: 'sleeping', projectId: 'p1' },
+      { id: 'a4', name: 'delta', kind: 'quick', status: 'sleeping', projectId: 'p1' },
+      { id: 'a5', name: 'epsilon', kind: 'durable', status: 'running', projectId: 'p2' },
+    ];
+    const projects = [
+      { id: 'p1', name: 'Project One', path: '/projects/p1' },
+      { id: 'p2', name: 'Project Two', path: '/projects/p2' },
+    ];
+
+    // Project mode: quick agents excluded, durable agents shown
+    const projectRender = render(
+      <AgentCanvasView view={makeView({ agentId: null })} api={stubApi({ agents: agents.slice(0, 4) })} onUpdate={noop} />,
+    );
+    expect(screen.getByTestId('canvas-agent-pick-a1')).toBeTruthy();
+    expect(screen.getByTestId('canvas-agent-pick-a3')).toBeTruthy();
+    expect(screen.queryByTestId('canvas-agent-pick-a2')).toBeNull();
+    expect(screen.queryByTestId('canvas-agent-pick-a4')).toBeNull();
+    projectRender.unmount();
+
+    // App mode: selecting Project One shows only p1 durable agents
+    render(
+      <AgentCanvasView view={makeView({ agentId: null })} api={stubApi({ mode: 'app', projects, agents })} onUpdate={noop} />,
+    );
+    fireEvent.click(screen.getByText('Project One'));
+    expect(screen.getByTestId('canvas-agent-pick-a1')).toBeTruthy();
+    expect(screen.getByTestId('canvas-agent-pick-a3')).toBeTruthy();
+    expect(screen.queryByTestId('canvas-agent-pick-a2')).toBeNull();
+    expect(screen.queryByTestId('canvas-agent-pick-a4')).toBeNull();
+    expect(screen.queryByTestId('canvas-agent-pick-a5')).toBeNull();
+  });
+
+  it('resolves the selected project when creating a durable agent in app mode', async () => {
+    const createDurable = vi.fn(async () => 'agent-app-new');
+    const api = stubApi({
+      mode: 'app',
+      projects: [
+        { id: 'p1', name: 'Project One', path: '/projects/p1' },
+        { id: 'p2', name: 'Project Two', path: '/projects/p2' },
+      ],
+      createDurable,
+    });
+
+    render(<AgentCanvasView view={makeView({ agentId: null })} api={api} onUpdate={vi.fn()} />);
+    fireEvent.click(screen.getByText('Project Two'));
+    fireEvent.click(screen.getByTestId('canvas-create-agent'));
+    fireEvent.click(screen.getByTestId('stub-add-agent-submit'));
+
+    await waitFor(() => expect(createDurable).toHaveBeenCalled());
+    expect(createDurable).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p2' }));
+  });
+
+  it('preserves React hook ordering when transitioning between picker and assigned agent (#310)', () => {
+    const api = stubApi({
+      agents: [{ id: 'agent-1', name: 'Alpha', status: 'running', kind: 'durable', projectId: 'proj-1' }],
+    });
+    const { rerender } = render(<AgentCanvasView view={makeView({ agentId: null })} api={api} onUpdate={noop} />);
+    expect(screen.getByTestId('canvas-widget-picker')).toBeTruthy();
+
+    rerender(<AgentCanvasView view={makeView({ agentId: 'agent-1', displayName: 'Alpha' })} api={api} onUpdate={noop} />);
+    expect(screen.getByTestId('agent-view')).toHaveTextContent('agent-1');
+
+    rerender(<AgentCanvasView view={makeView({ agentId: null })} api={api} onUpdate={noop} />);
+    expect(screen.getByTestId('canvas-widget-picker')).toBeTruthy();
   });
 });
