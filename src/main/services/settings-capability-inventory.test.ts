@@ -47,6 +47,9 @@ function files(dir: string): string[] {
   return readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`]);
 }
 
+const REVIEWED_SURFACES = ['app.orchestrators'] as const;
+const SUPPORT_DIMENSIONS = ['read', 'write', 'preview', 'create', 'template', 'local', 'remote', 'agent'] as const;
+
 describe('Settings capability inventory v1 foundation (#4140)', () => {
   it('hashes LF and Windows CRLF copies identically for source and per-key reader pins', () => {
     const file = inventory.genericReadContract.service;
@@ -139,7 +142,35 @@ describe('Settings capability inventory v1 foundation (#4140)', () => {
       });
       for (const page of pages) expect(inventory.surfaces.some(row => row.page === page), `${file}:${page}`).toBe(true);
     }
-    expect(inventory.surfaces.every(row => row.disposition === 'pending-field-review')).toBe(true);
+    // Ratchet: a surface leaves pending-field-review only with a reviewed per-control entry, listed here.
+    const reviewed = inventory.surfaces.filter(row => row.disposition !== 'pending-field-review');
+    expect(reviewed.map(row => [row.id, row.disposition])).toEqual(REVIEWED_SURFACES.map(id => [id, 'field-reviewed']));
+    expect(inventory.fieldReviews.map(review => review.surface)).toEqual([...REVIEWED_SURFACES]);
+  });
+
+  it('joins every reviewed surface control label to a classified row with every support dimension stated', () => {
+    for (const review of inventory.fieldReviews) {
+      const source = parse(review.source);
+      let component: ts.Node | undefined;
+      walk(source, node => { if (ts.isFunctionDeclaration(node) && node.name?.text === review.component) component = node; });
+      if (!component) throw new Error(`Missing ${review.component}`);
+      // Static labels name controls; JSX-element labels are covered by the pinned source hash.
+      const labels = new Set<string>();
+      walk(component, node => {
+        if (!ts.isJsxAttribute(node) || !['label', 'aria-label'].includes(node.name.getText(source)) || !node.initializer) return;
+        if (ts.isStringLiteral(node.initializer)) labels.add(node.initializer.text);
+        else if (ts.isJsxExpression(node.initializer) && node.initializer.expression && !ts.isJsxElement(node.initializer.expression)) labels.add(`{${node.initializer.expression.getText(source)}}`);
+      });
+      const classified = review.controls.flatMap(control => [...control.uiLabels]);
+      expect(new Set(classified).size, `${review.surface} duplicate labels`).toBe(classified.length);
+      expect([...labels].sort(), `${review.surface} unclassified or stale control labels`).toEqual([...classified].sort());
+      for (const control of review.controls) {
+        expect(control.id.startsWith(`${review.surface}.`)).toBe(true);
+        for (const dimension of SUPPORT_DIMENSIONS) expect(control.support[dimension], `${control.id}.${dimension}`).toMatch(/\S/);
+        for (const key of control.genericKeys) expect(inventory.genericKeys.some(row => row.id === key), `${control.id}: ${key}`).toBe(true);
+        for (const file of control.evidenceTests) expect(() => read(file), file).not.toThrow();
+      }
+    }
   });
 
   it('detects UI/control and built-in manifest drift while bounding dynamic plugin evidence to repository contracts', () => {

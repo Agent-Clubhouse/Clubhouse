@@ -6,7 +6,8 @@ import { federationTurnInputs, startFederationTurnTracking, withFederationInput 
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
-import { mkdirSync } from 'fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { _setLocalWorkStoreForTesting, createLocalWorkStore } from './dispatcher-federation-local-work';
 import { app } from 'electron';
 import type { OrchestratorConventions } from '../orchestrators';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -572,6 +573,20 @@ describe('agent-system', () => {
         await withFederationInput(input, () => spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', mission: 'Remote work' }));
         expect(mockPtySpawn).toHaveBeenCalledTimes(1);
       } finally { stop(); }
+    });
+    it('wakes a durable agent with no mission through the real PTY spawn while the local work ledger is unreadable (#4359)', async () => {
+      const ledger = path.join(app.getPath('userData'), 'dispatcher-federation-local-work.json');
+      writeFileSync(ledger, '{not json');
+      _setLocalWorkStoreForTesting(createLocalWorkStore());
+      try {
+        mockTryStartChatAgent.mockResolvedValueOnce(false);
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
+        expect(mockPtySpawn).toHaveBeenCalled();
+        expect(readFileSync(ledger, 'utf8')).toBe('{not json');
+      } finally {
+        _setLocalWorkStoreForTesting();
+        for (const file of [ledger, `${ledger}.unreadable`]) rmSync(file, { force: true });
+      }
     });
     it.each(['durable', 'quick'] as const)('redacts planted mission/system prompts in the %s PTY spawn log (#1919)', async (kind) => {
       const mission = `PTY-${kind}-PRIVATE-MISSION-1919`;
