@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import { ChromeBody } from './ChromeBody';
 import { useChromeStore, SIDEBAR_DEFAULT } from './chromeStore';
 import { useChromeFlagStore } from './chromeFlag';
@@ -44,56 +44,64 @@ beforeEach(() => {
   window.clubhouse.annexClient.mobileRead = vi.fn().mockRejectedValue(new Error('Fixture host settings unavailable'));
   window.clubhouse.annexClient.chatCommand = vi.fn();
 });
-afterEach(() => { useDispatcherStore.getState().setState(DISPATCHER_OFF); useChromeFlagStore.setState({ enabled: false }); });
-const selectRemoteThenLocalDispatcher = () => {
-  fireEvent.click(screen.getByTestId(`agent-item-${ra}`));
-  fireEvent.click(screen.getByTestId('agent-item-disp'));
+afterEach(() => {
+  cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF); useChromeFlagStore.setState({ enabled: false }); });
+const selectRemoteThenLocalDispatcher = async () => {
+  await act(async () => { fireEvent.click(screen.getByTestId(`agent-item-${ra}`)); });
+  await act(async () => { fireEvent.click(screen.getByTestId('agent-item-disp')); });
   expect(useUIStore.getState()).toMatchObject({ activeHostId: 'studio', dispatcherOpen: true });
   expect(screen.getByText('Local Dispatcher content')).toBeInTheDocument();
 };
-const show = (id: string) => { fireEvent.click(screen.getByTestId('show-menu')); fireEvent.click(screen.getByTestId(`show-${id}`)); };
+const show = async (id: string) => { await act(async () => { fireEvent.click(screen.getByTestId('show-menu')); }); await act(async () => { fireEvent.click(screen.getByTestId(`show-${id}`)); }); };
 
 describe('sidebar settings destination in the composed default layout (#4230)', () => {
   it('names the actual target before opening from All computers through a remote selection into local Dispatcher', async () => {
-    render(<ChromeBody />);
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('show-menu')).toHaveTextContent('All computers');
-    selectRemoteThenLocalDispatcher();
+    (await selectRemoteThenLocalDispatcher());
     const button = screen.getByRole('button', { name: 'Settings on Studio' });
     expect(button).toBeVisible(); expect(button).toHaveTextContent('Settings on Studio');
     expect(window.clubhouse.annexClient.mobileRead).not.toHaveBeenCalled();
-    fireEvent.click(button);
+    await act(async () => { fireEvent.click(button); });
     expect(screen.getByRole('dialog', { name: 'Studio settings' })).toBeInTheDocument();
     await waitFor(() => expect(window.clubhouse.annexClient.mobileRead).toHaveBeenCalledWith('studio', 'dispatcher-settings', undefined));
     expect(window.clubhouse.annexClient.mobileRead).toHaveBeenCalledWith('studio', 'helper-routing', undefined);
     expect(window.clubhouse.annexClient.chatCommand).not.toHaveBeenCalled();
   });
 
-  it('keeps Show as a list-only filter and switches the settings destination only with the selected host', () => {
-    render(<ChromeBody />); selectRemoteThenLocalDispatcher();
+  it('keeps Show as a list-only filter and switches the settings destination only with the selected host', async () => {
+    await renderSettled(<ChromeBody />); (await selectRemoteThenLocalDispatcher());
     for (const filter of ['local', 'lab', 'all']) {
-      show(filter);
+      (await show(filter));
       expect(screen.getByRole('button', { name: 'Settings on Studio' })).toBeInTheDocument();
       expect(useUIStore.getState().activeHostId).toBe('studio');
     }
     act(() => useUIStore.getState().setDispatcherOpen(false));
-    fireEvent.click(screen.getByTestId(`agent-item-${la}`));
+    await act(async () => { fireEvent.click(screen.getByTestId(`agent-item-${la}`)); });
     expect(screen.getByRole('button', { name: 'Settings on Lab' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Settings on Studio' })).not.toBeInTheDocument();
     expect(window.clubhouse.annexClient.mobileRead).not.toHaveBeenCalled();
   });
 
-  it('retains the saved remote target across actual sidebar collapse/expand and marks an offline target unavailable', () => {
-    useProjectStore.setState({ activeProjectId: null }); useAgentStore.setState({ activeAgentId: null });
-    useUIStore.setState({ activeHostId: 'studio' });
-    render(<ChromeBody />);
+  it('retains the saved remote target across actual sidebar collapse/expand and marks an offline target unavailable', async () => {
+    await act(async () => { useProjectStore.setState({ activeProjectId: null }); }); await act(async () => { useAgentStore.setState({ activeAgentId: null }); });
+    await act(async () => { useUIStore.setState({ activeHostId: 'studio' }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByRole('button', { name: 'Settings on Studio' })).toBeVisible();
-    act(() => useChromeStore.setState({ sidebarCollapsed: true }));
+    await act(async () => useChromeStore.setState({ sidebarCollapsed: true }));
     expect(screen.queryByRole('button', { name: 'Settings on Studio' })).not.toBeInTheDocument();
-    act(() => useChromeStore.setState({ sidebarCollapsed: false }));
+    await act(async () => useChromeStore.setState({ sidebarCollapsed: false }));
     expect(screen.getByRole('button', { name: 'Settings on Studio' })).toBeVisible();
-    act(() => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => s.id === 'studio' ? { ...s, state: 'disconnected' as const } : s) })));
+    await act(async () => useAnnexClientStore.setState(state => ({ satellites: state.satellites.map(s => s.id === 'studio' ? { ...s, state: 'disconnected' as const } : s) })));
     expect(screen.getByRole('button', { name: 'Settings on Studio (unavailable)' })).toBeVisible();
     expect(window.clubhouse.annexClient.mobileRead).not.toHaveBeenCalled();
     expect(useUIStore.getState().activeHostId).toBe('studio');
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

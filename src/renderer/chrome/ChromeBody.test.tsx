@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, cleanup } from '@testing-library/react';
 
 vi.mock('./ChromeSidebar', () => ({ ChromeSidebar: () => <div data-testid="chrome-sidebar" /> }));
 vi.mock('../panels/MainContentView', () => ({ MainContentView: () => <div data-testid="main-content" /> }));
@@ -36,35 +36,35 @@ beforeEach(() => {
   useChromeStore.setState({ projectScopeId: null, newAgent: null, newAgentBusy: false, newAgentKnownIds: null });
 });
 
-afterEach(() => useChromeFlagStore.setState({ enabled: false }));
+afterEach(() => { cleanup(); useChromeFlagStore.setState({ enabled: false }); });
 
 describe('ChromeBody core app views (#3544)', () => {
-  it('renders remote creation while keeping the selected host', () => {
-    useUIStore.setState({ activeHostId: 'sat', explorerTab: 'agents' });
+  it('renders remote creation while keeping the selected host', async () => {
+    await act(async () => { useUIStore.setState({ activeHostId: 'sat', explorerTab: 'agents' }); });
     // A host switch clears the local selection before opening the remote form.
-    useProjectStore.setState({ activeProjectId: 'remote||sat||p' });
-    useAgentStore.setState({ activeAgentId: null });
+    await act(async () => { useProjectStore.setState({ activeProjectId: 'remote||sat||p' }); });
+    await act(async () => { useAgentStore.setState({ activeAgentId: null }); });
     useChromeStore.getState().openNewAgent('durable', 'remote||sat||p');
-    render(<ChromeBody />);
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('new-agent-page')).toHaveTextContent('durable');
     expect(screen.queryByTestId('satellite-start-page')).not.toBeInTheDocument();
     expect(useUIStore.getState().activeHostId).toBe('sat');
   });
 
-  it('renders the Group Projects hub at its app-view route, ahead of any plugin', () => {
-    useUIStore.setState({ explorerTab: 'plugin:app:group-projects' });
-    render(<ChromeBody />);
+  it('renders the Group Projects hub at its app-view route, ahead of any plugin', async () => {
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:app:group-projects' }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('group-projects-hub')).toBeTruthy();
     expect(screen.queryByTestId('main-content')).toBeNull();
     expect(screen.queryByTestId('start-page')).toBeNull();
   });
 
-  it('opens a group in the workspace when the route names one, and no plugin is consulted', () => {
-    useGroupProjectsNavStore.setState({ route: { groupId: 'gp-missing' } });
-    useUIStore.setState({ explorerTab: 'plugin:app:group-projects' });
-    render(<ChromeBody />);
+  it('opens a group in the workspace when the route names one, and no plugin is consulted', async () => {
+    await act(async () => { useGroupProjectsNavStore.setState({ route: { groupId: 'gp-missing' } }); });
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:app:group-projects' }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('group-project-workspace')).toBeTruthy();
-    useGroupProjectsNavStore.setState({ route: null });
+    await act(async () => { useGroupProjectsNavStore.setState({ route: null }); });
   });
 });
 
@@ -73,10 +73,10 @@ describe('ChromeBody Dispatcher view (#2538)', () => {
     useUIStore.setState({ dispatcherOpen: false });
     useDispatcherStore.getState().setState({ enabled: true, flagOn: true, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir', config: null });
   });
-  afterEach(() => useDispatcherStore.getState().setState(DISPATCHER_OFF));
+  afterEach(() => { cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF); });
 
-  it('takes precedence over the project pane, without changing the active project', () => {
-    render(<ChromeBody />);
+  it('takes precedence over the project pane, without changing the active project', async () => {
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('main-content')).toBeTruthy();
     act(() => openDispatcher());
     expect(screen.getByTestId('dispatcher-view')).toBeTruthy();
@@ -85,9 +85,9 @@ describe('ChromeBody Dispatcher view (#2538)', () => {
     expect(useAgentStore.getState().activeAgentId).toBe('a1');
   });
 
-  it('closes back to the project when another agent, project or tab opens', () => {
-    useAgentStore.setState((s) => ({ agents: { ...s.agents, a2: { id: 'a2', projectId: 'p1', name: 'other', kind: 'durable', status: 'running', color: 'blue' } as never } }));
-    render(<ChromeBody />);
+  it('closes back to the project when another agent, project or tab opens', async () => {
+    await act(async () => { useAgentStore.setState((s) => ({ agents: { ...s.agents, a2: { id: 'a2', projectId: 'p1', name: 'other', kind: 'durable', status: 'running', color: 'blue' } as never } })); });
+    await renderSettled(<ChromeBody />);
     act(() => openDispatcher());
     act(() => useAgentStore.setState({ activeAgentId: 'a2' }));
     expect(useUIStore.getState().dispatcherOpen).toBe(false);
@@ -98,9 +98,9 @@ describe('ChromeBody Dispatcher view (#2538)', () => {
     expect(useUIStore.getState().dispatcherOpen).toBe(false);
   });
 
-  it("stays open when its own agent becomes active, as on Wake, and still closes for another agent (#2563)", () => {
-    useAgentStore.setState((s) => ({ agents: { ...s.agents, a2: { id: 'a2', projectId: 'p1', name: 'other', kind: 'durable', status: 'running', color: 'blue' } as never } }));
-    render(<ChromeBody />);
+  it("stays open when its own agent becomes active, as on Wake, and still closes for another agent (#2563)", async () => {
+    await act(async () => { useAgentStore.setState((s) => ({ agents: { ...s.agents, a2: { id: 'a2', projectId: 'p1', name: 'other', kind: 'durable', status: 'running', color: 'blue' } as never } })); });
+    await renderSettled(<ChromeBody />);
     act(() => openDispatcher());
     act(() => useAgentStore.setState({ activeAgentId: 'disp' }));
     expect(useUIStore.getState().dispatcherOpen).toBe(true);
@@ -109,9 +109,9 @@ describe('ChromeBody Dispatcher view (#2538)', () => {
     expect(useUIStore.getState().dispatcherOpen).toBe(false);
   });
 
-  it('leaves Settings to open, and Settings closes it again', () => {
-    useUIStore.setState({ explorerTab: 'settings', previousExplorerTab: 'agents' });
-    render(<ChromeBody />);
+  it('leaves Settings to open, and Settings closes it again', async () => {
+    await act(async () => { useUIStore.setState({ explorerTab: 'settings', previousExplorerTab: 'agents' }); });
+    await renderSettled(<ChromeBody />);
     act(() => openDispatcher());
     expect(useUIStore.getState().explorerTab).toBe('agents');
     expect(screen.getByTestId('dispatcher-view')).toBeTruthy();
@@ -119,17 +119,17 @@ describe('ChromeBody Dispatcher view (#2538)', () => {
     expect(useUIStore.getState().dispatcherOpen).toBe(false);
   });
 
-  it('closes when the New agent page opens', () => {
-    render(<ChromeBody />);
+  it('closes when the New agent page opens', async () => {
+    await renderSettled(<ChromeBody />);
     act(() => openDispatcher());
     act(() => useChromeStore.getState().openNewAgent('durable'));
     expect(useUIStore.getState().dispatcherOpen).toBe(false);
     expect(screen.getByTestId('new-agent-page')).toBeTruthy();
   });
 
-  it('stays reachable on a fresh install, and closes back to first run', () => {
-    useProjectStore.setState({ projects: [], activeProjectId: null });
-    render(<ChromeBody />);
+  it('stays reachable on a fresh install, and closes back to first run', async () => {
+    await act(async () => { useProjectStore.setState({ projects: [], activeProjectId: null }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('first-run')).toBeTruthy();
     act(() => openDispatcher());
     expect(screen.getByTestId('dispatcher-view')).toBeTruthy();
@@ -137,18 +137,18 @@ describe('ChromeBody Dispatcher view (#2538)', () => {
     expect(screen.getByTestId('first-run')).toBeTruthy();
   });
 
-  it('keeps the project fallback from closing it', () => {
-    useProjectStore.setState({ activeProjectId: null });
-    useUIStore.setState({ dispatcherOpen: true });
-    render(<ChromeBody />);
+  it('keeps the project fallback from closing it', async () => {
+    await act(async () => { useProjectStore.setState({ activeProjectId: null }); });
+    await act(async () => { useUIStore.setState({ dispatcherOpen: true }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('dispatcher-view')).toBeTruthy();
     expect(useProjectStore.getState().activeProjectId).toBeNull();
   });
 
-  it('shows nothing of it while the Dispatcher is off', () => {
-    useDispatcherStore.getState().setState(DISPATCHER_OFF);
-    useUIStore.setState({ dispatcherOpen: true });
-    render(<ChromeBody />);
+  it('shows nothing of it while the Dispatcher is off', async () => {
+    await act(async () => { useDispatcherStore.getState().setState(DISPATCHER_OFF); });
+    await act(async () => { useUIStore.setState({ dispatcherOpen: true }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.queryByTestId('dispatcher-view')).toBeNull();
     act(() => openDispatcher());
     expect(screen.queryByTestId('dispatcher-view')).toBeNull();
@@ -156,9 +156,9 @@ describe('ChromeBody Dispatcher view (#2538)', () => {
 });
 
 describe('ChromeBody', () => {
-  it('shows the New agent page over the pane until something else opens', () => {
-    useUIStore.setState({ explorerTab: 'settings' });
-    render(<ChromeBody />);
+  it('shows the New agent page over the pane until something else opens', async () => {
+    await act(async () => { useUIStore.setState({ explorerTab: 'settings' }); });
+    await renderSettled(<ChromeBody />);
     act(() => useChromeStore.getState().openNewAgent('quick'));
     expect(screen.getByTestId('new-agent-page').textContent).toBe('quick');
     act(() => useUIStore.setState({ explorerTab: 'help' }));
@@ -171,8 +171,8 @@ describe('ChromeBody', () => {
     agentIds: Object.keys(useAgentStore.getState().agents),
   });
 
-  it('keeps the New agent page through its own creating placeholder', () => {
-    render(<ChromeBody />);
+  it('keeps the New agent page through its own creating placeholder', async () => {
+    await renderSettled(<ChromeBody />);
     act(() => { useChromeStore.getState().openNewAgent('durable'); goBusy(); });
     act(() => useAgentStore.setState({ activeAgentId: 'tmp-creating' }));
     expect(useChromeStore.getState().newAgent).not.toBeNull();
@@ -180,8 +180,8 @@ describe('ChromeBody', () => {
     expect(useChromeStore.getState().newAgent).toBeNull();
   });
 
-  it('keeps the page when the project it added becomes active and busy clears at once', () => {
-    render(<ChromeBody />);
+  it('keeps the page when the project it added becomes active and busy clears at once', async () => {
+    await renderSettled(<ChromeBody />);
     act(() => { useChromeStore.getState().openNewAgent('durable'); goBusy(); });
     act(() => {
       useProjectStore.setState((s) => ({ projects: [...s.projects, { id: 'p9', name: 'New', path: '/new' }] as never, activeProjectId: 'p9' }));
@@ -191,54 +191,54 @@ describe('ChromeBody', () => {
     expect(useChromeStore.getState().newAgent).not.toBeNull();
   });
 
-  it('closes the page for navigation the user makes while it is busy', () => {
-    useAgentStore.setState((s) => ({ agents: { ...s.agents, a2: { id: 'a2', projectId: 'p1', name: 'other', kind: 'durable', status: 'running', color: 'blue' } as never } }));
-    render(<ChromeBody />);
+  it('closes the page for navigation the user makes while it is busy', async () => {
+    await act(async () => { useAgentStore.setState((s) => ({ agents: { ...s.agents, a2: { id: 'a2', projectId: 'p1', name: 'other', kind: 'durable', status: 'running', color: 'blue' } as never } })); });
+    await renderSettled(<ChromeBody />);
     act(() => { useChromeStore.getState().openNewAgent('durable'); goBusy(); });
     // The palette or ⌥⌘N switches to an agent that already existed.
     act(() => useAgentStore.setState({ activeAgentId: 'a2' }));
     expect(useChromeStore.getState().newAgent).toBeNull();
   });
 
-  it('closes the page for a tab change while busy (⌘1–9, title-bar tabs)', () => {
-    render(<ChromeBody />);
+  it('closes the page for a tab change while busy (⌘1–9, title-bar tabs)', async () => {
+    await renderSettled(<ChromeBody />);
     act(() => { useChromeStore.getState().openNewAgent('quick'); goBusy(); });
     act(() => useUIStore.setState({ explorerTab: 'plugin:files' }));
     expect(useChromeStore.getState().newAgent).toBeNull();
   });
 
-  it("shows a satellite's start page, not the old dashboard, with no project selected", () => {
-    useUIStore.setState({ activeHostId: 's1' });
-    useProjectStore.setState({ activeProjectId: null });
-    render(<ChromeBody />);
+  it("shows a satellite's start page, not the old dashboard, with no project selected", async () => {
+    await act(async () => { useUIStore.setState({ activeHostId: 's1' }); });
+    await act(async () => { useProjectStore.setState({ activeProjectId: null }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('satellite-start-page').textContent).toBe('s1');
     expect(screen.queryByTestId('satellite-dashboard')).toBeNull();
   });
 
-  it('hosts the agent dialogs even with the sidebar hidden', () => {
-    useChromeStore.setState({ sidebarCollapsed: true });
-    render(<ChromeBody />);
+  it('hosts the agent dialogs even with the sidebar hidden', async () => {
+    await act(async () => { useChromeStore.setState({ sidebarCollapsed: true }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('chrome-agent-dialogs')).toBeTruthy();
     expect(screen.queryByTestId('chrome-sidebar')).toBeNull();
-    useChromeStore.setState({ sidebarCollapsed: false });
+    await act(async () => { useChromeStore.setState({ sidebarCollapsed: false }); });
   });
 
-  it('shows the selected agent on the Agents tab', () => {
-    render(<ChromeBody />);
+  it('shows the selected agent on the Agents tab', async () => {
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('main-content')).toBeTruthy();
     expect(screen.queryByTestId('start-page')).toBeNull();
   });
 
-  it('shows the start page when the project header is selected', () => {
-    useChromeStore.setState({ projectScopeId: 'p1' });
-    render(<ChromeBody />);
+  it('shows the start page when the project header is selected', async () => {
+    await act(async () => { useChromeStore.setState({ projectScopeId: 'p1' }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('start-page').textContent).toBe('p1');
   });
 
-  it('leaves the start page for any agent that becomes active (a spawn, a notification, the palette)', () => {
-    useChromeStore.setState({ projectScopeId: 'p1' });
-    useAgentStore.setState({ activeAgentId: null });
-    render(<ChromeBody />);
+  it('leaves the start page for any agent that becomes active (a spawn, a notification, the palette)', async () => {
+    await act(async () => { useChromeStore.setState({ projectScopeId: 'p1' }); });
+    await act(async () => { useAgentStore.setState({ activeAgentId: null }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('start-page')).toBeTruthy();
     // A failed quick-agent spawn adds and selects the errored agent.
     act(() => useAgentStore.setState((s) => ({
@@ -249,45 +249,52 @@ describe('ChromeBody', () => {
     expect(screen.getByTestId('main-content')).toBeTruthy();
   });
 
-  it('shows the start page for a project with no agent selected', () => {
-    useAgentStore.setState({ activeAgentId: null });
-    render(<ChromeBody />);
+  it('shows the start page for a project with no agent selected', async () => {
+    await act(async () => { useAgentStore.setState({ activeAgentId: null }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('start-page')).toBeTruthy();
   });
 
-  it('shows an open finished quick agent rather than the start page', () => {
-    useChromeStore.setState({ projectScopeId: 'p1' });
-    useQuickAgentStore.setState({ selectedCompletedId: 'q1' });
-    render(<ChromeBody />);
+  it('shows an open finished quick agent rather than the start page', async () => {
+    await act(async () => { useChromeStore.setState({ projectScopeId: 'p1' }); });
+    await act(async () => { useQuickAgentStore.setState({ selectedCompletedId: 'q1' }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('main-content')).toBeTruthy();
   });
 
-  it('shows the tab content on other tabs, even with the project as scope', () => {
-    useChromeStore.setState({ projectScopeId: 'p1' });
-    useUIStore.setState({ explorerTab: 'plugin:terminal' });
-    render(<ChromeBody />);
+  it('shows the tab content on other tabs, even with the project as scope', async () => {
+    await act(async () => { useChromeStore.setState({ projectScopeId: 'p1' }); });
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:terminal' }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('main-content')).toBeTruthy();
   });
 
-  it('shows nothing until the project list has loaded', () => {
-    useProjectStore.setState({ projects: [], projectsLoaded: false, activeProjectId: null });
-    render(<ChromeBody />);
+  it('shows nothing until the project list has loaded', async () => {
+    await act(async () => { useProjectStore.setState({ projects: [], projectsLoaded: false, activeProjectId: null }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.queryByTestId('first-run')).toBeNull();
   });
 
-  it('shows first run with no projects', () => {
-    useProjectStore.setState({ projects: [], activeProjectId: null });
-    useAgentStore.setState({ agents: {}, activeAgentId: null });
-    render(<ChromeBody />);
+  it('shows first run with no projects', async () => {
+    await act(async () => { useProjectStore.setState({ projects: [], activeProjectId: null }); });
+    await act(async () => { useAgentStore.setState({ agents: {}, activeAgentId: null }); });
+    await renderSettled(<ChromeBody />);
     expect(screen.getByTestId('first-run')).toBeTruthy();
   });
 
-  it('follows the active project to its host', () => {
-    useUIStore.setState({ activeHostId: 's1' });
-    render(<ChromeBody />);
+  it('follows the active project to its host', async () => {
+    await act(async () => { useUIStore.setState({ activeHostId: 's1' }); });
+    await renderSettled(<ChromeBody />);
     // A palette or notification click opened the local project p1.
     expect(useUIStore.getState().activeHostId).toBeNull();
     act(() => useProjectStore.setState({ activeProjectId: 'remote||s1||site' }));
     expect(useUIStore.getState().activeHostId).toBe('s1');
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

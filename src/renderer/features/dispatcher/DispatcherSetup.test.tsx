@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 
 vi.mock('../agents/chat/AgentRuntimePane', () => ({
   AgentRuntimePane: ({ agent }: { agent: { id: string } }) => <div data-testid="runtime-pane">{agent.id}</div>,
@@ -62,55 +62,57 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+
+  cleanup();
   Object.assign(d, original);
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
   useDispatcherStore.setState({ setupOpen: false });
 });
 
-function renderSetup(state = makeState(), props: { reopened?: boolean } = {}) {
+async function renderSetup(state = makeState(), props: { reopened?: boolean } = {}) {
   useDispatcherStore.getState().setState(state);
   const onClose = vi.fn();
-  render(<DispatcherSetup state={state} onClose={onClose} {...props} />);
+  await renderSettled(<DispatcherSetup state={state} onClose={onClose} {...props} />);
   return { onClose };
 }
 
 const next = () => fireEvent.click(screen.getByTestId('dispatcher-setup-next'));
 
 describe('DispatcherSetup: Name and look', () => {
-  it('is prefilled, and the preview follows the name and color', () => {
-    renderSetup();
+  it('is prefilled, and the preview follows the name and color', async () => {
+    await renderSetup();
     expect(screen.getByRole('heading', { name: 'Name and look' })).toBeTruthy();
     expect(screen.getByTestId('dispatcher-setup-progress').textContent).toBe('Step 1 of 3');
     const name = screen.getByTestId('dispatcher-setup-name') as HTMLInputElement;
     expect(name.value).toBe('Dispatcher');
-    fireEvent.change(name, { target: { value: 'Rosie' } });
+    await act(async () => { fireEvent.change(name, { target: { value: 'Rosie' } }); });
     expect(screen.getByTestId('dispatcher-setup-preview-name').textContent).toBe('Rosie');
-    fireEvent.click(screen.getByTestId('dispatcher-setup-color-rose'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-color-rose')); });
     expect(screen.getByTestId('dispatcher-setup-color-rose').getAttribute('aria-checked')).toBe('true');
     expect(useSetupDraftStore.getState().draft).toMatchObject({ name: 'Rosie', color: 'rose' });
   });
 
-  it('needs a name before going on', () => {
-    renderSetup();
-    fireEvent.change(screen.getByTestId('dispatcher-setup-name'), { target: { value: '   ' } });
+  it('needs a name before going on', async () => {
+    await renderSetup();
+    await act(async () => { fireEvent.change(screen.getByTestId('dispatcher-setup-name'), { target: { value: '   ' } }); });
     expect((screen.getByTestId('dispatcher-setup-next') as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('Give it a name.')).toBeTruthy();
   });
 
-  it('says nothing about remembering for a new install', () => {
-    renderSetup();
+  it('says nothing about remembering for a new install', async () => {
+    await renderSetup();
     expect(screen.queryByTestId('dispatcher-setup-upgrade-note')).toBeNull();
   });
 });
 
 describe('DispatcherSetup: Behavior and Runs on', () => {
   it('picks a level and a provider, checking Auto for the provider being picked', async () => {
-    renderSetup();
+    await renderSetup();
     next();
     expect(screen.getByRole('heading', { name: 'Behavior' })).toBeTruthy();
     await waitFor(() => expect(d.checkBehavior).toHaveBeenCalledWith('claude-code', 'standard'));
-    fireEvent.click(screen.getByTestId('dispatcher-setup-behavior-thorough'));
-    fireEvent.change(screen.getByTestId('dispatcher-setup-provider'), { target: { value: 'codex-cli' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-behavior-thorough')); });
+    await act(async () => { fireEvent.change(screen.getByTestId('dispatcher-setup-provider'), { target: { value: 'codex-cli' } }); });
     await waitFor(() => expect(d.checkBehavior).toHaveBeenLastCalledWith('codex-cli', 'thorough'));
     expect(screen.getByText(/starts a fresh session on the new CLI/)).toBeTruthy();
     expect(screen.getByTestId('dispatcher-setup-preview').textContent).toContain('Thorough on Codex CLI');
@@ -121,9 +123,9 @@ describe('DispatcherSetup: Behavior and Runs on', () => {
 
   it('offers Set up Auto when the provider has a mapping with nothing for the level, which opens Settings > Smart routing', async () => {
     d.checkBehavior = vi.fn(async () => ({ ready: false as const, code: 'no_valid_mapping' as const }));
-    renderSetup();
+    await renderSetup();
     next();
-    fireEvent.click(await screen.findByTestId('dispatcher-setup-auto-button'));
+    await clickWhenReady(screen.findByTestId('dispatcher-setup-auto-button'));
     expect(useUIStore.getState()).toMatchObject({ explorerTab: 'settings', settingsSubPage: 'smart-selection', dispatcherOpen: false });
     // Coming back carries on where the user was.
     expect(useSetupDraftStore.getState().step).toBe('behavior');
@@ -131,7 +133,7 @@ describe('DispatcherSetup: Behavior and Runs on', () => {
 
   it('explains a provider without Auto, with no button', async () => {
     d.checkBehavior = vi.fn(async () => ({ ready: false as const, code: 'auto_not_supported' as const }));
-    renderSetup();
+    await renderSetup();
     next();
     expect(await screen.findByText(/Smart routing doesn’t support Claude Code yet/)).toBeTruthy();
     expect(screen.queryByTestId('dispatcher-setup-auto-button')).toBeNull();
@@ -140,14 +142,14 @@ describe('DispatcherSetup: Behavior and Runs on', () => {
 
 describe('DispatcherSetup: models chosen by hand (#3191)', () => {
   it('says finishing setup lets Behavior choose the models again', async () => {
-    renderSetup(makeState({ models: { byHand: true, chat: null, work: null } }));
+    await renderSetup(makeState({ models: { byHand: true, chat: null, work: null } }));
     next();
     expect(screen.getByTestId('dispatcher-setup-models-by-hand').textContent).toBe('You chose its models yourself. Finishing setup lets Behavior choose them again. Your picks stay in Settings for next time.');
     await waitFor(() => expect(d.checkBehavior).toHaveBeenCalled());
   });
 
   it('says nothing about it while Behavior chooses them', async () => {
-    renderSetup();
+    await renderSetup();
     next();
     expect(screen.queryByTestId('dispatcher-setup-models-by-hand')).toBeNull();
     await waitFor(() => expect(d.checkBehavior).toHaveBeenCalled());
@@ -157,20 +159,20 @@ describe('DispatcherSetup: models chosen by hand (#3191)', () => {
 describe('DispatcherSetup: Personality', () => {
   const toPersonality = () => { next(); next(); };
 
-  it('fills the text from a preset, keeps it editable, and an edit becomes Custom', () => {
-    renderSetup();
+  it('fills the text from a preset, keeps it editable, and an edit becomes Custom', async () => {
+    await renderSetup();
     toPersonality();
     const text = screen.getByTestId('dispatcher-setup-personality-text') as HTMLTextAreaElement;
     expect(text.value).toBe(PERSONALITY_PRESET_TEXT.concise);
     expect(screen.getByTestId('dispatcher-setup-example').textContent).toBe(PERSONALITY_PRESET_EXAMPLES.concise);
-    fireEvent.click(screen.getByTestId('dispatcher-setup-preset-friendly'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-preset-friendly')); });
     expect(text.value).toBe(PERSONALITY_PRESET_TEXT.friendly);
-    fireEvent.change(text, { target: { value: 'Talk like a pirate.' } });
+    await act(async () => { fireEvent.change(text, { target: { value: 'Talk like a pirate.' } }); });
     expect(screen.getByTestId('dispatcher-setup-preset-custom').getAttribute('aria-checked')).toBe('true');
     expect(screen.getByTestId('dispatcher-setup-example').textContent).toBe('Try it out to hear how it sounds.');
     // Custom keeps what was written.
-    fireEvent.click(screen.getByTestId('dispatcher-setup-preset-detailed'));
-    fireEvent.click(screen.getByTestId('dispatcher-setup-preset-custom'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-preset-detailed')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-preset-custom')); });
     expect(text.value).toBe(PERSONALITY_PRESET_TEXT.detailed);
   });
 
@@ -181,10 +183,10 @@ describe('DispatcherSetup: Personality', () => {
     const ptySpies = Object.keys(window.clubhouse.pty ?? {})
       .filter((name) => typeof (window.clubhouse.pty as Record<string, unknown>)[name] === 'function')
       .map((name) => vi.spyOn(window.clubhouse.pty as Record<string, () => unknown>, name));
-    renderSetup();
-    fireEvent.change(screen.getByTestId('dispatcher-setup-name'), { target: { value: 'Rosie' } });
+    await renderSetup();
+    await act(async () => { fireEvent.change(screen.getByTestId('dispatcher-setup-name'), { target: { value: 'Rosie' } }); });
     toPersonality();
-    fireEvent.click(screen.getByTestId('dispatcher-setup-preset-friendly'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-preset-friendly')); });
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-try')); });
     expect(d.tryPersonality).toHaveBeenCalledWith({
       name: 'Rosie', provider: 'claude-code', behavior: 'standard', personality: { preset: 'friendly', text: PERSONALITY_PRESET_TEXT.friendly },
@@ -194,27 +196,27 @@ describe('DispatcherSetup: Personality', () => {
     for (const spy of [...agentSpies, ...ptySpies]) expect(spy).not.toHaveBeenCalled();
     expect(d.completeSetup).not.toHaveBeenCalled();
     // A change after trying goes back to the example until it is tried again.
-    fireEvent.click(screen.getByTestId('dispatcher-setup-preset-concise'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-preset-concise')); });
     expect(screen.queryByTestId('dispatcher-setup-reply')).toBeNull();
   });
 
   it('shows why there is no reply', async () => {
     d.tryPersonality = vi.fn(async () => ({ ok: false as const, error: 'Couldn’t get a reply. It took too long.' }));
-    renderSetup();
+    await renderSetup();
     toPersonality();
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-try')); });
     expect(screen.getByTestId('dispatcher-setup-reply-error').textContent).toBe('Couldn’t get a reply. It took too long.');
   });
 
   it('Finish saves everything in one go and closes', async () => {
-    const { onClose } = renderSetup();
-    fireEvent.change(screen.getByTestId('dispatcher-setup-name'), { target: { value: ' Rosie ' } });
-    fireEvent.click(screen.getByTestId('dispatcher-setup-color-rose'));
+    const { onClose } = await renderSetup();
+    await act(async () => { fireEvent.change(screen.getByTestId('dispatcher-setup-name'), { target: { value: ' Rosie ' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-color-rose')); });
     next();
-    fireEvent.click(screen.getByTestId('dispatcher-setup-behavior-light'));
-    fireEvent.change(screen.getByTestId('dispatcher-setup-provider'), { target: { value: 'codex-cli' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-behavior-light')); });
+    await act(async () => { fireEvent.change(screen.getByTestId('dispatcher-setup-provider'), { target: { value: 'codex-cli' } }); });
     next();
-    fireEvent.click(screen.getByTestId('dispatcher-setup-preset-detailed'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-preset-detailed')); });
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-finish')); });
     expect(d.completeSetup).toHaveBeenCalledWith({
       name: 'Rosie', color: 'rose', provider: 'codex-cli', behavior: 'light', personality: { preset: 'detailed', text: PERSONALITY_PRESET_TEXT.detailed },
@@ -226,7 +228,7 @@ describe('DispatcherSetup: Personality', () => {
 
   it('keeps setup open with the reason when saving fails', async () => {
     d.completeSetup = vi.fn(async () => { throw new Error('disk full'); });
-    const { onClose } = renderSetup();
+    const { onClose } = await renderSetup();
     toPersonality();
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-finish')); });
     expect(screen.getByTestId('dispatcher-setup-error').textContent).toContain('disk full');
@@ -236,8 +238,8 @@ describe('DispatcherSetup: Personality', () => {
 
 describe('Set up later', () => {
   it('keeps the defaults and saves nothing else', async () => {
-    const { onClose } = renderSetup();
-    fireEvent.change(screen.getByTestId('dispatcher-setup-name'), { target: { value: 'Not saved' } });
+    const { onClose } = await renderSetup();
+    await act(async () => { fireEvent.change(screen.getByTestId('dispatcher-setup-name'), { target: { value: 'Not saved' } }); });
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-later')); });
     expect(d.setSetupStatus).toHaveBeenCalledWith('later');
     expect(d.completeSetup).not.toHaveBeenCalled();
@@ -250,7 +252,7 @@ describe('Set up later', () => {
   });
 
   it('is Cancel when setup was opened again, which saves nothing', async () => {
-    const { onClose } = renderSetup(makeState({ setup: { status: 'later', upgrade: false } }), { reopened: true });
+    const { onClose } = await renderSetup(makeState({ setup: { status: 'later', upgrade: false } }), { reopened: true });
     expect(screen.getByTestId('dispatcher-setup-later').textContent).toBe('Cancel');
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-later')); });
     expect(d.setSetupStatus).not.toHaveBeenCalled();
@@ -259,22 +261,22 @@ describe('Set up later', () => {
 });
 
 describe('DispatcherView and setup', () => {
-  it('shows setup the first time instead of the chat', () => {
-    useDispatcherStore.getState().setState(makeState());
-    render(<DispatcherView />);
+  it('shows setup the first time instead of the chat', async () => {
+    await act(async () => { useDispatcherStore.getState().setState(makeState()); });
+    await renderSettled(<DispatcherView />);
     expect(screen.getByTestId('dispatcher-setup')).toBeTruthy();
     expect(screen.queryByTestId('sleeping-agent')).toBeNull();
   });
 
-  it('shows setup before the running chat, where the intro (#3048) lives, and the chat once setup is done', () => {
-    useAgentStore.setState({ agents: { disp: chatAgent({ status: 'running' }) } });
-    useDispatcherStore.getState().setState(makeState());
-    const { unmount } = render(<DispatcherView />);
+  it('shows setup before the running chat, where the intro (#3048) lives, and the chat once setup is done', async () => {
+    await act(async () => { useAgentStore.setState({ agents: { disp: chatAgent({ status: 'running' }) } }); });
+    await act(async () => { useDispatcherStore.getState().setState(makeState()); });
+    const { unmount } = await renderSettled(<DispatcherView />);
     expect(screen.getByTestId('dispatcher-setup')).toBeTruthy();
     expect(screen.queryByTestId('runtime-pane')).toBeNull();
     unmount();
-    useDispatcherStore.getState().setState(makeState({ setup: { status: 'done', upgrade: false } }));
-    render(<DispatcherView />);
+    await act(async () => { useDispatcherStore.getState().setState(makeState({ setup: { status: 'done', upgrade: false } })); });
+    await renderSettled(<DispatcherView />);
     expect(screen.queryByTestId('dispatcher-setup')).toBeNull();
     expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
   });
@@ -286,9 +288,9 @@ describe('DispatcherView and setup', () => {
       setup: { status: 'pending', upgrade: true },
     });
     d.setSetupStatus = vi.fn(async () => ({ ...upgrade, setup: { status: 'later' as const, upgrade: true } }));
-    useDispatcherStore.getState().setState(upgrade);
-    useAgentStore.setState({ agents: { disp: chatAgent({ name: 'Rosie', color: 'rose' }) } });
-    const { unmount } = render(<DispatcherView />);
+    await act(async () => { useDispatcherStore.getState().setState(upgrade); });
+    await act(async () => { useAgentStore.setState({ agents: { disp: chatAgent({ name: 'Rosie', color: 'rose' }) } }); });
+    const { unmount } = await renderSettled(<DispatcherView />);
     expect(screen.getByTestId('dispatcher-setup-upgrade-note').textContent).toBe('Rosie now remembers what you decide and who is doing what.');
     expect((screen.getByTestId('dispatcher-setup-name') as HTMLInputElement).value).toBe('Rosie');
     next();
@@ -297,16 +299,16 @@ describe('DispatcherView and setup', () => {
     // Once: the chat is back, and setup doesn't come back by itself after a restart of the view.
     expect(screen.queryByTestId('dispatcher-setup')).toBeNull();
     unmount();
-    render(<DispatcherView />);
+    await renderSettled(<DispatcherView />);
     expect(screen.queryByTestId('dispatcher-setup')).toBeNull();
     expect(screen.getByTestId('sleeping-agent')).toBeTruthy();
   });
 
   it('after Set up later, offers setup again from the chat, and Hide puts the offer away', async () => {
-    useDispatcherStore.getState().setState(makeState({ setup: { status: 'later', upgrade: false } }));
-    render(<DispatcherView />);
+    await act(async () => { useDispatcherStore.getState().setState(makeState({ setup: { status: 'later', upgrade: false } })); });
+    await renderSettled(<DispatcherView />);
     expect(screen.getByTestId('dispatcher-setup-offer').textContent).toContain('Dispatcher is using the default');
-    fireEvent.click(screen.getByTestId('dispatcher-setup-offer-open'));
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-offer-open')); });
     expect(screen.getByTestId('dispatcher-setup')).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-setup-later')); });
     expect(screen.getByTestId('dispatcher-setup-offer')).toBeTruthy();
@@ -315,13 +317,25 @@ describe('DispatcherView and setup', () => {
     expect(screen.queryByTestId('dispatcher-setup-offer')).toBeNull();
   });
 
-  it('opens setup again from its menu once it is done', () => {
-    useDispatcherStore.getState().setState(makeState({ setup: { status: 'done', upgrade: false } }));
-    render(<DispatcherView />);
+  it('opens setup again from its menu once it is done', async () => {
+    await act(async () => { useDispatcherStore.getState().setState(makeState({ setup: { status: 'done', upgrade: false } })); });
+    await renderSettled(<DispatcherView />);
     expect(screen.queryByTestId('dispatcher-setup-offer')).toBeNull();
-    fireEvent.click(screen.getByTestId('sleeping-more'));
-    fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-dispatcher-setup'));
+    await act(async () => { fireEvent.click(screen.getByTestId('sleeping-more')); });
+    await act(async () => { fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-dispatcher-setup')); });
     expect(screen.getByTestId('dispatcher-setup')).toBeTruthy();
     expect(screen.getByTestId('dispatcher-setup-later').textContent).toBe('Cancel');
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
+
+async function clickWhenReady(target: Promise<HTMLElement>) {
+  const element = await target;
+  await act(async () => { fireEvent.click(element); });
+}

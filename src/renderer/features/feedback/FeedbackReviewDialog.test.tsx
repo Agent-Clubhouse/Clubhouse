@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetFeedbackStore, useFeedbackStore } from '../../stores/feedbackStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -25,13 +25,13 @@ beforeEach(() => {
   useUIStore.setState({ explorerTab: 'agents' });
   setFeedback(true);
 });
-afterEach(() => resetFeedbackStore());
+afterEach(() => { cleanup(); resetFeedbackStore(); });
 
 describe('after a save whose earlier try had an unknown outcome', () => {
   it('says both may be delivered', async () => {
-    useFeedbackStore.setState({ draft: DRAFT });
+    await act(async () => { useFeedbackStore.setState({ draft: DRAFT }); });
     send.mockResolvedValueOnce({ id: 'rep-2', status: 'saved-local', earlierMayDeliver: true });
-    render(<FeedbackDialogHost />);
+    await renderSettled(<FeedbackDialogHost />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     const text = screen.getByTestId('feedback-both-may-deliver').textContent ?? '';
     expect(text).toMatch(/may get both reports/);
@@ -39,8 +39,8 @@ describe('after a save whose earlier try had an unknown outcome', () => {
   });
 
   it('says nothing about it otherwise', async () => {
-    useFeedbackStore.setState({ draft: DRAFT });
-    render(<FeedbackDialogHost />);
+    await act(async () => { useFeedbackStore.setState({ draft: DRAFT }); });
+    await renderSettled(<FeedbackDialogHost />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(screen.getByTestId('feedback-sent-state')).toBeTruthy();
     expect(screen.queryByTestId('feedback-both-may-deliver')).toBeNull();
@@ -55,10 +55,10 @@ describe('after an enrollment change', () => {
   const OLD = { ...DRAFT, correlation: { ...NEXT.correlation, traceCount: 2 } };
 
   it('keeps the note and image, shows the new summary and waits for a new Send', async () => {
-    useFeedbackStore.setState({ draft: OLD });
+    await act(async () => { useFeedbackStore.setState({ draft: OLD }); });
     send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: NEXT });
-    render(<FeedbackDialogHost />);
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } });
+    await renderSettled(<FeedbackDialogHost />);
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
 
     expect(send).toHaveBeenCalledTimes(1);
@@ -89,11 +89,11 @@ describe('after an enrollment change', () => {
       ['both', false, false],
       ['neither', true, true],
     ])('%s: choices survive the reopen and reach the new Send', async (_name, includeDiagnostics, includeCorrelation) => {
-      useFeedbackStore.setState({ draft: { ...OLD, diagnostics } });
+      await act(async () => { useFeedbackStore.setState({ draft: { ...OLD, diagnostics } }); });
       send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: { ...NEXT, diagnostics } });
-      render(<FeedbackDialogHost />);
-      if (!includeDiagnostics) fireEvent.click(lines());
-      if (!includeCorrelation) fireEvent.click(tracing());
+      await renderSettled(<FeedbackDialogHost />);
+      if (!includeDiagnostics) await act(async () => { fireEvent.click(lines()); });
+      if (!includeCorrelation) await act(async () => { fireEvent.click(tracing()); });
       await tapSend();
       expect(screen.getByTestId('feedback-reopened')).toBeTruthy();
       expect(lines().checked).toBe(includeDiagnostics);
@@ -105,10 +105,10 @@ describe('after an enrollment change', () => {
 
     it('stays off through a second reopen', async () => {
       const THIRD = { ...NEXT, draftId: '2d7e8c4a-3b5f-4e0a-9c9d-4f6a8b0c2e3a', diagnostics };
-      useFeedbackStore.setState({ draft: { ...OLD, diagnostics } });
+      await act(async () => { useFeedbackStore.setState({ draft: { ...OLD, diagnostics } }); });
       send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: { ...NEXT, diagnostics } }).mockResolvedValueOnce({ status: 'enrollment-changed', draft: THIRD });
-      render(<FeedbackDialogHost />);
-      fireEvent.click(lines());
+      await renderSettled(<FeedbackDialogHost />);
+      await act(async () => { fireEvent.click(lines()); });
       await tapSend();
       await tapSend();
       expect(useFeedbackStore.getState().draft?.draftId).toBe(THIRD.draftId);
@@ -118,10 +118,10 @@ describe('after an enrollment change', () => {
     it('stays off when the box was hidden on the way: the first draft had it, the next has nothing to show', async () => {
       const { correlation: _none, ...noTracing } = NEXT;
       const THIRD = { ...NEXT, draftId: '2d7e8c4a-3b5f-4e0a-9c9d-4f6a8b0c2e3a' };
-      useFeedbackStore.setState({ draft: OLD });
+      await act(async () => { useFeedbackStore.setState({ draft: OLD }); });
       send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: noTracing }).mockResolvedValueOnce({ status: 'enrollment-changed', draft: THIRD });
-      render(<FeedbackDialogHost />);
-      fireEvent.click(tracing());
+      await renderSettled(<FeedbackDialogHost />);
+      await act(async () => { fireEvent.click(tracing()); });
       await tapSend();
       expect(screen.queryByRole('checkbox', { name: /Include tracing references/ })).toBeNull();
       await tapSend();
@@ -130,14 +130,14 @@ describe('after an enrollment change', () => {
   });
 
   describe('a reopened draft\'s image', () => {
-    const reviewReopened = () => {
+    const reviewReopened = async () => {
       useFeedbackStore.setState({ draft: NEXT, reopened: { notes: 'my note', includeCorrelation: true, includeDiagnostics: true } });
-      render(<FeedbackDialogHost />);
+      await renderSettled(<FeedbackDialogHost />);
     };
 
     it('goes back with every Send as its own bytes when there are no marks', async () => {
       send.mockRejectedValueOnce(new Error('Local feedback storage is full'));
-      reviewReopened();
+      (await reviewReopened());
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
       expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ draftId: NEXT.draftId, includeScreenshot: true, shotId: 's0', annotatedPng: 'bmV3' }));
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
@@ -146,7 +146,7 @@ describe('after an enrollment change', () => {
     });
 
     it('isn\'t brought along when the Send leaves it out', async () => {
-      reviewReopened();
+      (await reviewReopened());
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
       expect(send.mock.lastCall![0]).toMatchObject({ includeScreenshot: false, shotId: 's0', noEdits: true });
       expect(send.mock.lastCall![0]).not.toHaveProperty('annotatedPng');
@@ -158,10 +158,10 @@ describe('after an enrollment change', () => {
     const NO_IMAGE = { draftId: NEXT.draftId, preview: null, shots: [] };
 
     it('says the new report lost its screenshot, and doesn\'t claim to have an image', async () => {
-      useFeedbackStore.setState({ draft: OLD });
+      await act(async () => { useFeedbackStore.setState({ draft: OLD }); });
       send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: NO_IMAGE });
-      render(<FeedbackDialogHost />);
-      fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } });
+      await renderSettled(<FeedbackDialogHost />);
+      await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } }); });
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
       expect(screen.getByTestId('feedback-lost-screenshot').textContent).toMatch(LOST);
       expect(screen.getByTestId('feedback-reopened').textContent).toMatch(/with your note\./);
@@ -171,10 +171,10 @@ describe('after an enrollment change', () => {
 
     it('keeps saying so through a second reopen', async () => {
       const THIRD = { ...NO_IMAGE, draftId: '2d7e8c4a-3b5f-4e0a-9c9d-4f6a8b0c2e3a' };
-      useFeedbackStore.setState({ draft: OLD });
+      await act(async () => { useFeedbackStore.setState({ draft: OLD }); });
       send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: NO_IMAGE }).mockResolvedValueOnce({ status: 'enrollment-changed', draft: THIRD });
-      render(<FeedbackDialogHost />);
-      fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } });
+      await renderSettled(<FeedbackDialogHost />);
+      await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } }); });
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
       expect(useFeedbackStore.getState().draft?.draftId).toBe(THIRD.draftId);
@@ -182,10 +182,10 @@ describe('after an enrollment change', () => {
     });
 
     it('a report that never had an image doesn\'t say it lost one', async () => {
-      useFeedbackStore.setState({ draft: { draftId: DRAFT.draftId, preview: null, shots: [] } });
+      await act(async () => { useFeedbackStore.setState({ draft: { draftId: DRAFT.draftId, preview: null, shots: [] } }); });
       send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: NO_IMAGE });
-      render(<FeedbackDialogHost />);
-      fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } });
+      await renderSettled(<FeedbackDialogHost />);
+      await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } }); });
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
       expect(screen.queryByTestId('feedback-lost-screenshot')).toBeNull();
       expect(screen.getByText('This report has no screenshot.')).toBeTruthy();
@@ -194,10 +194,10 @@ describe('after an enrollment change', () => {
   });
 
   it('a later capture starts empty', async () => {
-    useFeedbackStore.setState({ draft: OLD });
+    await act(async () => { useFeedbackStore.setState({ draft: OLD }); });
     send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: NEXT });
-    render(<FeedbackDialogHost />);
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } });
+    await renderSettled(<FeedbackDialogHost />);
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'my note' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     act(() => { useFeedbackStore.getState().closeDraft(); });
     act(() => { useFeedbackStore.getState().openDraft(DRAFT); });
@@ -208,11 +208,11 @@ describe('after an enrollment change', () => {
 
 describe('FeedbackReviewDialog', () => {
   it('reviews the opening correlation summary and lets the user remove it', async () => {
-    render(<FeedbackReviewDialog draft={{ ...DRAFT, correlation: { scope: 'incident', capturedAt: '2026-10-24T00:00:00.000Z', traceCount: 2, hostCount: 1, phoneCount: 1, connectionCount: 1 } }} onClose={() => {}} />);
+    await renderSettled(<FeedbackReviewDialog draft={{ ...DRAFT, correlation: { scope: 'incident', capturedAt: '2026-10-24T00:00:00.000Z', traceCount: 2, hostCount: 1, phoneCount: 1, connectionCount: 1 } }} onClose={() => {}} />);
     const choice = screen.getByRole('checkbox', { name: /Include tracing references/ });
     expect((choice as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText(/2 trace\/span references/)).toBeTruthy();
-    fireEvent.click(choice);
+    await act(async () => { fireEvent.click(choice); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ includeCorrelation: false }));
   });
@@ -223,7 +223,7 @@ describe('FeedbackReviewDialog', () => {
 
     it('shows every line, the 30-day retention and the chance of loss, and includes them by default', async () => {
       send.mockResolvedValue({ id: 'rep-1', status: 'saved-local', diagnostics: { status: 'queued', lines: 1 } });
-      render(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: available }} onClose={() => {}} />);
+      await renderSettled(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: available }} onClose={() => {}} />);
       const box = screen.getByTestId('feedback-diagnostics');
       expect(box.textContent).toMatch(/kept for 30 days, even if the report is deleted/);
       expect(box.textContent).toMatch(/can be lost if Clubhouse quits/);
@@ -238,7 +238,7 @@ describe('FeedbackReviewDialog', () => {
 
     it('says they go with the report when the report carries them', async () => {
       send.mockResolvedValue({ id: 'rep-1', status: 'saved-local', diagnostics: { status: 'attached', lines: 1 } });
-      render(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: available, diagnosticsInReport: true }} onClose={() => {}} />);
+      await renderSettled(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: available, diagnosticsInReport: true }} onClose={() => {}} />);
       const box = screen.getByTestId('feedback-diagnostics');
       expect(box.textContent).toMatch(/saved and sent with this report/);
       expect(box.textContent).not.toMatch(/sent separately|kept for 30 days|can be lost/);
@@ -249,7 +249,7 @@ describe('FeedbackReviewDialog', () => {
     it('shows an unavailable report as an error, never as saved, and keeps the review', async () => {
       send.mockRejectedValueOnce(new Error('Feedback needs an enrollment'));
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: available, diagnosticsInReport: true }} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: available, diagnosticsInReport: true }} onClose={onClose} />);
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
       expect(screen.getByRole('alert').textContent).toBe('Feedback needs an enrollment');
       expect(screen.queryByText(/Saved\.|Received\./)).toBeNull();
@@ -262,8 +262,8 @@ describe('FeedbackReviewDialog', () => {
 
     it('lets the reporter leave them out, and says so', async () => {
       send.mockResolvedValue({ id: 'rep-1', status: 'saved-local', diagnostics: { status: 'left_out', reason: 'reporter' } });
-      render(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: available }} onClose={() => {}} />);
-      fireEvent.click(screen.getByRole('checkbox', { name: /Include recent diagnostics/ }));
+      await renderSettled(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: available }} onClose={() => {}} />);
+      await act(async () => { fireEvent.click(screen.getByRole('checkbox', { name: /Include recent diagnostics/ })); });
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
       expect(send).toHaveBeenCalledWith(expect.objectContaining({ includeDiagnostics: false }));
       expect(screen.getByTestId('feedback-diagnostics-outcome').textContent).toBe('Diagnostics left out.');
@@ -273,7 +273,7 @@ describe('FeedbackReviewDialog', () => {
       ['no_lines', /No recent diagnostics/],
       ['collection_failed', /could not be read/],
     ] as const)('says why there are none (%s), with nothing to toggle', async (reason, text) => {
-      render(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: { status: 'none', reason, ...window, lines: [], bytes: 0, dropped: 0 } }} onClose={() => {}} />);
+      await renderSettled(<FeedbackReviewDialog draft={{ ...DRAFT, diagnostics: { status: 'none', reason, ...window, lines: [], bytes: 0, dropped: 0 } }} onClose={() => {}} />);
       expect(screen.getByTestId('feedback-diagnostics-none').textContent).toMatch(text);
       expect(screen.queryByRole('checkbox', { name: /Include recent diagnostics/ })).toBeNull();
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
@@ -283,9 +283,9 @@ describe('FeedbackReviewDialog', () => {
 
   it('shows the screenshot and sends it with notes and the scene', async () => {
     const onClose = vi.fn();
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
     expect(screen.getByTestId('feedback-preview').getAttribute('src')).toBe(DRAFT.preview);
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'The agent list froze' } });
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'The agent list froze' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(send).toHaveBeenCalledWith({ draftId: DRAFT.draftId, notes: 'The agent list froze', includeScreenshot: true, scene: 'agents' });
     expect(screen.getByTestId('feedback-sent-state').textContent).toMatch(/^Saved\./);
@@ -296,7 +296,7 @@ describe('FeedbackReviewDialog', () => {
     const WAITING = /^Saved\. It's queued on this computer and waits until Clubhouse is connected again\.$/;
     const savedWith = async (status: FeedbackStatus | null) => {
       setFeedback(true, status);
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
       return screen.getByTestId('feedback-sent-state').textContent;
     };
@@ -350,14 +350,14 @@ describe('FeedbackReviewDialog', () => {
 
   it('shows a send failure without the prefix Electron adds across IPC', async () => {
     send.mockRejectedValueOnce(new Error("Error invoking remote method 'feedback:send': Error: Feedback needs an enrollment"));
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(screen.getByRole('alert').textContent).toBe('Feedback needs an enrollment');
     expect(screen.queryByTestId('feedback-sent-state')).toBeNull();
   });
 
   it('switches from Saved to Received when the server acknowledges the report', async () => {
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(screen.getByTestId('feedback-sent-state').textContent).toMatch(/^Saved/);
     act(() => { useFeedbackStore.setState({ status: feedbackStatus({ received: ['rep-1'] }) }); });
@@ -365,34 +365,34 @@ describe('FeedbackReviewDialog', () => {
   });
 
   it('sends without the screenshot only with a note', async () => {
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
     const textOnly = screen.getByRole('button', { name: 'Send without screenshot' });
     expect(textOnly.hasAttribute('disabled')).toBe(true);
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture please' } });
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture please' } }); });
     await act(async () => { fireEvent.click(textOnly); });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ includeScreenshot: false, notes: 'no picture please' }));
   });
 
   it('without a screenshot, Send needs a note and goes text-only', async () => {
-    render(<FeedbackReviewDialog draft={{ ...DRAFT, preview: null }} onClose={() => {}} />);
+    await renderSettled(<FeedbackReviewDialog draft={{ ...DRAFT, preview: null }} onClose={() => {}} />);
     expect(screen.queryByTestId('feedback-preview')).toBeNull();
     expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true);
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'hi' } });
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'hi' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ includeScreenshot: false }));
   });
 
-  it('Cancel drops the draft and closes', () => {
+  it('Cancel drops the draft and closes', async () => {
     const onClose = vi.fn();
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); });
     expect(cancel).toHaveBeenCalledWith(DRAFT.draftId);
     expect(onClose).toHaveBeenCalled();
   });
 
   it('keeps the review open with the error when saving fails', async () => {
     send.mockRejectedValueOnce(new Error('Local feedback storage is full'));
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={() => {}} />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(screen.getByRole('alert').textContent).toBe('Local feedback storage is full');
     expect(screen.getByTestId('feedback-preview')).toBeTruthy();
@@ -407,55 +407,55 @@ describe('FeedbackReviewDialog drawing (#2099)', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), arc: vi.fn(), fill: vi.fn() } as never);
     vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-  function drawOnce() {
+  async function drawOnce() {
     const img = screen.getByTestId('feedback-preview');
     Object.defineProperty(img, 'naturalWidth', { value: 200, configurable: true });
     Object.defineProperty(img, 'naturalHeight', { value: 200, configurable: true });
-    fireEvent.load(img);
+    await act(async () => { fireEvent.load(img); });
     const canvas = screen.getByTestId('feedback-ink-canvas');
-    fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 10, clientY: 10 });
-    fireEvent.pointerUp(canvas, { pointerId: 1 });
+    await act(async () => { fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 10, clientY: 10 }); });
+    await act(async () => { fireEvent.pointerUp(canvas, { pointerId: 1 }); });
   }
 
   it('sends the screenshot with the drawing baked in', async () => {
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
-    drawOnce();
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
+    (await drawOnce());
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(composite).toHaveBeenCalledWith(DRAFT.preview, [expect.objectContaining({ points: [{ x: 20, y: 20 }] })]);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ includeScreenshot: true, annotatedPng: 'ANNOTATED' }));
   });
 
   it('sends the plain capture when nothing was drawn', async () => {
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(composite).not.toHaveBeenCalled();
     expect(send.mock.calls[0][0]).not.toHaveProperty('annotatedPng');
   });
 
   it('brings a drawing along with text-only feedback, since those edits are final too', async () => {
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
-    drawOnce();
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'words only' } });
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
+    (await drawOnce());
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'words only' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
     expect(composite).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toEqual(expect.objectContaining({ includeScreenshot: false, annotatedPng: 'ANNOTATED' }));
     expect(send.mock.calls[0][0]).not.toHaveProperty('noEdits');
   });
 
-  it('starts a new capture without the previous drawing', () => {
-    const { rerender } = render(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
-    drawOnce();
+  it('starts a new capture without the previous drawing', async () => {
+    const { rerender } = await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
+    (await drawOnce());
     expect(screen.getByRole('button', { name: 'Clear drawing' })).toBeEnabled();
-    rerender(<FeedbackReviewDialog draft={{ ...DRAFT, draftId: '1c6d7b3f-2a4e-4d9f-8b8c-3e5f7a9b1d2f' }} onClose={vi.fn()} />);
+    await act(async () => { rerender(<FeedbackReviewDialog draft={{ ...DRAFT, draftId: '1c6d7b3f-2a4e-4d9f-8b8c-3e5f7a9b1d2f' }} onClose={vi.fn()} />); });
     expect(screen.getByRole('button', { name: 'Clear drawing' })).toBeDisabled();
   });
 
   it('shows an error and keeps the review open when the drawing cannot be saved', async () => {
     composite.mockRejectedValueOnce(new Error("Couldn't save the screenshot with your drawing"));
-    render(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
-    drawOnce();
+    await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={vi.fn()} />);
+    (await drawOnce());
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(send).not.toHaveBeenCalled();
     expect(screen.getByTestId('feedback-error')).toHaveTextContent("Couldn't save the screenshot with your drawing");
@@ -479,20 +479,20 @@ describe('FeedbackReviewDialog with several windows (#2100)', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), arc: vi.fn(), fill: vi.fn() } as never);
     vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-  function drawOnce() {
+  async function drawOnce() {
     const img = screen.getByTestId('feedback-preview');
     Object.defineProperty(img, 'naturalWidth', { value: 200, configurable: true });
     Object.defineProperty(img, 'naturalHeight', { value: 200, configurable: true });
-    fireEvent.load(img);
+    await act(async () => { fireEvent.load(img); });
     const canvas = screen.getByTestId('feedback-ink-canvas');
-    fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 10, clientY: 10 });
-    fireEvent.pointerUp(canvas, { pointerId: 1 });
+    await act(async () => { fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 10, clientY: 10 }); });
+    await act(async () => { fireEvent.pointerUp(canvas, { pointerId: 1 }); });
   }
 
-  it('lists each window, starting with the one feedback came from', () => {
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+  it('lists each window, starting with the one feedback came from', async () => {
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
     const radios = screen.getAllByRole('radio');
     expect(radios.map((r) => r.textContent)).toEqual(['Main window', 'Agent: faithful-urchin']);
     expect(radios[0]).toHaveAttribute('aria-checked', 'true');
@@ -501,29 +501,29 @@ describe('FeedbackReviewDialog with several windows (#2100)', () => {
 
   it('fixes the window once a Send has been tried, even if it failed', async () => {
     send.mockRejectedValueOnce(new Error('Local feedback storage is full'));
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
     const other = screen.getByRole('radio', { name: /faithful-urchin/ });
     expect(other).toBeEnabled();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(screen.getByRole('alert').textContent).toMatch(/full/);
     expect(other).toBeDisabled();
-    fireEvent.click(other);
-    fireEvent.keyDown(screen.getByTestId('feedback-shots'), { key: 'ArrowRight' });
+    await act(async () => { fireEvent.click(other); });
+    await act(async () => { fireEvent.keyDown(screen.getByTestId('feedback-shots'), { key: 'ArrowRight' }); });
     expect(screen.getByTestId('feedback-preview').getAttribute('src')).toBe(MULTI.shots[0].preview);
   });
 
   it('a Send that leaves the image out says which window, and that it has no edits', async () => {
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
-    fireEvent.click(screen.getByRole('radio', { name: /faithful-urchin/ }));
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture' } });
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: /faithful-urchin/ })); });
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ includeScreenshot: false, shotId: 's1', noEdits: true }));
   });
 
   it('a Send that leaves the image out brings the flattened image when this window has marks, and never says no edits', async () => {
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
-    drawOnce();
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture' } });
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    (await drawOnce());
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ includeScreenshot: false, shotId: 's0', annotatedPng: 'ANNOTATED' }));
     expect(send.mock.lastCall![0]).not.toHaveProperty('noEdits');
@@ -533,11 +533,11 @@ describe('FeedbackReviewDialog with several windows (#2100)', () => {
     ['s0', 's1', /faithful-urchin/, /Main window/],
     ['s1', 's0', /Main window/, /faithful-urchin/],
   ])('marks on %s with unmarked %s selected: no edits, for the selected window only', async (marked, selected, select, start) => {
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
-    fireEvent.click(screen.getByRole('radio', { name: start }));
-    drawOnce();
-    fireEvent.click(screen.getByRole('radio', { name: select }));
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture' } });
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: start })); });
+    (await drawOnce());
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: select })); });
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
     expect(marked).not.toBe(selected);
     expect(composite).not.toHaveBeenCalled();
@@ -547,9 +547,9 @@ describe('FeedbackReviewDialog with several windows (#2100)', () => {
 
   it('a composite that fails can\'t stop a Send that leaves the image out, and it doesn\'t claim no edits', async () => {
     composite.mockRejectedValueOnce(new Error('canvas broke'));
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
-    drawOnce();
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture' } });
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    (await drawOnce());
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'no picture' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.lastCall![0]).not.toHaveProperty('annotatedPng');
@@ -559,33 +559,33 @@ describe('FeedbackReviewDialog with several windows (#2100)', () => {
 
   it('a composite that fails does stop a Send with the image', async () => {
     composite.mockRejectedValueOnce(new Error('canvas broke'));
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
-    drawOnce();
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    (await drawOnce());
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(send).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toMatch(/canvas broke/);
   });
 
   it('a Send with the image never says no edits', async () => {
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(send.mock.lastCall![0]).not.toHaveProperty('noEdits');
   });
 
   it('sends the chosen window', async () => {
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
-    fireEvent.click(screen.getByRole('radio', { name: /faithful-urchin/ }));
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: /faithful-urchin/ })); });
     expect(screen.getByTestId('feedback-preview').getAttribute('src')).toBe(MULTI.shots[1].preview);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ includeScreenshot: true, shotId: 's1' }));
   });
 
   it("keeps each window's ink and bakes the chosen window's", async () => {
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
-    drawOnce();
-    fireEvent.click(screen.getByRole('radio', { name: /faithful-urchin/ }));
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    (await drawOnce());
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: /faithful-urchin/ })); });
     expect(screen.getByRole('button', { name: 'Clear drawing' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('radio', { name: 'Main window' }));
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Main window' })); });
     expect(screen.getByRole('button', { name: 'Clear drawing' })).toBeEnabled();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     expect(composite).toHaveBeenCalledWith(MULTI.shots[0].preview, [expect.anything()]);
@@ -593,29 +593,29 @@ describe('FeedbackReviewDialog with several windows (#2100)', () => {
   });
 
   it('shows no picker for a single window, and a text-only send still names it', async () => {
-    render(<FeedbackReviewDialog draft={{ ...MULTI, shots: [MULTI.shots[0]] }} onClose={vi.fn()} />);
+    await renderSettled(<FeedbackReviewDialog draft={{ ...MULTI, shots: [MULTI.shots[0]] }} onClose={vi.fn()} />);
     expect(screen.queryByRole('radiogroup')).toBeNull();
-    fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'text' } });
+    await act(async () => { fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'text' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
     expect(send.mock.calls[0][0]).toMatchObject({ includeScreenshot: false, shotId: 's0', noEdits: true });
   });
 
-  it('moves between windows with the arrow keys, one Tab stop for the group', () => {
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+  it('moves between windows with the arrow keys, one Tab stop for the group', async () => {
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
     const radios = screen.getAllByRole('radio');
     expect(radios.map((r) => r.tabIndex)).toEqual([0, -1]);
-    fireEvent.keyDown(radios[0], { key: 'ArrowRight' });
+    await act(async () => { fireEvent.keyDown(radios[0], { key: 'ArrowRight' }); });
     expect(radios[1]).toHaveAttribute('aria-checked', 'true');
     expect(document.activeElement).toBe(radios[1]);
     expect(radios.map((r) => r.tabIndex)).toEqual([-1, 0]);
-    fireEvent.keyDown(radios[1], { key: 'ArrowRight' });
+    await act(async () => { fireEvent.keyDown(radios[1], { key: 'ArrowRight' }); });
     expect(radios[0]).toHaveAttribute('aria-checked', 'true');
   });
 
   it('locks the window choice while sending', async () => {
     let resolveSend: (v: unknown) => void = () => {};
     send.mockReturnValueOnce(new Promise((r) => { resolveSend = r; }));
-    render(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
+    await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={vi.fn()} />);
     act(() => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
     await act(async () => {});
     for (const r of screen.getAllByRole('radio')) expect(r).toBeDisabled();
@@ -642,14 +642,14 @@ describe('dismissing the review (contract section 2)', () => {
   const pressEsc = () => fireEvent.keyDown(document.body, { key: 'Escape' });
   const WAYS: Array<[string, () => void]> = [['a backdrop click', clickBackdrop], ['Esc', pressEsc]];
 
-  function drawOnce() {
+  async function drawOnce() {
     const img = screen.getByTestId('feedback-preview');
     Object.defineProperty(img, 'naturalWidth', { value: 200, configurable: true });
     Object.defineProperty(img, 'naturalHeight', { value: 200, configurable: true });
-    fireEvent.load(img);
+    await act(async () => { fireEvent.load(img); });
     const canvas = screen.getByTestId('feedback-ink-canvas');
-    fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 10, clientY: 10 });
-    fireEvent.pointerUp(canvas, { pointerId: 1 });
+    await act(async () => { fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 10, clientY: 10 }); });
+    await act(async () => { fireEvent.pointerUp(canvas, { pointerId: 1 }); });
   }
 
   beforeEach(() => {
@@ -657,12 +657,12 @@ describe('dismissing the review (contract section 2)', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), arc: vi.fn(), fill: vi.fn() } as never);
     vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
   describe.each(WAYS)('%s', (_name, dismiss) => {
-    it('keeps a typed note, and cancels nothing', () => {
+    it('keeps a typed note, and cancels nothing', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
       write('my note');
       dismiss();
       expect(onClose).not.toHaveBeenCalled();
@@ -670,78 +670,78 @@ describe('dismissing the review (contract section 2)', () => {
       expect(notesField().value).toBe('my note');
     });
 
-    it('keeps a drawing, and cancels nothing', () => {
+    it('keeps a drawing, and cancels nothing', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
-      drawOnce();
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      (await drawOnce());
       dismiss();
       expect(onClose).not.toHaveBeenCalled();
       expect(cancel).not.toHaveBeenCalled();
       expect(screen.getByTestId('feedback-ink-canvas').getAttribute('aria-label')).toBe('Drawing area, 1 mark');
     });
 
-    it('keeps a drawing on a window that isn\'t selected', () => {
+    it('keeps a drawing on a window that isn\'t selected', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={MULTI} onClose={onClose} />);
-      drawOnce();
-      fireEvent.click(screen.getByTestId('feedback-shot-1'));
+      await renderSettled(<FeedbackReviewDialog draft={MULTI} onClose={onClose} />);
+      (await drawOnce());
+      await act(async () => { fireEvent.click(screen.getByTestId('feedback-shot-1')); });
       dismiss();
       expect(onClose).not.toHaveBeenCalled();
       expect(cancel).not.toHaveBeenCalled();
     });
 
-    it('with no note and no drawing, closes and cancels the draft as it always did', () => {
+    it('with no note and no drawing, closes and cancels the draft as it always did', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
       dismiss();
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(cancel).toHaveBeenCalledWith(DRAFT.draftId);
     });
 
-    it('treats a blank note as no note, as Send does', () => {
+    it('treats a blank note as no note, as Send does', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
       write('   \n ');
       dismiss();
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    it('closes again once the note is deleted and the drawing undone', () => {
+    it('closes again once the note is deleted and the drawing undone', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
       write('my note');
-      drawOnce();
+      (await drawOnce());
       write('');
       dismiss();
       expect(onClose).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByTestId('feedback-ink-undo'));
+      await act(async () => { fireEvent.click(screen.getByTestId('feedback-ink-undo')); });
       dismiss();
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(cancel).toHaveBeenCalledWith(DRAFT.draftId);
     });
 
-    it('keeps a reopened draft\'s note', () => {
+    it('keeps a reopened draft\'s note', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={NEXT} reopened={{ notes: 'carried note', includeCorrelation: true, includeDiagnostics: true }} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={NEXT} reopened={{ notes: 'carried note', includeCorrelation: true, includeDiagnostics: true }} onClose={onClose} />);
       dismiss();
       expect(onClose).not.toHaveBeenCalled();
       expect(cancel).not.toHaveBeenCalled();
       expect(notesField().value).toBe('carried note');
     });
 
-    it('closes a reopened draft with no note and no drawing', () => {
+    it('closes a reopened draft with no note and no drawing', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={NEXT} reopened={{ notes: '', includeCorrelation: true, includeDiagnostics: true }} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={NEXT} reopened={{ notes: '', includeCorrelation: true, includeDiagnostics: true }} onClose={onClose} />);
       dismiss();
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(cancel).toHaveBeenCalledWith(NEXT.draftId);
     });
 
     it('keeps a reopened draft whose image carries the drawing, with no note and no new marks', async () => {
-      useFeedbackStore.setState({ draft: DRAFT });
+      await act(async () => { useFeedbackStore.setState({ draft: DRAFT }); });
       send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: NEXT });
-      render(<FeedbackDialogHost />);
-      drawOnce();
+      await renderSettled(<FeedbackDialogHost />);
+      (await drawOnce());
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
       expect(screen.getByTestId('feedback-reopened')).toBeTruthy();
       dismiss();
@@ -750,10 +750,10 @@ describe('dismissing the review (contract section 2)', () => {
     });
 
     it('closes a reopened draft that lost its image, when there\'s no note, however it was drawn on', async () => {
-      useFeedbackStore.setState({ draft: DRAFT });
+      await act(async () => { useFeedbackStore.setState({ draft: DRAFT }); });
       send.mockResolvedValueOnce({ status: 'enrollment-changed', draft: { ...NEXT, preview: null, shots: [] } });
-      render(<FeedbackDialogHost />);
-      drawOnce();
+      await renderSettled(<FeedbackDialogHost />);
+      (await drawOnce());
       write('words');
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send without screenshot' })); });
       write('');
@@ -766,7 +766,7 @@ describe('dismissing the review (contract section 2)', () => {
       const onClose = vi.fn();
       let finish!: (value: unknown) => void;
       send.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
       dismiss();
       expect(onClose).not.toHaveBeenCalled();
@@ -776,7 +776,7 @@ describe('dismissing the review (contract section 2)', () => {
 
     it('closes the Saved state even with a note, and cancels nothing, since it was sent', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
       write('my note');
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
       expect(screen.getByTestId('feedback-sent-state')).toBeTruthy();
@@ -785,9 +785,9 @@ describe('dismissing the review (contract section 2)', () => {
       expect(cancel).not.toHaveBeenCalled();
     });
 
-    it('through the host, leaves the draft in the store', () => {
-      useFeedbackStore.setState({ draft: DRAFT });
-      render(<FeedbackDialogHost />);
+    it('through the host, leaves the draft in the store', async () => {
+      await act(async () => { useFeedbackStore.setState({ draft: DRAFT }); });
+      await renderSettled(<FeedbackDialogHost />);
       write('my note');
       dismiss();
       expect(useFeedbackStore.getState().draft?.draftId).toBe(DRAFT.draftId);
@@ -800,38 +800,45 @@ describe('dismissing the review (contract section 2)', () => {
       let fail!: (reason: Error) => void;
       send.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
       write('my note');
-      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Close' })); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); });
       expect(onClose).not.toHaveBeenCalled();
       expect(cancel).not.toHaveBeenCalled();
       await act(async () => { fail(new Error('Send failed')); });
       expect(screen.getByRole('alert')).toHaveTextContent('Send failed');
       expect(notesField()).toHaveValue('my note');
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); });
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(cancel).toHaveBeenCalledWith(DRAFT.draftId);
     });
 
-    it('Cancel closes with a note and a drawing, and cancels the draft', () => {
+    it('Cancel closes with a note and a drawing, and cancels the draft', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
       write('my note');
-      drawOnce();
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      (await drawOnce());
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); });
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(cancel).toHaveBeenCalledWith(DRAFT.draftId);
     });
 
-    it('the title bar\'s close button acts like Cancel: a button that visibly did nothing would be worse', () => {
+    it('the title bar\'s close button acts like Cancel: a button that visibly did nothing would be worse', async () => {
       const onClose = vi.fn();
-      render(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
+      await renderSettled(<FeedbackReviewDialog draft={DRAFT} onClose={onClose} />);
       write('my note');
-      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Close' })); });
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(cancel).toHaveBeenCalledWith(DRAFT.draftId);
     });
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

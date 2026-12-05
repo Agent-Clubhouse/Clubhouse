@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import type { Agent, DurableAgentConfig, HelperStartRequest } from '../../../../shared/types';
 import type { OrchestrationPolicy, ResolvedOrchestrationPolicy } from '../../../../shared/orchestration-policy';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -54,6 +54,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+
+  cleanup();
   useHelperStartRequestStore.setState({ requests: {} });
   useAgentStore.setState({ agents: {} } as never);
   useProjectStore.setState({ projects: [] });
@@ -61,28 +63,28 @@ afterEach(() => {
 
 describe('Sleeping orchestrator view (#2232)', () => {
   it('shows helpers inside Orchestration with the next-start note', async () => {
-    render(<SleepingAgent agent={lead} />);
+    await renderSettled(<SleepingAgent agent={lead} />);
     const section = await screen.findByTestId('sleeping-orchestration');
     expect(within(section).queryByTestId('details-card-helpers')).not.toBeInTheDocument();
-    fireEvent.click(within(section).getByTestId('details-card-orchestrate-toggle'));
+    await act(async () => { fireEvent.click(within(section).getByTestId('details-card-orchestrate-toggle')); });
     expect(within(section).getByTestId('orchestration-helpers')).toBeInTheDocument();
     expect(within(section).getByTestId('orchestrate-note')).toHaveTextContent('The helper tools appear the next time epic-lead starts.');
   });
 
   it('shows a waiting start with Approve off, "Wake epic-lead to approve", and a working Decline', async () => {
-    useHelperStartRequestStore.setState({ requests: { [request.requestId]: request } });
-    render(<SleepingAgent agent={lead} />);
+    await act(async () => { useHelperStartRequestStore.setState({ requests: { [request.requestId]: request } }); });
+    await renderSettled(<SleepingAgent agent={lead} />);
     // A waiting start opens its containing Orchestration card.
     const row = await screen.findByTestId('helper-request-hstart_a');
     expect(within(row).getByTestId('helper-approve')).toBeDisabled();
     expect(within(row).getByTestId('helper-approve-blocked')).toHaveTextContent('Wake epic-lead to approve');
-    fireEvent.click(within(row).getByTestId('helper-decline'));
+    await act(async () => { fireEvent.click(within(row).getByTestId('helper-decline')); });
     await waitFor(() => expect(window.clubhouse.agent.declineHelperStart).toHaveBeenCalledWith(PROJECT, 'hstart_a'));
     expect(window.clubhouse.agent.approveHelperStart).not.toHaveBeenCalled();
   });
 
   it('opens Orchestration when Needs you uses the legacy helpers target', async () => {
-    render(<SleepingAgent agent={lead} />);
+    await renderSettled(<SleepingAgent agent={lead} />);
     const card = await screen.findByTestId('details-card-orchestrate');
     expect(card).not.toHaveAttribute('data-open');
     act(() => useAgentDetailsStore.getState().reveal({ agentId: 'lead', card: 'helpers' }));
@@ -91,9 +93,16 @@ describe('Sleeping orchestrator view (#2232)', () => {
   });
 
   it('adds nothing for an agent that doesn’t orchestrate', async () => {
-    render(<SleepingAgent agent={plain} />);
+    await renderSettled(<SleepingAgent agent={plain} />);
     await screen.findByTestId('wake-composer');
     await waitFor(() => expect(window.clubhouse.agent.getOrchestrationPolicy).toHaveBeenCalled());
     expect(screen.queryByTestId('sleeping-orchestration')).not.toBeInTheDocument();
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
