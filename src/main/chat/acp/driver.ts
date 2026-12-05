@@ -18,7 +18,7 @@
  */
 
 import { PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
-import type { ChatErrorCode, ChatEventDraft, ChatQuestionAnswers, ContentBlock as ChatContentBlock, MessageDelivery } from '../../../shared/chat/events';
+import type { ChatErrorCode, ChatEventDraft, ChatQuestionAnswers, ContentBlock as ChatContentBlock, MessageDelivery, UsageLimit } from '../../../shared/chat/events';
 import type {
   ChatDriver,
   ChatDriverProbe,
@@ -103,6 +103,10 @@ export interface AcpLaunchSpec {
   unofferedModel?: 'refuse';
   /** Older public models state/set_model; confirmation uses idle-only load readback. */
   legacyModels?: boolean;
+  /** Optional out-of-band plan-limit reader (token-free). Called after open and after each completed turn. */
+  readPlanLimits?(ctx: { binaryPath: string; cwd: string; signal: AbortSignal; log?: AcpLog }): Promise<UsageLimit[] | null>;
+  /** Minimum interval between out-of-band plan-limit reads (default: 30s). */
+  planLimitsMinIntervalMs?: number;
 }
 
 export interface AcpDriverDeps {
@@ -126,6 +130,9 @@ export interface AcpTimeouts {
 
 /** Updates or drafts kept during setup before the rest are dropped. */
 const MAX_HELD = 1000;
+const PLAN_LIMITS_TIMEOUT_MS = 5_000;
+const PLAN_LIMITS_MIN_INTERVAL_MS = 30_000;
+const PLAN_LIMITS_MAX_FAILURES = 3;
 
 const DEFAULT_TIMEOUTS: AcpTimeouts = { initializeMs: 30_000, requestMs: 60_000, loadMs: 120_000, closeMs: 5_000 };
 
@@ -297,6 +304,13 @@ class AcpDriverSession implements ChatDriverSession {
   private readonly permissions = new Map<string, PendingPermission>();
   private readonly questions = new Map<string, PendingQuestion>();
   private requestCounter = 0;
+  private binaryPath: string | undefined;
+  private cwd: string | undefined;
+  private planLimitsAbort: AbortController | undefined;
+  private planLimitsAt = 0;
+  private planLimitsInFlight = false;
+  private planLimitsAvailable = true;
+  private planLimitsFailures = 0;
   private closing = false;
   private ended: Promise<void>;
   private markEnded!: () => void;
@@ -331,6 +345,8 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   async open(opts: AcpChatStartOptions, init: InitializeRequest): Promise<void> {
+    this.binaryPath = opts.binaryPath;
+    this.cwd = opts.cwd;
     const response = await this.conn.request<InitializeResponse>(ACP_AGENT_METHODS.initialize, init, { timeoutMs: this.timeouts.initializeMs });
     checkProtocolVersion(response);
     const n = negotiate(response, true);
@@ -371,6 +387,7 @@ class AcpDriverSession implements ChatDriverSession {
       },
     });
     for (const draft of this.heldDrafts.splice(0)) this.push(draft);
+    void this.refreshPlanLimits();
   }
 
   private async setUp(opts: AcpChatStartOptions, setup: SessionSetup, n: AcpNegotiated): Promise<void> {
@@ -589,6 +606,7 @@ class AcpDriverSession implements ChatDriverSession {
       this.push({ type: 'protocol_unknown', data: { driver: this.driverId, kind: 'field', name: `stopReason:${String(response?.stopReason)}` } });
     }
     this.push({ type: 'turn_ended', data: { stopReason: stopReason ?? 'error', durationMs: Date.now() - turn.startedAt } });
+    void this.refreshPlanLimits();
   }
 
   private failTurn(turn: OpenTurn, err: unknown, steered?: string): void {
@@ -786,6 +804,7 @@ class AcpDriverSession implements ChatDriverSession {
   /** Ends the process at once, without asking the agent to close the session. */
   async abort(): Promise<void> {
     this.closing = true;
+    this.planLimitsAbort?.abort();
     await this.conn.close();
     return this.ended;
   }
@@ -793,6 +812,7 @@ class AcpDriverSession implements ChatDriverSession {
   async close(): Promise<void> {
     if (this.closing) return this.ended;
     this.closing = true;
+    this.planLimitsAbort?.abort();
     if (!this.conn.ended && this.sessionId && this.negotiated?.close) {
       await this.conn.request(ACP_AGENT_METHODS.sessionClose, { sessionId: this.sessionId }, { timeoutMs: this.timeouts.closeMs })
         .catch((err: Error) => this.log('debug', 'session/close not confirmed', { error: err.message }));
@@ -995,7 +1015,43 @@ class AcpDriverSession implements ChatDriverSession {
     if (Object.keys(changed).length) this.push({ type: 'session_info', data: { capabilities: changed } });
   }
 
+  private async refreshPlanLimits(): Promise<void> {
+    const read = this.spec.readPlanLimits;
+    if (!read || !this.planLimitsAvailable || this.planLimitsInFlight || this.isClosed() || !this.binaryPath || !this.cwd) return;
+    const minInterval = this.spec.planLimitsMinIntervalMs ?? PLAN_LIMITS_MIN_INTERVAL_MS;
+    if (this.planLimitsAt > 0 && Date.now() - this.planLimitsAt < minInterval) return;
+    this.planLimitsInFlight = true;
+    this.planLimitsAt = Date.now();
+    const controller = new AbortController();
+    this.planLimitsAbort = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const limits = await Promise.race([
+        read({ binaryPath: this.binaryPath, cwd: this.cwd, signal: controller.signal, log: this.log }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error('Plan limits read timed out'));
+          }, PLAN_LIMITS_TIMEOUT_MS);
+        }),
+      ]);
+      this.planLimitsFailures = 0;
+      if (limits?.length && !this.isClosed()) {
+        this.push({ type: 'usage', data: { scope: 'session', limits } });
+      }
+    } catch (err) {
+      if (this.isClosed()) return;
+      if (++this.planLimitsFailures >= PLAN_LIMITS_MAX_FAILURES) this.planLimitsAvailable = false;
+      this.log('debug', 'Could not read plan limits', { error: err instanceof Error ? err.name : 'unknown' });
+    } finally {
+      clearTimeout(timer);
+      if (this.planLimitsAbort === controller) this.planLimitsAbort = undefined;
+      this.planLimitsInFlight = false;
+    }
+  }
+
   private handleEnd(end: AcpTransportEnd): void {
+    this.planLimitsAbort?.abort();
     if (this.legacyModelChanging && this.legacyModelUnconfirmed && this.facts.legacyModels) {
       this.facts = { ...this.facts, legacyModels: { ...this.facts.legacyModels, currentModelId: null } };
       this.publishModelState();
