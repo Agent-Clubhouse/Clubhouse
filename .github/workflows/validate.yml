@@ -178,9 +178,11 @@ jobs:
           if [ "$EVENT" = "pull_request" ] && [ "$FULL_CI" != "true" ]; then
             if ! git rev-parse --verify --quiet "$PR_BASE^{commit}" > /dev/null; then
               WIN_PR=true
-            elif git diff --name-only "$PR_BASE...$PR_HEAD" | grep -qE '^(\.github/workflows/|scripts/ci/|package(-lock)?\.json$|forge\.config\.ts$|vitest[^/]*\.ts$)'; then
+            # grep reads all of its input (no -q): under pipefail, -q exiting on
+            # the first match would SIGPIPE git and turn a match into false.
+            elif git diff --name-only "$PR_BASE...$PR_HEAD" | grep -E '^(\.github/workflows/|scripts/ci/|package(-lock)?\.json$|forge\.config\.ts$|vitest[^/]*\.ts$)' > /dev/null; then
               WIN_PR=true
-            elif git diff -U0 "$PR_BASE...$PR_HEAD" | grep -E '^[+-][^+-]' | grep -qiE "\b(win32|windows|powershell|crlf|squirrel|EBUSY|EPERM)\b|cmd\.exe|\.cmd\b"; then
+            elif git diff -U0 "$PR_BASE...$PR_HEAD" | grep -E '^[+-][^+-]' | grep -iE "\b(win32|windows|powershell|crlf|squirrel|EBUSY|EPERM)\b|cmd\.exe|\.cmd\b" > /dev/null; then
               WIN_PR=true
             fi
             echo "windows_reason=$([ "$WIN_PR" = true ] && echo windows-relevant-diff || echo linux-gates-prs)" >> "$GITHUB_STEP_SUMMARY"

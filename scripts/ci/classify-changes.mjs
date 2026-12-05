@@ -24,6 +24,9 @@ const DOCS_ONLY = [
 /** Unit-test-only changes: the app bundle the E2E suite runs is unchanged. */
 const UNIT_TEST_ONLY = [/\.test\.tsx?$/, /\/__fixtures__\//, /\/__mocks__\//, /^test\//, /^scripts\/.*\.test\.ts$/];
 
+/** Shared helpers under test/ that E2E specs import still need E2E to run. */
+const TEST_HELPER = /^test\/.*(?<!\.test)\.tsx?$/;
+
 /**
  * Changes that need the macOS app built and launched (the "macOS build" job):
  * packaging and signing inputs, window and app chrome, and the CI that runs
@@ -111,13 +114,16 @@ export function changedLinesByFile(diff) {
  * @param {string[]} files changed paths, repo-relative
  * @param {Map<string, string[]>} [changedLines] added/removed lines per file;
  *   without it, only path rules decide `macosBuild`
+ * @param {(file: string) => boolean} [e2eImportsHelper] whether an E2E file
+ *   imports this test/ helper, which then needs E2E like app code does
  */
-export function classify(files, changedLines = new Map()) {
+export function classify(files, changedLines = new Map(), e2eImportsHelper = () => false) {
   const changed = files.map((f) => f.trim().replace(/\\/g, '/')).filter(Boolean);
   if (changed.length === 0) return { docsOnly: false, e2e: true, macosBuild: true, macosBuildReason: 'no changed files listed' };
 
   const docsOnly = changed.every((f) => matchesAny(DOCS_ONLY, f));
-  const e2e = !docsOnly && changed.some((f) => !matchesAny(DOCS_ONLY, f) && !isTest(f) && !isStableCandidateOnly(f));
+  const e2e = !docsOnly && changed.some((f) =>
+    (!matchesAny(DOCS_ONLY, f) && !isTest(f) && !isStableCandidateOnly(f)) || (TEST_HELPER.test(f) && e2eImportsHelper(f)));
 
   let reason;
   if (!docsOnly) {
@@ -132,11 +138,31 @@ export function classify(files, changedLines = new Map()) {
   return { docsOnly, e2e, macosBuild: reason !== undefined, ...(reason && { macosBuildReason: reason }) };
 }
 
+/** Import specifiers in e2e/ that resolve into test/, as repo-relative paths without extension. */
+export function e2eTestHelperImports(root = process.cwd()) {
+  const found = new Set();
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) { if (entry.name !== 'node_modules') walk(full); continue; }
+      if (!/\.(ts|tsx|mjs|js)$/.test(entry.name)) continue;
+      for (const m of fs.readFileSync(full, 'utf8').matchAll(/(?:from|import\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+        const rel = path.relative(root, path.resolve(path.dirname(full), m[1])).replace(/\\/g, '/').replace(/\.(ts|tsx|mjs|js)$/, '');
+        if (rel.startsWith('test/')) found.add(rel);
+      }
+    }
+  };
+  const e2eDir = path.join(root, 'e2e');
+  if (fs.existsSync(e2eDir)) walk(e2eDir);
+  return found;
+}
+
 function main() {
   // stdin: `git diff -U0 <base>...<head>` output; the file list comes from it.
   const diff = fs.readFileSync(0, 'utf8');
   const changedLines = changedLinesByFile(diff);
-  const result = classify([...changedLines.keys()], changedLines);
+  const helpers = e2eTestHelperImports();
+  const result = classify([...changedLines.keys()], changedLines, (f) => helpers.has(f.replace(/\.tsx?$/, '')));
   const lines = [
     `docs_only=${result.docsOnly}`,
     `e2e=${result.e2e}`,
