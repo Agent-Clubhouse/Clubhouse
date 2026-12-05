@@ -13,6 +13,7 @@ import { readOnlyGit, readOnlyRepositoryRoot } from './read-only-repository-chan
 import { isSafeHandoffPath } from '../../shared/handoff-manifest';
 import { DELETE_PATCH_LIMITS } from './delete-patch-artifacts';
 import { streamLegacyBaseTree, type captureLegacyIgnoredSource } from './legacy-ignored-source';
+import { canonicalJsonText, isSessionConfigPath, sanitizeSessionConfig } from './clubhouse-session-config';
 type IgnoredSelection = Awaited<ReturnType<typeof captureLegacyIgnoredSource>>;
 
 export class DeletePatchSourceError extends Error {
@@ -150,8 +151,39 @@ async function sourceSnapshot(root: string, current: () => void, retainMetadata 
         if (offset !== Number(stat.size) || stamp(await descriptor.stat({ bigint: true })) !== stamp(stat) || stamp(await fs.lstat(absolute, { bigint: true })) !== stamp(stat)) refuse('patch_source_changed');
         content = content.subarray(0, offset);
       } finally { await descriptor.close(); }
-      bytes += content.length;
-      files.push({ path: key, mode: stat.mode & 0o111n ? '100755' : '100644', sha256: hash(content), content: content.toString('base64') });
+      let exportedContent = content;
+      if (isSessionConfigPath(key) && !content.includes(0)) {
+        let decoded: string | null = null;
+        try { decoded = text(content); } catch { /* binary/non-UTF-8: keep raw bytes */ }
+        if (decoded !== null) {
+          const filtered = sanitizeSessionConfig(key, decoded);
+          if (filtered.kind !== 'unchanged') {
+            let headBlob: Buffer | null = null;
+            try { headBlob = await patchGit(root, ['cat-file', 'blob', `${head}:${key}`], DELETE_PATCH_SOURCE_LIMITS.fileBytes); current(); }
+            catch { /* not present in HEAD */ }
+            let cleanHead: Buffer | null = null;
+            if (headBlob && !headBlob.includes(0)) {
+              try {
+                const headText = text(headBlob);
+                if (sanitizeSessionConfig(key, headText).kind === 'unchanged') cleanHead = headBlob;
+              } catch { /* non-UTF-8 HEAD blob */ }
+            }
+            if (filtered.kind === 'omit') {
+              if (cleanHead) exportedContent = cleanHead;
+              else continue;
+            } else {
+              const headCanon = cleanHead ? canonicalJsonText(text(cleanHead)) : null;
+              const nextCanon = canonicalJsonText(filtered.content);
+              exportedContent = cleanHead && headCanon !== null && headCanon === nextCanon
+                ? cleanHead
+                : Buffer.from(filtered.content, 'utf8');
+            }
+          }
+        }
+      }
+      if (bytes + exportedContent.length > DELETE_PATCH_SOURCE_LIMITS.workingBytes) refuse('patch_working_bytes_exceeded');
+      bytes += exportedContent.length;
+      files.push({ path: key, mode: stat.mode & 0o111n ? '100755' : '100644', sha256: hash(exportedContent), content: exportedContent.toString('base64') });
     }
     if (stamp(await fs.lstat(directory, { bigint: true })) !== stamp(before) || JSON.stringify(await fs.readdir(directory).then(v => v.sort())) !== JSON.stringify(names)) refuse('patch_source_changed');
   };

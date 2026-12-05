@@ -37,6 +37,12 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import type { ChangeStatus, ChangedFile, RevertResult } from '../../../shared/chat-checkpoints';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
+import {
+  SESSION_CONFIG_FILES,
+  canonicalJsonText,
+  isSessionConfigPath,
+  sanitizeSessionConfig,
+} from '../clubhouse-session-config';
 export type { ChangeStatus, ChangedFile, RevertResult };
 
 export const CHECKPOINT_REF_PREFIX = 'refs/clubhouse/checkpoints';
@@ -57,6 +63,146 @@ const COMMIT_ENV = {
 };
 /** Paths passed to these commands are file names, never patterns. */
 const LITERAL = { GIT_LITERAL_PATHSPECS: '1' };
+const SESSION_CONFIG_GLOBS = SESSION_CONFIG_FILES.flatMap((file) => [`:(glob)${file}`, `:(glob)**/${file}`]);
+
+type SanitizedIndexOp =
+  | { kind: 'remove'; path: string }
+  | { kind: 'replace-oid'; path: string; mode: string; oid: string }
+  | { kind: 'replace-text'; path: string; mode: string; content: string };
+
+async function readUtf8File(file: string): Promise<string | null> {
+  try {
+    const raw = await fsp.readFile(file);
+    if (raw.includes(0)) return null;
+    return new TextDecoder('utf-8', { fatal: true }).decode(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function headFileEntry(root: string, rel: string): Promise<{ mode: string; oid: string; text: string } | null> {
+  try {
+    const raw = await git(root, ['ls-tree', '-z', 'HEAD', '--', rel], { env: LITERAL });
+    const entry = splitZ(raw)[0];
+    if (!entry) return null;
+    const match = /^(100644|100755) blob ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(entry);
+    if (!match) return null;
+    const text = await git(root, ['cat-file', 'blob', match[2]]);
+    return { mode: match[1], oid: match[2], text };
+  } catch {
+    return null;
+  }
+}
+
+async function prepareSanitizedIndexOps(
+  root: string,
+  env: Record<string, string>,
+  large: string[],
+): Promise<{ excluded: string[]; ops: SanitizedIndexOp[] }> {
+  const largeSet = new Set(large);
+  const candidates = [...new Set(splitZ(await git(root, [
+    'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...SESSION_CONFIG_GLOBS,
+  ], { env })))];
+  const excluded: string[] = [];
+  const ops: SanitizedIndexOp[] = [];
+
+  for (const rel of candidates) {
+    if (largeSet.has(rel) || !isSessionConfigPath(rel)) continue;
+    const full = path.join(root, rel);
+    const st = await lstatOrNull(full);
+    if (!st || !st.isFile() || st.size > MAX_UNTRACKED_BYTES) continue;
+    const decoded = await readUtf8File(full);
+    if (decoded === null) continue;
+    const filtered = sanitizeSessionConfig(rel, decoded);
+    if (filtered.kind === 'unchanged') continue;
+
+    excluded.push(rel);
+    const head = await headFileEntry(root, rel);
+    if (filtered.kind === 'omit') {
+      if (head) {
+        const headFiltered = sanitizeSessionConfig(rel, head.text);
+        if (headFiltered.kind === 'unchanged') {
+          ops.push({ kind: 'replace-oid', path: rel, mode: head.mode, oid: head.oid });
+        } else if (headFiltered.kind === 'replace') {
+          ops.push({ kind: 'replace-text', path: rel, mode: head.mode, content: headFiltered.content });
+        } else {
+          ops.push({ kind: 'remove', path: rel });
+        }
+      } else {
+        ops.push({ kind: 'remove', path: rel });
+      }
+      continue;
+    }
+
+    if (head && sanitizeSessionConfig(rel, head.text).kind === 'unchanged') {
+      const headCanon = canonicalJsonText(head.text);
+      const nextCanon = canonicalJsonText(filtered.content);
+      if (headCanon !== null && headCanon === nextCanon) {
+        ops.push({ kind: 'replace-oid', path: rel, mode: head.mode, oid: head.oid });
+        continue;
+      }
+    }
+    const mode = process.platform === 'win32'
+      ? (head?.mode ?? '100644')
+      : (st.mode & 0o111 ? '100755' : '100644');
+    ops.push({ kind: 'replace-text', path: rel, mode, content: filtered.content });
+  }
+
+  return { excluded, ops };
+}
+
+async function applySanitizedIndexOps(root: string, env: Record<string, string>, ops: SanitizedIndexOp[]): Promise<void> {
+  for (const op of ops) {
+    if (op.kind === 'remove') {
+      await git(root, ['update-index', '--force-remove', '--', op.path], { env: { ...env, ...LITERAL } });
+    } else if (op.kind === 'replace-oid') {
+      await git(root, ['update-index', '--add', '--cacheinfo', `${op.mode},${op.oid},${op.path}`], { env });
+    } else {
+      const oid = (await git(root, ['hash-object', '-w', '--stdin'], { input: op.content })).trim();
+      await git(root, ['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`], { env });
+    }
+  }
+}
+
+/**
+ * Return a tree without Clubhouse-generated session config entries for any
+ * historical checkpoint commit or tree. Fast-paths to the input ref when no
+ * config entry needs filtering.
+ */
+async function sanitizeTree(root: string, commitOrTree: string): Promise<string> {
+  const entries = splitZ(await git(root, ['ls-tree', '-r', '-z', '--full-tree', commitOrTree]));
+  const ops: SanitizedIndexOp[] = [];
+  for (const entry of entries) {
+    const match = /^(100644|100755) blob ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(entry);
+    if (!match || !isSessionConfigPath(match[3])) continue;
+    const blob = await git(root, ['cat-file', 'blob', match[2]]);
+    if (blob.includes('\0')) continue;
+    const filtered = sanitizeSessionConfig(match[3], blob);
+    if (filtered.kind === 'unchanged') continue;
+    if (filtered.kind === 'omit') ops.push({ kind: 'remove', path: match[3] });
+    else ops.push({ kind: 'replace-text', path: match[3], mode: match[1], content: filtered.content });
+  }
+  if (!ops.length) return commitOrTree;
+
+  const indexFile = tempIndexPath();
+  const env = { GIT_INDEX_FILE: indexFile };
+  try {
+    await git(root, ['read-tree', commitOrTree], { env });
+    await applySanitizedIndexOps(root, env, ops);
+    return (await git(root, ['write-tree'], { env })).trim();
+  } finally {
+    await fsp.rm(indexFile, { force: true });
+  }
+}
+
+async function isWhollyAppManagedOnDisk(root: string, rel: string): Promise<boolean> {
+  if (!isSessionConfigPath(rel)) return false;
+  const full = path.join(root, rel);
+  const st = await lstatOrNull(full);
+  if (!st || !st.isFile() || st.size > MAX_UNTRACKED_BYTES) return false;
+  const decoded = await readUtf8File(full);
+  return decoded !== null && sanitizeSessionConfig(rel, decoded).kind === 'omit';
+}
 
 interface GitOptions {
   env?: Record<string, string>;
@@ -193,12 +339,12 @@ function reposWithoutCommits(message: string): string[] {
   return [...message.matchAll(/'([^']+)' does not have a commit checked out/g)].map((m) => m[1].replace(/\/+$/, ''));
 }
 
-/** `git add -A`, leaving out large files and any nested repository with no commits. Returns those repositories. */
-async function addAll(root: string, env: Record<string, string>, large: string[]): Promise<string[]> {
+/** `git add -A`, leaving out large files, filtered session configs and any nested repository with no commits. Returns those repositories. */
+async function addAll(root: string, env: Record<string, string>, excludedBase: string[]): Promise<string[]> {
   const repos: string[] = [];
   for (;;) {
     try {
-      await addOnce(root, env, [...large, ...repos]);
+      await addOnce(root, env, [...excludedBase, ...repos]);
       return repos;
     } catch (err) {
       const found = reposWithoutCommits(err instanceof Error ? err.message : String(err)).filter((p) => !repos.includes(p));
@@ -216,7 +362,15 @@ export interface CheckpointTreeWitness {
   repos: string[];
 }
 
-/** Tree of the current working tree (tracked + untracked, minus ignored and large untracked files). */
+async function stageWorkingTree(root: string, env: Record<string, string>): Promise<{ skipped: string[]; repos: string[] }> {
+  const skipped = await largeUntracked(root, env);
+  const sanitized = await prepareSanitizedIndexOps(root, env, skipped);
+  const repos = await addAll(root, env, [...skipped, ...sanitized.excluded]);
+  await applySanitizedIndexOps(root, env, sanitized.ops);
+  return { skipped, repos };
+}
+
+/** Tree of the current working tree (tracked + untracked, minus ignored, large untracked files and app-managed session config). */
 async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
   const indexFile = tempIndexPath();
   const env = { GIT_INDEX_FILE: indexFile };
@@ -225,13 +379,11 @@ async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
     let skipped: string[];
     let repos: string[];
     try {
-      skipped = await largeUntracked(root, env);
-      repos = await addAll(root, env, skipped);
+      ({ skipped, repos } = await stageWorkingTree(root, env));
     } catch {
       // A copied index git can't use here (unusual extensions): start over from HEAD.
       await seedFromHead(root, indexFile);
-      skipped = await largeUntracked(root, env);
-      repos = await addAll(root, env, skipped);
+      ({ skipped, repos } = await stageWorkingTree(root, env));
     }
     return { tree: (await git(root, ['write-tree'], { env })).trim(), skipped, repos };
   } finally {
@@ -242,7 +394,8 @@ async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
 /** Inspect a tree and associated refs in the same queue used by restore operations. */
 export function inspectCheckpointTree<T>(root: string, inspect: (tree: CheckpointTreeWitness, changeBound: (from: string, to: string) => Promise<{ filesCount: number; resultBytesBound: number; maxPathLength: number }>) => Promise<T>): Promise<T> {
   return inRepo(root, async () => inspect(await snapshotTree(root), async (from, to) => {
-    const paths = [...new Set(await changedPaths(root, from, to))];
+    const [cleanFrom, cleanTo] = await Promise.all([sanitizeTree(root, from), sanitizeTree(root, to)]);
+    const paths = [...new Set(await changedPaths(root, cleanFrom, cleanTo))];
     // RevertResult partitions these unique paths among three arrays. Include their
     // JSON escaping and UTF-8 bytes, plus keys, brackets and optional undoable.
     return { filesCount: paths.length, resultBytesBound: Buffer.byteLength(JSON.stringify(paths), 'utf8') + 128, maxPathLength: paths.reduce((longest, file) => Math.max(longest, file.length), 0) };
@@ -361,10 +514,11 @@ const DIFF_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-color'];
 /** Files changed between two checkpoints (or a checkpoint and the current working tree when `to` is omitted). */
 export function diffFiles(root: string, from: string, to?: string): Promise<ChangedFile[]> {
   return inRepo(root, async () => {
-    const target = to ?? (await snapshotTree(root)).tree;
+    const cleanFrom = await sanitizeTree(root, from);
+    const target = to ? await sanitizeTree(root, to) : (await snapshotTree(root)).tree;
     const [numstat, nameStatus] = await Promise.all([
-      git(root, ['diff', ...DIFF_FLAGS, '--numstat', '-z', '-M', from, target]),
-      git(root, ['diff', ...DIFF_FLAGS, '--name-status', '-z', '-M', from, target]),
+      git(root, ['diff', ...DIFF_FLAGS, '--numstat', '-z', '-M', cleanFrom, target]),
+      git(root, ['diff', ...DIFF_FLAGS, '--name-status', '-z', '-M', cleanFrom, target]),
     ]);
     return parseNumstat(numstat, parseNameStatus(nameStatus));
   });
@@ -373,8 +527,9 @@ export function diffFiles(root: string, from: string, to?: string): Promise<Chan
 /** Unified diff for one file between two checkpoints (or vs the working tree). */
 export function diffPatch(root: string, from: string, to: string | undefined, filePath: string): Promise<string> {
   return inRepo(root, async () => {
-    const target = to ?? (await snapshotTree(root)).tree;
-    return git(root, ['diff', ...DIFF_FLAGS, '--src-prefix=a/', '--dst-prefix=b/', '-M', from, target, '--', filePath], { env: LITERAL });
+    const cleanFrom = await sanitizeTree(root, from);
+    const target = to ? await sanitizeTree(root, to) : (await snapshotTree(root)).tree;
+    return git(root, ['diff', ...DIFF_FLAGS, '--src-prefix=a/', '--dst-prefix=b/', '-M', cleanFrom, target, '--', filePath], { env: LITERAL });
   });
 }
 
@@ -425,7 +580,8 @@ async function protection(root: string, filePath: string, inBackup: boolean): Pr
   const st = await lstatOrNull(path.join(root, filePath));
   if (!st) return 'ok';
   if (st.isDirectory()) return 'dir';
-  return inBackup ? 'ok' : 'unsafe';
+  if (inBackup) return 'ok';
+  return (await isWhollyAppManagedOnDisk(root, filePath)) ? 'ok' : 'unsafe';
 }
 
 /** Everything under `dir` (relative to root), not following links; undefined past `limit` entries. */
@@ -539,7 +695,8 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
     // Once admitted, finish the operation or restore its backup, even if its
     // admission expires or authority changes while filesystem writes are running.
     const rollbackEffect = async () => () => { opts.onEffect?.(); };
-    const paths = await changedPaths(root, start, end);
+    const [cleanStart, cleanEnd] = await Promise.all([sanitizeTree(root, start), sanitizeTree(root, end)]);
+    const paths = await changedPaths(root, cleanStart, cleanEnd);
     if (!paths.length && !opts.beforeApply && !opts.deleteRefsOnSuccess?.length) return { reverted: [], conflicts: [], skipped: [] };
 
     // Compare the actual backup witness under the queue, even for an empty operation.
@@ -550,9 +707,9 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
     const before = await commitSnapshot(root, 'Clubhouse checkpoint: before revert', (tree) => { captured.tree = tree; });
     await opts.beforeApply?.(captured.tree!);
     if (!paths.length && !opts.deleteRefsOnSuccess?.length) return { reverted: [], conflicts: [], skipped: [] };
-    const changedSince = new Set(await changedPaths(root, end, before));
+    const changedSince = new Set(await changedPaths(root, cleanEnd, before));
     const changedSinceDirs = parentDirs(changedSince);
-    const [inBefore, inStart] = await Promise.all([presentIn(root, before, paths), presentIn(root, start, paths)]);
+    const [inBefore, inStart] = await Promise.all([presentIn(root, before, paths), presentIn(root, cleanStart, paths)]);
     const apply: string[] = [];
     const conflicts: string[] = [];
     const skipped: string[] = [];
@@ -581,7 +738,7 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
       await git(root, ['update-ref', opts.backupRefs.before, before]);
     }
     try {
-      await restorePaths(root, start, apply, inStart, beforeEffect);
+      await restorePaths(root, cleanStart, apply, inStart, beforeEffect);
     } catch (err) {
       if (!admitted) throw err;
       const reason = err instanceof Error ? err.message : String(err);
