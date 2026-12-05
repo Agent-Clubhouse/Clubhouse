@@ -5,7 +5,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 import type { DurableAgentConfig } from '../../../../shared/types';
 import type { ChatEvent } from '../../../../shared/chat';
-import { getGitInfo } from '../../git-service';
+import { execFile } from 'child_process';
+import { getGitInfo, readWorkTreeBranch } from '../../git-service';
 
 const satellites = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock('../../annex-client', () => ({ getSatellites: () => satellites }));
@@ -13,6 +14,12 @@ const remoteRead = vi.hoisted(() => ({ caller: undefined as undefined | { agentI
 vi.mock('../../annex-agent-calls', () => ({ isNetworkComputer: (id: string) => id === 'member', currentRemoteCaller: () => remoteRead.caller }));
 
 // ── Mocks: no CLI, git or disk is touched ──────────────────────────────────
+
+// Spied so the git-count test can run the real git-service readers with no git.
+vi.mock('child_process', async (original) => {
+  const actual = await original<typeof import('child_process')>();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
 
 const PROJECT_A = path.join(path.sep, 'tmp', 'alpha');
 const PROJECT_B = path.join(path.sep, 'tmp', 'beta');
@@ -87,6 +94,7 @@ vi.mock('../../dispatcher/dispatcher-agent-cards-watch', () => ({
 vi.mock('../../pty-manager', () => ({ getLastActivity: (id: string) => ptyActivity.get(id) ?? null }));
 vi.mock('../../git-service', () => ({
   getGitInfo: vi.fn(async (dir: string) => ({ hasGit: true, branch: branches.get(dir) ?? 'main', ahead: 0, behind: 0, status: [], log: [] })),
+  readWorkTreeBranch: vi.fn(async (dir: string) => branches.get(dir) ?? 'main'),
   findGitCommonDir: async (dir: string) => (dir === DISPATCHER_DIR ? null : path.join(dir, '.git')),
   getDefaultBranch: async () => 'main',
 }));
@@ -256,9 +264,86 @@ describe('list_agents', () => {
     await runDispatcher();
     addAgent(PROJECT_A, { id: 'lead-a', name: 'Lead A', branch: 'saved/branch' });
     policies.set('lead-a', policy({ connectToDispatcher: true }));
-    vi.mocked(getGitInfo).mockResolvedValueOnce({ hasGit: true, branch: 'unconfirmed', statusError: 'timeout', status: [], log: [], branches: [], ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false });
-    const rows = parse(await callTool('dispatcher', 'list_agents', {})).agents as Array<Record<string, unknown>>;
-    expect(rows.find(row => row.id === 'lead-a')).toHaveProperty('branch', 'saved/branch');
+    vi.mocked(readWorkTreeBranch).mockImplementation(async (dir) => {
+      if (dir === PROJECT_A) throw new Error('git timed out');
+      return 'main';
+    });
+    try {
+      const rows = parse(await callTool('dispatcher', 'list_agents', {})).agents as Array<Record<string, unknown>>;
+      expect(rows.find(row => row.id === 'lead-a')).toHaveProperty('branch', 'saved/branch');
+    } finally {
+      vi.mocked(readWorkTreeBranch).mockImplementation(async (dir) => branches.get(dir) ?? 'main');
+    }
+  });
+  it('runs one git process per distinct folder', async () => {
+    const actual = await vi.importActual<typeof import('../../git-service')>('../../git-service');
+    const mocked = { info: vi.mocked(getGitInfo).getMockImplementation()!, branch: vi.mocked(readWorkTreeBranch).getMockImplementation()! };
+    const realExecFile = vi.mocked(execFile).getMockImplementation()!;
+    vi.mocked(getGitInfo).mockImplementation(actual.getGitInfo);
+    vi.mocked(readWorkTreeBranch).mockImplementation(actual.readWorkTreeBranch);
+    const gitFolders: string[] = [];
+    vi.mocked(execFile).mockImplementation(((file: string, _args: string[], options: { cwd: string }, done: (error: null, stdout: string, stderr: string) => void) => {
+      if (file === 'git') gitFolders.push(options.cwd);
+      done(null, 'true\nfeature/x\n', '');
+    }) as unknown as typeof execFile);
+    try {
+      await runDispatcher();
+      const worktree = path.join(PROJECT_A, 'wt');
+      addAgent(PROJECT_A, { id: 'one' });
+      addAgent(PROJECT_A, { id: 'two' });
+      addAgent(PROJECT_A, { id: 'three', worktreePath: worktree });
+      addAgent(PROJECT_B, { id: 'four' });
+      const rows = parse(await callTool('dispatcher', 'list_agents', {})).agents as Array<Record<string, unknown>>;
+      expect(gitFolders.sort()).toEqual([PROJECT_A, worktree, PROJECT_B].sort());
+      expect(rows.map(row => [row.id, row.branch])).toEqual([['one', 'feature/x'], ['two', 'feature/x'], ['three', 'feature/x'], ['four', 'feature/x']]);
+    } finally {
+      vi.mocked(getGitInfo).mockImplementation(mocked.info);
+      vi.mocked(readWorkTreeBranch).mockImplementation(mocked.branch);
+      vi.mocked(execFile).mockImplementation(realExecFile);
+    }
+  });
+  it('gives each agent sharing a folder its own fallback, and none outside a repository', async () => {
+    await runDispatcher();
+    addAgent(PROJECT_A, { id: 'kept', branch: 'saved/one' });
+    addAgent(PROJECT_A, { id: 'bare' });
+    addAgent(PROJECT_B, { id: 'outside', branch: 'saved/two' });
+    vi.mocked(readWorkTreeBranch).mockImplementation(async (dir) => {
+      if (dir === PROJECT_A) throw new Error('git failed');
+      return dir === PROJECT_B ? null : 'main';
+    });
+    try {
+      const rows = parse(await callTool('dispatcher', 'list_agents', {})).agents as Array<Record<string, unknown>>;
+      expect(rows.filter(row => row.id !== 'dispatcher').map(row => [row.id, row.branch])).toEqual([['kept', 'saved/one'], ['bare', null], ['outside', null]]);
+    } finally {
+      vi.mocked(readWorkTreeBranch).mockImplementation(async (dir) => branches.get(dir) ?? 'main');
+    }
+  });
+  it('describes at most four agents at once and keeps their order', async () => {
+    await runDispatcher();
+    const ids = Array.from({ length: 11 }, (_, index) => `agent-${index}`);
+    for (const id of ids) addAgent(PROJECT_A, { id, worktreePath: path.join(PROJECT_A, id) });
+    const waiting: Array<() => void> = [];
+    let running = 0;
+    let most = 0;
+    vi.mocked(readWorkTreeBranch).mockImplementation((dir) => new Promise((resolve) => {
+      most = Math.max(most, ++running);
+      waiting.push(() => { running--; resolve(path.basename(dir)); });
+    }));
+    try {
+      let done = false;
+      const call = callTool('dispatcher', 'list_agents', {}).finally(() => { done = true; });
+      // Release the newest first, so rows finish out of order.
+      while (!done) {
+        await new Promise((resolve) => setImmediate(resolve));
+        waiting.pop()?.();
+      }
+      const rows = (parse(await call).agents as Array<Record<string, unknown>>).filter(row => row.id !== 'dispatcher');
+      expect(most).toBe(4);
+      expect(rows.map(row => row.id)).toEqual(ids);
+      expect(rows.map(row => row.branch)).toEqual(ids);
+    } finally {
+      vi.mocked(readWorkTreeBranch).mockImplementation(async (dir) => branches.get(dir) ?? 'main');
+    }
   });
   it('includes a running unconnected quick agent', async () => {
     await runDispatcher();

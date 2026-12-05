@@ -42,7 +42,7 @@ vi.mock('../../orchestration-policy', async () => {
   };
 });
 vi.mock('../../helper-index', () => ({ listHelpersEverywhere: async () => [] }));
-vi.mock('../../git-service', () => ({ getGitInfo: async () => ({ hasGit: true, branch: 'main' }) }));
+vi.mock('../../git-service', () => ({ getGitInfo: async () => ({ hasGit: true, branch: 'main' }), readWorkTreeBranch: async () => 'main' }));
 vi.mock('../../pty-manager', () => ({ getLastActivity: () => null }));
 vi.mock('../../agent-runtime', () => ({ getAgentRuntime: (id: string) => state.runtimes.get(id) }));
 vi.mock('../../agent-system', () => ({
