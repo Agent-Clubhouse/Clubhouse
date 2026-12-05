@@ -78,6 +78,7 @@ vi.mock('../../src/main/services/project-store', () => ({
 }));
 vi.mock('../../src/main/services/agent-config', () => ({
   // These protocol fixtures have no native agent cache or persistence lease.
+  agentConfigGeneration: () => H.agentsPerProject,
   peekCachedDurableConfigs: () => ({ state: 'unloaded', current: () => true }),
   readDurableRegistrationLease: async () => null,
   flushAgentConfig: async () => {},
