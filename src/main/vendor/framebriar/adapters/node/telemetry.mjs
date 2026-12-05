@@ -8,7 +8,7 @@
 // mode 'excerpt-only': nothing is sent continuously. Spans and logs only enter the local
 // ring; feedbackSubmitted({includeDiagnostics:true}) sends that report's excerpt.
 // Memory only: nothing is written to disk and nothing survives a restart.
-import {TELEMETRY_LIMITS,scrubTelemetryText,telemetryAttributes,createExponentialHistogram} from '../browser/telemetry.mjs';
+import {TELEMETRY_LIMITS,scrubTelemetryText,telemetryAttributes,createExponentialHistogram,parseRetryAfterMs} from '../browser/telemetry.mjs';
 import {randomFillSync,randomUUID} from 'node:crypto';
 import {unrefTimer} from './access.mjs';
 
@@ -334,13 +334,18 @@ export function createTelemetry({access,endpoint=access?.endpoint,appId=access?.
         return false;
       }
       if(status===429){
-        const header=Number(response.headers?.get?.('retry-after'));
-        requeue(batch);backoff(Math.min(L.maxRetryAfterMs,Number.isFinite(header)&&header>=0?header*1000:L.flushMs));return false;
+        const retryAfter=parseRetryAfterMs(response.headers?.get?.('retry-after'),now());
+        requeue(batch);
+        backoff(retryAfter===null?L.flushMs:Math.min(L.maxRetryAfterMs,Math.max(L.minRetryAfterMs,retryAfter)));
+        return false;
       }
       if(status===0||status===408||status>=500){
         requeue(batch);
         const base=Math.min(L.maxBackoffMs,5000*2**Math.min(failures++,7));
-        backoff(Math.min(L.maxBackoffMs,Math.round(base*(1+0.2*random()))));return false;
+        const exp=Math.min(L.maxBackoffMs,Math.round(base*(1+0.2*random())));
+        const retryAfter=parseRetryAfterMs(response?.headers?.get?.('retry-after'),now());
+        backoff(retryAfter===null?exp:Math.min(L.maxRetryAfterMs,Math.max(exp,retryAfter)));
+        return false;
       }
       drop(batch);settle();return false; // 400 and other 4xx: never retry
     })();

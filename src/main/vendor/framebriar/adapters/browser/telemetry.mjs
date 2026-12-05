@@ -8,7 +8,7 @@ export const TELEMETRY_LIMITS=Object.freeze({
   flushMs:60000,flushItems:200,flushBytes:64*1024,bufferBytes:1024*1024,bodyBytes:256*1024,
   keepaliveBytes:60*1024,itemBytes:32*1024,attributes:32,keyChars:128,valueChars:1024,arrayItems:32,
   bodyChars:4096,nameChars:128,events:32,eventAttributes:16,series:100,totalSeries:1000,
-  instruments:200,histogramScale:8,histogramBuckets:160,maxBackoffMs:600000,maxRetryAfterMs:3600000,
+  instruments:200,histogramScale:8,histogramBuckets:160,maxBackoffMs:600000,minRetryAfterMs:1000,maxRetryAfterMs:3600000,
   ringMs:5*60000,ringLogs:200,ringSpans:200,consoleRepeatMs:10000,consolePerMinute:60,
 });
 const L=TELEMETRY_LIMITS;
@@ -19,6 +19,47 @@ const METRIC_NAME=/^[A-Za-z][A-Za-z0-9_.\-/]{0,127}$/;
 const encoder=new TextEncoder();
 const bytesOf=value=>encoder.encode(typeof value==='string'?value:JSON.stringify(value)).length;
 const nanos=ms=>(BigInt(Math.round(ms*1000))*1000n).toString();
+
+const MONTHS={Jan:0,Feb:1,Mar:2,Apr:3,May:4,Jun:5,Jul:6,Aug:7,Sep:8,Oct:9,Nov:10,Dec:11};
+const IMF_DATE=/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const RFC850_DATE=/^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const ASCTIME_DATE=/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+
+function parseHttpDateUtc(trimmed,nowMs){
+  let year,month,day,hour,minute,second,m;
+  if((m=IMF_DATE.exec(trimmed))){
+    day=+m[1];month=MONTHS[m[2]];year=+m[3];hour=+m[4];minute=+m[5];second=+m[6];
+  }else if((m=RFC850_DATE.exec(trimmed))){
+    day=+m[1];month=MONTHS[m[2]];hour=+m[4];minute=+m[5];second=+m[6];
+    const nowYear=new Date(nowMs).getUTCFullYear();
+    const base=Math.floor(nowYear/100)*100;
+    year=base+Number(m[3]);
+    if(year-nowYear>50)year-=100;
+    else if(nowYear-year>50)year+=100;
+  }else if((m=ASCTIME_DATE.exec(trimmed))){
+    month=MONTHS[m[1]];day=+m[2].trim();hour=+m[3];minute=+m[4];second=+m[5];year=+m[6];
+  }else return null;
+  if(hour>23||minute>59||second>59||day<1||day>31)return null;
+  const d=new Date(Date.UTC(year,month,day,hour,minute,second));
+  if(d.getUTCFullYear()!==year||d.getUTCMonth()!==month||d.getUTCDate()!==day||
+    d.getUTCHours()!==hour||d.getUTCMinutes()!==minute||d.getUTCSeconds()!==second)return null;
+  return d.getTime();
+}
+
+// Parses RFC 9110 Retry-After (delta-seconds or strict UTC HTTP-date) into bounded ms, or null if absent/invalid.
+export function parseRetryAfterMs(raw,nowMs=Date.now()){
+  if(typeof raw!=='string')return null;
+  const trimmed=raw.trim();
+  if(!trimmed)return null;
+  if(/^\d+(?:\.\d+)?$/.test(trimmed)){
+    const seconds=Number(trimmed);
+    if(!Number.isFinite(seconds)||seconds>=L.maxRetryAfterMs/1000)return L.maxRetryAfterMs;
+    return Math.round(seconds*1000);
+  }
+  const at=parseHttpDateUtc(trimmed,nowMs);
+  if(at===null)return null;
+  return Math.min(L.maxRetryAfterMs,Math.max(0,at-nowMs));
+}
 
 // Light client-side pass; the gateway redacts again but the SDK must not rely on it.
 export function scrubTelemetryText(value,max=L.valueChars){
@@ -490,13 +531,18 @@ export function createTelemetry({access,endpoint=access?.endpoint,gameId,buildSh
         return false;
       }
       if(status===429){
-        const header=Number(response.headers?.get?.('retry-after'));
-        requeue(batch);backoff(Math.min(L.maxRetryAfterMs,Number.isFinite(header)&&header>=0?header*1000:L.flushMs));return false;
+        const retryAfter=parseRetryAfterMs(response.headers?.get?.('retry-after'),now());
+        requeue(batch);
+        backoff(retryAfter===null?L.flushMs:Math.min(L.maxRetryAfterMs,Math.max(L.minRetryAfterMs,retryAfter)));
+        return false;
       }
       if(status===0||status===408||status>=500){
         requeue(batch);
         const base=Math.min(L.maxBackoffMs,5000*2**Math.min(failures++,7));
-        backoff(Math.min(L.maxBackoffMs,Math.round(base*(1+0.2*random()))));return false;
+        const exp=Math.min(L.maxBackoffMs,Math.round(base*(1+0.2*random())));
+        const retryAfter=parseRetryAfterMs(response?.headers?.get?.('retry-after'),now());
+        backoff(retryAfter===null?exp:Math.min(L.maxRetryAfterMs,Math.max(exp,retryAfter)));
+        return false;
       }
       stats.dropped+=batch.length;mark(batch,'rejected');settle();return false; // 400 and other 4xx: never retry
     })();

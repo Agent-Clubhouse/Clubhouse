@@ -2271,7 +2271,7 @@ describe('the report field with the real SDK', () => {
       await h.service.shutdown();
 
       let online = true;
-      let flipOfflineOnStateRead = true;
+      let flipOfflineOnStateRead = false;
       const receipts: string[] = [];
       const delivered: string[] = [];
       const outbox = createOutbox({
@@ -2299,9 +2299,12 @@ describe('the report field with the real SDK', () => {
       });
       cleanups.push(async () => outbox.dispose());
 
+      online = false;
       await outbox.start();
+      online = true;
+      flipOfflineOnStateRead = true;
       await outbox.flush();
-      // Flipped offline during enrollmentState() await: zero unsent POSTs should leave.
+      // Flipped offline during enrollmentState() await inside drain(): zero unsent POSTs should leave.
       expect(delivered).toEqual([]);
 
       online = true;

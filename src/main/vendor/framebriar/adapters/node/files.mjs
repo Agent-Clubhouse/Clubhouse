@@ -85,42 +85,69 @@ export const durableFiles=createDurableFiles();
 export const {writeFileDurable,renameDurable,removeTree}=durableFiles;
 export {syncDirectory};
 
-export function createFileLock(path,{pid=process.pid,isAlive=isProcessAlive,limits=LOCK_LIMITS}={}){
+export function createFileLock(path,{pid=process.pid,isAlive=isProcessAlive,limits=LOCK_LIMITS,platform=process.platform,fs={},wait=sleep,now=Date.now}={}){
   const lockPath=resolve(path),retryMs=lockRetryBudgetMs(limits);
+  const io={open,readFile,rename,unlink,stat,link,mkdir,...fs};
   const parse=raw=>{try{const x=JSON.parse(raw);return Number.isSafeInteger(x?.pid)&&typeof x.nonce==='string'?x:null;}catch{return null;}};
   async function breakStale(){
     let raw,info;
-    try{raw=await readFile(lockPath,'utf8');info=await stat(lockPath);}catch(e){if(e?.code==='ENOENT')return true;throw e;}
-    const holder=parse(raw),age=Date.now()-info.mtimeMs;
+    try{raw=await io.readFile(lockPath,'utf8');info=await io.stat(lockPath);}catch(e){if(e?.code==='ENOENT')return true;throw e;}
+    const holder=parse(raw),age=now()-info.mtimeMs;
     const stale=holder?age>limits.staleMs||(holder.pid===pid?!liveNonces.has(holder.nonce):!isAlive(holder.pid))
       :age>limits.emptyGraceMs; // a creator that died between create and write
     if(!stale)return false;
     // Move the stale lock aside atomically, then confirm we moved what we judged stale.
     const grave=`${lockPath}.${randomUUID()}.stale`;
-    try{await rename(lockPath,grave);}catch(e){if(e?.code==='ENOENT')return true;throw e;}
-    const moved=await readFile(grave,'utf8').catch(()=>null);
-    if(moved!==raw)await link(grave,lockPath).catch(()=>{}); // a fresh holder raced us: restore it
-    await unlink(grave).catch(()=>{});
+    try{await io.rename(lockPath,grave);}catch(e){if(e?.code==='ENOENT')return true;throw e;}
+    const moved=await io.readFile(grave,'utf8').catch(()=>null);
+    if(moved!==raw)await io.link(grave,lockPath).catch(()=>{}); // a fresh holder raced us: restore it
+    await io.unlink(grave).catch(()=>{});
     return true;
   }
   async function acquire(){
-    await mkdir(dirname(lockPath),{recursive:true,mode:0o700});
-    const nonce=randomUUID(),deadline=Date.now()+limits.waitMs;
+    await io.mkdir(dirname(lockPath),{recursive:true,mode:0o700});
+    const nonce=randomUUID(),deadline=now()+limits.waitMs;
+    const maxEpermMs=RETRY_DELAYS_MS.reduce((n,x)=>n+x,0);
+    let epermLeftMs=Math.min(maxEpermMs,limits.waitMs),epermStreak=0,firstEperm;
+    // On Windows, NTFS delete-pending or transient sharing refusals can surface EPERM during
+    // lockfile open(wx) or stale-lock inspection/rename. Keep polling within the retry schedule,
+    // lock deadline, and any enclosing lock's shared retry budget; other platforms fail at once.
+    async function retryEperm(e){
+      if(platform!=='win32'||e?.code!=='EPERM')throw e;
+      firstEperm??=e;
+      const budget=heldBudget(),remaining=deadline-now();
+      const delay=RETRY_DELAYS_MS[Math.min(epermStreak,RETRY_DELAYS_MS.length-1)];
+      const ms=Math.min(delay,epermLeftMs,remaining,budget?budget.leftMs:Infinity);
+      if(ms<=0)throw firstEperm;
+      epermLeftMs-=ms;epermStreak++;
+      if(budget){budget.leftMs-=ms;budget.lastWaitAt=now()+ms;}
+      await wait(ms);
+    }
     for(;;){
-      try{
-        const h=await open(lockPath,'wx',0o600);
+      let h;
+      try{h=await io.open(lockPath,'wx',0o600);}
+      catch(e){
+        if(e?.code!=='EEXIST'){await retryEperm(e);continue;}
+      }
+      if(h){
         liveNonces.add(nonce);
-        try{await h.writeFile(JSON.stringify({pid,nonce,at:new Date().toISOString()}));await h.sync();}finally{await h.close();}
-        return nonce;
-      }catch(e){if(e?.code!=='EEXIST'){liveNonces.delete(nonce);throw e;}}
-      if(await breakStale())continue;
-      if(Date.now()>=deadline)throw new FileLockBusy();
-      await sleep(limits.pollMs);
+        try{
+          try{await h.writeFile(JSON.stringify({pid,nonce,at:new Date(now()).toISOString()}));await h.sync();}finally{await h.close();}
+          return nonce;
+        }catch(e){liveNonces.delete(nonce);throw e;}
+      }
+      let broke;
+      try{broke=await breakStale();}
+      catch(e){await retryEperm(e);continue;}
+      epermStreak=0;firstEperm=undefined;
+      if(broke)continue;
+      if(now()>=deadline)throw new FileLockBusy();
+      await wait(limits.pollMs);
     }
   }
   async function release(nonce){
     liveNonces.delete(nonce);
-    try{if(parse(await readFile(lockPath,'utf8'))?.nonce===nonce)await unlink(lockPath);}catch{/* already recovered by someone else */}
+    try{if(parse(await io.readFile(lockPath,'utf8'))?.nonce===nonce)await io.unlink(lockPath);}catch{/* already recovered by someone else */}
   }
   return Object.freeze({path:lockPath,
     // In-process callers queue on a promise chain; other processes contend on the lockfile.
@@ -134,7 +161,7 @@ export function createFileLock(path,{pid=process.pid,isAlive=isProcessAlive,limi
           // A lock taken inside another extends that one's hold, so it shares that one's budget.
           if(heldBudget())return await fn();
           const pool=lockPools.get(lockPath)??{leftMs:retryMs,lastWaitAt:0};lockPools.set(lockPath,pool);
-          if(Date.now()-pool.lastWaitAt>=limits.waitMs)pool.leftMs=retryMs;
+          if(now()-pool.lastWaitAt>=limits.waitMs)pool.leftMs=retryMs;
           const hold={held:true,pool};
           try{return await retryBudget.run(hold,fn);}finally{hold.held=false;}
         }finally{await release(nonce);}

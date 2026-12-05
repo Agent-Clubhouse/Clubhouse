@@ -33,20 +33,64 @@ export function clearResultText({ cleared, remaining, failed, code }: Omit<Feedb
 
 /** The confirmation holds what the user is shown, including the token, whatever status does next. */
 type Ask =
-  | { kind: 'send'; releaseToken: string; held: number; bytes: number; changed: boolean }
-  | { kind: 'clear'; clearToken: string; held: number; bytes: number; changed: boolean };
+  | { kind: 'send'; releaseToken: string; held: number; bytes: number; unreadable: number; unreadableBytes: number; changed: boolean }
+  | { kind: 'clear'; clearToken: string; held: number; bytes: number; unreadable: number; unreadableBytes: number; changed: boolean };
+
+function heldLabel(held: number, bytes: number, unreadable: number, unreadableBytes: number): string {
+  const other = held - unreadable;
+  if (unreadable === 0) return `${reports(held)} held${sizeText(bytes)}`;
+  if (other === 0) return `${reports(held)} held${sizeText(unreadableBytes)} · saved state unreadable`;
+  const otherBytes = Math.max(0, bytes - unreadableBytes);
+  return `${reports(held)} held${sizeText(bytes)} · ${other} from an earlier connection${sizeText(otherBytes)}, ${unreadable} unreadable${sizeText(unreadableBytes)}`;
+}
+
+function heldHelpText(held: number, unreadable: number, releaseToken: string | null, clearToken: string | null): string {
+  if (!clearToken) {
+    return 'Couldn\'t read saved feedback on this computer, so these can\'t be sent or cleared right now. They stay on this computer.';
+  }
+  const other = held - unreadable;
+  if (unreadable === 0) {
+    return releaseToken
+      ? 'These reports are waiting for your choice. They are from an earlier feedback connection and stay on this computer until you send or clear them.'
+      : 'These reports are waiting for your choice. They are from an earlier feedback connection. Send isn\'t available without a working connection. You can clear them now, or connect and send them.';
+  }
+  if (other === 0) {
+    return releaseToken
+      ? 'Saved state for these reports can\'t be read right now, so they are held instead of sending on their own. Try Send first to queue them, or clear them from this computer.'
+      : 'Saved state for these reports can\'t be read right now, so they are held instead of sending on their own. Send isn\'t available without a working connection. You can clear them now, or connect and try Send.';
+  }
+  const mix = `${other} ${other === 1 ? 'report is' : 'reports are'} from an earlier feedback connection, and ${unreadable} ${unreadable === 1 ? 'has' : 'have'} saved state that can't be read right now.`;
+  return releaseToken
+    ? `${mix} Try Send first to queue them, or clear them from this computer.`
+    : `${mix} Send isn't available without a working connection. You can clear them now, or connect and try Send.`;
+}
+
+function clearHintText(held: number, unreadable: number, unreadableBytes: number, hasReleaseToken: boolean): string {
+  if (unreadable === 0) {
+    return hasReleaseToken
+      ? 'To queue them to send instead, choose Cancel, then Send.'
+      : 'Send isn\'t available without a working connection, so choose Cancel to keep them.';
+  }
+  const lead = unreadable === held
+    ? 'Their saved state couldn\'t be read right now, so they may still be sendable.'
+    : `${reports(unreadable)}${sizeText(unreadableBytes)} had unreadable saved state and may still be sendable.`;
+  return hasReleaseToken
+    ? `${lead} Try Send first: choose Cancel, then Send.`
+    : `${lead} Send isn't available without a working connection, so choose Cancel to keep them.`;
+}
 
 /**
- * Reports saved under an earlier feedback connection never go out with a new one on their own:
- * the user sends or clears them here. The enrollment behind them is opaque, so nothing here can
- * name an account. The SDK also holds a report whose saved state it can't read, and doesn't say
- * which is which, so the words don't promise an earlier connection.
+ * Reports saved under an earlier feedback connection or with unreadable local metadata never go
+ * out with a new connection on their own: the user sends or clears them here. The enrollment
+ * behind them is opaque, so nothing here can name an account.
  */
 export function FeedbackHeldReports({ status, onStatus }: { status: FeedbackStatus; onStatus: (status: FeedbackStatus) => void }) {
   const [ask, setAsk] = useState<Ask | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const { heldForEnrollment: held, heldBytes: bytes, releaseToken, clearToken } = status.outbox;
+  const unreadable = Math.min(held, Math.max(0, status.outbox.heldUnreadable ?? 0));
+  const unreadableBytes = Math.min(bytes, Math.max(0, status.outbox.heldUnreadableBytes ?? 0));
 
   const send = async (releaseToken: string) => {
     setBusy(true);
@@ -57,7 +101,11 @@ export function FeedbackHeldReports({ status, onStatus }: { status: FeedbackStat
       // The same token means status hasn't caught up yet: the SDK returns without it after 1 s.
       if (result.code === 'stale-release' && fresh && fresh !== releaseToken) {
         // Ask again with what's true now. Nothing moved, and only a new confirmation can move it.
-        setAsk({ kind: 'send', releaseToken: fresh, held: next.outbox.heldForEnrollment, bytes: next.outbox.heldBytes, changed: true });
+        const nextHeld = next.outbox.heldForEnrollment;
+        const nextBytes = next.outbox.heldBytes;
+        const nextUnreadable = Math.min(nextHeld, Math.max(0, next.outbox.heldUnreadable ?? 0));
+        const nextUnreadableBytes = Math.min(nextBytes, Math.max(0, next.outbox.heldUnreadableBytes ?? 0));
+        setAsk({ kind: 'send', releaseToken: fresh, held: nextHeld, bytes: nextBytes, unreadable: nextUnreadable, unreadableBytes: nextUnreadableBytes, changed: true });
         return;
       }
       setAsk(null);
@@ -79,7 +127,11 @@ export function FeedbackHeldReports({ status, onStatus }: { status: FeedbackStat
       const fresh = next.outbox.clearToken;
       if (result.code === 'stale-release' && fresh && fresh !== clearToken) {
         // Ask again with what's true now. Nothing was deleted, and only a new confirmation can delete it.
-        setAsk({ kind: 'clear', clearToken: fresh, held: next.outbox.heldForEnrollment, bytes: next.outbox.heldBytes, changed: true });
+        const nextHeld = next.outbox.heldForEnrollment;
+        const nextBytes = next.outbox.heldBytes;
+        const nextUnreadable = Math.min(nextHeld, Math.max(0, next.outbox.heldUnreadable ?? 0));
+        const nextUnreadableBytes = Math.min(nextBytes, Math.max(0, next.outbox.heldUnreadableBytes ?? 0));
+        setAsk({ kind: 'clear', clearToken: fresh, held: nextHeld, bytes: nextBytes, unreadable: nextUnreadable, unreadableBytes: nextUnreadableBytes, changed: true });
         return;
       }
       setAsk(null);
@@ -100,22 +152,18 @@ export function FeedbackHeldReports({ status, onStatus }: { status: FeedbackStat
       {held > 0 && (
         <SettingsSection title="Held reports">
           <SettingsField
-            label={`${reports(held)} held${sizeText(bytes)}`}
-            help={!clearToken
-              ? 'Couldn\'t read saved feedback on this computer, so these can\'t be sent or cleared right now. They stay on this computer.'
-              : releaseToken
-                ? 'These reports are waiting for your choice. They may be from an earlier feedback connection, or their saved state can\'t be read right now. They stay on this computer until you send or clear them.'
-                : 'These reports are waiting for your choice. They may be from an earlier feedback connection, or their saved state can\'t be read right now. Send isn\'t available without a working connection. You can clear them now, or connect and send them.'}
+            label={heldLabel(held, bytes, unreadable, unreadableBytes)}
+            help={heldHelpText(held, unreadable, releaseToken, clearToken)}
           >
             <Button
-              onClick={() => { setMessage(null); if (releaseToken) setAsk({ kind: 'send', releaseToken, held, bytes, changed: false }); }}
+              onClick={() => { setMessage(null); if (releaseToken) setAsk({ kind: 'send', releaseToken, held, bytes, unreadable, unreadableBytes, changed: false }); }}
               disabled={busy || !releaseToken}
               kind="ghost"
             >
               Send
             </Button>
             <Button
-              onClick={() => { setMessage(null); if (clearToken) setAsk({ kind: 'clear', clearToken, held, bytes, changed: false }); }}
+              onClick={() => { setMessage(null); if (clearToken) setAsk({ kind: 'clear', clearToken, held, bytes, unreadable, unreadableBytes, changed: false }); }}
               disabled={busy || !clearToken}
               kind="ghost"
             >
@@ -135,6 +183,11 @@ export function FeedbackHeldReports({ status, onStatus }: { status: FeedbackStat
           <div className="space-y-3 text-[13px] text-ctp-subtext1" data-testid="feedback-held-confirm">
             {ask.changed && <p className="text-ctp-text">The held reports changed. Check the count and confirm again.</p>}
             <p>{reports(ask.held)}{sizeText(ask.bytes)} held on this computer will be queued to send with the current feedback connection, exactly as you reviewed them.</p>
+            {ask.unreadable > 0 && (
+              <p>{ask.unreadable === ask.held
+                ? 'This retries reports whose saved state couldn\'t be read right now.'
+                : `Includes ${reports(ask.unreadable)}${sizeText(ask.unreadableBytes)} whose saved state couldn't be read right now.`}</p>
+            )}
           </div>
         </Modal>
       )}
@@ -148,9 +201,7 @@ export function FeedbackHeldReports({ status, onStatus }: { status: FeedbackStat
           <div className="space-y-3 text-[13px] text-ctp-subtext1" data-testid="feedback-held-confirm">
             {ask.changed && <p className="text-ctp-text">The held reports changed. Check the count and confirm again.</p>}
             <p>{reports(ask.held)}{sizeText(ask.bytes)} will be deleted from this computer. They can&apos;t be sent after this.</p>
-            <p>{releaseToken
-              ? 'A held report may be one that could still be sent. To queue them to send instead, choose Cancel, then Send.'
-              : 'A held report may be one that could still be sent. Send isn\'t available without a working connection, so choose Cancel to keep them.'}</p>
+            <p>{clearHintText(ask.held, ask.unreadable, ask.unreadableBytes, Boolean(releaseToken))}</p>
           </div>
         </Modal>
       )}

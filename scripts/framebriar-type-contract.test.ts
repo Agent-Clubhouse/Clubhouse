@@ -36,7 +36,7 @@ it('typechecks the public Framebriar surface used by Clubhouse', () => {
         const preparedRef: string | null = prepared.enrollmentRef;
         const stop: () => void = fb.access.onEnrollmentChange(({ enrollmentRef }) => { const next: string | null = enrollmentRef; void next; });
         const current: { enrollmentRef: string | null; active: boolean } = await fb.access.enrollmentState();
-        const { heldForEnrollment, heldBytes, releaseToken, clearToken } = fb.outbox.status();
+        const { heldForEnrollment, heldBytes, heldUnreadable, heldUnreadableBytes, releaseToken, clearToken } = fb.outbox.status();
         const released: { released: number; remaining: number; failed: number; code?: string } = await fb.outbox.releaseHeldReports({ releaseToken: releaseToken ?? '' });
         const cleared: { cleared: number; remaining: number; failed: number; code?: string } = await fb.outbox.clearHeldReports({ clearToken: clearToken ?? '' });
         // @ts-expect-error A release always carries the token the user confirmed.
@@ -59,7 +59,7 @@ it('typechecks the public Framebriar surface used by Clubhouse', () => {
         await fb.feedback.prepare({ ...opened, png: null, diagnostics });
         // @ts-expect-error Clubhouse doesn't use the SDK's provider: reportDiagnosticsField is the only way to the field.
         createFramebriar({ ...options, diagnosticsProvider: () => [] });
-        void [connected, token, result, headers, ack, retention, storage, carried, ref, preparedRef, stop, current, heldForEnrollment, heldBytes, released, cleared];
+        void [connected, token, result, headers, ack, retention, storage, carried, ref, preparedRef, stop, current, heldForEnrollment, heldBytes, heldUnreadable, heldUnreadableBytes, released, cleared];
       }
       void contract;
     `);

@@ -15,7 +15,7 @@ import { createDiagRedactor } from '../../telemetry/diag-redaction';
 import { connectFailureClass, connectFailureReason, FeedbackService, type FeedbackLog, pngSize, sdkVersion, toFeedbackStatus } from './feedback-service';
 
 const ACCESS: FramebriarAccessView = { state: 'connected', connected: true, enrolled: true, canCapture: true, notice: null, expiresAt: '2026-11-15T00:00:00.000Z' };
-const OUTBOX: FramebriarOutboxView = { state: 'available', items: 2, bytes: 1234, maxItems: 10, maxBytes: 33554432, blocked: 1, heldForEnrollment: 0, heldBytes: 0, releaseToken: null, clearToken: null, retention: 'until-delivered-or-cleared' };
+const OUTBOX: FramebriarOutboxView = { state: 'available', items: 2, bytes: 1234, maxItems: 10, maxBytes: 33554432, blocked: 1, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, retention: 'until-delivered-or-cleared' };
 const PNG = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from('fake-image-bytes')]);
 
 /** A PNG header with a real IHDR chunk (the body is never decoded). */
@@ -53,7 +53,7 @@ describe('toFeedbackStatus', () => {
       notice: null,
       expiresAt: '2026-11-15T00:00:00.000Z',
       storage: { available: true },
-      outbox: { state: 'available', pending: 2, blocked: 1, heldForEnrollment: 0, heldBytes: 0, releaseToken: null, clearToken: null, bytes: 1234, maxItems: 10, maxBytes: 33554432 },
+      outbox: { state: 'available', pending: 2, blocked: 1, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, bytes: 1234, maxItems: 10, maxBytes: 33554432 },
       received: ['r2', 'r1'],
     });
   });
@@ -79,9 +79,9 @@ describe('toFeedbackStatus', () => {
 
   it('hides the release token during a rejected connection, and never the clear token', () => {
     const rejected = { ...ACCESS, state: 'enrollment-response-rejected' as const, connected: false, notice: 'enrollment-response-rejected' as const };
-    const held = { ...OUTBOX, heldForEnrollment: 1, releaseToken: 'release', clearToken: 'clear' };
-    expect(toFeedbackStatus(true, { available: true }, rejected, held, []).outbox).toMatchObject({ releaseToken: null, clearToken: 'clear' });
-    expect(toFeedbackStatus(true, { available: true }, ACCESS, held, []).outbox).toMatchObject({ releaseToken: 'release', clearToken: 'clear' });
+    const held = { ...OUTBOX, heldForEnrollment: 1, heldBytes: 512, heldUnreadable: 1, heldUnreadableBytes: 512, releaseToken: 'release', clearToken: 'clear' };
+    expect(toFeedbackStatus(true, { available: true }, rejected, held, []).outbox).toMatchObject({ releaseToken: null, clearToken: 'clear', heldUnreadable: 1, heldUnreadableBytes: 512 });
+    expect(toFeedbackStatus(true, { available: true }, ACCESS, held, []).outbox).toMatchObject({ releaseToken: 'release', clearToken: 'clear', heldUnreadable: 1, heldUnreadableBytes: 512 });
   });
 
   it('passes only SDK-safe versions', () => {
@@ -431,6 +431,12 @@ describe('FeedbackService (fake SDK)', () => {
       await expect(s.send({ draftId: draft.draftId, notes: 'n', includeScreenshot: true })).rejects.toThrow(/^This report couldn't be saved/);
       fb.feedback.submit.mockRejectedValueOnce(Object.assign(new Error('Full.'), { code: 'storage-full' }));
       await expect(s.send({ draftId: draft.draftId, notes: 'n', includeScreenshot: true })).rejects.toThrow('Full. 1 held report takes up space.');
+      fb.outbox.status = (() => ({ ...OUTBOX, heldForEnrollment: 2, heldUnreadable: 1 })) as never;
+      fb.feedback.submit.mockRejectedValueOnce(Object.assign(new Error('Full.'), { code: 'storage-full' }));
+      await expect(s.send({ draftId: draft.draftId, notes: 'n', includeScreenshot: true })).rejects.toThrow('Full. 2 held reports (1 with unreadable saved state) take up space.');
+      fb.outbox.status = (() => ({ ...OUTBOX, heldForEnrollment: 1, heldUnreadable: 1 })) as never;
+      fb.feedback.submit.mockRejectedValueOnce(Object.assign(new Error('Full.'), { code: 'storage-full' }));
+      await expect(s.send({ draftId: draft.draftId, notes: 'n', includeScreenshot: true })).rejects.toThrow('Full. 1 held report (saved state unreadable) takes up space.');
     });
 
     it('logs an enrollment change without the ref', async () => {

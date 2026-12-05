@@ -233,7 +233,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/DisplaySettingsView.tsx","sha256":"0110984023c1d417d6fe15d5dfba33d41b331ff5a677efd5ad2ec0be0dd81188"},
     {"file":"src/renderer/features/settings/EditorSettingsView.tsx","sha256":"b1d4581e9ad0f1ddf9bcfeadb1907124ff5923cae14af49d39ebbff7983f77e8"},
     {"file":"src/renderer/features/settings/ExperimentalSettingsView.tsx","sha256":"7f565edb1f7550dab3fd384b6c84f49084cc95170c8b2a4b170b53f21180d73c"},
-    {"file":"src/renderer/features/settings/FeedbackHeldReports.tsx","sha256":"17cf017c2f6ae5f5cfdad47d83414b4228a7fb608ed8d376652c7d68fbc955cc"},
+    {"file":"src/renderer/features/settings/FeedbackHeldReports.tsx","sha256":"eaf82125b326172763584e590f10f57d08438c5e22e2e30dabebdf62269cb018"},
     {"file":"src/renderer/features/settings/FeedbackSettingsView.tsx","sha256":"1d1d7b5aa68a022b2a2109064e07cad485bc840babb0941991cb919d802a27da"},
     {"file":"src/renderer/features/settings/FeedbackTelemetryPrompt.tsx","sha256":"ef73966bc497ba38c7e5e93b0291befe1beb0f12fade729cd024813175bffcc5"},
     {"file":"src/renderer/features/settings/GoobersSettingsView.tsx","sha256":"3582ebb35b54d00e1793f5e05dc0a29515e084ecc17e53936b42e88dcbc8b6fd"},

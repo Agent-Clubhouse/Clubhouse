@@ -192,7 +192,7 @@ const DISCONNECTED_ACCESS: FramebriarAccessView = Object.freeze({
   state: 'disconnected', connected: false, enrolled: false, canCapture: false, notice: null, noticeReason: null, expiresAt: null,
 });
 const EMPTY_OUTBOX: FramebriarOutboxView = Object.freeze({
-  state: 'checking', items: 0, bytes: 0, maxItems: 10, maxBytes: 32 * 1024 * 1024, blocked: 0, heldForEnrollment: 0, heldBytes: 0, releaseToken: null, clearToken: null, retention: 'until-delivered-or-cleared',
+  state: 'checking', items: 0, bytes: 0, maxItems: 10, maxBytes: 32 * 1024 * 1024, blocked: 0, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, retention: 'until-delivered-or-cleared',
 });
 
 /** What the renderer sees while Feedback isn't running (switch off, or before start). */
@@ -227,6 +227,8 @@ export function toFeedbackStatus(
       ...(outbox.correlationWaiting ? { correlationWaiting: outbox.correlationWaiting } : {}),
       heldForEnrollment: outbox.heldForEnrollment,
       heldBytes: outbox.heldBytes,
+      heldUnreadable: outbox.heldUnreadable ?? 0,
+      heldUnreadableBytes: outbox.heldUnreadableBytes ?? 0,
       // The SDK's outbox refreshes after this notice, so an older token can linger. It can't release.
       releaseToken: access.notice === REJECTED ? null : outbox.releaseToken,
       // Not hidden with it: clearing needs no connection, and the SDK checks this token itself.
@@ -652,15 +654,26 @@ export class FeedbackService {
   private withQueueHint(err: unknown): unknown {
     if (!(err instanceof Error) || (err as { code?: unknown }).code !== 'storage-full') return err;
     let held = 0;
+    let unreadable = 0;
     let saved = 0;
     try {
-      held = this.fb?.outbox.status().heldForEnrollment ?? 0;
-      if (this.fb?.access.status().notice === REJECTED) saved = this.fb.outbox.status().items;
+      const outbox = this.fb?.outbox.status();
+      held = outbox?.heldForEnrollment ?? 0;
+      unreadable = Math.min(held, Math.max(0, outbox?.heldUnreadable ?? 0));
+      if (this.fb?.access.status().notice === REJECTED) saved = outbox?.items ?? 0;
     } catch { // telemetry-exempt: only omits a hint from an error that is already reported
       return err;
     }
-    if (held > 0) err.message += ` ${held} held ${held === 1 ? 'report takes' : 'reports take'} up space. You can send or clear them in Settings, Feedback.`;
-    else if (saved > 0) err.message += ` ${saved} saved ${saved === 1 ? 'report takes' : 'reports take'} up space. Settings, Feedback says how to send or clear them.`;
+    if (held > 0) {
+      const detail = unreadable === 0
+        ? ''
+        : unreadable === held
+          ? ' (saved state unreadable)'
+          : ` (${unreadable} with unreadable saved state)`;
+      err.message += ` ${held} held ${held === 1 ? 'report' : 'reports'}${detail} ${held === 1 ? 'takes' : 'take'} up space. You can send or clear them in Settings, Feedback.`;
+    } else if (saved > 0) {
+      err.message += ` ${saved} saved ${saved === 1 ? 'report takes' : 'reports take'} up space. Settings, Feedback says how to send or clear them.`;
+    }
     return err;
   }
 

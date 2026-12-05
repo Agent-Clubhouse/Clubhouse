@@ -232,9 +232,15 @@ export function createAccess({accessTimeoutMs=ACCESS_TIMEOUT_MS,retryDelay=ms=>n
     // exists now, so delivery and release are possible. A ref without active is an expired or
     // revoked enrollment. Reads storage; rejects when storage is unavailable.
     async enrollmentState(){
-      const saved=await load();
-      return Object.freeze({enrollmentRef:saved.enrollmentRef??null,
-        active:!!saved.session&&!operation&&Date.parse(saved.session.expiresAt)>now()});
+      for(let attempt=0;attempt<4;attempt++){
+        const ticket=generation,op=operation,seen=writes,rev=revision;
+        const saved=await load();
+        if(generation===ticket&&operation===op&&writes===seen&&revision===rev){
+          return Object.freeze({enrollmentRef:saved.enrollmentRef??null,
+            active:!!saved.session&&!operation&&Date.parse(saved.session.expiresAt)>now()});
+        }
+      }
+      throw Object.assign(new Error('Enrollment state unavailable'),{code:'storage-unavailable'});
     },
     getTokenFor:ref=>typeof ref==='string'?tokenFor(ref):Promise.resolve(undefined),
     onEnrollmentChange(fn){changeHooks.add(fn);return()=>changeHooks.delete(fn);},

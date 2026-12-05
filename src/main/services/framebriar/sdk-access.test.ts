@@ -1,9 +1,7 @@
 /** Vendored access controller, simulated transport/storage. No hosted credentials or OS keyring. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACCESS_TIMEOUT_MS, createAccess } from '../../vendor/framebriar/adapters/node/access.mjs';
-// @ts-expect-error vendored JS module has no .d.mts
 import { createFileLock } from '../../vendor/framebriar/adapters/node/files.mjs';
-// @ts-expect-error vendored JS module has no .d.mts
 import { createTelemetry } from '../../vendor/framebriar/adapters/node/telemetry.mjs';
 
 const INVITE = 'i'.repeat(43);
@@ -298,9 +296,9 @@ describe('Framebriar SDK Windows lock retries and telemetry retry delays', () =>
       wait: async (ms: number) => { delays.push(ms); clock += ms; },
       now: () => clock,
     });
-    expect(await winLock.withLock(async () => 'acquired')).toBe('acquired');
+    expect(await winLock.run(async () => 'acquired')).toBe('acquired');
     expect(openCalls).toBe(3);
-    expect(delays).toEqual([50, 100]);
+    expect(delays).toEqual([10, 20]);
 
     // Persistent EPERM is bounded (never retries forever).
     const persistentDelays: number[] = [];
@@ -311,7 +309,7 @@ describe('Framebriar SDK Windows lock retries and telemetry retry delays', () =>
       wait: async (ms: number) => { persistentDelays.push(ms); persistentClock += ms; },
       now: () => persistentClock,
     });
-    await expect(persistentLock.withLock(async () => 'never')).rejects.toMatchObject({ code: 'EPERM' });
+    await expect(persistentLock.run(async () => 'never')).rejects.toMatchObject({ code: 'EPERM' });
     expect(persistentDelays.length).toBeGreaterThan(0);
     expect(persistentDelays.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1_000);
 
@@ -324,7 +322,7 @@ describe('Framebriar SDK Windows lock retries and telemetry retry delays', () =>
       wait: async (ms: number) => { macDelays.push(ms); },
       now: () => NOW,
     });
-    await expect(macLock.withLock(async () => 'never')).rejects.toMatchObject({ code: 'EPERM' });
+    await expect(macLock.run(async () => 'never')).rejects.toMatchObject({ code: 'EPERM' });
     expect(macOpen).toHaveBeenCalledTimes(1);
     expect(macDelays).toEqual([]);
   });
@@ -351,9 +349,9 @@ describe('Framebriar SDK Windows lock retries and telemetry retry delays', () =>
       now: () => NOW,
       random: () => 0,
       fetchImpl,
-      setTimer: (_fn: () => void, ms: number) => { scheduled.push(ms); return scheduled.length; },
+      setTimer: (_fn: () => void, ms: number) => { scheduled.push(ms); return scheduled.length as unknown as ReturnType<typeof setTimeout>; },
       clearTimer: () => {},
-    });
+    } as never);
     try {
       telemetry.log('info', 'retry.check');
       scheduled.length = 0;
