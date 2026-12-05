@@ -42,6 +42,15 @@ function execReturns(stdout: string | Error): void {
   }) as unknown as typeof execFile);
 }
 
+function execHelpReturns(stdout: string, stderr: string, error: Error | null = null): void {
+  vi.mocked(execFile).mockImplementation(((...args: unknown[]) => {
+    const cb = args[args.length - 1] as ExecCallback;
+    if ((args[1] as string[])[0] === '--version') cb(null, '1.5.25\n', '');
+    else cb(error, stdout, stderr);
+    return {} as ReturnType<typeof execFile>;
+  }) as unknown as typeof execFile);
+}
+
 describe('AntigravityCliProvider', () => {
   let provider: AntigravityCliProvider;
 
@@ -141,6 +150,27 @@ describe('AntigravityCliProvider', () => {
 
     it('explicitly selects Ask first instead of inheriting newer agy Auto', async () => {
       expect(await provider.buildSpawnCommand({ cwd })).toEqual({ binary: '/home/user/.local/bin/agy', args: askArgs });
+    });
+
+    it.each(['ask', 'full_access'] as const)('accepts --settings advertised only on help stderr for %s', async (access) => {
+      execHelpReturns('', 'Usage of agy:\n  --settings  Settings for this session only\n');
+      expect((await provider.buildSpawnCommand({ cwd, access })).args).toEqual(access === 'ask' ? askArgs : fullArgs);
+      expect(vi.mocked(execFile).mock.calls.find((call) => (call[1] as string[])[0] === '--help')?.[2]).toMatchObject({ timeout: 10_000, maxBuffer: 1024 * 1024 });
+    });
+
+    it('refuses when neither help stream advertises --settings', async () => {
+      execHelpReturns('Usage of agy:\n  --mode Modes\n', 'A --settings mention is not an advertised flag\n');
+      await expect(provider.buildSpawnCommand({ cwd, access: 'ask' })).rejects.toThrow(/--settings support/);
+    });
+
+    it('refuses combined help output over the probe size cap even when it advertises --settings', async () => {
+      execHelpReturns('x'.repeat(512 * 1024), '  --settings Settings\n' + 'x'.repeat(512 * 1024));
+      await expect(provider.buildSpawnCommand({ cwd, access: 'ask' })).rejects.toThrow(/could not verify support/);
+    });
+
+    it.each(['ERR_CHILD_PROCESS_STDIO_MAXBUFFER', 'ETIMEDOUT'])('refuses a %s help probe even when its output advertises --settings', async (code) => {
+      execHelpReturns('  --settings Settings\n', '', Object.assign(new Error('probe failed'), { code }));
+      await expect(provider.buildSpawnCommand({ cwd, access: 'ask' })).rejects.toThrow(/could not verify support/);
     });
 
     it.each([
