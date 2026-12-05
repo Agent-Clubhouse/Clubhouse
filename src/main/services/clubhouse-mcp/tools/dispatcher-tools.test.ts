@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 import type { DurableAgentConfig } from '../../../../shared/types';
 import type { ChatEvent } from '../../../../shared/chat';
+import type { McpToolResult } from '../types';
 import { execFile } from 'child_process';
 import { getGitInfo, readWorkTreeBranch } from '../../git-service';
 
@@ -176,7 +177,7 @@ function names(agentId: string): string[] {
   return getScopedToolList(agentId).map((t) => t.name);
 }
 
-function parse(result: { content: Array<{ text: string }> }): Record<string, unknown> {
+function parse(result: McpToolResult): Record<string, unknown> {
   return JSON.parse(result.content[0].text);
 }
 
@@ -616,7 +617,7 @@ describe('inspect_helper', () => {
     ['chat', (id: string) => chatRuntime(id, [chatEvent('secret')])],
     ['terminal', (id: string) => terminalRuntime(id, 'secret')],
   ] as const)('refuses, on a %s target', (_kind, start) => {
-    const refused = (result: { isError?: boolean; content: Array<{ text: string }> }) => {
+    const refused = (result: McpToolResult) => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toMatch(/not a helper of an agent connected to you/);
       expect(result.content[0].text).not.toContain('secret');
