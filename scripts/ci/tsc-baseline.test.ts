@@ -66,6 +66,23 @@ describe('typecheck baseline (#4508)', () => {
     expect(baseline()).toEqual({ 'src/b.test.ts': 4 });
   });
 
+  it.each(['TS7011', 'TS7018'])('doesn’t count %s, alone or beside errors that do', (code) => {
+    hold({ 'src/a.test.ts': 1 });
+    const widened = (file: string) => `${file}(9,9): error ${code}: implicitly has an 'any' type.`;
+    const run = (output: string) => checkBaseline({ project: 'p.json', baselinePath: 'baseline.json', update: true, cwd, tsc: () => ({ status: 2, output }), log: () => {} });
+    expect(run(`${errors({ 'src/a.test.ts': 1 })}\n${widened('src/a.test.ts')}\n${widened('src/new.test.ts')}`)).toBe(0);
+    expect(baseline()).toEqual({ 'src/a.test.ts': 1 });
+    // A check that found nothing else still completed.
+    expect(run(widened('src/new.test.ts'))).toBe(0);
+    expect(baseline()).toEqual({});
+  });
+
+  it('still counts the other implicit-any errors', () => {
+    hold({});
+    const output = 'src/a.test.ts(1,1): error TS7006: Parameter \'x\' implicitly has an \'any\' type.';
+    expect(checkBaseline({ project: 'p.json', baselinePath: 'baseline.json', cwd, tsc: () => ({ status: 2, output }), log: () => {} })).toBe(1);
+  });
+
   it.each([
     ['raise a count', { 'src/a.test.ts': 3 }],
     ['add a file', { 'src/a.test.ts': 1, 'src/new.test.ts': 1 }],
@@ -100,8 +117,9 @@ describe('typecheck baseline (#4508)', () => {
 
   // The real compiler, so a change to what it prints shows here.
   it('counts the errors the installed tsc reports', { timeout: 60_000 }, () => {
-    fs.writeFileSync(path.join(cwd, 'tsconfig.json'), JSON.stringify({ compilerOptions: { types: [] }, files: ['a.ts'] }));
-    fs.writeFileSync(path.join(cwd, 'a.ts'), 'const n: number = "one";\nconst s: string = 2;\nexport { n, s };\n');
+    fs.writeFileSync(path.join(cwd, 'tsconfig.json'), JSON.stringify({ compilerOptions: { types: [], noImplicitAny: true, strictNullChecks: false }, files: ['a.ts'] }));
+    // The last line raises TS7018 and TS7011, which aren't counted.
+    fs.writeFileSync(path.join(cwd, 'a.ts'), 'const n: number = "one";\nconst s: string = 2;\nexport { n, s };\nexport const quiet = { error: null, none: () => undefined };\n');
     expect(checkBaseline({ project: 'tsconfig.json', baselinePath: 'baseline.json', update: true, cwd, log: () => {} })).toBe(0);
     expect(baseline()).toEqual({ 'a.ts': 2 });
   });
