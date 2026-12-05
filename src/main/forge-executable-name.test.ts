@@ -1,6 +1,14 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import type { Compiler, Configuration } from 'webpack';
+import { WebpackPlugin } from '@electron-forge/plugin-webpack';
+import { createTypeScriptWorkerConfig } from 'fork-ts-checker-webpack-plugin/lib/typescript/type-script-worker-config';
 
 import forgeConfig, { packagerExecutableName } from '../../forge.config';
+import { mainConfig } from '../../webpack.main.config';
+import { rendererConfig, rendererAssetPlugins } from '../../webpack.renderer.config';
+import { createRendererPlugins, createTypecheckPlugins } from '../../webpack.plugins';
 
 /**
  * Regression coverage for #1833: `executableName` doubles as
@@ -39,5 +47,62 @@ describe('forge packagerConfig branding', () => {
     expect(packagerConfig.executableName).toBe(
       packagerExecutableName(process.platform).executableName,
     );
+  });
+});
+
+describe('webpack target plugins and the standalone typecheck gate', () => {
+  const names = (plugins: Configuration['plugins']) => (plugins ?? []).map(plugin => plugin?.constructor.name);
+
+  it.each([
+    {},
+    { CI: 'true' }, // Release and stable-candidate stay unmarked.
+    { CLUBHOUSE_STANDALONE_TYPECHECK: '1' }, // A local start keeps feedback.
+    { CI: 'false', CLUBHOUSE_STANDALONE_TYPECHECK: '1' },
+    { CI: 'true', CLUBHOUSE_STANDALONE_TYPECHECK: '0' },
+  ])('retains developer/typecheck feedback without both explicit CI signals: %j', env => {
+    expect(names(createTypecheckPlugins(env))).toEqual(['ForkTsCheckerWebpackPlugin']);
+    expect(names(createRendererPlugins(env))).toEqual(['ForkTsCheckerWebpackPlugin', 'MonacoEditorWebpackPlugin']);
+  });
+
+  it('skips only the redundant checker in marked CI, retaining Monaco in the renderer', () => {
+    const env = { CI: 'true', CLUBHOUSE_STANDALONE_TYPECHECK: '1' };
+    expect(createTypecheckPlugins(env)).toEqual([]);
+    expect(names(createRendererPlugins(env))).toEqual(['MonacoEditorWebpackPlugin']);
+  });
+
+  it('keeps Monaco renderer-only and preserves the preload copy and hot-emitter plugins', () => {
+    const plugin = forgeConfig.plugins?.find(candidate => candidate instanceof WebpackPlugin);
+    if (!(plugin instanceof WebpackPlugin)) throw new Error('Forge webpack plugin missing');
+    const entry = plugin.config.renderer.entryPoints[0];
+    if (!('preload' in entry) || !entry.preload?.config) throw new Error('Preload webpack config missing');
+    const preload = entry.preload.config as Configuration;
+    expect(names(mainConfig.plugins)).not.toContain('MonacoEditorWebpackPlugin');
+    expect(names(rendererConfig.plugins)).toContain('MonacoEditorWebpackPlugin');
+    expect(names(preload.plugins)).not.toContain('MonacoEditorWebpackPlugin');
+    expect(names(preload.plugins)).toContain('NormalModuleReplacementPlugin');
+    for (const assetPlugin of rendererAssetPlugins) {
+      expect(rendererConfig.plugins).toContain(assetPlugin);
+      expect(preload.plugins).toContain(assetPlugin);
+    }
+  });
+
+  it('uses the same project tsconfig and semantic diagnostics as the standalone tsc gate', () => {
+    const root = path.resolve(__dirname, '../..');
+    const checker = createTypeScriptWorkerConfig({ options: { context: root } } as Compiler, undefined);
+    expect(checker.configFile).toBe(path.join(root, 'tsconfig.json'));
+    expect(checker.context).toBe(root);
+    expect(checker.configOverwrite).toEqual({});
+    expect(checker.diagnosticOptions).toEqual({ semantic: true, syntactic: false, declaration: false, global: false });
+    // Standalone tsc checks syntax/global errors too. The checker's implicit
+    // skipLibCheck already matches the project; disabling source maps changes
+    // emit only, while the standalone command uses --noEmit.
+    expect(JSON.parse(readFileSync(checker.configFile, 'utf8')).compilerOptions.skipLibCheck).toBe(true);
+    const validate = readFileSync(path.join(root, '.github/workflows/validate.yml'), 'utf8');
+    expect(validate).toContain("CLUBHOUSE_STANDALONE_TYPECHECK: '1'");
+    expect(validate).toContain("if: ${{ !cancelled() && needs.changes.result == 'success' }}");
+    expect(validate).toContain('- run: npx tsc --noEmit');
+    for (const file of ['release.yml', 'stable-candidate.yml']) {
+      expect(readFileSync(path.join(root, '.github/workflows', file), 'utf8')).not.toContain('CLUBHOUSE_STANDALONE_TYPECHECK');
+    }
   });
 });

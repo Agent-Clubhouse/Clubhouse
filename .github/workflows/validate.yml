@@ -72,6 +72,12 @@ concurrency:
 permissions:
   contents: read
 
+# Every successful changes plan runs the standalone project tsc job below.
+# Release and dispatch-only candidate workflows remain unmarked and keep the
+# webpack checker; CI=true alone never disables developer/typecheck feedback.
+env:
+  CLUBHOUSE_STANDALONE_TYPECHECK: '1'
+
 jobs:
   dependency-preflight:
     name: Dependency resolution preflight
