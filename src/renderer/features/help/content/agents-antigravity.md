@@ -55,6 +55,8 @@ What Clubhouse adds goes in the agent's own folder:
 
 On Windows Clubhouse writes no hooks, because Google does not say which shell runs a hook command there. Clubhouse reads the terminal screen instead, and shows Idle, Working, or that Antigravity is waiting for folder trust, sign-in or a permission. Idle appears once the screen has stayed still for a few seconds. It doesn't recognize a question Antigravity asks you. A resumed agent always continues the most recent session in its folder.
 
+Annex shows chat conversations from the ACP events Clubhouse records, including recorded chat after the agent stops. In the CLI view, Annex relays the host’s CLI screen. A CLI transcript and Antigravity’s native session history are unavailable; Annex says so instead of treating an empty history as an empty conversation.
+
 Resume uses the session id a hook reports, and otherwise the most recent session in the agent's folder. Clubhouse does not list or read your Antigravity sessions or transcripts, and nothing under `~/.gemini` is scanned.
 
 Your own entries in these files are kept, and Clubhouse restores them when the agent stops. If one of these files already has a `clubhouse` MCP server or a `clubhouse-status` hook that Clubhouse did not add, or your global Antigravity MCP settings name a `clubhouse` server, the agent does not start and says why. In chat and the CLI view, an agent also stops with a reason if its Clubhouse MCP connection does not sign in to Clubhouse soon after it starts. Antigravity also reads rules from parent folders, so a rules file above the agent's folder can apply too.

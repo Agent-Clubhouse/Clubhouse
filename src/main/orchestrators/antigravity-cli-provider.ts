@@ -286,7 +286,9 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
   //
   // Antigravity documents no session store layout or transcript format
   // (https://antigravity.google/docs/hooks/ names a transcript path but not
-  // its line format), so Clubhouse lists and reads nothing. The session id
+  // its line format), so this native-session interface lists and reads nothing.
+  // ACP chat events recorded by Clubhouse are read through the chat runtime,
+  // including over Annex; the CLI view relays the existing terminal buffer. The session id
   // comes from hooks (NormalizedHookEvent.sessionId) and resumes with
   // `--conversation <id>`.
 

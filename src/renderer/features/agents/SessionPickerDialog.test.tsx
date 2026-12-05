@@ -118,6 +118,15 @@ describe('SessionPickerDialog', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('explains unavailable Antigravity native history on another desktop instead of showing an empty conversation', async () => {
+    window.clubhouse.annexClient.sessionList = vi.fn().mockResolvedValue([]);
+    render(<SessionPickerDialog agentId="agy" orchestrator="antigravity-cli" remoteTarget={{ satelliteId: 'host', agentId: 'agy', projectId: 'project' }} onResume={onResume} onClose={onClose} />);
+    expect(await screen.findByText('Transcript not available for Antigravity CLI view.')).toBeInTheDocument();
+    expect(screen.getByText('Clubhouse does not read Antigravity’s native session history.')).toBeInTheDocument();
+    expect(screen.queryByText('No sessions found')).not.toBeInTheDocument();
+    expect(window.clubhouse.agent.listSessions).not.toHaveBeenCalled();
+  });
+
   it('shows empty state when no sessions found', async () => {
     window.clubhouse.agent.listSessions = vi.fn().mockResolvedValue([]);
     renderDialog();
