@@ -1,10 +1,12 @@
+import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser';
+import { AUTO_LEVELS } from '../../shared/helper-routing';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const W = vi.hoisted(() => ({ dir: '', budgetTest: false, quotaSampledAt: 0 }));
+const W = vi.hoisted(() => ({ dir: '', budgetTest: false, quotaSampledAt: 0, agyRegistered: false, agyEnabled: false }));
 vi.mock('electron', () => ({ app: { getPath: () => W.dir } }));
 vi.mock('./log-service', () => ({ appLog: () => undefined }));
 vi.mock('../orchestrators', () => {
@@ -18,10 +20,11 @@ vi.mock('../orchestrators', () => {
   };
   const claude = { ...provider, id: 'claude-code', listModels: async () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(),
     models: ['opus', 'sonnet', 'haiku'].map((id) => ({ id, label: id, efforts: ['low', 'medium', 'high'] })) }) };
-  const all = () => W.budgetTest ? [claude, provider] : [provider];
+  const agy = { ...provider, id: 'antigravity-cli', listModels: async () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(), models: [{ id: 'default', label: 'Default' }] }) };
+  const all = () => [...(W.budgetTest ? [claude, provider] : [provider]), ...(W.agyRegistered ? [agy] : [])];
   return { getProvider: (id: string) => all().find((p) => p.id === id), getAllProviders: all };
 });
-vi.mock('./orchestrator-settings', () => ({ getSettings: () => ({ enabled: W.budgetTest ? ['claude-code', 'copilot-cli'] : ['copilot-cli'] }) }));
+vi.mock('./orchestrator-settings', () => ({ getSettings: () => ({ enabled: [...(W.budgetTest ? ['claude-code', 'copilot-cli'] : ['copilot-cli']), ...(W.agyEnabled ? ['antigravity-cli'] : [])] }) }));
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: async () => ({}), updateProjectAgentDefaults: async () => ({}) }));
 vi.mock('./settings-audit', () => ({ appendSettingsAudit: async () => true }));
 vi.mock('../telemetry/feature-events', () => ({ helperPresetsChanged: () => undefined }));
@@ -71,6 +74,8 @@ let file: string;
 
 beforeEach(() => {
   W.budgetTest = false;
+  W.agyRegistered = false;
+  W.agyEnabled = false;
   W.quotaSampledAt = 0;
   W.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-generation-race-'));
   resetAllSettingsStoresForTests();
@@ -401,4 +406,67 @@ describe('Auto with real generation persistence', () => {
     settleAutoDecision(result.plan!.decision!.decisionId);
     expect(load()).toEqual({});
   });
+});
+
+describe('Antigravity calibration initialization preserves the saved file', () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  function completeLegacyFixture(includeAgy = false): string {
+    const rows = ['claude-code', 'codex-cli', 'copilot-cli'].map((provider) =>
+      JSON.stringify(provider) + ':' + JSON.stringify(Object.fromEntries(AUTO_LEVELS.map((level) => [level, id]))));
+    return `{
+  "globalHelperCap" : 20,
+  "autoHelpers": true,
+  "futureOption" : { "large": 9007199254740993, "kept" : [ 1,  2 ] },
+  "helperPresets" : { "legacy-cli": { "hard": { "model": "legacy", "extra": true } } },
+  "helperAutoRules" : [ { "legacyRule": "untouched" } ],
+  "helperPresetCellGenerations" : {${rows.join(',')},"legacy-cli":{"opaque":true}${includeAgy ? ',"antigravity-cli": { "legacy" : [ 1,  2 ] }' : ''}}
+}
+`;
+  }
+
+  it.each([[false, false], [true, false], [false, true]])('leaves a complete three-CLI file byte-identical (registered=%s, enabled=%s)', async (registered, enabled) => {
+    W.agyRegistered = registered;
+    W.agyEnabled = enabled;
+    const original = completeLegacyFixture();
+    fs.writeFileSync(file, original);
+    await planHelperStart(request);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(getPresetCellGeneration('antigravity-cli', 'hard')).toBeUndefined();
+  });
+
+  it.each([false, true])('adds only enabled Antigravity IDs, preserving all other bytes (existing row=%s)', async (existingRow) => {
+    W.agyRegistered = true;
+    W.agyEnabled = true;
+    const original = completeLegacyFixture(existingRow);
+    fs.writeFileSync(file, original);
+    await planHelperStart(request);
+    const updated = fs.readFileSync(file, 'utf8');
+    const address = ['helperPresetCellGenerations', 'antigravity-cli'];
+    const before = findNodeAtLocation(parseTree(original)!, address);
+    const after = findNodeAtLocation(parseTree(updated)!, address)!;
+    const restored = before
+      ? updated.slice(0, after.offset) + original.slice(before.offset, before.offset + before.length) + updated.slice(after.offset + after.length)
+      : applyEdits(updated, modify(updated, address, undefined, {}));
+    expect(restored).toBe(original);
+    if (existingRow) expect(updated.slice(after.offset, after.offset + after.length)).toContain('"legacy" : [ 1,  2 ]');
+    for (const level of AUTO_LEVELS) {
+      expect(getPresetCellGeneration('antigravity-cli', level)).toMatch(/^[a-f0-9-]{36}$/);
+      expect(getPresetCellGeneration('claude-code', level)).toBe(id);
+    }
+    await planHelperStart(request);
+    expect(fs.readFileSync(file, 'utf8')).toBe(updated);
+  });
+  it('keeps the original disk bytes and cache when the Antigravity-only write fails, then retries', async () => {
+    W.agyRegistered = true;
+    W.agyEnabled = true;
+    const original = completeLegacyFixture(true);
+    fs.writeFileSync(file, original);
+    vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('synthetic metadata failure'));
+    await planHelperStart(request);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(getPresetCellGeneration('antigravity-cli', 'hard')).toBeUndefined();
+    await planHelperStart(request);
+    expect(getPresetCellGeneration('antigravity-cli', 'hard')).toMatch(/^[a-f0-9-]{36}$/);
+  });
+
 });

@@ -466,7 +466,9 @@ export function antigravityAutoQuota(provider: string, quota: QuotaView, now = D
 
 async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> {
   try {
-    await orchestrationSettings.ensurePresetCellGenerations();
+    await orchestrationSettings.ensurePresetCellGenerations({
+      antigravityEnabled: !!getProvider('antigravity-cli') && (getOrchestratorSettings().enabled ?? []).includes('antigravity-cli'),
+    });
   } catch (err) {
     // telemetry-exempt: missing metadata leaves shadow calibration cold, not routing unavailable.
     appLog('core:mcp', 'warn', 'Could not initialize helper calibration generations', { meta: { error: errorType(err) } });
