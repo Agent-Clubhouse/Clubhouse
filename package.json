@@ -28,11 +28,12 @@
     "harness:annex-client": "CLUBHOUSE_ANNEX_CLIENT_HARNESS=1 vitest run --project integration test/annex-v2/annex-client-against-server.test.ts",
     "harness:annex-session": "CLUBHOUSE_ANNEX_SESSION_HARNESS=1 vitest run --project integration test/annex-v2/annex-session.test.ts",
     "harness:annex": "CLUBHOUSE_ANNEX_HARNESS=1 vitest run --project integration test/annex-v2/annex-harness.test.ts --disableConsoleIntercept --reporter=dot --no-file-parallelism",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && npm run typecheck:test-setup",
     "typecheck:tests": "node scripts/ci/tsc-baseline.mjs tsconfig.tests.json tsconfig.tests.baseline.json",
     "validate": "npm run lint && npm run typecheck && npm test && npm run make && npm run test:e2e",
     "postinstall": "node scripts/fix-node-pty.js",
-    "typecheck:test-matchers": "tsc --project tsconfig.test-matchers.json"
+    "typecheck:test-matchers": "tsc --project tsconfig.test-matchers.json",
+    "typecheck:test-setup": "tsc --project tsconfig.test-setup.json"
   },
   "keywords": [],
   "author": {
