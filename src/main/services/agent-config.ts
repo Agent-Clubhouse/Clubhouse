@@ -1539,6 +1539,8 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
 export interface AgentConfigWritePrecondition {
   prepare?(): Promise<void>;
   check(): void;
+  /** Runs once the change is made and won't be rolled back. The call can still reject after this. */
+  committed?(): void;
   origin?: symbol;
 }
 /** Called after a native acceptance or a filesystem observation; opaque origins are optional. */
@@ -3048,7 +3050,9 @@ async function writeCreationMutation(
       boundary && boundaryBefore ? { precondition: boundary, before: boundaryBefore, after: cloneAgent(agent) } : undefined,
       writtenFields ? { agentId: agent.id, fields: writtenFields } : undefined, writePrecondition);
     if (before) await flushAgentConfig(projectPath);
+    writePrecondition?.committed?.();
   } catch (error) {
+    if (error instanceof AgentConfigBackupGuardError) writePrecondition?.committed?.();
     if (before && attempted && !(error instanceof AgentConfigBackupGuardError)) {
       if (owned && ownedEntry && configCache.get(projectPath) === ownedEntry) {
         // Retire only this write. The existing receipt chain preserves newer same-value
@@ -3953,6 +3957,7 @@ async function updateDurableInner(
     }
   }
   await writeAgents(projectPath, agents, false, undefined, undefined, { agentId, fields: [...Object.keys(updates), ...(updates.emoji ? ['icon'] : [])] }, writePrecondition);
+  writePrecondition?.committed?.();
   if (cleanupIcon) { await flushAgentConfig(projectPath); await cleanupIcon(); }
   await auditChanges('agent', 'agent', agentId, auditBefore, pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG), AGENT_IDENTITY_AUDIT_CATALOG);
 }

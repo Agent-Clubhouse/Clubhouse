@@ -57,6 +57,13 @@ vi.mock('fs/promises', () => ({
   rename: vi.fn(),
 }));
 
+// A test can stand in an icon cleanup, which makes updateDurable flush before it returns.
+const iconCleanup = vi.hoisted(() => ({ captured: undefined as undefined | (() => Promise<void>) }));
+vi.mock('./icon-cleanup', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./icon-cleanup')>();
+  return { ...actual, captureIconCleanup: (...args: Parameters<typeof actual.captureIconCleanup>) => iconCleanup.captured ?? actual.captureIconCleanup(...args) };
+});
+
 // Mock fs-utils
 const legacyMode = vi.hoisted(() => ({ on: false }));
 vi.mock('./managed-agents/legacy-migration', async (importOriginal) => ({
@@ -1115,6 +1122,7 @@ describe('updateDurable', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     writtenAgents = '';
+    iconCleanup.captured = undefined;
     vi.mocked(pathExists).mockResolvedValue(true);
     vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(agents));
     captureMainAgentWrite((value) => { writtenAgents = value; });
@@ -1188,6 +1196,38 @@ describe('updateDurable', () => {
     await flushAgentConfig(PROJECT_PATH);
     const result = JSON.parse(writtenAgents);
     expect(result[0]).not.toHaveProperty('emoji');
+  });
+
+  it('reports a committed change even when the icon cleanup flush then rejects', async () => {
+    iconCleanup.captured = async () => {};
+    vi.mocked(fsp.rename).mockRejectedValue(new Error('disk full'));
+    const committed = vi.fn();
+
+    await expect(updateDurable(PROJECT_PATH, 'durable_upd', { icon: null }, { check: () => {}, committed })).rejects.toThrow('disk full');
+
+    expect(committed).toHaveBeenCalledOnce();
+    expect(peekCachedDurableConfig(PROJECT_PATH, 'durable_upd')).not.toHaveProperty('icon');
+  });
+
+  it('does not report a change its precondition refused', async () => {
+    const committed = vi.fn();
+
+    await expect(updateDurable(PROJECT_PATH, 'durable_upd', { name: 'refused' }, { check: () => { throw new Error('superseded'); }, committed })).rejects.toThrow('superseded');
+
+    expect(committed).not.toHaveBeenCalled();
+  });
+
+  it('does not report a settings change that is rolled back when it cannot be saved', async () => {
+    const committed = vi.fn();
+    const save = () => updateDurableConfig(PROJECT_PATH, 'durable_upd', { access: 'ask' }, undefined, undefined, undefined, undefined, { check: () => {}, committed });
+    vi.mocked(fsp.rename).mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(save()).rejects.toThrow('disk full');
+    expect(committed).not.toHaveBeenCalled();
+    expect(peekCachedDurableConfig(PROJECT_PATH, 'durable_upd')).not.toHaveProperty('access');
+
+    await save();
+    expect(committed).toHaveBeenCalledOnce();
   });
 
   it('clears emoji when empty string', async () => {

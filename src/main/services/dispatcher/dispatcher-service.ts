@@ -128,8 +128,10 @@ let agreed: { record: DurableAgentConfig; modelsByHand: boolean } | null = null;
 
 /** Whether a record's shared fields differ from what both last had. Unknown reads as unedited. */
 function editedSinceAgreed(record: DurableAgentConfig): boolean {
-  const modelsByHand = modelsChosenByHand();
-  return agreed?.modelsByHand === modelsByHand && !isEmptyMirror(mirrorUpdates(agreed.record, record, { modelsByHand }));
+  if (!agreed) return false;
+  // Choosing models by hand only changes whether the CLI and context are shared. The rest of the agreement stands.
+  const modelsByHand = modelsChosenByHand() || agreed.modelsByHand;
+  return !isEmptyMirror(mirrorUpdates(agreed.record, record, { modelsByHand }));
 }
 
 function noteAgreement(coordinator: DurableAgentConfig | null, chat: DurableAgentConfig | null): void {
@@ -139,7 +141,7 @@ function noteAgreement(coordinator: DurableAgentConfig | null, chat: DurableAgen
   }
 }
 
-/** Fields a copy just wrote are shared from that moment, even if the rest of the copy is refused. */
+/** Fields a copy just wrote are shared from that moment, even if the rest of the copy is refused or fails. */
 function noteCopied(fields: object): void {
   if (agreed) agreed = { ...agreed, record: { ...agreed.record, ...fields } };
 }
@@ -608,6 +610,8 @@ async function leaveModelsByHand(): Promise<boolean> {
   }
   config = await readConfig() ?? config;
   chatConfig = await readConfig(getDispatcherChatPath()) ?? chatConfig;
+  // The CLI and context are shared again, even when nothing had to be written.
+  noteAgreement(config, chatConfig);
   return true;
 }
 
@@ -876,17 +880,15 @@ async function ensureCreated(): Promise<DurableAgentConfig> {
 async function mirror(from: DurableAgentConfig, to: DurableAgentConfig, toDir: string, writePrecondition?: agentConfig.AgentConfigWritePrecondition): Promise<DurableAgentConfig> {
   const updates = mirrorUpdates(from, to, { modelsByHand: modelsChosenByHand() });
   if (isEmptyMirror(updates)) return to;
+  // Noted as each write is committed: it can still reject after that, with the copy made.
+  const noting = (fields: object): agentConfig.AgentConfigWritePrecondition => ({ check: () => {}, ...writePrecondition, committed: () => noteCopied(fields) });
   try {
     if (Object.keys(updates.identity).length > 0) {
-      if (writePrecondition) await agentConfig.updateDurable(toDir, to.id, updates.identity, writePrecondition);
-      else await agentConfig.updateDurable(toDir, to.id, updates.identity);
       // Setting an emoji clears the image.
-      noteCopied({ ...updates.identity, ...(updates.identity.emoji && { icon: null }) });
+      await agentConfig.updateDurable(toDir, to.id, updates.identity, noting({ ...updates.identity, ...(updates.identity.emoji && { icon: null }) }));
     }
     if (Object.keys(updates.config).length > 0) {
-      if (writePrecondition) await agentConfig.updateDurableConfig(toDir, to.id, updates.config, undefined, undefined, undefined, undefined, writePrecondition);
-      else await agentConfig.updateDurableConfig(toDir, to.id, updates.config);
-      noteCopied(updates.config);
+      await agentConfig.updateDurableConfig(toDir, to.id, updates.config, undefined, undefined, undefined, undefined, noting(updates.config));
     }
   } catch (err) {
     if (err instanceof SupersededDispatcherRefresh) throw err;
