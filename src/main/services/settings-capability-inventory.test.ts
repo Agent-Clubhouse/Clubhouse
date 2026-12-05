@@ -47,7 +47,7 @@ function files(dir: string): string[] {
   return readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`]);
 }
 
-const REVIEWED_SURFACES = ['app.orchestrators', 'app.updates', 'app.display', 'app.editor', 'app.keyboard-shortcuts', 'app.goobers', 'app.whats-new', 'app.logging', 'app.about', 'app.helpers', 'app.smart-selection', 'app.dispatcher', 'app.managed-orchestration', 'app.managed-switch'] as const;
+const REVIEWED_SURFACES = ['app.orchestrators', 'app.updates', 'app.display', 'app.editor', 'app.keyboard-shortcuts', 'app.goobers', 'app.whats-new', 'app.logging', 'app.about', 'app.helpers', 'app.smart-selection', 'app.dispatcher', 'app.managed-orchestration', 'app.managed-switch', 'app.managed-blocks', 'app.managed-skills', 'app.managed-mcp'] as const;
 const SUPPORT_DIMENSIONS = ['read', 'write', 'preview', 'create', 'template', 'local', 'remote', 'agent'] as const;
 
 describe('Settings capability inventory v1 foundation (#4140)', () => {
