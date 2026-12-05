@@ -1,7 +1,7 @@
 {
   "cases": [
     {
-      "name": "dispatcher_off",
+      "name": "stale_state (off, from an earlier read)",
       "request": {
         "commandId": "cmd_149",
         "epoch": "00000000-0000-4000-8000-000000000001",
@@ -14,8 +14,8 @@
           "commandId": "cmd_149",
           "epoch": "00000000-0000-4000-8000-000000000001",
           "error": {
-            "code": "dispatcher_off",
-            "message": "The Dispatcher is turned off."
+            "code": "stale_state",
+            "message": "This changed since you were asked. Check again and confirm."
           },
           "status": "rejected",
           "version": 1
@@ -51,7 +51,7 @@
       "request": {
         "commandId": "cmd_169",
         "epoch": "00000000-0000-4000-8000-000000000001",
-        "expectedState": "89f144116c43a618b0709a266cab485d90fe3ab89a2c2283009ffe87f22569f9",
+        "expectedState": "85952881f1ccc68db51373b18f0c8d6e0ba3c53c66b1718d5d385ff7f59be0f7",
         "type": "dispatcher.forgetEverything",
         "version": 1
       },
@@ -74,7 +74,7 @@
       "request": {
         "commandId": "cmd_170",
         "epoch": "00000000-0000-4000-8000-000000000001",
-        "expectedState": "89f144116c43a618b0709a266cab485d90fe3ab89a2c2283009ffe87f22569f9",
+        "expectedState": "85952881f1ccc68db51373b18f0c8d6e0ba3c53c66b1718d5d385ff7f59be0f7",
         "type": "dispatcher.forgetEverything",
         "version": 1
       },
@@ -111,6 +111,77 @@
           "version": 1
         },
         "status": 400
+      }
+    },
+    {
+      "name": "invalid_command (anything beyond the confirmation)",
+      "request": {
+        "commandId": "cmd_off_forget_scope",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "expectedState": "915b3a073dcdaccdf2247ff7a8f95684549feec12ea315b3c50562a2cd3ea9e6",
+        "paths": [
+          "/"
+        ],
+        "type": "dispatcher.forgetEverything",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "error": {
+            "code": "invalid_command",
+            "message": "invalid_command"
+          },
+          "status": "rejected",
+          "version": 1
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "accepted (while off)",
+      "request": {
+        "commandId": "cmd_off_forget",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "expectedState": "915b3a073dcdaccdf2247ff7a8f95684549feec12ea315b3c50562a2cd3ea9e6",
+        "type": "dispatcher.forgetEverything",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_off_forget",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "heldNews": 0,
+            "removed": 1
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "stale_state (while off, already used)",
+      "request": {
+        "commandId": "cmd_off_forget_again",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "expectedState": "915b3a073dcdaccdf2247ff7a8f95684549feec12ea315b3c50562a2cd3ea9e6",
+        "type": "dispatcher.forgetEverything",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_off_forget_again",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "error": {
+            "code": "stale_state",
+            "message": "This changed since you were asked. Check again and confirm."
+          },
+          "status": "rejected",
+          "version": 1
+        },
+        "status": 409
       }
     }
   ],

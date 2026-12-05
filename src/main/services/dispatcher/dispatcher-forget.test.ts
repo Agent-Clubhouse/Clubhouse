@@ -21,7 +21,7 @@ vi.mock('./dispatcher-channel', () => ({
   setChatDelivery: () => {},
 }));
 
-import { forgetEverything, getForgetGeneration, memoryFingerprint } from './dispatcher-forget';
+import { forgetEverything, forgetScopeFingerprint, getForgetGeneration } from './dispatcher-forget';
 import { refreshDispatcherInstructions } from './dispatcher-service';
 import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, heldNews } from './dispatcher-news';
 import { DEFAULT_INDEX, memoryAccessPath, memoryWrite, readMemoryAccess, recordMemoryRead } from './dispatcher-memory';
@@ -147,17 +147,69 @@ describe('what a phone\'s confirmation is bound to (#3206)', () => {
     await forgetEverything();
     expect(getForgetGeneration()).toBe(before + 1);
   });
-  it('fingerprints the memory folder by its files, total size and newest change, and reads a missing one as empty', async () => {
-    const root = inBase('fingerprint', 'memory');
-    expect(await memoryFingerprint(root)).toEqual({ files: 0, bytes: 0, newestMs: 0 });
-    write(path.join(root, 'index.md'), 'abc');
-    write(path.join(root, 'agents', 'a.md'), 'hello');
-    const first = await memoryFingerprint(root);
-    expect(first).toMatchObject({ files: 2, bytes: 8 });
-    expect(first.newestMs).toBeGreaterThan(0);
-    write(path.join(root, 'agents', 'a.md'), 'hello there');
-    expect(await memoryFingerprint(root)).toMatchObject({ files: 2, bytes: 14 });
-    fs.utimesSync(path.join(root, 'index.md'), new Date(first.newestMs + 60_000), new Date(first.newestMs + 60_000));
-    expect((await memoryFingerprint(root)).newestMs).toBeGreaterThan(first.newestMs);
+  /** Held news as another check-in delivery would leave it: the state file rewritten, read again. */
+  async function holdNews(held: Array<{ text: string; at: number }>): Promise<void> {
+    await _resetDispatcherNewsForTesting();
+    write(newsFile(), JSON.stringify({ held, shown: [{ text: 'Shown.', at: 3 }] }));
+  }
+  const later = (file: string) => { const t = new Date(Date.now() + 120_000); fs.utimesSync(file, t, t); };
+
+  it('binds to everything Forget everything erases: unchanged reads the same, and each part alone moves it (#4663)', async () => {
+    const base = await forgetScopeFingerprint();
+    expect(base).toMatch(/^[0-9a-f]{64}$/);
+    expect(await forgetScopeFingerprint()).toBe(base);
+
+    // Only held news.
+    await holdNews([{ text: 'Lint is green.', at: 1 }, { text: 'Docs merged.', at: 2 }, { text: 'Deploy done.', at: 4 }]);
+    const news = await forgetScopeFingerprint();
+    expect(news).not.toBe(base);
+    // Same count, different news.
+    await holdNews([{ text: 'Lint is green.', at: 1 }, { text: 'Something else.', at: 2 }]);
+    expect(await forgetScopeFingerprint()).not.toBe(news);
+    await holdNews([{ text: 'Lint is green.', at: 1 }, { text: 'Docs merged.', at: 2 }]);
+    expect(await forgetScopeFingerprint()).toBe(base);
+
+    // Only the old notes: a rewrite of the same size, and a new file.
+    const notes = inBase('dispatcher', 'notes', 'unsorted.md');
+    write(notes, 'NEVER SORTED\n');
+    later(notes);
+    const notesChanged = await forgetScopeFingerprint();
+    expect(notesChanged).not.toBe(base);
+    write(inBase('dispatcher', 'notes', 'added.md'), 'x');
+    expect(await forgetScopeFingerprint()).not.toBe(notesChanged);
+  });
+
+  it('moves when only a notes archive changes, or a new archive appears', async () => {
+    const base = await forgetScopeFingerprint();
+    const archived = inBase('dispatcher', 'notes-archive-2', 'older.md');
+    write(archived, 'OLDER NOTES\n');
+    later(archived);
+    const changed = await forgetScopeFingerprint();
+    expect(changed).not.toBe(base);
+    write(inBase('dispatcher', 'notes-archive-3', 'newest.md'), 'archived again\n');
+    expect(await forgetScopeFingerprint()).not.toBe(changed);
+  });
+
+  it('moves when memory or its access record changes, and ignores what Forget everything keeps', async () => {
+    const base = await forgetScopeFingerprint();
+    write(inBase('dispatcher-connections.json'), '{"links":[]}');
+    write(inBase('actions.json'), '{"actions":[]}');
+    write(inBase('dispatcher', 'CLAUDE.md'), 'other instructions\n');
+    expect(await forgetScopeFingerprint()).toBe(base);
+    await recordMemoryRead('index.md', memory());
+    const access = await forgetScopeFingerprint();
+    expect(access).not.toBe(base);
+    write(path.join(memory(), 'topics', 'release.md'), 'Status: shipped\n');
+    expect(await forgetScopeFingerprint()).not.toBe(access);
+  });
+
+  it('reads a missing scope without throwing, and differently from a present one', async () => {
+    const present = await forgetScopeFingerprint();
+    for (const dir of ['memory', 'notes', 'notes-archive', 'notes-archive-2']) fs.rmSync(inBase('dispatcher', dir), { recursive: true, force: true });
+    fs.rmSync(memory(), { recursive: true, force: true });
+    await holdNews([]);
+    const empty = await forgetScopeFingerprint();
+    expect(empty).toMatch(/^[0-9a-f]{64}$/);
+    expect(empty).not.toBe(present);
   });
 });

@@ -166,7 +166,7 @@ vi.mock('./dispatcher/dispatcher-forget', () => {
     return {
         forgetEverything: async () => { forgets++; return { removed: 1, heldNews: 0 }; },
         getForgetGeneration: () => forgets,
-        memoryFingerprint: async () => ({ files: forgets ? 1 : 6, bytes: forgets ? 120 : 4800, newestMs: NOW_FOR_MOCKS }),
+        forgetScopeFingerprint: async () => (forgets ? 'scope-after-forget' : 'scope-before-forget'),
     };
 });
 vi.mock('./dispatcher/dispatcher-usage', () => ({

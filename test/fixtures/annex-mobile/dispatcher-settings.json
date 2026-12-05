@@ -62,7 +62,7 @@
         },
         "epoch": "00000000-0000-4000-8000-000000000001",
         "forgetEverything": {
-          "expectedState": "89f144116c43a618b0709a266cab485d90fe3ab89a2c2283009ffe87f22569f9"
+          "expectedState": "85952881f1ccc68db51373b18f0c8d6e0ba3c53c66b1718d5d385ff7f59be0f7"
         },
         "identity": {
           "color": {
@@ -223,7 +223,25 @@
     },
     "response": {
       "body": {
-        "error": "dispatcher_off"
+        "error": "dispatcher_off",
+        "forgetEverything": {
+          "expectedState": "85952881f1ccc68db51373b18f0c8d6e0ba3c53c66b1718d5d385ff7f59be0f7"
+        }
+      },
+      "status": 404
+    }
+  },
+  "offWithMemory": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/mobile/dispatcher/settings"
+    },
+    "response": {
+      "body": {
+        "error": "dispatcher_off",
+        "forgetEverything": {
+          "expectedState": "915b3a073dcdaccdf2247ff7a8f95684549feec12ea315b3c50562a2cd3ea9e6"
+        }
       },
       "status": 404
     }
@@ -269,7 +287,7 @@
         },
         "epoch": "00000000-0000-4000-8000-000000000001",
         "forgetEverything": {
-          "expectedState": "89f144116c43a618b0709a266cab485d90fe3ab89a2c2283009ffe87f22569f9"
+          "expectedState": "85952881f1ccc68db51373b18f0c8d6e0ba3c53c66b1718d5d385ff7f59be0f7"
         },
         "identity": {
           "color": {

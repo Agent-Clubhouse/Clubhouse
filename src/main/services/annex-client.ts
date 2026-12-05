@@ -3996,6 +3996,14 @@ export async function requestRuntimeSwitch(fingerprint: string, agentId: string,
   return response.body;
 }
 
+/** The Dispatcher settings route's answer while it is off: only Forget everything's confirmation, once it exists. */
+function isDispatcherOffRead(body: unknown): body is { error: 'dispatcher_off'; forgetEverything?: { expectedState: string | null } } {
+  const b = body as { error?: unknown; forgetEverything?: { expectedState?: unknown } } | null;
+  if (!b || b.error !== 'dispatcher_off') return false;
+  if (b.forgetEverything === undefined) return true;
+  return !!b.forgetEverything && typeof b.forgetEverything === 'object' && (b.forgetEverything.expectedState === null || typeof b.forgetEverything.expectedState === 'string');
+}
+
 /** Fixed existing phone reads needed for controller editing, never an arbitrary URL proxy. */
 export async function requestMobileRead(fingerprint: string, resource: string, id?: string): Promise<unknown> {
   let url: string;
@@ -4012,6 +4020,8 @@ export async function requestMobileRead(fingerprint: string, resource: string, i
   if (!current || !current()) throw new Error('The computer is offline. Reconnect and try again.');
   const response = await satelliteJson(sat.fingerprint, 'GET', url, undefined, { maxResponseBytes: 1024 * 1024 });
   if (!current()) throw new Error('The connection changed. Reload before editing.');
+  // While its Dispatcher is off the host still shares Forget everything's confirmation, as its Settings offers it then (#4663).
+  if (resource === 'dispatcher-settings' && response.status === 404 && isDispatcherOffRead(response.body)) return response.body;
   if (response.status !== 200) {
     const error = response.body as { message?: unknown; error?: unknown } | null;
     throw new Error(typeof error?.message === 'string' ? error.message : typeof error?.error === 'string' ? error.error : `The host refused this read (${response.status}).`);

@@ -28,7 +28,7 @@
       "request": {
         "commandId": "cmd_164",
         "epoch": "00000000-0000-4000-8000-000000000001",
-        "expectedState": "89f144116c43a618b0709a266cab485d90fe3ab89a2c2283009ffe87f22569f9",
+        "expectedState": "85952881f1ccc68db51373b18f0c8d6e0ba3c53c66b1718d5d385ff7f59be0f7",
         "type": "dispatcher.clearChat",
         "version": 1
       },
@@ -110,6 +110,29 @@
           "version": 1
         },
         "status": 400
+      }
+    },
+    {
+      "name": "dispatcher_off (Clear chat while off)",
+      "request": {
+        "commandId": "cmd_off_clear",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "expectedState": "915b3a073dcdaccdf2247ff7a8f95684549feec12ea315b3c50562a2cd3ea9e6",
+        "type": "dispatcher.clearChat",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "cmd_off_clear",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "error": {
+            "code": "dispatcher_off",
+            "message": "The Dispatcher is turned off."
+          },
+          "status": "rejected",
+          "version": 1
+        },
+        "status": 409
       }
     }
   ],

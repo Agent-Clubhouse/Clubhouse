@@ -116,7 +116,7 @@ import {
   phoneChatEvent, phoneChatEvents, setDispatcherEnabledFromPhone,
 } from './mobile-dispatcher';
 import {
-  buildDispatcherSettings, clearDispatcherChatFromPhone, forgetDispatcherFromPhone, setDispatcherModelsFromPhone, updateDispatcherFromPhone,
+  buildDispatcherSettings, buildForgetConfirmation, clearDispatcherChatFromPhone, forgetDispatcherFromPhone, setDispatcherModelsFromPhone, updateDispatcherFromPhone,
 } from './mobile-dispatcher-settings';
 import { getDispatcherState, onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { grantRequestPlaces } from './grant-request-places';
@@ -6533,11 +6533,18 @@ async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: Reg
   }
 }
 
-/** Settings > Dispatcher (#3206): Behavior, models, identity, personality, usage and the confirmations. 404 while it is off. */
+/**
+ * Settings > Dispatcher (#3206): Behavior, models, identity, personality, usage and the confirmations.
+ * 404 while it is off, with Forget everything's confirmation once it exists, as the desktop offers it then (#4663).
+ */
 async function handleMobileDispatcherSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   try {
     const settings = await buildDispatcherSettings(ctx.mobilePrincipal);
-    if (!settings) { sendJson(ctx.res, 404, { error: 'dispatcher_off' }); return; }
+    if (!settings) {
+      const forget = await buildForgetConfirmation(ctx.mobilePrincipal);
+      sendJson(ctx.res, 404, { error: 'dispatcher_off', ...(forget && { forgetEverything: forget }) });
+      return;
+    }
     sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...settings });
   } catch (err) {
     // telemetry-exempt: read errors are bounded in the API response, and logged here.

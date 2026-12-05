@@ -210,7 +210,7 @@ vi.mock('./dispatcher/dispatcher-forget', () => {
   return {
     forgetEverything: async () => { forgets++; return { removed: 1, heldNews: 0 }; },
     getForgetGeneration: () => forgets,
-    memoryFingerprint: async () => ({ files: forgets ? 1 : 6, bytes: forgets ? 120 : 4800, newestMs: NOW_FOR_MOCKS }),
+    forgetScopeFingerprint: async () => (forgets ? 'scope-after-forget' : 'scope-before-forget'),
   };
 });
 vi.mock('./dispatcher/dispatcher-usage', () => ({
@@ -2368,7 +2368,9 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await command('dispatcher_off', { type: 'dispatcher.update', behavior: 'light' });
     await command('dispatcher_off', { type: 'dispatcher.setModels', byHand: true });
     await command('dispatcher_off', { type: 'dispatcher.clearChat', expectedState: 'from-an-earlier-read' });
-    await command('dispatcher_off', { type: 'dispatcher.forgetEverything', expectedState: 'from-an-earlier-read' });
+    // Forget everything is offered while it is off, as on the desktop (#4663): only a stale confirmation is refused.
+    expect((cases.off as any).response.body.forgetEverything.expectedState).toMatch(/^[0-9a-f]{64}$/);
+    await command('stale_state (off, from an earlier read)', { type: 'dispatcher.forgetEverything', expectedState: 'from-an-earlier-read' });
     W.dispatcher.enabled = true;
     const read = await exchange('GET', route);
     expect(read.response.status).toBe(200);
@@ -2406,6 +2408,26 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await command('accepted', { type: 'dispatcher.forgetEverything', expectedState: tokens.forgetEverything.expectedState });
     await command('stale_state (already used)', { type: 'dispatcher.forgetEverything', expectedState: tokens.forgetEverything.expectedState });
     await command('invalid_command (no confirmation)', { type: 'dispatcher.forgetEverything' });
+
+    // Off again: Forget everything still works with a confirmation read while off, once (#4663).
+    // Fixed command ids, so the commands after this test keep theirs.
+    W.dispatcher.enabled = false;
+    const offRead = await exchange('GET', route);
+    expect(offRead.response).toMatchObject({ status: 404, body: { error: 'dispatcher_off', forgetEverything: { expectedState: expect.stringMatching(/^[0-9a-f]{64}$/) } } });
+    cases.offWithMemory = offRead;
+    const offToken = offRead.response.body.forgetEverything.expectedState;
+    // No pinned client certificate (a bearer token): the route gives no confirmation, and the command is refused.
+    const bearerRead = await send('GET', route, undefined, { client: null, headers: { Authorization: `Bearer ${bearerToken}` } });
+    expect(bearerRead).toMatchObject({ status: 403, body: { error: 'client_certificate_required' } });
+    const bearerForget = await send('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId: 'cmd_off_forget_bearer', type: 'dispatcher.forgetEverything', expectedState: offToken }, { client: null, headers: { Authorization: `Bearer ${bearerToken}` } });
+    expect(bearerForget.status).toBe(403);
+    expect(bearerForget.body).toMatchObject({ error: { code: 'client_certificate_required' } });
+    // Nothing beyond expectedState: a command can't widen or narrow what is erased.
+    await command('invalid_command (anything beyond the confirmation)', { type: 'dispatcher.forgetEverything', expectedState: offToken, paths: ['/'] }, { commandId: 'cmd_off_forget_scope' });
+    await command('dispatcher_off (Clear chat while off)', { type: 'dispatcher.clearChat', expectedState: offToken }, { commandId: 'cmd_off_clear' });
+    // Every refusal above left the confirmation unused: it still works, once.
+    await command('accepted (while off)', { type: 'dispatcher.forgetEverything', expectedState: offToken }, { commandId: 'cmd_off_forget' });
+    await command('stale_state (while off, already used)', { type: 'dispatcher.forgetEverything', expectedState: offToken }, { commandId: 'cmd_off_forget_again' });
 
     fixtures.set('dispatcher-settings.json', cases);
     W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
