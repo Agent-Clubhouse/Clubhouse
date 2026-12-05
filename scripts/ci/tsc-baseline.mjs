@@ -3,7 +3,7 @@
 //   node scripts/ci/tsc-baseline.mjs <tsconfig> <baseline.json> [--update]
 //
 // Fails when a file has more errors than its baseline entry, or has errors and
-// no entry. `--update` writes the current counts, and refuses to raise or add
+// no entry. The codes in IGNORED aren't counted. `--update` writes the current counts, and refuses to raise or add
 // one. A renamed file with errors is the one case to move by hand in the JSON.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,8 +14,16 @@ import { fileURLToPath } from 'node:url';
 /** Checking the whole project with its tests needs more than Node's default heap. */
 const HEAP_MB = 8192;
 
+/**
+ * Not counted: a function (TS7011) or property (TS7018) whose type widened to
+ * `any` from a bare `null`, `undefined` or `[]`. Without strictNullChecks every
+ * untyped literal like that in a new test raises one (#4508). `npm run typecheck`
+ * still reports them in product source.
+ */
+export const IGNORED = new Set(['TS7011', 'TS7018']);
+
 /** `file(line,column): error TSnnnn: message`, as `tsc --pretty false` prints it. */
-const IN_FILE = /^(.+?)\(\d+,\d+\): error TS\d+: /;
+const IN_FILE = /^(.+?)\(\d+,\d+\): error (TS\d+): /;
 /** An error with no file: the project itself couldn't be checked. */
 const GLOBAL = /^error TS\d+: /;
 
@@ -30,6 +38,13 @@ export function parseDiagnostics(output) {
     byFile.set(file, [...(byFile.get(file) ?? []), line]);
   }
   return { byFile, global };
+}
+
+/** The errors that count, without the files left with none. */
+export function counted(byFile) {
+  return new Map([...byFile]
+    .map(([file, lines]) => [file, lines.filter((line) => !IGNORED.has(IN_FILE.exec(line)[2]))])
+    .filter(([, lines]) => lines.length > 0));
 }
 
 export function countsOf(byFile) {
@@ -65,9 +80,9 @@ export function runTsc(project, cwd) {
 /** Returns the process exit code. */
 export function checkBaseline({ project, baselinePath, update = false, cwd = process.cwd(), tsc = runTsc, log = console.log }) {
   const { status, output } = tsc(project, cwd);
-  const { byFile, global } = parseDiagnostics(output);
+  const { byFile: reported, global } = parseDiagnostics(output);
   // A crashed or killed tsc prints part of its errors or none, which would read as progress.
-  const finished = status === 0 || ((status === 1 || status === 2) && byFile.size > 0);
+  const finished = status === 0 || ((status === 1 || status === 2) && reported.size > 0);
   if (!finished || global.length > 0) {
     log(`tsc -p ${project} didn't complete a check (exit ${status}):\n${output.slice(-4000)}`);
     return 1;
@@ -78,6 +93,7 @@ export function checkBaseline({ project, baselinePath, update = false, cwd = pro
     log(`${baselinePath} doesn't exist. Create it with --update.`);
     return 1;
   }
+  const byFile = counted(reported);
   const counts = countsOf(byFile);
   // The first --update records what is there.
   const baseline = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : counts;
@@ -91,7 +107,7 @@ export function checkBaseline({ project, baselinePath, update = false, cwd = pro
     }
     log(`\n${raised.length} file(s) have more type errors than ${baselinePath} allows. ${update
       ? 'The baseline only shrinks, so it was not changed.'
-      : `Fix the new errors (tsc -p ${project} lists them all). If you renamed a file, move its entry by hand.`}`);
+      : `Fix the new errors (tsc -p ${project} also lists ${[...IGNORED].join(' and ')}, which aren't counted). If you renamed a file, move its entry by hand.`}`);
     return 1;
   }
 

@@ -110,6 +110,7 @@ Over the 67 PRs measured below, macOS build would have run on **12 (18%)**:
 
 `npm run typecheck` (`tsc --noEmit`) leaves out `*.test.ts(x)` and `test/`. `npm run typecheck:tests` checks them with the product source (`tsconfig.tests.json`) in the typecheck job. They already had errors, so it compares each file's count with `tsconfig.tests.baseline.json` and fails if a count rose, or a file not listed has errors (#4508). `e2e/` specs are out of scope; the files a test imports from there are checked.
 
+- **TS7011 and TS7018 aren't counted** (`IGNORED` in the script). They mark a function or property whose type widened to `any` from a bare `null`, `undefined` or `[]`. Without `strictNullChecks` every untyped literal like that raises one, so `{ error: null }` in a new test would fail. Turning `strictNullChecks` on here would also hold product source to it, which is a separate decision. `npm run typecheck` still reports both codes in product source, and `tsc -p tsconfig.tests.json` still lists them.
 - **A failure** lists the file's errors. Fix the new ones; the baseline can't be raised by the script.
 - **After fixing errors,** lock the lower counts in: `node scripts/ci/tsc-baseline.mjs tsconfig.tests.json tsconfig.tests.baseline.json --update`.
 - **After renaming** a file with errors, move its baseline entry by hand.
