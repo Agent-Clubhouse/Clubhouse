@@ -17,6 +17,20 @@ import { captureFederationInputs, prepareFederationInput, startFederationTurnTra
 import { _setLocalWorkStoreForTesting, type LocalWorkFile } from '../../dispatcher-federation-local-work';
 import { publishFromHookEvent, forgetHookTurn } from '../../app-event-bus';
 
+/** A readable in-memory local work store with the full store shape, so every caller path finds its method. */
+function memoryLocalWork(read: () => LocalWorkFile, write: (file: LocalWorkFile) => void, options?: unknown[]): Parameters<typeof _setLocalWorkStoreForTesting>[0] {
+  let enqueued = 0;
+  return {
+    get: () => structuredClone(read()),
+    settled: async () => {},
+    readable: () => true,
+    enqueued: () => enqueued,
+    savedThrough: () => enqueued,
+    flush: async () => {},
+    update: async (change, option) => { enqueued += 1; options?.push(option); const next = structuredClone(read()); change(next); write(next); },
+  };
+}
+
 // ── Mocks: no CLI, git or disk is touched ──────────────────────────────────
 
 const agents = new Map<string, DurableAgentConfig>();
@@ -423,7 +437,7 @@ describe('gating', () => {
 describe('start_helper', () => {
   it('binds causation before a delayed background creation and retains it for its eventual mission', async () => {
     let file: LocalWorkFile = { version: 1, records: [], current: {} };
-    _setLocalWorkStoreForTesting({ get: () => structuredClone(file), settled: async () => {}, update: async (change) => { const next = structuredClone(file); change(next); file = next; } });
+    _setLocalWorkStoreForTesting(memoryLocalWork(() => file, (next) => { file = next; }));
     const stop = startFederationTurnTracking('orch');
     const request = { id: 'remote-start', cause: { rootId: 'root', depth: 5 }, expiresAt: Date.now() + 60_000, targetId: 'orch' } as FederatedRequest;
     const creation = controllableCreation();
@@ -443,7 +457,7 @@ describe('start_helper', () => {
   });
   it('writes the helper\'s causal record before acknowledging, since no checkpoint precedes the acknowledgement', async () => {
     let file: LocalWorkFile = { version: 1, records: [], current: {} }; const options: unknown[] = [];
-    _setLocalWorkStoreForTesting({ get: () => structuredClone(file), settled: async () => {}, update: async (change, option) => { options.push(option); const next = structuredClone(file); change(next); file = next; } });
+    _setLocalWorkStoreForTesting(memoryLocalWork(() => file, (next) => { file = next; }, options));
     const stop = startFederationTurnTracking('orch');
     const request = { id: 'remote-durable', cause: { rootId: 'root', depth: 4 }, expiresAt: Date.now() + 60_000, targetId: 'orch' } as FederatedRequest;
     controllableCreation();

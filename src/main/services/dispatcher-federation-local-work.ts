@@ -317,11 +317,13 @@ onFederationTurnInput((target, inputs) => {
   // synchronously before its first tool, then serialize the durable save.
   // The assignment's write is queued synchronously by this call: its position is the latest queued.
   const activation = activateLocalCausalInput(target, inputs);
-  const seq = retained?.enqueued() ?? 0;
+  // Handle the outcome before anything else here can throw, so a refusal is never left unhandled.
+  let seq = 0;
   void activation.catch((error) => {
     saveError = { error, seq };
     appLog('core:dispatcher', 'error', 'Could not save local causal assignment', { meta: { error: String(error) } });
   });
+  seq = retained?.enqueued() ?? 0;
 });
 export function savedLocalWorkInputs(sender: string, target: string, task: string, payload: unknown): FederatedRequest[] {
   const hash = deliveryHash([sender, target, task, payload]);
