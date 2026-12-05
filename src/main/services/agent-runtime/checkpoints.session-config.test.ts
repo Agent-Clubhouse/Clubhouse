@@ -1,8 +1,16 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+
+const realFs = vi.hoisted(() => ({ lstat: undefined as typeof import('fs/promises').lstat | undefined }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  realFs.lstat = actual.lstat;
+  return { ...actual, lstat: vi.fn(actual.lstat) };
+});
 import {
   checkpointRef,
   createCheckpoint,
@@ -437,5 +445,122 @@ describe('checkpoint session config filtering and restore', { timeout: 30_000 },
 
     expect(gitRaw('show', `${ckpt}:.mcp.json`)).toBe(committed);
     expect(await diffFiles(repo, 'HEAD', ckpt)).toEqual([]);
+  });
+
+  it('excludes .MCP.json case-insensitively and never hashes raw session config on TOCTOU creation', async () => {
+    write('.MCP.json', { mcpServers: { clubhouse: legacyBridgeEntry() } });
+    const first = await createCheckpoint(repo, checkpointRef('a', 's', 't-case', 'start'), 'start');
+    const files = git('ls-tree', '-r', '--name-only', first).split('\n').map((f) => f.toLowerCase());
+    expect(files).not.toContain('.mcp.json');
+    expect(allBlobTexts().join('\n')).not.toContain(SYNTHETIC_SESSION_VALUE);
+
+    // Clean up and simulate TOCTOU: .mcp.json appears after ls-files (during largeUntracked lstat) and before git add -A.
+    fs.rmSync(path.join(repo, '.MCP.json'), { force: true });
+    write('trigger.txt', 'hello\n');
+    let injected = false;
+    const origLstat = realFs.lstat!;
+    const spy = vi.mocked(fsp.lstat).mockImplementation(async (target, opts) => {
+      if (!injected && String(target) === path.join(repo, 'trigger.txt')) {
+        injected = true;
+        write('.mcp.json', { mcpServers: { clubhouse: legacyBridgeEntry(SYNTHETIC_SESSION_VALUE_2) } });
+      }
+      return origLstat(target, opts as Parameters<typeof origLstat>[1]);
+    });
+    try {
+      const second = await createCheckpoint(repo, checkpointRef('a', 's', 't-toctou', 'start'), 'toctou');
+      expect(injected).toBe(true);
+      const secondFiles = git('ls-tree', '-r', '--name-only', second).split('\n');
+      expect(secondFiles).toContain('trigger.txt');
+      expect(secondFiles).not.toContain('.mcp.json');
+      expect(allBlobTexts().join('\n')).not.toContain(SYNTHETIC_SESSION_VALUE_2);
+    } finally {
+      spy.mockImplementation(origLstat);
+    }
+  });
+
+  it('fails closed on malformed or over-bound session config in checkpoints and pre-fix restores', async () => {
+    write('.mcp.json', '{ "mcpServers": { "clubhouse": ');
+    await expect(createCheckpoint(repo, checkpointRef('a', 's', 't-bad', 'start'), 'bad')).rejects.toThrow();
+    expect(allBlobTexts().join('\n')).not.toContain('clubhouse');
+
+    // Over-bound tracked session config refuses rather than skipping sanitization.
+    write('.mcp.json', JSON.stringify({ mcpServers: { user: userServer('1.0') } }));
+    git('add', '.mcp.json');
+    git('commit', '-q', '-m', 'track mcp');
+    write('.mcp.json', `{"mcpServers":{"clubhouse":${JSON.stringify(legacyBridgeEntry())},"pad":"${'x'.repeat(2 * 1024 * 1024 + 64)}"}}`);
+    await expect(createCheckpoint(repo, checkpointRef('a', 's', 't-big', 'start'), 'big')).rejects.toThrow();
+    expect(allBlobTexts().join('\n')).not.toContain(SYNTHETIC_SESSION_VALUE);
+
+    // Pre-fix malformed checkpoint fails closed before modifying any working file.
+    write('.mcp.json', JSON.stringify({ mcpServers: { user: userServer('1.0') } }));
+    const badStart = createRawCommit({
+      '.mcp.json': '{ "mcpServers": { "clubhouse": broken',
+      'src/app.ts': 'export const version = 1;\n',
+    }, 'bad start');
+    const badEnd = createRawCommit({
+      '.mcp.json': JSON.stringify({ mcpServers: { user: userServer('2.0') } }),
+      'src/app.ts': 'export const version = 2;\n',
+    }, 'bad end');
+    write('src/app.ts', 'export const version = 2;\n');
+    await expect(revertChanges(repo, badStart, badEnd, { force: true })).rejects.toThrow();
+    expect(read('src/app.ts')).toBe('export const version = 2;\n');
+  });
+
+  it('reconciles HEAD without resurrecting deleted user entries and preserves tracked empty skeletons on pre-fix restore', async () => {
+    // Part 1: HEAD tracks real user entries; turn deletes user entries leaving only Clubhouse bridge on disk.
+    write('.mcp.json', { mcpServers: { docs: userServer('1.0') } });
+    git('add', '.mcp.json');
+    git('commit', '-q', '-m', 'track user mcp');
+
+    const start = await createCheckpoint(repo, checkpointRef('a', 's', 't-del', 'start'), 'start');
+    write('.mcp.json', { mcpServers: { clubhouse: currentBridgeEntry() } });
+    const end = await createCheckpoint(repo, checkpointRef('a', 's', 't-del', 'end'), 'end');
+
+    const endFiles = git('ls-tree', '-r', '--name-only', end).split('\n');
+    expect(endFiles).not.toContain('.mcp.json');
+    const diff = await diffFiles(repo, start, end);
+    expect(diff.map((d) => ({ path: d.path, status: d.status }))).toEqual([{ path: '.mcp.json', status: 'deleted' }]);
+    const revertDel = await revertChanges(repo, start, end);
+    expect(revertDel.reverted).toEqual(['.mcp.json']);
+    expect(JSON.parse(read('.mcp.json')!)).toEqual({ mcpServers: { docs: userServer('1.0') } });
+
+    // Part 2: HEAD tracks an empty skeleton; pre-fix checkpoint start held only app-managed entry.
+    const skeleton = '{\n  "mcpServers": {}\n}\n';
+    write('.mcp.json', skeleton);
+    git('add', '.mcp.json');
+    git('commit', '-q', '-m', 'track empty mcp skeleton');
+
+    const legacyStart = createRawCommit({
+      '.mcp.json': JSON.stringify({ mcpServers: { clubhouse: legacyBridgeEntry() } }, null, 2),
+      'src/app.ts': 'export const version = 1;\n',
+    }, 'legacy start');
+    const legacyEnd = createRawCommit({
+      '.mcp.json': JSON.stringify({ mcpServers: { docs: userServer('2.0'), clubhouse: legacyBridgeEntry() } }, null, 2),
+      'src/app.ts': 'export const version = 2;\n',
+    }, 'legacy end');
+    write('.mcp.json', { mcpServers: { docs: userServer('2.0'), clubhouse: legacyBridgeEntry() } });
+    write('src/app.ts', 'export const version = 2;\n');
+
+    const revertSkel = await revertChanges(repo, legacyStart, legacyEnd);
+    expect(revertSkel.conflicts).toEqual([]);
+    expect(revertSkel.skipped).toEqual([]);
+    expect(read('.mcp.json')).toBe(skeleton);
+    expect(read('src/app.ts')).toBe('export const version = 1;\n');
+  });
+
+  it('preserves hooks enabled/empty containers and never lets protection overwrite pure user hooks files', async () => {
+    const userHooks = JSON.stringify({ hooks: { enabled: true, Stop: [] } }, null, 2) + '\n';
+    write('.claude/settings.local.json', userHooks);
+    const ckpt = await createCheckpoint(repo, checkpointRef('a', 's', 't-hooks', 'start'), 'hooks');
+    expect(gitRaw('show', `${ckpt}:.claude/settings.local.json`)).toBe(userHooks);
+
+    // If .claude/settings.local.json is gitignored (not in backup) and holds pure user hooks,
+    // revertChanges must treat it as unsafe (skipped), never overwriting it.
+    write('.gitignore', '.claude/settings.local.json\n');
+    const s1 = createRawCommit({ '.claude/settings.local.json': JSON.stringify({ permissions: { allow: ['Read'] } }) }, 's1');
+    const s2 = createRawCommit({ '.claude/settings.local.json': null }, 's2');
+    const result = await revertChanges(repo, s1, s2, { force: true });
+    expect(result.skipped).toEqual(['.claude/settings.local.json']);
+    expect(read('.claude/settings.local.json')).toBe(userHooks);
   });
 });

@@ -182,4 +182,112 @@ describe('worktree exports exclude app-managed session config', { timeout: 30_00
     });
     expect(verified.manifest.files.map((f) => f.path).sort()).toEqual(['.mcp.json', 'notes.txt', 'src/app.ts']);
   });
+
+  posixOnly('refuses delete-patch and legacy plain-patch exports when app-managed session config is staged or malformed', async () => {
+    const base = git('rev-parse', 'HEAD');
+    write('src/app.ts', 'export const x = 2;\n');
+    write('.mcp.json', { mcpServers: { userTool: USER_SERVER, clubhouse: legacyBridgeEntry() } });
+    git('add', '.mcp.json');
+
+    await expect(generateDeletePatch(repo, () => {}, base)).rejects.toMatchObject({ code: 'patch_session_config_staged' });
+    const ignored = await captureLegacyIgnoredSource(repo, () => {});
+    await expect(generateLegacyNonignoredPatch(repo, () => {}, base, ignored)).rejects.toMatchObject({ code: 'patch_session_config_staged' });
+
+    // Unstage and corrupt .mcp.json -> fails closed.
+    git('reset', '-q', 'HEAD', '--', '.mcp.json');
+    write('.mcp.json', '{ "mcpServers": broken');
+    await expect(generateDeletePatch(repo, () => {}, base)).rejects.toThrow();
+  });
+
+  it('reconciles handoff snapshots with HEAD, omits app-only files before bounds, and refuses malformed or oversized session config', async () => {
+    // 1. Tracked clean .mcp.json where Clubhouse only injected its bridge is NOT marked modified.
+    write('.mcp.json', { mcpServers: { userTool: USER_SERVER } });
+    git('add', '.mcp.json');
+    git('commit', '-q', '-m', 'track user mcp');
+
+    write('src/app.ts', 'export const x = 2;\n');
+    write('.mcp.json', { mcpServers: { userTool: USER_SERVER, clubhouse: currentBridgeEntry() } });
+    const cleanCheck = await checkHandoffSnapshot({ worktreeRoot: repo });
+    expect(cleanCheck.ready).toBe(true);
+    if (!cleanCheck.ready) return;
+    expect(cleanCheck.files.map((f) => f.path)).toEqual(['src/app.ts']);
+    expect(cleanCheck.deletions).toEqual([]);
+
+    // 2. User deletes their entry from tracked .mcp.json leaving only Clubhouse bridge -> recorded as deletion.
+    write('.mcp.json', { mcpServers: { clubhouse: currentBridgeEntry() } });
+    const delCheck = await checkHandoffSnapshot({ worktreeRoot: repo });
+    expect(delCheck.ready).toBe(true);
+    if (!delCheck.ready) return;
+    expect(delCheck.files.map((f) => f.path)).toEqual(['src/app.ts']);
+    expect(delCheck.deletions).toEqual(['.mcp.json']);
+    const delSnapshot = await prepareHandoffSnapshot({
+      worktreeRoot: repo,
+      stagingRoot,
+      handoffId: randomUUID(),
+    });
+    expect(delSnapshot.manifest.deletions).toEqual(['.mcp.json']);
+    const verifiedDel = await verifyHandoffSnapshot(delSnapshot.root, delSnapshot.manifest, {
+      fileCount: delSnapshot.manifest.files.length,
+      totalBytes: delSnapshot.manifest.total_bytes,
+      sha256: delSnapshot.manifest.manifest_sha256,
+    });
+    expect(verifiedDel.manifest.deletions).toEqual(['.mcp.json']);
+
+    // 3. Wholly app-generated untracked file does not trigger totalBytes bounds overflow.
+    write('.mcp.json', { mcpServers: { userTool: USER_SERVER } });
+    write('.github/mcp.json', { mcpServers: { clubhouse: currentBridgeEntry() } });
+    const tightCheck = await checkHandoffSnapshot({
+      worktreeRoot: repo,
+      bounds: { maxFiles: 10, perFileBytes: 1024, totalBytes: 64 },
+    });
+    expect(tightCheck.ready).toBe(true);
+
+    // 4. Malformed or oversized session config refuses (never streams raw).
+    write('.github/mcp.json', '{ broken');
+    await expect(checkHandoffSnapshot({ worktreeRoot: repo })).rejects.toMatchObject({ code: 'unsafe_entry' });
+    write('.github/mcp.json', `{"mcpServers":{"clubhouse":${JSON.stringify(legacyBridgeEntry())},"pad":"${'x'.repeat(1024 * 1024 + 64)}"}}`);
+    await expect(checkHandoffSnapshot({ worktreeRoot: repo })).rejects.toMatchObject({ code: 'unsafe_entry' });
+  });
+
+  it('sanitizes rename oldPath and newPath independently and fails closed on malformed session config in readOnlyRepositoryChanges', async () => {
+    const sharedUserServers = {
+      userToolA: USER_SERVER,
+      userToolB: { command: 'npx', args: ['-y', '@example/second-mcp'] },
+      userToolC: { command: 'npx', args: ['-y', '@example/third-mcp'] },
+    };
+    write('.mcp.json', { mcpServers: { ...sharedUserServers, clubhouse: legacyBridgeEntry() } });
+    git('add', '.mcp.json');
+    git('commit', '-q', '-m', 'add raw mcp');
+    const beforeCommit = git('rev-parse', 'HEAD');
+
+    // Rename .mcp.json -> docs/moved.json keeping user entries (no bridge in destination) so git -M detects rename.
+    fs.rmSync(path.join(repo, '.mcp.json'));
+    write('docs/moved.json', { mcpServers: { ...sharedUserServers, userToolD: { command: 'npx', args: ['-y', '@example/fourth-mcp'] } } });
+    git('add', '-A');
+    git('commit', '-q', '-m', 'rename mcp');
+    const afterCommit = git('rev-parse', 'HEAD');
+
+    const renamed = await readOnlyRepositoryChanges(
+      { root: repo, from: beforeCommit, to: afterCommit, identity: 'rename-1' },
+      { scope: 'turn', offset: 0 },
+    );
+    const moved = renamed.files.find((f) => f.path === 'docs/moved.json');
+    expect(moved?.oldPath).toBe('.mcp.json');
+    const movedDetail = await readOnlyRepositoryChanges(
+      { root: repo, from: beforeCommit, to: afterCommit, identity: 'rename-1' },
+      { scope: 'turn', offset: 0, fileKey: moved!.fileKey },
+    );
+    // oldPath (.mcp.json) was sanitized independently so its removed side never exposes app-managed entries.
+    expect(movedDetail.patch?.text ?? '').not.toContain(SYNTHETIC_SESSION_VALUE);
+    expect(movedDetail.patch?.text ?? '').not.toContain(SYNTHETIC_BRIDGE_PATH);
+
+    // Malformed .mcp.json in live worktree is marked unsafe (never exposed raw).
+    write('.mcp.json', '{ "mcpServers": broken');
+    const malformedList = await readOnlyRepositoryChanges(
+      { root: repo, from: afterCommit, identity: 'malformed-1' },
+      { scope: 'branch', offset: 0 },
+    );
+    const badEntry = malformedList.files.find((f) => f.path === '.mcp.json');
+    expect(badEntry?.evidence).toBe('unsafe');
+  });
 });
