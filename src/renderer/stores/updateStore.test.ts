@@ -199,6 +199,21 @@ describe('updateStore', () => {
       expect(useUpdateStore.getState().settings.autoUpdate).toBe(false);
     });
 
+    it('keeps the newer confirmation when an older save replies late: A after B, then C fails (#4140)', async () => {
+      useUpdateStore.setState({ settings: { ...shown, autoUpdate: false } });
+      const deferred: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+      mockSaveUpdateSettings.mockImplementation(() => new Promise<void>((resolve, reject) => { deferred.push({ resolve, reject }); }));
+      const save = (autoUpdate: boolean) => useUpdateStore.getState().saveSettings({ ...useUpdateStore.getState().settings, autoUpdate });
+
+      const a = save(true); const b = save(false);
+      deferred[1].resolve(); await b; // B (off) is confirmed first...
+      deferred[0].resolve(); await a; // ...then A's (on) reply arrives late.
+      const c = save(true); deferred[2].reject(new Error('disk full')); await c;
+
+      // C goes back to B's newer confirmed off, not A's stale on.
+      expect(useUpdateStore.getState().settings.autoUpdate).toBe(false);
+    });
+
     it('sends nothing when no preference changed', async () => {
       useUpdateStore.setState({ settings: { ...shown } });
       await useUpdateStore.getState().saveSettings({ ...shown });
