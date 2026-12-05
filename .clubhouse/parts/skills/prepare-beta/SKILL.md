@@ -92,10 +92,13 @@ The beta tag will be `v<version>` (e.g., `v0.34.0-beta.1`).
 
 ### Release Title
 
-A brief phrase (not a full sentence, no period) capturing the marquee theme. Guidelines:
-- If there is a standout feature, name it: `"New Group Projects Board"`
-- If multiple features, generalize: `"Plugin System & Agent Improvements"`
-- If only fixes/internals: `"Bug Fixes & Performance Improvements"`
+A brief phrase (not a full sentence, no period). For a beta, the title names the running since-last-stable log, not the latest delta.
+
+- **beta.1** of a base version: name the marquee theme of everything since the last stable. If there is a standout feature, name it (`"New Group Projects Board"`); if several, generalize (`"Plugin System & Agent Improvements"`); if only fixes and internals, `"Bug Fixes & Performance Improvements"`.
+- **Every later beta** starts from the previous beta's title and changes it only minorly to moderately: keep its themes, and add, merge or reorder one or two as the cumulative scope grows. Example: `Redesigned UI, Managed Agents, Actions & Dynamic Orchestration` → `Redesigned UI, Managed Agents, Actions, Dynamic Orchestration & Usage`.
+- **Never title a beta with only its latest delta** (for example `Antigravity Fixes, HTML Preview & Safer Deletes`). The latest delta belongs under `## New in this beta`.
+- Get the previous title from the previous beta's release (`gh release view v<base>-beta.<N-1> --json name`) and check the proposal: `node scripts/ci/release-notes.mjs check-beta-title --previous "<previous>" --proposed "<proposed>"`. It exits 1 when the proposal shares no theme with the previous title or keeps fewer than half its themes. Fix the title rather than override the check; a deliberate larger change is the user's call, and the report must say so.
+- In the preparation report, show the previous and proposed titles side by side, with the check's result.
 
 ### Running release log
 
@@ -113,7 +116,7 @@ In the private preparation report, show the full raw commit list (one-liners) wi
 
 Use `AskUserQuestion` or direct prompting to ask the user:
 - Is the version correct?
-- Is the release title good?
+- Is the release title good? (Show the previous beta's title beside it.)
 - Any edits to the running release log?
 - Ready to proceed?
 

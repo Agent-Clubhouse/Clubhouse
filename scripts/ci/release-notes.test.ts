@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  checkBetaTitle,
   extract,
   isPreviewTag,
   main,
@@ -337,5 +338,22 @@ describe('release-notes', () => {
       expect(m?.[2]).toBe('# Bug Fixes\n- a\nRELEASE_NOTES_EOF\nis_preview=false\nEOF\n$(touch pwned)');
       expect(fs.existsSync(path.join(repo.dir, 'pwned'))).toBe(false);
     });
+  });
+});
+
+describe('checkBetaTitle', () => {
+  const running = 'Redesigned UI, Managed Agents, Actions & Dynamic Orchestration';
+  it('accepts a title that carries the running log forward with a minor addition', () => {
+    expect(checkBetaTitle(running, 'Redesigned UI, Managed Agents, Actions, Dynamic Orchestration & Antigravity').problem).toBeNull();
+  });
+  it('flags a title that names only the latest delta', () => {
+    expect(checkBetaTitle(running, 'Antigravity Fixes, HTML Preview & Safer Deletes').problem).toMatch(/no theme/);
+  });
+  it('flags a title that drops most of the previous themes', () => {
+    expect(checkBetaTitle(running, 'Redesigned UI, Held Messages & Remote Setup Editing').problem).toMatch(/more than a moderate change/);
+  });
+  it('the CLI exits 1 on a problem and 0 otherwise', () => {
+    expect(main(['check-beta-title', '--previous', running, '--proposed', 'Antigravity Fixes'])).toBe(1);
+    expect(main(['check-beta-title', '--previous', running, '--proposed', `${running} & Usage`])).toBe(0);
   });
 });

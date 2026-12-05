@@ -16,6 +16,11 @@
 //
 // check (and normalise in place) replacement notes or a release message.
 //
+//   node scripts/ci/release-notes.mjs check-beta-title --previous TITLE --proposed TITLE
+//
+// warns when a beta title shares no theme with the previous beta's, a sign it
+// names only the latest delta instead of the running since-stable log.
+//
 //   node scripts/ci/release-notes.mjs rewrite-manifest --file FILE --version V
 //       --notes-file FILE [--message-file FILE] [--history] --out FILE
 //
@@ -140,6 +145,28 @@ export class ReleaseNotesError extends Error {}
  * `github.pullsForCommit(sha)` lists the PRs GitHub links to a commit and
  * `github.pullBody(n)` returns a PR's body.
  */
+/** Significant words of a release title, lower-cased, for comparing two titles. */
+function titleWords(title) {
+  const stop = new Set(['and', 'the', 'a', 'an', 'of', 'for', 'to', 'in', 'on', 'with', 'beta', 'fixes', 'fix', 'improvements', 'new']);
+  return new Set(String(title).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !stop.has(w)));
+}
+
+/**
+ * Compares a proposed beta title with the previous beta's. A beta title carries the
+ * running since-stable log forward, so it should keep most of the previous title's
+ * themes. Returns the share of the previous title's words kept and a problem, if any.
+ */
+export function checkBetaTitle(previous, proposed) {
+  const before = titleWords(previous);
+  const after = titleWords(proposed);
+  const kept = [...before].filter((w) => after.has(w));
+  const share = before.size ? kept.length / before.size : 1;
+  let problem = null;
+  if (before.size && kept.length === 0) problem = 'shares no theme with the previous beta title: it names only the latest delta';
+  else if (share < 0.5) problem = `keeps ${kept.length} of ${before.size} themes of the previous beta title: more than a moderate change`;
+  return { share, kept, problem };
+}
+
 export function extract({ git, github, tag, allowPastBump = false }) {
   const version = versionForTag(tag);
   const tagSha = git(['rev-parse', `${tag}^{commit}`]).trim();
@@ -394,6 +421,16 @@ export function main(argv, {
     return 0;
   }
 
+  if (command === 'check-beta-title') {
+    const { kept, problem } = checkBetaTitle(need(args, 'previous'), need(args, 'proposed'));
+    console.log(`kept=${kept.join(',')}`);
+    if (problem) {
+      console.log(`problem=${problem}`);
+      return 1;
+    }
+    return 0;
+  }
+
   if (command === 'rewrite-manifest') {
     const readTrimmed = (f) => fs.readFileSync(f, 'utf8').replace(/\r\n?/g, '\n').trim();
     const result = rewriteManifest(fs.readFileSync(need(args, 'file'), 'utf8'), {
@@ -407,7 +444,7 @@ export function main(argv, {
     return 0;
   }
 
-  throw new ReleaseNotesError(`Unknown command "${command ?? ''}". Use extract, validate, validate-message or rewrite-manifest.`);
+  throw new ReleaseNotesError(`Unknown command "${command ?? ''}". Use extract, validate, validate-message, check-beta-title or rewrite-manifest.`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

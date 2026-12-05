@@ -100,6 +100,7 @@ A brief phrase (not a full sentence, no period) capturing the marquee theme. Gui
 - If multiple features, generalize: `"Plugin System & Agent Improvements"`
 - If only fixes/internals: `"Bug Fixes & Performance Improvements"`
 - If nothing meaningful: `"Various Bug Fixes & Improvements"`
+- When stable follows a beta cycle, start from the last beta's cumulative title (it already names everything since the last stable) and adjust it minorly at most. Never title a stable after the last beta's delta. Show the last beta's title beside the proposal in the report.
 
 ### Release Notes Table
 
