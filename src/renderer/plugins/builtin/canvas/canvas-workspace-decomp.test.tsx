@@ -1,0 +1,489 @@
+import React from 'react';
+import { render, screen, fireEvent, renderHook, act } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+vi.mock('./AgentCanvasView', () => ({
+  AgentCanvasView: ({ view }: { view: { id: string } }) => (
+    <div data-testid="zoomed-agent-view">{view.id}</div>
+  ),
+}));
+
+import { useSelectionManager } from './useSelectionManager';
+import { useZoneManager } from './useZoneManager';
+import { ZoomedViewOverlay } from './ZoomedViewOverlay';
+import { PinnedWidgetBar } from './PinnedWidgetBar';
+import {
+  MIN_VIEW_WIDTH,
+  MIN_VIEW_HEIGHT,
+  type AgentCanvasView,
+  type CanvasView,
+  type PluginCanvasView,
+  type Position,
+  type Viewport,
+  type ZoneCanvasView,
+} from './canvas-types';
+import { registerCanvasWidgetType } from '../../canvas-widget-registry';
+import type { Disposable, PluginAPI } from '../../../../shared/plugin-types';
+
+const DEFAULT_VIEWPORT: Viewport = { panX: 0, panY: 0, zoom: 1 };
+
+function makeAgentView(overrides: Partial<AgentCanvasView> = {}): AgentCanvasView {
+  return {
+    id: 'v1',
+    type: 'agent',
+    position: { x: 100, y: 100 },
+    size: { width: 200, height: 200 },
+    title: 'Agent',
+    displayName: 'Alpha',
+    zIndex: 1,
+    metadata: {},
+    agentId: 'agent-1',
+    projectId: 'p1',
+    ...overrides,
+  };
+}
+
+function makePluginView(overrides: Partial<PluginCanvasView> = {}): PluginCanvasView {
+  return {
+    id: 'vp1',
+    type: 'plugin',
+    position: { x: 0, y: 0 },
+    size: { width: 300, height: 200 },
+    title: 'Widget',
+    displayName: 'Widget',
+    zIndex: 1,
+    metadata: {},
+    pluginWidgetType: 'plugin:test-decomp:panel',
+    pluginId: 'test-decomp',
+    ...overrides,
+  };
+}
+
+function makeZone(overrides: Partial<ZoneCanvasView> = {}): ZoneCanvasView {
+  return {
+    id: 'z1',
+    type: 'zone',
+    position: { x: 0, y: 0 },
+    size: { width: 500, height: 400 },
+    title: 'Zone 1',
+    displayName: 'Zone 1',
+    zIndex: 0,
+    metadata: {},
+    themeId: 'catppuccin-mocha',
+    containedViewIds: [],
+    ...overrides,
+  };
+}
+
+function stubApi(projects: Array<{ id: string; name: string; path: string }> = []): PluginAPI {
+  return {
+    agents: { list: () => [], onAnyChange: () => ({ dispose: () => {} }), getDetailedStatus: () => null },
+    projects: { list: () => projects },
+    context: { mode: 'project', projectId: 'p1' },
+    widgets: { AgentAvatar: () => null, AgentTerminal: () => null, SleepingAgent: () => null },
+    settings: { get: () => undefined, getAll: () => ({}), set: () => {}, onChange: () => ({ dispose: () => {} }) },
+  } as unknown as PluginAPI;
+}
+
+// ── useSelectionManager ────────────────────────────────────────────────
+
+describe('useSelectionManager', () => {
+  it('selects only views fully inside a lasso selection rect and skips empty rects', () => {
+    const container = document.createElement('div');
+    container.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800, right: 1000, bottom: 800, x: 0, y: 0, toJSON() {} });
+    const views: CanvasView[] = [
+      makeAgentView({ id: 'inside', position: { x: 100, y: 100 }, size: { width: 100, height: 100 } }),
+      makeAgentView({ id: 'partial', position: { x: 250, y: 100 }, size: { width: 200, height: 100 } }),
+    ];
+    const onSetSelectedViewIds = vi.fn();
+
+    const { result } = renderHook(() => useSelectionManager({
+      views,
+      viewport: DEFAULT_VIEWPORT,
+      selectedViewIds: [],
+      containerRef: { current: container },
+      onSetSelectedViewIds,
+      onMoveViews: vi.fn(),
+      onClearSelection: vi.fn(),
+    }));
+
+    // Empty lasso area -> does not call onSetSelectedViewIds
+    act(() => { result.current.startSelectionRect(0, 0); });
+    act(() => { fireEvent.mouseMove(window, { clientX: 50, clientY: 50 }); });
+    act(() => { fireEvent.mouseUp(window); });
+    expect(onSetSelectedViewIds).not.toHaveBeenCalled();
+
+    // Lasso fully enclosing 'inside' (100..200) but only partially overlapping 'partial' (250..450)
+    act(() => { result.current.startSelectionRect(50, 50); });
+    act(() => { fireEvent.mouseMove(window, { clientX: 300, clientY: 300 }); });
+    act(() => { fireEvent.mouseUp(window); });
+    expect(onSetSelectedViewIds).toHaveBeenCalledWith(['inside']);
+    expect(result.current.selectionRect).toBeNull();
+  });
+
+  it('activates multi-drag only when multiple views are selected and the dragged view is selected', () => {
+    const views: CanvasView[] = [
+      makeAgentView({ id: 'v1', position: { x: 100, y: 100 } }),
+      makeAgentView({ id: 'v2', position: { x: 400, y: 100 } }),
+      makeAgentView({ id: 'v3', position: { x: 700, y: 100 } }),
+    ];
+    const onMoveViews = vi.fn();
+    const onMoveView = vi.fn();
+    const onClearSelection = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ selectedViewIds }: { selectedViewIds: string[] }) => useSelectionManager({
+        views,
+        viewport: DEFAULT_VIEWPORT,
+        selectedViewIds,
+        containerRef: { current: document.createElement('div') },
+        onSetSelectedViewIds: vi.fn(),
+        onMoveViews,
+        onClearSelection,
+      }),
+      { initialProps: { selectedViewIds: ['v1'] } },
+    );
+
+    // Negative: single-selected view does not start multiDrag
+    act(() => { result.current.handleViewMultiDragStart('v1', 100, 100); });
+    expect(result.current.multiDrag).toBeNull();
+
+    // Single-drag end calls onMoveView with snapped position
+    act(() => { result.current.handleViewDragEnd('v1', { x: 127, y: 143 }, onMoveView); });
+    expect(onMoveView).toHaveBeenCalledWith('v1', { x: 120, y: 140 });
+
+    // Negative: dragging unselected view when 2 others are selected does not start multiDrag
+    rerender({ selectedViewIds: ['v1', 'v2'] });
+    act(() => { result.current.handleViewMultiDragStart('v3', 100, 100); });
+    expect(result.current.multiDrag).toBeNull();
+
+    // Positive: dragging a member of the multi-selection starts multiDrag and suppresses single onMoveView
+    onMoveView.mockClear();
+    act(() => { result.current.handleViewMultiDragStart('v1', 100, 100); });
+    expect(result.current.multiDrag).toEqual({ dragViewId: 'v1', startMouseX: 100, startMouseY: 100 });
+    act(() => { result.current.handleViewDragEnd('v1', { x: 160, y: 140 }, onMoveView); });
+    expect(onMoveView).not.toHaveBeenCalled();
+
+    act(() => { fireEvent.mouseUp(window, { clientX: 163, clientY: 144 }); });
+    expect(onMoveViews).toHaveBeenCalledTimes(1);
+    const moved = onMoveViews.mock.calls[0][0] as Map<string, Position>;
+    expect(moved.get('v1')).toEqual({ x: 160, y: 140 });
+    expect(moved.get('v2')).toEqual({ x: 460, y: 140 });
+    expect(moved.has('v3')).toBe(false);
+    expect(onClearSelection).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ── useZoneManager ─────────────────────────────────────────────────────
+
+describe('useZoneManager', () => {
+  it('streams zone drag positions, resets on window blur, and cleans up listeners on unmount', () => {
+    const zone = makeZone({ id: 'z1', position: { x: 20, y: 20 }, containedViewIds: ['v1'] });
+    const views: CanvasView[] = [zone, makeAgentView({ id: 'v1', position: { x: 60, y: 60 } })];
+    const onSingleDragPosChange = vi.fn();
+    const onMoveViews = vi.fn();
+
+    const { result, unmount } = renderHook(() => useZoneManager({
+      zones: [zone],
+      views,
+      viewport: DEFAULT_VIEWPORT,
+      onRemoveZone: vi.fn(),
+      onMoveViews,
+      onMoveView: vi.fn(),
+      onResizeView: vi.fn(),
+      onSingleDragPosChange,
+    }));
+
+    act(() => {
+      result.current.handleZoneDragStart('z1', {
+        clientX: 100,
+        clientY: 100,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as React.MouseEvent);
+    });
+    act(() => { fireEvent.mouseMove(window, { clientX: 150, clientY: 130 }); });
+
+    const streamed = onSingleDragPosChange.mock.calls.at(-1)![0] as Map<string, Position>;
+    expect(streamed.get('z1')).toEqual({ x: 70, y: 50 });
+    expect(streamed.get('v1')).toEqual({ x: 110, y: 90 });
+
+    // Blur cancels drag and clears singleDragPos to empty Map
+    act(() => { fireEvent.blur(window); });
+    expect((onSingleDragPosChange.mock.calls.at(-1)![0] as Map<string, Position>).size).toBe(0);
+    expect(result.current.zoneDrag).toBeNull();
+
+    // Starting another drag and unmounting removes listeners so later mouseUp does not call onMoveViews
+    act(() => {
+      result.current.handleZoneDragStart('z1', {
+        clientX: 100,
+        clientY: 100,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as React.MouseEvent);
+    });
+    unmount();
+    fireEvent.mouseUp(window, { clientX: 200, clientY: 200 });
+    expect(onMoveViews).not.toHaveBeenCalled();
+  });
+
+  it('clamps zone resize to MIN_VIEW_WIDTH and MIN_VIEW_HEIGHT', () => {
+    const zone = makeZone({ id: 'z1', position: { x: 100, y: 100 }, size: { width: 400, height: 400 } });
+    const onResizeView = vi.fn();
+    const onMoveView = vi.fn();
+
+    const { result } = renderHook(() => useZoneManager({
+      zones: [zone],
+      views: [zone],
+      viewport: DEFAULT_VIEWPORT,
+      onRemoveZone: vi.fn(),
+      onMoveViews: vi.fn(),
+      onMoveView,
+      onResizeView,
+      onSingleDragPosChange: vi.fn(),
+    }));
+
+    act(() => {
+      result.current.handleZoneResizeStart('z1', 'nw', {
+        clientX: 100,
+        clientY: 100,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as React.MouseEvent);
+    });
+    act(() => { fireEvent.mouseMove(window, { clientX: 500, clientY: 500 }); });
+    expect(result.current.zoneResize).toEqual({
+      zoneId: 'z1',
+      size: { width: MIN_VIEW_WIDTH, height: MIN_VIEW_HEIGHT },
+      position: { x: 100 + 400 - MIN_VIEW_WIDTH, y: 100 + 400 - MIN_VIEW_HEIGHT },
+    });
+
+    act(() => { fireEvent.mouseUp(window); });
+
+    // mouseUp snaps clamped size/position to GRID_SIZE (20px): 150 -> 160, 350 -> 360
+    expect(onResizeView).toHaveBeenCalledWith('z1', { width: 200, height: 160 });
+    expect(onMoveView).toHaveBeenCalledWith('z1', { x: 300, y: 360 });
+  });
+
+  it('deletes empty zones directly and confirms/cancels deletion dialog for non-empty zones', () => {
+    const emptyZone = makeZone({ id: 'z-empty', containedViewIds: [] });
+    const fullZone = makeZone({ id: 'z-full', displayName: 'Team A', containedViewIds: ['v1', 'v2'] });
+    const onRemoveZone = vi.fn();
+
+    const { result } = renderHook(() => useZoneManager({
+      zones: [emptyZone, fullZone],
+      views: [emptyZone, fullZone],
+      viewport: DEFAULT_VIEWPORT,
+      onRemoveZone,
+      onMoveViews: vi.fn(),
+      onMoveView: vi.fn(),
+      onResizeView: vi.fn(),
+      onSingleDragPosChange: vi.fn(),
+    }));
+
+    // Empty zone skips confirmation dialog
+    act(() => { result.current.handleZoneDelete('z-empty'); });
+    expect(onRemoveZone).toHaveBeenCalledWith('z-empty', false);
+    expect(result.current.zoneDeleteDialog).toBeNull();
+
+    // Non-empty zone opens dialog; cancel dismisses without deleting
+    act(() => { result.current.handleZoneDelete('z-full'); });
+    expect(result.current.zoneDeleteDialog).toEqual({
+      zoneId: 'z-full',
+      zoneName: 'Team A',
+      containedCount: 2,
+    });
+    act(() => { result.current.handleZoneDeleteCancel(); });
+    expect(result.current.zoneDeleteDialog).toBeNull();
+    expect(onRemoveZone).toHaveBeenCalledTimes(1);
+
+    // Re-open and confirm with removeContents = true
+    act(() => { result.current.handleZoneDelete('z-full'); });
+    act(() => { result.current.handleZoneDeleteConfirm(true); });
+    expect(onRemoveZone).toHaveBeenLastCalledWith('z-full', true);
+    expect(result.current.zoneDeleteDialog).toBeNull();
+  });
+});
+
+// ── ZoomedViewOverlay ──────────────────────────────────────────────────
+
+describe('ZoomedViewOverlay', () => {
+  const disposables: Disposable[] = [];
+
+  afterEach(() => {
+    act(() => {
+      while (disposables.length > 0) disposables.pop()!.dispose();
+    });
+  });
+
+  it('renders agent view, project context, Restore button, backdrop close, and stops wheel propagation', () => {
+    const onClose = vi.fn();
+    const onParentWheel = vi.fn();
+
+    render(
+      <div onWheel={onParentWheel}>
+        <ZoomedViewOverlay
+          view={makeAgentView({ id: 'v-agent', displayName: 'Reviewer', projectId: 'p1' })}
+          api={stubApi([{ id: 'p1', name: 'Clubhouse', path: '/p1' }])}
+          viewport={DEFAULT_VIEWPORT}
+          onClose={onClose}
+          onUpdateView={vi.fn()}
+        />
+      </div>,
+    );
+
+    const overlay = screen.getByTestId('canvas-zoom-overlay');
+    expect(overlay).toHaveTextContent('Reviewer');
+    expect(overlay).toHaveTextContent('Clubhouse');
+    expect(screen.getByTestId('zoomed-agent-view')).toHaveTextContent('v-agent');
+
+    // Negative: clicking inner card content does not close
+    fireEvent.click(screen.getByTestId('zoomed-agent-view'));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Wheel inside overlay content stops propagation to parent canvas
+    fireEvent.wheel(screen.getByTestId('zoomed-agent-view'), { deltaY: 120 });
+    expect(onParentWheel).not.toHaveBeenCalled();
+
+    // Clicking Restore button closes
+    fireEvent.click(screen.getByTestId('canvas-zoom-restore'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Clicking backdrop closes
+    fireEvent.click(overlay);
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders a registered plugin widget and handles unregistered plugin views safely', () => {
+    const pluginView = makePluginView({ id: 'vp-zoom', displayName: 'My Panel' });
+    const { rerender } = render(
+      <ZoomedViewOverlay
+        view={pluginView}
+        api={stubApi()}
+        viewport={DEFAULT_VIEWPORT}
+        onClose={vi.fn()}
+        onUpdateView={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('zoomed-plugin-body')).not.toBeInTheDocument();
+
+    disposables.push(
+      registerCanvasWidgetType(
+        'test-decomp',
+        { id: 'panel', label: 'Panel' },
+        {
+          id: 'panel',
+          component: ({ widgetId }) => <div data-testid="zoomed-plugin-body">{widgetId}</div>,
+        },
+      ),
+    );
+
+    rerender(
+      <ZoomedViewOverlay
+        view={pluginView}
+        api={stubApi()}
+        viewport={DEFAULT_VIEWPORT}
+        onClose={vi.fn()}
+        onUpdateView={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('zoomed-plugin-body')).toHaveTextContent('vp-zoom');
+  });
+});
+
+// ── PinnedWidgetBar ────────────────────────────────────────────────────
+
+describe('PinnedWidgetBar', () => {
+  const disposables: Disposable[] = [];
+
+  afterEach(() => {
+    act(() => {
+      while (disposables.length > 0) disposables.pop()!.dispose();
+    });
+  });
+
+  it('returns null when no plugin views are pinned', () => {
+    const views: CanvasView[] = [
+      makeAgentView({ metadata: { __pinnedToControls: true } }),
+      makePluginView({ metadata: { __pinnedToControls: false } }),
+    ];
+    const { container } = render(
+      <PinnedWidgetBar
+        views={views}
+        viewport={DEFAULT_VIEWPORT}
+        containerRef={{ current: document.createElement('div') }}
+        containerSize={{ width: 1000, height: 800 }}
+        api={stubApi()}
+        onUpdateView={vi.fn()}
+      />,
+    );
+    expect(container.firstChild).toBeNull();
+    expect(screen.queryByTestId('canvas-pinned-widgets')).not.toBeInTheDocument();
+  });
+
+  it('renders pinned widgets and unpins at viewport center or an unobstructed fallback candidate', () => {
+    disposables.push(
+      registerCanvasWidgetType(
+        'test-decomp',
+        { id: 'panel', label: 'Panel', pinnableToControls: true },
+        {
+          id: 'panel',
+          component: () => <div />,
+          pinnedComponent: ({ widgetId }) => <span data-testid={`pinned-chip-${widgetId}`}>Chip</span>,
+        },
+      ),
+    );
+
+    const container = document.createElement('div');
+    container.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800, right: 1000, bottom: 800, x: 0, y: 0, toJSON() {} });
+    const pinnedView = makePluginView({
+      id: 'vp-pin',
+      size: { width: 300, height: 200 },
+      metadata: { __pinnedToControls: true },
+    });
+
+    // Unobstructed center: 500 - 150 = 350, 400 - 100 = 300
+    const onUpdateFree = vi.fn();
+    const { unmount } = render(
+      <PinnedWidgetBar
+        views={[pinnedView]}
+        viewport={DEFAULT_VIEWPORT}
+        containerRef={{ current: container }}
+        containerSize={{ width: 1000, height: 800 }}
+        api={stubApi()}
+        onUpdateView={onUpdateFree}
+      />,
+    );
+    expect(screen.getByTestId('canvas-pinned-widgets')).toBeInTheDocument();
+    expect(screen.getByTestId('pinned-chip-vp-pin')).toHaveTextContent('Chip');
+
+    fireEvent.click(screen.getByTestId('canvas-unpin-vp-pin'));
+    expect(onUpdateFree).toHaveBeenCalledWith('vp-pin', {
+      metadata: { __pinnedToControls: false },
+      position: { x: 350, y: 300 },
+      size: { width: 300, height: 200 },
+    });
+    unmount();
+
+    // Occupied center: a card sits at [450..550] x [350..450], blocking candidate 0 ([350..650] x [300..500])
+    // while leaving candidate 1 ([166.67..466.67] x [133.33..333.33]) unobstructed.
+    const blocker = makeAgentView({ id: 'blocker', position: { x: 450, y: 350 }, size: { width: 100, height: 100 } });
+    const onUpdateBlocked = vi.fn();
+    render(
+      <PinnedWidgetBar
+        views={[pinnedView, blocker]}
+        viewport={DEFAULT_VIEWPORT}
+        containerRef={{ current: container }}
+        containerSize={{ width: 1000, height: 800 }}
+        api={stubApi()}
+        onUpdateView={onUpdateBlocked}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('canvas-unpin-vp-pin'));
+    const updateArg = onUpdateBlocked.mock.calls[0][1] as { metadata: Record<string, unknown>; position: Position };
+    expect(updateArg.metadata.__pinnedToControls).toBe(false);
+    expect(updateArg.position).not.toEqual({ x: 350, y: 300 });
+    expect(updateArg.position.x).toBeCloseTo(500 - 1000 / 3, 5);
+    expect(updateArg.position.y).toBeCloseTo(400 - 800 / 3, 5);
+  });
+});
