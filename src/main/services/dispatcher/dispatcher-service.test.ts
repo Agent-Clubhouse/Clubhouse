@@ -1779,10 +1779,56 @@ describe('queued identity refreshes', () => {
 });
 
 
+describe('a notification for a record nobody edited', () => {
+  const records = () => [dispatcherDir(), chatDir()].map(dir => h.agents.get(dir)![0]);
+
+  /** Both records sharing an icon and a color, as after any finished copy. */
+  async function sharing() {
+    await svc.initDispatcher(); await settle();
+    Object.assign(h.agents.get(dispatcherDir())![0], { icon: 'old.png', color: 'before' });
+    notify(dispatcherDir()); await settle();
+    for (const row of records()) expect(row).toMatchObject({ icon: 'old.png', color: 'before' });
+  }
+
+  it.each(['source', 'chat'] as const)('does not undo a newer edit to the %s record', async edited => {
+    await sharing();
+    const [dir, unedited] = edited === 'source' ? [dispatcherDir(), chatDir()] : [chatDir(), dispatcherDir()];
+    delete h.agents.get(dir)![0].icon;
+    notify(dir);
+    // The file watcher reporting an earlier write of the other record, late.
+    notify(unedited);
+    await settle();
+    for (const row of records()) expect(row.icon).toBeUndefined();
+  });
+
+  it('does not undo a newer edit after only part of a copy was accepted', async () => {
+    await sharing();
+    const update = vi.mocked(agentConfig.updateDurable).getMockImplementation()!;
+    let entered!: () => void, release!: () => void, paused = false;
+    const accepted = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(agentConfig.updateDurable).mockImplementation(async (...args) => {
+      await update(...args);
+      if (!paused) { paused = true; entered(); await pending; }
+    });
+    try {
+      const source = h.agents.get(dispatcherDir())![0];
+      Object.assign(source, { color: 'passing', runtimeMode: 'terminal' });
+      notify(dispatcherDir()); await accepted;
+      // The chat has the color; the person takes it back before the rest is copied.
+      source.color = 'before';
+      notify(dispatcherDir()); notify(chatDir()); release(); await settle();
+      for (const row of records()) expect(row).toMatchObject({ color: 'before', runtimeMode: 'terminal' });
+    } finally { release(); await settle(); vi.mocked(agentConfig.updateDurable).mockImplementation(update); }
+  });
+});
+
 describe('mirror mutation acceptance', () => {
   it.each(['identity', 'config'] as const)('refuses a superseded %s patch after the native read', async axis => {
     await svc.initDispatcher(); await settle();
     const source = h.agents.get(dispatcherDir())![0], chat = h.agents.get(chatDir())![0];
+    // Both edits below must change what the records share: writing back what a record already has isn't one.
+    if (axis === 'config') { delete source.runtimeMode; notify(dispatcherDir()); await settle(); }
     let entered!: () => void, release!: () => void, paused = false;
     const reading = new Promise<void>(resolve => { entered = resolve; });
     const pending = new Promise<void>(resolve => { release = resolve; });
