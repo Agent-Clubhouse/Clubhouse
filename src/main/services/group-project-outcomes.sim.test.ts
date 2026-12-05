@@ -631,6 +631,46 @@ describe('waiting changes stay with the pairing they were made under', () => {
     down.delete('Desk');
   };
 
+  it('a later change by the same author never overtakes one whose pairing ended, sent directly or by a flush', async () => {
+    const id = await sharedProject();
+    await queueWhileAway(id, 'under P1');
+    const [p1] = await outboxIds(B);
+    pairAgain();
+    const { sent } = countingLink();
+    await flush(); // Sends nothing, and catches the copy up under P2.
+    // Connected, so it would go at once if nothing were ahead of it.
+    await as(B, (h) => h.groupProjectHost.setTopicProtected(id, 'work', true, { author: { label: 'user' } }));
+    await flush();
+    expect(sent).toEqual([]);
+    const [, later] = await outboxIds(B);
+    expect(await outboxIds(B)).toEqual([p1, later]);
+    expect((await operations(B, id)).operations.map((o) => [o.id, o.outcome])).toEqual([
+      [p1, expect.objectContaining({ status: 'queued', waitingFor: "Desk's earlier pairing to be turned back on" })],
+      [later, expect.objectContaining({ status: 'queued', waitingFor: 'an earlier change for Desk' })],
+    ]);
+    expect(await description(id)).toBe('');
+  });
+
+  it('another author with nothing ahead of it still sends, directly and by a flush, while that change waits', async () => {
+    const id = await sharedProject();
+    await asMember(id);
+    await queueWhileAway(id, 'under P1');
+    const [p1] = await outboxIds(B);
+    pairAgain();
+    const { sent } = countingLink();
+    await flush();
+    await as(B, (h) => h.groupProjectHost.post(id, 'builder@Studio', 'work', 'sent at once', { author: agentB }));
+    down.add('Desk');
+    await as(B, (h) => h.groupProjectHost.post(id, 'builder@Studio', 'work', 'sent by a flush', { author: agentB }));
+    down.delete('Desk');
+    await flush();
+    expect(sent).toHaveLength(2);
+    expect(sent).not.toContain(p1);
+    expect((await as(A, (h) => h.groupProjectHost.readTopic(id, 'work'))).map((post) => post.body)).toEqual(['sent at once', 'sent by a flush']);
+    expect(await outboxIds(B)).toEqual([p1]);
+    expect(await description(id)).toBe('');
+  });
+
   it('a flush paused after its claim is saved and released after P2 sends nothing and leaves the outbox byte-identical', async () => {
     const id = await sharedProject();
     await queueWhileAway(id, 'under P1');
@@ -649,7 +689,8 @@ describe('waiting changes stay with the pairing they were made under', () => {
     expect(sent).toEqual([]);
     expect(await description(id)).toBe('');
     expect(outboxBytes()).toBe(before);
-    expect(await operations(B, id)).toEqual(statuses);
+    // Nothing was recorded: the same change, still queued, now saying what it waits for.
+    expect((await operations(B, id)).operations).toEqual(statuses.operations.map((o) => ({ ...o, outcome: { ...o.outcome, waitingFor: "Desk's earlier pairing to be turned back on" } })));
     // A later flush under P2 doesn't send it either, and keeps it.
     await flush();
     expect(sent).toEqual([]);
@@ -677,6 +718,7 @@ describe('waiting changes stay with the pairing they were made under', () => {
 
   it('a send the pairing ends during stays unknown: no reissue, no applied or not-sent, and the next change under P2 goes alone', async () => {
     const id = await sharedProject();
+    await asMember(id);
     await queueWhileAway(id, 'under P1');
     const [p1] = await outboxIds(B);
     const link = linkFor(B), sent: string[] = [], g = gate();
@@ -704,8 +746,8 @@ describe('waiting changes stay with the pairing they were made under', () => {
     // Nothing reissues it: not a flush, and not under the new pairing.
     await flush();
     expect(sent).toEqual([p1]);
-    // A person's new change under P2 is a new intent: it goes alone, is applied, and leaves the old claim as it was.
-    await as(B, (h) => h.groupProjectHost.post(id, 'user', 'work', 'under P2', { author: { label: 'user' } }));
+    // Another author's change under P2 goes alone, is applied, and leaves the old claim as it was.
+    await as(B, (h) => h.groupProjectHost.post(id, 'builder@Studio', 'work', 'under P2', { author: agentB }));
     await flush();
     expect(sent).toHaveLength(2);
     const [, p2] = sent;
@@ -714,6 +756,115 @@ describe('waiting changes stay with the pairing they were made under', () => {
     expect((await as(A, (h) => h.groupProjectHost.readTopic(id, 'work'))).map((post) => post.body)).toEqual(['under P2']);
     expect(outboxItem(p1)).toEqual(claim);
     expect((await operations(B, id)).operations.find((o) => o.id === p1)!.outcome.status).toBe(status);
+  });
+
+  /** A post by B's agent that A applies, whose answer is held until P1 is replaced by P2: unknown, bound to P1. */
+  const unknownPostUnderP1 = async (id: string): Promise<string> => {
+    const link = linkFor(B), g = gate();
+    let hold = true;
+    B.host!.groupProjectHost.setNetworkLink({ ...link, sendWrites: async (machine: string, writes: unknown[]) => {
+      const answer = await link.sendWrites(machine, writes);
+      if (hold) { hold = false; g.reach(); await g.released; }
+      return answer;
+    } });
+    const before = new Set(await outboxIds(B));
+    const posting = as(B, (h) => h.groupProjectHost.post(id, 'builder@Studio', 'work', 'accepted under P1', { author: agentB }));
+    expect(await reachedInTime(g.reached)).toBe(true);
+    pairAgain();
+    g.release();
+    await expect(posting).rejects.toMatchObject({ code: 'outcome_unknown' });
+    B.host!.groupProjectHost.setNetworkLink(linkFor(B));
+    const [posted] = (await outboxIds(B)).filter((i) => !before.has(i));
+    expect(outboxItem(posted)?.attempt).toBeDefined();
+    return posted;
+  };
+  const statusOf = async (id: string, opId: string) => (await operations(B, id)).operations.find((o) => o.id === opId)?.outcome.status;
+
+  it('a change made under P1 that waits for the host queue while P2 replaces it is refused, never bound to P2 or sent', async () => {
+    const id = await sharedProject();
+    await asMember(id);
+    await queueWhileAway(id, 'under P1'); // Its flush holds the host queue below.
+    const [x] = await outboxIds(B);
+    const link = linkFor(B), sent: string[] = [];
+    let captured: (() => void) | undefined;
+    B.host!.groupProjectHost.setNetworkLink({ ...link,
+      // Asked right before the change captures its pairing, in the same step.
+      isMember: (machine: string) => { captured?.(); return link.isMember(machine); },
+      sendWrites: async (machine: string, writes: unknown[]) => { sent.push(...writes.map((w) => (w as { id: string }).id)); return link.sendWrites(machine, writes); } });
+    const pause = pauseAfterOutboxSave();
+    let flushing: Promise<void> | undefined, posting: Promise<unknown> | undefined;
+    try {
+      flushing = flush();
+      expect(await reachedInTime(pause.reached)).toBe(true);
+      const capturing = new Promise<void>((r) => { captured = r; });
+      // Its outcome is kept as it settles, so a rejection while the flush finishes is never unhandled.
+      posting = as(B, (h) => h.groupProjectHost.post(id, 'builder@Studio', 'work', 'made under P1', { author: agentB })).then((value) => value, (error: unknown) => error);
+      expect(await reachedInTime(capturing)).toBe(true);
+      captured = undefined;
+      pairAgain();
+    } finally { pause.release(); await flushing?.catch(() => undefined); pause.restore(); }
+    expect(await posting).toMatchObject({ code: 'refused' });
+    expect(sent).toEqual([]);
+    expect(await outboxIds(B)).toEqual([x]);
+    await flush();
+    expect(sent).toEqual([]);
+    expect(await as(A, (h) => h.groupProjectHost.readTopic(id, 'work'))).toEqual([]);
+  });
+
+  it('a post the host accepted under P1 is not settled by the board P2 brings back', async () => {
+    const id = await sharedProject();
+    await asMember(id);
+    const posted = await unknownPostUnderP1(id);
+    const claim = outboxItem(posted);
+    await flush(); // Sends nothing, and catches the copy up under P2, with the post on its board.
+    expect((await as(B, (h) => h.groupProjectHost.readTopic(id, 'work'))).map((post) => post.body)).toEqual(['accepted under P1']);
+    expect(outboxItem(posted)).toEqual(claim);
+    expect(await statusOf(id, posted)).toBe('unknown');
+  });
+
+  it('removing the host keeps changes whose pairing ended: no refusal, no archive, nothing deleted', async () => {
+    const id = await sharedProject();
+    await asMember(id);
+    await queueWhileAway(id, 'under P1');
+    const [waiting] = await outboxIds(B);
+    const posted = await unknownPostUnderP1(id);
+    const before = outboxBytes();
+    await as(B, (h) => h.groupProjectHost.machineRemoved(A.fp));
+    expect(outboxBytes()).toBe(before);
+    expect(await statusOf(id, waiting)).toBe('queued');
+    expect(await statusOf(id, posted)).toBe('unknown');
+  });
+
+  it('a copy dropped under P2 keeps changes whose pairing ended', async () => {
+    const id = await sharedProject();
+    await asMember(id);
+    await queueWhileAway(id, 'under P1');
+    const [waiting] = await outboxIds(B);
+    const posted = await unknownPostUnderP1(id);
+    await flush(); // Catches the copy up under P2.
+    const before = outboxBytes();
+    await as(A, (h) => h.groupProjectHost.delete(id));
+    await as(B, (h) => h.groupProjectHost.syncFrom(A.fp));
+    expect(await as(B, (h) => h.groupProjectHost.get(id))).toBeNull();
+    expect(outboxBytes()).toBe(before);
+    expect(await outboxIds(B)).toEqual([waiting, posted]);
+  });
+
+  it('a change answered under P1 whose claim was not yet cleared stays after P2 starts', async () => {
+    const id = await sharedProject();
+    // Queued, claimed, then the save that clears the answered claim fails.
+    const fault = failRenameOf(B, 'network-outbox.json', 1, 2);
+    try { await as(B, (h) => h.groupProjectHost.update(id, { description: 'answered under P1' }, { author: { label: 'user' } })).catch(() => undefined); }
+    finally { fault.mockRestore(); }
+    const [answered] = await outboxIds(B);
+    expect(await description(id)).toBe('answered under P1');
+    expect(ringIds(B)).toContain(answered);
+    pairAgain();
+    const before = outboxBytes();
+    const { sent } = countingLink();
+    await flush();
+    expect(sent).toEqual([]);
+    expect(outboxBytes()).toBe(before);
   });
 
   it('an ordinary reconnect under the same pairing still sends the waiting change and records it applied', async () => {
