@@ -11,11 +11,11 @@ import {
 import { ActionCard } from './ActionCard';
 import { ActionForm } from './ActionForm';
 
-function createTelemetryBridge() {
+function createTelemetryBridge(initialState = { enabled: true, level: 'standard' as const }) {
   return {
     emit: vi.fn<(batch: RendererBatch) => void>(),
     rendererReady: vi.fn(),
-    getState: vi.fn(async () => ({ enabled: false, level: null })),
+    getState: vi.fn(() => Promise.resolve(initialState)),
     onStateChanged: vi.fn(() => () => {}),
   };
 }
@@ -32,8 +32,8 @@ function expectActionFailed(items: RendererItem[], action: string, secretCanary:
     t: 'event',
     name: 'clubhouse.ui.action_failed',
     attrs: expect.arrayContaining([
-      { key: 'clubhouse.ui.action', value: action },
-      { key: 'clubhouse.error.type', value: 'unknown' },
+      { key: 'clubhouse.ui.action', kind: 'enum', value: action },
+      { key: 'error.type', kind: 'enum', value: 'unknown' },
     ]),
   });
   expect(exceptionItem).toMatchObject({
@@ -41,7 +41,7 @@ function expectActionFailed(items: RendererItem[], action: string, secretCanary:
     handled: true,
     errorType: 'Error',
     attrs: expect.arrayContaining([
-      { key: 'clubhouse.ui.action', value: action },
+      { key: 'clubhouse.ui.action', kind: 'enum', value: action },
     ]),
   });
   expect(JSON.stringify(items)).not.toContain(secretCanary);
@@ -72,10 +72,12 @@ async function renderSettled(...args: Parameters<typeof render>) {
 describe('Actions UI failure telemetry (#4729)', () => {
   let telemetryBridge: ReturnType<typeof createTelemetryBridge>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     _resetRendererTelemetryForTests();
     telemetryBridge = createTelemetryBridge();
     initRendererTelemetry(telemetryBridge);
+    await Promise.resolve();
+    await Promise.resolve();
     _setStateForTests({ enabled: true, level: 'standard' });
     window.clubhouse.actions.history = vi.fn(async () => []);
   });
