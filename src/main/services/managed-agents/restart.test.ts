@@ -5,12 +5,14 @@ import { BUILTINS_SEED_BUDGET_MS, buildBuiltinsSeed, copyBuiltinsSeed, removeBui
 const state = vi.hoisted(() => ({
   agents: new Map<string, DurableAgentConfig>(), running: new Set<string>(),
   runtimes: new Map<string, { kind: 'chat'; getState(): string }>(),
+  /** False models a cache entry the agents.json watcher dropped: peeks miss, launch reads still see disk (#4728). */
+  cacheLoaded: true,
 }));
 const spawnAgent = vi.hoisted(() => vi.fn(async ({ agentId }: { agentId: string }) => {
   state.runtimes.set(agentId, { kind: 'chat', getState: () => 'idle' });
   state.running.add(agentId);
 }));
-const killAgent = vi.hoisted(() => vi.fn(async (agentId: string) => { state.running.delete(agentId); }));
+const killAgent = vi.hoisted(() => vi.fn(async (agentId: string, ..._rest: unknown[]) => { state.running.delete(agentId); }));
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/tmp' } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -21,7 +23,8 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, 
 vi.mock('../project-store', () => ({ peekProjects: async () => [], projectRegistryMutationState: () => ({ generation: 0, pending: false }) }));
 vi.mock('../agent-config', () => ({
   agentConfigGeneration: () => 0,
-  peekCachedDurableConfig: (_p: string, id: string) => structuredClone(state.agents.get(id) ?? null),
+  peekCachedDurableConfig: (_p: string, id: string) => state.cacheLoaded ? structuredClone(state.agents.get(id) ?? null) : null,
+  initializeDurableProject: async () => { state.cacheLoaded = true; },
   getDurableConfig: async (_p: string, id: string) => state.agents.get(id) ?? null,
   peekDurableConfigs: async () => [...state.agents.values()],
   setManagedSetup: async () => undefined,
@@ -66,6 +69,7 @@ beforeEach(async () => {
   state.agents.clear();
   state.running.clear();
   state.runtimes.clear();
+  state.cacheLoaded = true;
   spawnAgent.mockClear();
   killAgent.mockClear();
   const fs = await import('node:fs');
@@ -175,6 +179,42 @@ describe('restartManagedAgent', () => {
     await restartManagedAgent('/p', 'worker', { fresh: true });
     expect(killAgent).toHaveBeenCalledTimes(1);
     expect(spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'worker', resume: false }));
+  });
+
+  it('restarts a running managed agent whose settings cache was dropped (#4728)', async () => {
+    add('dropped', true);
+    state.running.add('dropped');
+    state.cacheLoaded = false;
+    await expect(restartManagedAgent('/p', 'dropped', { fresh: true })).resolves.toMatchObject({ resumed: false });
+    expect(killAgent).toHaveBeenCalledTimes(1);
+    expect(spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'dropped', resume: false }));
+  });
+
+  it('prepares again when the cache is dropped before the stop, stopping only once (#4728)', async () => {
+    add('again', true);
+    state.running.add('again');
+    killAgent.mockImplementationOnce(async (_id: string, ...rest: unknown[]) => {
+      state.cacheLoaded = false;
+      (rest[3] as { beforeStop?: () => void } | undefined)?.beforeStop?.();
+      throw new Error('a refused fence must not reach the stop');
+    });
+    await expect(restartManagedAgent('/p', 'again', { fresh: true })).resolves.toMatchObject({ resumed: false });
+    expect(killAgent).toHaveBeenCalledTimes(2);
+    expect(state.running.has('again')).toBe(true);
+    expect(spawnAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refusal says why, through the restart receipt (#4728)', async () => {
+    add('unmanaged-later', true);
+    state.running.add('unmanaged-later');
+    killAgent.mockImplementationOnce(async (id: string) => {
+      state.running.delete(id);
+      delete state.agents.get(id)!.managed;
+    });
+    const error = await restartManagedAgent('/p', 'unmanaged-later', { fresh: true }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: 'not_managed' });
+    expect((error as Error).message).toMatch(/^Managed restart failed\. unmanaged-later is no longer Clubhouse managed in its saved settings\. No new runtime was started\. Inspect its lifecycle receipt/);
+    expect(spawnAgent).not.toHaveBeenCalled();
   });
 
   /** Authorization whose refresh after the stop runs `atStart`: the last step before the start fence. */
