@@ -1,6 +1,7 @@
 import { test, expect, type Locator } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
+import { installFilePreviewEvidence, readFilePreviewEvidence, removeFilePreviewEvidence } from './file-preview-evidence';
 import { readReviewEntry } from '../review-entry';
 import { CHAT_MEDIA, md } from '../../src/main/orchestrators/adapters/testing/chat-script';
 import { chatDom, expectCanvasPainted, openRichChat, TURN_TIMEOUT, type RichChat } from './harness';
@@ -337,17 +338,23 @@ test.describe('claude: file chips in one reply', () => {
   });
 
   test('a path in command output chips too', async () => {
-    const dom = chatDom(chat.window);
-    const card = chat.window.getByTestId('chat-command-card');
-    await expect(card).toHaveAttribute('data-status', 'completed');
-    // A finished command is collapsed: its output shows once opened.
-    await card.getByRole('button', { name: /^Expand command/ }).click();
-    const chip = card.locator('pre').locator(`[data-chat-file="text"]`);
-    await expect(chip).toHaveAttribute('data-chat-path', p.util, { timeout: TURN_TIMEOUT });
-    await chip.click();
-    await expect(dom.filePreview.getByTestId('chat-file-preview-text').locator('.view-lines')).toContainText('UTIL_MARKER', { timeout: TURN_TIMEOUT });
-    await chat.window.keyboard.press('Escape');
-    await expect(dom.filePreview).toHaveCount(0);
+    await installFilePreviewEvidence(chat.window);
+    try {
+      const dom = chatDom(chat.window);
+      const card = chat.window.getByTestId('chat-command-card');
+      await expect(card).toHaveAttribute('data-status', 'completed');
+      // A finished command is collapsed: its output shows once opened.
+      await card.getByRole('button', { name: /^Expand command/ }).click();
+      const chip = card.locator('pre').locator(`[data-chat-file="text"]`);
+      await expect(chip).toHaveAttribute('data-chat-path', p.util, { timeout: TURN_TIMEOUT });
+      await chip.click();
+      await expect(dom.filePreview.getByTestId('chat-file-preview-text').locator('.view-lines')).toContainText('UTIL_MARKER', { timeout: TURN_TIMEOUT });
+      await chat.window.keyboard.press('Escape');
+      await expect(dom.filePreview).toHaveCount(0);
+    } catch (error) {
+      console.error('[chat chip evidence]', JSON.stringify(await readFilePreviewEvidence(chat.window)));
+      throw error;
+    } finally { await removeFilePreviewEvidence(chat.window); }
   });
 
   // Last: Open in Files leaves the chat for the Files view.

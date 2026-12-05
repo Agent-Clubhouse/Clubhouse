@@ -465,15 +465,60 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       await expectSnapshotAfter(() => callTool(dispatcherId, 'update_agent', { emoji: '🛰️' }), (p) => shown(p)?.emoji === '🛰️');
     }, 30_000);
 
-    it('image through the Settings crop, a replacement crop, then removed', async () => {
-      for (const fill of [20, 21]) {
-        const bytes = png(fill);
-        await expectSnapshotAfter(
-          () => ipc(IPC.AGENT.SAVE_ICON, dispatcherPath(), dispatcherId, dataUrl(bytes)),
-          (p) => p.agentIcons[phoneId] === dataUrl(bytes) && p.agentIcons[dispatcherId] === undefined,
-        );
+    it('delivers an image after a deferred Dispatcher mirror read', async () => {
+      await dispatcher._whenIdleForTesting();
+      const bytes = png(22), expected = dataUrl(bytes), originalRead = agentConfig.getDurableConfig;
+      let release!: () => void, entered!: () => void, held = false;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      const reading = new Promise<void>(resolve => { entered = resolve; });
+      const read = vi.spyOn(agentConfig, 'getDurableConfig').mockImplementation(async (...args) => {
+        if (!held && args[0] === dispatcherPath() && args[2]?.forLaunch) { held = true; entered(); await released; }
+        return originalRead(...args);
+      });
+      try {
+        await expectSnapshotAfter(async () => {
+          await ipc(IPC.AGENT.SAVE_ICON, dispatcherPath(), dispatcherId, expected);
+          await Promise.race([reading, dispatcher._whenIdleForTesting().then(() => expect(held).toBe(true))]);
+          // The IPC can finish before the queued mirror. Releasing its real read
+          // must still deliver the image to the phone, without another edit.
+          expect(snapshots().at(-1).agentIcons[phoneId] === expected).toBe(false);
+          release();
+          await dispatcher._whenIdleForTesting();
+        }, p => p.agentIcons[phoneId] === expected && p.agentIcons[dispatcherId] === undefined);
+      } finally {
+        release(); read.mockRestore(); await dispatcher._whenIdleForTesting();
       }
-      await expectSnapshotAfter(() => ipc(IPC.AGENT.REMOVE_ICON, dispatcherPath(), dispatcherId), (p) => p.agentIcons[phoneId] === undefined);
+      await expectSnapshotAfter(async () => {
+        await ipc(IPC.AGENT.REMOVE_ICON, dispatcherPath(), dispatcherId);
+        await dispatcher._whenIdleForTesting();
+      }, p => p.agentIcons[phoneId] === undefined);
+    }, 30_000);
+
+    it('image through the Settings crop, a replacement crop, then removed', async () => {
+      let phase: 'first_crop' | 'replacement_crop' | 'remove' = 'first_crop', saved = false;
+      let expected: string | undefined;
+      let before = snapshots().length, refsBefore = refSnapshots().length;
+      try {
+        for (const fill of [20, 21]) {
+          phase = fill === 20 ? 'first_crop' : 'replacement_crop'; saved = false; before = snapshots().length; refsBefore = refSnapshots().length;
+          const bytes = png(fill); expected = dataUrl(bytes);
+          await expectSnapshotAfter(
+            async () => { await ipc(IPC.AGENT.SAVE_ICON, dispatcherPath(), dispatcherId, dataUrl(bytes)); saved = true; },
+            (p) => p.agentIcons[phoneId] === dataUrl(bytes) && p.agentIcons[dispatcherId] === undefined,
+          );
+        }
+        phase = 'remove'; saved = false; expected = undefined; before = snapshots().length; refsBefore = refSnapshots().length;
+        await expectSnapshotAfter(async () => { await ipc(IPC.AGENT.REMOVE_ICON, dispatcherPath(), dispatcherId); saved = true; }, (p) => p.agentIcons[phoneId] === undefined);
+      } catch (error) {
+        const fresh = snapshots().slice(before), latest = fresh.at(-1);
+        console.error('[dispatcher image evidence]', JSON.stringify({ phase, save_completed: saved,
+          snapshot_received: fresh.length > 0, reference_snapshot_received: refSnapshots().length > refsBefore,
+          matching_phone_image_seen: fresh.some(p => p.agentIcons[phoneId] === expected),
+          latest_phone_image_matches: latest?.agentIcons[phoneId] === expected,
+          latest_work_image_hidden: latest?.agentIcons[dispatcherId] === undefined,
+          chat_record_has_icon: !!dispatcher.getDispatcherChatConfig()?.icon }));
+        throw error;
+      }
     }, 30_000);
 
     it('its agents.json edited', async () => {
