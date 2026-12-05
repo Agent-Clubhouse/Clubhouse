@@ -1,3 +1,4 @@
+import { sameExactFileIdentity } from '../../util/exact-file-identity';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
 import { hasExecutionPolicy } from '../../../shared/execution-policy';
 /**
@@ -961,7 +962,7 @@ async function keepTextBesideAntigravityBlock(agentId: string, worktree: string)
   const code = (err: unknown) => (err as NodeJS.ErrnoException).code ?? 'unknown';
   let st;
   try {
-    st = await fsp.lstat(file);
+    st = await fsp.lstat(file, { bigint: true });
   } catch (err) {
     if (code(err) === 'ENOENT') return;
     throw unknown(code(err));
@@ -973,7 +974,7 @@ async function keepTextBesideAntigravityBlock(agentId: string, worktree: string)
   if (st.isSymbolicLink()) {
     let target;
     try {
-      target = await fsp.stat(file);
+      target = await fsp.stat(file, { bigint: true });
     } catch (err) {
       // A link to nothing holds no text to lose: Codex's write goes ahead as before.
       if (code(err) === 'ENOENT') return;
@@ -991,8 +992,8 @@ async function keepTextBesideAntigravityBlock(agentId: string, worktree: string)
   try {
     const flags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (st.isSymbolicLink() ? 0 : (fsConstants.O_NOFOLLOW ?? 0));
     handle = await fsp.open(file, flags);
-    const opened = await handle.stat();
-    if (!opened.isFile() || opened.dev !== expected.dev || opened.ino !== expected.ino) throw unknown('it changed while Clubhouse read it');
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || !sameExactFileIdentity(opened, expected)) throw unknown('it changed while Clubhouse read it');
     bytes = await handle.readFile();
   } catch (err) {
     if (isManagedStartRefused(err)) throw err;

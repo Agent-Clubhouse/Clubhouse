@@ -1,3 +1,4 @@
+import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { parseCodexMcpConfig, CodexMcpConfigError, type ParsedCodexMcpConfig } from '../../shared/codex-mcp-config';
 import { isPermissionRules } from '../../shared/permission-rules';
 import { isLaunchCatalog } from '../../shared/remote-agent-launch-catalog';
@@ -703,8 +704,8 @@ async function readProjectSettingsMetadata(projectPath: string): Promise<Project
         return isEnoent(backupError) ? unset : uncertain;
       }
     }
-    const before = await handle.stat();
-    if (!before.isFile() || before.size > PROJECT_SETTINGS_METADATA_MAX_BYTES) return uncertain;
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || before.size > BigInt(PROJECT_SETTINGS_METADATA_MAX_BYTES)) return uncertain;
     const buffer = Buffer.alloc(PROJECT_SETTINGS_METADATA_MAX_BYTES + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -713,9 +714,9 @@ async function readProjectSettingsMetadata(projectPath: string): Promise<Project
       length += bytesRead;
     }
     if (length > PROJECT_SETTINGS_METADATA_MAX_BYTES) return uncertain;
-    const after = await handle.stat(), current = await fsp.stat(file);
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs
-      || current.dev !== after.dev || current.ino !== after.ino || current.size !== after.size || current.mtimeMs !== after.mtimeMs) return uncertain;
+    const after = await handle.stat({ bigint: true }), current = await fsp.stat(file, { bigint: true });
+    if (!sameExactFileIdentity(before, after) || before.size !== after.size || before.mtimeNs !== after.mtimeNs
+      || !sameExactFileIdentity(current, after) || current.size !== after.size || current.mtimeNs !== after.mtimeNs) return uncertain;
     const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)));
     if (!projectSettingsRecord(raw)) return uncertain;
     return { state: 'ok', raw };
