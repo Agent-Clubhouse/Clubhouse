@@ -193,16 +193,35 @@ it('uses the same host-resolved agent selection from the classic terminal sideba
 });
 
 it('keeps the live shell and reports a refused close instead of starting a replacement', async () => {
-  const api = apiWithBuffer();
-  api.ui.showError = vi.fn();
-  vi.mocked(api.terminal.kill).mockRejectedValue(new Error('Host refused close'));
-  render(<MainPanel api={api} />);
-  await waitFor(() => expect(api.terminal.spawn).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByTestId('terminal-restart-btn'));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Could not restart terminal: Host refused close');
-  expect(api.ui.showError).not.toHaveBeenCalled();
-  expect(api.terminal.spawn).toHaveBeenCalledTimes(1);
-  expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running');
+  const previousStore = usePluginStore.getState();
+  previousStore.registerPlugin(manifest, 'builtin', '', 'activated');
+  previousStore.enableApp(manifest.id);
+  const bridge = window.clubhouse.annexClient;
+  const spawn = vi.fn().mockResolvedValue(undefined);
+  const close = vi.fn().mockRejectedValue(new Error('Host refused close'));
+  window.clubhouse.annexClient = { ...bridge, ptySpawnShell: spawn, ptyCloseShell: close };
+  try {
+    const api = createPluginAPI({
+      pluginId: manifest.id, scope: 'project', projectId, projectPath: '__remote__',
+      pluginPath: '', settings: {}, subscriptions: [],
+    }, 'project', manifest);
+    render(<MainPanel api={api} />);
+    await waitFor(() => expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running'));
+    fireEvent.click(screen.getByTestId('terminal-restart-btn'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not restart terminal: Host refused close');
+    // Permission violations schedule disablement on the next timer turn.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    const state = usePluginStore.getState();
+    expect(state.permissionViolations).toEqual(previousStore.permissionViolations);
+    expect(state.appEnabled).toContain(manifest.id);
+    expect(state.plugins[manifest.id].status).toBe('activated');
+    expect(close).toHaveBeenCalledWith('host', 'plugin:terminal:' + makeSessionId(projectId, 'agent', agent.id));
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running');
+  } finally {
+    window.clubhouse.annexClient = bridge;
+    usePluginStore.setState(previousStore, true);
+  }
 });
 
 it('does not restart from a late close reply belonging to a retired connection', async () => {

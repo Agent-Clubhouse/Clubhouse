@@ -3,6 +3,9 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { MainPanel, SidebarPanel, activate, deactivate } from './main';
 import { terminalState, MAX_TERMINAL_SESSIONS } from './state';
 import { createMockAPI, createMockContext } from '../../testing';
+import { manifest } from './manifest';
+import { createPluginAPI } from '../../plugin-api-factory';
+import { usePluginStore } from '../../plugin-store';
 import type { AgentInfo } from '../../../../shared/plugin-types';
 
 // ── Helpers ─────────────────────────────────────────────────────────────
@@ -237,17 +240,36 @@ describe('Terminal MainPanel', () => {
   });
 
   it('never closes a shell that is running a command, and says when every one is busy', async () => {
-    const api = createTerminalAPI('', () => true);
-    const notice = vi.spyOn(api.ui, 'showNotice');
-    render(<MainPanel api={api} />);
-    await waitFor(() => expect(api.terminal.spawn).toHaveBeenCalledWith('terminal:proj-1:project', '/project'));
-
-    await showTargets(MAX_TERMINAL_SESSIONS);
-
-    expect(await screen.findByRole('status')).toHaveTextContent('9 terminals are open in this project and all are running commands, so none were closed.');
-    expect(notice).not.toHaveBeenCalled();
-    expect(api.terminal.kill).not.toHaveBeenCalled();
-    expect(terminalState.sessionCount('proj-1')).toBe(MAX_TERMINAL_SESSIONS + 1);
+    const projectId = 'busy-project';
+    const previousStore = usePluginStore.getState();
+    previousStore.registerPlugin(manifest, 'builtin', '', 'activated');
+    previousStore.enableApp(manifest.id);
+    const bridge = window.clubhouse.pty;
+    const isBusy = vi.fn().mockResolvedValue(true);
+    const kill = vi.fn().mockResolvedValue(undefined);
+    window.clubhouse.pty = { ...bridge, isShellBusy: isBusy, kill };
+    try {
+      for (let i = 0; i < MAX_TERMINAL_SESSIONS; i++) {
+        terminalState.touchSession(projectId, `existing-shell-${i}`);
+      }
+      const api = createPluginAPI({
+        pluginId: manifest.id, scope: 'project', projectId, projectPath: '/project',
+        pluginPath: '', settings: {}, subscriptions: [],
+      }, 'project', manifest);
+      render(<MainPanel api={api} />);
+      expect(await screen.findByRole('status')).toHaveTextContent('9 terminals are open in this project and all are running commands, so none were closed.');
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      const state = usePluginStore.getState();
+      expect(state.permissionViolations).toEqual(previousStore.permissionViolations);
+      expect(state.appEnabled).toContain(manifest.id);
+      expect(state.plugins[manifest.id].status).toBe('activated');
+      expect(isBusy).toHaveBeenCalledTimes(MAX_TERMINAL_SESSIONS);
+      expect(kill).not.toHaveBeenCalled();
+      expect(terminalState.sessionCount(projectId)).toBe(MAX_TERMINAL_SESSIONS + 1);
+    } finally {
+      window.clubhouse.pty = bridge;
+      usePluginStore.setState(previousStore, true);
+    }
   });
 
   it('skips a busy shell and closes the next idle one', async () => {
