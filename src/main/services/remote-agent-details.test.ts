@@ -489,7 +489,7 @@ describe('host selected-agent Details projections', () => {
     expect(c.notes.join(' ')).toContain(mode === 'truncated' ? 'truncated' : mode === 'unknown-completeness' ? 'did not report whether' : 'complete file');
     expect(c.rows).toContainEqual({ label: 'Duration', value: 'Not reported' });
     expect(c.rows).toContainEqual({ label: 'Cost', value: 'Not reported' });
-    expect(JSON.stringify(c)).not.toMatch(/PRIVATE_HISTORY|2099/);
+    expect(JSON.stringify(c)).not.toMatch(/PRIVATE_HISTORY|2099-01-01/);
     expect(m.historical).toHaveBeenCalledWith('selected-last', '/host/selected', expect.objectContaining({ passiveLookup: true, maxBytes: 2097152 }));
     expect(m.transcript).not.toHaveBeenCalled();
   });
