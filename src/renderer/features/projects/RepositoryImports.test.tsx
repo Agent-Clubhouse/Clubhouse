@@ -195,3 +195,66 @@ it('reviews the exact independent project and requires a separate explicit retir
   expect(window.clubhouse.agent.createDurable).not.toHaveBeenCalled();
   expect(window.clubhouse.agent.spawnAgent).not.toHaveBeenCalled();
 });
+
+describe('repository import polling backoff (#4722)', () => {
+  it('backs off remote /mobile/projects/imports polling when idle and refreshes on modal open', async () => {
+    vi.useFakeTimers();
+    useUIStore.setState({ activeHostId: 'host' });
+    const manage = vi.mocked(window.clubhouse.annexClient.projectManagement);
+    manage.mockResolvedValue({ status: 'completed', computer: 'Studio', imports: [] });
+    render(<RepositoryImports />);
+    await act(async () => {});
+    expect(manage).toHaveBeenCalledTimes(1);
+
+    // Idle and closed: must NOT poll every 1s.
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(manage).toHaveBeenCalledTimes(1);
+
+    // Idle closed interval (60s) eventually refreshes once.
+    await act(async () => { await vi.advanceTimersByTimeAsync(50_000); });
+    expect(manage).toHaveBeenCalledTimes(2);
+
+    // Opening the modal while idle triggers an immediate refresh and uses the idle-open interval (15s).
+    fireEvent.click(screen.getByTestId('repository-imports-open'));
+    await act(async () => {});
+    expect(manage).toHaveBeenCalledTimes(3);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(manage).toHaveBeenCalledTimes(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(manage).toHaveBeenCalledTimes(4);
+  });
+
+  it('polls every 1s while a remote import is active and backs off once it finishes', async () => {
+    vi.useFakeTimers();
+    useUIStore.setState({ activeHostId: 'host' });
+    const manage = vi.mocked(window.clubhouse.annexClient.projectManagement);
+    manage
+      .mockResolvedValueOnce({ status: 'completed', computer: 'Studio', imports: [receipt({ phase: 'fetching', progress: 20 })] })
+      .mockResolvedValue({ status: 'completed', computer: 'Studio', imports: [receipt({ phase: 'completed', progress: 100, cloneCompleted: true })] });
+    render(<RepositoryImports />);
+    await act(async () => {});
+    expect(manage).toHaveBeenCalledTimes(1);
+
+    // Active import polls after 1s and observes completion.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(manage).toHaveBeenCalledTimes(2);
+
+    // Now idle: no further polls within 10s.
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(manage).toHaveBeenCalledTimes(2);
+  });
+
+  it('backs off on read errors instead of hammering every 1s', async () => {
+    vi.useFakeTimers();
+    useUIStore.setState({ activeHostId: 'host' });
+    const manage = vi.mocked(window.clubhouse.annexClient.projectManagement);
+    manage.mockRejectedValue(new Error('offline'));
+    render(<RepositoryImports />);
+    await act(async () => {});
+    expect(manage).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(manage).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1423,6 +1423,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       let remoteMeta: RemoteChatMeta = {};
       // Whether a chat runtime runs this agent now; asked alongside the read.
       const live = remote ? Promise.resolve(undefined) : runtimeIsLive(agentId);
+      let remoteNotFound = false;
       try {
         if (remote) {
           const read = await readRemoteTranscript(agentId, tail);
@@ -1437,8 +1438,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         } else {
           events = (await window.clubhouse.chat.readTranscript(agentId, tail)) ?? [];
         }
-      } catch {
+      } catch (err) {
         // Unreadable right now: handled below by keeping what this window has.
+        // Evict disposed/deleted remote agents on 404 so subsequent snapshots stop refetching them (#4722).
+        if (remote && err instanceof Error && /\bHTTP 404\b/.test(err.message)) {
+          remoteNotFound = true;
+        }
       }
       const runtimeLive = remote ? remoteLive : await live;
       if (pendingLive.get(agentId) !== pending) return; // Reset/replaced while the read was in flight.
@@ -1448,6 +1453,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       // Live events that arrived during the read are newer than main's answer.
       if (runtimeLive !== undefined && buffered.length === 0) get().setRuntimeLive(agentId, runtimeLive);
       if (events === null) {
+        if (remoteNotFound) {
+          remoteTranscriptRevisions.delete(agentId);
+        }
         // Keep the state this window already had, with the live events that
         // arrived meanwhile, and leave it marked not loaded so the next view
         // that mounts tries again (#2150 review).
@@ -1456,7 +1464,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           delete loading[agentId];
           return { agents: { ...s.agents, [agentId]: foldChatEvents(s.agents[agentId], agentId, buffered) }, loading };
         });
-        if (refreshPending) await get().loadTranscript(agentId, tail);
+        if (refreshPending && !remoteNotFound) await get().loadTranscript(agentId, tail);
         return;
       }
       // The transcript is authoritative, so rebuild from it rather than merging

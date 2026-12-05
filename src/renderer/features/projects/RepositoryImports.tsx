@@ -12,6 +12,9 @@ import type { ProjectManagementResult } from '../../../shared/remote-project-man
 import { rendererLog } from '../../plugins/renderer-logger';
 
 const ACTIVE = new Set(['reserved', 'initializing', 'fetching', 'checking_out', 'cloned', 'registering']);
+const ACTIVE_POLL_MS = 1_000;
+const IDLE_OPEN_POLL_MS = 15_000;
+const IDLE_CLOSED_POLL_MS = 60_000;
 
 export function RepositoryImports() {
   const machine = useDisplayedHost();
@@ -22,6 +25,10 @@ export function RepositoryImports() {
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [receipts, setReceipts] = useState<ImportStatus[]>([]);
   const [open, setOpen] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const hasActiveRef = useRef(false);
+  const refreshRef = useRef<(() => void) | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [retirementReview, setRetirementReview] = useState<ImportRetirementReview | null>(null);
@@ -29,26 +36,49 @@ export function RepositoryImports() {
   const dispatcher = useDispatcherStore((s) => !!s.project);
   useEffect(() => {
     let disposed = false;
+    let inFlight = false;
+    let queued = false;
+    hasActiveRef.current = false;
     setRetirementReview(null); setReceipts([]); setPendingCancels({}); setActionNotice(null); setActionError(null); setBusy(null);
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (delayMs: number) => {
+      clearTimeout(timer);
+      if (!disposed) timer = setTimeout(() => void load(), delayMs);
+    };
     const load = async () => {
+      if (disposed) return;
+      if (inFlight) { queued = true; return; }
+      clearTimeout(timer);
+      inFlight = true;
+      let hasActive = false;
       try {
         const remote = machine ? await window.clubhouse.annexClient.projectManagement(machine, 'imports', {}) : null;
         const result = remote ? remote.status === 'completed' ? { ok: true as const, value: remote.imports ?? [] } : { ok: false as const, message: remote.message ?? `Import status is unavailable on ${computer}.` } : await window.clubhouse.project.listImports();
         if (!disposed) {
-          if (result.ok === true) { setReceipts(result.value); setReadError(null); }
-          else setReadError(result.message);
+          if (result.ok === true) {
+            setReceipts(result.value);
+            setReadError(null);
+            hasActive = result.value.some((r) => !r.retirement && ACTIVE.has(r.phase));
+          } else {
+            setReadError(result.message);
+          }
         }
       } catch {
         // telemetry-exempt: raw IPC diagnostics stay private; visible failure is actionable.
         rendererLog('core:project', 'warn', 'Repository import status could not be read');
         if (!disposed) setReadError('Import status is unavailable. Check the recorded destination before retrying.');
       } finally {
-        if (!disposed) timer = setTimeout(() => void load(), 1_000);
+        inFlight = false;
+        if (!disposed) {
+          hasActiveRef.current = hasActive;
+          if (queued) { queued = false; void load(); }
+          else schedule(hasActive ? ACTIVE_POLL_MS : (openRef.current ? IDLE_OPEN_POLL_MS : IDLE_CLOSED_POLL_MS));
+        }
       }
     };
+    refreshRef.current = () => { void load(); };
     void load();
-    return () => { disposed = true; clearTimeout(timer); };
+    return () => { disposed = true; clearTimeout(timer); refreshRef.current = null; };
   }, [machine, computer]);
 
   const cancel = async (receipt: ImportStatus) => {
@@ -102,7 +132,7 @@ export function RepositoryImports() {
   return <>
     {/* Reserve space below the pane: floating here covers chat send buttons. */}
     <div className="flex-shrink-0 self-end px-3 py-2" data-testid="repository-imports-bar">
-      <Button onClick={() => setOpen(true)} data-testid="repository-imports-open">
+      <Button onClick={() => { openRef.current = true; setOpen(true); if (!hasActiveRef.current) refreshRef.current?.(); }} data-testid="repository-imports-open">
         Repository imports{computer ? ` on ${computer}` : ''}{running ? ` (${running} running)` : ''}
       </Button>
     </div>
