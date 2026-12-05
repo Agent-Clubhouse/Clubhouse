@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -6,7 +7,8 @@ import { assertNoCopilotPackages, prepareNativeModules } from './package-native-
 
 const dirs: string[] = [];
 function dir() { const value = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-package-guard-')); dirs.push(value); return value; }
-afterEach(() => { for (const value of dirs.splice(0)) fs.rmSync(value, { recursive: true, force: true }); });
+// Windows can hold a loaded native module for a moment after its process exits.
+afterEach(() => { for (const value of dirs.splice(0)) fs.rmSync(value, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
 
 describe('packaged Copilot exclusions', () => {
   it.each(['copilot-sdk-v3-fixture', '@microsoft/copilot-sdk', '@microsoft/copilot-sdk-darwin-arm64', '@github/copilot-sdk-linux-x64', 'koffi', '@koromix/koffi-win32-x64', 'other/node_modules/copilot-sdk-v3-fixture'])('rejects %s from packaged node_modules', (name) => {
@@ -119,6 +121,21 @@ describe('packaged node-pty (#4454)', () => {
     const build = dir();
     prepareNativeModules(project, build, 'darwin', 'arm64');
     expect(fs.statSync(path.join(build, helper)).mode & 0o777).toBe(0o755);
+  });
+
+  // A fresh Node loads the staged copy, as the packaged app does, and runs a program through it.
+  it('spawns a terminal from the staged copy for this machine', { timeout: 30_000 }, () => {
+    const build = dir();
+    prepareNativeModules(path.resolve(__dirname, '..'), build);
+    const script = `
+      const pty = require(process.argv[1]);
+      const terminal = pty.spawn(process.execPath, ['-e', 'console.log("pty-" + "ok")'], {});
+      let out = '';
+      terminal.onData((data) => { out += data; });
+      terminal.onExit(() => setTimeout(() => { console.log(out.includes('pty-ok') ? 'spawned' : JSON.stringify(out)); process.exit(0); }, 500));
+    `;
+    const printed = execFileSync(process.execPath, ['-e', script, path.join(build, 'node_modules/node-pty')], { encoding: 'utf8', timeout: 20_000 });
+    expect(printed.trim()).toBe('spawned');
   });
 
   // The installed module itself: for this machine, and for every target it ships a prebuild for.
