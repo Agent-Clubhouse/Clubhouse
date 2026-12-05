@@ -232,7 +232,6 @@
     "project:write-launch-wrapper",
     "project:write-mcp-catalog",
     "project:write-wrapper-catalog-snapshot",
-    "pty:is-shell-busy",
     "pty:write-binary",
     "telemetry-settings:backfill-cancel",
     "telemetry-settings:backfill-dismiss",

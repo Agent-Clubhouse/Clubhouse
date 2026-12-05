@@ -431,6 +431,16 @@ describe('annex-client', () => {
       });
     });
 
+    it('calls a shell idle only when the host says it is', async () => {
+      let body: unknown = { busy: false };
+      await host(() => body, async (asked) => {
+        await expect(annexClient.requestShellBusy(fingerprint, 'plugin:terminal:a/b')).resolves.toBe(false);
+        expect(asked).toEqual(['/api/v1/agents/plugin%3Aterminal%3Aa%2Fb/shell-busy']);
+        for (body of [{ busy: true }, {}, null, 'no']) await expect(annexClient.requestShellBusy(fingerprint, 's')).resolves.toBe(true);
+      });
+      await expect(annexClient.requestShellBusy('unknown-peer', 's')).resolves.toBe(true);
+    });
+
     it('uses a diff since a commit only when the host names that commit', async () => {
       let body: Record<string, string> = { original: 'old', modified: 'new', base: sha };
       await host(() => body, async () => {

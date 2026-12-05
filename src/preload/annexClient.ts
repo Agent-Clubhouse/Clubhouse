@@ -82,6 +82,8 @@ export const annexClient = {
   /** The buffer plus the seq it includes; live `pty:data` events carry the same seq. */
   ptyGetBufferSnapshot: (satelliteId: string, agentId: string): Promise<{ data: string; seq: number }> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_GET_BUFFER_SNAPSHOT, satelliteId, agentId),
+  ptyIsShellBusy: (satelliteId: string, sessionId: string): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_IS_SHELL_BUSY, satelliteId, sessionId),
   fileOperation: <K extends RemoteFileRequest['op']>(satelliteId: string, projectId: string, request: RemoteFileRequest & { op: K }): Promise<RemoteFileResults[K]> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_OPERATION, satelliteId, projectId, request),
   fileTree: (satelliteId: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> =>

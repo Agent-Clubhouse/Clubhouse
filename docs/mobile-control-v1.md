@@ -1660,6 +1660,8 @@ When a phone's connection drops, for example while it is in the background to op
 
 `GET /api/v1/agents/:id/buffer` serves a controller's shell only to the device that spawned it (attached or detached). Asked for any other device's shell, it answers exactly as for an id with no terminal: 200 with an empty body. Agent and desktop terminals are served as before. `agent:kill` for another connection's shell answers `agent_not_found`, as for an unknown id.
 
+`GET /api/v1/agents/:id/shell-busy` answers `{"busy": boolean}`: whether that terminal is running something other than its shell (always `true` for a live terminal on a Windows host, which doesn't report the foreground process). It follows the buffer route's visibility, so another device's shell and an id with no terminal both answer `false`. A host without the route answers 404; treat that as busy.
+
 A desktop controller (another computer controlling this one) gets the same detachment as a phone. It never reattaches, so its shells wait out the grace, or are replaced when it spawns the same id again.
 
 ### Attaching to an agent's PTY

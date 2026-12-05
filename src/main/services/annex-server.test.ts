@@ -293,6 +293,7 @@ vi.mock('./pty-manager', () => ({
   processIdentity: vi.fn(),
   getShellCwd: vi.fn(),
   write: vi.fn(),
+  isShellBusy: vi.fn().mockReturnValue(false),
   resize: vi.fn(),
   spawnShell: vi.fn().mockResolvedValue(undefined),
   killShell: vi.fn().mockReturnValue(true),
@@ -6342,6 +6343,39 @@ describe('annex-server', () => {
         expect(await read('mine')).toMatchObject({ status: 200, body: AUTH_PROMPT });
         drop(mine);
         expect(await read('mine')).toMatchObject({ status: 200, body: AUTH_PROMPT });
+      });
+
+      it('reports whether a shell is running a command, to whoever may read it (#4669)', async () => {
+        const shells = fakeShells();
+        vi.mocked(ptyManagerModule.isShellBusy).mockImplementation((id) => shells.procs.has(id) && id !== 'idle');
+        const { port, token } = await startAndPair();
+        const read = async (id: string) => {
+          const res = await request(port, 'GET', `/api/v1/agents/${encodeURIComponent(id)}/shell-busy`, undefined, authHeaders(token));
+          return { status: res.status, body: JSON.parse(res.body) };
+        };
+        const mine = await connectAs(PHONE);
+        await spawn(mine, { sessionId: 'plugin:terminal:running', projectId: 'p' });
+        await spawn(mine, { sessionId: 'idle', projectId: 'p' });
+        const other = await connectAs(OTHER_PHONE);
+        await spawn(other, { sessionId: 'other-live', projectId: 'p' });
+        const leaving = await connectAs(OTHER_PHONE);
+        await spawn(leaving, { sessionId: 'other-detached', projectId: 'p' });
+        drop(leaving);
+
+        expect(await read('plugin:terminal:running')).toEqual({ status: 200, body: { busy: true } });
+        expect(await read('idle')).toEqual({ status: 200, body: { busy: false } });
+        vi.mocked(ptyManagerModule.isShellBusy).mockClear();
+        // Another device's shell, attached or detached, reads as an id with no terminal.
+        for (const id of ['other-live', 'other-detached']) expect(await read(id)).toEqual({ status: 200, body: { busy: false } });
+        expect(ptyManagerModule.isShellBusy).not.toHaveBeenCalled();
+        expect(await read('never-existed')).toEqual({ status: 200, body: { busy: false } });
+        drop(mine);
+        expect(await read('plugin:terminal:running')).toEqual({ status: 200, body: { busy: true } });
+
+        peers.delete(PHONE.fingerprint);
+        vi.mocked(ptyManagerModule.isShellBusy).mockClear();
+        expect((await request(port, 'GET', '/api/v1/agents/idle/shell-busy', undefined, authHeaders(token))).status).not.toBe(200);
+        expect(ptyManagerModule.isShellBusy).not.toHaveBeenCalled();
       });
 
       it('ends a detached shell on the heartbeat once its device is no longer allowed, with no revoke or close', async () => {

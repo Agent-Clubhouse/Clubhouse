@@ -523,6 +523,7 @@ export function createBridgeMock() {
       getAppSettings: async () => undefined,
       patchAppSettings: async () => undefined,
       ptyGetBufferSnapshot: async () => undefined,
+      ptyIsShellBusy: async () => true,
       fileOperation: async () => undefined,
       ptyCloseShell: async () => undefined,
       agentDetails: async () => undefined,

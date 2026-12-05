@@ -225,6 +225,12 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  // Whether a satellite's shell is running a command (#4669)
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_IS_SHELL_BUSY, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, sessionId) => annexClient.requestShellBusy(satelliteId, sessionId),
+  ));
+
   // Permanently forget a satellite (disconnect + remove peer + clear state)
   ipcMain.handle(IPC.ANNEX_CLIENT.FORGET_SATELLITE, withValidatedArgs(
     [stringArg()],

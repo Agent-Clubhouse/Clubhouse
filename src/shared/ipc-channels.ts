@@ -575,6 +575,7 @@ export const IPC = {
     AGENT_WAKE: 'annex-client:agent-wake',
     PTY_GET_BUFFER: 'annex-client:pty-get-buffer',
     PTY_GET_BUFFER_SNAPSHOT: 'annex-client:pty-get-buffer-snapshot',
+    PTY_IS_SHELL_BUSY: 'annex-client:pty-is-shell-busy',
     FORGET_SATELLITE: 'annex-client:forget-satellite',
     SET_SATELLITE_HOST: 'annex-client:set-satellite-host',
     FORGET_ALL_SATELLITES: 'annex-client:forget-all-satellites',

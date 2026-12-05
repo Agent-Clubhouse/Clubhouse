@@ -2632,6 +2632,22 @@ export function requestPtyBufferSnapshot(fingerprint: string, agentId: string): 
 }
 
 /**
+ * Whether a shell on a satellite is running a command (#4669). Anything short of
+ * the host saying it isn't, an older host included, counts as running one.
+ */
+export async function requestShellBusy(fingerprint: string, sessionId: string): Promise<boolean> {
+  try {
+    const response = await requestSatelliteRaw(fingerprint, {
+      method: 'GET', path: `/api/v1/agents/${encodeURIComponent(sessionId)}/shell-busy`, timeoutMs: 10_000, maxResponseBytes: 1024,
+    });
+    return response.status !== 200 || (JSON.parse(response.body.toString('utf8')) as { busy?: unknown } | null)?.busy !== false;
+  } catch {
+    // telemetry-exempt: unreachable or unreadable keeps the shell, as an unknown foreground process does.
+    return true;
+  }
+}
+
+/**
  * Fetch a file tree from a satellite project via HTTPS REST.
  */
 export async function requestFileOperation<K extends RemoteFileRequest['op']>(fingerprint: string, projectId: string, request: RemoteFileRequest & { op: K }): Promise<RemoteFileResults[K]> {
