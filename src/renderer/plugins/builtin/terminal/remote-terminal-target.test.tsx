@@ -7,6 +7,7 @@ import { createPluginAPI } from '../../plugin-api-factory';
 import { manifest } from './manifest';
 import { usePluginStore } from '../../plugin-store';
 import { createMockAPI } from '../../testing';
+import * as logger from '../../renderer-logger';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useChromeStore } from '../../../chrome/chromeStore';
 import { useChromeFlagStore } from '../../../chrome/chromeFlag';
@@ -47,10 +48,14 @@ it('shows a bounded Annex open failure with the shipped Terminal manifest and AP
   const spawn = vi.spyOn(window.clubhouse.annexClient, 'ptySpawnShell')
     .mockRejectedValueOnce(new Error('Host refused attach ' + 'x'.repeat(1000) + 'hidden-tail'));
   const previousViolations = usePluginStore.getState().permissionViolations;
+  const log = vi.spyOn(logger, 'rendererLog');
   try {
     render(<MainPanel api={api} />);
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Could not open terminal: Host refused attach');
+    // The log names the action and a stable class, never the error text.
+    expect(log).toHaveBeenCalledWith('ui:terminal', 'warn', 'Terminal open failed', { meta: { action: 'open', remote: true, failure: 'Error' } });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('Host refused');
     expect(alert).not.toHaveTextContent('hidden-tail');
     expect(spawn).toHaveBeenCalledWith('host', 'plugin:terminal:' + makeSessionId(projectId, 'agent', agent.id), 'project', 'agent');
     expect(usePluginStore.getState().permissionViolations).toEqual(previousViolations);
@@ -207,8 +212,11 @@ it('keeps the live shell and reports a refused close instead of starting a repla
     }, 'project', manifest);
     render(<MainPanel api={api} />);
     await waitFor(() => expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running'));
+    const log = vi.spyOn(logger, 'rendererLog');
     fireEvent.click(screen.getByTestId('terminal-restart-btn'));
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not restart terminal: Host refused close');
+    expect(log).toHaveBeenCalledWith('ui:terminal', 'warn', 'Terminal restart failed', { meta: { action: 'restart', remote: true, failure: 'Error' } });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('Host refused');
     // Permission violations schedule disablement on the next timer turn.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     const state = usePluginStore.getState();

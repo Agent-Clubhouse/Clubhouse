@@ -6,6 +6,7 @@ import { createMockAPI, createMockContext } from '../../testing';
 import { manifest } from './manifest';
 import { createPluginAPI } from '../../plugin-api-factory';
 import { usePluginStore } from '../../plugin-store';
+import * as logger from '../../renderer-logger';
 import type { AgentInfo } from '../../../../shared/plugin-types';
 
 // ── Helpers ─────────────────────────────────────────────────────────────
@@ -256,8 +257,10 @@ describe('Terminal MainPanel', () => {
         pluginId: manifest.id, scope: 'project', projectId, projectPath: '/project',
         pluginPath: '', settings: {}, subscriptions: [],
       }, 'project', manifest);
+      const log = vi.spyOn(logger, 'rendererLog');
       render(<MainPanel api={api} />);
       expect(await screen.findByRole('status')).toHaveTextContent('9 terminals are open in this project and all are running commands, so none were closed.');
+      expect(log).toHaveBeenCalledWith('ui:terminal', 'warn', 'Terminal sessions over the cap', { meta: { action: 'cap', remote: false, failure: 'all_busy' } });
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
       const state = usePluginStore.getState();
       expect(state.permissionViolations).toEqual(previousStore.permissionViolations);
