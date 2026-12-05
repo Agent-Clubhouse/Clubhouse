@@ -127,9 +127,9 @@ describe('Antigravity descriptor', () => {
     expect(accessLevelsFor('antigravity-cli', 'chat')).toEqual(['plan', 'ask', 'auto_edit', 'full_access']);
   });
 
-  it('is opt-in for Auto with unknown quota, and has no presets, so Auto never picks it (#3803)', () => {
+  it('is opt-in for Auto with readable quota, and has no presets, so Auto never picks it (#3803)', () => {
     expect(d.helperRouting.auto).toBe('opt_in');
-    expect(d.helperRouting.quota).toBe('unknown');
+    expect(d.helperRouting.quota).toBe('reader');
     expect('presets' in d.helperRouting).toBe(false);
     expect(AUTO_CANDIDATE_PROVIDERS).not.toContain('antigravity-cli');
     expect(PRESET_PROVIDERS).not.toContain('antigravity-cli');

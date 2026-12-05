@@ -273,8 +273,8 @@ const ANTIGRAVITY_CLI = {
   },
   helperRouting: {
     auto: 'opt_in',
-    // No token-free quota read is documented (`/usage` is interactive).
-    quota: 'unknown',
+    // Free `agy usage --json`; routing remains excluded until presets are supported.
+    quota: 'reader',
     budgetReserve: false,
   },
   capacityTracked: true,

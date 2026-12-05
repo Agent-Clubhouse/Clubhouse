@@ -17,6 +17,7 @@ function day(iso: string | null | undefined): string | undefined {
 /** "62% of the weekly limit used, resets Mon 9:00 AM", or "unknown". */
 export function quotaText(kind: 'reader' | 'unknown', quota: QuotaView | undefined): string {
   if (kind === 'unknown' || !quota || quota.state === 'unknown') return 'unknown';
+  if (quota.buckets?.length) return quota.buckets.map((b) => `${b.group}: ${b.bucket} (${b.window}), ${b.usedPercent === null ? 'unknown' : `${100 - b.usedPercent}% remaining`}${b.resetsAt ? `, resets ${day(b.resetsAt)}` : ''}`).join('; ');
   const name = quota.limitingWindow;
   const window: QuotaWindowView | null | undefined = name === 'weekly' ? quota.weekly : name === 'fiveHour' ? quota.fiveHour : undefined;
   if (!name || !window || window.usedPercent === null) return 'unknown';

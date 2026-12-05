@@ -13,7 +13,7 @@ const W = vi.hoisted(() => ({
 vi.mock('../orchestrators', () => ({
   getProvider: (id: string) => {
     if (id === 'copilot-cli') return { id };
-    if (id === 'claude-code') return { id, readPlanQuota: (opts: { env?: Record<string, string> }) => W.read!(opts) };
+    if (id === 'claude-code' || id === 'antigravity-cli') return { id, readPlanQuota: (opts: { env?: Record<string, string> }) => W.read!(opts) };
     return undefined;
   },
 }));
@@ -444,4 +444,9 @@ describe('failures and cooldowns', () => {
     vi.setSystemTime(NOW + duration);
     expect(await isProviderCoolingDown('copilot-cli')).toBe(false);
   });
+});
+
+it.each(['unknown command', 'malformed JSON', 'timeout'])('Antigravity unavailable usage ends in unknown: %s', async () => {
+  W.read = async () => { throw new Error('agy usage unavailable'); };
+  expect(await readProviderQuota('antigravity-cli')).toMatchObject({ state: 'unknown', unknownReason: 'read_failed' });
 });

@@ -1,3 +1,5 @@
+import { execFile } from 'child_process';
+import { resolveProcessLaunch } from '../util/process-launch';
 import { QUOTA_CALIBRATION_PLANS } from '../../shared/helper-burn-pressure';
 /**
  * Plan limits from each CLI's own protocol (#2671). Every probe spawns the
@@ -157,4 +159,38 @@ export async function probeCodexQuota(ctx: ModelProbeContext): Promise<PlanQuota
     ctx.signal.removeEventListener('abort', onAbort);
     client.kill();
   }
+}
+
+// Antigravity exposes a free, non-interactive usage command. Never fall back.
+export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
+  const fail = () => new QuotaShapeError('agy usage shape unavailable');
+  if (!isObj(reply) || !isObj(reply.command) || !isObj(reply.command.data) || !Array.isArray(reply.command.data.groups)) throw fail();
+  const windows: QuotaWindow[] = [];
+  for (const group of reply.command.data.groups) {
+    if (!isObj(group) || typeof group.name !== 'string' || !Array.isArray(group.buckets)) throw fail();
+    for (const bucket of group.buckets) {
+      if (!isObj(bucket) || typeof bucket.name !== 'string' || typeof bucket.window !== 'string'
+        || !finite(bucket.remaining_fraction) || bucket.remaining_fraction < 0 || bucket.remaining_fraction > 1
+        || epochMs(bucket.reset_time) === undefined) throw fail();
+      windows.push({ name: 'agy_bucket', group: group.name, bucket: bucket.name, window: bucket.window,
+        usedPercent: percent(100 * (1 - bucket.remaining_fraction)), resetsAt: epochMs(bucket.reset_time), asOf });
+    }
+  }
+  if (!windows.length) throw fail();
+  return { kind: 'windows', windows };
+}
+
+export function probeAgyQuota(ctx: ModelProbeContext): Promise<PlanQuotaReading> {
+  const env = buildCliSpawnEnv(ctx.env);
+  const launch = resolveProcessLaunch(ctx.binary, ['usage', '--json'], env);
+  return new Promise((resolve, reject) => {
+    execFile(launch.binary, launch.args, { cwd: ctx.cwd, env, shell: false, windowsHide: true,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments, signal: ctx.signal,
+      timeout: Math.min(ctx.timeoutMs, 5000), maxBuffer: 256 * 1024 }, (err, stdout) => {
+      // Never retain process errors: they can embed stdout/stderr with account data.
+      if (err) { reject(new Error('agy usage unavailable')); return; }
+      try { resolve(parseAgyUsage(JSON.parse(String(stdout)), Date.now())); }
+      catch { reject(new QuotaShapeError('agy usage unavailable')); }
+    });
+  });
 }

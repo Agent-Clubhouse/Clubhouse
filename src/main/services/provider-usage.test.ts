@@ -154,3 +154,15 @@ it('keeps bounded incomplete categories for five-hour, model and other windows w
   expect(withModel.otherWindows).toMatchObject([{ usedPercent: 30, remainingPercent: 70 }]);
   expect(JSON.stringify(withModel)).not.toContain(SECRET);
 });
+
+it('reports generic Antigravity buckets with their public names and reset times', async () => {
+  const data = summary();
+  data.providers.push({ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: {
+    state: 'known', source: 'cli_query', asOf: AS_OF,
+    buckets: [{ group: 'Gemini Models', bucket: 'Gemini limit', window: 'weekly', usedPercent: 4, resetsAt: RESET }],
+  } });
+  state.read.mockResolvedValue(data);
+  expect((await readProviderUsage(7)).providers.find((p) => p.provider === 'antigravity-cli')?.quota.buckets).toEqual([
+    { group: 'Gemini Models', bucket: 'Gemini limit', window: 'weekly', state: 'reported', reason: null, usedPercent: 4, remainingPercent: 96, resetsAt: RESET, limitReached: null },
+  ]);
+});
