@@ -223,3 +223,24 @@ release notes are fetched each time the page opens and are not saved.
 
 `goobers-service.ts` and `annex-folder-setting-host.ts` are pinned. These
 reviews add no new capability.
+
+### Logging (`app.logging`)
+
+This review lists every component in `LoggingSettingsView.tsx`. The telemetry
+export section the page renders (`TelemetrySettingsSection`) is not part of
+it and stays unclassified.
+
+- Record locally, Retention, Minimum level, the namespace switches, Record
+  telemetry signals, Telemetry detail and the dismissed debug-budget note are
+  saved in `logging-settings.json` through `log:save-settings`. Main then
+  re-syncs local recording. Saved namespace entries that aren't listed are
+  kept.
+- Telemetry detail is also the most any export destination can send. A
+  one-time migration starts it at Detailed if export was already Detailed,
+  and never overrides a later choice.
+- The log folder is shown and can be revealed. It is not a setting.
+- None of these fields has a paired-host route or a generic key, and no MCP
+  tool reads or writes them.
+
+`log-settings.ts` and `local-control.ts` are pinned. This review adds no new
+capability.
