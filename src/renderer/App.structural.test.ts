@@ -4,26 +4,27 @@ import { join } from 'path';
 import * as ts from 'typescript';
 
 /**
- * Structural regression tests for App.tsx and its extracted modules.
+ * Structural regression tests for App.tsx.
  *
- * These tests use TypeScript's compiler API to parse source files into ASTs,
+ * These tests use TypeScript's compiler API to parse App.tsx into an AST,
  * making them resilient to formatting changes (whitespace, indentation, line
- * breaks) while still catching structural regressions without mounting the
- * component or requiring heavyweight mocks.
+ * breaks) while still catching App.tsx wiring/architecture regressions without
+ * mounting the entire root component tree.
  *
  * What these tests verify:
  *  1. Global dialog components are present in ALL JSX return paths
  *  2. App.tsx subscribes only to layout-related store selectors
  *  3. Minimal useEffect hooks (initialization + reactive effects)
- *  4. Initialization order: settings load before plugin system init
- *  5. Event bridge uses getState() and subscribe(), never React hooks
- *  6. Project switch handling includes error recovery
+ *  4. Project switch handling includes error recovery
+ *  5. No-project satellite routing renders SatelliteDashboard / NoProjectView
+ *  6. Required App.tsx imports for initialization and project switching
  *
- * Why structural tests (not runtime)?
- * These modules orchestrate many stores, IPC handlers, and side effects.
- * Full runtime testing would require mocking the entire Electron/Zustand
- * environment. Structural tests verify the _wiring_ is correct — that
- * the right functions are called in the right order — without that cost.
+ * Behavioral coverage for the extracted non-React modules lives in their
+ * dedicated test suites:
+ *  - app-initializer.test.ts
+ *  - app-event-bridge.test.ts
+ *  - app-event-bridge.plugin-events.test.ts
+ *  - shortcut-dispatch.test.ts
  */
 
 // ─── AST Helpers ────────────────────────────────────────────────────────────
@@ -236,77 +237,10 @@ function findImportModules(sf: ts.SourceFile): Set<string> {
   return modules;
 }
 
-/**
- * Find the AST position of the first call expression that includes a given
- * identifier in its callee chain. Returns -1 if not found.
- */
-function findFirstCallPosition(sf: ts.SourceFile, name: string): number {
-  let pos = -1;
-  function visit(node: ts.Node) {
-    if (pos !== -1) return;
-    if (ts.isCallExpression(node) && containsIdentifier(node.expression, name)) {
-      pos = node.getStart(sf);
-      return;
-    }
-    ts.forEachChild(node, visit);
-  }
-  ts.forEachChild(sf, visit);
-  return pos;
-}
-
-/**
- * Check if a function body contains a try-catch block that wraps a
- * specific method call (e.g. pluginEventBus.emit('agent:completed')).
- */
-function hasTryCatchAround(
-  funcBody: ts.Block,
-  target: { object: string; method: string; firstArg: string },
-): boolean {
-  let found = false;
-
-  function hasTargetCall(node: ts.Node): boolean {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      const prop = node.expression;
-      if (ts.isIdentifier(prop.expression) && prop.expression.text === target.object
-          && prop.name.text === target.method
-          && node.arguments.length > 0 && ts.isStringLiteral(node.arguments[0])
-          && node.arguments[0].text === target.firstArg) {
-        return true;
-      }
-    }
-    let result = false;
-    ts.forEachChild(node, (child) => {
-      if (!result) result = hasTargetCall(child);
-    });
-    return result;
-  }
-
-  function visit(node: ts.Node) {
-    if (found) return;
-    if (ts.isTryStatement(node) && node.catchClause && hasTargetCall(node.tryBlock)) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(node, visit);
-  }
-
-  ts.forEachChild(funcBody, visit);
-  return found;
-}
-
 // ─── Parse Source Files ─────────────────────────────────────────────────────
 
 const appAst = parseFile(join(__dirname, 'App.tsx'));
-const eventBridgeAst = parseFile(join(__dirname, 'app-event-bridge.ts'));
-const initializerAst = parseFile(join(__dirname, 'app-initializer.ts'));
-const shortcutDispatchAst = parseFile(join(__dirname, 'shortcut-dispatch.ts'));
-
 const appFn = findNamedFunction(appAst, 'App')!;
-
-// For simple, formatting-resilient presence checks (identifier names don't
-// change with formatters — these are safe as plain string contains).
-const eventBridgeSource = readFileSync(join(__dirname, 'app-event-bridge.ts'), 'utf-8');
-const initializerSource = readFileSync(join(__dirname, 'app-initializer.ts'), 'utf-8');
 
 // ─── 1. Global Dialog Presence ─────────────────────────────────────────────
 
@@ -434,129 +368,7 @@ describe('App.tsx – useEffect hook registration', () => {
   });
 });
 
-// ─── 4. Initializer Module ─────────────────────────────────────────────────
-
-describe('app-initializer.ts – initialization order', () => {
-  it('should call all settings loaders before plugin system init', () => {
-    const expectedLoaders = [
-      'loadProjects',
-      'loadSettings', // notification, orchestrator, logging, headless, badge, update stores
-      'loadTheme',
-    ];
-
-    const pluginInitPos = findFirstCallPosition(initializerAst, 'initializePluginSystem');
-    expect(pluginInitPos, 'initializePluginSystem() not found').toBeGreaterThan(-1);
-
-    for (const loader of expectedLoaders) {
-      const loaderPos = findFirstCallPosition(initializerAst, loader);
-      expect(loaderPos, `${loader} not found in initializer`).toBeGreaterThan(-1);
-      expect(
-        loaderPos,
-        `${loader} should be called BEFORE initializePluginSystem()`,
-      ).toBeLessThan(pluginInitPos);
-    }
-  });
-
-  it('should call badge side effects after plugin system init', () => {
-    const pluginInitPos = findFirstCallPosition(initializerAst, 'initializePluginSystem');
-    const badgePos = findFirstCallPosition(initializerAst, 'initBadgeSideEffects');
-    expect(pluginInitPos, 'initializePluginSystem() not found').toBeGreaterThan(-1);
-    expect(badgePos, 'initBadgeSideEffects() not found').toBeGreaterThan(-1);
-    expect(badgePos, 'initBadgeSideEffects should be called AFTER initializePluginSystem').toBeGreaterThan(pluginInitPos);
-  });
-
-  it('should handle initializePluginSystem failure gracefully (try/catch)', () => {
-    // Verify the source contains a try/catch around initializePluginSystem
-    expect(initializerSource).toContain('initializePluginSystem');
-    // The error handling logs and shows a toast — verify those are present
-    expect(initializerSource).toContain('Failed to initialize plugin system');
-  });
-
-  // Simple presence checks — these identifier names are formatting-resilient
-  it('should set up update and plugin-update listeners', () => {
-    expect(initializerSource).toContain('initUpdateListener()');
-    // Registered once, by the event bridge (#4505).
-    expect(initializerSource).not.toContain('initAnnexListener()');
-    expect(eventBridgeSource.split('initAnnexListener()')).toHaveLength(2);
-    expect(initializerSource).toContain('initPluginUpdateListener()');
-  });
-
-  it('should handle the What\'s New check and delete the removed onboarding state', () => {
-    expect(initializerSource).toContain('checkWhatsNew()');
-    expect(initializerSource).toContain('cleanupRemovedOnboardingState()');
-    expect(initializerSource).not.toContain('startOnboarding');
-  });
-});
-
-// ─── 5. Event Bridge Module ────────────────────────────────────────────────
-
-describe('app-event-bridge.ts – listener registration', () => {
-  // Simple identifier presence checks — resilient to formatting
-  it('should register all IPC listeners', () => {
-    const expectedListeners = [
-      'onOpenSettings',
-      'onOpenAbout',
-      'onNotificationClicked',
-      'onRequestAgentState',
-      'onRequestCanvasState',
-      'onCanvasMutation',
-      'onNavigateToAgent',
-    ];
-
-    for (const listener of expectedListeners) {
-      expect(
-        eventBridgeSource,
-        `Event bridge should register ${listener}`,
-      ).toContain(listener);
-    }
-  });
-
-  it('should register agent lifecycle listeners', () => {
-    expect(eventBridgeSource).toContain('pty.onExit(');
-    expect(eventBridgeSource).toContain('onHookEvent(');
-    expect(eventBridgeSource).toContain('onAgentSpawned(');
-  });
-
-  it('should set up keyboard shortcut dispatcher', () => {
-    expect(eventBridgeSource).toContain("addEventListener('keydown'");
-    expect(eventBridgeSource).toContain("removeEventListener('keydown'");
-  });
-
-  it('should set up stale status cleanup interval', () => {
-    expect(eventBridgeSource).toContain('clearStaleStatuses');
-    expect(eventBridgeSource).toContain('setInterval');
-    expect(eventBridgeSource).toContain('clearInterval');
-  });
-
-  it('should set up agent status change emitter for plugins', () => {
-    expect(eventBridgeSource).toContain('useAgentStore.subscribe');
-    expect(eventBridgeSource).toContain("pluginEventBus.emit('agent:status-changed'");
-  });
-
-  it('should wrap plugin event emissions in try/catch in the PTY exit handler', () => {
-    const exitFn = findNamedFunction(eventBridgeAst, 'initPtyExitListener');
-    expect(exitFn, 'initPtyExitListener function not found').toBeDefined();
-    expect(
-      hasTryCatchAround(exitFn!.body!, {
-        object: 'pluginEventBus',
-        method: 'emit',
-        firstArg: 'agent:completed',
-      }),
-      'pluginEventBus.emit(\'agent:completed\') in onExit should be wrapped in try/catch',
-    ).toBe(true);
-  });
-
-  it('should use getState() instead of hooks for all store access', () => {
-    // Check AST imports — the event bridge should never import React hooks
-    const imports = findImportedNames(eventBridgeAst);
-    const reactHooks = ['useEffect', 'useState', 'useRef'];
-    for (const hook of reactHooks) {
-      expect(imports.has(hook), `Event bridge should not import ${hook}`).toBe(false);
-    }
-  });
-});
-
-// ─── 6. Project Switch (still in App.tsx) ──────────────────────────────────
+// ─── 4. Project Switch (still in App.tsx) ──────────────────────────────────
 
 describe('App.tsx – project switch handling', () => {
   it('should call handleProjectSwitch in the activeProjectId useEffect', () => {
@@ -615,7 +427,7 @@ describe('App.tsx – project switch handling', () => {
   });
 });
 
-// ─── 7. No-project Satellite Routing ────────────────────────────────────────
+// ─── 5. No-project Satellite Routing ────────────────────────────────────────
 
 describe('App.tsx – no project open renders SatelliteDashboard for satellite hosts', () => {
   const returnPaths = findReturnPaths(appFn);
@@ -644,7 +456,7 @@ describe('App.tsx – no project open renders SatelliteDashboard for satellite h
   });
 });
 
-// ─── 8. Import Verification ───────────────────────────────────────────────
+// ─── 6. Import Verification ───────────────────────────────────────────────
 
 describe('App.tsx – required imports', () => {
   const appImports = findImportedNames(appAst);
@@ -662,51 +474,4 @@ describe('App.tsx – required imports', () => {
   it('should import pluginSystemReady from plugin-loader', () => {
     expect(appImports.has('pluginSystemReady'), 'Missing import: pluginSystemReady — project switch must await plugin init to prevent race condition').toBe(true);
   });
-});
-
-describe('app-event-bridge.ts – required imports', () => {
-  const bridgeImports = findImportedNames(eventBridgeAst);
-  const requiredImports = [
-    'pluginEventBus',
-    'consumeCancelled',
-    'handleShortcutKeydown',
-  ];
-
-  for (const name of requiredImports) {
-    it(`should import ${name}`, () => {
-      expect(bridgeImports.has(name), `Missing import: ${name}`).toBe(true);
-    });
-  }
-});
-
-describe('shortcut-dispatch.ts – required imports', () => {
-  const dispatchImports = findImportedNames(shortcutDispatchAst);
-  const requiredImports = [
-    'eventToBinding',
-    'getCommandActions',
-    'pluginHotkeyRegistry',
-    'isEditingKeyEvent',
-  ];
-
-  for (const name of requiredImports) {
-    it(`should import ${name}`, () => {
-      expect(dispatchImports.has(name), `Missing import: ${name}`).toBe(true);
-    });
-  }
-});
-
-describe('app-initializer.ts – required imports', () => {
-  const initImports = findImportedNames(initializerAst);
-  const requiredImports = [
-    'initializePluginSystem',
-    'initUpdateListener',
-    'initPluginUpdateListener',
-    'initBadgeSideEffects',
-  ];
-
-  for (const name of requiredImports) {
-    it(`should import ${name}`, () => {
-      expect(initImports.has(name), `Missing import: ${name}`).toBe(true);
-    });
-  }
 });
