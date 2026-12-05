@@ -3938,11 +3938,41 @@ export async function requestUpdateRecovery(fingerprint: string, action?: Update
  * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
  * renderer's chat commands can't start agents.
  */
+/** A host's own refusal of an update command, in the host's fixed wording. */
+export class RemoteAppUpdateRefusal extends Error {
+  constructor(readonly code: string, message: string) { super(message); this.name = 'RemoteAppUpdateRefusal'; }
+}
+
+const REMOTE_UPDATE_ACCESS_REFUSALS = new Set(['unauthorized', 'client_certificate_required', 'authorization_revoked', 'forbidden']);
+/** The host's fixed update refusals (app-update-request.ts) whose wording may cross back as-is. */
+const REMOTE_UPDATE_REFUSALS = new Set(['update_unsupported', 'update_check_running', 'update_request_active', 'update_not_ready', 'update_approval_capacity']);
+
+/**
+ * Only the host's fixed check and request commands. Approval answers stay with a person's click.
+ * Anything but a completed receipt or an allowlisted refusal (failed, pending, outcome unknown)
+ * is unconfirmed and says to check the host's update status before retrying.
+ */
+async function remoteAppUpdateCommand(fingerprint: string, type: 'app.update.check' | 'app.update.request', unconfirmed: string): Promise<unknown> {
+  const receipt = await postMobileCommand(fingerprint.toLowerCase(), { type }) as import('../../shared/mobile-control').MobileReceipt | null;
+  if (receipt?.status === 'completed') return receipt.result;
+  const error = receipt && typeof receipt === 'object' ? (receipt as { error?: unknown }).error : undefined;
+  const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code.slice(0, 128) : null;
+  if (code && REMOTE_UPDATE_ACCESS_REFUSALS.has(code)) throw new RemoteAppUpdateRefusal(code, 'The host refused update access. Reconnect or pair again before retrying.');
+  const message = typeof (error as { message?: unknown } | undefined)?.message === 'string' ? (error as { message: string }).message : null;
+  if (receipt?.status === 'rejected' && code && REMOTE_UPDATE_REFUSALS.has(code) && message && message !== code) {
+    throw new RemoteAppUpdateRefusal(code, message.slice(0, 500));
+  }
+  throw new RemoteAppUpdateRefusal(code ?? (receipt?.status === 'pending' ? 'command_pending' : 'command_unconfirmed'), unconfirmed);
+}
+
 /** Request only: the target host creates its app-wide human approval. */
-export async function requestRemoteAppUpdate(fingerprint: string): Promise<unknown> {
-  const receipt = await postMobileCommand(fingerprint.toLowerCase(), { type: 'app.update.request' }) as import('../../shared/mobile-control').MobileReceipt;
-  if (receipt?.status !== 'completed') throw new Error('The target computer did not confirm an update approval request. Check its update status before retrying.');
-  return receipt.result;
+export function requestRemoteAppUpdate(fingerprint: string): Promise<unknown> {
+  return remoteAppUpdateCommand(fingerprint, 'app.update.request', 'The target computer did not confirm an update approval request. Check its update status before retrying.');
+}
+
+/** The host's own manual update check; it never requests or installs an update. */
+export function checkRemoteAppUpdate(fingerprint: string): Promise<unknown> {
+  return remoteAppUpdateCommand(fingerprint, 'app.update.check', 'The target computer did not confirm an update check. Check its update status before retrying.');
 }
 
 /** The lead outbox persists this epoch before its one dispatch attempt. */

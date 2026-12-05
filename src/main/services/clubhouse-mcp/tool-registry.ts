@@ -423,6 +423,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     import_repository: OPEN_WRITE,
     get_repository_import: INTERNAL_READ,
     cancel_repository_import: INTERNAL_WRITE,
+    // Reaches the update feed and may start the download, as the person's Check for updates does.
+    check_app_update: OPEN_WRITE,
     request_app_update: INTERNAL_WRITE,
     get_delivery: INTERNAL_READ,
     cancel_delivery: INTERNAL_WRITE,

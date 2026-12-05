@@ -577,7 +577,7 @@ export const ATTR = {
     'list_settings', 'read_settings', 'read_helper_auto_rules',
     'read_helper_presets', 'set_helper_presets', 'list_pending_approvals', 'request_grant',
     'probe_capacity', 'list_devices', 'rename_device', 'reconnect_device', 'remove_device', 'start_adding_device',
-    'request_app_update',
+    'check_app_update', 'request_app_update',
     'check_handoff', 'prepare_handoff', 'offer_handoff', 'respond_to_handoff', 'get_handoff', 'list_handoffs', 'cancel_handoff', 'send_file_to_computer',
     'hand_off_request', 'list_remote_requests', 'triage_remote_request', 'report_remote_request',
     'message_remote_dispatcher', 'send_file_to_remote_dispatcher', 'sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider', 'offer_handoff_to_remote_dispatcher',
