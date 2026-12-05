@@ -4,7 +4,7 @@ import { DefinePlugin } from 'webpack';
 import path from 'path';
 
 import { rules } from './webpack.rules';
-import { plugins } from './webpack.plugins';
+import { createTypecheckPlugins } from './webpack.plugins';
 import { resolveBuildSha } from './scripts/build-sha';
 
 export const mainConfig: Configuration = {
@@ -13,7 +13,7 @@ export const mainConfig: Configuration = {
     rules,
   },
   plugins: [
-    ...plugins,
+    ...createTypecheckPlugins(),
     // The build commit for feedback reports (src/main/build-info.ts, #2098).
     new DefinePlugin({ __CLUBHOUSE_BUILD_SHA__: JSON.stringify(resolveBuildSha()) }),
     new CopyWebpackPlugin({

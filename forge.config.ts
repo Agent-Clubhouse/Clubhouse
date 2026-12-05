@@ -14,7 +14,8 @@ import fs from 'fs';
 import { stageNativeFileSaveArtifact } from './scripts/native-file-save-artifact';
 import { prepareNativeModules } from './scripts/package-native-modules';
 import { mainConfig } from './webpack.main.config';
-import { rendererConfig } from './webpack.renderer.config';
+import { rendererConfig, rendererAssetPlugins } from './webpack.renderer.config';
+import { createTypecheckPlugins } from './webpack.plugins';
 import webpack, { type Configuration } from 'webpack';
 import { buildDevCsp } from './src/main/csp-nonce';
 
@@ -145,7 +146,8 @@ export function packagerExecutableName(
 const preloadConfig: Configuration = {
   ...rendererConfig,
   plugins: [
-    ...(rendererConfig.plugins ?? []),
+    ...createTypecheckPlugins(),
+    ...rendererAssetPlugins,
     new webpack.NormalModuleReplacementPlugin(/webpack[\\/]hot[\\/]emitter\.js$/, path.join(__dirname, 'webpack.preload-hot-emitter.js')),
   ],
 };

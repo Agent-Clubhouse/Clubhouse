@@ -156,7 +156,7 @@ export async function checkCopilotSdkChunk({ requireElectron = false, staticOnly
       [path.basename(SMOKE_BUNDLE, '.js')]: SMOKE_ENTRY,
     },
     output: { path: path.join(outDir, 'bundle'), filename: '[name].js', chunkFilename: '[name].js' },
-    // Type checking, Monaco and asset copying don't affect main-process chunking.
+    // Type checking and asset copying don't affect main-process chunking.
     plugins: [],
   };
   try {
