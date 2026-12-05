@@ -443,9 +443,10 @@ describe('annex-client', () => {
 
     it('uses a diff since a commit only when the host names that commit', async () => {
       let body: Record<string, string> = { original: 'old', modified: 'new', base: sha };
-      await host(() => body, async () => {
-        const params = { operation: 'diff', file: 'a.txt', staged: false, base: sha.slice(0, 8).toUpperCase() };
+      await host(() => body, async (asked) => {
+        const params = { operation: 'diff', file: 'a.txt', staged: false, base: sha.slice(0, 8).toUpperCase(), pathScope: 'cwd' as const };
         await expect(annexClient.requestGitOperation(fingerprint, 'p', params)).resolves.toEqual(body);
+        expect(asked[0]).toContain('pathScope=cwd');
         // An older host ignores `base`; a reply for another commit is no better.
         for (const other of [undefined, 'f'.repeat(40)]) {
           body = { original: 'head', modified: 'new', ...(other && { base: other }) };

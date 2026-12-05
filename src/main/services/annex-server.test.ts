@@ -16029,9 +16029,10 @@ describe('annex-server', () => {
     });
 
     it('#4001 selected Git routes use the registered target and refuse stale selection', async () => {
-      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-selected-git-'));
+      const folder = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-selected-git-')));
+      execFileSync('git', ['init', '.'], { cwd: folder, stdio: 'ignore' });
       try {
-        vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
         vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
         const worktrees = vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
         const info = vi.spyOn(gitService, 'getGitInfo').mockResolvedValue({ branch: 'selected', status: [] } as any);
@@ -16294,11 +16295,274 @@ describe('annex-server', () => {
       });
     });
 
+    describe('remote git reads follow the project folder (#4709)', () => {
+      const ROOT_MARKER = 'ROOT-ONLY-ANNEX-MARKER';
+      const SIBLING_MARKER = 'SIBLING-SUB2-ANNEX-MARKER';
+      const OUTSIDE_MARKER = 'OUTSIDE-ANNEX-MARKER';
+      let top: string, repo: string, sub: string, sub2: string, subAlias: string, outside: string, linkedWt: string;
+      let startSha: string, rootCommit: string, mixedCommit: string;
+      const gitIn = (cwd: string, ...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+      beforeAll(async () => {
+        top = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-git-folder-')));
+        repo = path.join(top, 'repo');
+        sub = path.join(repo, 'sub');
+        sub2 = path.join(repo, 'sub2');
+        subAlias = path.join(top, 'sub-alias');
+        outside = path.join(top, 'outside');
+        linkedWt = path.join(top, 'linked-wt');
+        await fsp.mkdir(sub, { recursive: true });
+        await fsp.mkdir(sub2, { recursive: true });
+        await fsp.mkdir(outside, { recursive: true });
+        await fsp.writeFile(path.join(outside, 'ext.txt'), `${OUTSIDE_MARKER}\n`);
+
+        gitIn(repo, 'init', '-b', 'main', '.');
+        await fsp.writeFile(path.join(repo, 'root-only.txt'), `${ROOT_MARKER} v1\n`);
+        await fsp.writeFile(path.join(repo, 'same.txt'), 'root same v1\n');
+        await fsp.writeFile(path.join(sub, 'same.txt'), 'sub same v1\n');
+        await fsp.writeFile(path.join(sub, 'nested.txt'), 'nested v1\n');
+        await fsp.writeFile(path.join(sub2, 'sibling.txt'), `${SIBLING_MARKER} v1\n`);
+        gitIn(repo, 'add', '-A');
+        gitIn(repo, 'commit', '-m', 'base fixture');
+        startSha = gitIn(repo, 'rev-parse', 'HEAD');
+
+        gitIn(repo, 'checkout', '-b', 'feature/folder');
+        await fsp.writeFile(path.join(repo, 'root-only.txt'), `${ROOT_MARKER} v2\n`);
+        await fsp.writeFile(path.join(sub2, 'sibling.txt'), `${SIBLING_MARKER} v2\n`);
+        gitIn(repo, 'add', '-A');
+        gitIn(repo, 'commit', '-m', 'root-only change');
+        rootCommit = gitIn(repo, 'rev-parse', 'HEAD');
+
+        await fsp.writeFile(path.join(repo, 'root-only.txt'), `${ROOT_MARKER} v3\n`);
+        await fsp.writeFile(path.join(sub2, 'sibling.txt'), `${SIBLING_MARKER} v3\n`);
+        await fsp.writeFile(path.join(sub, 'nested.txt'), 'nested v2\n');
+        await fsp.writeFile(path.join(sub, 'same.txt'), 'sub same v2\n');
+        gitIn(repo, 'add', '-A');
+        gitIn(repo, 'commit', '-m', 'sub change');
+        mixedCommit = gitIn(repo, 'rev-parse', 'HEAD');
+
+        await fsp.writeFile(path.join(repo, 'root-only.txt'), `${ROOT_MARKER} working\n`);
+        await fsp.writeFile(path.join(repo, 'same.txt'), 'root same working\n');
+        await fsp.writeFile(path.join(sub, 'same.txt'), 'sub same working\n');
+        await fsp.writeFile(path.join(sub, 'nested.txt'), 'nested working\n');
+        await fsp.writeFile(path.join(sub, 'added.txt'), 'added in sub\n');
+        await fsp.writeFile(path.join(sub2, 'sibling.txt'), `${SIBLING_MARKER} working\n`);
+
+        if (process.platform !== 'win32') {
+          await fsp.symlink(sub, subAlias, 'dir');
+          await fsp.symlink(path.join(outside, 'ext.txt'), path.join(sub, 'out-link.txt'), 'file');
+          await fsp.symlink(path.join(repo, 'root-only.txt'), path.join(sub, 'root-link.txt'), 'file');
+        }
+
+        gitIn(repo, 'worktree', 'add', '-q', '-b', 'agent/wt', linkedWt, startSha);
+        await fsp.writeFile(path.join(linkedWt, 'root-only.txt'), `${ROOT_MARKER} wt\n`);
+        await fsp.writeFile(path.join(linkedWt, 'sub', 'nested.txt'), 'nested wt\n');
+        gitIn(linkedWt, 'add', '-A');
+        gitIn(linkedWt, 'commit', '-m', 'wt commit');
+        await fsp.writeFile(path.join(linkedWt, 'sub', 'nested.txt'), 'nested wt dirty\n');
+      }, 60_000);
+
+      afterAll(async () => {
+        if (process.platform !== 'win32') {
+          await fsp.rm(subAlias, { force: true });
+          await fsp.rm(path.join(sub, 'out-link.txt'), { force: true });
+          await fsp.rm(path.join(sub, 'root-link.txt'), { force: true });
+        }
+        await fsp.rm(top, { recursive: true, force: true });
+      });
+
+      const route = (rest: string) => `/api/v1/projects/${PROJECT.id}/git/${rest}`;
+      const linkFor = async (projectPath: string, agents: Array<{ id: string; worktreePath?: string }> = []) => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: projectPath }] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue(agents as any);
+        await startAndPair();
+        return targetLink();
+      };
+
+      it('scopes every git listing and file route to the project folder and refuses outside paths before git reads', async () => {
+        const { ask } = await linkFor(sub);
+
+        // Listings contain only files and commits inside sub/.
+        const info = await ask('GET', route('info'));
+        expect(info.status).toBe(200);
+        expect((info.body as { status: Array<{ path: string }> }).status.every((s) => s.path.startsWith('sub/'))).toBe(true);
+        expect(JSON.stringify(info.body)).not.toContain('root-only.txt');
+        expect(JSON.stringify(info.body)).not.toContain('sub2/sibling.txt');
+
+        const log = await ask('GET', route('log?limit=20&offset=0'));
+        expect(log.status).toBe(200);
+        expect((log.body as Array<{ subject: string }>).map((e) => e.subject)).not.toContain('root-only change');
+        expect((log.body as Array<{ subject: string }>).map((e) => e.subject)).toContain('sub change');
+
+        const numstat = await ask('GET', route(`diff-numstat?base=${startSha}`));
+        expect(numstat.status).toBe(200);
+        expect((numstat.body as Array<{ path: string }>).every((e) => e.path.startsWith('sub/'))).toBe(true);
+
+        const showMixed = await ask('GET', route(`show-commit?hash=${mixedCommit}`));
+        expect(showMixed.status).toBe(200);
+        expect((showMixed.body as { files: Array<{ path: string }> }).files.every((f) => f.path.startsWith('sub/'))).toBe(true);
+
+        const showRoot = await ask('GET', route(`show-commit?hash=${rootCommit}`));
+        expect(showRoot).toMatchObject({ status: 200, body: { hash: rootCommit, files: [] } });
+
+        const branchChanges = await ask('GET', route('branch-changes?base=main&counts=true'));
+        expect(branchChanges.status).toBe(200);
+        expect((branchChanges.body as { files: Array<{ path: string }> }).files.every((f) => f.path.startsWith('sub/'))).toBe(true);
+
+        const branchLog = await ask('GET', route('branch-log?base=main'));
+        expect(branchLog.status).toBe(200);
+        expect((branchLog.body as Array<{ subject: string }>).map((e) => e.subject)).toEqual(['sub change']);
+
+        // Status path sub/nested.txt returns the right working side (#4709).
+        expect(await ask('GET', route('diff?file=sub%2Fnested.txt&staged=false'))).toMatchObject({
+          status: 200,
+          body: { original: 'nested v2\n', modified: 'nested working\n' },
+        });
+        // Explicit pathScope=cwd resolves same.txt inside sub/, while default without base (repo) refuses root same.txt.
+        expect(await ask('GET', route('diff?file=same.txt&staged=false&pathScope=cwd'))).toMatchObject({
+          status: 200,
+          body: { original: 'sub same v2\n', modified: 'sub same working\n' },
+        });
+        expect(await ask('GET', route(`diff?file=same.txt&staged=false&base=${startSha}`))).toMatchObject({
+          status: 200,
+          body: { original: 'sub same v1\n', modified: 'sub same working\n', base: startSha },
+        });
+        expect(await ask('GET', route('diff?file=same.txt&staged=false'))).toMatchObject({
+          status: 403,
+          body: { error: 'path_traversal' },
+        });
+
+        // Outside-prefix paths are refused BEFORE any git object/diff/patch read, with no bytes or raw paths.
+        const diffSpy = vi.spyOn(gitService, 'getFileDiff');
+        const commitDiffSpy = vi.spyOn(gitService, 'getCommitFileDiff');
+        const patchSpy = vi.spyOn(gitService, 'getBranchFilePatch');
+        try {
+          for (const outsidePath of ['root-only.txt', 'sub2/sibling.txt', '../root-only.txt', '.git/config']) {
+            for (const url of [
+              route(`diff?file=${encodeURIComponent(outsidePath)}&staged=false`),
+              route(`commit-diff?hash=${mixedCommit}&file=${encodeURIComponent(outsidePath)}`),
+              route(`branch-file-patch?file=${encodeURIComponent(outsidePath)}&base=main`),
+            ]) {
+              vi.mocked(appLog).mockClear();
+              const reply = await ask('GET', url);
+              expect(reply, url).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+              const combined = JSON.stringify(reply) + JSON.stringify(vi.mocked(appLog).mock.calls);
+              expect(combined).not.toContain(ROOT_MARKER);
+              expect(combined).not.toContain(SIBLING_MARKER);
+              expect(combined).not.toContain(outsidePath);
+            }
+          }
+          expect(diffSpy).not.toHaveBeenCalled();
+          expect(commitDiffSpy).not.toHaveBeenCalled();
+          expect(patchSpy).not.toHaveBeenCalled();
+        } finally {
+          diffSpy.mockRestore();
+          commitDiffSpy.mockRestore();
+          patchSpy.mockRestore();
+        }
+
+        // Valid commit-diff and branch-file-patch inside sub/ work.
+        expect(await ask('GET', route(`commit-diff?hash=${mixedCommit}&file=sub%2Fnested.txt`))).toMatchObject({
+          status: 200,
+          body: { original: 'nested v1\n', modified: 'nested v2\n' },
+        });
+        expect(await ask('GET', route('branch-file-patch?file=sub%2Fadded.txt&base=main'))).toMatchObject({
+          status: 200,
+          body: { newText: 'added in sub\n' },
+        });
+      });
+
+      it.skipIf(process.platform === 'win32')('refuses out-of-folder untracked symlinks in branch-file-patch without returning target strings', async () => {
+        const { ask } = await linkFor(sub);
+        for (const name of ['sub/out-link.txt', 'sub/root-link.txt']) {
+          vi.mocked(appLog).mockClear();
+          const reply = await ask('GET', route(`branch-file-patch?file=${encodeURIComponent(name)}&base=main`));
+          expect(reply, name).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+          const text = JSON.stringify(reply) + JSON.stringify(vi.mocked(appLog).mock.calls);
+          expect(text).not.toContain(OUTSIDE_MARKER);
+          expect(text).not.toContain(ROOT_MARKER);
+          expect(text).not.toContain('ext.txt');
+          expect(text).not.toContain('root-only.txt');
+        }
+      });
+
+      it('carries the subfolder prefix onto a linked agent worktree and handles a symlink alias to the project', async () => {
+        const targetQs = new URLSearchParams({ agentId: 'wt-agent', expectedWorktreePath: linkedWt }).toString();
+        const { ask } = await linkFor(sub, [{ id: 'wt-agent', worktreePath: linkedWt }]);
+        expect(await ask('GET', route(`diff?file=root-only.txt&staged=false&${targetQs}`))).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+        expect(await ask('GET', route(`diff?file=sub%2Fnested.txt&staged=false&${targetQs}`))).toMatchObject({
+          status: 200,
+          body: { original: 'nested wt\n', modified: 'nested wt dirty\n' },
+        });
+        const wtChanges = await ask('GET', route(`branch-changes?base=main&${targetQs}`));
+        expect(wtChanges.status).toBe(200);
+        expect((wtChanges.body as { files: Array<{ path: string }> }).files.map((f) => f.path)).toEqual(['sub/nested.txt']);
+
+        if (process.platform !== 'win32') {
+          const { ask: askAlias } = await linkFor(subAlias);
+          expect(await askAlias('GET', route('diff?file=root-only.txt&staged=false'))).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+          expect(await askAlias('GET', route('diff?file=sub%2Fnested.txt&staged=false'))).toMatchObject({
+            status: 200,
+            body: { original: 'nested v2\n', modified: 'nested working\n' },
+          });
+        }
+      });
+
+      it.each([
+        ['info', 'getGitInfo' as const],
+        ['log?limit=5&offset=0', 'getLog' as const],
+        ['diff?file=sub%2Fnested.txt&staged=false', 'getFileDiff' as const],
+        ['diff-numstat', 'getDiffNumstat' as const],
+        ['show-commit?hash=MIXED', 'showCommit' as const],
+        ['commit-diff?hash=MIXED&file=sub%2Fnested.txt', 'getCommitFileDiff' as const],
+        ['branch-changes?base=main', 'getBranchChanges' as const],
+        ['branch-log?base=main', 'getBranchLog' as const],
+        ['branch-file-patch?file=sub%2Fnested.txt&base=main', 'getBranchFilePatch' as const],
+        ['pull-request-info', 'getPullRequestInfo' as const],
+      ])('reauthorizes after git read and withholds replies when revoked mid-read: %s', async (rest, method) => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: sub }] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([] as any);
+        const { port, token } = await startAndPair();
+        const url = route(rest.replace('MIXED', mixedCommit));
+        const spy = vi.spyOn(gitService, method).mockImplementationOnce(async () => {
+          current = { ...MEMBER, tlsCertificateFingerprint: 'replacement' };
+          return { marker: 'WITHHELD-AFTER-REVOKE' } as any;
+        });
+        try {
+          const reply = await request(port, 'GET', url, undefined, authHeaders(token));
+          expect(spy).toHaveBeenCalledTimes(1);
+          expect(reply.status).toBe(401);
+          expect(JSON.stringify(reply)).not.toContain('WITHHELD-AFTER-REVOKE');
+        } finally {
+          spy.mockRestore();
+          current = MEMBER;
+        }
+      });
+
+      it('keeps root-project routes unchanged', async () => {
+        const { ask } = await linkFor(repo);
+        expect(await ask('GET', route('diff?file=root-only.txt&staged=false'))).toMatchObject({
+          status: 200,
+          body: { original: `${ROOT_MARKER} v3\n`, modified: `${ROOT_MARKER} working\n` },
+        });
+        expect(await ask('GET', route('diff?file=sub2%2Fsibling.txt&staged=false'))).toMatchObject({
+          status: 200,
+          body: { original: `${SIBLING_MARKER} v3\n`, modified: `${SIBLING_MARKER} working\n` },
+        });
+        const info = await ask('GET', route('info'));
+        expect((info.body as { status: Array<{ path: string }> }).status.map((s) => s.path)).toEqual(
+          expect.arrayContaining(['root-only.txt', 'same.txt', 'sub/nested.txt', 'sub2/sibling.txt']),
+        );
+      });
+    });
+
     it.each([9 * 1024 * 1024, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1])('GET Git diff envelope real target dispatch preserves the finite boundary at %i bytes', async (size) => {
       await startAndPair();
       const link = await bulkLink();
-      // The diff route checks paths against a folder that exists.
-      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-diff-envelope-'));
+      // The diff route checks paths against a git repository folder that exists.
+      const folder = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-diff-envelope-')));
+      execFileSync('git', ['init', '.'], { cwd: folder, stdio: 'ignore' });
       vi.mocked(projectStore.list).mockResolvedValue([{ ...PROJECT, path: folder }]);
       const original = 'old\n';
       const base = { original, modified: 'é' };

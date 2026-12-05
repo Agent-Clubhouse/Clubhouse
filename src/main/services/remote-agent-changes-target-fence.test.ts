@@ -15,6 +15,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId:
 vi.mock('./read-only-repository-changes', () => ({
   ReadOnlyGitError: class extends Error { constructor(readonly code: number, readonly stderr: string) { super('git unavailable'); } },
   readOnlyRepositoryRoot: async () => { if (++m.roots === 2 && m.phase === 'root') await m.mutate(); return m.project; },
+  readOnlyRepositoryScope: async () => { if (++m.roots === 2 && m.phase === 'root') await m.mutate(); return { root: m.project, prefix: '' }; },
   readOnlyGit: async (_cwd: string, args: string[]) => {
     if (args[0] === 'rev-parse' && args.includes('HEAD^{commit}')) { if (++m.heads === 2 && m.phase === 'HEAD') await m.mutate(); return Buffer.from('a'.repeat(40)); }
     if (args[0] === 'rev-parse' && args.includes('refs/heads/main^{commit}')) return Buffer.from('b'.repeat(40));

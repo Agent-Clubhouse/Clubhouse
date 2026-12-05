@@ -795,6 +795,11 @@ vi.mock('./git-service', () => ({
   getBranchChanges: async () => ({ available: true, base: 'main', noBase: false, ahead: 2, uncommitted: 1,
     files: [{ path: 'a.ts', additions: 80, deletions: 40 }, { path: 'b.ts', additions: 14, deletions: 11 }] }),
 }));
+vi.mock('./annex-git-read', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./annex-git-read')>(),
+  readBranchChanges: async () => ({ status: 200, body: { available: true, base: 'main', noBase: false, ahead: 2, uncommitted: 1,
+    files: [{ path: 'a.ts', additions: 80, deletions: 40 }, { path: 'b.ts', additions: 14, deletions: 11 }] } }),
+}));
 // Helper requests (#159): the real request stores and runner; the orchestrator side is faked.
 vi.mock('./clubhouse-mcp/tools/helper-tools', async () => {
   const starts = await import('./helper-start-requests');

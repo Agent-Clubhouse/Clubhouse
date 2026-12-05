@@ -24,8 +24,10 @@ export const git = {
   push: (dirPath: string) => ipcRenderer.invoke(IPC.GIT.PUSH, dirPath),
   pull: (dirPath: string) => ipcRenderer.invoke(IPC.GIT.PULL, dirPath),
   /** `base` (a sha) replaces HEAD as the original side. */
-  diff: (dirPath: string, filePath: string, staged: boolean, base?: string) =>
-    ipcRenderer.invoke(IPC.GIT.DIFF, dirPath, filePath, staged, base),
+  diff: (dirPath: string, filePath: string, staged: boolean, base?: string, pathScope?: 'repo' | 'cwd') =>
+    pathScope
+      ? ipcRenderer.invoke(IPC.GIT.DIFF, dirPath, filePath, staged, base, pathScope)
+      : ipcRenderer.invoke(IPC.GIT.DIFF, dirPath, filePath, staged, base),
   stash: (dirPath: string) => ipcRenderer.invoke(IPC.GIT.STASH, dirPath),
   stashPop: (dirPath: string) => ipcRenderer.invoke(IPC.GIT.STASH_POP, dirPath),
   listWorktrees: (dirPath: string) => ipcRenderer.invoke(IPC.GIT.LIST_WORKTREES, dirPath),
