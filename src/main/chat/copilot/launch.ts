@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
 import { killStructuredChild, resolveStructuredSpawn } from '../../orchestrators/adapters/structured-spawn';
 import { copilotChildEnv } from './child-env';
+import { ownProcessGroup } from './process-group';
 
 export type CopilotLaunchErrorCode = 'spawn_failed' | 'process_exited' | 'rpc_timeout';
 
@@ -60,12 +61,18 @@ export function launchCopilotServer(opts: CopilotLaunchOptions): Promise<Copilot
       reject(new CopilotLaunchError('Copilot start cancelled', 'spawn_failed'));
       return;
     }
+    // On POSIX the server gets its own process group, so teardown reaches
+    // everything it started: an npm-installed `copilot` is a Node shim that runs
+    // the native server as its own child, which outlives a signal to the shim
+    // alone (#4697). Windows already kills the tree with taskkill /T.
+    const processGroup = process.platform !== 'win32';
     let child: ChildProcess;
     try {
       child = spawn(cmd.binary, cmd.args, {
         cwd: opts.cwd,
         env: { ...copilotChildEnv(opts.env), COPILOT_CONNECTION_TOKEN: connectionToken },
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...(processGroup && { detached: true }),
         windowsHide: true,
         windowsVerbatimArguments: cmd.windowsVerbatimArguments,
       });
@@ -82,7 +89,10 @@ export function launchCopilotServer(opts: CopilotLaunchOptions): Promise<Copilot
     const stderrLog = logRedactor.stream();
     const addDiagnostic = (text: string) => { stderrForLog = (stderrForLog + text).slice(-STDERR_TAIL_CHARS); };
     let settled = false;
-    const kill = () => killStructuredChild(child, { endStdin: false });
+    // The group has one owner, which signals it only while a member is known to
+    // hold it (see process-group.ts).
+    const group = processGroup ? ownProcessGroup(child) : undefined;
+    const kill = () => group ? group.stop() : killStructuredChild(child, { endStdin: false });
     const exited = new Promise<void>((done) => {
       const end = () => { logRedactor.endRun(); done(); };
       child.once('close', end);
