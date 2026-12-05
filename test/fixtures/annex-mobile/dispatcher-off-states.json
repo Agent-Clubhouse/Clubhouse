@@ -22,6 +22,7 @@
           "name": "Dispatcher",
           "orchestrator": "claude-code",
           "projectId": "__dispatcher__",
+          "sessionHistory": "supported",
           "status": "sleeping"
         },
         "commands": [
@@ -75,6 +76,7 @@
           "name": "Dispatcher",
           "orchestrator": "claude-code",
           "projectId": "__dispatcher__",
+          "sessionHistory": "supported",
           "status": "sleeping"
         },
         "agentId": null,
@@ -108,6 +110,7 @@
           "name": "Dispatcher",
           "orchestrator": "claude-code",
           "projectId": "__dispatcher__",
+          "sessionHistory": "supported",
           "status": "sleeping"
         },
         "commandsWhileOff": [
@@ -143,6 +146,7 @@
           "name": "Dispatcher",
           "orchestrator": "claude-code",
           "projectId": "__dispatcher__",
+          "sessionHistory": "supported",
           "status": "sleeping"
         },
         "commands": [
@@ -196,6 +200,7 @@
           "name": "Dispatcher",
           "orchestrator": "claude-code",
           "projectId": "__dispatcher__",
+          "sessionHistory": "supported",
           "status": "sleeping"
         },
         "agentId": null,
@@ -229,6 +234,7 @@
           "name": "Dispatcher",
           "orchestrator": "claude-code",
           "projectId": "__dispatcher__",
+          "sessionHistory": "supported",
           "status": "sleeping"
         },
         "commandsWhileOff": [

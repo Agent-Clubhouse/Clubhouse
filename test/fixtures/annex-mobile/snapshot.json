@@ -61,6 +61,7 @@
             },
             "orchestrator": "claude-code",
             "projectId": "proj_app",
+            "sessionHistory": "supported",
             "status": "running"
           },
           {
@@ -116,6 +117,7 @@
             },
             "orchestrator": "codex-cli",
             "projectId": "proj_app",
+            "sessionHistory": "supported",
             "status": "running"
           },
           {
@@ -218,6 +220,7 @@
             },
             "orchestrator": "claude-code",
             "projectId": "proj_app",
+            "sessionHistory": "supported",
             "status": "running"
           },
           {
