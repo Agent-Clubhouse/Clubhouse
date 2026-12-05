@@ -39,6 +39,45 @@ const holdStdout = () => {
 const stayAlive = () => setInterval(() => {}, 60_000);
 
 switch (mode) {
+  case 'agy-orphan-grandchild': {
+    const grandchildScript = "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 60000)";
+    const branchScript = `const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e',${JSON.stringify(grandchildScript)}],{stdio:['ignore','inherit','inherit','ipc']});c.once('message',()=>process.send(c.pid,()=>setTimeout(()=>process.exit(0),20)));`;
+    const branch = spawn(process.execPath, ['-e', branchScript], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    branch.once('message', (pid) => writeFileSync(holderPidFile, String(pid)));
+    branch.once('exit', () => {
+      emit({ event: 'init', init: { permission_mode: 'always-proceed' } });
+      emit({ event: 'result', result: { status: 'SUCCESS', response: 'inert answer' } });
+      setTimeout(() => process.exit(0), 20);
+    });
+    stayAlive();
+    break;
+  }
+  case 'agy-exit':
+  case 'agy-error':
+  case 'agy-nonzero':
+  case 'agy-soft-deny':
+  case 'agy-no-result':
+    emit({ event: 'init', conversation_id: 'fake-agy', init: { permission_mode: 'always-proceed', tools: ['mcp_clubhouse_status'] } });
+    if (mode === 'agy-no-result') break;
+    if (mode === 'agy-nonzero') process.exitCode = 7;
+    if (mode === 'agy-soft-deny') emit({ event: 'step_update', step_update: { step_type: 'tool', step_index: 1, state: 'DONE', tool_info: { name: 'inert', error: { type: 'permission_denied', message: 'approval unavailable' } } } });
+    emit({ event: 'result', result: { status: mode === 'agy-error' ? 'ERROR' : 'SUCCESS', response: 'agy answer', ...(mode === 'agy-error' && { error: 'inert failure' }) } });
+    break;
+  case 'agy-tree':
+  case 'agy-exit-tree': {
+    const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 60000)"], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    child.once('message', () => {
+      writeFileSync(holderPidFile, String(child.pid));
+      if (mode === 'agy-exit-tree') {
+        emit({ event: 'init', init: { permission_mode: 'always-proceed' } });
+        emit({ event: 'result', result: { status: 'SUCCESS', response: 'inert answer' } });
+        setTimeout(() => process.exit(0), 20);
+      }
+    });
+    stayAlive();
+    break;
+  }
+
   case 'exit':
     claudeRun();
     break;

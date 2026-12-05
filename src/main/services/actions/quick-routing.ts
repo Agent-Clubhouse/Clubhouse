@@ -7,9 +7,17 @@ import { autoOffRefusal, decideAutoPlan, planHelperStart, readHelperAuto } from 
 import { startQuickAgent, type StartQuickAgentParams } from '../quick-agent-service';
 import { onAgentExit } from '../agent-exit-broadcast';
 import { isAgentRunning } from '../agent-system';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+
+function assertActionProvider(owner: ActionOwner, provider: string): void {
+  if (owner.kind === 'dispatcher' && provider === ANTIGRAVITY_PROVIDER_ID) {
+    throw new Error('The Dispatcher does not use Antigravity CLI.');
+  }
+}
 
 /** Explicit and older steps keep the ordinary quick-agent start path. */
 export async function startActionQuickAgent(req: StartQuickAgentParams & { owner: ActionOwner; difficulty?: HelperDifficulty }): Promise<{ id: string; name: string; routing?: HelperRouting }> {
+  assertActionProvider(req.owner, req.orchestrator);
   if (req.orchestrator !== 'auto') return startQuickAgent(req);
   const autoState = async () => {
     const projectPath = req.project.path;
@@ -44,6 +52,7 @@ export async function startActionQuickAgent(req: StartQuickAgentParams & { owner
     if (!plan?.provider || !plan.decision) throw new Error('Auto did not choose a provider.');
     const decisionId = plan.decision.decisionId;
     try {
+      assertActionProvider(req.owner, plan.provider);
       const started = await startQuickAgent({
         ...req,
         orchestrator: plan.provider,

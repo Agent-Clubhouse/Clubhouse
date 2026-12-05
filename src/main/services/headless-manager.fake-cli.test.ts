@@ -29,6 +29,8 @@ vi.mock('../telemetry/agent-telemetry', async (importOriginal) => ({
   agentKillStage: vi.fn(),
 }));
 
+import { createAntigravityHeadlessNormalizer } from '../orchestrators/antigravity/headless';
+import { BACKGROUND_TREE_CLEANUP_ERROR } from '../orchestrators/adapters/structured-spawn';
 import { IPC } from '../../shared/ipc-channels';
 import { summarizeHeadlessTranscript } from '../../shared/headless-transcript';
 import { TimelineBuilder } from '../../renderer/features/agents/states/timeline';
@@ -127,6 +129,63 @@ describe('headless-manager with a fake CLI (#2813)', () => {
     resetAppEventBus();
     fs.rmSync(hoisted.userData.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
+
+  const startAgy = (mode: string) => spawnHeadless(
+    AGENT, hoisted.userData.dir, process.execPath, [FAKE_CLI, mode, holderPidFile], undefined, 'stream-json', onExit,
+    undefined, createAntigravityHeadlessNormalizer, undefined, undefined,
+    { provider: 'antigravity-cli', processGroup: true, requireSuccessfulResult: true },
+  );
+
+  it.each([
+    ['agy-exit', 'completed'], ['agy-error', 'failed'], ['agy-nonzero', 'failed'], ['agy-soft-deny', 'failed'], ['agy-no-result', 'failed'],
+  ])('maps %s into the existing run outcome %s', async (mode, outcome) => {
+    await startAgy(mode);
+    await until(() => exits().length === 1, 'agy exit');
+    expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome }]);
+    const events = await transcriptEvents();
+    expect(events.some((event) => (event as { type?: string }).type === 'result')).toBe(true);
+  });
+
+  it.runIf(process.platform !== 'win32')('cancellation kills agy and its child even when the child ignores SIGTERM', async () => {
+    await startAgy('agy-tree');
+    await until(holderStarted, 'agy descendant ready');
+    const parent = cliPid();
+    const descendant = holderPid();
+    expect(isAlive(parent)).toBe(true);
+    expect(isAlive(descendant)).toBe(true);
+    kill(AGENT);
+    await until(() => !isAlive(parent) && !isAlive(descendant), 'the whole agy process group to stop');
+    await until(() => exits().length === 1, 'the cancelled run to close');
+    expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'interrupted' }]);
+  });
+
+  it.runIf(process.platform === 'win32')('Windows cleans a live descendant after the agy root exits with inherited pipes open', async () => {
+    // Real Windows process timestamps are required for the PID-reuse fence.
+    stopStaleSweep();
+    vi.useRealTimers();
+    await startAgy('agy-exit-tree');
+    await expect.poll(holderStarted, { timeout: 15_000 }).toBe(true);
+    const parent = cliPid();
+    const descendant = holderPid();
+    await expect.poll(() => isAlive(parent), { timeout: 15_000 }).toBe(false);
+    await expect.poll(() => isAlive(descendant), { timeout: 20_000 }).toBe(false);
+    await expect.poll(() => exits().length, { timeout: 15_000 }).toBe(1);
+    expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'completed' }]);
+    expect(logLines('Process error')).toEqual([]);
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32')('Windows never silently succeeds with an unlinked grandchild after its intermediary exits', async () => {
+    stopStaleSweep();
+    vi.useRealTimers();
+    await startAgy('agy-orphan-grandchild');
+    await expect.poll(holderStarted, { timeout: 15_000 }).toBe(true);
+    const descendant = holderPid();
+    await expect.poll(() => exits().length, { timeout: 20_000 }).toBe(1);
+    if (isAlive(descendant)) {
+      expect(appEvents.filter((event) => event.type === 'turn.ended')).toMatchObject([{ outcome: 'failed' }]);
+      expect(logLines('Process error')).toMatchObject([{ error: BACKGROUND_TREE_CLEANUP_ERROR }]);
+    }
+  }, 60_000);
 
   it('a normal exit reports at once, with the summary', async () => {
     await start('exit');
