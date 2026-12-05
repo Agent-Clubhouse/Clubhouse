@@ -7,6 +7,7 @@
  */
 import { AsyncLocalStorage } from 'async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { seedPairedPeers } from '../../../test/paired-peers-fixture';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -126,6 +127,8 @@ beforeEach(async () => {
     m.persisted = await import('./persisted-bindings');
     m.bindings = await import('./clubhouse-mcp/binding-manager');
     m.host.groupProjectHost.setNetworkLink(linkFor(m));
+    // These machines stand in for paired computers without a saved peer file: answer each as a saved, pinned pairing.
+    await seedPairedPeers(() => m.fp);
   }
 });
 

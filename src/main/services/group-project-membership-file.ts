@@ -7,7 +7,7 @@ import { knownGroupProjectTools } from '../../shared/group-project-permissions';
 import type { GroupProjectMembership } from '../../shared/group-project-types';
 import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { membershipPath } from './group-project-paths';
-import { readJsonFile, writeJsonFile } from './group-project-json-file';
+import { readJsonFile, whileCurrent, writeJsonFile } from './group-project-json-file';
 import { currentGroupWriteScope, groupWritePrecondition } from './group-project-write-authority';
 
 // Synchronous identity/revision fence for a reviewed scope change, including a
@@ -68,8 +68,12 @@ export function readMembershipFile(id: string, hostMachine: string | null): Prom
   return readJsonFile(membershipPath(id), emptyMembership, (value) => validateMembership(value, hostMachine));
 }
 
-export async function writeMembershipFile(id: string, membership: GroupProjectMembership): Promise<void> {
-  const precondition = groupWritePrecondition(id, 'membership');
+/**
+ * `current`: the write stands only while it is true, checked again right before the file is replaced;
+ * otherwise nothing is written and the saved file stays as it was.
+ */
+export async function writeMembershipFile(id: string, membership: GroupProjectMembership, current?: () => boolean): Promise<void> {
+  const precondition = whileCurrent(current, groupWritePrecondition(id, 'membership'));
   if (precondition) await writeJsonFile(membershipPath(id), membership, { precondition });
   else await writeJsonFile(membershipPath(id), membership);
   revisions.set(id, membershipRevisionWitness(id) + 1);

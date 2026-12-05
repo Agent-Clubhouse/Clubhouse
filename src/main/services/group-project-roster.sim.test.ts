@@ -11,6 +11,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { readSyncRequest, readSyncResponse, readWriteRequest, readWriteResponse } from '../../shared/group-project-network';
 import { GROUP_PROJECT_ROSTER_PATH, ROSTER_MEMBERS_MAX, ROSTER_PAGE_MAX, readRosterAnswer, type GroupProjectRosterView } from '../../shared/group-project-roster';
+import { seedPairedPeers } from '../../../test/paired-peers-fixture';
 
 type Project = { id: string; name: string; path: string; agents: Array<{ id: string; name: string; parentAgentId?: string }> };
 
@@ -163,6 +164,8 @@ async function load(m: Machine): Promise<void> {
   m.roles = await import('./group-project-roles');
   m.host.groupProjectHost.setNetworkLink(linkFor(m));
   m.roster.groupProjectRoster.setLink(rosterLinkFor(m));
+  // These machines stand in for paired computers without a saved peer file: answer each as a saved, pinned pairing.
+  await seedPairedPeers(() => m.fp);
 }
 
 async function unload(m: Machine): Promise<void> {

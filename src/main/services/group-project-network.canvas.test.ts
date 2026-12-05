@@ -27,8 +27,16 @@ import { purgeGroupProjectViews } from './group-project-delete-service';
 import { globalCanvasKvDir } from './canvas-store-reader';
 import { writeKey } from './plugin-storage';
 import { GROUP_PROJECT_SYNC_PATH } from '../../shared/group-project-network';
+import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 
 let stop: (() => void) | null = null;
+// The purge rewrites the Canvas files and then its own marker, each a synced atomic write. On a
+// Windows runner that takes over a second, longer than vi.waitFor's default.
+const PURGE_WAIT_MS = 10_000;
+
+// The host stands in for a paired computer without a saved peer file: answer it as a saved, pinned pairing.
+beforeEach(() => seedPairedPeers());
+afterEach(() => clearPairedPeers());
 
 beforeEach(async () => {
   fixture.home = await fs.mkdtemp(path.join(os.tmpdir(), 'group-project-network-canvas-'));
@@ -78,7 +86,7 @@ it('an offline copy with a Canvas card loses the copy, the card and its wires wh
     expect(await fs.readFile(path.join(dir, 'canvas-wires.json'), 'utf8')).not.toContain(copy.id);
     // Recorded as done just after the files are written.
     expect(await groupProjectHost.pendingViewPurges()).toEqual([]);
-  });
+  }, { timeout: PURGE_WAIT_MS });
 
   // A save the renderer had in flight from before the purge can't bring the card or wire back.
   await writeKey({ pluginId: 'canvas', scope: 'global', key: 'canvas-instances', value: [{ id: 'one', name: 'One', views: [card('a', copy.id), card('keep', kept.id)] }] });
@@ -104,14 +112,14 @@ it('a failed card removal is finished on the next start', async () => {
   // The removal fails, and the app stops before it is retried.
   stop = startGroupProjectNetwork({ ...base, purgeViews: async () => { throw new Error('canvas busy'); } });
   await groupProjectHost.syncFrom(HOST);
-  await vi.waitFor(async () => expect(await groupProjectHost.pendingViewPurges()).toEqual([copy.id]));
+  await vi.waitFor(async () => expect(await groupProjectHost.pendingViewPurges()).toEqual([copy.id]), { timeout: PURGE_WAIT_MS });
   stop();
   // The next start finishes it.
   stop = startGroupProjectNetwork({ ...base, purgeViews: purgeGroupProjectViews });
   await vi.waitFor(async () => {
     expect(await fs.readFile(path.join(dir, 'canvas-instances.json'), 'utf8')).not.toContain(copy.id);
     expect(await groupProjectHost.pendingViewPurges()).toEqual([]);
-  });
+  }, { timeout: PURGE_WAIT_MS });
 });
 
 it('notifies peers only when this module’s existing or new grant requests close', async () => {

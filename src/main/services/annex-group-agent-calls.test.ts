@@ -54,6 +54,7 @@ import { sleepAgent } from './clubhouse-mcp/tools/agent-lifecycle';
 import { withSettingsSurface } from './settings-audit';
 import { groupProjectHost as groupProjectHostForTest } from './group-project-host';
 import { resetGroupCallRegistrationsForTesting } from './group-call-registration';
+import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 
 const LOCAL = Array(16).fill('cd').join(':');
 const machine = Array(16).fill('ab').join(':'), address = `sender@${machine}`;
@@ -64,6 +65,9 @@ async function grants(action: 'agent.sleep' | 'agent.wake' | 'agent.reset', mode
     { action, target: { kind: 'group_members' }, mode },
   ] }));
 }
+// Fixture peers stand in for paired computers without a saved peer file: answer each as a saved, pinned pairing.
+beforeEach(() => seedPairedPeers());
+afterEach(() => clearPairedPeers());
 beforeEach(() => {
   compactFx.runtime = undefined; compactFx.session = 'original-session'; compactFx.process = 'original-process';
   resetGroupCallRegistrationsForTesting(); fx.registrationListeners.clear();

@@ -51,6 +51,7 @@ import { appLog } from './log-service';
 import { linkedAgents, previewLinkedAgents, linkedProjectCopies, watchLinkedAgents } from './group-project-linked-agents';
 import { groupProjectLabel } from '../../shared/group-project-labels';
 import { previewCoverage } from './group-project-coverage';
+import { groupCopyActive, groupMemberActive, groupMemberBound, groupMemberInactive, personInLocalWindow, rebindGroupMember } from './group-project-bindings';
 
 export const GROUP_PROJECT_MEMBERSHIP_SOURCE_ID = 'group-project-membership';
 
@@ -183,6 +184,8 @@ function isReplica(gp: GroupProject): boolean {
 /** On a replica: the record's members that are agents on this machine, by local id. */
 function resolveReplica(gp: GroupProject, m: GroupProjectMembership, inventory: Inventory): Resolution {
   const local = (address: string) => groupProjectHost.localAgentId(gp, address);
+  // A copy received under a pairing with its host that has since ended admits no one; its agents' wires stay as they are.
+  if (!groupCopyActive(gp)) return { members: [], unverified: m.explicit.map((e) => local(e.address)).filter((id): id is string => !!id) };
   const excluded = new Set(m.excluded.map((e) => local(e.address)).filter((id): id is string => !!id));
   const members = new Map<string, ResolvedGroupProjectMember>();
   const unverified: string[] = [];
@@ -233,6 +236,10 @@ export function resolveMembership(
       continue;
     }
     if (groupProjectHost.localAgentId(gp, entry.address) === null) {
+      // A member on another computer added under a pairing that has since ended stays listed but is not a member.
+      // A computer that left the network keeps its rows too; they act again only if it rejoins under the same pairing.
+      const machine = parseAgentAddress(entry.address).machine;
+      if (!groupMemberActive(gp.id, entry.address) || machine && !groupProjectHost.isNetworkMember(machine)) continue;
       members.set(entry.address, {
         agentId: entry.address, name: entry.name ?? entry.address, kind: entry.kind,
         via: entry.autoProject ? 'auto' : 'explicit', projectId: entry.projectId, projectName: entry.projectName,
@@ -576,6 +583,8 @@ async function tidy(s: Snapshot, inventory: Inventory, quick: ReadonlyMap<string
       return !run || (!!e.runId && e.runId !== run.runId);
     }
     if (groupProjectHost.localAgentId(s.gp, e.address) === null) {
+      // A switched-off member is kept as saved, whatever its computer's inventory says now.
+      if (groupMemberInactive(s.gp.id, e.address)) return false;
       const machine = parseAgentAddress(e.address).machine;
       const copyKey = `${machine}/${e.projectId}`;
       const verified = linked?.copies.some((copy) => copy.machine === machine && copy.projectId === e.projectId)
@@ -671,7 +680,8 @@ async function reconcileLinkedMembers(gp: GroupProject): Promise<void> {
     const verifiedCopies = new Set(linked.copies.map((copy) => `${copy.machine}/${copy.projectId}`)
       .filter((key) => !linked.unknown.some((copy) => copy.projectId === key)));
     const eligible = new Set(linked.agents.map((agent) => agent.agentId));
-    draft.explicit = draft.explicit.filter((entry) => !entry.autoProject
+    // A switched-off member is kept as saved, whatever its computer's inventory says now.
+    draft.explicit = draft.explicit.filter((entry) => !entry.autoProject || groupMemberInactive(gp.id, entry.address)
       || !verifiedCopies.has(`${entry.autoProject.machine}/${entry.autoProject.projectId}`) || eligible.has(entry.address));
     for (const agent of linked.agents) {
       if (excluded.has(agent.agentId) || draft.explicit.some((entry) => entry.address === agent.agentId)) continue;
@@ -791,6 +801,14 @@ export async function addMember(groupProjectId: string, agentId: string, options
     const linked = await linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine));
     const remote = linked.available.find((agent) => agent.agentId === agentId);
     if (!remote) throw new GroupProjectHostError('out_of_scope', 'That agent must belong to an explicitly linked project copy with a verified inventory.');
+    const saved = await groupProjectHost.getMembership(gp.id);
+    // Saved, or bound before, under a pairing that has since ended or been switched off:
+    // only a person in a window on this computer turns it back on, bound to the pairing as it is now.
+    const switchedOff = (saved.explicit.some((e) => e.address === agentId) || groupMemberBound(gp.id, agentId)) && !groupMemberActive(gp.id, agentId);
+    if (switchedOff) {
+      if (!personInLocalWindow()) throw new GroupProjectHostError('refused', 'That member was added before its computer was removed or paired again. Only the person can add it again, from this computer.');
+      rebindGroupMember(gp.id, agentId);
+    }
     await groupProjectHost.updateMembership(gp.id, (draft) => {
       draft.excluded = draft.excluded.filter((entry) => entry.address !== agentId);
       if (!draft.explicit.some((entry) => entry.address === agentId)) draft.explicit.push({ address: agentId, kind: remote.kind, name: remote.name,
