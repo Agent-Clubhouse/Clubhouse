@@ -35,7 +35,7 @@ Windows was 2 to 4 times slower than Linux on the same unit and E2E work, and ru
 | Push to `main` | everything | macOS unit, plus build if macOS-relevant |
 | Daily, 07:00 UTC | everything | macOS unit and build |
 
-A PR is **Windows-relevant** when it changes `.github/workflows/`, `scripts/ci/`, `package.json`, the lockfile, `forge.config.ts` or a Vitest config, or when a changed line names `win32`, `Windows`, PowerShell, `.cmd`, `cmd.exe`, CRLF, Squirrel, `EBUSY` or `EPERM`. The Plan step prints `windows_reason`. Add `full-ci` to any other PR you suspect behaves differently on Windows.
+A PR is **Windows-relevant** when it changes `.github/workflows/`, `scripts/ci/`, `package.json`, the lockfile, `forge.config.ts` or a Vitest config, or when a changed line names `win32`, `Windows`, PowerShell, `.cmd`, `cmd.exe`, CRLF, Squirrel, `EBUSY`, `EPERM` or the Windows-retrying temp-dir cleanup helpers (`removeTestTempDir`, `removeTestTempDirSync`). The Plan step prints `windows_reason`. Add `full-ci` to any other PR you suspect behaves differently on Windows.
 
 **Failures:** the `report-main-failure` job runs on pushes to `main` and the daily run. When any job fails, it comments on the open issue labelled `ci-main-failure`, or opens one, with the failed jobs and the run link. Fix the failure, or revert the change that caused it, and close the issue once `main` is green again. A Windows-only failure on `main` is a real failure, not a flake to rerun past.
 
