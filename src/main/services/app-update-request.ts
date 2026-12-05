@@ -78,22 +78,26 @@ function closeApproval(allow: boolean): void {
 }
 
 function logChatIdleWait(phase: 'waiting' | 'timeout', diag: ChatPendingWorkDiagnostic): void {
-  appLog(
-    'update:session-resume',
-    phase === 'timeout' ? 'warn' : 'info',
-    phase === 'timeout' ? 'Restart when idle timed out with chat agent working' : 'Restart when idle waiting on chat agent',
-    {
-      meta: {
-        phase,
-        state: diag.state,
-        hasTurnId: diag.hasTurnId,
-        draining: diag.draining,
-        queuedCount: diag.queuedCount,
-        pendingTurnsCount: diag.pendingTurnsCount,
-        driverId: diag.driverId,
+  try {
+    appLog(
+      'update:session-resume',
+      phase === 'timeout' ? 'warn' : 'info',
+      phase === 'timeout' ? 'Restart when idle timed out with chat agent working' : 'Restart when idle waiting on chat agent',
+      {
+        meta: {
+          phase,
+          state: diag.state,
+          hasTurnId: diag.hasTurnId,
+          draining: diag.draining,
+          queuedCount: diag.queuedCount,
+          pendingTurnsCount: diag.pendingTurnsCount,
+          driverId: diag.driverId,
+        },
       },
-    },
-  );
+    );
+  } catch {
+    // telemetry-exempt: optional idle-wait diagnostic log must never abort polling or timeout handling.
+  }
 }
 
 function fail(message: string, error?: unknown): void {
@@ -213,10 +217,14 @@ async function restart(mode: AppUpdateMode, id: string): Promise<void> {
   if (reason) { fail(reason); return; }
   if (mode === 'when_idle') {
     if (Date.now() >= Date.parse(request.expiresAt!)) {
-      getLiveAgentsForUpdate({
-        includePendingWork: true,
-        onWorkingChatDiagnostic: (_agentId, diag) => logChatIdleWait('timeout', diag),
-      });
+      try {
+        getLiveAgentsForUpdate({
+          includePendingWork: true,
+          onWorkingChatDiagnostic: (_agentId, diag) => logChatIdleWait('timeout', diag),
+        });
+      } catch {
+        // telemetry-exempt: timeout diagnostic sweep must never mask the canonical 30-minute timeout failure.
+      }
       fail('Agents did not become idle within 30 minutes. Nothing was interrupted.');
       return;
     }

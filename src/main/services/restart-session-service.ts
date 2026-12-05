@@ -277,8 +277,12 @@ export function getLiveAgentsForUpdate(options: {
         ?? (heldQueue && !!runtime.getQueueState?.().queuedMessageIds.length));
       const isWorking = !!pendingWork || !!queued || CHAT_WORKING_STATES.has(runtime.getState());
       if (isWorking && options.onWorkingChatDiagnostic) {
-        const diag = runtime.getPendingWorkDiagnostic?.();
-        if (diag) options.onWorkingChatDiagnostic(agentId, diag);
+        try {
+          const diag = runtime.getPendingWorkDiagnostic?.();
+          if (diag) options.onWorkingChatDiagnostic(agentId, diag);
+        } catch {
+          // telemetry-exempt: optional idle-wait diagnostic must never disrupt working-agent enumeration.
+        }
       }
       result.push({ ...base, isWorking, lastActivity: null, resumeStrategy: resumeStrategyFor(reg.orchestrator) });
     } else if (reg.runtime === 'headless') {

@@ -57,6 +57,7 @@ import {
 } from './app-update-request';
 import { _resetGrantRequestsForTesting } from './grant-requests';
 import { appLog } from './log-service';
+import { applyUpdateRestart } from './update-restart-service';
 
 const NATIVE_QUEUE_CAPS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: true, queue: 'native', interrupt: true };
 const CLIENT_QUEUE_CAPS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
@@ -315,5 +316,94 @@ describe('Restart when idle chat pending-work diagnostics (#4727)', () => {
     expect(serialized).not.toContain('chat-one');
     expect(serialized).not.toContain('chat-two');
     expect(serialized).not.toContain('SECRET_PROMPT_TWO');
+  });
+
+  it('isolates a throwing diagnostic getter from working-agent enumeration, polling, and canonical timeout', async () => {
+    const broken = await startChatAgent('chat-broken-getter', 'claude_stream_json', NATIVE_QUEUE_CAPS);
+    broken.driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+    await flush();
+    vi.spyOn(broken.runtime, 'getPendingWorkDiagnostic').mockImplementation(() => {
+      throw new Error('SECRET_GETTER_BOOM');
+    });
+
+    const healthy = await startChatAgent('chat-healthy-peer', 'claude_agent_sdk', NATIVE_QUEUE_CAPS);
+    await healthy.runtime.sendMessage('SECRET_PEER_PROMPT', { source: 'user', delivery: 'prompt' });
+
+    const seen: string[] = [];
+    const live = getLiveAgentsForUpdate({
+      includePendingWork: true,
+      onWorkingChatDiagnostic: (agentId) => seen.push(agentId),
+    });
+    expect(live.filter((a) => a.isWorking).map((a) => a.agentId).sort()).toEqual([
+      'chat-broken-getter',
+      'chat-healthy-peer',
+    ]);
+    expect(seen).toEqual(['chat-healthy-peer']);
+
+    enableFakeTimers();
+    const pending = await requestAppUpdate();
+    vi.mocked(appLog).mockClear();
+
+    expect(answerAppUpdateRequest(pending.requestId, true, 'when_idle')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(250 + 2000);
+    expect(getAppUpdateStatus().request?.state).toBe('waiting_for_idle');
+    expect(idleWaitLogs('Restart when idle waiting on chat agent')).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(APP_UPDATE_IDLE_WAIT_MS);
+    expect(getAppUpdateStatus().request).toMatchObject({
+      state: 'failed',
+      error: 'Agents did not become idle within 30 minutes. Nothing was interrupted.',
+    });
+    expect(idleWaitLogs('Restart when idle timed out with chat agent working')).toHaveLength(1);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('SECRET_GETTER_BOOM');
+    expect(JSON.stringify(getAppUpdateStatus())).not.toContain('SECRET_GETTER_BOOM');
+  });
+
+  it('isolates a throwing diagnostic callback and throwing logger so polling continues and canonical timeout survives', async () => {
+    const { driver } = await startChatAgent('chat-throwing-log', 'claude_stream_json', NATIVE_QUEUE_CAPS);
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+    await flush();
+
+    // Direct callback throw must not break getLiveAgentsForUpdate enumeration.
+    const live = getLiveAgentsForUpdate({
+      includePendingWork: true,
+      onWorkingChatDiagnostic: () => { throw new Error('SECRET_CALLBACK_BOOM'); },
+    });
+    expect(live.find((a) => a.agentId === 'chat-throwing-log')?.isWorking).toBe(true);
+
+    // Throwing diagnostic logger must not break polling or replace the canonical timeout error.
+    vi.mocked(appLog).mockImplementation((_ns, _level, msg) => {
+      if (msg === 'Restart when idle waiting on chat agent' || msg === 'Restart when idle timed out with chat agent working') {
+        throw new Error('SECRET_LOGGER_BOOM');
+      }
+    });
+    try {
+      enableFakeTimers();
+      const first = await requestAppUpdate();
+      expect(answerAppUpdateRequest(first.requestId, true, 'when_idle')).toEqual({ ok: true });
+      await vi.advanceTimersByTimeAsync(250 + 2000);
+      expect(getAppUpdateStatus().request?.state).toBe('waiting_for_idle');
+      expect(vi.mocked(applyUpdateRestart)).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(APP_UPDATE_IDLE_WAIT_MS);
+      expect(getAppUpdateStatus().request).toMatchObject({
+        state: 'failed',
+        error: 'Agents did not become idle within 30 minutes. Nothing was interrupted.',
+      });
+      expect(JSON.stringify(getAppUpdateStatus())).not.toContain('SECRET_LOGGER_BOOM');
+
+      // Verify polling still completes and restarts when the agent later becomes idle despite a throwing waiting logger.
+      const second = await requestAppUpdate();
+      expect(answerAppUpdateRequest(second.requestId, true, 'when_idle')).toEqual({ ok: true });
+      await vi.advanceTimersByTimeAsync(250 + 1000);
+      expect(getAppUpdateStatus().request?.state).toBe('waiting_for_idle');
+
+      driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
+      await flush();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(vi.mocked(applyUpdateRestart)).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.mocked(appLog).mockReset();
+    }
   });
 });
