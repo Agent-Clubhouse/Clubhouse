@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { parseWindowsSecurityFingerprint, windowsSecuritySnapshotFailure, windowsSecuritySnapshotCommand, windowsSecuritySnapshotError } from './windows-security-fingerprint';
+import { parseWindowsSecurityFingerprint, windowsSecuritySnapshotFailure, windowsSecuritySnapshotCommand, windowsSecuritySnapshotError, windowsPowerShell51Host } from './windows-security-fingerprint';
 
 const UNKNOWN_DETAILS = { lookup: 'unknown', facts: { commandResolves: null, targetExists: null, parentExists: null } };
 const PRIVATE = 'PRIVATE-SID-ACL-TOKEN-PATH';
@@ -40,7 +40,7 @@ it.each([null, '', PRIVATE, ` ${PRIVATE} `, 'A'.repeat(43), `${'A'.repeat(43)}=$
   try { parseWindowsSecurityFingerprint(stdout); } catch (error) { expect(String(error)).not.toContain(PRIVATE); }
 });
 
-it.each(['empty_input', 'bom_input', 'line_ending_input', 'input_mismatch', 'access_denied', 'not_found', 'invalid_argument', 'invalid_input', 'path_too_long', 'read_error', 'unavailable', 'unknown'])(
+it.each(['empty_input', 'bom_input', 'line_ending_input', 'input_mismatch', 'access_denied', 'not_found', 'invalid_argument', 'invalid_input', 'path_too_long', 'read_error', 'unavailable', 'unsupported_host', 'unknown'])(
   'retains only the closed snapshot reason %s', reason => {
     const result = windowsSecuritySnapshotFailure({ code: 1, message: PRIVATE, stdout: PRIVATE,
       stderr: `${PRIVATE}\n[clubhouse-security-stage:acl_read]\n[clubhouse-security-reason:${reason}]\r\n` });
@@ -60,7 +60,13 @@ it.each(['C:\\fake path\\file.txt', "C:\\fake\\雪';throw 'PRIVATE'\\file.txt", 
     const command = windowsSecuritySnapshotCommand(target);
     expect(command).not.toContain(target);
     expect(command).toContain(createHash('sha256').update(target, 'utf8').digest('hex'));
-    expect(command).toContain('Get-Acl -LiteralPath $p');
+    expect(command).toContain('[System.IO.FileInfo]::new($p)');
+    expect(command).toContain("$entry.GetAccessControl('Owner,Group,Access')");
+    expect(command).not.toContain('$acl=Get-Acl');
+    expect(command).not.toContain('[System.IO.File]::GetAccessControl');
+    expect(command).toContain("$PSVersionTable.PSEdition -ne 'Desktop'");
+    expect(command).toContain('$PSVersionTable.PSVersion.Major -ne 5');
+    expect(command).toContain('$PSVersionTable.PSVersion.Minor -ne 1');
     expect(command).not.toContain('Set-Acl');
     expect(command).not.toContain('-Audit');
   },
@@ -109,4 +115,13 @@ it('keeps unperformed existence probes explicitly unknown', () => {
     stderr: '[clubhouse-security-facts:command=false,target=unknown,parent=unknown]\n' });
   expect(failure.facts).toEqual({ commandResolves: false, targetExists: null, parentExists: null });
   expect(windowsSecuritySnapshotError(failure).message).toContain('command=false, target=unknown, parent=unknown');
+});
+
+it.each(['C:\\Windows', 'D:\\WinRoot', 'C:\\Windows Host'])(
+  'pins the Windows PowerShell 5.1 executable under the supplied system root (%#)', systemRoot => {
+    expect(windowsPowerShell51Host(systemRoot)).toBe(`${systemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`);
+  },
+);
+it.each([undefined, null, 1, '', 'relative', `C:\\${PRIVATE}\0`])('refuses an unavailable or invalid host root without exposing it (%#)', root => {
+  expect(() => windowsPowerShell51Host(root)).toThrow(/^Windows PowerShell 5.1 host unavailable$/);
 });

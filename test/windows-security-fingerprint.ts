@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
+import { win32 } from 'node:path';
 
 const STAGES = ['input', 'acl_read', 'descriptor', 'hash', 'output'] as const;
 type Stage = (typeof STAGES)[number] | 'unknown';
-const REASONS = ['empty_input', 'bom_input', 'line_ending_input', 'input_mismatch', 'access_denied', 'not_found', 'invalid_argument', 'invalid_input', 'path_too_long', 'read_error', 'unavailable', 'unknown'] as const;
+const REASONS = ['empty_input', 'bom_input', 'line_ending_input', 'input_mismatch', 'access_denied', 'not_found', 'invalid_argument', 'invalid_input', 'path_too_long', 'read_error', 'unavailable', 'unsupported_host', 'unknown'] as const;
 export type WindowsSecuritySnapshotPhase = 'initial' | 'after_refusal';
 type Reason = (typeof REASONS)[number];
 const LOOKUPS = ['CommandNotFound', 'GetAcl_PathNotFound', 'other', 'unknown'] as const;
@@ -53,12 +54,19 @@ export function parseWindowsSecurityFingerprint(stdout: unknown, phase?: Windows
   return stdout.trim();
 }
 
+/** Pin Windows PowerShell 5.1 (.NET Framework), never a PATH-selected pwsh host. */
+export function windowsPowerShell51Host(systemRoot: unknown): string {
+  if (typeof systemRoot !== 'string' || !win32.isAbsolute(systemRoot) || systemRoot.includes('\0')) throw new Error('Windows PowerShell 5.1 host unavailable');
+  return win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
 /** Only the expected input digest enters the script; the target stays on stdin. */
 export function windowsSecuritySnapshotCommand(target: string): string {
   const expectedInputDigest = createHash('sha256').update(target, 'utf8').digest('hex');
   return `
 $ErrorActionPreference='Stop';$stage='input';$reason='unknown';$inputConfirmed=$false;
 try {
+  if($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){$reason='unsupported_host';throw 'snapshot host rejected'}
   [Console]::InputEncoding=[Text.Encoding]::UTF8;
   $p=[Console]::In.ReadToEnd();
   if($p.Length -eq 0){$reason='empty_input';throw 'snapshot input rejected'}
@@ -68,7 +76,9 @@ try {
   $inputDigest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($inputBytes)).Replace('-','').ToLowerInvariant();
   if($inputDigest -ne '${expectedInputDigest}'){$reason='input_mismatch';throw 'snapshot input rejected'}
   $inputConfirmed=$true;
-  $stage='acl_read';$acl=Get-Acl -LiteralPath $p;
+  $stage='acl_read';
+  $entry=[System.IO.FileInfo]::new($p);
+  $acl=$entry.GetAccessControl('Owner,Group,Access');
   $stage='descriptor';[byte[]]$bytes=$acl.GetSecurityDescriptorBinaryForm();
   $stage='hash';$fingerprint=[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($bytes));
   $stage='output';[Console]::Out.WriteLine($fingerprint);
@@ -130,8 +140,11 @@ try {
 
 /** Compare visible security without putting descriptor bytes, SIDs or paths in failures. */
 export async function windowsSecurityFingerprint(target: string, phase: WindowsSecuritySnapshotPhase): Promise<string> {
-  const pending = promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', windowsSecuritySnapshotCommand(target)]);
-  pending.child.stdin!.end(target);
+  let host: string;
+  try { host = windowsPowerShell51Host(process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows'); }
+  catch { throw windowsSecuritySnapshotError({ category: 'spawn_failed', stage: 'input', reason: 'unsupported_host', ...unknownDetails() }, phase); }
+  const pending = promisify(execFile)(host, ['-NoProfile', '-NonInteractive', '-Command', windowsSecuritySnapshotCommand(target)]);
+  pending.child.stdin?.end(target);
   const result = await pending.catch(error => { throw windowsSecuritySnapshotError(windowsSecuritySnapshotFailure(error), phase); });
   return parseWindowsSecurityFingerprint(result.stdout, phase);
 }
