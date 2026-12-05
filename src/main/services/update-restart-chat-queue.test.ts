@@ -63,7 +63,7 @@ describe('update restart: chat agents with held queued messages (#4703)', () => 
   });
 
   it('reads idle once the interrupted turn ends, though a queued message is held for the restart', async () => {
-    driver.last.emit({ type: 'turn_started', data: {} });
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
     await flush();
     await runtime.sendMessage('queued work', { source: 'user', delivery: 'queued' });
     expect(working()).toBe(true);
@@ -83,7 +83,7 @@ describe('update restart: chat agents with held queued messages (#4703)', () => 
   });
 
   it('still counts the held message as work while agent work is open (Restart when idle waits for it)', async () => {
-    driver.last.emit({ type: 'turn_started', data: {} });
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
     await flush();
     await runtime.sendMessage('queued work', { source: 'user', delivery: 'queued' });
     closeAgentWork();
@@ -98,7 +98,7 @@ describe('update restart: chat agents with held queued messages (#4703)', () => 
 
   it('still counts a turn that runs after work closed', async () => {
     closeAgentWork();
-    driver.last.emit({ type: 'turn_started', data: {} });
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
     await flush();
     expect(working()).toBe(true);
   });
