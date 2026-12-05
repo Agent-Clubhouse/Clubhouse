@@ -260,3 +260,48 @@ patches section) are not part of it and stay unclassified.
   route or agent can run it.
 
 `cli-install.ts` is pinned. This review adds no new capability.
+
+### Helpers (`app.helpers`)
+
+This review lists every component in `HelpersSettingsView.tsx`. The
+paired-host view the Computer select switches to (`RemoteHelpersSettingsView`)
+is in its own file and stays unclassified here.
+
+- Default helper template and Let orchestrators choose helper templates are
+  saved in the managed-agents `state.json` (`defaultHelperTemplateId`,
+  `helperTemplateChoice`). Choosing the built-in default, or turning the
+  choice off, removes the saved key. A failed save puts the field back.
+- Helpers running at once is `globalHelperCap` in
+  `orchestration-settings.json`, 1 to 100, default 20. It is also the generic
+  `global_helper_cap` read key. A save tells every window.
+- All three can be changed from a paired desktop through the existing
+  `/api/v1/helper-settings` operation, which carries the expected value.
+- No MCP tool writes these fields. The template choice is read as a gate on
+  helper starts.
+- Deleted helpers without an orchestrator lists deleted helpers whose
+  orchestrator is gone. Remove and Clear all ask first, then remove those
+  records. They are local only.
+
+### Smart routing (`app.smart-selection`)
+
+`SmartSelectionSettingsView` only renders `HelperPresetsSection` with its
+title, so the review source is `HelperPresetsSection.tsx`. The provider rules
+editor it renders (`HelperAutoRules`) keeps its existing specialized row.
+
+- Every field goes through `helper-routing.ts` `updateHelperPresets`, with
+  the presets revision and one writer at a time. A stale revision changes
+  nothing and returns the current values.
+- Smart routing (`autoHelpers`), Prefer useful work before quota resets and
+  its reserves (`helperAutoBudget`), Copilot as a last resort (`copilotAuto`)
+  and the presets (`helperPresets`) are saved in
+  `orchestration-settings.json`. Only presets that differ from a built-in are
+  saved.
+- The phone and paired desktops use the existing `helper-routing` read and
+  `helperRouting.update` command. MCP reads all of it with
+  `read_helper_presets` and writes only presets and provider rules with
+  `set_helper_presets`.
+- Check again asks each CLI for its models and limits again and saves nothing.
+
+`annex-helper-settings-host.ts`, `annex-helper-settings.ts`,
+`mobile-helper-routing.ts`, `helper-preset-tools.ts` and
+`disposed-helper-cleanup.ts` are pinned. These reviews add no new capability.
