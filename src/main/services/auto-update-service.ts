@@ -9,7 +9,7 @@ import { spawn, execFileSync } from 'child_process';
 import { IPC } from '../../shared/ipc-channels';
 import { UpdateSettings, UpdateStatus, UpdateState, UpdateManifest, UpdateArtifact, PendingReleaseNotes, VersionHistoryEntry } from '../../shared/types';
 import { AppUpdateError, APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
-import { getSettings, saveSettings } from './update-settings';
+import { getSettings, saveSettings, updateSettings } from './update-settings';
 import { appLog, flush as flushLogs, flushSync as flushLogsSync } from './log-service';
 import { pathExists } from './fs-utils';
 import { flushBeforeExit } from '../telemetry/facade';
@@ -82,7 +82,7 @@ export async function withRetry<T>(
 // Settings persistence
 // ---------------------------------------------------------------------------
 
-export { getSettings, saveSettings };
+export { getSettings, saveSettings, updateSettings };
 
 // ---------------------------------------------------------------------------
 // State

@@ -19,6 +19,8 @@ const settingsStore = createSettingsStore<UpdateSettings>(FILENAME, DEFAULT_UPDA
 
 export const getSettings = settingsStore.get;
 export const saveSettings = settingsStore.save;
+/** Serialized read-modify-write over the persisted settings. */
+export const updateSettings = settingsStore.update;
 
 /** Eligibility reads never initialize the updater cache, recover, sweep or write. */
 export function readPreviewChannelForEligibility(): boolean | undefined {

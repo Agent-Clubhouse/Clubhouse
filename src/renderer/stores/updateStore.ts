@@ -48,6 +48,19 @@ const DEFAULT_SETTINGS: UpdateSettings = {
   lastSeenVersion: null,
 };
 
+const PREFERENCE_KEYS = ['autoUpdate', 'previewChannel'] as const;
+type PreferenceKey = typeof PREFERENCE_KEYS[number];
+/** Per preference: the last value main confirmed saved, and which save is the latest. */
+const confirmedPreferences: Partial<Record<PreferenceKey, boolean>> = {};
+const latestPreferenceSave: Partial<Record<PreferenceKey, number>> = {};
+/** The save (or load) that set each confirmed value: an older save's late reply can't replace a newer one. */
+const confirmedPreferenceSeq: Partial<Record<PreferenceKey, number>> = {};
+let preferenceSaveSeq = 0;
+/** Tests only: forget save bookkeeping between cases. */
+export function _resetPreferenceSavesForTesting(): void {
+  for (const key of PREFERENCE_KEYS) { delete confirmedPreferences[key]; delete latestPreferenceSave[key]; delete confirmedPreferenceSeq[key]; }
+}
+
 export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   status: DEFAULT_STATUS,
   settings: DEFAULT_SETTINGS,
@@ -65,6 +78,11 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         window.clubhouse.app.getUpdateSettings(),
         window.clubhouse.app.getUpdateStatus(),
       ]);
+      // What main has saved: a failed save goes back to this.
+      for (const key of PREFERENCE_KEYS) {
+        confirmedPreferences[key] = (settings || DEFAULT_SETTINGS)[key];
+        confirmedPreferenceSeq[key] = preferenceSaveSeq;
+      }
       set({
         settings: settings || DEFAULT_SETTINGS,
         status: status || DEFAULT_STATUS,
@@ -75,11 +93,36 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   },
 
   saveSettings: async (settings: UpdateSettings) => {
-    set({ settings });
+    // Send only the preferences that changed; main merges them over the saved file, so this
+    // window's copies of updater-owned fields (dismissed version, last seen) can't overwrite it.
+    const before = get().settings;
+    const patch: Partial<Record<PreferenceKey, boolean>> = {};
+    for (const key of PREFERENCE_KEYS) if (settings[key] !== before[key]) patch[key] = settings[key];
+    const keys = Object.keys(patch) as PreferenceKey[];
+    if (keys.length === 0) return;
+    const seq = ++preferenceSaveSeq;
+    for (const key of keys) {
+      confirmedPreferences[key] ??= before[key];
+      latestPreferenceSave[key] = seq;
+    }
+    set((s) => ({ settings: { ...s.settings, ...patch } }));
     try {
-      await window.clubhouse.app.saveUpdateSettings(settings);
+      await window.clubhouse.app.saveUpdateSettings(patch);
+      for (const key of keys) {
+        // Replies can arrive out of order: only a save newer than the current confirmation replaces it.
+        if (seq > (confirmedPreferenceSeq[key] ?? 0)) { confirmedPreferences[key] = patch[key]; confirmedPreferenceSeq[key] = seq; }
+      }
     } catch {
-      // Revert on error
+      // telemetry-exempt: main logs its own save failures; the switch goes back to what's saved.
+      // Only a field whose latest save this was goes back, to its last saved value: a later save wins.
+      set((s) => {
+        const reverted = { ...s.settings };
+        for (const key of keys) {
+          const saved = confirmedPreferences[key];
+          if (latestPreferenceSave[key] === seq && saved !== undefined) reverted[key] = saved;
+        }
+        return { settings: reverted };
+      });
     }
   },
 
@@ -161,10 +204,8 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     try {
       await window.clubhouse.app.clearPendingReleaseNotes();
       const currentVersion = await window.clubhouse.app.getVersion();
-      const { settings } = get();
-      const updated = { ...settings, lastSeenVersion: currentVersion };
-      set({ settings: updated });
-      await window.clubhouse.app.saveUpdateSettings(updated);
+      set((s) => ({ settings: { ...s.settings, lastSeenVersion: currentVersion } }));
+      await window.clubhouse.app.saveUpdateSettings({ lastSeenVersion: currentVersion });
     } catch {
       // Non-critical
     }

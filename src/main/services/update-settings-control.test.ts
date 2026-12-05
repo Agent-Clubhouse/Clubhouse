@@ -1,9 +1,10 @@
-import { beforeEach, expect, it, vi } from 'vitest';
-vi.mock('./auto-update-service', () => ({ saveSettings: vi.fn(), startPeriodicChecks: vi.fn(), stopPeriodicChecks: vi.fn() }));
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UpdateSettings } from '../../shared/types';
+vi.mock('./auto-update-service', () => ({ saveSettings: vi.fn(), updateSettings: vi.fn(), startPeriodicChecks: vi.fn(), stopPeriodicChecks: vi.fn() }));
 vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn() }));
 import * as updater from './auto-update-service';
 import { settingsChanged } from '../telemetry/feature-events';
-import { saveUpdateSettings } from './update-settings-control';
+import { saveUpdatePreferences, saveUpdateSettings } from './update-settings-control';
 import { DEFAULT_UPDATE_SETTINGS } from './update-settings';
 beforeEach(() => vi.clearAllMocks());
 it.each([true, false])('preserves local save/event/periodic-check behavior for autoUpdate=%s', async autoUpdate => {
@@ -23,4 +24,51 @@ it('forwards the exact commit precondition and performs no runtime effects when 
   expect(settingsChanged).not.toHaveBeenCalled();
   expect(updater.startPeriodicChecks).not.toHaveBeenCalled();
   expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
+});
+describe('saveUpdatePreferences (#4140)', () => {
+  let saved: UpdateSettings;
+  beforeEach(() => {
+    saved = { ...DEFAULT_UPDATE_SETTINGS, dismissedVersion: '2.0.0', lastSeenVersion: '1.9.0', lastCheck: '2026-12-01T00:00:00.000Z', lastCheckError: 'offline' };
+    vi.mocked(updater.updateSettings).mockImplementation(async (change) => { saved = change(saved); return saved; });
+  });
+  it('merges only window-owned fields, so a stale whole copy keeps the updater-owned values', async () => {
+    await saveUpdatePreferences({ ...DEFAULT_UPDATE_SETTINGS, autoUpdate: false, lastSeenVersion: '1.9.0' });
+    expect(saved).toEqual({ ...DEFAULT_UPDATE_SETTINGS, autoUpdate: false, dismissedVersion: '2.0.0', lastSeenVersion: '1.9.0', lastCheck: '2026-12-01T00:00:00.000Z', lastCheckError: 'offline' });
+    expect(updater.saveSettings).not.toHaveBeenCalled();
+    expect(settingsChanged).toHaveBeenCalledWith('update');
+    expect(updater.stopPeriodicChecks).toHaveBeenCalledOnce();
+  });
+  it('saves a last seen version without touching periodic checks, and refuses a null or bad type', async () => {
+    await saveUpdatePreferences({ lastSeenVersion: '2.0.0' });
+    expect(saved.lastSeenVersion).toBe('2.0.0');
+    expect(updater.startPeriodicChecks).not.toHaveBeenCalled();
+    expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
+    for (const bad of [null, '', ' ', ' 2.0.0', '2.0.0 ', 'not-a-version', '2.0', 'v2.0.0', 7]) {
+      await expect(saveUpdatePreferences({ lastSeenVersion: bad }), String(bad)).rejects.toThrow('lastSeenVersion must be a version string');
+    }
+    await expect(saveUpdatePreferences({ autoUpdate: 'yes' })).rejects.toThrow('autoUpdate must be a boolean');
+    expect(saved.lastSeenVersion).toBe('2.0.0');
+    for (const good of ['0.43.0-beta.10', '1.0.0', '0.34.0rc']) {
+      await saveUpdatePreferences({ lastSeenVersion: good });
+      expect(saved.lastSeenVersion).toBe(good);
+    }
+  });
+
+  it('starts or stops periodic checks only when autoUpdate actually changes', async () => {
+    await saveUpdatePreferences({ autoUpdate: true });
+    expect(updater.startPeriodicChecks).not.toHaveBeenCalled();
+    expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
+    await saveUpdatePreferences({ autoUpdate: false });
+    expect(updater.stopPeriodicChecks).toHaveBeenCalledOnce();
+    await saveUpdatePreferences({ autoUpdate: false });
+    expect(updater.stopPeriodicChecks).toHaveBeenCalledOnce();
+    await saveUpdatePreferences({ autoUpdate: true });
+    expect(updater.startPeriodicChecks).toHaveBeenCalledOnce();
+  });
+  it('writes nothing for a payload with no window-owned field', async () => {
+    await saveUpdatePreferences({ dismissedVersion: null, lastCheck: null });
+    expect(updater.updateSettings).not.toHaveBeenCalled();
+    expect(settingsChanged).not.toHaveBeenCalled();
+    expect(saved.dismissedVersion).toBe('2.0.0');
+  });
 });
