@@ -37,12 +37,16 @@ import { AntigravityAccessError, antigravityAccessArgs, antigravityStartLevel } 
 import { antigravityHooksSupported, parseAntigravityHookEvent, writeAntigravityHooks } from './antigravity/hooks';
 import { ANTIGRAVITY_DENY_ACTIONS, ANTIGRAVITY_NO_TOOLS, createAntigravityHeadlessNormalizer } from './antigravity/headless';
 
-/** stdout of a short command; rejects on a non-zero exit or timeout. */
-function runForStdout(binary: string, args: string[], options: { env: Record<string, string>; windowsVerbatimArguments?: boolean }): Promise<string> {
+const PROBE_MAX_BUFFER_BYTES = 1024 * 1024;
+
+/** Bounded output of a short command; help may be written to either stream. */
+function runForOutput(binary: string, args: string[], options: { env: Record<string, string>; windowsVerbatimArguments?: boolean }, includeStderr = false): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(binary, args, { ...options, timeout: 10_000, shell: false, windowsHide: true }, (err, stdout) => {
+    execFile(binary, args, { ...options, timeout: 10_000, maxBuffer: PROBE_MAX_BUFFER_BYTES, shell: false, windowsHide: true }, (err, stdout, stderr) => {
       if (err) reject(err);
-      else resolve(String(stdout));
+      else if (Buffer.byteLength(stdout) + (includeStderr ? Buffer.byteLength(stderr) : 0) > PROBE_MAX_BUFFER_BYTES) {
+        reject(new Error('Antigravity probe output exceeded its size limit.'));
+      } else resolve(includeStderr ? `${stdout}\n${stderr}` : String(stdout));
     });
   });
 }
@@ -168,7 +172,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     try {
       const env = { ...getShellEnvironment(), ...envOverride };
       const launch = resolveProcessLaunch(binary, ['--version'], env);
-      const stdout = await runForStdout(launch.binary, launch.args, { env, windowsVerbatimArguments: launch.windowsVerbatimArguments });
+      const stdout = await runForOutput(launch.binary, launch.args, { env, windowsVerbatimArguments: launch.windowsVerbatimArguments });
       const version = parseAgyVersion(stdout);
       return version ? { available: true, version } : { available: true };
     } catch {
@@ -203,7 +207,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
       const env = getShellEnvironment();
       const probe = (args: string[]) => {
         const launch = resolveProcessLaunch(binary, args, env);
-        return runForStdout(launch.binary, launch.args, { env, windowsVerbatimArguments: launch.windowsVerbatimArguments });
+        return runForOutput(launch.binary, launch.args, { env, windowsVerbatimArguments: launch.windowsVerbatimArguments }, args[0] === '--help');
       };
       let version: string | null;
       let help: string;
