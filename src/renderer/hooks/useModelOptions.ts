@@ -16,9 +16,8 @@ interface ModelOptionsResult {
  * where stale or placeholder options look loaded (#2375).
  */
 export function useModelOptions(orchestrator?: string, projectPath?: string): ModelOptionsResult {
-  const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const projects = useProjectStore((s) => s.projects);
-  const path = projectPath ?? projects.find((p) => p.id === activeProjectId)?.path;
+  // Only the path, so a change to the project list doesn't re-render the caller (#4352).
+  const path = useProjectStore((s) => projectPath ?? s.projects.find((p) => p.id === s.activeProjectId)?.path);
   const key = path ? `${orchestrator ?? ''}\n${path}` : null;
   const [loaded, setLoaded] = useState<{ key: string; options: Array<{ id: string; label: string }> } | null>(null);
 
