@@ -40,7 +40,7 @@ vi.mock('./dispatcher/dispatcher-clear-chat', () => ({
 vi.mock('./dispatcher/dispatcher-forget', () => ({
   forgetEverything: vi.fn(() => { S.forgets++; return Promise.resolve({ removed: 1, heldNews: 2 }); }),
   getForgetGeneration: () => S.forgets,
-  memoryFingerprint: async () => ({ ...S.memory }),
+  forgetScopeFingerprint: async () => JSON.stringify(S.memory),
 }));
 const USAGE = vi.hoisted(() => ({ day: '2027-01-15', conversations: { turns: 3 }, background: { turns: 1 } }));
 vi.mock('./dispatcher/dispatcher-usage', () => ({ getDispatcherUsageSplit: () => USAGE }));

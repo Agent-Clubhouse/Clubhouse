@@ -17,13 +17,14 @@
  * the empty one. An agent's card lived on its memory page, so the next
  * card sync asks it again (#3041).
  */
+import { createHash } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { appLog } from '../log-service';
 import { getDispatcherMemoryPath, getDispatcherNotesPath } from './dispatcher-paths';
 import { ensureMemoryLayout, memoryAccessPath } from './dispatcher-memory';
 import { listNotesArchives } from './dispatcher-memory-migration';
-import { clearHeldNews } from './dispatcher-news';
+import { clearHeldNews, heldNews } from './dispatcher-news';
 import { refreshDispatcherInstructions } from './dispatcher-service';
 import type { ForgetEverythingResult } from '../../../shared/dispatcher-settings-page';
 
@@ -33,6 +34,7 @@ export interface ForgetDeps {
   listArchives?: () => Promise<string[]>;
   ensureLayout?: (root: string) => Promise<unknown>;
   clearHeld?: () => number;
+  heldNews?: () => readonly unknown[];
   refreshInstructions?: () => Promise<void>;
 }
 
@@ -55,44 +57,58 @@ export function getForgetGeneration(): number {
 }
 
 /**
- * What the memory folder holds now: its file count, total size and newest
- * change. A phone's Forget everything confirmation is bound to it, so one read
- * before the memory grew no longer confirms forgetting it. Never throws: a
- * missing folder is empty.
+ * Everything Forget everything removes from disk, in the order it removes it:
+ * memory, its access record, the old notes and every notes archive. The
+ * erase and a phone's confirmation both read this one list, so what a
+ * confirmation is bound to can't drift from what it erases (#4663).
  */
-export async function memoryFingerprint(root: string = getDispatcherMemoryPath()): Promise<{ files: number; bytes: number; newestMs: number }> {
-  const out = { files: 0, bytes: 0, newestMs: 0 };
-  const walk = async (dir: string): Promise<void> => {
-    let entries: import('fs').Dirent[];
+async function forgetTargets(deps: ForgetDeps): Promise<{ memory: string; targets: string[] }> {
+  const memory = (deps.memoryPath ?? getDispatcherMemoryPath)();
+  return { memory, targets: [memory, memoryAccessPath(memory), (deps.notesPath ?? getDispatcherNotesPath)(), ...(await (deps.listArchives ?? listNotesArchives)())] };
+}
+
+/**
+ * What Forget everything would erase now, as one opaque digest: every file
+ * under each of its targets (path, size, modified and changed time; ctime
+ * moves on any write and can't be set back) and the news held for the next
+ * check-in. A phone's Forget everything confirmation is bound to it, so one
+ * read before any of that changed (memory, notes, an archive, held news) no
+ * longer confirms erasing it. Never throws: a missing target reads as absent.
+ */
+export async function forgetScopeFingerprint(deps: ForgetDeps = {}): Promise<string> {
+  const { targets } = await forgetTargets(deps);
+  const hash = createHash('sha256');
+  const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
+  const walk = async (target: string, full: string): Promise<void> => {
+    let stat: import('fs').Stats;
     try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
+      stat = await fsp.lstat(full);
     } catch {
-      // telemetry-exempt: a missing or unreadable folder counts as empty.
+      // telemetry-exempt: a missing target, or a file removed while it was read, counts as absent.
+      add('absent', target, path.relative(target, full));
       return;
     }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) { await walk(full); continue; }
-      try {
-        const stat = await fsp.stat(full);
-        out.files++;
-        out.bytes += stat.size;
-        out.newestMs = Math.max(out.newestMs, stat.mtimeMs);
-      } catch {
-        // telemetry-exempt: a file removed while it was read no longer counts.
-      }
+    if (!stat.isDirectory()) { add('file', target, path.relative(target, full), stat.size, stat.mtimeMs, stat.ctimeMs); return; }
+    let names: string[];
+    try {
+      names = (await fsp.readdir(full)).sort();
+    } catch {
+      // telemetry-exempt: an unreadable folder still counts as present, with its own times.
+      names = [];
     }
+    add('dir', target, path.relative(target, full), stat.mtimeMs, stat.ctimeMs, names.length);
+    for (const name of names) await walk(target, path.join(full, name));
   };
-  await walk(root);
-  return out;
+  for (const target of targets) await walk(target, target);
+  add('held', (deps.heldNews ?? heldNews)());
+  return hash.digest('hex');
 }
 
 /** Remove the Dispatcher's memory and held news. Agents, connections and Actions are not touched. */
 export async function forgetEverything(deps: ForgetDeps = {}): Promise<ForgetEverythingResult> {
   // Before anything goes, so a second request confirmed for the same memory can't run it again.
   forgetGeneration++;
-  const memory = (deps.memoryPath ?? getDispatcherMemoryPath)();
-  const targets = [memory, memoryAccessPath(memory), (deps.notesPath ?? getDispatcherNotesPath)(), ...(await (deps.listArchives ?? listNotesArchives)())];
+  const { memory, targets } = await forgetTargets(deps);
 
   let removed = 0;
   for (const target of targets) {

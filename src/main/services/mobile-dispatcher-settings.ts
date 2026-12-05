@@ -10,8 +10,9 @@
  * agent.providerChange uses: an opaque hash of what the confirmation showed,
  * bound to the phone. A token for one never confirms the other. Either goes
  * stale once its action runs from any surface (the services count them), when
- * the switch turns the Dispatcher off or on, and Forget everything's once the
- * memory has changed since it was read.
+ * the switch turns the Dispatcher off or on, and Forget everything's once
+ * anything it would erase (memory, old notes, notes archives, held news) has
+ * changed since it was read.
  *
  * Forget everything works while the Dispatcher is off, as Settings >
  * Dispatcher offers it whenever its agent exists (#4663): its memory is kept
@@ -25,7 +26,7 @@ import { isAgentRunning } from './agent-system';
 import { getProvider } from '../orchestrators';
 import * as dispatcher from './dispatcher/dispatcher-service';
 import { clearDispatcherChat, getClearChatGeneration } from './dispatcher/dispatcher-clear-chat';
-import { forgetEverything, getForgetGeneration, memoryFingerprint } from './dispatcher/dispatcher-forget';
+import { forgetEverything, forgetScopeFingerprint, getForgetGeneration } from './dispatcher/dispatcher-forget';
 import { getDispatcherUsageSplit } from './dispatcher/dispatcher-usage';
 import { MobileControlError } from './mobile-control';
 import { dispatcherProject } from './mobile-dispatcher';
@@ -70,11 +71,11 @@ function forgetTarget() {
 
 /**
  * What each confirmation is bound to: Clear chat to the conversation it ends
- * and every clear so far, Forget everything to the memory as it is now and
+ * and every clear so far, Forget everything to all it would erase as it is now and
  * every forget so far. Both to each time its switch turned it off or on.
  */
-function confirmationParts(action: ConfirmedAction, memory: Awaited<ReturnType<typeof memoryFingerprint>> | null): unknown[] {
-  // Synchronous on purpose: the memory is read before, so the counters are read with nothing awaited
+function confirmationParts(action: ConfirmedAction, scope: string | null): unknown[] {
+  // Synchronous on purpose: what Forget everything erases is read before, so the counters are read with nothing awaited
   // between them and the action, which bumps its counter before it awaits anything. Two commands
   // with one token can't both run.
   const switched = dispatcher.getDispatcherSwitchGeneration();
@@ -83,7 +84,7 @@ function confirmationParts(action: ConfirmedAction, memory: Awaited<ReturnType<t
     return [switched, getClearChatGeneration(), chat.id, chat.lastSessionId ?? null, isAgentRunning(chat.id)];
   }
   // Nothing here needs the chat or the switch to be on: only what Forget everything erases.
-  return [switched, getForgetGeneration(), forgetTarget().agentId, memory];
+  return [switched, getForgetGeneration(), forgetTarget().agentId, scope];
 }
 
 /**
@@ -94,10 +95,10 @@ function confirmationParts(action: ConfirmedAction, memory: Awaited<ReturnType<t
 export async function buildForgetConfirmation(principal: string | undefined): Promise<{ expectedState: string | null } | null> {
   if (!dispatcher.getDispatcherState().agentId) return null;
   if (!principal) return { expectedState: null };
-  const memory = await memoryFingerprint();
+  const scope = await forgetScopeFingerprint();
   // Read after the await, as buildDispatcherSettings does. It may have been removed meanwhile.
   if (!dispatcher.getDispatcherState().agentId) return null;
-  return { expectedState: token('forgetEverything', principal, confirmationParts('forgetEverything', memory)) };
+  return { expectedState: token('forgetEverything', principal, confirmationParts('forgetEverything', scope)) };
 }
 
 const displayName = (provider: string): string => getProvider(provider)?.displayName ?? provider;
@@ -115,9 +116,9 @@ export async function buildDispatcherSettings(principal: string | undefined) {
   const { behavior, models, personality } = state;
   const byHand = models.byHand;
   const running = isAgentRunning(chat.id);
-  const memory = principal ? await memoryFingerprint() : null;
-  // Read after the await: the Dispatcher may have changed while the memory was read.
-  const expected = (action: ConfirmedAction) => (principal && memory ? token(action, principal, confirmationParts(action, memory)) : null);
+  const scope = principal ? await forgetScopeFingerprint() : null;
+  // Read after the await: the Dispatcher may have changed while what Forget everything erases was read.
+  const expected = (action: ConfirmedAction) => (principal && scope ? token(action, principal, confirmationParts(action, scope)) : null);
   const clearToken = expected('clearChat');
   const forgetToken = expected('forgetEverything');
   return {
@@ -273,8 +274,8 @@ export async function clearDispatcherChatFromPhone(expectedState: string, princi
  * Dispatcher is off, as on the desktop (#4663).
  */
 export async function forgetDispatcherFromPhone(expectedState: string, principal: string, assertAuthorized: () => void) {
-  const memory = await memoryFingerprint();
-  assertConfirmed('forgetEverything', principal, expectedState, confirmationParts('forgetEverything', memory));
+  const scope = await forgetScopeFingerprint();
+  assertConfirmed('forgetEverything', principal, expectedState, confirmationParts('forgetEverything', scope));
   assertAuthorized();
   return forgetEverything();
 }

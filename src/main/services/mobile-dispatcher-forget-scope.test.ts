@@ -1,0 +1,138 @@
+/**
+ * A phone's Forget everything against the real store (#4663): the real
+ * confirmation fingerprint and the real erase, on a temporary base folder.
+ * A confirmation read before anything Forget everything would erase changed
+ * (held news, the old notes, a notes archive, memory) is refused and erases
+ * nothing; a fresh one erases exactly what the desktop's Forget everything does.
+ */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+const h = vi.hoisted(() => ({ base: '', enabled: false, switches: 0 }));
+
+vi.mock('./base-dir', () => ({ getBaseDirPath: () => h.base }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getAllBindings: () => [] } }));
+vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(async () => null), updateDurable: vi.fn(async () => undefined) }));
+vi.mock('./agent-system', () => ({ isAgentRunning: () => false }));
+vi.mock('../orchestrators', () => ({ getProvider: () => undefined }));
+vi.mock('../window-chrome', () => ({ newChromeEnabled: () => true }));
+vi.mock('./dispatcher/dispatcher-usage', () => ({ getDispatcherUsageSplit: () => null }));
+vi.mock('./dispatcher/dispatcher-clear-chat', () => ({ clearDispatcherChat: vi.fn(), getClearChatGeneration: () => 0 }));
+vi.mock('./dispatcher/dispatcher-channel', () => ({ CHAT_UPDATE_TAG: '[FROM:Clubhouse]', setChatDelivery: () => {} }));
+vi.mock('./dispatcher/dispatcher-service', () => ({
+  DISPATCHER_NAME: 'Dispatcher',
+  defaultDispatcherOrchestrator: () => 'claude-code',
+  getDispatcherAgentId: () => 'coordinator',
+  isDispatcherIdentityAgentId: (id: string) => id === 'coordinator' || id === 'chat',
+  refreshDispatcherInstructions: vi.fn(async () => undefined),
+  // Its agent exists; the switch is off unless a test turns it on.
+  getDispatcherState: () => ({ enabled: h.enabled, agentId: 'coordinator', behavior: { level: 'standard', provider: null, auto: { ready: true } }, models: { byHand: false }, personality: { preset: 'concise', text: '' } }),
+  getDispatcherChatConfig: () => (h.enabled ? { id: 'chat', name: 'Dispatcher', color: 'indigo' } : null),
+  getDispatcherSwitchGeneration: () => h.switches,
+}));
+
+import { buildDispatcherSettings, buildForgetConfirmation, forgetDispatcherFromPhone } from './mobile-dispatcher-settings';
+import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, heldNews } from './dispatcher/dispatcher-news';
+import { DEFAULT_INDEX } from './dispatcher/dispatcher-memory';
+import { getDispatcherMemoryPath } from './dispatcher/dispatcher-paths';
+
+h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'mobile-forget-scope-'));
+afterAll(() => removeTestTempDirSync(h.base));
+
+const PHONE = 'phone-fingerprint';
+const allow = () => {};
+const inBase = (...parts: string[]) => path.join(h.base, ...parts);
+const memory = () => getDispatcherMemoryPath();
+const newsFile = () => inBase('dispatcher-news.json');
+function write(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+const later = (file: string) => { const t = new Date(Date.now() + 120_000); fs.utimesSync(file, t, t); };
+async function holdNews(held: Array<{ text: string; at: number }>): Promise<void> {
+  await _resetDispatcherNewsForTesting();
+  write(newsFile(), JSON.stringify({ held, shown: [] }));
+}
+async function refusal(promise: Promise<unknown>) {
+  try { await promise; } catch (e) { return e as { code: string; statusCode: number }; }
+  throw new Error('expected a refusal');
+}
+const offToken = async () => (await buildForgetConfirmation(PHONE))!.expectedState!;
+/** Nothing was erased: memory, notes, archive and held news are all still there. */
+function intact(): void {
+  expect(fs.existsSync(path.join(memory(), 'topics', 'release.md'))).toBe(true);
+  expect(fs.existsSync(inBase('dispatcher', 'notes', 'unsorted.md'))).toBe(true);
+  expect(fs.existsSync(inBase('dispatcher', 'notes-archive', 'old.md'))).toBe(true);
+  expect(heldNews().length).toBeGreaterThan(0);
+}
+
+beforeEach(async () => {
+  h.enabled = false; h.switches = 0;
+  await _resetDispatcherNewsForTesting();
+  fs.rmSync(h.base, { recursive: true, force: true });
+  fs.mkdirSync(h.base, { recursive: true });
+  write(path.join(memory(), 'index.md'), '# Index\n');
+  write(path.join(memory(), 'topics', 'release.md'), 'Status: confirmed\n');
+  write(inBase('dispatcher', 'notes', 'unsorted.md'), 'never sorted\n');
+  write(inBase('dispatcher', 'notes-archive', 'old.md'), 'old notes\n');
+  write(newsFile(), JSON.stringify({ held: [{ text: 'Lint is green.', at: 1 }], shown: [] }));
+  write(inBase('actions.json'), '{"actions":[{"id":"act_1"}]}');
+});
+
+describe('a phone\'s Forget everything is bound to everything it erases (#4663)', () => {
+  it('refuses a confirmation read before only the held news changed', async () => {
+    const token = await offToken();
+    await holdNews([{ text: 'Lint is green.', at: 1 }, { text: 'Deploy done.', at: 2 }]);
+    expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state', statusCode: 409 });
+    intact();
+    expect(heldNews()).toHaveLength(2);
+  });
+
+  it('refuses a confirmation read before only the old notes changed', async () => {
+    const token = await offToken();
+    const notes = inBase('dispatcher', 'notes', 'unsorted.md');
+    write(notes, 'NEVER SORTED\n');
+    later(notes);
+    expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+    intact();
+    expect(fs.readFileSync(notes, 'utf8')).toBe('NEVER SORTED\n');
+  });
+
+  it('refuses a confirmation read before only a notes archive changed, or a new one appeared', async () => {
+    const token = await offToken();
+    const archived = inBase('dispatcher', 'notes-archive', 'old.md');
+    write(archived, 'OLD NOTES\n');
+    later(archived);
+    expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+    const second = await offToken();
+    write(inBase('dispatcher', 'notes-archive-2', 'newer.md'), 'archived again\n');
+    expect(await refusal(forgetDispatcherFromPhone(second, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+    intact();
+    expect(fs.existsSync(inBase('dispatcher', 'notes-archive-2', 'newer.md'))).toBe(true);
+  });
+
+  it('refuses the on-state confirmation the same way: one helper binds both', async () => {
+    h.enabled = true;
+    const token = (await buildDispatcherSettings(PHONE))!.forgetEverything.expectedState!;
+    await holdNews([{ text: 'Lint is green.', at: 1 }, { text: 'Deploy done.', at: 2 }]);
+    expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+    intact();
+  });
+
+  it('with a fresh confirmation, erases memory, notes, archives and held news, keeps the rest, and works once', async () => {
+    const token = await offToken();
+    expect(await forgetDispatcherFromPhone(token, PHONE, allow)).toEqual({ removed: 3, heldNews: 1 });
+    expect(fs.readFileSync(path.join(memory(), 'index.md'), 'utf8')).toBe(DEFAULT_INDEX);
+    expect(fs.existsSync(path.join(memory(), 'topics', 'release.md'))).toBe(false);
+    expect(fs.existsSync(inBase('dispatcher', 'notes'))).toBe(false);
+    expect(fs.existsSync(inBase('dispatcher', 'notes-archive'))).toBe(false);
+    expect(heldNews()).toEqual([]);
+    await _whenNewsSavedForTesting();
+    expect(fs.readFileSync(inBase('actions.json'), 'utf8')).toBe('{"actions":[{"id":"act_1"}]}');
+    expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+  });
+});
