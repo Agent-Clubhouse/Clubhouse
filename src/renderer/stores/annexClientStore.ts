@@ -495,6 +495,8 @@ interface AnnexClientStoreState {
   retry: (fingerprint: string) => Promise<void>;
   scan: () => Promise<void>;
   sendPtyInput: (satelliteId: string, agentId: string, data: string) => Promise<void>;
+  /** Binary input (one byte per character, from xterm `onBinary`). */
+  sendPtyBinary: (satelliteId: string, agentId: string, data: string) => Promise<void>;
   sendClipboardImage: (satelliteId: string, agentId: string, base64: string, mimeType: string) => Promise<void>;
   sendPtyResize: (satelliteId: string, agentId: string, cols: number, rows: number) => Promise<void>;
   sendAgentSpawn: (satelliteId: string, params: unknown) => Promise<void>;
@@ -626,6 +628,14 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
       await window.clubhouse.annexClient.ptyInput(satelliteId, agentId, data);
     } catch (err) {
       console.warn('[annex-client] sendPtyInput failed:', satelliteId, agentId, err);
+    }
+  },
+
+  sendPtyBinary: async (satelliteId, agentId, data) => {
+    try {
+      await window.clubhouse.annexClient.ptyInputBinary(satelliteId, agentId, data);
+    } catch (err) {
+      console.warn('[annex-client] sendPtyBinary failed:', satelliteId, agentId, err);
     }
   },
 

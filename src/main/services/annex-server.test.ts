@@ -293,6 +293,7 @@ vi.mock('./pty-manager', () => ({
   processIdentity: vi.fn(),
   getShellCwd: vi.fn(),
   write: vi.fn(),
+  writeBinary: vi.fn(),
   isShellBusy: vi.fn().mockReturnValue(false),
   resize: vi.fn(),
   spawnShell: vi.fn().mockResolvedValue(undefined),
@@ -5801,6 +5802,35 @@ describe('annex-server', () => {
       expect(ptyManagerModule.write).toHaveBeenCalledTimes(1);
       expect(ptyManagerModule.write).toHaveBeenCalledWith('s1', 'ls\r');
       expect(ptyManagerModule.resize).toHaveBeenCalledWith('s1', 80, 24);
+    });
+
+    it('writes binary input unconverted, under the same rules as text input (#4669)', async () => {
+      await startAndPair();
+      const a = await connect();
+      const b = await connect();
+      await spawn(a, { sessionId: 's1', projectId: 'p' });
+      vi.mocked(ptyManagerModule.write).mockClear();
+      vi.mocked(ptyManagerModule.writeBinary).mockClear();
+      const send = (ws: typeof a, payload: object) => ws.emit('message', JSON.stringify({ type: 'pty:input', payload }));
+      const report = `\x1b[M ${String.fromCharCode(0xe8, 0xff)}`;
+
+      send(a, { agentId: 's1', binary: report });
+      expect(vi.mocked(ptyManagerModule.writeBinary).mock.calls).toEqual([['s1', report]]);
+      expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      vi.mocked(ptyManagerModule.writeBinary).mockClear();
+
+      // Not one byte per character, or not a string: nothing is written, truncated or converted.
+      for (const binary of ['\u0100', 'ok\u2603', 7, null]) send(a, { agentId: 's1', binary });
+      send(b, { agentId: 's1', binary: report });
+      send(a, { agentId: 's1', binary: 'x'.repeat(64 * 1024 + 1) });
+      expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
+      expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      expect(sent(b)).toEqual([{ type: 'error', payload: { message: 'session_not_found', op: 'pty:input', agentId: 's1' } }]);
+      expect(sent(a).at(-1)).toEqual({ type: 'error', payload: { message: 'pty:input data exceeds 64KB limit', op: 'pty:input', agentId: 's1' } });
+
+      send(a, { agentId: 's1', data: 'text', binary: report });
+      expect(vi.mocked(ptyManagerModule.write).mock.calls).toEqual([['s1', 'text']]);
+      expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
     });
 
     it('closes a shell on pty:close and only for its owner', async () => {

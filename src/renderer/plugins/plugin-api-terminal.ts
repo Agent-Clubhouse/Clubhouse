@@ -16,6 +16,9 @@ export function createRemoteTerminalIO(satelliteId: string): TerminalIO {
     write(sessionId: string, data: string): void {
       window.clubhouse.annexClient.ptyInput(satelliteId, sessionId, data);
     },
+    writeBinary(sessionId: string, data: string): void {
+      window.clubhouse.annexClient.ptyInputBinary(satelliteId, sessionId, data);
+    },
     resize(sessionId: string, cols: number, rows: number): void {
       window.clubhouse.annexClient.ptyResize(satelliteId, sessionId, cols, rows);
     },

@@ -13,7 +13,7 @@ import { useFileDrop } from '../terminal/useFileDrop';
 import { useRemoteTerminalDrop } from '../terminal/useRemoteTerminalDrop';
 import { useTerminalFit, isTerminalAtBottom, hasMeasurableSize, type PtySize, type TerminalFitControls } from '../terminal/useTerminalFit';
 import { createTerminalRenderDiagnostics, type TerminalRenderDiagnostics } from '../terminal/render-diagnostics';
-import { unseenPtySuffix, isAsciiBinary, writeAsync } from '../terminal/pty-stream';
+import { unseenPtySuffix, writeAsync } from '../terminal/pty-stream';
 import { writePtySnapshot, type PtyBufferSnapshot } from '../../../shared/pty-snapshot';
 import { attachInlineFrameGuard, beginErase, detachInlineFrameGuard, endErase, inlineFrameReplayHooks } from '../terminal/inline-frame';
 import { windowsPtyForHost } from '../../../shared/annex-pty';
@@ -89,6 +89,7 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
   const dropHost = useAnnexClientStore(s => remoteParts ? s.satellites.find(sat => sat.id === remoteParts.satelliteId)?.fingerprint : undefined);
   const remoteDrop = useRemoteTerminalDrop(dropHost, remoteParts?.agentId ?? agentId, agentId);
   const sendPtyInput = useAnnexClientStore((s) => s.sendPtyInput);
+  const sendPtyBinary = useAnnexClientStore((s) => s.sendPtyBinary);
   const sendClipboardImage = useAnnexClientStore((s) => s.sendClipboardImage);
   const requestPtyBufferSnapshot = useAnnexClientStore((s) => s.requestPtyBufferSnapshot);
   // A remote PTY may be ConPTY on a Windows satellite (#2352).
@@ -105,6 +106,8 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
   // if the store ever returns a new function reference during state updates.
   const sendPtyInputRef = useRef(sendPtyInput);
   sendPtyInputRef.current = sendPtyInput;
+  const sendPtyBinaryRef = useRef(sendPtyBinary);
+  sendPtyBinaryRef.current = sendPtyBinary;
   const requestPtyBufferSnapshotRef = useRef(requestPtyBufferSnapshot);
   requestPtyBufferSnapshotRef.current = requestPtyBufferSnapshot;
 
@@ -292,14 +295,13 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
     });
 
     // Legacy (X10/normal) mouse reports arrive via onBinary, not onData.  The
-    // string is binary (one char per byte), so the local path sends it over a
-    // byte-preserving channel.  The remote input channel is text (UTF-8), so
-    // only reports that are pure ASCII can be forwarded without corruption.
+    // string is binary (one char per byte), so both paths send it over a
+    // byte-preserving channel.
     const binaryDisposable = term.onBinary((data) => {
       if (!isRemote) {
         window.clubhouse.pty.writeBinary(agentId, data);
-      } else if (remoteParts && isAsciiBinary(data)) {
-        sendPtyInputRef.current(remoteParts.satelliteId, remoteParts.agentId, data);
+      } else if (remoteParts) {
+        sendPtyBinaryRef.current(remoteParts.satelliteId, remoteParts.agentId, data);
       }
     });
 

@@ -69,6 +69,9 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.SCAN),
   ptyInput: (satelliteId: string, agentId: string, data: string) =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_INPUT, satelliteId, agentId, data),
+  /** Binary input (one byte per character, e.g. xterm `onBinary`), byte-for-byte. */
+  ptyInputBinary: (satelliteId: string, agentId: string, data: string) =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_INPUT_BINARY, satelliteId, agentId, data),
   ptyResize: (satelliteId: string, agentId: string, cols: number, rows: number) =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_RESIZE, satelliteId, agentId, cols, rows),
   agentSpawn: (satelliteId: string, params: unknown) =>

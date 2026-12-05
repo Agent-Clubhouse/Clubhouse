@@ -8200,8 +8200,13 @@ function handleWsMessage(ws: WebSocket, data: string): void {
   switch (type) {
     case 'pty:input': {
       const agentId = payload.agentId as string;
-      const inputData = payload.data as string;
+      // `binary` is one byte per character (xterm's onBinary, e.g. legacy mouse reports). It stands in for
+      // `data`, so a desktop that doesn't know it ignores the message instead of UTF-8 encoding the bytes (#4669).
+      const binary = payload.data === undefined && payload.binary !== undefined;
+      const inputData = (binary ? payload.binary : payload.data) as string;
       if (!agentId || typeof inputData !== 'string') break;
+      // eslint-disable-next-line no-control-regex
+      if (binary && !/^[\x00-\xff]*$/.test(inputData)) break;
       if (inputData.length > MAX_PTY_INPUT_SIZE) {
         sendPtyError(ws, 'pty:input', 'pty:input data exceeds 64KB limit', { agentId });
         break;
@@ -8210,7 +8215,8 @@ function handleWsMessage(ws: WebSocket, data: string): void {
         sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
         break;
       }
-      ptyManager.write(agentId, inputData);
+      if (binary) ptyManager.writeBinary(agentId, inputData);
+      else ptyManager.write(agentId, inputData);
       break;
     }
 

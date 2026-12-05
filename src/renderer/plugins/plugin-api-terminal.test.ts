@@ -210,6 +210,16 @@ describe('plugin-api-terminal', () => {
       );
     });
 
+    it('writeBinary() hands the bytes to the satellite unconverted', () => {
+      window.clubhouse.annexClient.ptyInputBinary = vi.fn(async () => {});
+      window.clubhouse.pty.writeBinary = vi.fn();
+      const report = `\x1b[M ${String.fromCharCode(0xe8)}!`;
+      createRemoteTerminalIO(SAT_ID).writeBinary!('session-1', report);
+      expect(window.clubhouse.annexClient.ptyInputBinary).toHaveBeenCalledWith(SAT_ID, 'session-1', report);
+      expect(window.clubhouse.annexClient.ptyInput).not.toHaveBeenCalled();
+      expect(window.clubhouse.pty.writeBinary).not.toHaveBeenCalled();
+    });
+
     it('write() does not call local pty.write', () => {
       const io = createRemoteTerminalIO(SAT_ID);
       io.write('session-1', 'hello');

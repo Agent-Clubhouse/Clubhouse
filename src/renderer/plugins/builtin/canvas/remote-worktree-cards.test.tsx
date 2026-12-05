@@ -8,7 +8,8 @@ import { TerminalCanvasWidget } from '../terminal/TerminalCanvasWidget';
 import { FileViewerCanvasWidget } from '../files/FileViewerCanvasWidget';
 import { openableWorktrees } from './remote-worktrees';
 
-vi.mock('../../../features/terminal/ShellTerminal', () => ({ ShellTerminal: () => <div data-testid="shell" /> }));
+const shellIo = vi.hoisted(() => ({ current: undefined as { writeBinary?(sessionId: string, data: string): void } | undefined }));
+vi.mock('../../../features/terminal/ShellTerminal', () => ({ ShellTerminal: ({ io }: { io?: typeof shellIo.current }) => { shellIo.current = io; return <div data-testid="shell" />; } }));
 vi.mock('./ReadOnlyMonacoEditor', () => ({ ReadOnlyMonacoEditor: ({ value }: { value: string }) => <div data-testid="editor">{value}</div> }));
 vi.mock('./ResizableSidebar', () => ({ ResizableSidebar: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
 
@@ -64,6 +65,17 @@ describe('canvas cards of a remote project’s worktrees (#4669)', () => {
     const spawn = terminal('/host/loose');
     await waitFor(() => expect(useToastStore.getState().toasts[0]?.message).toContain('open that worktree'));
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('sends a remote card’s binary input to the host unconverted', async () => {
+    const send = vi.fn().mockResolvedValue(undefined);
+    window.clubhouse.annexClient.ptyInputBinary = send as never;
+    const spawn = terminal('/host/wt');
+    await waitFor(() => expect(spawn).toHaveBeenCalled());
+    await screen.findByTestId('shell');
+    const report = `\x1b[M ${String.fromCharCode(0xe8)}!`;
+    shellIo.current!.writeBinary!('canvas-widget-terminal:t', report);
+    expect(send).toHaveBeenCalledWith('sat', 'canvas-widget-terminal:t', report);
   });
 
   const viewer = (metadata: Record<string, unknown>, onUpdateMetadata = vi.fn()) => {

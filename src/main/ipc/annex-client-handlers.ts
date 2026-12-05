@@ -168,6 +168,17 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  // Proxy IPC: send binary PTY input (one byte per character) to a satellite
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_INPUT_BINARY, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg()],
+    (_event, satelliteId, agentId, data) => {
+      // ASCII is the same bytes as text, which every host takes. Anything else goes as `binary`.
+      // eslint-disable-next-line no-control-regex
+      const payload = /^[\x00-\x7f]*$/.test(data) ? { agentId, data } : { agentId, binary: data };
+      return annexClient.sendToSatellite(satelliteId, { type: 'pty:input', payload });
+    },
+  ));
+
   // Proxy IPC: resize PTY on a satellite's agent
   ipcMain.handle(IPC.ANNEX_CLIENT.PTY_RESIZE, withValidatedArgs(
     [stringArg(), stringArg(), numberArg(), numberArg()],

@@ -461,6 +461,7 @@ export function createBridgeMock() {
       retry: asyncNoop,
       scan: asyncNoop,
       ptyInput: asyncNoop,
+      ptyInputBinary: asyncNoop,
       clipboardImage: asyncNoop,
       ptyResize: asyncNoop,
       agentSpawn: asyncNoop,

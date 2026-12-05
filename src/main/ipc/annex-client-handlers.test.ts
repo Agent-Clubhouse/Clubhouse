@@ -739,6 +739,15 @@ describe('annex-client-handlers', () => {
     });
   });
 
+  it('PTY_INPUT_BINARY sends bytes above ASCII unconverted, and ASCII as the text every host takes', () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.PTY_INPUT_BINARY)!;
+    const report = `\x1b[M ${String.fromCharCode(0xe8)}!`;
+    handler({}, 'sat-123', 'agent-1', report);
+    expect(annexClient.sendToSatellite).toHaveBeenLastCalledWith('sat-123', { type: 'pty:input', payload: { agentId: 'agent-1', binary: report } });
+    handler({}, 'sat-123', 'agent-1', '\x1b[M !!');
+    expect(annexClient.sendToSatellite).toHaveBeenLastCalledWith('sat-123', { type: 'pty:input', payload: { agentId: 'agent-1', data: '\x1b[M !!' } });
+  });
+
   it('PTY_GET_BUFFER delegates to annexClient.requestPtyBuffer', async () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.PTY_GET_BUFFER)!;
     await handler({}, 'sat-123', 'agent-1');

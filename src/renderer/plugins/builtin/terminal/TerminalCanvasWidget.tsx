@@ -38,6 +38,11 @@ function createRemoteTerminalIO(satelliteIdRef: React.RefObject<string | null>, 
         annex.ptyInput(satelliteIdRef.current, sessionId, data);
       }
     },
+    writeBinary(sessionId: string, data: string) {
+      if (satelliteIdRef.current) {
+        void useAnnexClientStore.getState().sendPtyBinary(satelliteIdRef.current, sessionId, data);
+      }
+    },
     resize(sessionId: string, cols: number, rows: number) {
       if (satelliteIdRef.current) {
         annex.ptyResize(satelliteIdRef.current, sessionId, cols, rows);

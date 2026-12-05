@@ -569,6 +569,7 @@ export const IPC = {
     PAIR_WITH_ENDPOINT: 'annex-client:pair-with-endpoint',
     DISCOVERED_CHANGED: 'annex-client:discovered-changed',
     PTY_INPUT: 'annex-client:pty-input',
+    PTY_INPUT_BINARY: 'annex-client:pty-input-binary',
     PTY_RESIZE: 'annex-client:pty-resize',
     AGENT_SPAWN: 'annex-client:agent-spawn',
     AGENT_KILL: 'annex-client:agent-kill',

@@ -81,7 +81,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   // PTY
   "pty:spawn-shell": { kind: 'remote', equivalent: { socket: 'pty:spawn-shell' }, reason: 'A paired desktop opens a shell in the host project or agent folder over the mutual-TLS socket.' },
   "pty:write": { kind: 'remote', equivalent: { socket: 'pty:input' }, reason: 'Terminal text input goes to the host terminal over the mutual-TLS socket.' },
-  "pty:write-binary": { kind: 'legacy-unclassified', reason: 'The remote input message carries text, so a remote terminal drops binary mouse reports that are not plain ASCII. Tracked in #4669.' },
+  "pty:write-binary": { kind: 'remote', equivalent: { socket: 'pty:input' }, reason: 'Binary terminal input goes on the same mutual-TLS socket message; bytes above ASCII travel one per character in its binary field and are written unconverted.' },
   "pty:resize": { kind: 'remote', equivalent: { socket: 'pty:resize' }, reason: 'Resizes the host terminal over the mutual-TLS socket.' },
   "pty:kill": { kind: 'remote', equivalent: { socket: 'pty:close' }, reason: 'Closes a host shell over the mutual-TLS socket. Agent terminals are stopped with the agent.stop command.' },
   "pty:get-buffer": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/agents/agent/buffer' } }, reason: 'Terminal output for replay is served from the host terminal with its sequence and size. No size history (#2381).' },
@@ -508,6 +508,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:pair-with-endpoint": {"kind":"host-only","reason":"Pairs this controller with the human selected endpoint and certificate."},
   "annex-client:discovered-changed": {"kind":"host-only","reason":"Main-to-window notification of this controller\u2019s satellite/discovery state; not a host request."},
   "annex-client:pty-input": {"kind": "remote", "equivalent": {"socket": "pty:input"}, "reason": "annex-client-handlers forwards to pty:input handled by handleWsMessage on the selected host."},
+  "annex-client:pty-input-binary": {"kind": "remote", "equivalent": {"socket": "pty:input"}, "reason": "annex-client-handlers forwards binary input to pty:input handled by handleWsMessage on the selected host."},
   "annex-client:pty-resize": {"kind": "remote", "equivalent": {"socket": "pty:resize"}, "reason": "annex-client-handlers forwards to pty:resize handled by handleWsMessage on the selected host."},
   "annex-client:agent-spawn": {"kind":"remote","equivalent":{"command":"agent.spawn"},"reason":"Controller IPC sends this lifecycle command and requires host confirmed completion."},
   "annex-client:agent-kill": {"kind":"remote","equivalent":{"command":"agent.stop"},"reason":"Controller IPC sends this lifecycle command and requires host confirmed completion."},
