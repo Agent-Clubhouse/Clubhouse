@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -99,7 +100,7 @@ afterEach(async () => {
   await updateAgentGrantChanges(caller, () => undefined);
   agentRegistry.untrack(caller);
   _resetGrantRequestsForTesting();
-  fs.rmSync(m.home, { recursive: true, force: true });
+  removeTestTempDirSync(m.home);
 });
 
 describe('management grants and catalog (#3617)', () => {

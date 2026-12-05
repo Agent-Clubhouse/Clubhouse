@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
@@ -23,7 +24,7 @@ describe('Codex hook directory cleanup', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     _resetForTesting();
-    await fsp.rm(cwd, { recursive: true, force: true });
+    await removeTestTempDir(cwd);
   });
 
   /** A hooks.json group as an older Clubhouse wrote it: env-read port, or the port baked in before #1727. */

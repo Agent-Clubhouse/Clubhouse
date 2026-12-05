@@ -1,4 +1,5 @@
 /** Real disposable catalogue files/atomic renames; no provider, live configuration or device effects. */
+import { removeTestTempDir } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
@@ -12,7 +13,7 @@ import { createAssetCatalogStore, type AssetCatalogStore, type AssetCatalogWrite
 let root: string, store: AssetCatalogStore;
 const input = { kind: 'block' as const, name: 'Original', payload: { content: 'Literal custom text' } };
 beforeEach(async () => { fixture.home = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'catalog-write-preconditions-'))); root = path.join(fixture.home, 'catalog'); store = createAssetCatalogStore({ dir: root }); });
-afterEach(async () => { await fsp.rm(fixture.home, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(fixture.home); });
 it('checks before the first native effect and refuses a retired creation without creating a directory', async () => {
   const effect = vi.fn(), committed = vi.fn();
   await expect(store.createAsset(input, undefined, { check: () => { throw new Error('retired'); }, effect, committed })).rejects.toThrow('retired');

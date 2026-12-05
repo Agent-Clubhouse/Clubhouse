@@ -6,6 +6,7 @@
  * Kept separate from auto-update-download.test.ts, which mocks `http`.
  */
 
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as http from 'http';
 import * as fs from 'fs';
@@ -42,7 +43,7 @@ describe('downloadFile — interrupted downloads (real server)', () => {
   afterEach(async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await fsp.rm(tmpDir, { recursive: true, force: true });
+    await removeTestTempDir(tmpDir);
   });
 
   it('rejects and removes the partial file when the server closes mid-body (Content-Length set)', async () => {

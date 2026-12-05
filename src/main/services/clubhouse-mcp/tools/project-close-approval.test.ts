@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -25,7 +26,7 @@ import { registerProjectCloseTools } from './project-close-tools';
 import { execFileSync } from 'node:child_process';
 
 afterEach(() => { _resetGrantRequestsForTesting(); agentRegistry.untrack('dispatcher-close-test'); _resetForTesting(); });
-afterAll(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+afterAll(() => removeTestTempDirSync(fixture.root));
 it('requires a new real human force approval after the preview changes', async () => {
   const repo = path.join(fixture.root, 'project'); fs.mkdirSync(repo);
   execFileSync('git', ['-C', repo, 'init'], { stdio: 'ignore' });

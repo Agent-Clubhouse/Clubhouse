@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -8,7 +9,7 @@ vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import { readStartupFile, readStartupIdentity } from './annex-startup-files';
 beforeEach(async () => { state.dir = await fs.mkdtemp(path.join(os.tmpdir(), 'startup-files-')); });
-afterEach(async () => { await fs.rm(state.dir, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(state.dir); });
 describe('read-only bounded startup files, disposable fixtures', () => {
   it('does not create or recover missing/torn files or read backup data', async () => {
     const file = path.join(state.dir, 'annex-identity.json');

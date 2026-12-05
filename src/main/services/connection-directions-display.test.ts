@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -9,7 +10,7 @@ const row = (extra: Record<string, unknown> = {}) => ({ from: { agentId: 'select
 const put = (directions: unknown, extra: Record<string, unknown> = {}) => fs.writeFile(path.join(root, 'connection-grants.json'), JSON.stringify({ version: 1, directions, ...extra }));
 const disk = async () => Object.fromEntries(await Promise.all((await fs.readdir(root)).sort().map(async (name) => { const f = path.join(root, name), s = await fs.stat(f); return [name, { bytes: (await fs.readFile(f)).toString('base64'), ino: s.ino, mtimeMs: s.mtimeMs }]; })));
 beforeEach(async () => { root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-direction-display-'))); vi.spyOn(app, 'getPath').mockReturnValue(root); });
-afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); await removeTestTempDir(root); });
 it.each(['missing', 'empty', 'broken', 'array', 'field', 'future', 'backup-only'])('distinguishes verifiedempty from unavailable %s without recovery or temp cleanup', async (kind) => {
   if (kind === 'empty') await put([]);
   if (kind === 'broken') await fs.writeFile(path.join(root, 'connection-grants.json'), '{broken');

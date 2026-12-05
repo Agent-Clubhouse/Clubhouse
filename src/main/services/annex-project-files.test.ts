@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -17,7 +18,7 @@ beforeEach(async () => {
   root = path.join(base, 'project'); await fs.mkdir(root);
   vi.mocked(projects.list).mockResolvedValue([{ id: 'p', name: 'fixture', path: root }]);
 });
-afterEach(async () => { await fs.rm(base, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(base); });
 describe('remote project files on temporary fixtures', () => {
   it.skipIf(process.platform === 'win32').each([['linux', 'final'], ['linux', 'ancestor'], ['win32', 'final'], ['win32', 'ancestor']])('preserves a %s save %s symlink spelling for native refusal after sandbox authorization', async (platform, kind) => {
     await fs.writeFile(path.join(root, 'real'), 'preserve');

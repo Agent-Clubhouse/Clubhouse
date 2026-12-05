@@ -2,6 +2,7 @@
  * Orchestrator connection tools (#2230): scoping, the per-project store, the
  * `orchestrator-connections` startup source, disconnect and helper disposal.
  */
+import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
@@ -248,7 +249,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   for (const id of ['durable_lead', 'durable_other']) agentRegistry.untrack(id);
-  fs.rmSync(root, { recursive: true, force: true });
+  removeTestTempDirSync(root);
 });
 
 describe('gating', () => {

@@ -1,4 +1,5 @@
 /** Real Windows proof. The package job sets a required flag, so missing functions fail collection. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs/promises';
 import { constants } from 'fs';
 import * as os from 'os';
@@ -32,7 +33,7 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
     api = native!; root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'large-save-native-'))); target = path.join(root, 'file.txt');
     await fs.writeFile(target, original); io = new WindowsStagedFileIO(api); saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io });
   });
-  afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+  afterEach(async () => { await removeTestTempDir(root); });
   it('creates and replaces an exclusive journal without masking the first native failure', async () => {
     const directory = path.join(root, 'journal'); await io.async.mkdir(directory, { mode: 0o700 });
     const primary = path.join(directory, `${randomUUID()}.json`), next = `${primary}.next`;

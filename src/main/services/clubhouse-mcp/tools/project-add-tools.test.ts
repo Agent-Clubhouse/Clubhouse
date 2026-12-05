@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../../test/temp-dir';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -67,7 +68,7 @@ beforeEach(() => {
 });
 
 afterAll(() => {
-  fs.rmSync(tmp.root, { recursive: true, force: true });
+  removeTestTempDirSync(tmp.root);
 });
 
 describe('add_project (#3239)', () => {

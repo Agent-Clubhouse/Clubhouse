@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -15,7 +16,7 @@ beforeEach(() => {
   vi.spyOn(app, 'getPath').mockReturnValue(root);
   resetAllSettingsStoresForTests();
 });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(root); });
 
 describe('passive selected idle evidence', () => {
   it.each([undefined, {}, { idleTimeoutMinutes: 30 }, { idleTimeoutMinutes: 0 }, { idleTimeoutMinutes: 45.5 }])('distinguishes defaults, saved defaults, Never and finite custom values: %j', raw => {

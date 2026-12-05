@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as http from 'http';
@@ -72,7 +73,7 @@ beforeEach(async () => {
 afterEach(async () => {
   unpublishCliEndpoint();
   await new Promise((resolve) => server.close(resolve));
-  await fsp.rm(mocks.baseDir, { recursive: true, force: true });
+  await removeTestTempDir(mocks.baseDir);
 });
 
 describe('endpoint file', () => {

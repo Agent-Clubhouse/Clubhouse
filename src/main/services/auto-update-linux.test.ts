@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
@@ -38,7 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   Object.defineProperty(process, 'platform', platform);
-  fs.rmSync(fixture.directory, { recursive: true, force: true });
+  removeTestTempDirSync(fixture.directory);
 });
 function ready() {
   _setStatusForTesting(readyStatus);

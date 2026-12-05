@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import * as path from 'path';
@@ -9,7 +10,7 @@ let root: string;
 const entry = (id: string, name = id) => ({ id, kind: 'block', name, source: { kind: 'user' }, owner: { kind: 'library' }, createdAt: '2026-11-19', headRevision: 1, revisions: [{ revision: 1, savedAt: '2026-11-19', contentHash: 'a'.repeat(64), projection: { kind: 'block', bytes: 10 } }] });
 const put = (assets: Record<string, unknown>, extra: Record<string, unknown> = {}) => fs.writeFileSync(path.join(root, 'catalog.json'), JSON.stringify({ version: ASSET_CATALOG_VERSION, assets, compositions: {}, runs: {}, ...extra }));
 beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-catalog-metadata-'))); });
-afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); removeTestTempDirSync(root); });
 it('reads only the bounded index and never opens or returns actual large revision payloads or unrelated metadata', async () => {
   put({ first: { ...entry('first'), PRIVATE_EXTRA: 'PRIVATE_ENTRY_METADATA' }, second: entry('second'), unrelated: { PRIVATE_OTHER: 'PRIVATE_OTHER_METADATA' } });
   fs.mkdirSync(path.join(root, 'revisions', 'first'), { recursive: true }); fs.writeFileSync(path.join(root, 'revisions', 'first', '1.json'), JSON.stringify({ payload: { content: 'PRIVATE_REVISION_PAYLOAD'.repeat(250000) } }));

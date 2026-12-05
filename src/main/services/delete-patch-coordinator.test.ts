@@ -1,4 +1,5 @@
 /** Actual disposable retention/ledger; lifecycle, source and metadata-write effects are inert main-owned ports. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -79,7 +80,7 @@ beforeEach(async () => {
     }),
   };
 });
-afterEach(async () => { await store.close(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await store.close(); await removeTestTempDir(root); });
 
 it('retains every dual output before the first inert effect and settles helper membership before root dispatch', async () => {
   const coordinator = await prepare(); expect(ports.run).not.toHaveBeenCalled(); expect(source.assertBeforeEffect).not.toHaveBeenCalled();

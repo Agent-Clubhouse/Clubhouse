@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -11,7 +12,7 @@ vi.mock('electron', async () => {
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 afterEach(() => {
-  fs.rmSync(fixture.home, { recursive: true, force: true });
+  removeTestTempDirSync(fixture.home);
   vi.resetModules();
 });
 

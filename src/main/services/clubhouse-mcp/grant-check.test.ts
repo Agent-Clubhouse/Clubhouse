@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -48,7 +49,7 @@ beforeEach(() => {
   userData.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grant-check-'));
 });
 afterEach(() => {
-  fs.rmSync(userData.dir, { recursive: true, force: true });
+  removeTestTempDirSync(userData.dir);
   userData.dir = '';
 });
 

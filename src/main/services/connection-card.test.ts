@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -35,7 +36,7 @@ import { localToolsFromAllow } from '../../shared/connection-grants';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
 beforeEach(() => { state.quick = false; state.onAuth = undefined; state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'connection-card-')); resetAllSettingsStoresForTests(); });
-afterEach(() => { fs.rmSync(state.base, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(state.base); });
 
 it('remembers authenticated remote agents offline, and restores card connections and group membership', async () => {
   await rememberConnectionSnapshot(state.machine, { projects: [{ id: 'remote', name: 'Remote project' }], agents: { remote: [{ id: 'c', name: 'Gamma', kind: 'durable' }] }, dispatcher: { agent: { id: 'rd', name: 'Remote dispatcher' } } });
