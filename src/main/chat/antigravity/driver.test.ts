@@ -136,6 +136,24 @@ describe('capabilities', () => {
     });
   });
 
+  it('opts into the legacy catalogue and confirms an offered selection by reload, preserving the access mode', async () => {
+    const { session, drafts, agent } = await open({
+      initialize: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+      legacyModels: { currentModelId: 'legacy-a', availableModels: [{ modelId: 'legacy-a', name: 'Legacy A' }, { modelId: 'legacy-b', name: 'Legacy B' }] },
+    }, { model: 'legacy-b' });
+    await vi.waitFor(() => expect(drafts.some((d) => d.type === 'session_info')).toBe(true));
+    expect(session.capabilities.modelSwitch).toBe('per_turn');
+    expect(drafts.find((d) => d.type === 'session_info')?.data).toMatchObject({
+      model: 'legacy-b', models: [{ id: 'legacy-a', label: 'Legacy A' }, { id: 'legacy-b', label: 'Legacy B' }],
+    });
+    expect(agent.sentRequests('session/set_model')).toEqual([{ sessionId: session.nativeSessionId, modelId: 'legacy-b' }]);
+    expect(agent.sentRequests('session/load')).toHaveLength(1);
+    await expect(session.setModel('model-a')).rejects.toThrow(/not available/);
+    expect(agent.promptsWritten).toBe(0);
+    expect(agent.connections).toBe(1);
+    await session.close();
+  });
+
   it('a saved model the account is not offered refuses the start, naming it, with no switch to the default', async () => {
     const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
     const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: () => agent.connector });

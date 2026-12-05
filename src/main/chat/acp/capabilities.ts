@@ -12,6 +12,7 @@
  * mean the agent lacks it (session/cancel, for one, has no advertise bit).
  */
 
+import type { LegacyModelFacts } from './legacy-models';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
 import type { AuthMethod, Implementation, InitializeResponse, SessionConfigOption, SessionModeState } from './protocol';
 
@@ -116,6 +117,8 @@ const PERMISSION_LEVEL_ORDER: readonly PermissionLevel[] = ['plan', 'ask', 'auto
 /** Observed in this session's setup responses and updates. */
 export interface AcpSessionFacts {
   configOptions: readonly SessionConfigOption[];
+  /** Valid older model state, only consumed by explicitly opted-in providers. */
+  legacyModels?: LegacyModelFacts;
   /** An `available_commands_update` arrived with at least one command. */
   commands: boolean;
   /** A `usage_update` arrived. */
@@ -177,7 +180,7 @@ export function acpChatCapabilities(
     limits: false,
     images: n.prompt.image,
     slashCommands: facts.commands,
-    modelSwitch: selectOption(facts.configOptions, 'model') ? 'live' : 'none',
+    modelSwitch: facts.legacyModels ? (n.loadSession && facts.legacyModels.availableModels.length ? 'per_turn' : 'none') : selectOption(facts.configOptions, 'model') ? 'live' : 'none',
     effortSwitch: selectOption(facts.configOptions, 'thought_level') ? 'live' : 'none',
     // Permission levels map onto provider-specific modes (the launch spec's
     // policy); only modes this session offers count.

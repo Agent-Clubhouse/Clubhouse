@@ -72,6 +72,7 @@ import {
   type SessionSetupResponse,
 } from './protocol';
 import { stdioConnector } from './stdio';
+import { ACP_LEGACY_SET_MODEL, legacyModelChoices, readLegacyModels } from './legacy-models';
 
 /** What differs between ACP agents. Everything else is protocol. */
 export interface AcpLaunchSpec {
@@ -100,6 +101,8 @@ export interface AcpLaunchSpec {
    * naming the model, so nothing runs on a model the person didn't choose.
    */
   unofferedModel?: 'refuse';
+  /** Older public models state/set_model; confirmation uses idle-only load readback. */
+  legacyModels?: boolean;
 }
 
 export interface AcpDriverDeps {
@@ -281,6 +284,11 @@ class AcpDriverSession implements ChatDriverSession {
   /** Drafts from this session's updates during setup, sent after the opening session_info. */
   private heldDrafts: ChatEventDraft[] = [];
   private setupDone = false;
+  private sessionSetup: SessionSetup | undefined;
+  private legacyModelChanging = false;
+  /** An unsettled setter may still apply; an unfinished load may replay. Keep both locked until close. */
+  private legacyReadbackAbandoned = false;
+  private legacyModelUnconfirmed = false;
   private modeUpdateSequence = 0;
   private lastModeUpdate: string | undefined;
   private modeAcknowledgment: { mode: string; resolve(): void; reject(error: Error): void } | undefined;
@@ -340,6 +348,7 @@ class AcpDriverSession implements ChatDriverSession {
       ...(opts.systemPrompt && n.systemPrompt && { systemPrompt: { mode: 'append', content: [{ type: 'text', text: opts.systemPrompt }] } }),
     };
 
+    this.sessionSetup = setup;
     try {
       await this.setUp(opts, setup, n);
     } catch (err) {
@@ -348,8 +357,8 @@ class AcpDriverSession implements ChatDriverSession {
     }
 
     this.capabilities = this.currentCapabilities();
-    const choices = configChoices(this.facts.configOptions);
-    const model = currentModel(this.facts.configOptions);
+    const choices = this.modelChoices();
+    const model = this.modelState();
     this.push({
       type: 'session_info',
       data: {
@@ -385,6 +394,7 @@ class AcpDriverSession implements ChatDriverSession {
       if (typeof setupResponse?.sessionId !== 'string') throw new Error('ACP session/new answered without a sessionId');
       this.sessionId = setupResponse.sessionId;
     }
+    if (this.spec.legacyModels) this.facts = { ...this.facts, legacyModels: readLegacyModels((setupResponse as { models?: unknown } | undefined)?.models) };
     if (Array.isArray(setupResponse?.configOptions)) this.facts = { ...this.facts, configOptions: setupResponse.configOptions };
     if (setupResponse?.modes && typeof setupResponse.modes === 'object') this.facts = { ...this.facts, modes: setupResponse.modes };
     // Updates that arrived before the session id was known: their state
@@ -470,7 +480,8 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   private currentCapabilities(): ChatCapabilities {
-    return acpChatCapabilities(this.negotiated!, this.facts, this.claims, { policy: this.spec.levels, launched: this.level });
+    const caps = acpChatCapabilities(this.negotiated!, this.facts, this.claims, { policy: this.spec.levels, launched: this.level });
+    return this.legacyReadbackAbandoned ? { ...caps, modelSwitch: 'none', effortSwitch: 'none', liveLevels: [] } : caps;
   }
 
   private async reopen(sessionId: string, setup: SessionSetup, n: AcpNegotiated): Promise<SessionSetupResponse> {
@@ -499,6 +510,11 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   private async applyRequestedModel(opts: ChatDriverStartOptions): Promise<void> {
+    if (this.facts.legacyModels) {
+      if (opts.model) await this.setModel(opts.model).catch((err: Error) => { throw new AcpModelUnavailableError(opts.model!, err.message); });
+      if (opts.effort) await this.setConfig('thought_level', opts.effort).catch((err: Error) => this.notApplied('effort', opts.effort!, err));
+      return;
+    }
     if (opts.model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')
       && !configChoices(this.facts.configOptions).models.some((m) => m.id === opts.model)) {
       throw new AcpModelUnavailableError(opts.model);
@@ -529,6 +545,8 @@ class AcpDriverSession implements ChatDriverSession {
 
   async send(content: ChatContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
     if (this.conn.ended || this.closing || !this.sessionId || !this.negotiated) throw new Error('The ACP session is not open');
+    this.assertModelReady();
+    if (this.legacyModelUnconfirmed) throw new Error('The current model is unconfirmed. Select an advertised model before sending.');
     const running = this.turn;
     if (running && !(this.claims.steer && delivery === 'steer')) {
       // Without the steer claim the stable schema has no way in; queue: 'client' means the runtime holds it.
@@ -639,6 +657,7 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   async setLevel(level: PermissionLevel): Promise<void> {
+    this.assertModelReady();
     if (!this.spec.levels) throw new Error(`This ACP agent has no live permission levels (asked for ${level})`);
     if (!this.capabilities.liveLevels.includes(level)) {
       throw new Error(`This ACP agent can't switch to the ${PERMISSION_LEVEL_LABELS[level]} level without a restart`);
@@ -649,6 +668,17 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   async setModel(modelId: string, effort?: string | null): Promise<void> {
+    if (this.facts.legacyModels) {
+      this.assertModelReady();
+      if (effort === null) throw new Error("This agent can't return effort to its default");
+      if (!this.facts.legacyModels.availableModels.some((model) => model.modelId === modelId)) throw new AcpModelUnavailableError(modelId);
+      if (this.facts.legacyModels.currentModelId !== modelId || this.legacyModelUnconfirmed) {
+        await this.setLegacyModel(modelId);
+      }
+      // A same-model effort change keeps the existing config path, including during a turn.
+      if (effort) await this.setConfig('thought_level', effort);
+      return;
+    }
     // ACP config options have no "unset", so there is no provider default to return to.
     if (effort === null) throw new Error("This agent can't return effort to its default");
     // Callers pass the current model with an effort-only change (the UI and Annex do).
@@ -661,11 +691,91 @@ class AcpDriverSession implements ChatDriverSession {
 
   /** Effort alone, for a session with a thought_level option and no model choice (gate 3). */
   async setEffort(effort: string | null): Promise<void> {
+    this.assertModelReady();
     if (effort === null) throw new Error("This agent can't return effort to its default");
     const option = selectOption(this.facts.configOptions, 'thought_level');
     if (!option) throw new Error('This agent offers no effort choice');
     if (!flatValues(option).includes(effort)) throw new Error(`This agent doesn't offer effort "${effort}"`);
     if (option.currentValue !== effort) await this.setConfig('thought_level', effort);
+  }
+
+  private modelChoices(): ReturnType<typeof configChoices> {
+    const choices = configChoices(this.facts.configOptions);
+    return this.facts.legacyModels ? { ...choices, models: legacyModelChoices(this.facts.legacyModels) } : choices;
+  }
+
+  private modelState(): ReturnType<typeof currentModel> {
+    const state = currentModel(this.facts.configOptions);
+    if (!this.facts.legacyModels) return state;
+    // The config option can be an unrelated alias (observed on agy 1.5.25).
+    return { ...state, modelId: this.facts.legacyModels.currentModelId ?? undefined };
+  }
+
+  private assertModelReady(): void {
+    if (this.legacyReadbackAbandoned) throw new Error('Model confirmation did not finish. Stop and reopen the chat before continuing.');
+    if (this.legacyModelChanging) throw new Error('Wait for legacy model confirmation before continuing.');
+  }
+
+  private publishModelState(): void {
+    if (!this.setupDone) return;
+    const state = this.modelState();
+    const choices = this.modelChoices();
+    this.push({ type: 'session_info', data: { model: state.modelId ?? null, models: choices.models, efforts: choices.efforts, effort: state.effort ?? null } });
+  }
+
+  private async setLegacyModel(modelId: string): Promise<void> {
+    if (this.turn) throw new Error('Legacy models can only change while the session is idle; nothing was queued.');
+    if (!this.negotiated?.loadSession || !this.sessionId || !this.sessionSetup) throw new Error('This agent cannot confirm legacy model selection through session/load.');
+    this.legacyModelChanging = true;
+    this.legacyModelUnconfirmed = true;
+    let loadStarted = false;
+    let loadFinished = false;
+    let stateReported = false;
+    try {
+      await this.conn.request(ACP_LEGACY_SET_MODEL, { sessionId: this.sessionId, modelId }, { timeoutMs: this.timeouts.requestMs });
+      // An empty setter answer is not evidence of the effective model. No turn,
+      // prompt or client operation can start while the load replays its history.
+      loadStarted = true;
+      const response = await this.conn.request<SessionSetupResponse & { models?: unknown }>(
+        ACP_AGENT_METHODS.sessionLoad, { sessionId: this.sessionId, ...this.sessionSetup },
+        { timeoutMs: Math.min(this.timeouts.requestMs, this.timeouts.loadMs) },
+      );
+      loadFinished = true;
+      const models = readLegacyModels(response?.models);
+      const expectedMode = this.level && this.spec.levels && (this.spec.levels.startMode?.(this.level) ?? this.spec.levels.mode(this.level));
+      const observedMode = modeChoice(Array.isArray(response?.configOptions) ? response.configOptions : [], response?.modes ?? undefined);
+      this.facts = { ...this.facts, ...(models && { legacyModels: models }),
+        ...(Array.isArray(response?.configOptions) && { configOptions: response.configOptions }),
+        ...(response?.modes && { modes: response.modes }),
+      };
+      stateReported = models !== undefined;
+      this.legacyModelUnconfirmed = !stateReported;
+      if (expectedMode !== undefined && observedMode?.current !== expectedMode) {
+        this.legacyReadbackAbandoned = true;
+        if (!models && this.facts.legacyModels) this.facts = { ...this.facts, legacyModels: { ...this.facts.legacyModels, currentModelId: null } };
+        this.publishModelState();
+        const failure = new Error('Model reload did not confirm the requested access mode; this chat session was stopped.');
+        this.push({ type: 'error', data: { code: 'protocol_error', message: failure.message, fatal: true } });
+        await this.abort();
+        throw failure;
+      }
+      if (!models) throw new Error('Model reload readback did not report the current legacy model.');
+      if (models.currentModelId !== modelId) throw new Error('Model reload readback did not confirm the requested model.');
+    } catch (error) {
+      // Withdrawing a timed-out setter does not fence off a later application.
+      // A timed-out load can also send late history. Keep suppression and refuse
+      // further selections/prompts until the person explicitly stops and reopens.
+      if (error instanceof AcpRequestTimeoutError || (loadStarted && !loadFinished)) this.legacyReadbackAbandoned = true;
+      if (!stateReported && this.facts.legacyModels) {
+        this.facts = { ...this.facts, legacyModels: { ...this.facts.legacyModels, currentModelId: null } };
+        this.legacyModelUnconfirmed = true;
+      }
+      throw error;
+    } finally {
+      this.legacyModelChanging = false;
+      this.updateFacts({});
+      this.publishModelState();
+    }
   }
 
   /** ACP v1 has no compaction method. */
@@ -709,6 +819,7 @@ class AcpDriverSession implements ChatDriverSession {
     if (method === ACP_CLIENT_METHODS.sessionUpdate) {
       const note = params as SessionNotification | null;
       if (!note || typeof note.sessionId !== 'string') return;
+      if ((this.legacyModelChanging || this.legacyReadbackAbandoned) && note.sessionId === this.sessionId) return;
       if (!this.setupDone) {
         if (this.replay?.sessionId === note.sessionId) {
           this.replay.firstReplyMs ??= Date.now() - this.replay.started;
@@ -733,6 +844,9 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   private async handleRequest(method: string, params: unknown, signal: AbortSignal): Promise<unknown> {
+    if (this.legacyModelChanging || this.legacyReadbackAbandoned) {
+      throw new RpcError(ACP_ERROR_CODES.invalidRequest, 'Client operations are unavailable during legacy model confirmation');
+    }
     switch (method) {
       case ACP_CLIENT_METHODS.sessionRequestPermission:
         return this.requestPermission(params as RequestPermissionRequest, signal);
@@ -855,12 +969,12 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   private applyConfig(options: SessionConfigOption[]): void {
-    const before = currentModel(this.facts.configOptions);
-    const beforeChoices = JSON.stringify(configChoices(this.facts.configOptions));
+    const before = this.modelState();
+    const beforeChoices = JSON.stringify(this.modelChoices());
     this.updateFacts({ configOptions: options });
     if (!this.setupDone) return;
-    const after = currentModel(options);
-    const choices = configChoices(options);
+    const after = this.modelState();
+    const choices = this.modelChoices();
     if (JSON.stringify(choices) !== beforeChoices) this.push({ type: 'session_info', data: { models: choices.models, efforts: choices.efforts } });
     if (after.modelId && (after.modelId !== before.modelId || after.effort !== before.effort)) {
       this.push({ type: 'model_changed', data: { modelId: after.modelId, ...(after.effort && { effort: after.effort }) } });
@@ -882,6 +996,10 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   private handleEnd(end: AcpTransportEnd): void {
+    if (this.legacyModelChanging && this.legacyModelUnconfirmed && this.facts.legacyModels) {
+      this.facts = { ...this.facts, legacyModels: { ...this.facts.legacyModels, currentModelId: null } };
+      this.publishModelState();
+    }
     this.modeAcknowledgment?.reject(new AcpDisconnectedError(end));
     if (!this.closing) {
       const how = end.error ? `: ${end.error.message}` : end.code !== null ? ` with code ${end.code}` : end.signal ? ` on ${end.signal}` : '';

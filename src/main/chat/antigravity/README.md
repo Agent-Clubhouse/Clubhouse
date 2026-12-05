@@ -38,12 +38,27 @@ upstream), `--add-dir` (no start option carries extra folders yet), and
   under three answer orders (both end together, the first ends as the steer
   joins, the steer is refused).
 
-Everything else comes from the session: models and thinking levels exactly as
-its config options offer them, images and embedded resources per
+Everything else comes from the session: models from its valid legacy catalogue when present (otherwise config options),
+and thinking levels exactly as its config options offer them, images and embedded resources per
 `promptCapabilities`, slash commands, context usage once `usage_update`
 arrives, and resume (`session/resume`, else `session/load`). `login` stays
 `terminal`, `systemPrompt` false (instructions go through `AGENTS.md`), and
 `subagents` `none`.
+
+## Legacy model selection
+
+When agy offers its older `models` catalogue, Clubhouse shows those exact model
+IDs and the reported current model. The separate config-model alias is not used
+to guess a default. A changed legacy selection is allowed only while idle and
+is confirmed by **reload readback**: `session/set_model`, then public
+`session/load`, whose `models.currentModelId` must equal the requested offered ID.
+The reload's conversation updates are suppressed. Missing, wrong, late or timed-out
+readback refuses the selection and reports the actual current model or unknown;
+an unsettled setter or unfinished reload requires an explicit stop and reopen.
+A timed-out setter can still apply later, so further selections and prompts
+remain refused even after a late response. There is no automatic
+retry or process restart. Other providers and modern-only sessions retain their
+existing pickers. Same-model effort-only changes keep their config-option path.
 
 ## Levels
 
