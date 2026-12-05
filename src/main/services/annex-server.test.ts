@@ -15981,6 +15981,13 @@ describe('annex-server', () => {
         expect(await ask('GET', route('head-sha'))).toMatchObject({ status: 200, body: { sha: start } });
       });
 
+      it('lists the project’s worktrees with the agent that owns the folder', async () => {
+        const { ask } = await link();
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'owner', worktreePath: folder }] as any);
+        expect(await ask('GET', route('list-worktrees')))
+          .toMatchObject({ status: 200, body: [{ path: expect.any(String), agentId: 'owner', agentRoot: folder }] });
+      });
+
       it('refuses a bad commit, a path outside, an unknown project and an unregistered folder', async () => {
         const { ask } = await link();
         const numstat = vi.spyOn(gitService, 'getDiffNumstat');
@@ -15992,7 +15999,7 @@ describe('annex-server', () => {
           expect(await ask('GET', route(rest)), rest).toMatchObject({ status: 404, body: { error: 'commit_not_found' } });
         }
         expect(await ask('GET', route(`diff?file=..%2Fsecret&base=${start}`))).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
-        for (const rest of [`diff?file=a.txt&base=${start}`, 'diff-numstat', 'head-sha']) {
+        for (const rest of [`diff?file=a.txt&base=${start}`, 'diff-numstat', 'head-sha', 'list-worktrees']) {
           expect(await ask('GET', `/api/v1/projects/nope/git/${rest}`), rest).toMatchObject({ status: 404, body: { error: 'project_not_found' } });
           expect(await ask('GET', `/api/v1/projects/__dispatcher__/git/${rest}`), rest).toMatchObject({ status: 409, body: { error: 'not_git_repo' } });
           const stale = `${rest}${rest.includes('?') ? '&' : '?'}agentId=nobody&expectedWorktreePath=%2Ftmp`;

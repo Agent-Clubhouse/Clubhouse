@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { removeTestTempDir } from '../../../test/temp-dir';
 import { resolveCommitSha } from './git-service';
-import { readDiffSinceCommit, readHeadSha, readNumstat } from './annex-git-read';
+import { readDiffSinceCommit, readHeadSha, readNumstat, readWorktrees } from './annex-git-read';
 
 describe('run reads for a paired controller (#4669)', () => {
   let root: string, repo: string, start: string, head: string, tagObject: string;
@@ -35,9 +35,13 @@ describe('run reads for a paired controller (#4669)', () => {
     git('branch', 'beef', start);
     await writeFile(join(repo, 'a.txt'), 'one\ntwo\nthree\n');
     await symlink(join(root, 'outside'), join(repo, 'linked'), 'junction');
+    git('worktree', 'add', '-q', '-b', 'agent', join(root, 'agent-tree'), start);
+    git('worktree', 'add', '-q', '-b', 'loose', join(root, 'loose-tree'), start);
+    await symlink(join(root, 'agent-tree'), join(root, 'agent-alias'), 'junction');
   }, 60_000);
   afterAll(async () => {
     await rm(join(repo, 'linked'), { force: true, recursive: true });
+    await rm(join(root, 'agent-alias'), { force: true, recursive: true });
     await removeTestTempDir(root);
   });
 
@@ -91,5 +95,19 @@ describe('run reads for a paired controller (#4669)', () => {
     expect((await readNumstat(repo, null)).body).toEqual(expect.arrayContaining([{ path: 'a.txt', added: 1, removed: 0, binary: false }]));
     expect(await readHeadSha(repo)).toEqual({ status: 200, body: { sha: head } });
     expect(await readHeadSha(join(root, 'outside'))).toEqual({ status: 200, body: { sha: null } });
+  });
+
+  it('lists worktrees, naming the agent that owns one, in the spelling it registered', async () => {
+    const alias = join(root, 'agent-alias');
+    const reply = await readWorktrees(repo, [
+      { id: 'plain' }, { id: 'missing', worktreePath: join(root, 'nope') },
+      { id: 'owner', worktreePath: alias }, { id: 'second', worktreePath: join(root, 'agent-tree') },
+    ]);
+    const entries = reply.body as Array<{ label: string; branch: string; agentId?: string; agentRoot?: string }>;
+    expect(reply.status).toBe(200);
+    expect(entries.map((e) => [e.label, e.agentId, e.agentRoot])).toEqual(expect.arrayContaining([
+      ['repo', undefined, undefined], ['agent-tree', 'owner', alias], ['loose-tree', undefined, undefined],
+    ]));
+    expect(entries).toHaveLength(3);
   });
 });

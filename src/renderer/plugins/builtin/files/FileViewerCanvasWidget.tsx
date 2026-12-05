@@ -11,6 +11,8 @@ import { PreviewBody } from '../../../features/agents/chat/rich/FileChips';
 import { absoluteViewPath, isFileScopeDenied } from '../../../utils/file-preview';
 import type { CanvasWidgetComponentProps, PluginAPI } from '../../../../shared/plugin-types';
 import type { GitWorktreeEntry, FileNode } from '../../../../shared/types';
+import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
+import { findRemoteWorktree, listRemoteWorktrees, openableWorktrees } from '../canvas/remote-worktrees';
 import { useEditorSettingsStore } from '../../../../renderer/stores/editorSettingsStore';
 import { CanvasFileTree } from '../canvas/CanvasFileTree';
 import { ReadOnlyMonacoEditor } from '../canvas/ReadOnlyMonacoEditor';
@@ -64,18 +66,50 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
   const filePath = metadata.filePath as string | undefined;
 
   const remote = useRemoteProject(projectId);
-  const remoteFileApi = useMemo(() => remote.isRemote && remote.satelliteId && remote.originalProjectId ? remoteFiles(remote.satelliteId, remote.originalProjectId) : undefined, [remote.isRemote, remote.satelliteId, remote.originalProjectId]);
 
   const activeProject = useMemo(
     () => projectId ? projects.find((p) => p.id === projectId) : null,
     [projects, projectId],
   );
 
+  // A remote project's worktrees come from its host; null until it has answered for this project.
+  const [remoteList, setRemoteList] = useState<{ projectId: string; entries: RemoteWorktreeEntry[] } | null>(null);
+  useEffect(() => {
+    if (!projectId || !remote.satelliteId || !remote.originalProjectId) return;
+    let cancelled = false;
+    listRemoteWorktrees(remote.satelliteId, remote.originalProjectId)
+      // telemetry-exempt: an offline or older host offers no worktree choice; the project root still opens.
+      .catch((): RemoteWorktreeEntry[] => [])
+      .then((entries) => { if (!cancelled) setRemoteList({ projectId, entries }); });
+    return () => { cancelled = true; };
+  }, [projectId, remote.satelliteId, remote.originalProjectId]);
+  const remoteWorktrees = remoteList && remoteList.projectId === projectId ? remoteList.entries : null;
+
+  // A host folder other than its project's, as chosen here or on the host's own card.
+  const remoteRoot = remote.isRemote && metadata.rootPath && metadata.rootPath !== activeProject?.path ? metadata.rootPath as string : undefined;
+  const remoteOwner = remoteRoot ? findRemoteWorktree(remoteWorktrees ?? [], remoteRoot) : undefined;
+  const remoteRootUnavailable = !!remoteRoot && !!remoteWorktrees && !remoteOwner;
+  const remoteFileApi = useMemo(() => {
+    if (!remote.satelliteId || !remote.originalProjectId) return undefined;
+    if (!remoteRoot) return remoteFiles(remote.satelliteId, remote.originalProjectId);
+    // Never read or save the project root in a worktree's place.
+    return remoteOwner ? remoteFiles(remote.satelliteId, remote.originalProjectId, remoteOwner.agentRoot, remoteOwner.agentId) : undefined;
+  }, [remote.satelliteId, remote.originalProjectId, remoteRoot, remoteOwner?.agentRoot, remoteOwner?.agentId]);
+
   // Root path: worktree path from metadata, falling back to project path
   const rootPath = (metadata.rootPath as string) || activeProject?.path || '';
-  const hasMultipleWorktrees = worktrees.length > 1;
+  const worktreeChoices = useMemo(() => {
+    if (!remote.isRemote) return worktrees.map((wt) => ({ value: wt.path, label: wt.isBare ? '/ (main)' : wt.label, branch: wt.branch }));
+    const root = remoteWorktrees?.find((wt) => wt.path === activeProject?.path);
+    return [
+      { value: activeProject?.path ?? '', label: '/ (main)', branch: root?.branch ?? '' },
+      ...openableWorktrees(remoteWorktrees ?? []).filter((wt) => wt.agentRoot !== activeProject?.path)
+        .map((wt) => ({ value: wt.agentRoot, label: wt.label, branch: wt.branch })),
+    ];
+  }, [remote.isRemote, worktrees, remoteWorktrees, activeProject?.path]);
+  const hasMultipleWorktrees = worktreeChoices.length > 1;
 
-  // Fetch git worktrees when project is selected (skip for remote)
+  // Fetch this computer's git worktrees when a local project is selected
   useEffect(() => {
     if (!activeProject?.path || remote.isRemote) {
       setWorktrees([]);
@@ -96,13 +130,13 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
   }, [api]);
 
   const fileKey = filePath && projectId
-    ? `${projectId}\u0000${remote.isRemote ? 'remote' : rootPath}\u0000${filePath}`
+    ? `${projectId}\u0000${remote.isRemote ? `remote\u0000${remoteRoot ?? ''}` : rootPath}\u0000${filePath}`
     : null;
   const currentFile = loadedFile && loadedFile.key === fileKey ? loadedFile : null;
   const fileContent = currentFile && !currentFile.error ? currentFile.content : null;
 
   useEffect(() => {
-    if (!filePath || !fileKey || (!activeProject && !remote.isRemote)) {
+    if (!filePath || !fileKey || (!activeProject && !remote.isRemote) || (remote.isRemote && !remoteFileApi)) {
       setLoadedFile(null);
       return;
     }
@@ -127,13 +161,18 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
         if (!cancelled) setLoadedFile({ key: fileKey, content: err instanceof Error ? err.message : 'Error reading file', error: true });
       });
     return () => { cancelled = true; };
-  }, [api, filePath, fileKey, activeProject, isAppMode, rootPath, remote]);
+  }, [api, filePath, fileKey, activeProject, isAppMode, rootPath, remote, remoteFileApi]);
 
   // Create remote file loader for CanvasFileTree
   const remoteFileLoader = useMemo(() => {
     if (!remote.isRemote || !remote.satelliteId || !remote.originalProjectId) return undefined;
     const { satelliteId, originalProjectId } = remote;
     return async (dirPath: string): Promise<FileNode[]> => {
+      if (remoteRoot) {
+        if (!remoteFileApi) return [];
+        const nodes = await remoteFileApi.readTree(dirPath || '.', { includeHidden: true, depth: 1 });
+        return nodes.map((node) => ({ name: node.name, path: dirPath ? `${dirPath}/${node.name}` : node.name, isDirectory: node.isDirectory }));
+      }
       const items = await api.annex.fileTree(
         satelliteId, originalProjectId, { path: dirPath || undefined },
       ) as Array<{ name: string; path: string; isDirectory: boolean }>;
@@ -143,7 +182,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
         isDirectory: item.isDirectory,
       }));
     };
-  }, [remote, api.annex]);
+  }, [remote, api.annex, remoteRoot, remoteFileApi]);
 
   const handleSelectProject = useCallback((pid: string) => {
     onUpdateMetadata({ projectId: pid, filePath: null, rootPath: null });
@@ -174,7 +213,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
       return;
     }
     setLoadedFile((prev) => (prev && prev.key === fileKey ? { key: fileKey, content } : prev));
-  }, [api, isAppMode, rootPath, activeProject, filePath, fileKey, currentFile, remote.isRemote]);
+  }, [api, isAppMode, rootPath, activeProject, filePath, fileKey, currentFile, remote.isRemote, remoteFileApi]);
 
   const handleBackToProjects = useCallback(() => {
     onUpdateMetadata({ projectId: null, filePath: null, rootPath: null });
@@ -223,16 +262,16 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
           {activeProject?.name || 'Project'}
         </span>
         {remote.isRemote && <RemoteComputerBadge satelliteId={remote.satelliteId} testId="canvas-files-computer" />}
-        {hasMultipleWorktrees && !remote.isRemote && (
+        {hasMultipleWorktrees && (
           <select
             className="h-7 max-w-[140px] px-1.5 text-xs bg-ctp-base text-ctp-subtext1 border border-surface-1 rounded-md cursor-pointer truncate focus-ring"
-            value={rootPath}
+            value={remoteOwner?.agentRoot ?? rootPath}
             onChange={(e) => handleSelectWorktree(e.target.value)}
             aria-label="Switch worktree root"
           >
-            {worktrees.map((wt) => (
-              <option key={wt.path} value={wt.path}>
-                {wt.isBare ? '/ (main)' : wt.label}
+            {worktreeChoices.map((wt) => (
+              <option key={wt.value} value={wt.value}>
+                {wt.label}
                 {wt.branch ? ` [${wt.branch}]` : ''}
               </option>
             ))}
@@ -278,7 +317,9 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
         )}
       </div>
 
-      {remote.isRemote && projectId && filePath && <div role="note" className="px-3 py-1 text-xs text-ctp-subtext0">{remoteSaveNotice(projectId, '__remote__', filePath)}</div>}
+      {remoteRootUnavailable && <div role="alert" className="px-3 py-1 text-xs text-ctp-error">This computer can&apos;t open that worktree. Choose another folder, or open it on its own computer.</div>}
+
+      {remoteFileApi && projectId && filePath && <div role="note" className="px-3 py-1 text-xs text-ctp-subtext0">{remoteSaveNotice(projectId, remoteOwner?.agentRoot ?? '__remote__', filePath)}</div>}
 
       {remoteFileApi && filePath && <RemoteSaveReconciliation key={fileKey!} files={remoteFileApi} filePath={filePath} />}
 

@@ -4196,7 +4196,7 @@ export async function requestGitOperation(
 ): Promise<unknown> {
   const encodedProjectId = encodeURIComponent(projectId);
   const { operation } = params;
-  const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info', 'diff-numstat', 'head-sha'];
+  const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info', 'diff-numstat', 'head-sha', 'list-worktrees'];
   if (reads.includes(operation)) {
     const qs = new URLSearchParams();
     for (const key of ['agentId', 'expectedWorktreePath', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'counts'] as const) {

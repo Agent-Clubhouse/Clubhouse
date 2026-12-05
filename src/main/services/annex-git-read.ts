@@ -5,6 +5,7 @@
  */
 import { realpath } from 'node:fs/promises';
 import * as path from 'node:path';
+import type { RemoteWorktreeEntry } from '../../shared/remote-worktree';
 import * as gitService from './git-service';
 
 export interface GitReadReply { status: number; body: unknown }
@@ -59,4 +60,16 @@ export async function readNumstat(cwd: string, base: string | null): Promise<Git
 
 export async function readHeadSha(cwd: string): Promise<GitReadReply> {
   return { status: 200, body: { sha: await gitService.getHeadSha(cwd) } };
+}
+
+/** The repository's worktrees, each naming the agent that owns it: the only way a controller may open one. */
+export async function readWorktrees(cwd: string, agents: ReadonlyArray<{ id: string; worktreePath?: string | null }>): Promise<GitReadReply> {
+  const real = (folder: string) => realpath(folder).catch((): null => null);
+  const owners = new Map<string, Required<Pick<RemoteWorktreeEntry, 'agentId' | 'agentRoot'>>>();
+  for (const agent of agents) {
+    const folder = agent.worktreePath && await real(agent.worktreePath);
+    if (folder && !owners.has(folder)) owners.set(folder, { agentId: agent.id, agentRoot: agent.worktreePath! });
+  }
+  const entries: RemoteWorktreeEntry[] = await gitService.listWorktrees(cwd);
+  return { status: 200, body: await Promise.all(entries.map(async (entry) => ({ ...entry, ...owners.get(await real(entry.path) ?? '') }))) };
 }

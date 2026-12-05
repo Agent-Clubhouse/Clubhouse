@@ -101,7 +101,6 @@
     "feedback:release-held",
     "feedback:send",
     "git:github-repo",
-    "git:list-worktrees",
     "goobers:connect",
     "goobers:daemon-start",
     "goobers:daemon-stop",
