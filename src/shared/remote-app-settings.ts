@@ -21,6 +21,11 @@ export const REMOTE_APP_SETTING_DEFINITIONS = [
   { key: 'telemetry.framebriar.enabled', label: 'Developer telemetry export', group: 'Telemetry', kind: 'boolean' },
   { key: 'update.autoUpdate', label: 'Automatic updates', group: 'Updates', kind: 'boolean' },
   { key: 'update.previewChannel', label: 'Preview channel', group: 'Updates', kind: 'boolean' },
+  // The per-CLI Chat or Terminal default of Settings › Agents & providers (#4668), one row per built-in CLI.
+  { key: 'chatRuntime.claude-code', label: 'Claude Code view', group: 'Chat', kind: 'choice', choices: ['chat', 'terminal'] },
+  { key: 'chatRuntime.codex-cli', label: 'Codex CLI view', group: 'Chat', kind: 'choice', choices: ['chat', 'terminal'] },
+  { key: 'chatRuntime.copilot-cli', label: 'GitHub Copilot CLI view', group: 'Chat', kind: 'choice', choices: ['chat', 'terminal'] },
+  { key: 'chatRuntime.antigravity-cli', label: 'Antigravity CLI view', group: 'Chat', kind: 'choice', choices: ['chat', 'terminal'] },
   { key: 'app.restart', label: 'Restart Clubhouse', group: 'App', kind: 'action' },
   { key: 'annex.reset', label: 'Reset Annex Network', group: 'Annex', kind: 'action' },
 ] as const;
@@ -61,6 +66,7 @@ export function validRemoteSettingValue(key: RemoteAppSettingKey, value: unknown
   if (!definition) return false;
   if (definition.kind === 'action') return value === true;
   if (definition.kind === 'boolean') return typeof value === 'boolean';
+  if (definition.kind === 'choice') return typeof value === 'string' && (definition.choices as readonly string[]).includes(value);
   if (key === 'annex.color') return AGENT_COLORS.some((color) => color.id === value);
   const limit = key === 'annex.reachableAs' ? 1024 : 200;
   return typeof value === 'string' && value.length <= limit && !hasControlCharacter(value) && !/[\ud800-\udfff]/u.test(value);

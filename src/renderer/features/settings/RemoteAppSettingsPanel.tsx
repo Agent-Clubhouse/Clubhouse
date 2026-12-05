@@ -93,10 +93,12 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
             : 'When it is off, this computer neither answers nor connects to other devices.'
             : definition.key === 'annex.reset' ? 'Stop Annex and delete this computer’s identity, certificate and every pairing. Every device must pair again.'
             : definition.key === 'app.restart' ? 'Stops working agents, saves their sessions, and restarts this computer’s Clubhouse using its normal shutdown.'
-              : definition.group === 'Annex' ? 'Changing network switches or scope may disconnect this device. Read back the settings when reachable; no change is automatically retried.' : undefined);
+              : definition.group === 'Annex' ? 'Changing network switches or scope may disconnect this device. Read back the settings when reachable; no change is automatically retried.'
+                : definition.group === 'Chat' ? 'Agents on this CLI open in Chat. Choose Terminal to see the CLI’s own screen. Chat needs a supported CLI version; until then agents open in Terminal.' : undefined);
           return <SettingsField key={row.key} label={`${definition.label} on ${name}`} help={help}>
             {definition.kind === 'boolean' ? <Toggle aria-label={`${definition.label} on ${name}`} checked={row.effective === true} disabled={disabled} onChange={(value) => { void write(row, value); }} />
               : definition.key === 'annex.color' ? <select aria-label={`Color on ${name}`} value={String(row.effective)} disabled={disabled} onChange={(event) => { void write(row, event.target.value); }}>{AGENT_COLORS.map((color) => <option key={color.id} value={color.id}>{color.label}</option>)}</select>
+              : definition.kind === 'choice' ? <select aria-label={`${definition.label} on ${name}`} value={String(row.effective)} disabled={disabled} onChange={(event) => { void write(row, event.target.value); }}>{definition.choices.map((choice) => <option key={choice} value={choice}>{choice === 'chat' ? 'Chat' : 'Terminal'}</option>)}</select>
               : definition.kind === 'text' ? <TextSetting row={row} label={`${definition.label} on ${name}`} disabled={disabled} save={(value) => { void write(row, value); }} />
                 : row.key === 'annex.reset' ? reset ? <>
                   <Button disabled={disabled} onClick={() => confirmReset(false)}>Cancel</Button>

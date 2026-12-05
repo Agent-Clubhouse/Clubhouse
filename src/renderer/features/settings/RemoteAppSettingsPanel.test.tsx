@@ -28,6 +28,22 @@ describe('selected computer app settings', () => {
     expect(await screen.findByRole('switch', { name: `${label} on Computer B` })).toHaveAttribute('aria-checked', 'true');
   });
 
+  it('changes a CLI\'s Chat or Terminal default on the selected computer only after the person picks it (#4668)', async () => {
+    const row: RemoteAppSetting = { key: 'chatRuntime.codex-cli', revision: 'd'.repeat(64), stored: null, effective: 'chat', source: 'default', writable: true };
+    const off: RemoteAppSetting = { key: 'chatRuntime.antigravity-cli', revision: 'e'.repeat(64), stored: null, effective: 'chat', source: 'default', writable: false, reason: 'This CLI is not available on this computer.' };
+    vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue({ ...settings(), catalog: [row, off] });
+    vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockResolvedValue({ ...settings(), catalog: [{ ...row, stored: 'terminal', effective: 'terminal', source: 'saved' }, off], result: { status: 'completed' } });
+    render(<RemoteAppSettingsPanel />); choose('host-b');
+    const select = await screen.findByRole('combobox', { name: 'Codex CLI view on Computer B' });
+    expect(select).toHaveValue('chat');
+    expect(screen.getByRole('combobox', { name: 'Antigravity CLI view on Computer B' })).toBeDisabled();
+    expect(screen.getByText('This CLI is not available on this computer.')).toBeInTheDocument();
+    expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
+    fireEvent.change(select, { target: { value: 'terminal' } });
+    await waitFor(() => expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledWith('host-b', { version: 1, expectedRevision: 'd'.repeat(64), key: 'chatRuntime.codex-cli', value: 'terminal' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Codex CLI view on Computer B' })).toHaveValue('terminal'));
+  });
+
   it('reads Other app preferences only for the selected host without writing', async () => {
     window.clubhouse.annexClient.getOtherAppPreferences = vi.fn(async () => ({ version: 1, update: { version: 1, state: 'unavailable', reason: 'unreadable' }, clipboard: { version: 1, state: 'unavailable', reason: 'unreadable' }, editor: { version: 1, state: 'unavailable', reason: 'unreadable' } }));
     render(<RemoteAppSettingsPanel />); expect(window.clubhouse.annexClient.getOtherAppPreferences).not.toHaveBeenCalled();

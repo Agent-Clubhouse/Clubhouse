@@ -8,8 +8,8 @@ import { retryAgentHandshake } from '../services/agent-runtime/handshake-retry';
 import * as fsp from 'fs/promises';
 import { app, BrowserWindow, clipboard, ClipboardItem, ipcMain, nativeImage, net, shell, type IpcMainInvokeEvent } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
-import type { ChatAgentRuntimeInfo, ChatDriverId, ChatQuestionAnswers, ChatRuntimeSettings, ContentBlock, MessageDelivery, PermissionLevel, PermissionResponseExtras } from '../../shared/chat';
-import { CHAT_ATTACHMENTS_MAX, CHAT_DRIVER_IDS, CHAT_IMAGE_MAX_BYTES, PERMISSION_LEVELS, RICH_CHAT_CONTENT_FLAG, isMediaRef } from '../../shared/chat';
+import type { ChatAgentRuntimeInfo, ChatQuestionAnswers, ChatRuntimeSettings, ContentBlock, MessageDelivery, PermissionLevel, PermissionResponseExtras } from '../../shared/chat';
+import { CHAT_ATTACHMENTS_MAX, CHAT_IMAGE_MAX_BYTES, PERMISSION_LEVELS, RICH_CHAT_CONTENT_FLAG, isMediaRef } from '../../shared/chat';
 import { getAgentRuntime, readChatTranscript, listChatSessions, onChatEvent } from '../services/agent-runtime';
 import { getAgentRuntimeInfo, type AgentRuntimeQuery } from '../services/agent-runtime/runtime-info';
 import { createStatusBridge } from '../services/agent-runtime/chat-status-bridge';
@@ -127,8 +127,6 @@ function validateRuntimeQuery(query: AgentRuntimeQuery, argName: string): void {
 }
 
 const DELIVERIES: ReadonlySet<string> = new Set(['auto', 'prompt', 'steer', 'queued']);
-/** A saved driver the app no longer has (copilot_acp, #2868) is dropped on the next save. */
-const DRIVER_IDS: ReadonlySet<ChatDriverId> = new Set<ChatDriverId>(CHAT_DRIVER_IDS);
 
 let unsubscribe: (() => void) | null = null;
 
@@ -401,13 +399,7 @@ export function registerChatHandlers(): void {
   ipcMain.handle(IPC.CHAT.SAVE_RUNTIME_SETTINGS, withValidatedArgs(
     [objectArg<ChatRuntimeSettings>()],
     async (_event, settings) => {
-      const clean: ChatRuntimeSettings = {};
-      for (const [provider, value] of Object.entries(settings)) {
-        if (!value || (value.mode !== 'chat' && value.mode !== 'terminal')) continue;
-        const driver = value.driver && DRIVER_IDS.has(value.driver) ? value.driver : undefined;
-        clean[provider] = { mode: value.mode, ...(driver ? { driver } : {}) };
-      }
-      await chatRuntimeSettings.saveSettings(clean);
+      await chatRuntimeSettings.saveSettings(chatRuntimeSettings.cleanRuntimeSettings(settings as Record<string, unknown>));
     },
   ));
 
