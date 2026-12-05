@@ -1556,3 +1556,68 @@ it('retires prior-run Context request and numeric limit on a new SDK open', () =
   expect(state.contextLimits).toBeNull();
   expect(state.usage.context).toBeNull();
 });
+
+describe('remote 404 eviction (#4722)', () => {
+  it('evicts a remote agent from snapshot refetch tracking when chatPage returns HTTP 404, but keeps retrying transient errors', async () => {
+    const { remoteTranscriptRevision } = await import('./chatStore');
+    const deletedNsId = 'remote||sat-4722||deleted-agent';
+    const transientNsId = 'remote||sat-4722||transient-agent';
+
+    const chatPage = vi.fn()
+      .mockRejectedValueOnce(new Error("Error invoking remote method 'annex-client:chat-page': Error: HTTP 404"))
+      .mockRejectedValueOnce(new Error('HTTP 503'));
+    const prevAnnex = (window as any).clubhouse?.annexClient;
+    (window as any).clubhouse = {
+      ...(window as any).clubhouse,
+      annexClient: { ...(prevAnnex ?? {}), chatPage },
+    };
+
+    try {
+      useChatStore.getState().reset(deletedNsId);
+      useChatStore.getState().reset(transientNsId);
+
+      // Simulate an already-tracked remote agent (previously loaded or refreshed).
+      await useChatStore.getState().loadTranscript(deletedNsId);
+      // After a 404, it must be evicted from remoteTranscriptRevisions (revision returns 0 and snapshot does not refetch).
+      expect(chatPage).toHaveBeenCalledTimes(1);
+
+      // Verify a snapshot does NOT refetch the 404'd agent, while a transient 503 stays tracked.
+      await useChatStore.getState().loadTranscript(transientNsId);
+      expect(chatPage).toHaveBeenCalledTimes(2);
+
+      const { initAnnexClientListener, useAnnexClientStore } = await import('./annexClientStore');
+      let emitEvent: ((ev: { satelliteId: string; type: string; payload: unknown }) => void) | undefined;
+      (window as any).clubhouse.annexClient = {
+        ...(window as any).clubhouse.annexClient,
+        getSatellites: vi.fn(async () => []),
+        getDiscovered: vi.fn(async () => []),
+        onSatellitesChanged: vi.fn(() => () => {}),
+        onDiscoveredChanged: vi.fn(() => () => {}),
+        onSatelliteEvent: vi.fn((cb: any) => { emitEvent = cb; return () => {}; }),
+      };
+      (window as any).clubhouse.chat = {
+        ...(window as any).clubhouse.chat,
+        onEvent: vi.fn(() => () => {}),
+      };
+      useAnnexClientStore.setState({
+        satellites: [{ id: 'sat-4722', alias: 'Studio', state: 'connected', fingerprint: 'sat-4722' } as any],
+      });
+      const stopAnnex = initAnnexClientListener();
+      const stopChat = initChatEventListener();
+      try {
+        chatPage.mockResolvedValue({ events: [], state: 'idle', readOnly: false });
+        emitEvent?.({ satelliteId: 'sat-4722', type: 'snapshot', payload: { projects: [], agents: {} } });
+        await new Promise((r) => setTimeout(r, 0));
+        // Only transientNsId should have been refetched, NOT deletedNsId!
+        const refetchedAgents = chatPage.mock.calls.slice(2).map((c) => c[1]);
+        expect(refetchedAgents).toEqual(['transient-agent']);
+        expect(remoteTranscriptRevision(deletedNsId)).toBe(0);
+      } finally {
+        stopChat();
+        stopAnnex();
+      }
+    } finally {
+      if (prevAnnex) (window as any).clubhouse.annexClient = prevAnnex;
+    }
+  });
+});

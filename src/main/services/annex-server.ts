@@ -2358,13 +2358,98 @@ async function findProjectById(projectId: string) {
   return projects.find((p) => p.id === projectId);
 }
 
-async function findAgentAcrossProjects(agentId: string, projects?: Awaited<ReturnType<typeof projectStore.list>>): Promise<{ config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number]; project: Awaited<ReturnType<typeof projectStore.list>>[number] } | null> {
-  for (const proj of projects ?? await projectStore.list()) {
-    const durables = await agentConfig.peekDurableConfigs(proj.path);
-    const agent = durables.find((d) => d.id === agentId);
-    if (agent) return { config: agent, project: proj };
+const SAFE_ERROR_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/** Bounded error metadata for telemetry-exempt catch logs: never message, stack, paths or content. */
+function boundedErrorMeta(err: unknown): { errorName: string; errorCode?: string } {
+  const rawName = err instanceof Error ? err.name : typeof err;
+  const errorName = typeof rawName === 'string' && SAFE_ERROR_TOKEN.test(rawName) ? rawName : 'Error';
+  const rawCode = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+  const errorCode = typeof rawCode === 'string' && SAFE_ERROR_TOKEN.test(rawCode) ? rawCode : undefined;
+  return errorCode ? { errorName, errorCode } : { errorName };
+}
+
+type AgentLookupEntry = {
+  config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number];
+  project: Awaited<ReturnType<typeof projectStore.list>>[number];
+};
+
+interface AgentLookupCache {
+  generation: number;
+  projectsSignature: string;
+  builtAt: number;
+  byId: Map<string, AgentLookupEntry>;
+}
+
+const AGENT_LOOKUP_CACHE_TTL_MS = 30_000;
+let agentLookupCache: AgentLookupCache | null = null;
+let agentLookupBuild: {
+  generation: number;
+  projectsSignature: string;
+  promise: Promise<Map<string, AgentLookupEntry>>;
+} | null = null;
+
+function clearAgentLookupCache(): void {
+  agentLookupCache = null;
+  agentLookupBuild = null;
+}
+
+function projectListSignature(projects: Awaited<ReturnType<typeof projectStore.list>>): string {
+  return projects.map((p) => `${p.id}\0${p.path}\0${p.name ?? ''}\0${p.displayName ?? ''}\0${p.orchestrator ?? ''}`).join('\x01');
+}
+
+function readAgentConfigGeneration(): number | null {
+  try {
+    return typeof agentConfig.agentConfigGeneration === 'function' ? agentConfig.agentConfigGeneration() : null;
+  } catch {
+    // telemetry-exempt: partial test mocks may omit agentConfigGeneration; fall back to uncached lookup.
+    return null;
   }
-  return null;
+}
+
+async function findAgentAcrossProjects(agentId: string, projects?: Awaited<ReturnType<typeof projectStore.list>>): Promise<AgentLookupEntry | null> {
+  const projectList = projects ?? await projectStore.list();
+  const generation = readAgentConfigGeneration();
+  if (generation === null) {
+    for (const proj of projectList) {
+      const durables = await agentConfig.peekDurableConfigs(proj.path);
+      const agent = durables.find((d) => d.id === agentId);
+      if (agent) return { config: agent, project: proj };
+    }
+    return null;
+  }
+  const projectsSignature = projectListSignature(projectList);
+  const now = Date.now();
+  if (
+    agentLookupCache
+    && agentLookupCache.generation === generation
+    && agentLookupCache.projectsSignature === projectsSignature
+    && now - agentLookupCache.builtAt < AGENT_LOOKUP_CACHE_TTL_MS
+  ) {
+    return agentLookupCache.byId.get(agentId) ?? null;
+  }
+  let build = agentLookupBuild;
+  if (!build || build.generation !== generation || build.projectsSignature !== projectsSignature) {
+    const promise = (async () => {
+      const byId = new Map<string, AgentLookupEntry>();
+      for (const proj of projectList) {
+        const durables = await agentConfig.peekDurableConfigs(proj.path);
+        for (const agent of durables) {
+          if (!byId.has(agent.id)) byId.set(agent.id, { config: agent, project: proj });
+        }
+      }
+      if (readAgentConfigGeneration() === generation) {
+        agentLookupCache = { generation, projectsSignature, builtAt: Date.now(), byId };
+      }
+      return byId;
+    })().finally(() => {
+      if (agentLookupBuild?.promise === promise) agentLookupBuild = null;
+    });
+    build = { generation, projectsSignature, promise };
+    agentLookupBuild = build;
+  }
+  const byId = await build.promise;
+  return byId.get(agentId) ?? null;
 }
 
 /**
@@ -6054,8 +6139,9 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
       });
     }
     sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, agents });
-  } catch {
+  } catch (err) {
     // telemetry-exempt: the phone keeps its catalog status and retries on the next reconnect.
+    appLog('core:annex', 'warn', 'Mobile agent state read failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'agent_state_failed' });
   }
 }
@@ -6249,8 +6335,9 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
     }
     ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(page.body) });
     ctx.res.end(page.body);
-  } catch {
+  } catch (err) {
     // telemetry-exempt: do not export transcript content; caller receives a bounded error.
+    appLog('core:annex', 'warn', 'Mobile chat snapshot failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'chat_snapshot_failed' });
   }
 }
@@ -6341,6 +6428,7 @@ const handleRunTranscriptRoute = Object.assign(async (ctx: AnnexRouteContext, ma
     if (err instanceof RunTranscriptQueryError) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
     if (err instanceof RunTranscriptTooLargeError) { sendJson(ctx.res, 413, { error: 'transcript_too_large' }); return; }
     if (err instanceof RunTranscriptRefusedError) { sendJson(ctx.res, 404, { error: 'run_record_unavailable' }); return; }
+    appLog('core:annex', 'warn', 'Mobile run transcript read failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'transcript_read_failed' });
   }
 }, { privateRead: true as const });
@@ -6473,8 +6561,9 @@ async function handleMobileFullEventRoute(ctx: AnnexRouteContext, match: RegExpM
     if (event.type === 'permission_request') rememberReviewed(principal, epoch, event);
     ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': bytes, 'Cache-Control': 'no-store' });
     ctx.res.end(body);
-  } catch {
+  } catch (err) {
     // telemetry-exempt: transcript content never leaves in a log; the caller gets a bounded error.
+    appLog('core:annex', 'warn', 'Mobile full event read failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'event_unavailable' });
   }
 }
@@ -6486,8 +6575,9 @@ async function handleMobileChatSessionsRoute(ctx: AnnexRouteContext, match: RegE
       sendJson(ctx.res, 404, { error: 'agent_not_found' }); return;
     }
     sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, agentId, sessions: await listChatSessions(agentId) });
-  } catch {
+  } catch (err) {
     // telemetry-exempt: session storage errors are bounded in the API response.
+    appLog('core:annex', 'warn', 'Mobile chat sessions read failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'chat_sessions_failed' });
   }
 }
@@ -6558,8 +6648,9 @@ async function handleProjectManagementRoute(ctx: AnnexRouteContext, match: RegEx
       const result = await manageRemoteProject(ctx.principal, operation, projectId, body, () => ctx.reauthorize().ok);
       if (!ctx.reauthorize().ok) { sendJson(ctx.res, 403, { status: 'refused', computer: os.hostname(), reason: 'authorization_revoked', message: 'This connection is no longer authorized; no operation details are available.' }); return; }
       sendJson(ctx.res, result.status === 'needs_approval' || result.status === 'queued' ? 202 : result.status === 'refused' ? 409 : 200, result);
-    } catch {
+    } catch (err) {
       // telemetry-exempt: a write may have started; never report completion without its result.
+      appLog('core:annex', 'warn', 'Remote project management operation failed', { meta: { operation, ...boundedErrorMeta(err) } });
       sendJson(ctx.res, 500, { status: 'indeterminate', computer: os.hostname(), message: 'The computer could not confirm this operation. Refresh its projects before retrying.' });
     }
   };
@@ -6572,8 +6663,9 @@ async function handleMobileCreateOptionsRoute(ctx: AnnexRouteContext, match: Reg
     const project = await findProjectById(decodeURIComponent(match[1]));
     if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
     sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...await buildCreateOptions({ id: project.id, path: project.path }), quickSpawn: { contractVersion: 2 } });
-  } catch {
+  } catch (err) {
     // telemetry-exempt: settings and catalog read errors are bounded in the API response.
+    appLog('core:annex', 'warn', 'Mobile create options read failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'create_options_failed' });
   }
 }
@@ -6625,6 +6717,9 @@ async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: Reg
     sendJson(ctx.res, 200, { version: 1, epoch, ...baseSettings, ...(capability && { executionPolicy: capability }), options, details });
   } catch (error) {
     // telemetry-exempt: config/authority failures expose neither private handles nor raw settings.
+    if (!(error instanceof MobileControlError)) {
+      appLog('core:annex', 'warn', 'Mobile agent settings read failed', { meta: boundedErrorMeta(error) });
+    }
     sendJson(ctx.res, error instanceof MobileControlError ? error.statusCode : 500, { error: error instanceof MobileControlError ? error.code : 'agent_settings_failed' });
   }
 }
@@ -8474,8 +8569,9 @@ async function handleSpawnQuickAgentWs(
       beforeCreate: controlFence(ws),
     });
     safeSend(ws, JSON.stringify({ type: 'agent:spawn:ack', payload: { id: entry.id, name: entry.name, status: 'starting' } }));
-  } catch {
+  } catch (err) {
     // telemetry-exempt: the controller is told the start failed
+    appLog('core:annex', 'warn', 'Annex quick agent spawn failed', { meta: boundedErrorMeta(err) });
     safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'spawn_failed' } }));
   }
 }
@@ -9406,6 +9502,7 @@ function rememberBoundPorts(): void {
 
 export function stop(): void {
   resetControllerChatReads();
+  clearAgentLookupCache();
   serverGeneration++;
   fileWatchHost?.dispose(); fileWatchHost = undefined;
   privateStreamScopes.clear();
@@ -10273,6 +10370,10 @@ export const _testing = {
   pushChatStatus,
   lastChatStatusPush,
   buildSnapshot: async () => assembleSnapshot(await readSnapshotSources()).payload,
+  findAgentAcrossProjects,
+  clearAgentLookupCache,
+  boundedErrorMeta,
+  handleSpawnQuickAgentWs,
   agentLastActivity,
   noteAgentActivity,
 };
