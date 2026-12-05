@@ -65,7 +65,7 @@ describe('step runner', () => {
     const d = deps({ startQuick: vi.fn(async () => ({ id: 'quick_1', name: 'Morning', routing })) });
     const owner = { kind: 'agent', agentId: 'lead' } as const;
     const result = await createStepRunner(d).run({ kind: 'quick', projectId: 'p1', prompt: 'Review', orchestrator: 'auto' }, { ...ctx, action: { ...ctx.action, owner } });
-    expect(d.startQuick).toHaveBeenCalledWith(expect.objectContaining({ orchestrator: 'auto', difficulty: 'medium', owner }));
+    expect(d.startQuick).toHaveBeenCalledWith(expect.objectContaining({ orchestrator: 'auto', difficulty: 'medium', owner, access: 'full_access', headless: true }));
     expect(result).toMatchObject({ outcome: 'done', routing });
   });
 

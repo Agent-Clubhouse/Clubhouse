@@ -30,7 +30,7 @@ Full access supports unattended and scheduled local work through `agy -p`. Ask f
 
 Antigravity keeps headless and one-off runs in its own session history. Clubhouse does not read, rewrite or delete that history.
 
-Clubhouse tools are not yet confirmed in Antigravity headless runs. Helpers and runs that depend on those tools refuse to start. Independent user-owned Action quick steps can run without them.
+Clubhouse tools are available in Antigravity headless runs, including helpers and agent-owned Action quick steps. Calls follow the normal Clubhouse grant policy. A grant set to Ask first waits for the person’s approval; Full access in Antigravity does not answer it.
 
 ## Supported interfaces
 
@@ -55,6 +55,8 @@ What Clubhouse adds goes in the agent's own folder:
 
 On Windows Clubhouse writes no hooks, because Google does not say which shell runs a hook command there. Clubhouse reads the terminal screen instead, and shows Idle, Working, or that Antigravity is waiting for folder trust, sign-in or a permission. Idle appears once the screen has stayed still for a few seconds. It doesn't recognize a question Antigravity asks you. A resumed agent always continues the most recent session in its folder.
 
+Annex shows chat conversations from the ACP events Clubhouse records, including recorded chat after the agent stops. In the CLI view, Annex relays the host’s CLI screen. A CLI transcript and Antigravity’s native session history are unavailable; Annex says so instead of treating an empty history as an empty conversation.
+
 Resume uses the session id a hook reports, and otherwise the most recent session in the agent's folder. Clubhouse does not list or read your Antigravity sessions or transcripts, and nothing under `~/.gemini` is scanned.
 
 Your own entries in these files are kept, and Clubhouse restores them when the agent stops. If one of these files already has a `clubhouse` MCP server or a `clubhouse-status` hook that Clubhouse did not add, or your global Antigravity MCP settings name a `clubhouse` server, the agent does not start and says why. In chat and the CLI view, an agent also stops with a reason if its Clubhouse MCP connection does not sign in to Clubhouse soon after it starts. Antigravity also reads rules from parent folders, so a rules file above the agent's folder can apply too.
@@ -63,7 +65,7 @@ Your own entries in these files are kept, and Clubhouse restores them when the a
 
 The helper catalogue lists the exact model ids reported by `agy models`. Chat uses the model choices its ACP configuration advertises. On 1.5.25, Chat's list can be narrower than the CLI catalogue. A saved model that the chat session does not offer refuses to start with a reason; it does not silently use another model. See [models](https://antigravity.google/docs/models/).
 
-Helper starts currently require an exact model variant from `list_models` when choosing effort. Omit a separate `effort` argument: Clubhouse refuses it rather than ignore it or guess a model id. Chat uses only the model and effort choices its ACP session advertises.
+Helper starts can choose an exact model id from `list_models` and a separate `effort`: `low`, `medium`, `high`, `xhigh` or `max`. Antigravity receives that value through `--effort`; the model id stays unchanged. When the catalogue advertises a smaller effort set for that model, that set applies. Chat uses only the model and effort choices its ACP session advertises.
 
 Context-window selection is not supported by Antigravity CLI. Clubhouse shows that limitation explicitly; it does not invent a size or pass an undocumented flag.
 

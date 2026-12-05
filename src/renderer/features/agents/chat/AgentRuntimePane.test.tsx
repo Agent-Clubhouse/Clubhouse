@@ -1,3 +1,4 @@
+import { typePrompt } from './prompt-editor.testing';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
@@ -134,6 +135,43 @@ describe('AgentRuntimePane', () => {
       useAnnexClientStore.setState({ satellites: [{ id: SAT, alias: 'Studio', state: 'connected' }] } as never);
       useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: { ...remote, executionMode: 'pty' } } });
     };
+
+    it('opens an Antigravity ACP conversation and sends through the generic Annex path', async () => {
+      await connect();
+      const agy = { ...remote, orchestrator: 'antigravity-cli', executionMode: 'chat' as const };
+      useRemoteProjectStore.setState({ remoteAgents: { [agy.id]: agy } });
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('chat', true, false));
+      const event = (seq: number, type: string, data: unknown) => ({ v: 2, agentId: 'durable_chat', sessionId: 'agy-chat', seq, ts: seq, type, data, ...(seq > 1 && { turnId: 'agy-turn' }) }) as ChatEvent;
+      const events = [
+        event(1, 'session_started', { driver: 'antigravity_acp', provider: 'antigravity-cli', cwd: '/host/agent', resumed: false, model: 'fixture', level: 'ask', capabilities: MINIMAL_CHAT_CAPABILITIES }),
+        event(2, 'turn_started', { trigger: 'prompt' }),
+        event(3, 'user_message', { messageId: 'u1', source: 'user', delivery: 'prompt', content: [{ type: 'text', text: 'Earlier question' }] }),
+        event(4, 'agent_message', { messageId: 'a1', text: 'Recorded Antigravity reply' }),
+        event(5, 'turn_ended', { stopReason: 'end_turn' }),
+      ];
+      vi.mocked(api.annexClient.chatPage).mockResolvedValue({ sessionId: 'agy-chat', events, state: 'idle', readOnly: false });
+      const command = vi.fn(async () => ({ status: 'completed', result: { delivery: 'prompt', messageId: 'sent' } }));
+      api.annexClient.chatCommand = command;
+      const localSend = vi.spyOn(api.chat, 'sendMessage');
+      render(<AgentRuntimePane agent={agy} terminal={terminal} />);
+      await waitFor(() => expect(screen.getByTestId('chat-stream')).toHaveTextContent('Recorded Antigravity reply'));
+      typePrompt(screen.getByLabelText('Message'), 'Continue the conversation');
+      await act(async () => { fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter' }); });
+      await waitFor(() => expect(command).toHaveBeenCalledWith(SAT, { type: 'chat.send', agentId: 'durable_chat', sessionId: 'agy-chat', text: 'Continue the conversation', delivery: 'auto' }));
+      expect(api.chat.readTranscript).not.toHaveBeenCalled();
+      expect(localSend).not.toHaveBeenCalled();
+      expect(screen.queryByText(/Transcript not available/)).not.toBeInTheDocument();
+    });
+
+    it('keeps the remote Antigravity CLI screen visible and explains transcript availability', async () => {
+      await connect();
+      vi.mocked(api.annexClient.runtimeInfo).mockResolvedValue(runtimeInfo('terminal', true, false));
+      render(<AgentRuntimePane agent={{ ...remote, orchestrator: 'antigravity-cli', executionMode: 'pty' }} terminal={terminal} />);
+      expect(await screen.findByText(/Transcript not available for Antigravity CLI view/)).toBeInTheDocument();
+      expect(screen.getByTestId('fake-terminal')).toBeInTheDocument();
+      expect(api.annexClient.chatPage).not.toHaveBeenCalled();
+      expect(api.chat.readTranscript).not.toHaveBeenCalled();
+    });
 
     it('uses host runtime and switching capability when this controller Chat flag is off', async () => {
       setFlag(false);

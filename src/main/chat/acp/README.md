@@ -142,8 +142,10 @@ with an empty MCP list. No `session/prompt` was sent.
   acknowledged. This account did offer a model option, so it does not reproduce
   the model-option-absent case above.
 - `agy --help` on the same 1.5.25 binary lists `--effort` and
-  `low|medium|high|xhigh|max`. That flag's helper launch wiring is separate;
-  a model need not offer every global effort value.
+  `low|medium|high|xhigh|max`. Helper terminal and headless starts pass a
+  requested effort through that flag, keeping the model id unchanged and
+  checking any known advertised model-specific set. ACP chat continues to use
+  the session's offered config choices; a model need not offer every global value.
 
 Client limit and #4634 follow-up: the current neutral driver consumes model
 choices from `configOptions` only. Its picker therefore remains limited to the

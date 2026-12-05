@@ -25,13 +25,13 @@ import type {
   SpawnCommandResult,
 } from './types';
 import type { StreamJsonEvent } from '../services/jsonl-parser';
-import { BaseProvider } from './base-provider';
+import { MODEL_LIST_TTL_MS, BaseProvider } from './base-provider';
 import type { ModelProbeContext } from './model-probes';
 import { homePath } from './shared';
 import { assertExecutionPolicy } from '../../shared/execution-policy';
 import { getShellEnvironment, invalidateShellEnvironmentCache } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
-import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
+import { antigravityEffortError, ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { probeAgyModels } from './antigravity/models';
 import { AntigravityAccessError, antigravityAccessArgs, antigravityStartLevel } from './antigravity/access';
 import { antigravityHooksSupported, parseAntigravityHookEvent, writeAntigravityHooks } from './antigravity/hooks';
@@ -140,10 +140,9 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
 
   getCapabilities(): ProviderCapabilities {
     return {
-      // Full access runs without Clubhouse tools; dependent runs refuse below.
       headless: true,
       headlessSessionPersistence: 'native-only',
-      headlessClubhouseTools: false,
+      headlessClubhouseTools: true,
       structuredOutput: false,
       // Hook commands are verified for POSIX shells only (antigravity/hooks.ts).
       hooks: antigravityHooksSupported(),
@@ -184,6 +183,15 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     }
     // Clubhouse's sandbox and approval policies have no verified Antigravity mapping; refuse rather than drop them.
     assertExecutionPolicy(this.id, 'terminal', opts, opts.resume);
+    if (opts.effort !== undefined) {
+      const catalogue = this.peekModels();
+      const age = catalogue ? Date.now() - catalogue.fetchedAt : Infinity;
+      const entry = catalogue?.source === 'live' && age >= 0 && age <= MODEL_LIST_TTL_MS
+        ? catalogue.models.find((model) => opts.model && opts.model !== 'default' ? model.id === opts.model || model.resolvedId === opts.model : model.isDefault || model.id === 'default')
+        : undefined;
+      const effortError = antigravityEffortError(opts.effort, entry?.efforts);
+      if (effortError) throw new Error(effortError);
+    }
 
     const binary = this.findBinary();
     const args: string[] = [];
@@ -241,18 +249,12 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     if (antigravityStartLevel(opts) !== 'full_access') {
       throw new AntigravityAccessError('Antigravity headless runs require an existing Full access grant. Ask first cannot run without a person to answer approvals.');
     }
-    if (this.getCapabilities().headlessClubhouseTools === false && opts.requiresClubhouseTools !== false) {
-      throw new AntigravityAccessError("Clubhouse tools aren't confirmed in Antigravity headless runs.");
-    }
     if (opts.outputFormat && opts.outputFormat !== 'stream-json') throw new AntigravityAccessError('Antigravity headless runs require stream-json output.');
     if (opts.disallowedTools?.length && (opts.disallowedTools.length !== ANTIGRAVITY_NO_TOOLS.length || !ANTIGRAVITY_NO_TOOLS.every((tool) => opts.disallowedTools!.includes(tool)))) {
       throw new AntigravityAccessError('Antigravity cannot apply this custom tool restriction.');
     }
     const command = await this.buildSpawnCommand({ ...opts, mission: undefined, systemPrompt: undefined });
     const settingsIndex = command.args.indexOf('--settings') + 1;
-    if (this.getCapabilities().headlessClubhouseTools === false) {
-      command.args[settingsIndex] = JSON.stringify({ agentMode: '', permissions: { deny: ['mcp(clubhouse/*)'] } });
-    }
     if (opts.disallowedTools?.length) {
       command.args[settingsIndex] = JSON.stringify({ agentMode: '', permissions: { deny: ANTIGRAVITY_DENY_ACTIONS } });
     }
@@ -277,7 +279,9 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
   //
   // Antigravity documents no session store layout or transcript format
   // (https://antigravity.google/docs/hooks/ names a transcript path but not
-  // its line format), so Clubhouse lists and reads nothing. The session id
+  // its line format), so this native-session interface lists and reads nothing.
+  // ACP chat events recorded by Clubhouse are read through the chat runtime,
+  // including over Annex; the CLI view relays the existing terminal buffer. The session id
   // comes from hooks (NormalizedHookEvent.sessionId) and resumes with
   // `--conversation <id>`.
 

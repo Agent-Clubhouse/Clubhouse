@@ -1500,6 +1500,7 @@ export function registerHelperTools(): void {
             type: 'string',
             description:
               'Optional reasoning effort, kept for every start and wake: one of the model\'s "efforts" from list_models. Defaults to what the CLI picks. ' +
+              'Antigravity accepts low, medium, high, xhigh or max even when per-model effort metadata is absent; advertised model-specific levels still apply. ' +
               'Checked like model. A later change to the helper\'s model or CLI clears it.',
           },
           taskProfile: {

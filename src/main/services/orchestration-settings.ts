@@ -1,4 +1,4 @@
-import { applyEdits, modify } from 'jsonc-parser';
+import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser';
 import { isHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-rules';
 import { randomUUID } from 'crypto';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
@@ -71,10 +71,9 @@ function nextCellGenerations(current: OrchestrationSettings, presets: SavedPrese
   return result;
 }
 
-const store = createSettingsStore<OrchestrationSettings>(
-  'orchestration-settings.json',
-  { globalHelperCap: DEFAULT_GLOBAL_HELPER_CAP },
-  (raw) => ({
+/** The in-memory read model. Saves never serialize it; see writeChanges. */
+function normalizeSettings(raw: Record<string, unknown>): OrchestrationSettings {
+  return {
     helperAutoRules: Array.isArray(raw.helperAutoRules) ? raw.helperAutoRules.filter(isHelperAutoRule) : [],
     globalHelperCap: validCap(raw.globalHelperCap) ? raw.globalHelperCap : DEFAULT_GLOBAL_HELPER_CAP,
     helperPresets: normalizeSavedPresets(raw.helperPresets),
@@ -83,7 +82,13 @@ const store = createSettingsStore<OrchestrationSettings>(
     autoHelpers: raw.autoHelpers === true,
     copilotAuto: raw.copilotAuto !== false,
     ...(raw.helperAutoBudget !== undefined && { helperAutoBudget: raw.helperAutoBudget }),
-  }),
+  };
+}
+
+const store = createSettingsStore<OrchestrationSettings>(
+  'orchestration-settings.json',
+  { globalHelperCap: DEFAULT_GLOBAL_HELPER_CAP },
+  normalizeSettings,
   // Presets and Auto have rows of their own, with reasons.
   { atomic: true, rollBackFailedSaves: true, displaySnapshot: true, audit: { key: 'orchestration', keys: ['globalHelperCap'], ignore: ['helperPresets', 'helperPresetsRevision', 'helperPresetCellGenerations', 'autoHelpers', 'copilotAuto', 'helperAutoBudget', 'helperAutoRules'] } },
 );
@@ -104,13 +109,92 @@ export function getSettings(): OrchestrationSettings {
   return Object.freeze(settings);
 }
 
+type JsonRecord = Record<string, unknown>;
+const isRecord = (value: unknown): value is JsonRecord => !!value && typeof value === 'object' && !Array.isArray(value);
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const RULE_FIELDS = ['id', 'provider', 'startMs', 'endMs', 'createdAtMs', 'zone'] as const;
+
+/** The file has no usable object; the store's own load/recovery path owns it. */
+class UnusableSettingsText extends Error {}
+
+/**
+ * Edits the stored list in place. Entries the reader skips, and rules the
+ * write keeps unchanged, retain their exact text and position. Only recognized
+ * rules the write drops are removed; new or changed rules are appended.
+ */
+function patchRules(text: string, disk: unknown, after: readonly HelperAutoRule[]): string {
+  if (!Array.isArray(disk)) return applyEdits(text, modify(text, ['helperAutoRules'], after, {}));
+  const unmatched = [...after];
+  const removals: number[] = [];
+  disk.forEach((stored, index) => {
+    if (!isHelperAutoRule(stored)) return;
+    const match = unmatched.findIndex((rule) => RULE_FIELDS.every((field) => stored[field] === rule[field]));
+    if (match >= 0) unmatched.splice(match, 1);
+    else removals.push(index);
+  });
+  for (const index of removals.reverse()) text = applyEdits(text, modify(text, ['helperAutoRules', index], undefined, {}));
+  for (const rule of unmatched) text = applyEdits(text, modify(text, ['helperAutoRules', -1], rule, { isArrayInsertion: true }));
+  return text;
+}
+
+/**
+ * Edit only the paths whose normalized value changed. Anything the reader
+ * normalized away or never reads (legacy, unknown, exact-number literals)
+ * keeps its bytes. No formatting pass: it would reflow neighbors on the same
+ * line, so changed values are written compactly.
+ */
+function patchChanges(text: string, disk: unknown, before: unknown, after: unknown, at: (string | number)[]): string {
+  if (sameJson(before, after)) return text;
+  if (at.length === 1 && at[0] === 'helperAutoRules' && Array.isArray(after)) return patchRules(text, disk, after as HelperAutoRule[]);
+  if (after === undefined && isRecord(before) && isRecord(disk)) {
+    // A recognized entry went away: remove what the reader read, keep its unread siblings.
+    for (const key of Object.keys(before)) text = patchChanges(text, disk[key], before[key], undefined, [...at, key]);
+    const left = findNodeAtLocation(parseTree(text)!, at);
+    return left?.type === 'object' && !left.children?.length ? applyEdits(text, modify(text, at, undefined, {})) : text;
+  }
+  if (isRecord(after) && isRecord(disk)) {
+    const previous = isRecord(before) ? before : {};
+    for (const key of new Set([...Object.keys(previous), ...Object.keys(after)])) {
+      text = patchChanges(text, disk[key], previous[key], after[key], [...at, key]);
+    }
+    return text;
+  }
+  if (after === undefined && disk === undefined) return text;
+  return applyEdits(text, modify(text, at, after, {}));
+}
+
+/** Run the update against the file as stored, then write only what it changed. */
+async function writeChanges(update: (current: OrchestrationSettings) => OrchestrationSettings, precondition?: SettingsCommitPrecondition): Promise<OrchestrationSettings> {
+  if (!store.updateStoredText) return store.update(update, precondition);
+  let read = false;
+  try {
+    return await store.updateStoredText((original) => {
+      read = true;
+      let raw: unknown;
+      try { raw = JSON.parse(original); } catch { throw new UnusableSettingsText(); }
+      if (!isRecord(raw)) throw new UnusableSettingsText();
+      const current = Object.freeze(normalizeSettings({ globalHelperCap: DEFAULT_GLOBAL_HELPER_CAP, ...structuredClone(raw) }));
+      return patchChanges(original, raw, current, update(current), []);
+    }, precondition);
+  } catch (err) {
+    // Missing or unparseable: nothing to keep, and the store backs an unreadable file up before replacing it.
+    if (err instanceof UnusableSettingsText) {
+      // A warm cache never reloads, so say so: the store copies the unreadable bytes aside before replacing them.
+      store.preserveUnreadableBeforeWrite?.();
+      return store.update(update, precondition);
+    }
+    if (!read && (err as NodeJS.ErrnoException)?.code === 'ENOENT') return store.update(update, precondition);
+    throw err;
+  }
+}
+
 /** Routing sees committed mappings and generations, never the store's attempted write cache. */
 async function updateSettings(update: (current: OrchestrationSettings) => OrchestrationSettings, restriction?: PendingRestriction, precondition?: SettingsCommitPrecondition): Promise<void> {
   if (pendingWrites === 0) publishedSettings = store.get();
   pendingWrites++;
   if (restriction) pendingRestrictions.add(restriction);
   try {
-    publishedSettings = Object.freeze(await store.update(update, precondition));
+    publishedSettings = Object.freeze(await writeChanges(update, precondition));
   } finally {
     if (restriction) pendingRestrictions.delete(restriction);
     pendingWrites--;

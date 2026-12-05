@@ -4,6 +4,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import { createHash, randomUUID } from 'crypto';
+import { execFileSync } from 'child_process';
 import { StagedFileSaves, inspectSaveMetadata } from './annex-staged-file-saves';
 import { fileVersion, RemoteFileError } from './annex-file-identity';
 import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/annex-files';
@@ -235,7 +236,16 @@ describe.skipIf(process.platform === 'win32')('bounded staged editor saves on te
     await fs.unlink(path.join(root, 'alias'));
     for (let i = 0; i < 8; i++) await begin(Buffer.alloc(0));
     await expect(begin(Buffer.from('x'))).rejects.toThrow('save_budget');
-    if (process.platform === 'darwin') await expect(inspectSaveMetadata(target)).resolves.toMatch(/^com.apple.provenance:/);
+    if (process.platform === 'darwin') {
+      // macOS adds com.apple.provenance only for files a tracked app creates, so a CI runner's files have no attributes at all.
+      await expect(inspectSaveMetadata(target)).resolves.toMatch(/^(?:none|com\.apple\.provenance:(?:[a-f0-9]{2})+)$/);
+      // Host-independent refusals: any other attribute or a file flag is refused whether or not the marker is there.
+      execFileSync('/usr/bin/xattr', ['-w', 'com.example.extra', 'v', target]);
+      await expect(inspectSaveMetadata(target)).rejects.toThrow('unsupported_extended_attributes');
+      execFileSync('/usr/bin/xattr', ['-d', 'com.example.extra', target]);
+      execFileSync('/usr/bin/chflags', ['hidden', target]);
+      try { await expect(inspectSaveMetadata(target)).rejects.toThrow('unsupported_file_flags'); } finally { execFileSync('/usr/bin/chflags', ['nohidden', target]); }
+    }
   });
 });
 

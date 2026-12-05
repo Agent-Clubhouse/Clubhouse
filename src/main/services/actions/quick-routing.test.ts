@@ -108,6 +108,19 @@ describe('Action quick-agent routing', () => {
     expect(settleAutoDecision).toHaveBeenCalledWith('d1', 'started');
   });
 
+  it('starts an allowed Full-access headless Action after Auto chooses Antigravity', async () => {
+    const agyRouting: HelperRouting = { ...routing, resolved: { provider: 'antigravity-cli', model: 'default', effort: null, difficulty: 'medium' } };
+    vi.mocked(decideAutoPlan).mockReturnValue({ ok: true, plan: {
+      routing: agyRouting, provider: 'antigravity-cli', decision: { decisionId: 'agy-action' } as NonNullable<import('../helper-routing').StartPlan['decision']>,
+    } });
+    const allowed = { ...request, access: 'full_access' as const, quickOwner: { kind: 'action' as const, actionId: 'scheduled-review' }, chain: ['scheduled-review'] };
+    expect(await startActionQuickAgent(allowed)).toMatchObject({ id: 'quick_1', routing: agyRouting });
+    expect(planHelperStart).toHaveBeenCalledWith(expect.objectContaining({ cli: 'auto', requireHeadless: true }));
+    expect(startQuickAgent).toHaveBeenCalledExactlyOnceWith({ ...allowed, orchestrator: 'antigravity-cli', model: undefined, effort: undefined });
+    expect(commitAutoDecision).toHaveBeenCalledWith('agy-action', 'quick_1');
+    expect(settleAutoDecision).toHaveBeenCalledWith('agy-action', 'started');
+  });
+
   it('keeps an explicit provider and model unchanged', async () => {
     const explicit = { ...request, orchestrator: 'claude-code', model: 'opus' };
     await startActionQuickAgent(explicit);

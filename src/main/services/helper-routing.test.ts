@@ -29,6 +29,7 @@ const W = vi.hoisted(() => ({
   quota: new Map<string, unknown>(),
   cooling: new Set<string>(),
   unavailable: new Set<string>(),
+  noHeadless: new Set<string>(),
   /** A provider with no Auto mapping at all, for the page's excluded branch. */
   extraProvider: false,
   registryAgy: true,
@@ -40,7 +41,7 @@ vi.mock('../orchestrators', () => {
   const provider = (id: string) => ({
     id,
     checkAvailability: async () => ({ available: !W.unavailable.has(id) }),
-    getCapabilities: () => ({ headless: id !== 'antigravity-cli' }),
+    getCapabilities: () => ({ headless: !W.noHeadless.has(id) }),
     listModels: async (opts: { refresh?: boolean } = {}) => {
       W.listCalls.push({ provider: id, refresh: opts.refresh === true });
       const delay = W.listDelay.get(id);
@@ -188,6 +189,7 @@ beforeEach(() => {
   W.quota = new Map();
   W.cooling = new Set();
   W.unavailable = new Set();
+  W.noHeadless = new Set();
   W.extraProvider = false;
   W.registryAgy = true;
   _resetHelperRoutingForTesting();
@@ -947,19 +949,20 @@ describe('Auto (#2671)', () => {
     expect((await decided()).decision?.candidates.some((c) => c.provider === 'antigravity-cli')).toBe(false);
   });
 
-  it.each(['readable', 'unknown', 'disabled', 'signed-out', 'headless'])('admits Antigravity only with enabled, signed-in readable weekly usage: %s', async (mode) => {
+  it.each(['readable', 'unknown', 'disabled', 'signed-out', 'headless', 'unsupported-headless'])('admits Antigravity only with enabled, signed-in readable weekly usage: %s', async (mode) => {
     const now = Date.parse('2027-01-15T08:00:00.000Z');
     vi.spyOn(Date, 'now').mockReturnValue(now);
     W.enabled = mode === 'disabled' ? ['claude-code'] : ['antigravity-cli'];
     W.lists.set('antigravity-cli', live([m('default', [], { isDefault: true })]));
     if (mode === 'signed-out') W.unavailable.add('antigravity-cli');
+    if (mode === 'unsupported-headless') W.noHeadless.add('antigravity-cli');
     if (mode !== 'unknown') W.quota.set('antigravity-cli', { ...known, buckets: [
       { group: 'Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 20, resetsAt: known.weekly.resetsAt },
     ] });
-    const prepared = await auto({ requireHeadless: mode === 'headless' });
-    if (prepared.ok === false) { expect(mode).not.toBe('readable'); return; }
+    const prepared = await auto({ requireHeadless: mode === 'headless' || mode === 'unsupported-headless' });
+    if (prepared.ok === false) { expect(['readable', 'headless']).not.toContain(mode); return; }
     const result = decideAutoPlan(prepared.plan!, {});
-    if (mode === 'readable') {
+    if (mode === 'readable' || mode === 'headless') {
       expect(result.ok).toBe(true);
       if (result.ok) expect(result.plan).toMatchObject({ provider: 'antigravity-cli', routing: { resolved: { model: 'default' } } });
       if (result.ok) expect(result.plan).not.toHaveProperty('model');

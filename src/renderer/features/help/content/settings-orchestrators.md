@@ -41,7 +41,7 @@ While **Rich chat content** is on, paired phones (Clubhouse Go) can read any fil
 
 | Capability | Claude Code | Copilot CLI | Codex CLI | Antigravity CLI |
 |-----------|:-----------:|:-----------:|:---------:|:---------------:|
-| Headless mode | Yes | Yes | Yes | Yes (Full access, without Clubhouse tools; see **Antigravity CLI**) |
+| Headless mode | Yes | Yes | Yes | Yes (Full access; Clubhouse grants still apply; see **Antigravity CLI**) |
 | Structured output | Yes | Yes | Yes | No |
 | Hooks | Yes | Yes | Yes | Yes on macOS and Linux, no on Windows |
 | Session resume | Yes | Yes | Yes (resume by id when Clubhouse knows it, else `--last`, the most recent) | Yes (by hook-reported id, else most recent in folder) |

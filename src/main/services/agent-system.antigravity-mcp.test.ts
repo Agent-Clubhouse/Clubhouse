@@ -305,13 +305,12 @@ const mockAntigravityProvider = {
   displayName: 'Antigravity CLI',
   shortName: 'AG',
   buildHeadlessCommand: vi.fn(async (opts: HeadlessOpts) => {
-    if (opts.requiresClubhouseTools !== false) throw new Error("Clubhouse tools aren't confirmed in Antigravity headless runs.");
     return { binary: '/test/agy', args: ['-p', opts.mission ?? ''], processGroup: true, requireSuccessfulResult: true };
   }),
   buildSpawnCommand: vi.fn(async (opts: SpawnOpts) => ({ binary: '/test/agy', args: antigravityAccessArgs(antigravityStartLevel(opts)) })),
   conventions: { ...mockClaudeConventions, configDir: '.agents', localInstructionsFile: 'AGENTS.md', mcpConfigFile: '.agents/mcp_config.json' },
   getCapabilities: vi.fn(() => ({
-    headless: false, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only' as const, structuredOutput: false, hooks: false,
+    headless: false, headlessClubhouseTools: true, headlessSessionPersistence: 'native-only' as const, structuredOutput: false, hooks: false,
     sessionResume: false, permissions: true,
   })),
 };
@@ -434,19 +433,23 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
     untrackAgent('agent-1');
   });
 
-  it('refuses an agy parent-dependent headless start even if a caller tries to opt out', async () => {
-    mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: true, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+  it.each(['antigravity-cli', 'claude-code'])('starts an allowed agent-owned headless run with the ordinary Clubhouse bridge (%s)', async (orchestrator) => {
+    mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: true, headlessClubhouseTools: true, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+    mockMcpWaitReady.mockResolvedValue(23456);
     try {
-      await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'quick', orchestrator: 'antigravity-cli', access: 'full_access', parentAgentId: 'parent', mission: 'Inert', headless: true, requiresClubhouseTools: false, quickOwner: { kind: 'action', actionId: 'review' }, chain: ['review'] })).rejects.toThrow("Clubhouse tools aren't confirmed");
-      expect(mockHeadlessSpawn).not.toHaveBeenCalled();
+      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'quick', orchestrator, access: 'full_access', parentAgentId: 'parent', mission: 'Inert', headless: true, requiresClubhouseTools: true, quickOwner: { kind: 'action', actionId: 'review' }, chain: ['review'] });
+      expect(mockInjectClubhouseMcp).toHaveBeenCalledWith('/project/worktree', 'agent-1', 23456, expect.any(Object));
+      expect(mockHeadlessSpawn).toHaveBeenCalledTimes(1);
+      expect(mockHeadlessSpawn.mock.calls[0][4]).toMatchObject({ CLUBHOUSE_AGENT_ID: 'agent-1', CLUBHOUSE_MCP_PORT: '23456' });
       expect(mockPtySpawn).not.toHaveBeenCalled();
     } finally {
-      mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: false, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+      mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: false, headlessClubhouseTools: true, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
     }
   });
 
   it.each(['antigravity-cli', 'claude-code'])('headless quick callers select native persistence only for agy (%s)', async (orchestrator) => {
-    mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: true, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+    mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: true, headlessClubhouseTools: true, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
     mockMcpWaitReady.mockResolvedValue(23456);
     try {
       await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'quick', orchestrator, access: 'full_access', mission: 'Inert action', headless: true, requiresClubhouseTools: false, quickOwner: { kind: 'action', actionId: 'review' }, chain: ['review'] });
@@ -456,7 +459,7 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
       if (orchestrator === 'antigravity-cli') expect(mockHeadlessSpawn.mock.calls[0][11]).toMatchObject({ processGroup: true, requireSuccessfulResult: true });
       expect(mockPtySpawn).not.toHaveBeenCalled();
     } finally {
-      mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: false, headlessClubhouseTools: false, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
+      mockAntigravityProvider.getCapabilities.mockReturnValue({ headless: false, headlessClubhouseTools: true, headlessSessionPersistence: 'native-only', structuredOutput: false, hooks: false, sessionResume: false, permissions: true });
       mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
     }
   });

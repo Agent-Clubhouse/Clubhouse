@@ -41,6 +41,16 @@ const agents = new Map<string, KnownAgent>();
 const provisional = new Set<string>();
 /** Projects already logged as not completely readable, until they are again. */
 const unreadable = new Set<string>();
+/** Replaced when a project is let go, so a read already under way for it is dropped (#4649). */
+const generations = new Map<string, symbol>();
+/** Queued diffs not yet finished. */
+const queued = new Set<Promise<void>>();
+
+function generationOf(projectPath: string): symbol {
+  let generation = generations.get(projectPath);
+  if (!generation) generations.set(projectPath, generation = Symbol());
+  return generation;
+}
 
 function exists(config: DurableAgentConfig): boolean {
   const state = config.creation?.state;
@@ -79,16 +89,20 @@ function remember(projectPath: string, next: Map<string, KnownAgent>): void {
  * that can't be read right now keeps the last known agents until a later change.
  */
 export async function diffProjectAgents(projectPath: string): Promise<void> {
+  const generation = generationOf(projectPath);
+  const letGo = () => generations.get(projectPath) !== generation;
   let read: Awaited<ReturnType<typeof listDurableChecked>>;
   try {
     read = await listDurableChecked(projectPath);
   } catch (err) {
+    if (letGo()) return;
     // telemetry-exempt: logged; the next change reads again
     appLog('core:app-events', 'warn', 'Could not read agents for created and deleted events', {
       meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
     });
     return;
   }
+  if (letGo()) return;
   const prev = projectAgents.get(projectPath);
   // No agents file at all is an empty project only if no agents were known.
   const complete = read.source === 'cache' || read.source === 'primary' || (read.source === 'none' && !prev?.size);
@@ -127,6 +141,7 @@ function forgetProject(projectPath: string): void {
   projectAgents.delete(projectPath);
   provisional.delete(projectPath);
   unreadable.delete(projectPath);
+  generations.delete(projectPath);
 }
 
 /** Display lookup from existing maps only, without quick-run expiry side effects. */
@@ -164,7 +179,11 @@ export async function startAppEventSources(): Promise<void> {
     const prev = pending.get(projectPath) ?? Promise.resolve();
     const next = prev.then(() => diffProjectAgents(projectPath));
     pending.set(projectPath, next);
-    void next.finally(() => { if (pending.get(projectPath) === next) pending.delete(projectPath); });
+    queued.add(next);
+    void next.finally(() => {
+      queued.delete(next);
+      if (pending.get(projectPath) === next) pending.delete(projectPath);
+    });
   };
   const unsubs = [
     onChatEvent(publishFromChatEvent),
@@ -208,6 +227,11 @@ export function publishAppStarted(): void {
   publishAppEvent({ type: 'app.started' });
 }
 
+/** Test hook: resolves once no queued diff is still reading. */
+export async function settleAgentDiffsForTests(): Promise<void> {
+  while (queued.size > 0) await Promise.allSettled([...queued]);
+}
+
 /** For tests. */
 export function stopAppEventSources(): void {
   stop?.();
@@ -216,5 +240,6 @@ export function stopAppEventSources(): void {
   agents.clear();
   provisional.clear();
   unreadable.clear();
+  generations.clear();
   clearQuickAgentRuns();
 }

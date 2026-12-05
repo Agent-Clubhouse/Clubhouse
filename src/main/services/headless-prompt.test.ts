@@ -99,10 +99,11 @@ describe('runHeadlessPrompt with a fake CLI', () => {
 
   it('opts an authorized agy one-off into its native session history', async () => {
     const seen: HeadlessOpts[] = [];
-    const provider = { ...fakeProvider('stream', seen), id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: false }) } as unknown as OrchestratorProvider;
+    const provider = { ...fakeProvider('stream', seen), id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: true }) } as unknown as OrchestratorProvider;
     const result = await runHeadlessPrompt({ provider: 'antigravity-cli', model: 'm', prompt: 'x', access: 'full_access' }, { provider: () => provider, authorizedAccess: 'full_access', workDir, spawn });
     expect(result.ok).toBe(true);
-    expect(seen[0]).toMatchObject({ noSessionPersistence: false, access: 'full_access', requiresClubhouseTools: false });
+    expect(seen[0]).toMatchObject({ noSessionPersistence: false, access: 'full_access' });
+    expect(seen[0].disallowedTools).toContain('Bash');
   });
 
   it.each([undefined, 'ask', 'auto'] as const)('refuses a one-off asking for Full above caller grant %s', async (authorizedAccess) => {
@@ -124,7 +125,7 @@ describe('runHeadlessPrompt with a fake CLI', () => {
 
   it('rechecks private one-off authority immediately before creating a process', async () => {
     const assertAuthorized = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('grant revoked'); });
-    const provider = { ...fakeProvider('stream'), id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: false }) } as unknown as OrchestratorProvider;
+    const provider = { ...fakeProvider('stream'), id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: true }) } as unknown as OrchestratorProvider;
     const create = vi.fn();
     expect(await runHeadlessPrompt({ provider: 'antigravity-cli', model: 'm', prompt: 'inert', access: 'full_access' }, { provider: () => provider, authorizedAccess: 'full_access', assertAuthorized, workDir, spawn: create })).toMatchObject({ ok: false, error: 'grant revoked' });
     expect(create).not.toHaveBeenCalled();
@@ -143,7 +144,7 @@ describe('runHeadlessPrompt with a fake CLI', () => {
   it.runIf(process.platform !== 'win32')('an agy one-off timeout stops the complete owned process group', async () => {
     const pidFile = path.join(dir, 'agy-child.pid');
     const provider = {
-      id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: false }),
+      id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: true }),
       buildHeadlessCommand: async () => ({ binary: process.execPath, args: [path.join(__dirname, '__fixtures__', 'fake-headless-cli.mjs'), 'agy-tree', pidFile], processGroup: true }),
     } as unknown as OrchestratorProvider;
     const run = runHeadlessPrompt({ provider: 'antigravity-cli', model: 'm', prompt: 'inert', access: 'full_access', timeoutMs: 2000 }, { provider: () => provider, authorizedAccess: 'full_access', workDir, spawn });
@@ -157,7 +158,7 @@ describe('runHeadlessPrompt with a fake CLI', () => {
   it.runIf(process.platform === 'win32')('Windows one-off cleanup reaches a child after its agy root has exited', async () => {
     const pidFile = path.join(dir, 'agy-exited-root-child.pid');
     const provider = {
-      id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: false }),
+      id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: true }),
       buildHeadlessCommand: async () => ({ binary: process.execPath, args: [path.join(__dirname, '__fixtures__', 'fake-headless-cli.mjs'), 'agy-exit-tree', pidFile], processGroup: true, requireSuccessfulResult: true, createEventNormalizer: createAntigravityHeadlessNormalizer }),
     } as unknown as OrchestratorProvider;
     const result = await runHeadlessPrompt({ provider: 'antigravity-cli', model: 'm', prompt: 'inert', access: 'full_access', timeoutMs: 30_000 }, { provider: () => provider, authorizedAccess: 'full_access', workDir, spawn });
