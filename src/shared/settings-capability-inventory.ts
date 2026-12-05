@@ -222,7 +222,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/HelpersSettingsView.tsx","sha256":"44f5e848e5dfbac00db01a3b7969dd30655a466775a67f8e828130038361ffdc"},
     {"file":"src/renderer/features/settings/KeyboardShortcutsSettingsView.tsx","sha256":"470db432cfbd811e033e2324d95ea64f7a8380c228426b9a5d200c55040a0893"},
     {"file":"src/renderer/features/settings/LegacyDefaultsSection.tsx","sha256":"9fb03c6eab5bf7f49f952d8bffb72de446c345e4a793b89e2f4f08e1c62bd090"},
-    {"file":"src/renderer/features/settings/LinkedProjectsSection.tsx","sha256":"e0f488dc3498ec5292bb1d53d9e9277ab11c8164c4e88423701511cc930ae900"},
+    {"file":"src/renderer/features/settings/LinkedProjectsSection.tsx","sha256":"da23818b3f8f43fcc705c7b6ee536dd6467d7d71bede7473155e9cb09c1f6324"},
     {"file":"src/renderer/features/settings/LoggingSettingsView.tsx","sha256":"101980b5ec88b44a8fbe1a0190386b4aa787dcaa9b82d9d597d5a72c5269b7ca"},
     {"file":"src/renderer/features/settings/NotificationSettingsView.tsx","sha256":"be0f889996b189ecb99e12976da47fe799582b030785faea6d006ed162c774e6"},
     {"file":"src/renderer/features/settings/OrchestratorSettingsView.tsx","sha256":"1e16f4a9406c8f21c4923310a2324c3b0484bdffea69eaba8de0c98553da20a8"},

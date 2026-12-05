@@ -242,17 +242,37 @@ export function recordActive(store: BindingStore, key: string, peers: readonly s
 }
 
 /**
+ * Captures the pairing with a computer as it is now, for admitted work that
+ * awaits: `current()` is false once that pairing ends or is replaced, even if
+ * a new one with the same computer is approved meanwhile. This computer, and
+ * an unconfigured ledger, always read as current.
+ */
+export function capturePairing(peer: string): () => boolean {
+  if (!host || lower(peer) === host.self()) return () => true;
+  const at = currentIncarnation(peer);
+  return () => {
+    if (!at || currentIncarnation(peer) !== at) return false;
+    const current = read();
+    return current !== 'unreadable' && !incarnationEnded(current, peer, at);
+  };
+}
+
+/**
  * The person turned an inactive record back on: bind it to each peer's pairing
  * as it is now. Refused when a peer has no approved saved pairing.
  * Callers must have checked that a person in a local window asked.
  */
-export function rebindRecord(store: BindingStore, key: string, peers: readonly string[]): void {
+export function rebindRecord(store: BindingStore, key: string, peers: readonly string[], options: { wherePaired?: boolean } = {}): void {
   if (!host) return;
   const current = writable();
   const bindings = { ...current.bindings };
   for (const peer of peers) {
     const value = currentIncarnation(peer);
-    if (!value || incarnationEnded(current, peer, value)) throw new Error('pairing_not_current');
+    if (!value || incarnationEnded(current, peer, value)) {
+      // `wherePaired`: a computer not paired now keeps its old binding, so that half stays off.
+      if (options.wherePaired) continue;
+      throw new Error('pairing_not_current');
+    }
     bindings[entryKey(store, key, peer)] = value;
   }
   write({ ...current, bindings });
