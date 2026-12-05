@@ -2,7 +2,7 @@
 
 Antigravity CLI is Google's `agy` command line agent. Clubhouse runs it in chat, through its Agent Client Protocol (ACP) server, in a terminal (the CLI view), or through `agy -p` for supported headless work, as you choose for each agent. It is experimental and off by default. It never becomes your default CLI, and the Dispatcher does not offer it.
 
-This page paraphrases Google's documentation as read on 2026-12-05. Google changes these pages without dated notes, so follow the links when a detail matters to you.
+This page paraphrases Google's documentation as read on 2026-11-23, with headless details checked on 2026-12-05. Google changes these pages without dated notes, so follow the links when a detail matters to you.
 
 ## Set it up
 
@@ -34,7 +34,9 @@ Clubhouse tools are not yet confirmed in Antigravity headless runs. Helpers and 
 
 ## Supported interfaces
 
-Google's [FAQ](https://antigravity.google/docs/faq/) permits running the unmodified Antigravity CLI through supported interfaces, including headless `agy -p` and ACP. It does not explicitly address unattended or scheduled use. Clubhouse uses the unmodified CLI and its supported interfaces, with no model proxy, credential reuse or internal Antigravity APIs.
+Google's [FAQ](https://antigravity.google/docs/faq/), checked on 2026-12-04, permits third-party interfaces to the unmodified Antigravity runtime, including [ACP](https://antigravity.google/docs/ide/extensions/acp/), tools or subagents of another harness, and headless CLI use. It prohibits direct use of Antigravity credentials outside that runtime, using the harness as a raw model proxy, and sharing, pooling or reselling individual entitlements. Violations may suspend Antigravity access, without affecting the broader Google account.
+
+The FAQ does not explicitly address unattended or scheduled use. Clubhouse uses the unmodified CLI and its supported interfaces, with no model proxy, credential reuse or internal Antigravity APIs.
 
 Plan limits come only from the free `agy usage --json` command. Clubhouse does not rotate or switch accounts.
 
