@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { claudeContextWindowOptions, copilotContextWindowOptions } from '../../../shared/context-window';
+import { unsupportedContextWindowOptions, claudeContextWindowOptions, copilotContextWindowOptions } from '../../../shared/context-window';
 import { ContextWindowSelect, contextSummary, contextWindowHelp, formatContextChoice, nowAndNextStart, pendingContextChoice, sessionModelLine } from './ContextWindowField';
 
 describe('ContextWindowSelect', () => {
@@ -26,6 +26,12 @@ describe('ContextWindowSelect', () => {
     render(<ContextWindowSelect options={copilotContextWindowOptions('m', null)} value={undefined} className="" onChange={() => {}} />);
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.getByTestId('context-window-unavailable').textContent).toMatch(/Copilot login/);
+  });
+
+  it('explicitly shows Antigravity context selection as unsupported', () => {
+    render(<ContextWindowSelect options={unsupportedContextWindowOptions('Antigravity CLI')} value={undefined} className="" onChange={() => {}} />);
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getByTestId('context-window-unavailable').textContent).toBe('Context-window selection is not supported by Antigravity CLI.');
   });
 
   it('shows Loading until the options arrive', () => {

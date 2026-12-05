@@ -4,7 +4,7 @@
  * catalog when an agent has a choice saved, so an agent without one starts as
  * it always did. Never writes the CLI's own config and never restarts anything.
  */
-import { contextWindowRefusal, type ContextWindowOptions } from '../../shared/context-window';
+import { unsupportedContextWindowOptions, contextWindowRefusal, type ContextWindowOptions } from '../../shared/context-window';
 import type { ListModelsOptions } from '../orchestrators/types';
 import { appLog } from './log-service';
 import { resolveOrchestrator } from './agent-system';
@@ -34,7 +34,7 @@ export async function contextWindowOptionsFor(projectPath: string, orchestrator:
 
 /** The same bounded catalog read for controller and paired-desktop discovery. */
 export async function contextWindowOptionsFrom(provider: Pick<import('../orchestrators/types').OrchestratorProvider, 'getContextWindowOptions' | 'displayName'>, model: string | undefined, opts?: ListModelsOptions): Promise<ContextWindowOptions> {
-  if (!provider.getContextWindowOptions) return { configurable: false, state: 'unsupported', label: 'Context', reason: `${provider.displayName} has no context setting.` };
+  if (!provider.getContextWindowOptions) return unsupportedContextWindowOptions(provider.displayName);
   try {
     return await Promise.race([
       opts ? provider.getContextWindowOptions(model, opts) : provider.getContextWindowOptions(model),

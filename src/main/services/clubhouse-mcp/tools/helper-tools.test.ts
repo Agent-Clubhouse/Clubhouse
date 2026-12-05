@@ -509,6 +509,36 @@ describe('start_helper', () => {
     expect(spawn).toHaveProperty('permissionMode', 'auto');
   });
 
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'])('refuses separate Antigravity helper effort %s with exact catalogue guidance', async (effort) => {
+    modelLists.set('antigravity-cli', { source: 'live', via: 'command', fetchedAt: 0,
+      models: [{ id: 'gemini-test-high', label: 'Gemini Test (High)' }] });
+    const result = await callTool('orch', 'start_helper', { name: 'h', task: 't', provider: 'antigravity-cli', model: 'gemini-test-high', effort });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Choose an exact model variant from list_models and omit effort');
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unlisted Antigravity variant without synthesizing a model id', async () => {
+    modelLists.set('antigravity-cli', { source: 'live', via: 'command', fetchedAt: 0,
+      models: [{ id: 'gemini-test-high', label: 'Gemini Test (High)' }] });
+    const result = await callTool('orch', 'start_helper', { name: 'h', task: 't', provider: 'antigravity-cli', model: 'gemini-test-low' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Valid ids: gemini-test-high');
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('passes an exact listed Antigravity variant unchanged when effort is omitted', async () => {
+    modelLists.set('antigravity-cli', { source: 'live', via: 'command', fetchedAt: 0,
+      models: [{ id: 'gemini-test-high', label: 'Gemini Test (High)' }] });
+    const creation = controllableCreation();
+    const result = await callTool('orch', 'start_helper', { name: 'h', task: 't', provider: 'antigravity-cli', model: 'gemini-test-high' });
+    expect(result.isError).toBeFalsy();
+    expect(mockStartDurableCreation.mock.calls[0][1]).toMatchObject({ orchestrator: 'antigravity-cli', model: 'gemini-test-high' });
+    creation.ready('helper_h');
+    await _settleHelperStartsForTesting();
+  });
+
   it('refuses a requested access above the orchestrator\'s own, naming both, and lowers it when asked (D126)', async () => {
     controllableCreation();
     const higher = await callTool('orch', 'start_helper', { name: 'a', task: 't', access: 'bypass' });

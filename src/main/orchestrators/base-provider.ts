@@ -26,7 +26,7 @@ import { getShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import type { ModelProbeContext } from './model-probes';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
-import type { ContextWindowOptions } from '../../shared/context-window';
+import { unsupportedContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import { appLog } from '../services/log-service';
 import { captureInstructionDisplayWitness } from '../services/instruction-display-witness';
 
@@ -266,7 +266,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
 
   /** No context setting unless the provider has one (#2660). */
   async getContextWindowOptions(_model: string | undefined, _opts?: ListModelsOptions): Promise<ContextWindowOptions> {
-    return { configurable: false, state: 'unsupported', label: 'Context', reason: `${this.displayName} has no context setting.` };
+    return unsupportedContextWindowOptions(this.displayName);
   }
 
   /**
