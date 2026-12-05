@@ -21,6 +21,7 @@ const file = path.join(userData, 'orchestration-settings.json');
 beforeEach(() => {
   resetAllSettingsStoresForTests();
   fs.rmSync(file, { force: true });
+  for (const name of fs.readdirSync(userData)) if (name.startsWith('orchestration-settings.json.unreadable')) fs.rmSync(path.join(userData, name), { force: true });
 });
 
 afterAll(() => {
@@ -378,7 +379,8 @@ describe('writes keep every other stored field exactly as it was (#4642)', () =>
     expect(after).toContain('"retired-provider": {"easy": {"model": "old"}}');
     expect(after).toContain('"other-provider": {"hard": "legacy-secret"}');
     expect(saved.helperPresets['codex-cli']).toEqual({ easy: { model: 'gpt-6.1-terra', effort: null } });
-    expect(saved.helperAutoRules).toEqual([{ id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' }, { id: 'legacy-rule', provider: 'retired-cli', startMs: 1000 }]);
+    expect(saved.helperAutoRules).toEqual([{ id: 'legacy-rule', provider: 'retired-cli', startMs: 1000 }, { id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' }]);
+    expect(after).toContain('{"id": "legacy-rule", "provider": "retired-cli", "startMs": 1.0e3}');
     expect(saved.helperAutoBudget).toMatchObject(defaultAutoBudgetPolicy());
     expect(after).toContain('"globalHelperCap": 4.0');
     expect(after).toContain('"futureField": {"nested": [1, 2.50, 1e3, -0], "flag": null}');
@@ -386,6 +388,45 @@ describe('writes keep every other stored field exactly as it was (#4642)', () =>
     resetAllSettingsStoresForTests();
     expect(getPresets()['codex-cli']).toEqual({ easy: { model: 'gpt-6.1-terra', effort: null } });
     expect(getHelperAutoRules().map((r) => r.id)).toEqual(['r1']);
+  });
+
+  it('removing a provider\'s last recognized preset keeps its unread siblings', async () => {
+    load(`{"helperPresets": {"claude-code": {"easy": {"model": "custom", "effort": null}, "hard": "legacy-string"}, "codex-cli": {"easy": {"model": "custom", "effort": null}}}}`);
+    expect(getPresets()).toEqual({ 'claude-code': { easy: { model: 'custom', effort: null } }, 'codex-cli': { easy: { model: 'custom', effort: null } } });
+    await savePresets({});
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).helperPresets).toEqual({ 'claude-code': { hard: 'legacy-string' } });
+    resetAllSettingsStoresForTests();
+    expect(getPresets()).toEqual({});
+  });
+
+  it('adding or removing a rule keeps retained entries byte-for-byte', async () => {
+    const retired = '{"id": "legacy", "provider": "retired-cli", "futureId": 9007199254740993, "startMs": 1.0e3, "endMs": -0}';
+    const kept = '{"id": "r0", "provider": "claude-code", "startMs": 1.0e3, "endMs": 2000, "createdAtMs": -0, "zone": "UTC", "futureNote": 9007199254740993}';
+    load(`{\n  "helperAutoRules": [${retired}, ${kept}],\n  "helperPresetsRevision": 1\n}\n`);
+    const r0 = getHelperAutoRules()[0];
+    const r1 = { id: 'r1', provider: 'codex-cli' as const, startMs: 3000, endMs: 4000, createdAtMs: 0, zone: 'UTC' };
+    await saveHelperAutoRules([r0, r1]);
+    let text = fs.readFileSync(file, 'utf8');
+    expect(text).toContain(`${retired}, ${kept}`);
+    expect(getHelperAutoRules().map((r) => r.id)).toEqual(['r0', 'r1']);
+    await saveHelperAutoRules([r1]);
+    text = fs.readFileSync(file, 'utf8');
+    expect(text).toContain(retired);
+    expect(text).not.toContain('"r0"');
+    expect(JSON.parse(text).helperAutoRules.map((r: { id: string }) => r.id)).toEqual(['legacy', 'r1']);
+    resetAllSettingsStoresForTests();
+    expect(getHelperAutoRules()).toEqual([r1]);
+  });
+
+  it('copies a file corrupted under a warm cache aside before replacing it', async () => {
+    await saveSettings({ globalHelperCap: 6 });
+    expect(getGlobalHelperCap()).toBe(6);
+    fs.writeFileSync(file, '{ corrupted after load');
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try { await saveSettings({ globalHelperCap: 7 }); } finally { warned.mockRestore(); }
+    expect(fs.readFileSync(`${file}.unreadable`, 'utf8')).toBe('{ corrupted after load');
+    resetAllSettingsStoresForTests();
+    expect(getGlobalHelperCap()).toBe(7);
   });
 
   it('writes nothing when a save changes no stored value', async () => {

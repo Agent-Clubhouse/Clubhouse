@@ -23,6 +23,8 @@ export interface SettingsStore<T> {
   update(fn: (current: T) => T, precondition?: SettingsCommitPrecondition): Promise<T>;
   /** Opt-in metadata patch: preserve stored text, using the same write queue and normalized read cache. */
   updateStoredText?(fn: (text: string) => string, precondition?: SettingsCommitPrecondition): Promise<T>;
+  /** The stored text was found unreadable after load: copy it aside before the next write replaces it. */
+  preserveUnreadableBeforeWrite?(): void;
 }
 
 export interface SettingsCommitPrecondition {
@@ -622,6 +624,9 @@ export function createSettingsStore<T>(
       // A failed write stays this promise's failure, and records nothing. The audit's own failure stays out of it.
       void written.then(() => reportAudit(before, after), (): void => undefined);
       return written;
+    },
+    preserveUnreadableBeforeWrite() {
+      if (fs.existsSync(getFilePath())) needsRecoveryCopy = true;
     },
     updateStoredText(fn, precondition) {
       precondition = remoteManagementPrecondition(precondition);

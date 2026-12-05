@@ -1,4 +1,4 @@
-import { applyEdits, modify } from 'jsonc-parser';
+import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser';
 import { isHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-rules';
 import { randomUUID } from 'crypto';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
@@ -118,14 +118,23 @@ const RULE_FIELDS = ['id', 'provider', 'startMs', 'endMs', 'createdAtMs', 'zone'
 class UnusableSettingsText extends Error {}
 
 /**
- * Rules the reader skips stay on disk, and a rule saved unchanged keeps its
- * exact stored object. Changed or new rules are written as given.
+ * Edits the stored list in place. Entries the reader skips, and rules the
+ * write keeps unchanged, retain their exact text and position. Only recognized
+ * rules the write drops are removed; new or changed rules are appended.
  */
-function storedRules(disk: unknown, after: unknown): unknown {
-  if (!Array.isArray(disk) || !Array.isArray(after)) return after;
-  const valid = disk.filter(isHelperAutoRule);
-  const kept = after.map((rule: HelperAutoRule) => valid.find((stored) => RULE_FIELDS.every((field) => stored[field] === rule[field])) ?? rule);
-  return [...kept, ...disk.filter((entry) => !isHelperAutoRule(entry))];
+function patchRules(text: string, disk: unknown, after: readonly HelperAutoRule[]): string {
+  if (!Array.isArray(disk)) return applyEdits(text, modify(text, ['helperAutoRules'], after, {}));
+  const unmatched = [...after];
+  const removals: number[] = [];
+  disk.forEach((stored, index) => {
+    if (!isHelperAutoRule(stored)) return;
+    const match = unmatched.findIndex((rule) => RULE_FIELDS.every((field) => stored[field] === rule[field]));
+    if (match >= 0) unmatched.splice(match, 1);
+    else removals.push(index);
+  });
+  for (const index of removals.reverse()) text = applyEdits(text, modify(text, ['helperAutoRules', index], undefined, {}));
+  for (const rule of unmatched) text = applyEdits(text, modify(text, ['helperAutoRules', -1], rule, { isArrayInsertion: true }));
+  return text;
 }
 
 /**
@@ -136,6 +145,13 @@ function storedRules(disk: unknown, after: unknown): unknown {
  */
 function patchChanges(text: string, disk: unknown, before: unknown, after: unknown, at: (string | number)[]): string {
   if (sameJson(before, after)) return text;
+  if (at.length === 1 && at[0] === 'helperAutoRules' && Array.isArray(after)) return patchRules(text, disk, after as HelperAutoRule[]);
+  if (after === undefined && isRecord(before) && isRecord(disk)) {
+    // A recognized entry went away: remove what the reader read, keep its unread siblings.
+    for (const key of Object.keys(before)) text = patchChanges(text, disk[key], before[key], undefined, [...at, key]);
+    const left = findNodeAtLocation(parseTree(text)!, at);
+    return left?.type === 'object' && !left.children?.length ? applyEdits(text, modify(text, at, undefined, {})) : text;
+  }
   if (isRecord(after) && isRecord(disk)) {
     const previous = isRecord(before) ? before : {};
     for (const key of new Set([...Object.keys(previous), ...Object.keys(after)])) {
@@ -144,8 +160,7 @@ function patchChanges(text: string, disk: unknown, before: unknown, after: unkno
     return text;
   }
   if (after === undefined && disk === undefined) return text;
-  const value = at.length === 1 && at[0] === 'helperAutoRules' ? storedRules(disk, after) : after;
-  return applyEdits(text, modify(text, at, value, {}));
+  return applyEdits(text, modify(text, at, after, {}));
 }
 
 /** Run the update against the file as stored, then write only what it changed. */
@@ -163,7 +178,12 @@ async function writeChanges(update: (current: OrchestrationSettings) => Orchestr
     }, precondition);
   } catch (err) {
     // Missing or unparseable: nothing to keep, and the store backs an unreadable file up before replacing it.
-    if (err instanceof UnusableSettingsText || (!read && (err as NodeJS.ErrnoException)?.code === 'ENOENT')) return store.update(update, precondition);
+    if (err instanceof UnusableSettingsText) {
+      // A warm cache never reloads, so say so: the store copies the unreadable bytes aside before replacing them.
+      store.preserveUnreadableBeforeWrite?.();
+      return store.update(update, precondition);
+    }
+    if (!read && (err as NodeJS.ErrnoException)?.code === 'ENOENT') return store.update(update, precondition);
     throw err;
   }
 }
