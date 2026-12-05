@@ -130,3 +130,25 @@ can't overwrite them. A failed save puts the switch back.
 
 `update-settings.ts` and `update-settings-control.ts` are pinned under
 `contractSources`. This review adds no new capability.
+
+### Display & UI (`app.display`)
+
+This review lists every component in `DisplaySettingsView.tsx`. The test
+requires the list to match the file's components, so a new component can't
+add controls that nobody reviewed.
+
+- Classic layout (`newChrome`) and Theme gradients & fonts (`themeGradients`)
+  are graduated flags in `experimental-settings.json`. Both already have a
+  paired-host read and a revisioned write through the app settings catalog,
+  which is unchanged. Restart Clubhouse is an action.
+- Idle projects and the project and agent order live only in the renderer's
+  `localStorage` chrome state. No main-process store, remote client or agent
+  can read them.
+- The theme is saved in `theme-settings.json` (`themeId`). Agents can already
+  set it with the existing `set_theme` tool, which needs an Ask-first
+  `settings.app.write` grant. Agents can't read it. Paired clients get the
+  applied theme for display through the theme broadcast.
+- The theme search and filter are component state and are not saved.
+
+`theme-service.ts` and `theme-tools.ts` are pinned. This review adds no new
+capability.
