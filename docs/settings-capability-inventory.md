@@ -152,3 +152,24 @@ add controls that nobody reviewed.
 
 `theme-service.ts` and `theme-tools.ts` are pinned. This review adds no new
 capability.
+
+### External editor (`app.editor`)
+
+The review covers `EditorSettingsView` and the HTML previews section it
+renders (`HtmlPreviewPermissions`, pinned under `surfaceSources`).
+
+- The editor presets and the custom Command field both save
+  `editor-settings.json` (`editorCommand` and `editorName`) through the
+  generic settings bridge. The saved command runs the next time a file opens
+  in the external editor. Current editor only shows the saved values.
+- Paired hosts can already read both fields, as inert text, through the
+  private `/api/v1/app/other-preferences` route. Nothing remote can change
+  them. They are not in the generic catalog, and no MCP tool reads or writes
+  them.
+- The HTML preview choices are the remembered "allow remote content" choices
+  in `html-preview-settings.json`. This page lists them and can revoke one.
+  New choices are made in a preview. Only the app window's main frame can
+  list or revoke them. No remote route or agent can read them.
+
+`remote-editor-preferences-source.ts`, `html-preview-permissions.ts` and
+`html-preview-handlers.ts` are pinned. This review adds no new capability.
