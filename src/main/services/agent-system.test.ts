@@ -2393,12 +2393,14 @@ describe('agent-system', () => {
     const settle = () => vi.waitFor(() => expect(mockAppLog).toHaveBeenCalledWith('core:agent', expect.any(String), expect.stringMatching(/Captured|Cleared|No session ID|Resume failed/), expect.anything()));
 
     describe('a CLI that exits before it starts (#4619)', () => {
-      const lastSleeps = () => mockUpdateDurableConfig.mock.calls
+      const lastSleeps = () => (mockUpdateDurableConfig.mock.calls as unknown[][])
         .map((c) => (c[2] as { lastSleep?: unknown }).lastSleep).filter(Boolean);
+      /** The Clubhouse MCP bridge is up for the next start (its mock is typed to reject). */
+      const bridgeReady = () => (mockMcpWaitReady as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(23456);
       beforeEach(() => { mockUpdateDurableConfig.mockClear(); });
 
       it('is a start failure that names its trust question, which Clubhouse never answers', async () => {
-        mockMcpWaitReady.mockResolvedValueOnce(23456);
+        bridgeReady();
         const { onExit } = await wake('claude-code');
         onExit('agent-1', 1, 'Quick safety check: Is this a project you created or one you trust?\r\n> 1. Yes, I trust this folder\r\n  2. No, exit\r\n');
         await vi.waitFor(() => expect(lastSleeps()).toEqual([expect.objectContaining({ reason: 'crashed', exitCode: 1, startFailure: 'trust_prompt' })]));
@@ -2407,7 +2409,7 @@ describe('agent-system', () => {
       });
 
       it('is an ordinary crash once the CLI reached Clubhouse', async () => {
-        mockMcpWaitReady.mockResolvedValueOnce(23456);
+        bridgeReady();
         const { onExit } = await wake('claude-code');
         const { emitAgentMcpConnected } = await import('./clubhouse-mcp/connection-events');
         emitAgentMcpConnected('agent-1');
@@ -2419,7 +2421,7 @@ describe('agent-system', () => {
 
       it('is not judged for a CLI that may connect later (Codex)', async () => {
         sessionCapable(mockCodexProvider);
-        mockMcpWaitReady.mockResolvedValueOnce(23456);
+        bridgeReady();
         const { onExit } = await wake('codex-cli');
         onExit('agent-1', 1, 'worked for a while\r\nError: stream closed\r\n');
         await vi.waitFor(() => expect(lastSleeps()).toHaveLength(1));
