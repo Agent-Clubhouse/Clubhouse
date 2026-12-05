@@ -415,6 +415,32 @@ describe('with no saved flags, a packaged stable build', () => {
     expect(isDispatcherEnabled()).toBe(true);
     expect(fs.readdirSync(h.userData)).toEqual([]);
   });
+
+  it('with Preview on and no saved flags, is eligible on the new layout with empty flags and Chat/Dispatcher on', () => {
+    write(UPDATE_FILE, { autoUpdate: false, previewChannel: true, lastCheck: null, dismissedVersion: null, lastSeenVersion: null });
+    relaunch();
+    expect(isPreviewEligible()).toBe(true);
+    expect(getSettings()).toEqual({});
+    expect(getSettingsForRenderer()).toEqual({});
+    expect(newChromeEnabled()).toBe(true);
+    expect(uiChrome()).toBe('v2');
+    expect(isChatEnabled()).toBe(true);
+    expect(isDispatcherEnabled()).toBe(true);
+  });
+
+  it('with 0.41 structuredMode flags and Preview off, strips structuredMode while defaulting agents to Chat', () => {
+    write(UPDATE_FILE, { autoUpdate: false, previewChannel: false, lastCheck: null, dismissedVersion: null, lastSeenVersion: null });
+    write(EXPERIMENTAL_FILE, { structuredMode: true, themeGradients: true });
+    relaunch();
+    expect(isPreviewEligible()).toBe(false);
+    expect(isChatEnabled()).toBe(true);
+    expect(resolveRuntimeMode('claude-code')).toEqual({ mode: 'chat' });
+    const flags = getSettingsForRenderer();
+    expect(flags).not.toHaveProperty('chat');
+    expect(flags).not.toHaveProperty('structuredMode');
+    expect(flags.themeGradients).toBe(true);
+    expect(flags[STRUCTURED_MODE_REMOVED_NOTICE_KEY]).toBe(true);
+  });
 });
 
 describe.each([
