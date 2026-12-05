@@ -10,7 +10,7 @@ The foundation records all 44 generic settings keys, their reader expressions, t
 
 The 41 app/project/agent page families reuse the current locations in `AccessoryPanel.tsx` and `agentSettingsPages.ts`. This is the current UI map underlying #2750/#3925, not an implementation of proposed regrouping. The 152 Settings UI, managed UI, navigation and built-in manifest source files are pinned for review. The review roots include `src/renderer/features/agents/settings`, the pages and save hooks of local agent settings (#4352). New files within the declared review roots and new built-in manifests fail the test; changes to pinned files also require review. These deliberately conservative pins catch changes to controls and generators, but are not a semantic proof of per-control completeness.
 
-**This does not complete #4140.** Page families are explicitly `pending-field-review`. Definition families and dynamic generators have pending capability joins. The inventory's `deferred` list records remaining work: per-control persisted ownership; types/defaults/inheritance; specialized read/preview/write/create/template/local/remote support; grant/action, scope and human confirmation; canonical service, audit, readback, broadcasts and concurrency. Stores outside SettingsDefinition and renderer-local preference storage still need field-level classification. A pending entry is neither an exclusion nor a statement that a capability is unsupported. Audit participation alone is not capability completeness.
+**This does not complete #4140.** Page families are explicitly `pending-field-review` until a `fieldReviews` entry classifies their controls (see below). Definition families and dynamic generators have pending capability joins. The inventory's `deferred` list records remaining work: per-control persisted ownership; types/defaults/inheritance; specialized read/preview/write/create/template/local/remote support; grant/action, scope and human confirmation; canonical service, audit, readback, broadcasts and concurrency. Stores outside SettingsDefinition and renderer-local preference storage still need field-level classification. A pending entry is neither an exclusion nor a statement that a capability is unsupported. Audit participation alone is not capability completeness.
 
 Only the existing generic read contract is classified as supported. The source pins detect unexpected schema/authority/service drift, including alias removal. They require human review; passing hashes are not proof of live routing or approval behavior. Live desktop, phone, paired-host, provider and platform acceptance remains separate and deferred.
 
@@ -68,3 +68,45 @@ indication that does not infer why a previously reported window is unusable. The
 services. It creates no generic settings key, write, remote-host access, polling,
 credential reader or routing behavior. Live provider acceptance and independent
 credentials-adjacent review remain separate.
+
+## Field-level reviews
+
+A page family leaves `pending-field-review` only with a `fieldReviews` entry and
+a `field-reviewed` disposition. The test keeps an explicit list of reviewed
+surfaces, so a review cannot be added or dropped silently. For each review it
+collects the static `label` and `aria-label` values in the named component and
+requires them to match the classified rows exactly. A new, renamed or removed
+control fails the test. Labels that are JSX elements are covered by the pinned
+source hash instead. Every row states each support dimension (read, write,
+preview, create, template, local, remote and agent). Generic keys must exist in
+the catalog, and the cited evidence tests must exist.
+
+### Agents & CLIs, app scope (`app.orchestrators`)
+
+The review covers the controls in `AppAgentSettings`:
+
+- Default access
+- Default quick agent mode
+- Prompt for session name
+- Source control provider
+- Sleep idle chat agents after
+- Chat view
+- Rich chat content
+- The per-CLI enable toggle, View and Hook server rows
+- CLI availability, which is a non-persisted status
+
+Each row names its persisted file and field, default, inheritance, lifecycle,
+local write channel, audit key and revision behavior. Its remote reads are the
+existing private `/api/v1/app/agent-defaults` snapshot and the `/api/v1/app/settings`
+catalog. Only the Chat view and Rich chat content rows already had a revisioned
+paired-host write, and that write is unchanged. No MCP tool writes any of these
+fields. Agents can read only the five fields that have generic keys. The other
+fields are recorded as not agent-readable. Whether to add more is an open
+maintainer question.
+
+The owner services and remote read sources are pinned under `contractSources`.
+The project scope (`project.orchestrators`) remains pending.
+
+This is classification and read evidence only. It adds no write, MCP tool,
+grant, approval or remote capability. Runtime and device acceptance remain
+separate.
