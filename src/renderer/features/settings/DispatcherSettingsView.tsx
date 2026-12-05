@@ -23,6 +23,7 @@
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { DISPATCHER_CLASSIC_MESSAGE, DISPATCHER_PROJECT_ID, type DispatcherProviderPending, type DispatcherState } from '../../../shared/dispatcher-types';
 import type { Agent, DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
@@ -108,7 +109,7 @@ function useDispatcherSave(state: DispatcherState | null) {
       await write(path, id);
       return true;
     } catch (err) {
-      // telemetry-exempt: shown in the section, which keeps the saved values.
+      reportChromeActionFailed('agent_settings_save', err);
       setError(`Couldn’t save. ${ipcErrorMessage(err)}`);
       return false;
     } finally {
@@ -141,7 +142,7 @@ function useIconData(icon: string | undefined): string | undefined {
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.agent.readIcon(icon)).then(
       (url) => { if (alive) setData(url ?? undefined); },
-      // telemetry-exempt: the avatar shows initials instead.
+      // telemetry-exempt: background icon read on mount/change, not a user-initiated action; the avatar shows initials instead.
       () => { if (alive) setData(undefined); },
     );
     return () => { alive = false; };
@@ -574,7 +575,7 @@ function useDispatcherUsage(): { usage: DispatcherUsageSplit | null; failed: boo
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.dispatcher.getUsage()).then(
       (next) => { if (alive) setUsage(next); },
-      // telemetry-exempt: the usage rows say it couldn't be read.
+      // telemetry-exempt: background usage read on page mount, not a user-initiated action; the usage rows say it couldn't be read.
       () => { if (alive) setFailed(true); },
     );
     return () => { alive = false; };
