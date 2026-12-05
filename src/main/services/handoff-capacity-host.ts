@@ -39,7 +39,8 @@ export async function capacityAgentCounts(): Promise<CapacityAgentCounts> {
       const runtime = getAgentRuntime(agent.id);
       if (isHeadless(agent.id)) counts.running++;
       else if (!runtime?.isRunning()) counts.sleeping++;
-      else if (runtime.getState() === 'idle' && !runtime.hasPendingWork?.()) counts.idleDurable++;
+      // A terminal agent whose turn is unknown counts as running, never as idle.
+      else if ((runtime.getTurnState?.() ?? runtime.getState()) === 'idle' && !runtime.hasPendingWork?.()) counts.idleDurable++;
       else counts.running++;
     }
   }

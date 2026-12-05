@@ -3,6 +3,8 @@ import type { ChatEvent } from '../../shared/chat';
 import {
   CHAIN_WINDOW_MS,
   forgetHookTurn,
+  HOOK_TURN_STALE_MS,
+  hookTurnState,
   onAppEvent,
   publishAppEvent,
   publishFromChatEvent,
@@ -83,6 +85,45 @@ describe('from chat events', () => {
     expect(turnOutcomeFromStopReason('max_tokens')).toBe('completed');
     expect(turnOutcomeFromStopReason('error')).toBe('failed');
     expect(turnOutcomeFromStopReason('cancelled')).toBe('interrupted');
+  });
+});
+
+describe('terminal turn state (#4647)', () => {
+  const hook = (rawName: string, kind: 'notification' | 'pre_tool' | 'post_tool' | 'stop', at: number) =>
+    publishFromHookEvent('a1', { kind, rawName }, at);
+
+  it('is unknown before any hook, working from the prompt and idle at the end', () => {
+    expect(hookTurnState('a1', 0)).toBe('unknown');
+    hook('UserPromptSubmit', 'notification', 0);
+    expect(hookTurnState('a1', 1)).toBe('working');
+    hook('PreToolUse', 'pre_tool', 2);
+    hook('PostToolUse', 'post_tool', 3);
+    expect(hookTurnState('a1', 4)).toBe('working');
+    hook('Stop', 'stop', 5);
+    expect(hookTurnState('a1', 10 * HOOK_TURN_STALE_MS)).toBe('idle');
+  });
+
+  it('never calls a silent open turn idle', () => {
+    hook('UserPromptSubmit', 'notification', 0);
+    expect(hookTurnState('a1', HOOK_TURN_STALE_MS - 1)).toBe('working');
+    expect(hookTurnState('a1', HOOK_TURN_STALE_MS)).toBe('unknown');
+  });
+
+  it('does not call an end idle for a CLI that has sent no prompt hook', () => {
+    hook('PreToolUse', 'pre_tool', 0);
+    expect(hookTurnState('a1', 1)).toBe('working');
+    hook('Stop', 'stop', 2);
+    expect(hookTurnState('a1', 3)).toBe('unknown');
+  });
+
+  it('forgets what the last process reported', () => {
+    hook('UserPromptSubmit', 'notification', 0);
+    hook('Stop', 'stop', 1);
+    forgetHookTurn('a1');
+    expect(hookTurnState('a1', 2)).toBe('unknown');
+    hook('PreToolUse', 'pre_tool', 3);
+    hook('Stop', 'stop', 4);
+    expect(hookTurnState('a1', 5)).toBe('unknown');
   });
 });
 

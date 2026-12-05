@@ -37,7 +37,9 @@ vi.mock('../../agent-registry', () => ({
 
 const mockPtyWrite = vi.fn();
 const mockPtyGetBuffer = vi.fn();
+const mockPtyRunning = vi.hoisted(() => vi.fn((_id?: unknown) => true));
 vi.mock('../../pty-manager', () => ({
+  isRunning: (id: string) => mockPtyRunning(id),
   write: (...args: unknown[]) => mockPtyWrite(...args),
   getBuffer: (id: string) => mockPtyGetBuffer(id),
   isStopping: (...args: unknown[]) => mockIsStopping(...args),
@@ -88,6 +90,7 @@ import * as askFirst from '../ask-first';
 import { registerChatRuntime, unregisterChatRuntime } from '../../agent-runtime';
 import type { McpBinding } from '../types';
 import * as runtimes from '../../agent-runtime';
+import { publishFromHookEvent, resetAppEventBus } from '../../app-event-bus';
 import type { AgentRuntime, ChatSessionState } from '../../../../shared/chat';
 
 function makeBinding(overrides: Partial<McpBinding> & { agentId: string; targetId: string; targetKind: McpBinding['targetKind'] }): McpBinding {
@@ -713,12 +716,38 @@ describe('AgentTools', () => {
       expect(status.runtime).toBe('pty');
     });
 
+    it('says what a terminal agent\'s turn is doing, unknown until its hooks say (#4647)', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'pty', orchestrator: 'claude-code' });
+      const toolName = agentToolName(sourceBinding, 'get_status');
+      const turnState = async () => JSON.parse((await callTool('agent-1', toolName, {})).content[0].text!).turnState;
+      resetAppEventBus();
+      try {
+        expect(await turnState()).toBe('unknown');
+        publishFromHookEvent(sourceBinding.targetId, { kind: 'notification', rawName: 'UserPromptSubmit' });
+        expect(await turnState()).toBe('running');
+        publishFromHookEvent(sourceBinding.targetId, { kind: 'stop', rawName: 'Stop' });
+        expect(await turnState()).toBe('idle');
+        mockPtyRunning.mockReturnValueOnce(false);
+        expect(await turnState()).toBe('unknown');
+      } finally { resetAppEventBus(); }
+    });
+
+    it('says what a chat agent\'s turn is doing from its session', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue({ kind: 'chat', getState: () => 'running' } as unknown as AgentRuntime);
+      try {
+        const result = await callTool('agent-1', agentToolName(sourceBinding, 'get_status'), {});
+        expect(JSON.parse(result.content[0].text!).turnState).toBe('running');
+      } finally { lookup.mockRestore(); }
+    });
+
     it('returns not running for inactive agent', async () => {
       mockAgentRegistryGet.mockReturnValue(undefined);
       const toolName = agentToolName(sourceBinding, 'get_status');
       const result = await callTool('agent-1', toolName, {});
       const status = JSON.parse(result.content[0].text!);
       expect(status.running).toBe(false);
+      expect(status).not.toHaveProperty('turnState');
     });
   });
 

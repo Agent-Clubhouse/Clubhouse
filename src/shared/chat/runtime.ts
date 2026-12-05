@@ -195,6 +195,11 @@ export interface AgentRuntime {
   isSwappingSession?(): boolean;
   /** Coarse state for status badges; chat runtimes derive it from events. */
   getState(): ChatSessionState;
+  /**
+   * The state for deciding whether the turn finished, where it can be unknown.
+   * Runtimes that always know leave it out. Terminal only.
+   */
+  getTurnState?(): ChatSessionState | 'unknown';
   /** Work not yet reflected by the coarse state, including accepted messages and queued turns. */
   hasPendingWork?(): boolean;
   /** Whether this runtime has accepted input or started a turn since launch, including direct MCP/Annex input. */

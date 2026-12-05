@@ -11,11 +11,12 @@ const timing = { initialDelayMs: 1200, retryDelayMs: 400, finalCheckDelayMs: 300
 vi.mock('../../orchestrators', () => ({ getProvider: () => ({ getPasteSubmitTiming: () => timing, getExitCommand: () => '/quit\r' }) }));
 const registry = vi.hoisted(() => ({ markConversationStart: vi.fn(), provider: 'copilot-cli' }));
 vi.mock('../agent-registry', () => ({ agentRegistry: { get: () => ({ orchestrator: registry.provider, runtime: 'pty', projectPath: '/p' }), markConversationStart: registry.markConversationStart } }));
-const queue = vi.hoisted(() => ({ resolvePermissionDetailed: vi.fn(() => ({ status: 'resolved' })) }));
+const queue = vi.hoisted(() => ({ resolvePermissionDetailed: vi.fn(() => ({ status: 'resolved' })), listPendingForAgent: vi.fn((): unknown[] => []) }));
 vi.mock('../annex-permission-queue', () => queue);
 
 import { PtyAgentRuntime, contentToText } from './pty-runtime';
 import { runAgentWork } from '../launch-gate';
+import { publishFromHookEvent, resetAppEventBus } from '../app-event-bus';
 
 beforeEach(() => { vi.clearAllMocks(); registry.provider = 'copilot-cli'; });
 
@@ -30,6 +31,21 @@ describe('PtyAgentRuntime', () => {
       expect(pty.write).toHaveBeenCalledWith('a1', 'hello');
       expect(rt.getState()).toBe('waiting_input');
     } finally { terminalPromptState.clear('a1'); }
+  });
+
+  it('reports the turn its hooks show, and unknown where they show none (#4647)', () => {
+    resetAppEventBus();
+    try {
+      expect(rt.getTurnState()).toBe('unknown');
+      publishFromHookEvent('a1', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      expect([rt.getTurnState(), rt.getState()]).toEqual(['running', 'running']);
+      queue.listPendingForAgent.mockReturnValueOnce([{}]);
+      expect(rt.getTurnState()).toBe('waiting_permission');
+      publishFromHookEvent('a1', { kind: 'stop', rawName: 'Stop' });
+      expect([rt.getTurnState(), rt.getState()]).toEqual(['idle', 'idle']);
+      pty.isRunning.mockReturnValueOnce(false);
+      expect(rt.getTurnState()).toBe('sleeping');
+    } finally { resetAppEventBus(); }
   });
 
   it('types a single line and submits with provider timing', async () => {
