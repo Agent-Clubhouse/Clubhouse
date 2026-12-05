@@ -47,7 +47,7 @@ What Clubhouse adds goes in the agent's own folder:
 | `.agents/mcp_config.json` | The Clubhouse MCP connection |
 | `.agents/hooks.json` | Status hooks, on macOS and Linux |
 
-On Windows Clubhouse writes no hooks, because Google does not say which shell runs a hook command there. Clubhouse reads the terminal screen instead, and shows Idle, Working, or that Antigravity is waiting for folder trust, sign-in or a permission. It doesn't recognize a question Antigravity asks you. A resumed agent always continues the most recent session in its folder.
+On Windows Clubhouse writes no hooks, because Google does not say which shell runs a hook command there. Clubhouse reads the terminal screen instead, and shows Idle, Working, or that Antigravity is waiting for folder trust, sign-in or a permission. Idle appears once the screen has stayed still for a few seconds. It doesn't recognize a question Antigravity asks you. A resumed agent always continues the most recent session in its folder.
 
 Resume uses the session id a hook reports, and otherwise the most recent session in the agent's folder. Clubhouse does not list or read your Antigravity sessions or transcripts, and nothing under `~/.gemini` is scanned.
 

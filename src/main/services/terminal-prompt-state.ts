@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { ANTIGRAVITY_PROVIDER_ID, antigravityHooksSupported } from '../../shared/providers/antigravity';
 import type { AgentDetailedStatus, TerminalPrompt, TerminalPromptKind } from '../../shared/types';
 
@@ -51,13 +52,22 @@ export type TerminalActivity = 'idle' | 'working';
 /** A long turn repeats Working this often, so it isn't dropped as stale. */
 const WORKING_REFRESH_MS = 10_000;
 
+/**
+ * How long the screen must stay unchanged, prompt box showing, before it reads
+ * as Idle. A turn keeps redrawing, so one whose "esc to cancel" is missed
+ * doesn't settle. Reporting a running turn as Idle is the mistake to avoid:
+ * others take Idle to mean finished.
+ */
+export const IDLE_SETTLE_MS = 3_000;
+
 const isRule = (line: string) => /^─{10,}$/.test(line);
 
 /**
  * Idle or Working, for agy where it has no hooks (#4634). Both need its prompt
  * box (a line starting ">" between two rules). Working is its "esc to cancel"
  * hint, which agy's changelog says it shows during a turn. Idle is the "? for
- * shortcuts" line under the box. Anything else is unknown.
+ * shortcuts" line under the box; one screen showing it isn't enough to report
+ * (IDLE_SETTLE_MS). Anything else is unknown.
  */
 export function recognizeTerminalActivity(provider: string, screen: string): TerminalActivity | undefined {
   if (provider !== ANTIGRAVITY_PROVIDER_ID) return undefined;
@@ -79,27 +89,58 @@ const readsScreen = (provider: string) => provider !== ANTIGRAVITY_PROVIDER_ID |
 /** No input delivery or approval resolution: this module only tracks visibility. */
 export class TerminalPromptState {
   private readonly prompts = new Map<string, AgentDetailedStatus>();
-  /** The Idle or Working last read from a screen, and when it was reported. */
-  private readonly activity = new Map<string, { state: TerminalActivity; at: number }>();
+  /** When Working was last reported from a screen. */
+  private readonly working = new Map<string, number>();
+  /** The last screen that looked idle, by hash, and the wait for it to hold still. */
+  private readonly settling = new Map<string, { hash: string; timer: ReturnType<typeof setTimeout> }>();
 
-  /** A new status to report: a prompt (with `terminalPrompt`), or Idle or Working. */
-  observe(agentId: string, provider: string, screen: string): AgentDetailedStatus | undefined {
+  /**
+   * A new status to report now: a prompt (with `terminalPrompt`) or Working.
+   * Idle comes later through `onSettled`, if no different screen arrives first.
+   */
+  observe(agentId: string, provider: string, screen: string, onSettled?: (status: AgentDetailedStatus) => void): AgentDetailedStatus | undefined {
     if (!readsScreen(provider)) return undefined;
     const prompt = recognizeTerminalPrompt(provider, screen);
-    if (!prompt) return this.observeActivity(agentId, recognizeTerminalActivity(provider, screen));
-    if (this.get(agentId)?.terminalPrompt?.kind === prompt.kind) return undefined;
+    const activity = prompt ? undefined : recognizeTerminalActivity(provider, screen);
+    if (activity === 'idle') {
+      this.settle(agentId, screen, onSettled);
+      return undefined;
+    }
+    this.unsettle(agentId);
+    if (activity === 'working') return this.reportWorking(agentId);
+    if (!prompt || this.get(agentId)?.terminalPrompt?.kind === prompt.kind) return undefined;
     return this.set(agentId, prompt);
   }
 
-  // The prompt box is back, so a prompt that was waiting is over.
-  private observeActivity(agentId: string, state: TerminalActivity | undefined): AgentDetailedStatus | undefined {
-    if (!state) return undefined;
+  private reportWorking(agentId: string): AgentDetailedStatus | undefined {
     const now = Date.now();
-    const last = this.activity.get(agentId);
-    if (last?.state === state && (state === 'idle' || now - last.at < WORKING_REFRESH_MS)) return undefined;
+    const last = this.working.get(agentId);
+    if (last !== undefined && now - last < WORKING_REFRESH_MS) return undefined;
+    this.working.set(agentId, now);
+    return this.fromScreen(agentId, 'working', now);
+  }
+
+  // The same screen arriving again neither restarts the wait nor reports Idle twice.
+  private settle(agentId: string, screen: string, onSettled?: (status: AgentDetailedStatus) => void): void {
+    const hash = createHash('sha1').update(screen.slice(-16_384)).digest('hex');
+    if (this.settling.get(agentId)?.hash === hash) return;
+    this.unsettle(agentId);
+    const timer = setTimeout(() => {
+      this.working.delete(agentId);
+      onSettled?.(this.fromScreen(agentId, 'idle', Date.now()));
+    }, IDLE_SETTLE_MS);
+    this.settling.set(agentId, { hash, timer });
+  }
+
+  private unsettle(agentId: string): void {
+    clearTimeout(this.settling.get(agentId)?.timer);
+    this.settling.delete(agentId);
+  }
+
+  // The prompt box is back, so a prompt that was waiting is over.
+  private fromScreen(agentId: string, state: TerminalActivity, timestamp: number): AgentDetailedStatus {
     this.prompts.delete(agentId);
-    this.activity.set(agentId, { state, at: now });
-    return { state, message: state === 'working' ? 'Working' : 'Idle', timestamp: now };
+    return { state, message: state === 'working' ? 'Working' : 'Idle', timestamp };
   }
 
   hookTimedOut(agentId: string): AgentDetailedStatus {
@@ -111,7 +152,7 @@ export class TerminalPromptState {
       state: 'waiting_input', message: prompt.label, terminalPrompt: prompt, timestamp: Date.now(),
     };
     this.prompts.set(agentId, status);
-    this.activity.delete(agentId);
+    this.working.delete(agentId);
     return status;
   }
 
@@ -122,7 +163,8 @@ export class TerminalPromptState {
   // CLI without hooks its prompt box coming back clears it.
   clear(agentId: string): void {
     this.prompts.delete(agentId);
-    this.activity.delete(agentId);
+    this.working.delete(agentId);
+    this.unsettle(agentId);
   }
 }
 

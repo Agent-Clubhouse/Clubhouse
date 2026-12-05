@@ -22,7 +22,7 @@ import { stripTerminalEscapes } from '../../shared/terminal-text';
 import * as renderDiag from './pty-render-diagnostics';
 import { altScreenAfter, replayStart, type PtyBufferSnapshot, type PtySnapshotSize } from '../../shared/pty-snapshot';
 import { PtyInputModeTracker } from '../../shared/pty-input-modes';
-import type { AgentHookEvent } from '../../shared/types';
+import type { AgentDetailedStatus, AgentHookEvent } from '../../shared/types';
 import { assertAgentWorkOpen } from './launch-gate';
 
 /** Pattern matching common API key environment variable names. */
@@ -419,16 +419,19 @@ function mirrorOutput(session: ManagedSession, data: string, seq = session.outpu
     headlessTerminal.feedData(session.agentId, data, seq);
     return;
   }
-  headlessTerminal.feedData(session.agentId, data, seq, (screen) => {
+  const report = (status: AgentDetailedStatus) => {
     if (sessions.get(session.agentId) !== session) return;
-    const status = terminalPromptState.observe(session.agentId, reg.orchestrator, screen);
-    if (!status) return;
     // A prompt waiting for the person, or else Idle or Working read from the screen.
     const event: AgentHookEvent = status.terminalPrompt
       ? { kind: 'notification', message: status.message, terminalPrompt: status.terminalPrompt, timestamp: status.timestamp }
       : { kind: 'notification', terminalState: status.state === 'working' ? 'working' : 'idle', timestamp: status.timestamp };
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, session.agentId, event);
     annexEventBus.emitHookEvent(session.agentId, event);
+  };
+  headlessTerminal.feedData(session.agentId, data, seq, (screen) => {
+    if (sessions.get(session.agentId) !== session) return;
+    const status = terminalPromptState.observe(session.agentId, reg.orchestrator, screen, report);
+    if (status) report(status);
   });
 }
 

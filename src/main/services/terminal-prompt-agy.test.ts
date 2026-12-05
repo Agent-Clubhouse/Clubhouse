@@ -1,8 +1,9 @@
 /** Antigravity's status read from its terminal screen, where it has no hooks (#4634). */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentDetailedStatus } from '../../shared/types';
 import captured from './__fixtures__/terminal-prompts/agy-1.5.25.json';
 import { disposeAll, ensure, feedData } from './pty-headless-terminal';
-import { recognizeTerminalActivity, recognizeTerminalPrompt, TerminalPromptState } from './terminal-prompt-state';
+import { IDLE_SETTLE_MS, recognizeTerminalActivity, recognizeTerminalPrompt, TerminalPromptState } from './terminal-prompt-state';
 
 const AGY = 'antigravity-cli';
 const { screens } = captured;
@@ -74,47 +75,112 @@ describe('what gets reported', () => {
   beforeEach(() => { vi.useFakeTimers(); on('win32'); });
   afterEach(() => { vi.useRealTimers(); on(platform); });
 
+  /** One agent's screens, and what is reported: at once, or once a screen settles. */
+  function watch() {
+    const state = new TerminalPromptState();
+    const reported: string[] = [];
+    const note = (s: AgentDetailedStatus) => reported.push(s.terminalPrompt?.kind ?? s.state);
+    const see = (screen: string) => { const s = state.observe('a', AGY, screen, note); if (s) note(s); };
+    const wait = (ms = IDLE_SETTLE_MS) => vi.advanceTimersByTime(ms);
+    /** What has been reported since the last call. */
+    const news = () => reported.splice(0);
+    return { state, see, wait, news };
+  }
+  /** The prompt box and its hint, with output above that differs per frame. */
+  const frame = (n: number) => `streamed line ${n}\n${screens.idle.screen}`;
+
+  it('reports idle only once the screen has held still', () => {
+    const { see, wait, news } = watch();
+    see(screens.idle.screen);
+    wait(IDLE_SETTLE_MS - 1);
+    expect(news()).toEqual([]);
+    wait(1);
+    expect(news()).toEqual(['idle']);
+  });
+
+  it('never reports idle while the screen keeps changing, hint and all', () => {
+    const { see, wait, news } = watch();
+    see(WORKING_FOOTER);
+    for (let n = 0; n < 20; n += 1) {
+      see(frame(n));
+      wait(IDLE_SETTLE_MS - 1);
+    }
+    expect(news()).toEqual(['working']);
+    wait(1);
+    expect(news()).toEqual(['idle']);
+  });
+
+  it('doesn’t restart the wait, or report twice, when the same screen is drawn again', () => {
+    const { see, wait, news } = watch();
+    see(screens.idle.screen);
+    wait(2_000);
+    see(screens.idle.screen);
+    wait(1_000);
+    expect(news()).toEqual(['idle']);
+    see(screens.idle.screen);
+    wait(60_000);
+    expect(news()).toEqual([]);
+    // A screen that changed and settled again is reported again.
+    see(frame(1));
+    wait();
+    expect(news()).toEqual(['idle']);
+  });
+
+  it.each([['working', WORKING_FOOTER], ['a permission wait', COMMAND], ['an unrecognized frame', '']])('drops a pending idle for %s', (_name, screen) => {
+    const { see, wait, news } = watch();
+    see(screens.idle.screen);
+    wait(2_000);
+    see(screen);
+    wait(60_000);
+    expect(news()).not.toContain('idle');
+  });
+
   it('moves from the trust screen to idle, to working, to a permission wait and back', () => {
-    const state = new TerminalPromptState();
-    const see = (screen: string) => state.observe('a', AGY, screen);
-    expect(see(screens.trust.screen)).toMatchObject({ terminalPrompt: { kind: 'trust' } });
-    expect(see(screens.idle.screen)).toMatchObject({ state: 'idle', message: 'Idle' });
+    const { state, see, wait, news } = watch();
+    see(screens.trust.screen);
+    see(screens.idle.screen);
+    // Still waiting until the prompt box settles.
+    expect(state.get('a')).toMatchObject({ terminalPrompt: { kind: 'trust' } });
+    wait();
     expect(state.get('a')).toBeUndefined();
-    expect(see(screens.idle.screen)).toBeUndefined();
-    expect(see(WORKING_FOOTER)).toMatchObject({ state: 'working', message: 'Working' });
-    expect(see(COMMAND)).toMatchObject({ terminalPrompt: { kind: 'permission' } });
+    see(WORKING_FOOTER);
+    see(COMMAND);
     // A half-drawn frame says nothing, and leaves the wait in place.
-    expect(see('')).toBeUndefined();
+    see('');
     expect(state.get('a')).toMatchObject({ terminalPrompt: { kind: 'permission' } });
-    expect(see(WORKING_FOOTER)).toMatchObject({ state: 'working' });
+    see(WORKING_FOOTER);
     expect(state.get('a')).toBeUndefined();
+    expect(news()).toEqual(['trust', 'idle', 'working', 'permission', 'working']);
   });
 
-  it('repeats working during a long turn, but not idle', () => {
-    const state = new TerminalPromptState();
-    state.observe('a', AGY, WORKING_FOOTER);
-    vi.advanceTimersByTime(9_000);
-    expect(state.observe('a', AGY, WORKING_FOOTER)).toBeUndefined();
-    vi.advanceTimersByTime(1_000);
-    expect(state.observe('a', AGY, WORKING_FOOTER)).toMatchObject({ state: 'working' });
-    state.observe('a', AGY, screens.idle.screen);
-    vi.advanceTimersByTime(60_000);
-    expect(state.observe('a', AGY, screens.idle.screen)).toBeUndefined();
+  it('repeats working during a long turn', () => {
+    const { see, wait, news } = watch();
+    see(WORKING_FOOTER);
+    wait(9_000);
+    see(WORKING_FOOTER);
+    expect(news()).toEqual(['working']);
+    wait(1_000);
+    see(WORKING_FOOTER);
+    expect(news()).toEqual(['working']);
   });
 
-  it('reports again after the process is cleared', () => {
-    const state = new TerminalPromptState();
-    state.observe('a', AGY, screens.idle.screen);
+  it('forgets a pending idle when the process is cleared', () => {
+    const { state, see, wait, news } = watch();
+    see(screens.idle.screen);
     state.clear('a');
-    expect(state.observe('a', AGY, screens.idle.screen)).toMatchObject({ state: 'idle' });
+    wait(60_000);
+    expect(news()).toEqual([]);
+    see(screens.idle.screen);
+    wait();
+    expect(news()).toEqual(['idle']);
   });
 
   it.each(['darwin', 'linux'] as const)('reads nothing from agy on %s, where its hooks report', (name) => {
     on(name);
-    const state = new TerminalPromptState();
-    for (const screen of [screens.trust.screen, screens.idle.screen, WORKING_FOOTER, COMMAND]) {
-      expect(state.observe('a', AGY, screen)).toBeUndefined();
-    }
+    const { see, wait, news, state } = watch();
+    for (const screen of [screens.trust.screen, screens.idle.screen, WORKING_FOOTER, COMMAND]) see(screen);
+    wait(60_000);
+    expect(news()).toEqual([]);
     expect(state.observe('a', 'codex-cli', 'Sign in with ChatGPT')).toMatchObject({ terminalPrompt: { kind: 'login' } });
   });
 });
