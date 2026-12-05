@@ -85,5 +85,6 @@ export function antigravityAcpLaunchSpec(launch: AntigravityLaunchOptions = {}):
     loginHint: ANTIGRAVITY_LOGIN_HINT,
     // A saved model the account isn't offered refuses, never silently switches (#3797).
     unofferedModel: 'refuse',
+    legacyModels: true,
   };
 }

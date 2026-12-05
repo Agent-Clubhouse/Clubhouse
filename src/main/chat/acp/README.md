@@ -147,14 +147,46 @@ with an empty MCP list. No `session/prompt` was sent.
   checking any known advertised model-specific set. ACP chat continues to use
   the session's offered config choices; a model need not offer every global value.
 
-Client limit and #4634 follow-up: the current neutral driver consumes model
-choices from `configOptions` only. Its picker therefore remains limited to the
-one config choice in this check; successful legacy protocol selection does not
-mean all four choices are exposed in Clubhouse. The pinned stable ACP 2.12
-schema omits the older model field/method. Adding a legacy compatibility path
-needs explicit protocol types, choice/current-state reconciliation and selection
-confirmation without replaying or fabricating chat events. Existing Claude and
-Codex pickers are unchanged.
+### Antigravity legacy model compatibility
+
+Antigravity explicitly opts into the older public `models` state and
+`session/set_model` extension. Its valid legacy catalogue and `currentModelId`
+are authoritative when present. The modern config-model alias is a different
+ID space on agy 1.5.25, so it is not merged into that catalogue or substituted
+for the effective legacy model. Without legacy state the existing config-option
+picker is unchanged. Thinking effort still comes from `thought_level`, including
+the effort-only contract above; a same-model effort change does not reload.
+The pinned stable ACP 2.12 schema and method constants remain unchanged; the
+compatibility types live in `legacy-models.ts`.
+
+A changed legacy model requires an idle session and an actually advertised ID.
+It sends public `session/set_model`, then confirms by **reload readback** through
+public `session/load`: only `models.currentModelId` equal to the requested ID
+confirms the selection. Readback is bounded by the smaller of the configured
+request and load timeouts. It requires advertised `loadSession` support. A model
+change during a turn is refused rather than queued, and a racing prompt waits
+on no implicit queue: it is refused while confirmation is in flight.
+
+Conversation updates from the reload are discarded before the mapper and cannot
+reach Clubhouse's transcript; the reload performs no prompt or tool operation.
+Client operations requested during confirmation are refused as protocol errors,
+never approved. A wrong readback reports the actual native model and fails the
+selection. Missing state reports an unknown model and refuses prompts until an
+explicit selection confirms it. An unfinished or timed-out load keeps late replay
+suppressed and requires the person to stop and reopen chat. No retry or process
+restart happens automatically. If readback cannot confirm the requested access
+mode, the owned session stops rather than continuing under an unverified mode.
+
+Additional token-free observations on agy 1.5.25 (2026-12-05): three metadata-only
+checks covered immediate notifications, a five-second notification bound, and
+catalogue/current-ID reconciliation. The setter returned an empty success;
+there were no `current_model_update` notifications, and the config updates did
+not acknowledge the selected legacy ID. Public load readback confirmed both
+the selected ID and restoration of the original ID. The config current ID was
+outside the legacy catalogue before and after selection. Every check sent zero
+prompts and observed zero conversation/tool updates; no model IDs or account
+data were retained in the evidence. Fixtures cover nonempty replay, idle and
+startup/resume/load selection, failure/late replies, and unchanged modern pickers.
 
 ## Not covered
 

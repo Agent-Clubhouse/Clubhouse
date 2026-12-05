@@ -7,6 +7,7 @@
  * permission, answer the prompt, or drop the connection.
  */
 
+import { ACP_LEGACY_SET_MODEL, type LegacySessionModelState } from '../legacy-models';
 import type { AcpConnector, AcpTransportEnd, JsonRpcId, JsonRpcMessage } from '../connection';
 import {
   ACP_AGENT_METHODS,
@@ -31,6 +32,10 @@ export interface ScriptedAgentOptions {
   /** Conversations the agent can reopen; `session/load` replays their updates first. */
   sessions?: Record<string, SessionUpdate[]>;
   configOptions?: SessionConfigOption[];
+  legacyModels?: LegacySessionModelState;
+  /** Override readback metadata or hold a load reply, without inventing a prompt. */
+  loadResponse?(response: Record<string, unknown>): unknown | Promise<unknown>;
+  legacyModelError?: { code: number; message: string };
   /** Answer `session/new` with this error instead. */
   newSessionError?: { code: number; message: string };
   /** Updates sent for a new session before `session/new` is answered. */
@@ -82,6 +87,7 @@ export class ScriptedAcpAgent {
   private readonly sessions: Record<string, SessionUpdate[]>;
   private configOptions: SessionConfigOption[];
   private modes: SessionModeState | undefined;
+  private legacyModels: LegacySessionModelState | undefined;
   private readonly prompts: ScriptedPrompt[] = [];
   private readonly promptWaiters: Array<Waiter<ScriptedPrompt>> = [];
   private readonly outgoing = new Map<JsonRpcId, Waiter<JsonRpcMessage>>();
@@ -92,6 +98,7 @@ export class ScriptedAcpAgent {
     this.sessions = { ...opts.sessions };
     this.configOptions = opts.configOptions ?? [];
     this.modes = opts.modes;
+    this.legacyModels = opts.legacyModels && { ...opts.legacyModels, availableModels: opts.legacyModels.availableModels.map((model) => ({ ...model })) };
     this.connector = (handlers) => {
       this.connections++;
       this.client = handlers;
@@ -199,6 +206,10 @@ export class ScriptedAcpAgent {
     this.toClient({ jsonrpc: '2.0', id, error: { code, message } });
   }
 
+  private setupResponse(): Record<string, unknown> {
+    return { configOptions: this.configOptions, ...(this.modes && { modes: this.modes }), ...(this.legacyModels && { models: this.legacyModels }) };
+  }
+
   private receive(msg: JsonRpcMessage): void {
     if (typeof msg.method !== 'string') {
       // An answer to one of this agent's requests.
@@ -225,17 +236,30 @@ export class ScriptedAcpAgent {
         const sessionId = `session-${this.nextSession++}`;
         this.sessions[sessionId] = [];
         for (const update of this.opts.beforeNewReply ?? []) this.update(sessionId, update);
-        return this.reply(id, { sessionId, configOptions: this.configOptions, ...(this.modes && { modes: this.modes }) });
+        return this.reply(id, { sessionId, ...this.setupResponse() });
       }
       case ACP_AGENT_METHODS.sessionLoad: {
         const history = this.sessions[params.sessionId as string];
         if (!history) return this.replyError(id, ACP_ERROR_CODES.resourceNotFound, 'Session not found');
         for (const update of history) this.update(params.sessionId as string, update);
-        return this.reply(id, { configOptions: this.configOptions, ...(this.modes && { modes: this.modes }) });
+        const response = this.setupResponse();
+        if (this.opts.loadResponse) {
+          void Promise.resolve(this.opts.loadResponse(response)).then((value) => this.reply(id, value));
+          return;
+        }
+        return this.reply(id, response);
       }
       case ACP_AGENT_METHODS.sessionResume:
         if (!this.sessions[params.sessionId as string]) return this.replyError(id, ACP_ERROR_CODES.resourceNotFound, 'Session not found');
-        return this.reply(id, { configOptions: this.configOptions, ...(this.modes && { modes: this.modes }) });
+        return this.reply(id, this.setupResponse());
+      case ACP_LEGACY_SET_MODEL: {
+        if (!this.legacyModels) return this.replyError(id, ACP_ERROR_CODES.methodNotFound, 'Legacy models not offered');
+        if (this.opts.legacyModelError) return this.replyError(id, this.opts.legacyModelError.code, this.opts.legacyModelError.message);
+        if (!this.legacyModels.availableModels.some((model) => model.modelId === params.modelId)) return this.replyError(id, ACP_ERROR_CODES.invalidParams, 'Unknown model');
+        this.legacyModels = { ...this.legacyModels, currentModelId: params.modelId as string };
+        // agy 1.5.25 acknowledges with {}, not a model update.
+        return this.reply(id, {});
+      }
       case ACP_AGENT_METHODS.sessionSetMode: {
         if (!this.modes?.availableModes.some((m) => m.id === params.modeId)) return this.replyError(id, ACP_ERROR_CODES.invalidParams, 'Unknown mode');
         this.modes = { ...this.modes, currentModeId: params.modeId as string };

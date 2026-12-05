@@ -67,6 +67,8 @@ The helper catalogue lists the exact model ids reported by `agy models`. Chat us
 
 Helper starts can choose an exact model id from `list_models` and a separate `effort`: `low`, `medium`, `high`, `xhigh` or `max`. Antigravity receives that value through `--effort`; the model id stays unchanged. When the catalogue advertises a smaller effort set for that model, that set applies. Chat uses only the model and effort choices its ACP session advertises.
 
+Legacy model choices in chat can change only while the agent is idle. Clubhouse confirms the choice by reload readback over ACP, and does not add the replayed conversation to chat. A failed confirmation shows the reported current model or an unknown model and refuses the change. An incomplete reload needs you to stop and reopen chat; Clubhouse does not retry or restart it automatically. Effort-only changes keep their existing behavior.
+
 Context-window selection is not supported by Antigravity CLI. Clubhouse shows that limitation explicitly; it does not invent a size or pass an undocumented flag.
 
 ## Access levels and Auto
