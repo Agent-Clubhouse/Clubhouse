@@ -8877,7 +8877,8 @@
           "autoCandidates": [
             "claude-code",
             "codex-cli",
-            "copilot-cli"
+            "copilot-cli",
+            "antigravity-cli"
           ],
           "autoOffReasons": [
             "not_enabled",
@@ -8926,7 +8927,8 @@
           "presetProviders": [
             "claude-code",
             "codex-cli",
-            "copilot-cli"
+            "copilot-cli",
+            "antigravity-cli"
           ],
           "quota": true,
           "quotaSources": [

@@ -324,7 +324,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
                 <label className="mt-1 flex items-center gap-2.5 text-[13px] text-ctp-text">
                   <span>Keep for me (%)</span>
                   <select className={`${settingsInput} w-24`}
-                    value={settings.autoBudget.policy.reserves[provider]}
+                    value={settings.autoBudget.policy.reserves[provider] ?? 10}
                     disabled={busy || !settings.autoBudget.editable}
                     aria-label={`${providerName(provider)} retained reserve percent`}
                     data-testid={`helper-budget-${provider}`}

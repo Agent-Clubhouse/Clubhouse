@@ -16,7 +16,7 @@ import { activeHelperAutoRule, type HelperAutoRule } from '../../shared/helper-a
  */
 
 import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, QUOTA_STALE_MS, isLastResortProvider, type HelperRoutingReason, type QuotaState, type QuotaUnknownReason } from '../../shared/helper-routing';
-import { isRetainedPercent, AUTO_RESERVE_PROVIDERS, type AutoBudgetQuota, type AutoBudgetReceipt, type AutoBudgetRules } from '../../shared/helper-auto-budget';
+import { autoReserve, isRetainedPercent, AUTO_RESERVE_PROVIDERS, type AutoBudgetQuota, type AutoBudgetReceipt, type AutoBudgetRules } from '../../shared/helper-auto-budget';
 
 export const AUTO_COOLDOWN_AUTH_MS = 10 * 60_000;
 export const AUTO_COOLDOWN_QUOTA_MS = 30 * 60_000;
@@ -259,7 +259,7 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
 function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules): AutoDecision {
   const validBp = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 10_000;
   const enabledForecasts = input.options?.useBurnForecasts ?? AUTO_USE_BURN_FORECASTS;
-  const invalid = rules.mode === 'invalid' || AUTO_RESERVE_PROVIDERS.some((p) => !isRetainedPercent(rules.reserves[p]));
+  const invalid = rules.mode === 'invalid' || AUTO_RESERVE_PROVIDERS.some((p) => !isRetainedPercent(autoReserve(rules.reserves, p)));
   const evaluations: AutoEvaluation[] = [];
   const admitted: AutoCandidate[] = [];
   for (const c of input.candidates) {
@@ -278,7 +278,7 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       e.tier = 'last_resort'; e.score = { basis: 'unmeasured' }; admitted.push(c); continue;
     }
     const provider = AUTO_RESERVE_PROVIDERS.find((p) => p === c.provider);
-    const retained = provider ? rules.reserves[provider] : undefined;
+    const retained = provider ? autoReserve(rules.reserves, provider) : undefined;
     e.budget = { mode: rules.mode, ...(retained !== undefined && { retainedPercent: retained, ceilingBp: 10_000 - retained * 100 }),
       urgency: 'none', forecast: 'unavailable' };
     if (!provider || !quota || !quota.complete || c.quotaState === 'unknown'

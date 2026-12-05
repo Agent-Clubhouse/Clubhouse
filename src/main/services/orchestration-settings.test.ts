@@ -89,9 +89,9 @@ describe('orchestration settings', () => {
     const later = stageAutoBudgetRestriction({ ...defaultAutoBudgetPolicy(), reserves: { 'claude-code': 10, 'codex-cli': 30 } });
     try {
       expect(getAutoBudgetSetting()).toBeUndefined();
-      expect(getAutoBudgetRules()).toEqual({ mode: 'reserve_only', reserves: { 'claude-code': 20, 'codex-cli': 30 } });
+      expect(getAutoBudgetRules()).toEqual({ mode: 'reserve_only', reserves: { 'claude-code': 20, 'codex-cli': 30, 'antigravity-cli': 10 } });
       pending();
-      expect(getAutoBudgetRules()).toEqual({ mode: 'reserve_only', reserves: { 'claude-code': 10, 'codex-cli': 30 } });
+      expect(getAutoBudgetRules()).toEqual({ mode: 'reserve_only', reserves: { 'claude-code': 10, 'codex-cli': 30, 'antigravity-cli': 10 } });
     } finally { pending(); later(); }
     expect(getAutoBudgetRules()).toBeUndefined();
     await saveAutoBudgetPolicy(defaultAutoBudgetPolicy());

@@ -20,7 +20,7 @@ it.each([{ groups: [['weekly']] }, { groups: [['weekly', 'daily'], ['hourly']] }
   expect(JSON.stringify(reading)).not.toContain('weekly-limit');
   const view = classifyQuota(reading.windows, Date.now());
   expect(view.buckets).toHaveLength(reading.windows.length);
-  expect(autoPolicySkip('antigravity-cli', true)).toBe('auto_not_supported');
+  expect(autoPolicySkip('antigravity-cli', true)).toBeUndefined();
 });
 it.each([{}, { command: { data: { groups: [] } } }])('refuses missing shape', (raw) => {
   expect(() => parseAgyUsage(raw, Date.now())).toThrow('shape unavailable');

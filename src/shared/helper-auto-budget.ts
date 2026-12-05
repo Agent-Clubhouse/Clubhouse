@@ -6,7 +6,12 @@ import { providerIdsWhere, type BudgetReserveProviderId } from './providers/desc
  */
 export const AUTO_RESERVE_PROVIDERS: readonly BudgetReserveProviderId[] = providerIdsWhere<BudgetReserveProviderId>((d) => d.helperRouting.budgetReserve);
 export type AutoReserveProvider = BudgetReserveProviderId;
-export type AutoReserves = Record<AutoReserveProvider, number>;
+export type AutoReserves = Record<Exclude<AutoReserveProvider, 'antigravity-cli'>, number> & { 'antigravity-cli'?: number };
+
+/** Older saved policies stay byte-for-byte unchanged; the new provider uses the shipped reserve. */
+export function autoReserve(reserves: AutoReserves, provider: AutoReserveProvider): number {
+  return reserves[provider] ?? (provider === 'antigravity-cli' ? 10 : NaN);
+}
 
 export interface AutoBudgetPolicy {
   version: 1;
@@ -38,8 +43,8 @@ export function isAutoBudgetPolicy(value: unknown): value is AutoBudgetPolicy {
   if (p.version !== 1 || typeof p.enabled !== 'boolean' || Object.keys(p).some((k) => !['version', 'enabled', 'reserves'].includes(k))) return false;
   if (!p.reserves || typeof p.reserves !== 'object' || Array.isArray(p.reserves)) return false;
   const reserves = p.reserves as Record<string, unknown>;
-  return Object.keys(reserves).length === AUTO_RESERVE_PROVIDERS.length
-    && AUTO_RESERVE_PROVIDERS.every((id) => isRetainedPercent(reserves[id]));
+  return Object.keys(reserves).every((id) => AUTO_RESERVE_PROVIDERS.includes(id as AutoReserveProvider))
+    && AUTO_RESERVE_PROVIDERS.every((id) => id === 'antigravity-cli' && reserves[id] === undefined || isRetainedPercent(reserves[id]));
 }
 
 export function readAutoBudgetSetting(value: unknown): AutoBudgetSetting | undefined {
