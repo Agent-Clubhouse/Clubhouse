@@ -344,11 +344,10 @@ describe('getFileDiff', () => {
 
   it('reads the original side at a given base instead of HEAD', async () => {
     const shown: string[] = [];
-    mockGitExec((args) => { shown.push(args[1]); return 'at base\n'; });
+    mockGitExec((args) => { if (args[0] === 'show') shown.push(args[1]); return 'at base\n'; });
     vi.mocked(fs.promises.readFile).mockResolvedValue('now');
     const diff = await getFileDiff(DIR, 'file.ts', false, 'abc1234');
-    // Relative to the run's folder, like the working side, so a run in a subfolder reads the same file twice.
-    expect(shown).toContain('abc1234:./file.ts');
+    expect(shown).toContain('abc1234:file.ts');
     expect(diff).toEqual({ original: 'at base\n', modified: 'now' });
   });
 

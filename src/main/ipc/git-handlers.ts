@@ -56,9 +56,24 @@ export function registerGitHandlers(): void {
     return gitService.pull(dirPath);
   }));
 
-  ipcMain.handle(IPC.GIT.DIFF, withValidatedArgs([stringArg(), stringArg(), booleanArg(), stringArg({ optional: true })], (_event, dirPath: string, filePath: string, staged: boolean, base?: string) => {
-    return gitService.getFileDiff(dirPath, filePath, staged, base);
-  }));
+  ipcMain.handle(IPC.GIT.DIFF, withValidatedArgs(
+    [
+      stringArg(),
+      stringArg(),
+      booleanArg(),
+      stringArg({ optional: true }),
+      (value, argName): 'repo' | 'cwd' | undefined => {
+        if (value === undefined) return undefined;
+        if (value === 'repo' || value === 'cwd') return value;
+        throw new Error(`${argName} must be 'repo' or 'cwd'`);
+      },
+    ],
+    (_event, dirPath: string, filePath: string, staged: boolean, base?: string, pathScope?: 'repo' | 'cwd') => {
+      return pathScope
+        ? gitService.getFileDiff(dirPath, filePath, staged, base, undefined, pathScope)
+        : gitService.getFileDiff(dirPath, filePath, staged, base);
+    },
+  ));
 
   ipcMain.handle(IPC.GIT.STASH, withValidatedArgs([stringArg()], (_event, dirPath: string) => {
     return gitService.stash(dirPath);

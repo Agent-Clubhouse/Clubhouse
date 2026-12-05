@@ -67,7 +67,8 @@ vi.mock('./chat-runtime-settings', () => ({
 }));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: vi.fn((provider: string) => (provider === 'claude-code' ? {} : undefined)) }));
 vi.mock('./agent-runtime', () => ({ isChatAgent: vi.fn(() => false), getAgentRuntime: vi.fn(() => undefined) }));
-vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true), getBranchChanges: vi.fn() }));
+vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true) }));
+vi.mock('./annex-git-read', () => ({ readBranchChanges: vi.fn() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./free-agent-settings');
 vi.mock('./orchestration-settings', () => ({
@@ -89,7 +90,8 @@ import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { isChatEnabled } from './chat-runtime-settings';
 import { isChatAgent } from './agent-runtime';
-import { getBranchChanges, isInsideGitRepo } from './git-service';
+import { isInsideGitRepo } from './git-service';
+import { readBranchChanges } from './annex-git-read';
 import { MobileControlError } from './mobile-control';
 import { setOrchestrationPolicy, OrchestrationPolicyChangedError } from './orchestration-policy';
 import * as orchestrationSettings from './orchestration-settings';
@@ -435,15 +437,18 @@ describe('agent settings', () => {
 
 describe('agent details', () => {
   it('sends the branch, worktree, MCP servers and a count-only summary of the branch changes', async () => {
-    vi.mocked(getBranchChanges).mockResolvedValueOnce({
-      available: true, branch: 'brave-otter/standby', base: 'main', ahead: 2, uncommitted: 1,
-      files: [
-        { path: 'src/a.ts', status: 'modified', additions: 10, deletions: 4 },
-        { path: 'src/b.ts', status: 'added', additions: 5, deletions: 0 },
-      ],
+    vi.mocked(readBranchChanges).mockResolvedValueOnce({
+      status: 200,
+      body: {
+        available: true, branch: 'brave-otter/standby', base: 'main', ahead: 2, uncommitted: 1,
+        files: [
+          { path: 'src/a.ts', status: 'modified', additions: 10, deletions: 4 },
+          { path: 'src/b.ts', status: 'added', additions: 5, deletions: 0 },
+        ],
+      },
     });
     const result = await buildAgentDetails(project, agent({ branch: 'brave-otter/standby', mcpIds: ['github', 'linear'] }));
-    expect(getBranchChanges).toHaveBeenCalledWith('/work/app/.clubhouse/agents/brave-otter', undefined, true);
+    expect(readBranchChanges).toHaveBeenCalledWith('/work/app/.clubhouse/agents/brave-otter', undefined, true, '/work/app');
     expect(result).toEqual({
       branch: 'brave-otter/standby',
       worktreePath: '/work/app/.clubhouse/agents/brave-otter',
@@ -453,19 +458,19 @@ describe('agent details', () => {
     });
   });
   it('reads the project folder without a worktree, and keeps a worktree outside the project whole', async () => {
-    vi.mocked(getBranchChanges).mockResolvedValueOnce({ available: false, files: [] });
+    vi.mocked(readBranchChanges).mockResolvedValueOnce({ status: 200, body: { available: false, files: [] } });
     const plain = await buildAgentDetails(project, agent({ worktreePath: undefined }));
-    expect(getBranchChanges).toHaveBeenCalledWith('/work/app', undefined, true);
+    expect(readBranchChanges).toHaveBeenCalledWith('/work/app', undefined, true, '/work/app');
     expect(plain).toMatchObject({ branch: null, worktreePath: null, worktree: null, mcpIds: [],
       changes: { available: false, base: null, files: 0, ahead: null, uncommitted: null } });
-    vi.mocked(getBranchChanges).mockResolvedValueOnce({ available: true, noBase: true, files: [] });
+    vi.mocked(readBranchChanges).mockResolvedValueOnce({ status: 200, body: { available: true, noBase: true, files: [] } });
     const elsewhere = await buildAgentDetails(project, agent({ worktreePath: '/elsewhere/brave-otter' }));
     expect(elsewhere).toMatchObject({ worktree: '/elsewhere/brave-otter', changes: { noBase: true } });
   });
   it('leaves changes out while the agent is created or when git fails', async () => {
     expect((await buildAgentDetails(project, agent({ creation: { state: 'creating', startedAt: 'now' } }))).changes).toBeNull();
-    expect(getBranchChanges).not.toHaveBeenCalled();
-    vi.mocked(getBranchChanges).mockRejectedValueOnce(new Error('git missing'));
+    expect(readBranchChanges).not.toHaveBeenCalled();
+    vi.mocked(readBranchChanges).mockRejectedValueOnce(new Error('git missing'));
     expect((await buildAgentDetails(project, agent())).changes).toBeNull();
   });
 });
@@ -769,7 +774,7 @@ describe('the Dispatcher from a phone (#2533)', () => {
 
   it('has no changes to show: its folder is no git repo', async () => {
     expect((await buildAgentDetails(folder, dispatcherAgent(), { dispatcher: true })).changes).toBeNull();
-    expect(getBranchChanges).not.toHaveBeenCalled();
+    expect(readBranchChanges).not.toHaveBeenCalled();
   });
 
   it('changes CLI, model, runtime, Free agent mode and auto-sleep, also while it runs', async () => {

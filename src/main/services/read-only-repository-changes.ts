@@ -20,7 +20,20 @@ const MAX_GIT_OUTPUT = 2 * 1024 * 1024;
 const MAX_EXACT_RENAME_CHECKS = 32;
 type TreeEntry = { oid: string; size: number; mode: string };
 type ExactRenameFile = { path: string; bytes: Buffer; observedBytes: Buffer; mode: string };
-export interface ReadOnlyComparison { root: string; from: string; to?: string; identity: string }
+export interface ReadOnlyComparison { root: string; from: string; to?: string; identity: string; prefix?: string }
+
+const withinRoot = (root: string, target: string) =>
+  target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+const validateScopePrefix = (prefix: string): string => {
+  if (!prefix || prefix.includes('\0') || prefix.includes('\\') || prefix.startsWith('/') || prefix.endsWith('/')
+    || prefix.split('/').some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git')) {
+    throw new Error('Invalid repository prefix.');
+  }
+  return prefix;
+};
+
+const inPrefix = (filePath: string, prefix?: string): boolean => !prefix || filePath.startsWith(`${prefix}/`);
 
 export class ReadOnlyGitError extends Error {
   constructor(readonly code: number | string | null, readonly stderr: string) { super('Repository evidence could not be read.'); }
@@ -61,19 +74,46 @@ export async function readOnlyRepositoryRoot(cwd: string): Promise<string | null
   }
   throw new Error('Repository discovery exceeds its bound.');
 }
-async function tree(root: string, ref: string): Promise<Map<string, TreeEntry>> {
+export async function readOnlyRepositoryScope(cwd: string, projectPath?: string): Promise<{ root: string; prefix: string } | null> {
+  const root = await readOnlyRepositoryRoot(cwd);
+  if (!root) return null;
+  const cwdReal = await fs.realpath(cwd);
+  if (!withinRoot(root, cwdReal)) throw new Error('Repository scope mismatch.');
+  const cwdPrefix = cwdReal === root ? '' : path.relative(root, cwdReal).split(path.sep).join('/').replace(/\/+$/, '');
+  if (cwdPrefix) validateScopePrefix(cwdPrefix);
+  if (!projectPath) return { root, prefix: cwdPrefix };
+
+  const projectReal = await fs.realpath(projectPath);
+  if (projectReal === cwdReal) return { root, prefix: cwdPrefix };
+  const projectRoot = await readOnlyRepositoryRoot(projectPath);
+  if (!projectRoot) {
+    if (withinRoot(projectReal, root)) return { root, prefix: cwdPrefix };
+    throw new Error('Repository scope mismatch.');
+  }
+  if (!withinRoot(projectRoot, projectReal)) throw new Error('Repository scope mismatch.');
+  const projectPrefix = projectReal === projectRoot ? '' : path.relative(projectRoot, projectReal).split(path.sep).join('/').replace(/\/+$/, '');
+  if (projectPrefix) validateScopePrefix(projectPrefix);
+  if (!projectPrefix) return { root, prefix: '' };
+  if (!cwdPrefix) return { root, prefix: projectPrefix };
+  if (cwdPrefix === projectPrefix || cwdPrefix.startsWith(`${projectPrefix}/`)) return { root, prefix: cwdPrefix };
+  throw new Error('Repository scope mismatch.');
+}
+
+async function tree(root: string, ref: string, prefix?: string): Promise<Map<string, TreeEntry>> {
   if (!/^[a-f0-9]{40,64}$/.test(ref)) throw new Error('Invalid immutable tree.');
-  const raw = await readOnlyGit(root, ['ls-tree', '-rz', '-l', ref]);
+  const raw = await readOnlyGit(root, ['ls-tree', '-rz', '-l', ref, ...(prefix ? ['--', prefix] : [])]);
   const entries = new Map<string, TreeEntry>();
   for (const item of raw.toString().split('\0').filter(Boolean)) {
     const match = /^(\d+) (blob|commit) ([a-f0-9]{40,64})\s+(\d+|-)\t([\s\S]+)$/.exec(item);
     if (!match) throw new Error('Malformed tree evidence.');
+    if (!inPrefix(match[5], prefix)) continue;
     entries.set(match[5], { mode: match[1], oid: match[3], size: match[4] === '-' ? 0 : Number(match[4]) });
   }
   return entries;
 }
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-const keyFor = (comparison: ReadOnlyComparison, file: string) => hash(Buffer.from(`${comparison.identity}\0${comparison.root}\0${comparison.from}\0${comparison.to ?? 'worktree'}\0${file}`));
+const keyFor = (comparison: ReadOnlyComparison, file: string) =>
+  hash(Buffer.from(`${comparison.identity}\0${comparison.root}\0${comparison.from}\0${comparison.to ?? 'worktree'}${comparison.prefix ? `\0${comparison.prefix}` : ''}\0${file}`));
 // Two opaque endpoint tags keep the existing 64-hex query shape while binding
 // both names. Every lookup requires a unique destination AND source; these are
 // selection witnesses, never an authorization substitute.
@@ -120,23 +160,25 @@ export async function readOnlyRepositoryChanges(comparison: ReadOnlyComparison, 
   const check = () => { if (!authorized()) throw new Error('read_revoked'); };
   const checked = async <T>(work: Promise<T>): Promise<T> => { const value = await work; check(); return value; };
   check();
+  const prefix = comparison.prefix ? validateScopePrefix(comparison.prefix) : undefined;
   const anchor = await checked(fs.realpath(comparison.root));
-  const before = await checked(tree(anchor, comparison.from));
-  const after = comparison.to ? await checked(tree(anchor, comparison.to)) : null;
+  const before = await checked(tree(anchor, comparison.from, prefix));
+  const after = comparison.to ? await checked(tree(anchor, comparison.to, prefix)) : null;
   let fileMode = true;
   if (!after) {
     try { fileMode = (await checked(readOnlyGit(anchor, ['config', '--bool', 'core.fileMode']))).toString().trim() !== 'false'; }
     catch (error) { if (!(error instanceof ReadOnlyGitError) || error.code !== 1) throw error; }
   }
-  const worktree = after ? [] : (await checked(readOnlyGit(anchor, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']))).toString().split('\0').filter(Boolean);
+  const worktree = after ? [] : (await checked(readOnlyGit(anchor, ['ls-files', '--cached', '--others', '--exclude-standard', '-z', ...(prefix ? ['--', prefix] : [])]))).toString().split('\0').filter((p) => p && inPrefix(p, prefix));
   const renames = new Map<string, string>();
   const restrictedRenames = new Set<string>();
   if (after && query.scope !== 'branch') {
-    const parts = (await checked(readOnlyGit(anchor, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--name-status', '-z', '-M', comparison.from, comparison.to!, '--']))).toString().split('\0');
+    const parts = (await checked(readOnlyGit(anchor, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--name-status', '-z', '-M', comparison.from, comparison.to!, '--', ...(prefix ? [prefix] : [])]))).toString().split('\0');
     for (let i = 0; i < parts.length && parts[i];) {
       const code = parts[i++];
       if (/^[RC]\d+$/.test(code)) {
         const old = parts[i++], next = parts[i++];
+        if (!inPrefix(old, prefix) || !inPrefix(next, prefix)) continue;
         if (privatePath(old) || privatePath(next)) { restrictedRenames.add(old); restrictedRenames.add(next); }
         else if (code.startsWith('R') && before.has(old) && after.has(next)) renames.set(next, old);
       }
@@ -144,7 +186,7 @@ export async function readOnlyRepositoryChanges(comparison: ReadOnlyComparison, 
     }
   }
   const renamedFrom = new Set(renames.values());
-  const all = [...new Set([...before.keys(), ...(after?.keys() ?? worktree)])].filter((p) => !renamedFrom.has(p)).sort();
+  const all = [...new Set([...before.keys(), ...(after?.keys() ?? worktree)])].filter((p) => inPrefix(p, prefix) && !renamedFrom.has(p)).sort();
   const eligible = all.filter((p) => !privatePath(p) && !restrictedRenames.has(p));
   const renameDestinations = !after && query.fileKey ? eligible.filter((file) => !before.has(file) && keyFor(comparison, file).slice(0, 32) === query.fileKey!.slice(0, 32)) : [];
   const renameSources = !after && query.fileKey ? eligible.filter((file) => before.has(file) && keyFor(comparison, file).slice(0, 32) === query.fileKey!.slice(32)) : [];

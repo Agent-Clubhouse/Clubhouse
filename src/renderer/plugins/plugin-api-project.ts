@@ -136,7 +136,7 @@ export function createGitAPI(ctx: PluginContext): GitAPI {
         return info.branch;
       },
       async diff(filePath: string, staged = false): Promise<string> {
-        return gitOp('diff', { file: filePath, staged }) as Promise<string>;
+        return gitOp('diff', { file: filePath, staged, pathScope: 'cwd' }) as Promise<string>;
       },
     };
   }
@@ -166,7 +166,7 @@ export function createGitAPI(ctx: PluginContext): GitAPI {
       return info.branch;
     },
     async diff(filePath: string, staged = false): Promise<string> {
-      return window.clubhouse.git.diff(projectPath, filePath, staged);
+      return window.clubhouse.git.diff(projectPath, filePath, staged, undefined, 'cwd');
     },
   };
 }

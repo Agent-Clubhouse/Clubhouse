@@ -16029,9 +16029,10 @@ describe('annex-server', () => {
     });
 
     it('#4001 selected Git routes use the registered target and refuse stale selection', async () => {
-      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-selected-git-'));
+      const folder = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-selected-git-')));
+      execFileSync('git', ['init', '.'], { cwd: folder, stdio: 'ignore' });
       try {
-        vi.mocked(projectStore.list).mockReturnValue([PROJECT] as any);
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
         vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
         const worktrees = vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
         const info = vi.spyOn(gitService, 'getGitInfo').mockResolvedValue({ branch: 'selected', status: [] } as any);
@@ -16531,7 +16532,7 @@ describe('annex-server', () => {
         try {
           const reply = await request(port, 'GET', url, undefined, authHeaders(token));
           expect(spy).toHaveBeenCalledTimes(1);
-          expect(reply.status).toBe(403);
+          expect(reply.status).toBe(401);
           expect(JSON.stringify(reply)).not.toContain('WITHHELD-AFTER-REVOKE');
         } finally {
           spy.mockRestore();
@@ -16559,8 +16560,9 @@ describe('annex-server', () => {
     it.each([9 * 1024 * 1024, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1])('GET Git diff envelope real target dispatch preserves the finite boundary at %i bytes', async (size) => {
       await startAndPair();
       const link = await bulkLink();
-      // The diff route checks paths against a folder that exists.
-      const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-diff-envelope-'));
+      // The diff route checks paths against a git repository folder that exists.
+      const folder = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-diff-envelope-')));
+      execFileSync('git', ['init', '.'], { cwd: folder, stdio: 'ignore' });
       vi.mocked(projectStore.list).mockResolvedValue([{ ...PROJECT, path: folder }]);
       const original = 'old\n';
       const base = { original, modified: 'é' };

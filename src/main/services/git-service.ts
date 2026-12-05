@@ -30,6 +30,28 @@ function validateRemoteName(name: string): void {
   }
 }
 
+/** Separator-strict path containment check. */
+function withinPath(root: string, target: string): boolean {
+  return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+/** Validate an optional POSIX subfolder prefix (e.g. 'sub' or 'a/b') before passing as a git pathspec. */
+function validatePathPrefix(pathPrefix: string): void {
+  if (!pathPrefix || pathPrefix.includes('\0') || pathPrefix.includes('\\') || pathPrefix.startsWith('/') || pathPrefix.endsWith('/')) {
+    throw new Error('Invalid path prefix');
+  }
+  const segments = pathPrefix.split('/');
+  if (segments.some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git')) {
+    throw new Error('Invalid path prefix');
+  }
+}
+
+/** Whether a repo-relative git output path lies strictly inside `pathPrefix/`. */
+function matchesPathPrefix(filePath: string, pathPrefix: string): boolean {
+  const unquoted = filePath.startsWith('"') ? filePath.slice(1) : filePath;
+  return unquoted.startsWith(`${pathPrefix}/`);
+}
+
 /** Reject file paths with traversal sequences or null bytes. */
 function validateFilePath(filePath: string): void {
   if (path.isAbsolute(filePath)) {
@@ -168,6 +190,20 @@ async function probeGitRepo(dirPath: string): Promise<{ inside: boolean } | { er
 }
 
 /**
+ * The repository work tree root (`git rev-parse --show-toplevel`) for `dirPath`.
+ * Distinguishes a folder outside a repository from other git failures.
+ */
+export async function probeRepoTopLevel(dirPath: string): Promise<{ top: string } | { notRepo: true } | { error: GitFailure }> {
+  try {
+    const out = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'status')).trim();
+    return out ? { top: out } : { notRepo: true };
+  } catch (error) {
+    const failure = classifyGitFailure(error);
+    return failure.errorType === 'not_a_repo' ? { notRepo: true } : { error: failure };
+  }
+}
+
+/**
  * The repository's shared git directory (`git rev-parse --git-common-dir`),
  * absolute and with symlinks resolved, or null when `dirPath` is not in a git
  * work tree. Every worktree of one repository gives the same answer, so two
@@ -238,10 +274,10 @@ export function stripUrlCredentials(url: string): string {
  * duration histogram bucketed by changed-file count, a poll counter, and a
  * Detailed-level exemplar span only when one poll takes over 2 s.
  */
-export async function getGitInfo(dirPath: string): Promise<GitInfo> {
-  if (!isTelemetryActive()) return readGitInfo(dirPath);
+export async function getGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInfo> {
+  if (!isTelemetryActive()) return readGitInfo(dirPath, pathPrefix);
   const startMs = Date.now();
-  const info = await readGitInfo(dirPath);
+  const info = await readGitInfo(dirPath, pathPrefix);
   const endMs = Date.now();
   const files = [ATTR.gitStatusFileCount(countBucket(info.status.length))];
   tel.count('clubhouse.git.status.polls');
@@ -260,7 +296,8 @@ function statusReadError(failure?: GitFailure): NonNullable<GitInfo['statusError
 
 const emptyGitInfo = (hasGit: boolean): GitInfo => ({ branch: '', branches: [], status: [], log: [], hasGit, ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false });
 
-async function readGitInfo(dirPath: string): Promise<GitInfo> {
+async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInfo> {
+  if (pathPrefix) validatePathPrefix(pathPrefix);
   const probe = await probeGitRepo(dirPath);
   if ('error' in probe) {
     return { ...emptyGitInfo(true), statusError: statusReadError(probe.error) };
@@ -270,12 +307,14 @@ async function readGitInfo(dirPath: string): Promise<GitInfo> {
     return emptyGitInfo(false);
   }
 
+  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
+
   // Run independent git commands in parallel
   const [branchRead, branchesRaw, statusRead, logRaw, remoteRaw, stashRaw] = await Promise.all([
     runResultDetailed(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status'),
     run(['branch', '--no-color'], dirPath, 'status'),
-    runResultDetailed(['status', '--porcelain', '-uall'], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER),
-    run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20'], dirPath, 'status'),
+    runResultDetailed(['status', '--porcelain', '-uall', ...scopeArgs], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER),
+    run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20', ...scopeArgs], dirPath, 'status'),
     run(['remote'], dirPath, 'status'),
     run(['stash', 'list'], dirPath, 'status'),
   ]);
@@ -291,30 +330,33 @@ async function readGitInfo(dirPath: string): Promise<GitInfo> {
     .filter(Boolean);
 
   let hasConflicts = false;
-  const status: GitStatusFile[] = statusRaw
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const staged = line[0] !== ' ' && line[0] !== '?';
-      const statusCode = line.slice(0, 2).trim();
-      let filePath = line.slice(3);
-      let origPath: string | undefined;
+  const status: GitStatusFile[] = [];
+  for (const line of statusRaw.split('\n').filter(Boolean)) {
+    const staged = line[0] !== ' ' && line[0] !== '?';
+    const statusCode = line.slice(0, 2).trim();
+    let filePath = line.slice(3);
+    let origPath: string | undefined;
 
-      // Renames show as "R  old-name -> new-name"
-      if (statusCode.startsWith('R') || statusCode.startsWith('C')) {
-        const arrowIdx = filePath.indexOf(' -> ');
-        if (arrowIdx !== -1) {
-          origPath = filePath.slice(0, arrowIdx);
-          filePath = filePath.slice(arrowIdx + 4);
-        }
+    // Renames show as "R  old-name -> new-name"
+    if (statusCode.startsWith('R') || statusCode.startsWith('C')) {
+      const arrowIdx = filePath.indexOf(' -> ');
+      if (arrowIdx !== -1) {
+        origPath = filePath.slice(0, arrowIdx);
+        filePath = filePath.slice(arrowIdx + 4);
       }
+    }
 
-      if (CONFLICT_CODES.has(statusCode)) {
-        hasConflicts = true;
-      }
+    if (pathPrefix) {
+      if (!matchesPathPrefix(filePath, pathPrefix)) continue;
+      if (origPath && !matchesPathPrefix(origPath, pathPrefix)) origPath = undefined;
+    }
 
-      return { path: filePath, status: statusCode, staged, ...(origPath ? { origPath } : {}) };
-    });
+    if (CONFLICT_CODES.has(statusCode)) {
+      hasConflicts = true;
+    }
+
+    status.push({ path: filePath, status: statusCode, staged, ...(origPath ? { origPath } : {}) });
+  }
 
   const log: GitLogEntry[] = logRaw
     .split('\n')
@@ -418,6 +460,8 @@ export async function resolvePushRemote(dirPath: string, branch?: string): Promi
   return pick;
 }
 
+export type GitDiffPathScope = 'repo' | 'cwd';
+
 /**
  * A file's `original` (at `base`, default HEAD) and `modified` (index when
  * `staged`, else the working tree) contents. A run monitor passes the sha the
@@ -430,8 +474,33 @@ export async function getFileDiff(
   base?: string,
   /** Reads the working copy in place of a plain read, for callers that pin the path. Its errors propagate. */
   readWorking?: () => Promise<string>,
+  /** Whether `filePath` is relative to the repository root (`'repo'`) or `dirPath` (`'cwd'`). */
+  pathScope?: GitDiffPathScope,
 ): Promise<{ original: string; modified: string }> {
-  return gitOp('diff', async () => ({ value: await readFileDiff(dirPath, filePath, staged, base, readWorking) }));
+  return gitOp('diff', async () => ({ value: await readFileDiff(dirPath, filePath, staged, base, readWorking, pathScope) }));
+}
+
+async function resolveLocalDiffTarget(
+  dirPath: string,
+  filePath: string,
+  pathScope: GitDiffPathScope,
+): Promise<{ gitCwd: string; workRoot: string; repoRel: string }> {
+  const top = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, 'diff');
+  if (top && path.isAbsolute(top)) {
+    const [cwdReal, topReal] = await Promise.all([
+      fs.promises.realpath(dirPath).catch((): null => null),
+      fs.promises.realpath(top).catch((): null => null),
+    ]);
+    const resolvedCwd = cwdReal || path.resolve(dirPath);
+    const resolvedTop = topReal || path.resolve(top);
+    if (withinPath(resolvedTop, resolvedCwd)) {
+      const prefix = resolvedTop === resolvedCwd ? '' : path.relative(resolvedTop, resolvedCwd).split(path.sep).join('/');
+      const clean = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+      const repoRel = pathScope === 'cwd' && prefix ? `${prefix}/${clean}` : clean;
+      return { gitCwd: resolvedTop, workRoot: resolvedTop, repoRel };
+    }
+  }
+  return { gitCwd: dirPath, workRoot: dirPath, repoRel: filePath };
 }
 
 async function readFileDiff(
@@ -440,16 +509,21 @@ async function readFileDiff(
   staged: boolean,
   base?: string,
   readWorking?: () => Promise<string>,
+  pathScope?: GitDiffPathScope,
 ): Promise<{ original: string; modified: string }> {
   validateFilePath(filePath);
   const ref = base || 'HEAD';
   if (ref.startsWith('-') || ref.includes(':') || ref.includes('\0')) throw new Error(`Invalid base: ${ref}`);
 
-  // The version at the base (empty for files added since). A run's base is read
-  // relative to its folder, as the working copy is, so it never reaches above it.
+  // Callers that supply `readWorking` already pass canonical `(repoTop, repoRel)`.
+  // Local callers resolve `repoRel` and `workRoot` together so both sides read the same file (#4709).
+  const target = readWorking
+    ? { gitCwd: dirPath, workRoot: dirPath, repoRel: filePath }
+    : await resolveLocalDiffTarget(dirPath, filePath, pathScope ?? (base ? 'cwd' : 'repo'));
+
   let original = '';
   try {
-    original = await gitExec(['show', base ? `${ref}:./${filePath}` : `${ref}:${filePath}`], dirPath, undefined, 'diff');
+    original = await gitExec(['show', `${ref}:${target.repoRel}`], target.gitCwd, undefined, 'diff');
   } catch {
     // File doesn't exist in HEAD (new/untracked) — leave empty
   }
@@ -458,8 +532,7 @@ async function readFileDiff(
   if (staged) {
     // Staged version from the index
     try {
-      // With a base both sides are relative to the run folder.
-      modified = await gitExec(['show', base ? `:./${filePath}` : `:${filePath}`], dirPath, undefined, 'diff');
+      modified = await gitExec(['show', `:${target.repoRel}`], target.gitCwd, undefined, 'diff');
     } catch {
       modified = '';
     }
@@ -468,7 +541,7 @@ async function readFileDiff(
   } else {
     // Working tree version from disk
     try {
-      modified = await fs.promises.readFile(path.join(dirPath, filePath), 'utf-8');
+      modified = await fs.promises.readFile(path.join(target.workRoot, target.repoRel), 'utf-8');
     } catch {
       modified = '';
     }
@@ -524,8 +597,8 @@ export async function stashPop(dirPath: string): Promise<GitOpResult> {
 
 /** Validate that a string looks like a hex commit hash (short or full). */
 function validateCommitHash(hash: string): void {
-  if (!/^[0-9a-f]{4,40}$/i.test(hash)) {
-    throw new Error(`Invalid commit hash: must be 4-40 hex characters`);
+  if (!/^[0-9a-f]{4,64}$/i.test(hash)) {
+    throw new Error(`Invalid commit hash: must be 4-64 hex characters`);
   }
 }
 
@@ -537,11 +610,14 @@ export async function getLog(
   dirPath: string,
   limit: number = 50,
   offset: number = 0,
+  pathPrefix?: string,
 ): Promise<GitLogEntry[]> {
+  if (pathPrefix) validatePathPrefix(pathPrefix);
   const safeLimit = Math.max(1, Math.min(limit, 500));
   const safeOffset = Math.max(0, offset);
+  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
   const raw = await run(
-    ['log', '--format=%H|||%h|||%s|||%an|||%ar', `-${safeLimit}`, `--skip=${safeOffset}`, '-M'],
+    ['log', '--format=%H|||%h|||%s|||%an|||%ar', `-${safeLimit}`, `--skip=${safeOffset}`, '-M', ...scopeArgs],
     dirPath,
   );
   if (!raw) return [];
@@ -558,28 +634,38 @@ export async function getLog(
  * Show the files changed in a specific commit.
  * Returns a GitCommitDetail with the list of affected files.
  */
-export async function showCommit(dirPath: string, hash: string): Promise<GitCommitDetail> {
-  return gitOp('show_commit', async () => ({ value: await readCommit(dirPath, hash) }));
+export async function showCommit(dirPath: string, hash: string, pathPrefix?: string): Promise<GitCommitDetail> {
+  return gitOp('show_commit', async () => ({ value: await readCommit(dirPath, hash, pathPrefix) }));
 }
 
-async function readCommit(dirPath: string, hash: string): Promise<GitCommitDetail> {
+async function readCommit(dirPath: string, hash: string, pathPrefix?: string): Promise<GitCommitDetail> {
   validateCommitHash(hash);
+  if (pathPrefix) validatePathPrefix(pathPrefix);
+  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
   const raw = await run(
-    ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', hash],
+    ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', hash, ...scopeArgs],
     dirPath,
     'show_commit',
   );
-  const files: GitCommitFileEntry[] = raw
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const parts = line.split('\t');
-      const status = parts[0];
-      if (status.startsWith('R') || status.startsWith('C')) {
-        return { status, origPath: parts[1], path: parts[2] || parts[1] };
+  const files: GitCommitFileEntry[] = [];
+  for (const line of raw.split('\n').filter(Boolean)) {
+    const parts = line.split('\t');
+    const status = parts[0];
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const origPath = parts[1];
+      const filePath = parts[2] || parts[1];
+      if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
+      if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
+        files.push({ status: 'A', path: filePath });
+      } else {
+        files.push({ status, origPath, path: filePath });
       }
-      return { status, path: parts[1] || '' };
-    });
+      continue;
+    }
+    const filePath = parts[1] || '';
+    if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
+    files.push({ status, path: filePath });
+  }
   return { hash, files };
 }
 
@@ -809,25 +895,32 @@ async function untrackedEntry(root: string, rootReal: string, relPath: string, b
  * with every line an addition. Paths are relative to the repository root.
  * Returns [] when `dirPath` is not a repository or git fails.
  */
-export async function getDiffNumstat(dirPath: string, base?: string): Promise<GitNumstatEntry[]> {
+export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?: string): Promise<GitNumstatEntry[]> {
   const ref = base || 'HEAD';
   if (ref.startsWith('-') || ref.includes('\0')) return [];
+  if (pathPrefix) validatePathPrefix(pathPrefix);
   try {
-    // Run from the top level so ls-files lists the whole repo and both
-    // commands report root-relative paths.
+    // Run from the top level so ls-files and diff both report root-relative paths.
     const root = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'diff_numstat')).trim();
     if (!root) return [];
+    const diffArgs = ['diff', '--numstat', '-z', ref, '--', ...(pathPrefix ? [pathPrefix] : [])];
+    const untrackedArgs = ['ls-files', '--others', '--exclude-standard', '-z', ...(pathPrefix ? ['--', pathPrefix] : [])];
     const [diffRaw, untrackedRaw] = await Promise.all([
-      gitExec(['diff', '--numstat', '-z', ref, '--'], root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER),
-      gitExec(['ls-files', '--others', '--exclude-standard', '-z'], root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER),
+      gitExec(diffArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER),
+      gitExec(untrackedArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER),
     ]);
-    const entries = parseNumstatZ(diffRaw);
+    const parsed = parseNumstatZ(diffRaw);
+    const entries = pathPrefix ? parsed.filter((e) => matchesPathPrefix(e.path, pathPrefix)) : parsed;
     const seen = new Set(entries.map((e) => e.path));
-    const untracked = untrackedRaw.split('\0').filter((p) => p && !seen.has(p)).slice(0, UNTRACKED_MAX_FILES);
+    const untracked = untrackedRaw
+      .split('\0')
+      .filter((p) => p && !seen.has(p) && (!pathPrefix || matchesPathPrefix(p, pathPrefix)))
+      .slice(0, UNTRACKED_MAX_FILES);
     const budget = { reads: UNTRACKED_MAX_READS };
     const rootReal = untracked.length ? await fs.promises.realpath(root) : root;
+    const scopeReal = pathPrefix ? path.join(rootReal, ...pathPrefix.split('/')) : rootReal;
     // Sequential so the read budget is honoured; cached files cost one stat each.
-    for (const p of untracked) entries.push(await untrackedEntry(root, rootReal, p, budget));
+    for (const p of untracked) entries.push(await untrackedEntry(root, scopeReal, p, budget));
     return entries;
   } catch {
     // telemetry-exempt: polled diff stats; not a repo or a bad base means no stats.
@@ -905,17 +998,18 @@ const branchInFlight = new Map<string, Promise<BranchChanges>>();
  * uncommitted and untracked, with line counts from getDiffNumstat (which
  * caps and budgets untracked reads). Paths are relative to the repo root.
  */
-export function getBranchChanges(dirPath: string, base?: string, counts = false): Promise<BranchChanges> {
-  const key = `${dirPath}\0${base ?? ''}\0${counts ? 1 : 0}`;
+export function getBranchChanges(dirPath: string, base?: string, counts = false, pathPrefix?: string): Promise<BranchChanges> {
+  const key = `${dirPath}\0${base ?? ''}\0${counts ? 1 : 0}\0${pathPrefix ?? ''}`;
   const running = branchInFlight.get(key);
   if (running) return running;
-  const run = readBranchChanges(dirPath, base, counts).finally(() => branchInFlight.delete(key));
+  const run = readBranchChanges(dirPath, base, counts, pathPrefix).finally(() => branchInFlight.delete(key));
   branchInFlight.set(key, run);
   return run;
 }
 
 /** `counts` also reads how many commits the branch has and how many files are uncommitted (the review and project page). */
-async function readBranchChanges(dirPath: string, base: string | undefined, counts: boolean): Promise<BranchChanges> {
+async function readBranchChanges(dirPath: string, base: string | undefined, counts: boolean, pathPrefix?: string): Promise<BranchChanges> {
+  if (pathPrefix) validatePathPrefix(pathPrefix);
   const op: GitOp = 'branch_changes';
   const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
   if (!root) return { available: false, files: [] };
@@ -924,36 +1018,43 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
   const branch = head && head !== 'HEAD' ? head : (await tryGitExec(['rev-parse', '--short', 'HEAD'], root, op)) ?? undefined;
   const resolved = await resolveMergeBase(root, base);
   if (!resolved) return { available: true, branch, files: [], noBase: true };
+  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
   const [numstat, nameStatus] = await Promise.all([
-    getDiffNumstat(root, resolved.sha),
-    gitExec(['diff', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--'], root, undefined, op, NUMSTAT_MAX_BUFFER).catch(() => ''),
+    getDiffNumstat(root, resolved.sha, pathPrefix),
+    gitExec(['diff', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--', ...(pathPrefix ? [pathPrefix] : [])], root, undefined, op, NUMSTAT_MAX_BUFFER).catch(() => ''),
   ]);
   const statuses = parseNameStatusZ(nameStatus);
   const files: ChangedFile[] = numstat
+    .filter((e) => !pathPrefix || matchesPathPrefix(e.path, pathPrefix))
     .map((e) => ({ path: e.path, status: statuses.get(e.path) ?? 'added', additions: e.added, deletions: e.removed, binary: e.binary }))
     .sort((a, b) => a.path.localeCompare(b.path));
   const out: BranchChanges = { available: true, branch, base: resolved.name, mergeBase: resolved.sha, files };
   if (counts) {
     const [ahead, dirty] = await Promise.all([
-      tryGitExec(['rev-list', '--count', `${resolved.sha}..HEAD`], root, op),
-      gitExec(['status', '--porcelain', '-z', '--untracked-files=normal'], root, undefined, op, NUMSTAT_MAX_BUFFER).catch(() => ''),
+      tryGitExec(['rev-list', '--count', `${resolved.sha}..HEAD`, ...scopeArgs], root, op),
+      gitExec(['status', '--porcelain', '-z', '--untracked-files=normal', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER).catch(() => ''),
     ]);
     out.ahead = Number(ahead) || 0;
     // -z puts a rename's old path in its own field, with no status letters in front.
-    out.uncommitted = dirty.split('\0').filter((e) => /^[ MTADRCU?!]{2} /.test(e)).length;
+    out.uncommitted = dirty
+      .split('\0')
+      .filter((e) => /^[ MTADRCU?!]{2} /.test(e) && (!pathPrefix || matchesPathPrefix(e.slice(3), pathPrefix)))
+      .length;
   }
   return out;
 }
 
 /** The branch's own commits since it left the main line, newest first (the Changes review). */
-export async function getBranchLog(dirPath: string, base?: string, limit = 100): Promise<GitLogEntry[]> {
+export async function getBranchLog(dirPath: string, base?: string, limit = 100, pathPrefix?: string): Promise<GitLogEntry[]> {
+  if (pathPrefix) validatePathPrefix(pathPrefix);
   const op: GitOp = 'branch_log';
   const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
   if (!root) return [];
   const resolved = await resolveMergeBase(root, base);
   if (!resolved) return [];
   const n = Math.max(1, Math.min(500, Math.floor(limit)));
-  const raw = await gitExec(['log', `-${n}`, '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1e', `${resolved.sha}..HEAD`], root, undefined, op);
+  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
+  const raw = await gitExec(['log', `-${n}`, '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1e', `${resolved.sha}..HEAD`, ...scopeArgs], root, undefined, op);
   return raw.split('\x1e').map((r) => r.trim()).filter(Boolean).map((r) => {
     const [hash, shortHash, subject, author, date] = r.split('\x1f');
     return { hash, shortHash, subject, author, date };
@@ -1090,13 +1191,20 @@ const BRANCH_PATCH_MAX_BYTES = 1024 * 1024;
  * the text of an untracked file. Large files come back as `tooLarge` without
  * being read whole.
  */
-export async function getBranchFilePatch(dirPath: string, filePath: string, base?: string): Promise<BranchFilePatch> {
+export async function getBranchFilePatch(
+  dirPath: string,
+  filePath: string,
+  base?: string,
+  /** Reads an untracked file in place of a plain read, for callers that pin the path within a project folder. */
+  readUntracked?: () => Promise<BranchFilePatch>,
+): Promise<BranchFilePatch> {
   validateFilePath(filePath);
   const op: GitOp = 'branch_patch';
   const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
   if (!root) return {};
   const untracked = (await gitExec(['ls-files', '--others', '--exclude-standard', '-z', '--', filePath], root, undefined, op)).split('\0');
   if (untracked.includes(filePath)) {
+    if (readUntracked) return await readUntracked();
     const full = path.join(root, filePath);
     // lstat: a symlink shows as a link and is never followed, so nothing outside the repo is read.
     const stat = await fs.promises.lstat(full).catch((): null => null);

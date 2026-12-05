@@ -36,7 +36,9 @@ import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { isChatAgent, getAgentRuntime } from './agent-runtime';
 import { namesExecutionPolicy, policyUpdates, type MobilePolicyCommit } from './mobile-execution-policy';
 import { validateStoredExecutionPolicy } from '../../shared/execution-policy';
-import { getBranchChanges, isInsideGitRepo } from './git-service';
+import { isInsideGitRepo } from './git-service';
+import { readBranchChanges } from './annex-git-read';
+import type { BranchChanges } from '../../shared/git-branch';
 import { MobileControlError } from './mobile-control';
 import * as orchestrationPolicy from './orchestration-policy';
 import * as orchestrationSettings from './orchestration-settings';
@@ -442,17 +444,21 @@ function underProject(root: string, path: string): string {
 export async function buildAgentDetails(project: MobileAgentProject, config: DurableAgentConfig, { dispatcher = false }: { dispatcher?: boolean } = {}) {
   const creating = config.creation?.state === 'creating';
   // The Dispatcher's folder is no git repo (#2533): no Changes.
-  const changes = creating || dispatcher ? null : await getBranchChanges(config.worktreePath || project.path, undefined, true).then(
-    (c): MobileAgentChanges => ({
-      available: c.available,
-      base: c.base ?? null,
-      noBase: !!c.noBase,
-      files: c.files.length,
-      additions: c.files.reduce((n, f) => n + f.additions, 0),
-      deletions: c.files.reduce((n, f) => n + f.deletions, 0),
-      ahead: c.ahead ?? null,
-      uncommitted: c.uncommitted ?? null,
-    }),
+  const changes = creating || dispatcher ? null : await readBranchChanges(config.worktreePath || project.path, undefined, true, project.path).then(
+    (reply): MobileAgentChanges | null => {
+      if (reply.status !== 200) return null;
+      const c = reply.body as BranchChanges;
+      return {
+        available: c.available,
+        base: c.base ?? null,
+        noBase: !!c.noBase,
+        files: c.files.length,
+        additions: c.files.reduce((n, f) => n + f.additions, 0),
+        deletions: c.files.reduce((n, f) => n + f.deletions, 0),
+        ahead: c.ahead ?? null,
+        uncommitted: c.uncommitted ?? null,
+      };
+    },
     // telemetry-exempt: the phone shows the changes as unavailable.
     (): null => null,
   );
