@@ -341,6 +341,28 @@ describe('agent-lifecycle', () => {
       expect(system.spawnAgent.mock.calls[0][0]).toMatchObject({ resume: true, sessionId: 'sess-1' });
     });
 
+    it('reports a saved session the runtime could not resume as a new session, with why (#4619)', async () => {
+      mocks.listDurable.mockResolvedValue([{ id: 'target', name: 'boss', lastSessionId: 'sess-old' }]);
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false, freshReason: 'session_not_found' });
+      });
+      const result = parsed(await wakeWiredAgent(request));
+      expect(result).toMatchObject({ status: 'running', resumed: false, runtime: 'chat', notResumedReason: 'session_not_found' });
+      expect(result.terminalFallback).toBeUndefined();
+    });
+
+    it('says when a chat agent fell back to the terminal, and why (#4619)', async () => {
+      mocks.listDurable.mockResolvedValue([{ id: 'target', name: 'boss', lastSessionId: 'sess-1' }]);
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'terminal', resumed: true, terminalFallback: 'Claude Code requires sign-in' });
+      });
+      const result = parsed(await wakeWiredAgent(request));
+      expect(result).toMatchObject({ resumed: true, runtime: 'terminal', terminalFallback: 'Claude Code requires sign-in' });
+      expect(result.notResumedReason).toBeUndefined();
+    });
+
     it('preserves an explicit group-tool fresh-session choice while retaining the final create admission', async () => {
       mocks.listDurable.mockResolvedValue([{ id: 'target', name: 'boss', lastSessionId: 'sess-1' }]);
       await wakeWiredAgent({ ...request, resume: false, admission: () => true });

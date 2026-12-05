@@ -31,7 +31,12 @@ export function describeSleep(info: AgentSleepInfo): string {
     }
     case 'user': return 'stopped by you';
     case 'agent': return info.by ? `put to sleep by ${info.by}` : 'put to sleep by another agent';
-    case 'crashed': return info.exitCode !== undefined ? `CLI exited (code ${info.exitCode})` : 'CLI exited with an error';
+    case 'crashed': {
+      const code = info.exitCode !== undefined ? ` (code ${info.exitCode})` : '';
+      if (info.startFailure === 'trust_prompt') return `CLI didn't start${code}: it stopped at its folder trust question, which you answer in the CLI`;
+      if (info.startFailure === 'exited_before_ready') return `CLI didn't start${code}: it exited before it was ready`;
+      return info.exitCode !== undefined ? `CLI exited (code ${info.exitCode})` : 'CLI exited with an error';
+    }
     case 'exited': return 'CLI exited';
   }
 }

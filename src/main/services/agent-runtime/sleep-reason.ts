@@ -1,4 +1,5 @@
 import { outsideRemoteManagementCall } from '../remote-management-authority';
+import { stripVTControlCharacters } from 'util';
 /**
  * Why a durable agent went to sleep (#2104): an idle timeout, a Stop, another
  * agent's sleep_agent, or the CLI exiting on its own. Saved on the agent's
@@ -34,11 +35,33 @@ export function takeKillRequest(agentId: string): KillRequest | undefined {
 }
 
 /** The sleep reason for an exit that followed a kill request, or a CLI that exited on its own. */
-export function sleepInfoForExit(kill: KillRequest | undefined, exitCode: number, at = new Date()): AgentSleepInfo {
+export function sleepInfoForExit(kill: KillRequest | undefined, exitCode: number, at = new Date(), startFailure?: AgentSleepInfo['startFailure']): AgentSleepInfo {
   const time = at.toISOString();
   if (kill?.trigger === 'agent_tool') return { reason: 'agent', at: time, ...(kill.by ? { by: kill.by } : {}) };
   if (kill) return { reason: 'user', at: time };
-  return exitCode === 0 ? { reason: 'exited', at: time } : { reason: 'crashed', at: time, exitCode };
+  return exitCode === 0 ? { reason: 'exited', at: time } : { reason: 'crashed', at: time, exitCode, ...(startFailure && { startFailure }) };
+}
+
+/** How much of a terminal's last output to look at for its trust question. */
+const START_FAILURE_TAIL = 2_000;
+/**
+ * A CLI's own folder trust question, as its last screen shows it. Only read
+ * to say why the CLI didn't start: Clubhouse never answers it (#4619).
+ */
+const TRUST_PROMPT = [
+  /\btrust\b[^\n]{0,80}\b(?:folder|project|workspace|directory|files)\b/i,
+  /\b(?:folder|project|workspace|directory)\b[^\n]{0,80}\btrust(?:ed)?\b/i,
+];
+
+/**
+ * Why a terminal CLI that exited with an error on its own never started, or
+ * undefined when it did start (it connected to Clubhouse), was stopped, or
+ * exited cleanly.
+ */
+export function terminalStartFailure(exit: { exitCode: number; killed: boolean; connected: boolean; bridgeOffered: boolean; buffer?: string }): AgentSleepInfo['startFailure'] {
+  if (exit.exitCode === 0 || exit.killed || exit.connected || !exit.bridgeOffered) return undefined;
+  const tail = stripVTControlCharacters(exit.buffer?.slice(-START_FAILURE_TAIL) ?? '');
+  return TRUST_PROMPT.some((re) => re.test(tail)) ? 'trust_prompt' : 'exited_before_ready';
 }
 
 /** Persist the reason on the durable config and tell the renderer. Never throws. */
