@@ -12,9 +12,10 @@ import { spawn as cpSpawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { appLog } from './log-service';
 import { getProvider } from '../orchestrators/registry';
 import { isHeadlessCapable, type HeadlessCommandResult, type OrchestratorProvider } from '../orchestrators/types';
-import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
+import { killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn, structuredTreeCleanupError, treeCleanupDiagnostics } from '../orchestrators/adapters/structured-spawn';
 import { cleanSpawnEnv, getShellEnvironment } from '../util/shell';
 import type { StreamJsonEvent } from './jsonl-parser';
 import type { PermissionLevel } from '../../shared/chat/capabilities';
@@ -170,7 +171,10 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
       // stop only cmd.exe and leave the CLI running (#3151).
       // It does nothing for a child that has already exited.
       if (built.processGroup) {
-        void Promise.resolve().then(() => killStructuredChild(proc, { processGroup: true })).then(() => resolve(result), (error) => resolve({ ok: false, error: error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.' }));
+        void Promise.resolve().then(() => killStructuredChild(proc, { processGroup: true })).then(() => resolve(result), (error) => {
+          appLog('core:headless', 'error', 'Process tree cleanup failed', { meta: treeCleanupDiagnostics(error) });
+          resolve({ ok: false, error: structuredTreeCleanupError(error).message });
+        });
       } else {
         void killStructuredChild(proc);
         resolve(result);
@@ -185,7 +189,10 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
     });
     // Drained so a chatty CLI can't block on a full pipe.
     proc.stderr?.resume();
-    proc.on('error', (err) => finish({ ok: false, error: err.message }));
+    proc.on('error', (err) => {
+      if (built.processGroup) appLog('core:headless', 'error', 'Process tree cleanup failed', { meta: treeCleanupDiagnostics(err) });
+      finish({ ok: false, error: err.message });
+    });
     proc.on('close', (code) => {
       if (built.requireSuccessfulResult && code !== 0) return finish({ ok: false, error: `It exited with code ${code}.` });
       const text = headlessAnswer(out, built);

@@ -4,7 +4,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { defaultSpawn, headlessAnswer, runHeadlessPrompt } from './headless-prompt';
-import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, WindowsTreeCleanupError } from '../orchestrators/adapters/structured-spawn';
+
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+import { appLog } from './log-service';
 
 // The real tree kill, watched: a run that stops its CLI must use it (#3151).
 vi.mock('../orchestrators/adapters/structured-spawn', async (importOriginal) => {
@@ -156,13 +159,15 @@ describe('runHeadlessPrompt with a fake CLI', () => {
   });
 
   it.runIf(process.platform === 'win32')('Windows one-off cleanup reaches a child after its agy root has exited', async () => {
+    vi.mocked(appLog).mockClear();
     const pidFile = path.join(dir, 'agy-exited-root-child.pid');
     const provider = {
       id: 'antigravity-cli', getCapabilities: () => ({ headless: true, headlessSessionPersistence: 'native-only', headlessClubhouseTools: true }),
       buildHeadlessCommand: async () => ({ binary: process.execPath, args: [path.join(__dirname, '__fixtures__', 'fake-headless-cli.mjs'), 'agy-exit-tree', pidFile], processGroup: true, requireSuccessfulResult: true, createEventNormalizer: createAntigravityHeadlessNormalizer }),
     } as unknown as OrchestratorProvider;
     const result = await runHeadlessPrompt({ provider: 'antigravity-cli', model: 'm', prompt: 'inert', access: 'full_access', timeoutMs: 30_000 }, { provider: () => provider, authorizedAccess: 'full_access', workDir, spawn });
-    expect(result).toEqual({ ok: true, text: 'inert answer' });
+    const diagnostics = vi.mocked(appLog).mock.calls.filter((call) => call[2] === 'Process tree cleanup failed').map((call) => call[3]?.meta);
+    expect(result, JSON.stringify(diagnostics)).toEqual({ ok: true, text: 'inert answer' });
     await expect.poll(() => alive(Number(fs.readFileSync(pidFile, 'utf8'))), { timeout: 10_000 }).toBe(false);
   }, 45_000);
 
@@ -170,6 +175,18 @@ describe('runHeadlessPrompt with a fake CLI', () => {
     vi.mocked(killStructuredChild).mockRejectedValueOnce(new Error(cause));
     const result = await runHeadlessPrompt({ provider: 'fake', model: 'm', prompt: 'inert' }, { provider: () => fakeProvider('stream', [], { processGroup: true }), workDir, spawn });
     expect(result).toEqual({ ok: false, error: expected });
+  });
+
+  it.each([
+    { step: 'discovery', outcome: 'timeout', exitCode: undefined },
+    { step: 'taskkill', outcome: 'exit', exitCode: 128 },
+  ] as const)('logs the failing $step and $outcome without command arguments, output or environment', async ({ step, outcome, exitCode }) => {
+    vi.mocked(appLog).mockClear();
+    vi.mocked(killStructuredChild).mockRejectedValueOnce(new WindowsTreeCleanupError(step, outcome, exitCode));
+    const result = await runHeadlessPrompt({ provider: 'fake', model: 'm', prompt: 'inert' }, { provider: () => fakeProvider('stream', [], { processGroup: true }), workDir, spawn });
+    expect(result).toEqual({ ok: false, error: 'Process tree cleanup is incomplete.' });
+    expect(appLog).toHaveBeenCalledWith('core:headless', 'error', 'Process tree cleanup failed', { meta: { cleanupStep: step, cleanupOutcome: outcome, ...(exitCode !== undefined && { cleanupExitCode: exitCode }) } });
+    expect(vi.mocked(appLog).mock.calls.every((call) => Object.keys(call[3]?.meta ?? {}).every((key) => ['cleanupStep', 'cleanupOutcome', 'cleanupExitCode'].includes(key)))).toBe(true);
   });
 
   it('stops a run that takes too long, with its whole process tree', async () => {

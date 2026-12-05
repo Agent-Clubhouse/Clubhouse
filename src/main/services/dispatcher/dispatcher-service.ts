@@ -123,6 +123,28 @@ let chatConfig: DurableAgentConfig | null = null;
 let refreshRevision = 0;
 const mirrorWriteOrigin = Symbol('dispatcher-mirror');
 class SupersededDispatcherRefresh extends Error {}
+/** What both records were last known to share, and whether that left out the models chosen by hand. */
+let agreed: { record: DurableAgentConfig; modelsByHand: boolean } | null = null;
+
+/** Whether a record's shared fields differ from what both last had. Unknown reads as unedited. */
+function editedSinceAgreed(record: DurableAgentConfig): boolean {
+  if (!agreed) return false;
+  // Choosing models by hand only changes whether the CLI and context are shared. The rest of the agreement stands.
+  const modelsByHand = modelsChosenByHand() || agreed.modelsByHand;
+  return !isEmptyMirror(mirrorUpdates(agreed.record, record, { modelsByHand }));
+}
+
+function noteAgreement(coordinator: DurableAgentConfig | null, chat: DurableAgentConfig | null): void {
+  const modelsByHand = modelsChosenByHand();
+  if (coordinator && chat && isEmptyMirror(mirrorUpdates(coordinator, chat, { modelsByHand }))) {
+    agreed = { record: { ...coordinator }, modelsByHand };
+  }
+}
+
+/** Fields a copy just wrote are shared from that moment, even if the rest of the copy is refused or fails. */
+function noteCopied(fields: object): void {
+  if (agreed) agreed = { ...agreed, record: { ...agreed.record, ...fields } };
+}
 
 /**
  * The name the user gave it (#3053), cleaned, or the working name: what its
@@ -588,6 +610,8 @@ async function leaveModelsByHand(): Promise<boolean> {
   }
   config = await readConfig() ?? config;
   chatConfig = await readConfig(getDispatcherChatPath()) ?? chatConfig;
+  // The CLI and context are shared again, even when nothing had to be written.
+  noteAgreement(config, chatConfig);
   return true;
 }
 
@@ -856,14 +880,15 @@ async function ensureCreated(): Promise<DurableAgentConfig> {
 async function mirror(from: DurableAgentConfig, to: DurableAgentConfig, toDir: string, writePrecondition?: agentConfig.AgentConfigWritePrecondition): Promise<DurableAgentConfig> {
   const updates = mirrorUpdates(from, to, { modelsByHand: modelsChosenByHand() });
   if (isEmptyMirror(updates)) return to;
+  // Noted as each write is committed: it can still reject after that, with the copy made.
+  const noting = (fields: object): agentConfig.AgentConfigWritePrecondition => ({ check: () => {}, ...writePrecondition, committed: () => noteCopied(fields) });
   try {
     if (Object.keys(updates.identity).length > 0) {
-      if (writePrecondition) await agentConfig.updateDurable(toDir, to.id, updates.identity, writePrecondition);
-      else await agentConfig.updateDurable(toDir, to.id, updates.identity);
+      // Setting an emoji clears the image.
+      await agentConfig.updateDurable(toDir, to.id, updates.identity, noting({ ...updates.identity, ...(updates.identity.emoji && { icon: null }) }));
     }
     if (Object.keys(updates.config).length > 0) {
-      if (writePrecondition) await agentConfig.updateDurableConfig(toDir, to.id, updates.config, undefined, undefined, undefined, undefined, writePrecondition);
-      else await agentConfig.updateDurableConfig(toDir, to.id, updates.config);
+      await agentConfig.updateDurableConfig(toDir, to.id, updates.config, undefined, undefined, undefined, undefined, noting(updates.config));
     }
   } catch (err) {
     if (err instanceof SupersededDispatcherRefresh) throw err;
@@ -1003,6 +1028,7 @@ async function reconcile(): Promise<void> {
     // First-run setup (#3047): an upgrade unless Clubhouse created its agent with setup.
     noteDispatcherOrigin(!(await createdWithSetup()));
     chatConfig = await ensureChat(config);
+    noteAgreement(config, chatConfig);
     await refreshRoleInstructions(config);
     await refreshRoleInstructions(chatConfig, getDispatcherChatPath());
   } else {
@@ -1034,7 +1060,13 @@ async function refreshAfterChange(changedDir: string, expectedRevision?: number)
   };
   try {
     if (coordinator && chat && isDispatcherEnabled()) {
-      if (isDispatcherChatPath(changedDir)) coordinator = await mirror(chat, coordinator, getDispatcherPath(), writePrecondition);
+      // A notification isn't proof of an edit: the file watcher also reports a
+      // copy's own write, perhaps after a newer edit to the other record.
+      // The record that changed is the one to copy; if both did, the one named.
+      let fromChat = isDispatcherChatPath(changedDir);
+      const [named, other] = fromChat ? [chat, coordinator] : [coordinator, chat];
+      if (!editedSinceAgreed(named) && editedSinceAgreed(other)) fromChat = !fromChat;
+      if (fromChat) coordinator = await mirror(chat, coordinator, getDispatcherPath(), writePrecondition);
       else chat = await mirror(coordinator, chat, chatDir, writePrecondition);
     }
     writePrecondition?.check();
@@ -1044,6 +1076,7 @@ async function refreshAfterChange(changedDir: string, expectedRevision?: number)
   }
   config = coordinator;
   chatConfig = chat;
+  noteAgreement(coordinator, chat);
   if (isDispatcherEnabled()) {
     for (const [agent, dir] of [[coordinator, getDispatcherPath()], [chat, chatDir]] as const) {
       if (agent && instructionsKey(agent, dir) !== instructionsWrittenFor.get(dir)) await refreshRoleInstructions(agent, dir);
@@ -1166,6 +1199,7 @@ export function _resetDispatcherForTesting(): void {
   config = null;
   noteDispatcherOrigin(null);
   chatConfig = null;
+  agreed = null;
   instructionsWrittenFor.clear();
   // The chain is kept, so _whenIdleForTesting still waits for work queued before the reset.
   generation++;

@@ -191,10 +191,10 @@ const config: ForgeConfig = {
       unpack: '{**/node_modules/node-pty/**/*.node,**/node_modules/clubhouse-file-save-native/**/*.node,**/node_modules/node-pty/**/spawn-helper,**/.webpack/main/bridge/clubhouse-mcp-bridge.js}',
     },
     afterCopy: [
-      (buildPath: string, _electronVersion: string, _platform: string, _arch: string, callback: (err?: Error) => void) => {
+      (buildPath: string, _electronVersion: string, platform: string, arch: string, callback: (err?: Error) => void) => {
         try {
           const projectRoot = path.resolve(__dirname);
-          prepareNativeModules(projectRoot, buildPath);
+          prepareNativeModules(projectRoot, buildPath, platform, arch);
           callback();
         } catch (err) {
           callback(err as Error);
