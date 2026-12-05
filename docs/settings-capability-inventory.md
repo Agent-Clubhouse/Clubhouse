@@ -196,3 +196,30 @@ This review lists every component in `KeyboardShortcutsSettingsView.tsx`.
 `keyboardShortcutsStore.ts`, `plugin-hotkeys.ts` and
 `remote-clipboard-security-preferences-source.ts` are pinned. This review adds
 no new capability.
+
+### Goobers (`app.goobers`)
+
+The review covers `GoobersSettingsView`. The page appears only while the
+Goobers experimental flag is on.
+
+- Instance root, Goobers binary, Connect automatically and Manage daemon are
+  saved in `goobers-settings.json` through the generic settings bridge. Main
+  reacts to each change: it revalidates the root, re-resolves the binary, and
+  starts or stops polling.
+- Paired hosts can already read and change the instance root through the
+  existing folder-settings host operation (`/api/v1/folder-settings`). The
+  host validates the typed path, and the submit carries the expected value and
+  a revision. A remote save tells open windows to reload before their next
+  save. The other three fields have no remote route.
+- Manage daemon shows the daemon hazards before it can be turned on. It gates
+  the daemon start and stop actions.
+- No MCP tool reads or writes these fields.
+
+### What's new (`app.whats-new`)
+
+The review covers `WhatsNewSettingsView`. The page has no settings. Show the
+welcome tour opens the tour in the new layout and changes nothing else. The
+release notes are fetched each time the page opens and are not saved.
+
+`goobers-service.ts` and `annex-folder-setting-host.ts` are pinned. These
+reviews add no new capability.

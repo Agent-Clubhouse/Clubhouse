@@ -123,6 +123,7 @@ export function registerModelTools(): void {
         'the models itself, or "fallback" when Clubhouse fell back to an older or built-in list that may be stale. ' +
         'start_helper refuses a model missing from a live list and warns for one missing from a fallback list. ' +
         'Lists reflect each CLI\'s login and user-level settings; a project-level model restriction is not applied. ' +
+        'For Antigravity helper starts, choose an exact model variant id and omit effort; separate helper effort is not supported. ' +
         'Each model contextWindow contains exact-provider/model choices or an explicit unsupported/pick_model/unavailable reason. It is catalog_only evidence, potentially stale, never proof of activation. Use an offered choice id as create_managed_agent.settings.contextWindow, not a guessed numeric size. Saved desired, launch-requested, runtime numeric and provider activation are separate agent/session evidence, not supplied by list_models; unknown activation stays unconfirmed. Lists are cached for about ten minutes; refresh asks the CLIs again.',
       inputSchema: {
         type: 'object',

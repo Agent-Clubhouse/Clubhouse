@@ -572,3 +572,10 @@ it('fresh Context validation cannot accept a warm catalog after authentication b
   expect(await p.contextCatalog({ refresh: true }, read)).toBeNull();
   expect(read).toHaveBeenCalledTimes(2);
 });
+
+it('reports unsupported context selection explicitly without inventing choices', async () => {
+  expect(await new TestProvider().getContextWindowOptions(undefined)).toEqual({
+    configurable: false, state: 'unsupported', label: 'Context',
+    reason: 'Context-window selection is not supported by Test Provider.',
+  });
+});

@@ -55,13 +55,17 @@ Your own entries in these files are kept, and Clubhouse restores them when the a
 
 ## Models and effort
 
-Clubhouse shows the models the `agy` server offers your account. Google's pages disagree on one point. The ACP guide says third-party models are offered only to certain editors, and the 1.5.1 changelog says `agy acp` now offers every model your account has to every ACP client. Clubhouse shows what the server returns and does not filter it. See [models](https://antigravity.google/docs/models/).
+The helper catalogue lists the exact model ids reported by `agy models`. Chat uses the model choices its ACP configuration advertises. On 1.5.25, Chat's list can be narrower than the CLI catalogue. A saved model that the chat session does not offer refuses to start with a reason; it does not silently use another model. See [models](https://antigravity.google/docs/models/).
+
+Helper starts currently require an exact model variant from `list_models` when choosing effort. Omit a separate `effort` argument: Clubhouse refuses it rather than ignore it or guess a model id. Chat uses only the model and effort choices its ACP session advertises.
+
+Context-window selection is not supported by Antigravity CLI. Clubhouse shows that limitation explicitly; it does not invent a size or pass an undocumented flag.
 
 ## Access levels and Auto
 
 Antigravity agents offer Plan, Ask first, Auto-accept edits and Full access, in chat and in the CLI view. There is no Auto level. Antigravity has its own Auto mode, which Google's [CLI reference](https://antigravity.google/docs/cli/reference/) says is not available for business or enterprise accounts, and Clubhouse does not map an Access level to it.
 
-Smart routing never picks Antigravity today. Ask for it by name when an agent starts a helper.
+Smart routing can choose Antigravity for helpers when it is enabled, signed in and its weekly usage is readable.
 
 ## Using an API key
 

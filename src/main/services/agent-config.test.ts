@@ -2710,6 +2710,49 @@ describe('saveAgentIcon', () => {
     expect(iconWrite![1]).toEqual(Buffer.from(base64Content, 'base64'));
   });
 
+  it('atomically replaces an emoji with the saved image', async () => {
+    vi.mocked(fsp.readFile).mockImplementation(async p => String(p).endsWith('agents.json')
+      ? JSON.stringify([{ id: AGENT_ID, name: 'Test Agent', emoji: '🛰️' }]) : '');
+    const filename = await saveAgentIcon(PROJECT_PATH, AGENT_ID, 'data:image/png;base64,aW1hZ2U=');
+    await flushAgentConfig(PROJECT_PATH);
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => String(call[0]).includes('agents.json.tmp.'));
+    expect(writes.length).toBeGreaterThan(0);
+    for (const write of writes) {
+      const [saved] = JSON.parse(String(write[1]));
+      expect(saved.icon === filename).toBe(true); expect('emoji' in saved).toBe(false);
+    }
+  });
+
+  it('atomically replaces an image with an emoji', async () => {
+    vi.mocked(fsp.readFile).mockImplementation(async p => String(p).endsWith('agents.json')
+      ? JSON.stringify([{ id: AGENT_ID, name: 'Test Agent', icon: `${AGENT_ID}.old.png` }]) : '');
+    await updateDurable(PROJECT_PATH, AGENT_ID, { emoji: '🛰️' });
+    await flushAgentConfig(PROJECT_PATH);
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => String(call[0]).includes('agents.json.tmp.'));
+    expect(writes.length).toBeGreaterThan(0);
+    for (const write of writes) {
+      const [saved] = JSON.parse(String(write[1]));
+      expect(saved.emoji === '🛰️').toBe(true); expect('icon' in saved).toBe(false);
+    }
+  });
+
+  it.each(['identity', 'settings'] as const)('a late %s acceptance refusal leaves the native cache unchanged', async axis => {
+    const before = structuredClone(await getDurableConfig(PROJECT_PATH, AGENT_ID));
+    const beforeWrites = vi.mocked(fsp.writeFile).mock.calls.length;
+    let checks = 0, notifications = 0;
+    const unsubscribe = onAgentConfigChanged(() => { notifications++; });
+    const guard = { check: () => { if (++checks === 2) throw new Error('fixture superseded'); } };
+    try {
+      const write = axis === 'identity'
+        ? updateDurable(PROJECT_PATH, AGENT_ID, { name: 'Changed identity' }, guard)
+        : updateDurableConfig(PROJECT_PATH, AGENT_ID, { runtimeMode: 'chat' }, undefined, undefined, undefined, undefined, guard);
+      await expect(write).rejects.toThrow('fixture superseded');
+      expect(checks).toBe(2); expect(notifications).toBe(0);
+      expect(await getDurableConfig(PROJECT_PATH, AGENT_ID)).toEqual(before);
+      expect(vi.mocked(fsp.writeFile).mock.calls.slice(beforeWrites).some(call => String(call[0]).includes('agents.json.tmp.'))).toBe(false);
+    } finally { unsubscribe(); }
+  });
+
   it('updates agent icon field in agents.json', async () => {
     const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
 

@@ -1017,7 +1017,7 @@ export async function setIcon(projectId: string, sourcePath: string): Promise<st
   const dest = path.join(await getIconsDir(), filename);
   assertRemoteManagementAuthority();
   await fsp.copyFile(sourcePath, dest, fsConstants.COPYFILE_EXCL);
-  await update(projectId, { icon: filename });
+  await update(projectId, { icon: filename, emoji: '' });
   return filename;
 }
 
@@ -1082,7 +1082,7 @@ export async function writeIconFile(projectId: string, bytes: Uint8Array, extens
 export async function saveCroppedIcon(projectId: string, dataUrl: string): Promise<string> {
   const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, '');
   const filename = await writeIconFile(projectId, Buffer.from(base64, 'base64'), 'png');
-  await update(projectId, { icon: filename });
+  await update(projectId, { icon: filename, emoji: '' });
   return filename;
 }
 
