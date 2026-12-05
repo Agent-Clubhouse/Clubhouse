@@ -86,13 +86,19 @@ import { shell } from 'electron';
 import { fileURLToPath } from 'node:url';
 
 beforeEach(() => {
-  f.root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'exact-consumers-')));
+  // Native and async realpath expand Windows 8.3 temp aliases; use the same
+  // spelling for path-selected stat hooks and the imported-parent path fence.
+  f.root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'exact-consumers-')));
   f.target = f.trigger = ''; f.boundary = 'open'; f.changed = f.change = f.observed = f.authorityArmed = false; f.difference = 'ino';
 });
 afterEach(async () => { await flushAllAgentConfigs(); clearAgentConfigCache(); await removeTestTempDir(f.root); });
 
 describe.each(['dev', 'ino'] as const)('synthetic exact %s at consumers', difference => {
   beforeEach(() => { f.difference = difference; });
+  it('uses the canonical path spelling at both consumer boundaries', async () => {
+    expect(await fs.promises.realpath(f.root)).toBe(f.root);
+    expect(fs.realpathSync.native(f.root)).toBe(f.root);
+  });
   it.each([false, true])('guards instruction replacement (changed=%s)', async changed => {
     const file = path.join(f.root, 'AGENTS.md'); fs.writeFileSync(file, 'original');
     f.target = file; f.change = changed;
