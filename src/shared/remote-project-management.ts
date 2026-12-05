@@ -1,5 +1,7 @@
 import type { ProjectAgentDefaults, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from './types';
 import type { ImportStatus } from './project-import';
+/** What Reset project deletes, said the same way for this computer and another one. */
+export const PROJECT_RESET_EFFECTS = 'Permanently delete .clubhouse (including agents, their worktrees and any uncommitted work in them, canvases, saved connections and settings), then close this project. Other files stay.';
 /** Leave room for base64 expansion and the remaining fields within the 1 MiB REST body cap. */
 export const REMOTE_PROJECT_ICON_MAX_BYTES = 700 * 1024;
 export const REMOTE_PROJECT_ICON_MAX_DATA_URL_CHARS = Math.ceil(REMOTE_PROJECT_ICON_MAX_BYTES / 3) * 4 + 'data:image/webp;base64,'.length;

@@ -5,7 +5,7 @@ describe('ResetProjectDialog', () => {
   const defaultProps = {
     projectName: 'my-app',
     projectPath: '/home/user/my-app',
-    onConfirm: vi.fn(),
+    onConfirm: vi.fn().mockResolvedValue(true),
     onCancel: vi.fn(),
   };
 
@@ -86,5 +86,21 @@ describe('ResetProjectDialog', () => {
     render(<ResetProjectDialog {...defaultProps} />);
     fireEvent.click(screen.getByText('Reset project'));
     expect(defaultProps.onCancel).not.toHaveBeenCalled();
+  });
+
+  it('names everything Reset deletes', async () => {
+    render(<ResetProjectDialog {...defaultProps} />);
+    const effects = screen.getByText(/Permanently delete \.clubhouse/).textContent;
+    for (const part of ['agents', 'worktrees', 'uncommitted work', 'canvases', 'saved connections', 'settings']) {
+      expect(effects).toContain(part);
+    }
+    await screen.findByText('CLAUDE.md');
+  });
+
+  it('ends the loading state when the files cannot be listed', async () => {
+    window.clubhouse.project.listClubhouseFiles = vi.fn().mockRejectedValue(new Error('private path'));
+    render(<ResetProjectDialog {...defaultProps} />);
+    expect(await screen.findByText("Couldn't list the files.")).toBeInTheDocument();
+    expect(screen.queryByText('Loading…')).toBeNull();
   });
 });

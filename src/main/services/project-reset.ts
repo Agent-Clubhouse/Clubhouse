@@ -2,7 +2,7 @@ import * as fs from 'fs/promises';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Project } from '../../shared/types';
-import type { RemoteProjectResetPreview } from '../../shared/remote-project-management';
+import { PROJECT_RESET_EFFECTS, type RemoteProjectResetPreview } from '../../shared/remote-project-management';
 import { auditChanged, projectAuditTarget } from './settings-audit';
 
 /** The same .clubhouse deletion used by local Reset project. Never follows symlinks. */
@@ -35,6 +35,6 @@ export async function previewProjectReset(project: Project): Promise<RemoteProje
       exists = false; hash.update('missing');
     }
   }
-  return { projectId: project.id, projectName: project.displayName || project.name, path: project.path, exists, files, totalFiles, truncated: totalFiles > files.length, digest: hash.digest('hex'), effects: 'Permanently delete .clubhouse (including agents, worktrees, canvases and settings), then close this project. Other files stay.' };
+  return { projectId: project.id, projectName: project.displayName || project.name, path: project.path, exists, files, totalFiles, truncated: totalFiles > files.length, digest: hash.digest('hex'), effects: PROJECT_RESET_EFFECTS };
 }
 

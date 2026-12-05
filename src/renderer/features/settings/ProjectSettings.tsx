@@ -13,7 +13,7 @@ import { EmojiPicker } from '../../components/EmojiPicker';
 import { computeCatalogDiff } from '../../../shared/wrapper-diff';
 import { pluginCommandRegistry } from '../../plugins/plugin-commands';
 import type { LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../../../shared/types';
-import { requestCloseProject } from '../projects/close-project';
+import { requestCloseProject, unregisterProject } from '../projects/close-project';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { Spinner } from '../../components/Spinner';
 import {
@@ -430,7 +430,6 @@ function RefreshIcon() {
 }
 
 function RemoveProjectSection({ projectId, projectPath, projectName }: { projectId: string; projectPath: string; projectName: string }) {
-  const removeProject = useProjectStore((s) => s.removeProject);
   const toggleSettings = useUIStore((s) => s.toggleSettings);
   const [showResetDialog, setShowResetDialog] = useState(false);
 
@@ -445,9 +444,16 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
   };
 
   const handleReset = async () => {
-    await window.clubhouse.project.resetProject(projectPath);
+    try {
+      if (!(await window.clubhouse.project.resetProject(projectPath))) return false;
+    } catch {
+      // telemetry-exempt: the dialog shows a fixed error; project paths and raw IPC errors stay private.
+      return false;
+    }
+    setShowResetDialog(false);
     toggleSettings();
-    removeProject(projectId);
+    await unregisterProject(projectId);
+    return true;
   };
 
   return (
