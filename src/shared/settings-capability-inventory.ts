@@ -143,7 +143,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/settings/LeaveSettingsDialog.tsx","sha256":"1dfafcff42b662a66bb8c4f5c6a69cb5dcfc9630a6fb8b2a1e789a3eeeb93d82"},
     {"file":"src/renderer/features/agents/settings/SaveBar.tsx","sha256":"8fe9a76233c60cd9fc9edabb9075bc94729fd769c77fca79baec28069c55b666"},
     {"file":"src/renderer/features/agents/settings/SettingsChrome.tsx","sha256":"8a37f69dbee034c7047bcbd04edb3329fc86c4dce28f332d00136c518d4af5f1"},
-    {"file":"src/renderer/features/agents/settings/ShellDrawer.tsx","sha256":"aead6565493d35d9f1a537f62970673c43596ed1ad7770e2050ec6c5152d490a"},
+    {"file":"src/renderer/features/agents/settings/ShellDrawer.tsx","sha256":"50901a86987665b30dee5baeb1f54c9f86adc96bdf5a65939c04f6b1b9e2589b"},
     {"file":"src/renderer/features/agents/settings/agentSections.tsx","sha256":"59e94f41cd6aab4e66a5859cfb75ebfa33e7a238e3e1795aa6fe044a1b30b12f"},
     {"file":"src/renderer/features/agents/settings/conventionLabels.ts","sha256":"d32ee0ea1cb12ea98a5b83f9772a40fe9c2998bbff956b14bc3af20a211af7f8"},
     {"file":"src/renderer/features/agents/settings/joinNames.ts","sha256":"84665ae262fa1202316adc28b17f79703e9c2323a6c7687467cefe1ba14bebaf"},

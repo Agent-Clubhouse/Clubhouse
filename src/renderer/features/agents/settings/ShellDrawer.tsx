@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { useAgentSettingsPages } from '../agentSettingsPages';
 import { UtilityTerminal } from '../UtilityTerminal';
 
 /**
  * Shell in worktree: the sidebar row (new chrome) or the row under the page
- * (classic) opens it. It stays mounted once opened.
+ * (classic) opens it. It starts closed for each agent, and once opened for one
+ * its terminal stays mounted while collapsed.
  */
 export function ShellDrawer({ agentId, worktreePath, label, pageMode }: {
   agentId: string;
@@ -15,10 +16,18 @@ export function ShellDrawer({ agentId, worktreePath, label, pageMode }: {
 }) {
   const open = useAgentSettingsPages((s) => s.shellOpen);
   const setOpen = useAgentSettingsPages((s) => s.setShellOpen);
-  const [hasOpened, setHasOpened] = useState(false);
+  /** The agent whose shell was opened here: only its terminal is mounted, as mounting starts a shell. */
+  const [openedFor, setOpenedFor] = useState<string | null>(null);
+  // The open flag outlives the view, so it may still be another agent's. It's cleared
+  // in a layout effect, before the effect below can act on it.
+  useLayoutEffect(() => {
+    setOpen(false);
+    setOpenedFor(null);
+  }, [agentId, setOpen]);
   useEffect(() => {
-    if (open) setHasOpened(true);
-  }, [open]);
+    // Read from the store: `open` here can be from before it was cleared.
+    if (open && useAgentSettingsPages.getState().shellOpen) setOpenedFor(agentId);
+  }, [open, agentId]);
   // In the new chrome the sidebar row opens it, so its row only shows while open.
   return (
     <div
@@ -42,7 +51,7 @@ export function ShellDrawer({ agentId, worktreePath, label, pageMode }: {
         </svg>
       </button>
       <div className={open ? 'flex-1 min-h-0' : 'h-0 overflow-hidden'}>
-        {hasOpened && <UtilityTerminal agentId={agentId} worktreePath={worktreePath} />}
+        {openedFor === agentId && <UtilityTerminal agentId={agentId} worktreePath={worktreePath} />}
       </div>
     </div>
   );
