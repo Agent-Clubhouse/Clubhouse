@@ -5,7 +5,7 @@ import { Modal } from '../../components/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { openDispatcher } from '../dispatcher/dispatcherNav';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
-import { useUIStore } from '../../stores/uiStore';
+import { useDisplayedHost } from '../../chrome/useDisplayedHost';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { namespacedProjectId } from '../../stores/remoteProjectStore';
 import type { ProjectManagementResult } from '../../../shared/remote-project-management';
@@ -14,7 +14,7 @@ import { rendererLog } from '../../plugins/renderer-logger';
 const ACTIVE = new Set(['reserved', 'initializing', 'fetching', 'checking_out', 'cloned', 'registering']);
 
 export function RepositoryImports() {
-  const machine = useUIStore(s => s.activeHostId);
+  const machine = useDisplayedHost();
   const currentMachine = useRef(machine);
   currentMachine.current = machine;
   const computer = useAnnexClientStore(s => s.satellites.find(host => host.id === machine)?.alias) ?? machine;
@@ -100,7 +100,8 @@ export function RepositoryImports() {
   if (!machine && !receipts.length && !error) return null;
   const running = receipts.filter((r) => !r.retirement && ACTIVE.has(r.phase)).length;
   return <>
-    <div className="fixed bottom-3 right-3 z-30">
+    {/* Reserve space below the pane: floating here covers chat send buttons. */}
+    <div className="flex-shrink-0 self-end px-3 py-2" data-testid="repository-imports-bar">
       <Button onClick={() => setOpen(true)} data-testid="repository-imports-open">
         Repository imports{computer ? ` on ${computer}` : ''}{running ? ` (${running} running)` : ''}
       </Button>

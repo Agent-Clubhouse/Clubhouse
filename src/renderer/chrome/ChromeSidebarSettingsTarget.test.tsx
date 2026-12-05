@@ -1,5 +1,7 @@
+import { useDisplayedHost } from './useDisplayedHost';
+import { RepositoryImports } from '../features/projects/RepositoryImports';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, cleanup } from '@testing-library/react';
 import { ChromeBody } from './ChromeBody';
 import { useChromeStore, SIDEBAR_DEFAULT } from './chromeStore';
 import { useChromeFlagStore } from './chromeFlag';
@@ -43,44 +45,73 @@ beforeEach(() => {
   }, remoteAgents: { [ra]: agent(ra, rp), [la]: agent(la, lp) }, remoteAgentDetailedStatus: {}, remoteProjectIcons: {}, pluginMatchState: {} });
   window.clubhouse.annexClient.mobileRead = vi.fn().mockRejectedValue(new Error('Fixture host settings unavailable'));
   window.clubhouse.annexClient.chatCommand = vi.fn();
+  window.clubhouse.project.listImports = vi.fn().mockResolvedValue({ ok: true, value: [] });
+  window.clubhouse.annexClient.projectManagement = vi.fn().mockResolvedValue({ status: 'completed', imports: [] });
 });
 afterEach(() => {
   cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF); useChromeFlagStore.setState({ enabled: false }); });
-const selectRemoteThenLocalDispatcher = async () => {
-  await act(async () => { fireEvent.click(screen.getByTestId(`agent-item-${ra}`)); });
-  await act(async () => { fireEvent.click(screen.getByTestId('agent-item-disp')); });
-  expect(useUIStore.getState()).toMatchObject({ activeHostId: 'studio', dispatcherOpen: true });
-  expect(screen.getByText('Local Dispatcher content')).toBeInTheDocument();
-};
 const show = async (id: string) => { await act(async () => { fireEvent.click(screen.getByTestId('show-menu')); }); await act(async () => { fireEvent.click(screen.getByTestId(`show-${id}`)); }); };
 
 describe('sidebar settings destination in the composed default layout (#4230)', () => {
-  it('names the actual target before opening from All computers through a remote selection into local Dispatcher', async () => {
-    await renderSettled(<ChromeBody />);
-    expect(screen.getByTestId('show-menu')).toHaveTextContent('All computers');
-    (await selectRemoteThenLocalDispatcher());
-    const button = screen.getByRole('button', { name: 'Settings on Studio' });
-    expect(button).toBeVisible(); expect(button).toHaveTextContent('Settings on Studio');
-    expect(window.clubhouse.annexClient.mobileRead).not.toHaveBeenCalled();
-    await act(async () => { fireEvent.click(button); });
-    expect(screen.getByRole('dialog', { name: 'Studio settings' })).toBeInTheDocument();
-    await waitFor(() => expect(window.clubhouse.annexClient.mobileRead).toHaveBeenCalledWith('studio', 'dispatcher-settings', undefined));
-    expect(window.clubhouse.annexClient.mobileRead).toHaveBeenCalledWith('studio', 'helper-routing', undefined);
-    expect(window.clubhouse.annexClient.chatCommand).not.toHaveBeenCalled();
+  it('removes both remote controls after All computers opens the local Dispatcher (#4701)', async () => {
+    await renderSettled(<><ChromeBody /><RepositoryImports /></>);
+    await act(async () => { fireEvent.click(screen.getByTestId(`agent-item-${ra}`)); });
+    expect(screen.getByRole('button', { name: 'Settings on Studio' })).toBeVisible();
+    expect(screen.getByTestId('repository-imports-open')).toHaveTextContent('on Studio');
+    await show('all');
+    await act(async () => { fireEvent.click(screen.getByTestId('agent-item-disp')); });
+    expect(screen.getByText('Local Dispatcher content')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Settings on Studio' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('repository-imports-open')).not.toBeInTheDocument();
+    // Closing the covering chat restores the remote content and its controls.
+    await act(async () => useUIStore.getState().setDispatcherOpen(false));
+    expect(screen.getByRole('button', { name: 'Settings on Studio' })).toBeVisible();
+    expect(screen.getByTestId('repository-imports-open')).toHaveTextContent('on Studio');
   });
 
-  it('keeps Show as a list-only filter and switches the settings destination only with the selected host', async () => {
-    await renderSettled(<ChromeBody />); (await selectRemoteThenLocalDispatcher());
+  it('keeps Show as a list filter while project and agent selections determine the controls', async () => {
+    await renderSettled(<><ChromeBody /><RepositoryImports /></>);
+    await act(async () => { fireEvent.click(screen.getByTestId(`agent-item-${ra}`)); });
     for (const filter of ['local', 'lab', 'all']) {
-      (await show(filter));
-      expect(screen.getByRole('button', { name: 'Settings on Studio' })).toBeInTheDocument();
-      expect(useUIStore.getState().activeHostId).toBe('studio');
+      await show(filter);
+      expect(screen.getByRole('button', { name: 'Settings on Studio' })).toBeVisible();
     }
-    act(() => useUIStore.getState().setDispatcherOpen(false));
     await act(async () => { fireEvent.click(screen.getByTestId(`agent-item-${la}`)); });
     expect(screen.getByRole('button', { name: 'Settings on Lab' })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Settings on Studio' })).not.toBeInTheDocument();
-    expect(window.clubhouse.annexClient.mobileRead).not.toHaveBeenCalled();
+    expect(screen.getByTestId('repository-imports-open')).toHaveTextContent('on Lab');
+    await act(async () => useProjectStore.getState().setActiveProject('local'));
+    expect(screen.queryByTestId('remote-host-controls')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('repository-imports-open')).not.toBeInTheDocument();
+  });
+
+  it.each(['settings', 'help', 'plugin:app:group-projects'])('hides remote controls on the local %s page', async tab => {
+    await renderSettled(<><ChromeBody /><RepositoryImports /></>);
+    await act(async () => { fireEvent.click(screen.getByTestId(`agent-item-${ra}`)); });
+    await act(async () => useUIStore.getState().setExplorerTab(tab));
+    expect(screen.queryByTestId('remote-host-controls')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('repository-imports-open')).not.toBeInTheDocument();
+  });
+
+  it('targets the selected Dispatcher computer independently of the underlying project', () => {
+    useUIStore.setState({ activeHostId: 'studio', dispatcherOpen: true });
+    const { result } = renderHook(() => useDisplayedHost());
+    expect(result.current).toBeNull();
+    act(() => useRemoteDispatcherSelection.getState().select('LAB'));
+    expect(result.current).toBe('lab');
+    act(() => useRemoteDispatcherSelection.getState().select(null, true));
+    expect(result.current).toBeNull();
+  });
+
+  it('targets New agent pages by their requested project and restores the underlying host', () => {
+    useUIStore.setState({ activeHostId: 'studio' });
+    useProjectStore.setState({ activeProjectId: rp });
+    const { result } = renderHook(() => useDisplayedHost());
+    act(() => useChromeStore.getState().openNewAgent('durable', 'local'));
+    expect(result.current).toBeNull();
+    act(() => useChromeStore.getState().openNewAgent('durable', lp));
+    expect(result.current).toBe('lab');
+    act(() => useChromeStore.getState().closeNewAgent());
+    expect(result.current).toBe('studio');
   });
 
   it('retains the saved remote target across actual sidebar collapse/expand and marks an offline target unavailable', async () => {

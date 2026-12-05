@@ -1,3 +1,4 @@
+import { useDisplayedHost } from './useDisplayedHost';
 import { RemoteProjectDialog } from '../features/projects/RemoteProjectDialog';
 import { RemoteHostControls } from '../features/annex/RemoteHostControls';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -407,6 +408,7 @@ export function ChromeSidebar() {
     return tab?.label;
   });
   const forgetProjects = useChromeStore((s) => s.forgetProjects);
+  const displayedHost = useDisplayedHost();
   const activeHostId = useUIStore((s) => s.activeHostId);
   const satellites = useAnnexClientStore((s) => s.satellites);
   const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
@@ -924,7 +926,7 @@ export function ChromeSidebar() {
         onRetry={onRetryHost}
         onAnnexSettings={openAnnexSettings}
       />
-      {activeHostId && <div className="px-3 py-1"><RemoteHostControls satelliteId={activeHostId} /></div>}
+      {displayedHost && <div className="px-3 py-1"><RemoteHostControls satelliteId={displayedHost} /></div>}
       {merging && (
         <PopupMenu
           label={`Merge ${projectLabel(merging.projectId)} with`}
