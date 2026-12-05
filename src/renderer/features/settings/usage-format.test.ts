@@ -16,6 +16,15 @@ describe('quotaText', () => {
     expect(quotaText('reader', view({ limitingWindow: 'fiveHour', fiveHour: { usedPercent: 10, resetsAt: null, limitReached: true } }))).toBe('Limit reached');
   });
 
+  it('shows every generic bucket with its group, window, remaining percentage and reset', () => {
+    const text = quotaText('reader', view({ buckets: [
+      { group: 'Gemini Models', bucket: 'Gemini limit', window: 'weekly', usedPercent: 4, resetsAt: '2027-01-20T08:00:00.000Z' },
+      { group: 'Other Models', bucket: 'Other limit', window: 'daily', usedPercent: 25, resetsAt: null },
+    ] }));
+    expect(text).toContain('Gemini Models: Gemini limit (weekly), 96% remaining, resets ');
+    expect(text).toContain('Other Models: Other limit (daily), 75% remaining');
+  });
+
   it('says unknown, never a percentage, when the provider can’t say', () => {
     expect(quotaText('unknown', view({}))).toBe('unknown');
     expect(quotaText('reader', undefined)).toBe('unknown');

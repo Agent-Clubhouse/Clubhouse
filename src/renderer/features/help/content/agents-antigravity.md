@@ -26,18 +26,13 @@ Chat and the CLI view never stand in for each other. If chat can't start, the ag
 
 ## Why headless is not offered
 
-Antigravity has a headless mode, `agy -p`. Google's [FAQ](https://antigravity.google/docs/faq/) says it is for direct scripting and CI, and that wrapping `agy` in third-party coding agents or applications is "not supported under consumer plans". No page we found says what other plans allow. Clubhouse does not use headless mode with Antigravity, so features that run a CLI headless, such as a headless quick agent, do not run on it.
+Antigravity supports headless mode, `agy -p`. Clubhouse has not integrated that mode, so headless quick agents do not run on Antigravity. Chat uses ACP and the CLI view uses the interactive CLI.
 
 ## Terms and plans
 
-Google's pages say different things about third-party clients, and Clubhouse does not decide which one covers you. Read on 2026-11-23:
+Google's [FAQ](https://antigravity.google/docs/faq/), checked on 2026-12-04, permits third-party interfaces to the unmodified Antigravity runtime, including [ACP](https://antigravity.google/docs/ide/extensions/acp/), tools or subagents of another harness, and headless CLI use. It prohibits direct use of Antigravity credentials outside that runtime, using the harness as a raw model proxy, and sharing, pooling or reselling individual entitlements. Violations may suspend Antigravity access, without affecting the broader Google account.
 
-- The [FAQ](https://antigravity.google/docs/faq/) says using third-party software to access Antigravity breaks Google's Terms of Service and can lead to account suspension or termination, and recommends a Gemini Enterprise or Google AI Studio API key for third-party coding agents.
-- The [ACP guide](https://antigravity.google/docs/ide/extensions/acp/) says any ACP client can launch `agy acp` in the project folder, and that it reuses the sign-in cached by an interactive `agy` session.
-
-Clubhouse runs your own `agy`. Chat through `agy acp` is the primary way, and the CLI view is the fallback you can pick for any agent. Clubhouse does not use headless mode.
-
-Clubhouse makes no promise about which plans, models or quotas you can use here. Read both pages and decide for yourself. Clubhouse does not rotate or switch accounts.
+Clubhouse launches your unmodified `agy` through ACP or the CLI. It does not reuse OAuth tokens, call internal Antigravity APIs or act as a raw model proxy. Plan limits come only from the free `agy usage --json` command. Clubhouse does not rotate or switch accounts.
 
 ## Your Antigravity profile
 

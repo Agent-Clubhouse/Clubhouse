@@ -7,6 +7,8 @@
  * never sets credentials or API keys for the CLI; the CLI signs in on its own.
  */
 
+import { probeAgyQuota } from './quota-probes';
+import type { ListModelsOptions } from './types';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import type {
@@ -107,6 +109,10 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
   /** `agy models`: the CLI's own list. Sends no prompt. */
   protected probeLiveModels(ctx: ModelProbeContext) {
     return probeAgyModels(ctx).then((models) => models && [{ id: 'default', label: 'Default' }, ...models]);
+  }
+
+  readPlanQuota(opts: ListModelsOptions = {}) {
+    return this.runQuotaProbe(opts, probeAgyQuota);
   }
 
   /**
