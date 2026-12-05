@@ -153,18 +153,21 @@ const mockStorageRead = vi.fn();
 const mockStorageWrite = vi.fn();
 const mockIsPreviewEligible = vi.fn().mockResolvedValue(true);
 const mockGetExperimentalSettings = vi.fn().mockResolvedValue({} as Record<string, boolean>);
-(window as any).clubhouse = {
-  ...(window as any).clubhouse,
-  plugin: {
-    storageRead: mockStorageRead,
-    storageWrite: mockStorageWrite,
-  },
-  app: {
-    ...(window as any).clubhouse?.app,
-    isPreviewEligible: mockIsPreviewEligible,
-    getExperimentalSettings: mockGetExperimentalSettings,
-  },
-};
+// Installed per test: the renderer setup replaces the bridge before each one.
+beforeEach(() => {
+  (window as any).clubhouse = {
+    ...(window as any).clubhouse,
+    plugin: {
+      storageRead: mockStorageRead,
+      storageWrite: mockStorageWrite,
+    },
+    app: {
+      ...(window as any).clubhouse?.app,
+      isPreviewEligible: mockIsPreviewEligible,
+      getExperimentalSettings: mockGetExperimentalSettings,
+    },
+  };
+});
 
 import { useCommandSource } from './use-command-source';
 
