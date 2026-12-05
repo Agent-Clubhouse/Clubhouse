@@ -1,6 +1,13 @@
+import { DISPATCHER_OFF } from '../../../shared/dispatcher-types';
+import { RepositoryImports } from '../projects/RepositoryImports';
+import { useChromeFlagStore } from '../../chrome/chromeFlag';
+import { useUIStore } from '../../stores/uiStore';
+import { useProjectStore } from '../../stores/projectStore';
+import { useDispatcherStore } from './dispatcherStore';
+import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
 import { createHash, webcrypto } from 'node:crypto';
 import { connectionApprovalView } from '../../../shared/approval-routing';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Agent } from '../../../shared/types';
 import type { DispatcherLeadState } from '../../../shared/dispatcher-lead';
@@ -47,6 +54,8 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => { useChromeFlagStore.setState({ enabled: false }); useUIStore.setState({ dispatcherOpen: false, activeHostId: null }); });
+
 describe('the follower’s Dispatcher pane (#3352, #3353)', () => {
   it('shows the lead’s live chat, named with its computer', () => {
     render(<FollowerDispatcherView lead={lead()} localChatId="local-chat" localName="Rex" />);
@@ -90,6 +99,33 @@ describe('the follower’s Dispatcher pane (#3352, #3353)', () => {
     fireEvent.click(screen.getByTestId('follower-offline-send'));
     await waitFor(() => expect(window.clubhouse.dispatcher.queueForLead).toHaveBeenCalledWith('Rebuild the docs'));
     await waitFor(() => expect((screen.getByTestId('follower-offline-input') as HTMLTextAreaElement).value).toBe(''));
+  });
+
+  it('keeps offline Send later usable beside the followed computer’s imports (#4701 CI regression)', async () => {
+    useChromeFlagStore.setState({ enabled: true });
+    useUIStore.setState({ dispatcherOpen: true, explorerTab: 'agents', activeHostId: null });
+    useProjectStore.setState({ activeProjectId: null });
+    useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, enabled: true, flagOn: true, agentId: 'work', path: '/work', chatAgentId: 'local-chat', chatPath: '/chat', config: null });
+    useRemoteDispatcherSelection.getState().select(null);
+    useLeadStore.setState({ state: STATE });
+    useAnnexClientStore.setState({ satellites: [{ id: 'sat-laptop', fingerprint: 'laptop', alias: 'Laptop', state: 'disconnected', snapshot: null }] } as never);
+    window.clubhouse.annexClient.projectManagement = vi.fn().mockResolvedValue({ status: 'completed', imports: [] });
+    render(<div className="h-screen flex flex-col">
+      <div className="flex-1 min-h-0"><FollowerDispatcherView lead={lead({ online: false })} localChatId="local-chat" localName="Rex" /></div>
+      <RepositoryImports />
+    </div>);
+    const imports = await screen.findByTestId('repository-imports-open');
+    expect(imports).toHaveTextContent('Repository imports on Laptop');
+    // jsdom has no hit testing. Assert the layout contract that prevents the
+    // fixed bottom-right imports button from intercepting the offline send.
+    const bar = screen.getByTestId('repository-imports-bar');
+    expect(bar).toHaveClass('flex-shrink-0');
+    expect(bar).not.toHaveClass('fixed');
+    expect(bar).not.toHaveClass('absolute');
+    expect(bar.parentElement).toHaveClass('flex-col');
+    fireEvent.change(screen.getByTestId('follower-offline-input'), { target: { value: 'Hello from Desk' } });
+    fireEvent.click(screen.getByTestId('follower-offline-send'));
+    await waitFor(() => expect(window.clubhouse.dispatcher.queueForLead).toHaveBeenCalledWith('Hello from Desk'));
   });
 
   it('keeps the draft and says why when a message can’t be kept', async () => {
