@@ -5,7 +5,7 @@ import * as os from 'os';
 const state = vi.hoisted(() => ({
   settings: { enableServer: true, networkEnabled: true, acceptHandoffs: true },
   projects: [] as Array<{ path: string }>, agents: [] as Array<{ id: string }>,
-  runtimes: new Map<string, { isRunning(): boolean; getState(): string; hasPendingWork?(): boolean }>(),
+  runtimes: new Map<string, { isRunning(): boolean; getState(): string; getTurnState?(): string; hasPendingWork?(): boolean }>(),
   quota: 'unknown', allowed: true, devices: [] as unknown[], post: vi.fn(),
   agreed: new Set<string>(), agreedCalls: [] as Array<[string, string]>,
 }));
@@ -89,6 +89,14 @@ it('counts idle durable, sleeping, busy and quick agents once across duplicate p
   state.runtimes.set('queued', { isRunning: () => true, getState: () => 'idle', hasPendingWork: () => true });
   state.runtimes.set('quick', { isRunning: () => true, getState: () => 'idle' });
   expect(await capacityAgentCounts()).toEqual({ running: 4, sleeping: 1, idleDurable: 1 });
+});
+
+it('counts a terminal agent as idle only when its turn is known to have ended (#4647)', async () => {
+  state.projects = [{ path: os.tmpdir() }];
+  state.agents = [{ id: 'ended' }, { id: 'unreported' }];
+  state.runtimes.set('ended', { isRunning: () => true, getState: () => 'idle', getTurnState: () => 'idle' });
+  state.runtimes.set('unreported', { isRunning: () => true, getState: () => 'idle', getTurnState: () => 'unknown' });
+  expect(await capacityAgentCounts()).toEqual({ running: 1, sleeping: 0, idleDurable: 1 });
 });
 
 it('checks device.read before sampling, including an agent holding a stale tool list', async () => {

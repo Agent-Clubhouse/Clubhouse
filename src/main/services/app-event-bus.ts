@@ -173,6 +173,9 @@ export function publishFromChatEvent(event: ChatEvent): void {
 /** Terminal agents whose turn is under way, as far as their hooks tell, and when they last reported. */
 const hookTurns = new Map<string, { lastAt: number; ended: boolean; turnId?: string }>();
 
+/** Terminal agents whose CLI has sent a prompt hook, so their next prompt will be seen too. */
+const promptHookAgents = new Set<string>();
+
 /** Copilot's stop hook has no turn ID; only a new prompt re-arms completion. */
 const completedCopilotHookTurns = new Set<string>();
 export interface HeadlessTurn {
@@ -260,6 +263,7 @@ export function publishFromHookEvent(agentId: string, facts: HookFacts, now = Da
   }
   const turn = hookTurns.get(agentId);
   if (rawName && PROMPT_HOOKS.has(rawName)) {
+    promptHookAgents.add(agentId);
     if (turnId && turn?.turnId === turnId) return;
     if (rawName === 'userPromptSubmitted') completedCopilotHookTurns.delete(agentId);
     startHookTurn(agentId, now, turnId, false, true);
@@ -313,6 +317,7 @@ export function publishFromHookEvent(agentId: string, facts: HookFacts, now = Da
 /** An agent's process ended: its terminal turn state goes with it. */
 export function forgetHookTurn(agentId: string): void {
   hookTurns.delete(agentId);
+  promptHookAgents.delete(agentId);
   completedCopilotHookTurns.delete(agentId);
   headlessTurns.delete(agentId);
 }
@@ -322,8 +327,22 @@ export function resetAppEventBus(): void {
   listeners.clear();
   agentChains.clear();
   hookTurns.clear();
+  promptHookAgents.clear();
   completedCopilotHookTurns.clear();
   headlessTurns.clear();
+}
+
+/**
+ * What a terminal agent's hooks say about its turn. Idle needs a seen end and a
+ * CLI that reports prompts: without a prompt hook, the next turn can think for
+ * a while before anything shows it started. A turn that has gone silent may
+ * have been interrupted or may be in a long tool, so it is unknown too.
+ */
+export function hookTurnState(agentId: string, now = Date.now()): 'working' | 'idle' | 'unknown' {
+  const turn = hookTurns.get(agentId);
+  if (!turn) return 'unknown';
+  if (turn.ended) return promptHookAgents.has(agentId) ? 'idle' : 'unknown';
+  return now - turn.lastAt < HOOK_TURN_STALE_MS ? 'working' : 'unknown';
 }
 
 /** Read-only hook liveness for input readiness; inactivity never discards causal ancestry. */

@@ -339,7 +339,11 @@ export function registerAgentTools(): void {
     category: 'agent',
     label: 'Get Agent Status',
     mcp: { targetKind: 'agent', nameSuffix: 'get_status', grant: { actions: ['agent.read'], target: 'bound' } },
-    description: 'Get the current status of the connected agent.',
+    description:
+        'Get the current status of the connected agent. For a running agent, turnState says what ' +
+        'its turn is doing: idle, running (mid-turn), starting, waiting_permission, waiting_input, ' +
+        'error or unknown. Treat unknown as possibly still working: an agent in the Terminal view ' +
+        'reports only what its CLI\'s hooks and screen show.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -361,6 +365,13 @@ export function registerAgentTools(): void {
             ? 'Agent is sleeping. Call its wake_agent tool to start it.'
             : 'Agent is sleeping. Start it from Clubhouse or a group project wake_agent tool.',
       };
+
+      if (running) {
+        const runtime = getAgentRuntime(targetId);
+        const state = runtime?.getTurnState?.() ?? runtime?.getState() ?? 'unknown';
+        // A registered agent with no live process is between states.
+        status.turnState = state === 'sleeping' ? 'unknown' : state;
+      }
 
       appLog('core:mcp', 'info', 'get_status: resolved', {
         meta: { sourceAgent: agentId, targetAgent: targetId, ...status },

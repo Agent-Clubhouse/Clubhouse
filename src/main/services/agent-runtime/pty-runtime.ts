@@ -14,6 +14,7 @@ import type { PasteSubmitTiming } from '../../orchestrators';
 import { agentRegistry } from '../agent-registry';
 import * as permissionQueue from '../annex-permission-queue';
 import { onAgentExit } from '../agent-exit-broadcast';
+import { hookTurnState } from '../app-event-bus';
 import type {
   AgentRuntime,
   ContentBlock,
@@ -68,9 +69,19 @@ export class PtyAgentRuntime implements AgentRuntime {
     return ptyManager.isRunning(this.agentId);
   }
 
-  /** Hooks supply tool status; the shared screen tracker supplies CLI input waits. */
+  /** The screen tracker supplies CLI input waits; hooks supply the turn. Unknown may be mid-turn. */
+  getTurnState(): ChatSessionState | 'unknown' {
+    if (!this.isRunning()) return 'sleeping';
+    if (terminalPromptState.get(this.agentId)) return 'waiting_input';
+    if (permissionQueue.listPendingForAgent(this.agentId).length) return 'waiting_permission';
+    const turn = hookTurnState(this.agentId);
+    return turn === 'working' ? 'running' : turn;
+  }
+
+  /** Session states have no unknown, so it reads as idle here. Use getTurnState to ask whether it finished. */
   getState(): ChatSessionState {
-    return this.isRunning() ? (terminalPromptState.get(this.agentId) ? 'waiting_input' : 'idle') : 'sleeping';
+    const state = this.getTurnState();
+    return state === 'unknown' ? 'idle' : state;
   }
 
   hasReceivedInput(): boolean {
