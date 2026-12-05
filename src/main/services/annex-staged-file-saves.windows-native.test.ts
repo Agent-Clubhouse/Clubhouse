@@ -25,7 +25,7 @@ async function begin() {
   await call({ op: 'saveBegin', session, readToken, version, total: draft.length, digest: hash(draft) }); return session;
 }
 async function upload(session: string) { for (let offset = 0; offset < draft.length; offset += 262144) await call({ op: 'saveChunk', session, offset, data: draft.subarray(offset, offset + 262144).toString('base64') }); }
-function withFile<T>(name: string, action: (handle: number) => T, access: 'inspect' | 'read' | 'writeCheck' | 'delete' = 'inspect'): T {
+function withFile<T>(name: string, action: (handle: number) => T, access: 'inspect' | 'read' | 'write' | 'writeCheck' | 'delete' = 'inspect'): T {
   const file = new PinnedWindowsPath(api, name, access); try { return action(file.handle); } finally { file.close(); }
 }
 type DiagnosticStat = Pick<NativeWindowsStat, 'identity' | 'witness' | 'kind' | 'links' | 'size' | 'attributes' | 'reparseTag' | 'times'>;
