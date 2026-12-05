@@ -65,37 +65,49 @@ export const E2E_SHARDS = {
   ],
 };
 
-// Main Validate 47226646942: Linux shard 4 = 54s, Windows shard 3 = 87s;
-// respective long poles = 257s and 316s. Keep the new save spec in that room.
+// Balanced across 6 shards from green main Validate runs (47539996249..47560694550,
+// incl. 47556219583) using per-spec JUnit + beforeAll/afterAll wall times (#4713).
+// agents-across-machines.spec.ts is the solo long-pole floor (~128s Linux / ~156s
+// Windows); shards 2-6 hold the remaining 23 specs (~65-72s Linux / ~93-108s Windows),
+// with large-save.spec.ts listed once identically across platforms in shard 4.
 /** The Annex E2E job: every spec in e2e/annex-v2. Each one launches two apps. */
 export const ANNEX_SHARDS = {
   1: [
     'annex-v2/agents-across-machines.spec.ts',
-    'annex-v2/device-list.spec.ts',
-    'annex-v2/dispatcher-lead.spec.ts',
-    'annex-v2/error-handling.spec.ts',
-    'annex-v2/full-demo.spec.ts',
-    'annex-v2/network-channel.spec.ts',
-    'annex-v2/network-group-projects.spec.ts',
-    'annex-v2/reachability.spec.ts',
-    'annex-v2/settings-page.spec.ts',
   ],
   2: [
+    'annex-v2/network-join.spec.ts',
+    'annex-v2/reachability.spec.ts',
+    'annex-v2/reverse-handoff.spec.ts',
+  ],
+  3: [
     'annex-v2/approval-geometry-remote.spec.ts',
     'annex-v2/chat-across-desktops.spec.ts',
-    'annex-v2/dispatcher-federation.spec.ts',
-    'annex-v2/dispatcher-lead-approvals.spec.ts',
-    'annex-v2/lifecycle.spec.ts',
     'annex-v2/minimal-test.spec.ts',
-    'annex-v2/network-group-project-remote-create.spec.ts',
-    'annex-v2/network-join.spec.ts',
     'annex-v2/remote-control.spec.ts',
     'annex-v2/remote-pty.spec.ts',
+    'annex-v2/reverse-network.spec.ts',
   ],
-  3: ['annex-v2/reverse-chat.spec.ts', ...(process.platform !== 'linux' ? ['annex-v2/large-save.spec.ts'] : [])],
-  4: ['annex-v2/reverse-tools.spec.ts', ...(process.platform === 'linux' ? ['annex-v2/large-save.spec.ts'] : [])],
-  5: ['annex-v2/reverse-network.spec.ts'],
-  6: ['annex-v2/reverse-handoff.spec.ts'],
+  4: [
+    'annex-v2/full-demo.spec.ts',
+    'annex-v2/large-save.spec.ts',
+    'annex-v2/network-group-project-remote-create.spec.ts',
+    'annex-v2/network-group-projects.spec.ts',
+    'annex-v2/reverse-tools.spec.ts',
+  ],
+  5: [
+    'annex-v2/dispatcher-federation.spec.ts',
+    'annex-v2/lifecycle.spec.ts',
+    'annex-v2/settings-page.spec.ts',
+  ],
+  6: [
+    'annex-v2/device-list.spec.ts',
+    'annex-v2/dispatcher-lead-approvals.spec.ts',
+    'annex-v2/dispatcher-lead.spec.ts',
+    'annex-v2/error-handling.spec.ts',
+    'annex-v2/network-channel.spec.ts',
+    'annex-v2/reverse-chat.spec.ts',
+  ],
 };
 
 /**
