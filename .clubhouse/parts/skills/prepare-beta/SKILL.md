@@ -92,13 +92,14 @@ The beta tag will be `v<version>` (e.g., `v0.34.0-beta.1`).
 
 ### Release Title
 
-A brief phrase (not a full sentence, no period). For a beta, the title names the running since-last-stable log, not the latest delta.
+A brief phrase (not a full sentence, no period): a short summary of the biggest and best things since the last stable. Keep it to about 50 characters and at most 4 items.
 
-- **beta.1** of a base version: name the marquee theme of everything since the last stable. If there is a standout feature, name it (`"New Group Projects Board"`); if several, generalize (`"Plugin System & Agent Improvements"`); if only fixes and internals, `"Bug Fixes & Performance Improvements"`.
-- **Every later beta** starts from the previous beta's title and changes it only minorly to moderately: keep its themes, and add, merge or reorder one or two as the cumulative scope grows. Example: `Redesigned UI, Managed Agents, Actions & Dynamic Orchestration` → `Redesigned UI, Managed Agents, Actions, Dynamic Orchestration & Usage`.
-- **Never title a beta with only its latest delta** (for example `Antigravity Fixes, HTML Preview & Safer Deletes`). The latest delta belongs under `## New in this beta`.
-- Get the previous title from the previous beta's release (`gh release view v<base>-beta.<N-1> --json name`) and check the proposal: `node scripts/ci/release-notes.mjs check-beta-title --previous "<previous>" --proposed "<proposed>"`. It exits 1 when the proposal shares no theme with the previous title or keeps fewer than half its themes. Fix the title rather than override the check; a deliberate larger change is the user's call, and the report must say so.
-- In the preparation report, show the previous and proposed titles side by side, with the check's result.
+- **Judge it fresh each beta.** Rank everything since the last stable and name the top items. If there is a standout feature, name it (`"New Group Projects Board"`); if several, name the top few or generalize (`"Plugin System & Agent Improvements"`); if only fixes and internals, `"Bug Fixes & Performance Improvements"`.
+- **Never grow it by appending.** A later beta's title is not the previous title plus the new thing. Something new gets in only if it outranks an item already there, and then it replaces that item.
+- **Keep it recognisably continuous.** When the headline items haven't changed, keep the previous beta's title as is; change it only when the ranking warrants it.
+- **Never name only the latest delta** (for example `Antigravity Fixes, HTML Preview & Safer Deletes`). The latest delta belongs under `## New in this beta`.
+- Get the previous title from the previous beta's release (`gh release view v<base>-beta.<N-1> --json name`) and check the proposal: `node scripts/ci/release-notes.mjs check-beta-title --previous "<previous>" --proposed "<proposed>"`. It exits 1 when the title is over 50 characters or names more than 4 items, and prints both titles. It doesn't compare them; that judgement is yours and the user's.
+- In the preparation report, show the previous and proposed titles side by side, with a one-line reason for any change.
 
 ### Running release log
 

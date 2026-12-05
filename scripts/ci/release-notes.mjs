@@ -16,10 +16,10 @@
 //
 // check (and normalise in place) replacement notes or a release message.
 //
-//   node scripts/ci/release-notes.mjs check-beta-title --previous TITLE --proposed TITLE
+//   node scripts/ci/release-notes.mjs check-beta-title --proposed TITLE [--previous TITLE]
 //
-// warns when a beta title shares no theme with the previous beta's, a sign it
-// names only the latest delta instead of the running since-stable log.
+// checks that a release title stays a short summary (at most 50 characters and
+// 4 items) and prints it beside the previous title for the preparation report.
 //
 //   node scripts/ci/release-notes.mjs rewrite-manifest --file FILE --version V
 //       --notes-file FILE [--message-file FILE] [--history] --out FILE
@@ -145,26 +145,22 @@ export class ReleaseNotesError extends Error {}
  * `github.pullsForCommit(sha)` lists the PRs GitHub links to a commit and
  * `github.pullBody(n)` returns a PR's body.
  */
-/** Significant words of a release title, lower-cased, for comparing two titles. */
-function titleWords(title) {
-  const stop = new Set(['and', 'the', 'a', 'an', 'of', 'for', 'to', 'in', 'on', 'with', 'beta', 'fixes', 'fix', 'improvements', 'new']);
-  return new Set(String(title).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !stop.has(w)));
-}
+export const TITLE_MAX_CHARS = 50;
+export const TITLE_MAX_ITEMS = 4;
 
 /**
- * Compares a proposed beta title with the previous beta's. A beta title carries the
- * running since-stable log forward, so it should keep most of the previous title's
- * themes. Returns the share of the previous title's words kept and a problem, if any.
+ * Checks a proposed release title. A title is a freshly judged short summary of the
+ * biggest things since the last stable, not the previous title with items appended,
+ * so the only mechanical rule is a length cap. Returns the item count and a problem, if any.
  */
-export function checkBetaTitle(previous, proposed) {
-  const before = titleWords(previous);
-  const after = titleWords(proposed);
-  const kept = [...before].filter((w) => after.has(w));
-  const share = before.size ? kept.length / before.size : 1;
+export function checkBetaTitle(proposed) {
+  const title = String(proposed).trim();
+  const items = title.split(/\s*(?:,|&|\band\b)\s*/i).filter(Boolean).length;
   let problem = null;
-  if (before.size && kept.length === 0) problem = 'shares no theme with the previous beta title: it names only the latest delta';
-  else if (share < 0.5) problem = `keeps ${kept.length} of ${before.size} themes of the previous beta title: more than a moderate change`;
-  return { share, kept, problem };
+  if (!title) problem = 'the title is empty';
+  else if (title.length > TITLE_MAX_CHARS) problem = `is ${title.length} characters; keep it to ${TITLE_MAX_CHARS} or fewer`;
+  else if (items > TITLE_MAX_ITEMS) problem = `names ${items} items; keep it to ${TITLE_MAX_ITEMS} or fewer`;
+  return { items, problem };
 }
 
 export function extract({ git, github, tag, allowPastBump = false }) {
@@ -422,8 +418,10 @@ export function main(argv, {
   }
 
   if (command === 'check-beta-title') {
-    const { kept, problem } = checkBetaTitle(need(args, 'previous'), need(args, 'proposed'));
-    console.log(`kept=${kept.join(',')}`);
+    const proposed = need(args, 'proposed');
+    const { items, problem } = checkBetaTitle(proposed);
+    console.log(`previous=${args.previous ?? '(none)'}`);
+    console.log(`proposed=${proposed} (${proposed.trim().length} chars, ${items} items)`);
     if (problem) {
       console.log(`problem=${problem}`);
       return 1;

@@ -342,18 +342,20 @@ describe('release-notes', () => {
 });
 
 describe('checkBetaTitle', () => {
-  const running = 'Redesigned UI, Managed Agents, Actions & Dynamic Orchestration';
-  it('accepts a title that carries the running log forward with a minor addition', () => {
-    expect(checkBetaTitle(running, 'Redesigned UI, Managed Agents, Actions, Dynamic Orchestration & Antigravity').problem).toBeNull();
+  it('accepts a short summary, without requiring the previous title to be kept', () => {
+    expect(checkBetaTitle('New UI, Dispatcher & Managed Agents')).toEqual({ items: 3, problem: null });
   });
-  it('flags a title that names only the latest delta', () => {
-    expect(checkBetaTitle(running, 'Antigravity Fixes, HTML Preview & Safer Deletes').problem).toMatch(/no theme/);
+  it('flags a title longer than the character cap', () => {
+    expect(checkBetaTitle('Redesigned UI, Managed Agents, Actions, Dynamic Orchestration & Usage').problem).toMatch(/characters/);
   });
-  it('flags a title that drops most of the previous themes', () => {
-    expect(checkBetaTitle(running, 'Redesigned UI, Held Messages & Remote Setup Editing').problem).toMatch(/more than a moderate change/);
+  it('flags a title with too many items', () => {
+    expect(checkBetaTitle('UI, Chat, Agents, Actions & Usage').problem).toMatch(/5 items/);
   });
-  it('the CLI exits 1 on a problem and 0 otherwise', () => {
-    expect(main(['check-beta-title', '--previous', running, '--proposed', 'Antigravity Fixes'])).toBe(1);
-    expect(main(['check-beta-title', '--previous', running, '--proposed', `${running} & Usage`])).toBe(0);
+  it('flags an empty title', () => {
+    expect(checkBetaTitle('  ').problem).toMatch(/empty/);
+  });
+  it('the CLI exits 1 on a problem and 0 otherwise, with or without a previous title', () => {
+    expect(main(['check-beta-title', '--proposed', 'UI, Chat, Agents, Actions & Usage'])).toBe(1);
+    expect(main(['check-beta-title', '--previous', 'Antigravity Fixes', '--proposed', 'New UI, Dispatcher & Managed Agents'])).toBe(0);
   });
 });
