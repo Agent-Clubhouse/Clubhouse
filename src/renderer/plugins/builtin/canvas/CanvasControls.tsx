@@ -4,7 +4,7 @@ import type { CanvasWidgetMetadata, PluginAPI } from '../../../../shared/plugin-
 import type { RegisteredCanvasWidget } from '../../canvas-widget-registry';
 import { CanvasSearch } from './CanvasSearch';
 import { useAttentionCycler } from './canvas-attention';
-import type { ElkAlgorithm, LayeredDirection } from '../../../../main/services/clubhouse-mcp/elk-layout';
+import type { ElkAlgorithm, LayeredDirection } from '../../../../shared/canvas-layout-types';
 import { Tooltip } from '../../../components/Tooltip';
 
 /** Hook for cycling through anchor views on the canvas. */

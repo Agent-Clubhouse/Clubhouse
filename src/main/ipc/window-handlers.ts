@@ -516,7 +516,7 @@ export function registerWindowHandlers(): void {
   ipcMain.handle(IPC.CANVAS_CMD.ELK_LAYOUT, withValidatedArgs(
     [objectArg()],
     async (_event, input) => {
-      const { layoutElk } = await import('../services/clubhouse-mcp/elk-layout');
+      const { layoutElk } = await import('../services/canvas-layout/elk-layout');
       return layoutElk(input);
     },
   ));
