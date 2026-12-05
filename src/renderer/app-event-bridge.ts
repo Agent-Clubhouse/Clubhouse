@@ -44,8 +44,6 @@ import { initMcpBindingListener, useMcpBindingStore } from './stores/mcpBindingS
 import { initChatEventListener } from './stores/chatStore';
 import { initToolActivityListener } from './plugins/builtin/canvas/useWireActivity';
 import { usePendingPermissionStore } from './stores/pendingPermissionStore';
-import { showStructuredModeRemovedNotice } from './services/structured-mode-removal-notice';
-import { showCopilotAcpRemovedNotice } from './services/copilot-acp-removal-notice';
 import { removeHomeViewData } from './services/removed-home-data';
 import { showRemovedPluginApiNotice } from './services/removed-plugin-api-notice';
 import { showChatDefaultTip } from './features/agents/chat/chat-default-tip';
@@ -193,20 +191,6 @@ function initWindowListeners(): (() => void)[] {
         useProjectStore.getState().setActiveProject(agent.projectId);
         useUIStore.getState().setExplorerTab('agents', agent.projectId);
         useAgentStore.getState().setActiveAgent(agentId, agent.projectId);
-      }
-    }),
-  );
-
-  // Navigate to plugin settings when requested by the main process
-  removers.push(
-    window.clubhouse.window.onNavigateToPluginSettings((pluginId?: string) => {
-      const uiStore = useUIStore.getState();
-      uiStore.setExplorerTab('settings');
-      uiStore.setSettingsContext('app');
-      if (pluginId) {
-        uiStore.openPluginSettings(pluginId);
-      } else {
-        uiStore.setSettingsSubPage('plugins');
       }
     }),
   );
@@ -948,9 +932,6 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initActionNoticeListener());
   cleanups.push(initStaleStatusCleanup());
 
-  // One after the other: each reads the flags and saves them back without its own marker.
-  showStructuredModeRemovedNotice().catch(() => { /* best-effort one-time notice */ })
-    .then(() => showCopilotAcpRemovedNotice()).catch(() => { /* best-effort one-time notice */ });
   showRemovedPluginApiNotice().catch(() => { /* best-effort one-time notice */ });
   // The one call site for the first-launch Chat tip: a welcome intro (#2814) can run first or gate it here.
   showChatDefaultTip().catch(() => { /* best-effort one-time tip; asked again next launch */ });

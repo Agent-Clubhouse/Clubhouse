@@ -10,7 +10,7 @@ import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 /**
  * Flags that were removed, the marker each leaves when it was on, and whether
  * it was in effect: a preview-only flag did nothing outside Preview, so a
- * leftover `true` there gets no notice.
+ * leftover `true` there gets no marker.
  */
 const REMOVED_FLAGS: ReadonlyArray<{ flag: string; notice: string; previewOnly: boolean }> = [
   // Agents that used structured mode now run in Chat or the terminal.
@@ -21,9 +21,9 @@ const REMOVED_FLAGS: ReadonlyArray<{ flag: string; notice: string; previewOnly: 
 ];
 
 /**
- * Drop removed flags. If one was on and in effect, leave a marker so the
- * renderer can tell the user once. Saving the migrated settings removes the
- * old key from disk either way.
+ * Drop removed flags. If one was on and in effect, leave a marker recording
+ * that. Nothing shows a notice for it any more (#4730), and a saved marker is
+ * kept. Saving the migrated settings removes the old key from disk either way.
  */
 export function migrateExperimentalSettings(raw: Record<string, unknown>, previewEligible: () => boolean = isPreviewEligible): ExperimentalSettings {
   const settings = { ...raw };

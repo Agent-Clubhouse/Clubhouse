@@ -833,16 +833,6 @@ async function readAgentsFromDisk(projectPath: string): Promise<{ agents: Durabl
       },
     });
   }
-  // Structured mode was removed (the Chat runtime replaces it). Drop the legacy
-  // per-agent flag so those agents start in the terminal, and persist the
-  // cleaned list once.
-  const strippedLegacy = stripLegacyStructuredMode(deduped);
-  if (strippedLegacy > 0) {
-    appLog('core:agent-config', 'info', `Removed legacy structuredMode from ${strippedLegacy} agent(s)`, {
-      meta: { projectPath },
-    });
-  }
-
   const normalizedHelpers = normalizeHelperFields(deduped);
   if (normalizedHelpers > 0) {
     appLog('core:agent-config', 'warn', `Repaired helper fields on ${normalizedHelpers} agent(s)`, {
@@ -850,7 +840,7 @@ async function readAgentsFromDisk(projectPath: string): Promise<{ agents: Durabl
     });
   }
 
-  if (removed.length > 0 || droppedInvalid || strippedLegacy > 0 || normalizedHelpers > 0) {
+  if (removed.length > 0 || droppedInvalid || normalizedHelpers > 0) {
     // Persist the cleaned list without clobbering a valid backup when the
     // current file had to be recovered from backup first, or when the current
     // file held invalid records (copying it into the backup would replace the
@@ -863,22 +853,6 @@ async function readAgentsFromDisk(projectPath: string): Promise<{ agents: Durabl
   }
 
   return { agents: deduped, uncertain };
-}
-
-/**
- * Remove the legacy `structuredMode` flag from agent records in place.
- * Returns how many records carried it.
- */
-export function stripLegacyStructuredMode(agents: DurableAgentConfig[]): number {
-  let count = 0;
-  for (const agent of agents) {
-    const record = agent as DurableAgentConfig & { structuredMode?: unknown };
-    if ('structuredMode' in record) {
-      delete record.structuredMode;
-      count++;
-    }
-  }
-  return count;
 }
 
 /** A well-formed handoff record (#2229). */

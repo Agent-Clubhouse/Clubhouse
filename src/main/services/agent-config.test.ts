@@ -132,7 +132,6 @@ import {
   readAgentIconData,
   clearAgentConfigCache,
   flushAgentConfig,
-  stripLegacyStructuredMode,
   getBackupInfo,
   restoreFromBackup,
   resolveAgentWorktreePath,
@@ -347,68 +346,27 @@ describe('passive lists and explicit initialization', () => {
     expect(fromGet?.agentSource).toBe('~/.copilot/agents');
   });
 
-  describe('legacy structuredMode migration', () => {
+  describe('a saved structuredMode field', () => {
     beforeEach(() => {
       vi.mocked(fsp.writeFile).mockReset();
     });
 
-    it('defers legacy structuredMode migration until verified initialization', async () => {
+    it('is left on disk, by reads and by initialization', async () => {
       mockAgentsFile([
         { id: 'durable_a', name: 'a', color: 'indigo', createdAt: '2024-01-01', structuredMode: true },
         { id: 'durable_b', name: 'b', color: 'emerald', createdAt: '2024-01-01', structuredMode: false },
-        { id: 'durable_c', name: 'c', color: 'amber', createdAt: '2024-01-01' },
       ]);
       let written = '';
       captureMainAgentWrite((v) => { written = v; });
 
-      const snapshot = await listDurable(PROJECT_PATH);
-      expect(snapshot[0]).toHaveProperty('structuredMode', true);
-      expect(written).toBe('');
+      await listDurable(PROJECT_PATH);
       await initializeDurableProject(PROJECT_PATH);
       const result = await listDurable(PROJECT_PATH);
-      expect(result).toHaveLength(3);
-      for (const agent of result) {
-        expect(agent).not.toHaveProperty('structuredMode');
-      }
-      expect(written).not.toBe('');
-      const persisted = JSON.parse(written);
-      expect(persisted.map((a: any) => a.id)).toEqual(['durable_a', 'durable_b', 'durable_c']);
-      for (const agent of persisted) {
-        expect(agent).not.toHaveProperty('structuredMode');
-      }
+
+      expect(result[0]).toHaveProperty('structuredMode', true);
+      expect(result[1]).toHaveProperty('structuredMode', false);
+      expect(written).toBe('');
     });
-
-    it('does not rewrite agents.json when no agent carries structuredMode', async () => {
-      mockAgentsFile([
-        { id: 'durable_a', name: 'a', color: 'indigo', createdAt: '2024-01-01' },
-      ]);
-
-      await listDurable(PROJECT_PATH);
-
-      expect(fsp.writeFile).not.toHaveBeenCalled();
-    });
-  });
-});
-
-describe('stripLegacyStructuredMode', () => {
-  it('deletes structuredMode in place and returns how many records carried it', () => {
-    const agents: any[] = [
-      { id: 'a', structuredMode: true },
-      { id: 'b', structuredMode: false },
-      { id: 'c' },
-    ];
-    expect(stripLegacyStructuredMode(agents)).toBe(2);
-    expect(agents).toEqual([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
-  });
-
-  it('returns 0 and leaves records untouched when none carry the flag', () => {
-    const agents: any[] = [{ id: 'a', name: 'x' }];
-    expect(stripLegacyStructuredMode(agents)).toBe(0);
-    expect(agents).toEqual([{ id: 'a', name: 'x' }]);
-  });
-
-  it('handles an empty list', () => {
-    expect(stripLegacyStructuredMode([])).toBe(0);
   });
 });
 

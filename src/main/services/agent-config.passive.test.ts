@@ -32,7 +32,8 @@ afterEach(() => { clearAgentConfigCache(); fs.rmSync(project, { recursive: true,
 
 describe('passive durable reads and deliberate backup recovery (#3686)', () => {
   it('strict snapshots validate without migrating or rewriting healthy storage', async () => {
-    const legacy = { ...saved, structuredMode: true };
+    // A malformed helper field, which initialization would repair.
+    const legacy = { ...saved, disposable: false };
     fs.writeFileSync(primary, JSON.stringify([legacy]));
     const before = fs.readFileSync(primary, 'utf8');
     expect(await getDurableConfig(project, saved.id, { forLaunch: true })).toMatchObject(legacy);

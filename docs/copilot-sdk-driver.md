@@ -207,7 +207,7 @@ The TCP listener is safe enough for this: it bound to `127.0.0.1`, and with `COP
 
 **Selection (2026-11-07, #2868).** The Copilot SDK is the only Copilot chat driver. There is no setting to choose a driver: an old `copilotSdk` flag or a saved per-provider `driver` stays on disk for downgrades but is never read. If the SDK can't start (a failed handshake, a CLI below its floor, no login), the agent opens in the CLI view and says why, and a restart tries chat again. Details > Session > Runs on shows the actual driver.
 
-Anyone who had turned on the removed **Use legacy Copilot ACP** opt-in gets a one-time notice at the next launch that Copilot chat now uses the SDK; the experimental-settings migration drops the flag (`COPILOT_ACP_REMOVED_NOTICE_KEY`). A transcript written by an ACP session still loads: its `session_started` names `copilot_acp`, which the header and Details show as that id.
+The experimental-settings migration drops the removed **Use legacy Copilot ACP** opt-in and, if it was in effect, records that in a saved marker (`COPILOT_ACP_REMOVED_NOTICE_KEY`). The one-time notice that read the marker was removed with #4730; the opt-in itself was never in a tagged release. A transcript written by an ACP session still loads: its `session_started` names `copilot_acp`, which the header and Details show as that id.
 
 Still open from the removal checklist: phase 4's three-platform real-login QA, and #1534's parity items. Tool results that carry images (`binaryResultsForLlm`) were shown over ACP; the SDK driver doesn't map them yet.
 

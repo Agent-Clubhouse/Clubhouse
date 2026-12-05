@@ -1087,15 +1087,14 @@ export interface ExperimentalSettings {
 
 /**
  * Set in experimental settings by the main-process migration when the removed
- * `structuredMode` flag was on, so the renderer can show a one-time notice.
- * The renderer clears it after showing the notice.
+ * `structuredMode` flag was on. It drove a one-time notice that has since been
+ * removed (#4730); a saved marker is kept.
  */
 export const STRUCTURED_MODE_REMOVED_NOTICE_KEY = 'structuredModeRemovedNotice';
 
 /**
  * Set by the same migration when the removed `copilotLegacyAcp` opt-in was on
- * (#2868), for a one-time notice that Copilot chat now uses the SDK. The
- * renderer clears it after showing the notice.
+ * (#2868). Kept the same way.
  */
 export const COPILOT_ACP_REMOVED_NOTICE_KEY = 'copilotLegacyAcpRemovedNotice';
 

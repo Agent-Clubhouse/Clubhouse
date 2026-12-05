@@ -425,7 +425,6 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "window:list-popouts": {"kind":"host-only","reason":"Lists this desktop process\u2019s native popout windows."},
   "window:focus-main": {"kind":"host-only","reason":"Restores and focuses this desktop\u2019s main BrowserWindow, optionally navigating it."},
   "window:navigate-to-agent": {"kind":"host-only","reason":"Main-to-renderer navigation event for this desktop\u2019s agent page."},
-  "window:navigate-to-plugin-settings": { kind: 'n/a', reason: 'A main-to-window navigation listener that nothing in main sends to; it offers no user capability.' },
   "window:get-agent-state": { kind: 'host-only', reason: 'A popout window reads agent state cached from this computer\u2019s main window; remote state arrives in the host snapshot.' },
   "window:request-agent-state": {"kind":"host-only","reason":"Main-to-renderer request in the desktop popout state relay."},
   "window:agent-state-response": {"kind":"host-only","reason":"Renderer-to-main response for a keyed desktop popout state relay."},
