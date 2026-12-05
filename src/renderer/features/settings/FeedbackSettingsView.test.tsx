@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FEEDBACK_NOTICE_TEXT, resetFeedbackStore, useFeedbackStore } from '../../stores/feedbackStore';
 import { clearResultText, releaseResultText } from './FeedbackHeldReports';
@@ -18,7 +18,7 @@ beforeEach(() => {
   window.clubhouse.feedback.clearHeld = vi.fn();
   window.clubhouse.feedback.getStatus = vi.fn();
 });
-afterEach(() => resetFeedbackStore());
+afterEach(() => { cleanup(); resetFeedbackStore(); });
 
 describe('held reports', () => {
   const release = () => vi.mocked(window.clubhouse.feedback.releaseHeld);
@@ -28,32 +28,32 @@ describe('held reports', () => {
   const openSend = () => fireEvent.click(within(screen.getByTestId('feedback-held')).getByRole('button', { name: 'Send' }));
   const confirm = (name: string) => act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name })); });
 
-  it('shows nothing when no report is held', () => {
+  it('shows nothing when no report is held', async () => {
     setFeedback(true);
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.queryByTestId('feedback-held')).toBeNull();
   });
 
-  it('shows the count and size, naming no account, and held reports are not waiting to send', () => {
+  it('shows the count and size, naming no account, and held reports are not waiting to send', async () => {
     setFeedback(true, withHeld(2, 2 * 1024 * 1024, 'token-a'));
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(held()).toMatch(/2 reports held \(2\.0 MB\)/);
     expect(held()).toMatch(/earlier feedback connection/);
     expect(held()).not.toMatch(/account|@|token/i);
     expect(screen.queryByTestId('feedback-outbox')).toBeNull();
   });
 
-  it('counts only what is really waiting', () => {
+  it('counts only what is really waiting', async () => {
     const status = withHeld(1, 10, 'token-a');
     setFeedback(true, { ...status, outbox: { ...status.outbox, pending: 3 } });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-outbox').textContent).toMatch(/^2 reports are saved and waiting to send\./);
   });
 
   it('releases with the token shown when the confirmation opened, even if status moved on', async () => {
     setFeedback(true, withHeld(2, 0, 'token-shown'));
     release().mockResolvedValue({ released: 0, remaining: 0, failed: 0, status: none });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     openSend();
     expect(screen.getByTestId('feedback-held-confirm').textContent).toMatch(/2 reports held on this computer will be queued to send/);
     expect(release()).not.toHaveBeenCalled();
@@ -68,7 +68,7 @@ describe('held reports', () => {
   it('says queued after a release, never Sent', async () => {
     setFeedback(true, withHeld(2, 0, 'token-a'));
     release().mockResolvedValue({ released: 2, remaining: 0, failed: 0, status: none });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     openSend();
     await confirm('Send');
     const message = screen.getByTestId('feedback-held-message').textContent ?? '';
@@ -80,7 +80,7 @@ describe('held reports', () => {
   it('a stale token refreshes and asks again, and nothing moves without a new confirmation', async () => {
     setFeedback(true, withHeld(2, 0, 'token-old'));
     release().mockResolvedValueOnce({ released: 0, remaining: 3, failed: 0, code: 'stale-release', status: withHeld(3, 0, 'token-new') });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     openSend();
     await confirm('Send');
     expect(release()).toHaveBeenCalledTimes(1);
@@ -97,7 +97,7 @@ describe('held reports', () => {
   it('a stale token with nothing left to send stops asking', async () => {
     setFeedback(true, withHeld(1, 0, 'token-old'));
     release().mockResolvedValue({ released: 0, remaining: 0, failed: 0, code: 'stale-release', status: none });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     openSend();
     await confirm('Send');
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -107,7 +107,7 @@ describe('held reports', () => {
   it('shows released, remaining and failed after a partial release', async () => {
     setFeedback(true, withHeld(2, 0, 'token-a'));
     release().mockResolvedValue({ released: 1, remaining: 1, failed: 1, status: withHeld(1, 0, 'token-b') });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     openSend();
     await confirm('Send');
     expect(screen.getByTestId('feedback-held-message').textContent).toBe('1 report queued to send. 1 still held. Try Send again.');
@@ -117,7 +117,7 @@ describe('held reports', () => {
   it('a release that failed outright says the report is still held, and Send stays on', async () => {
     setFeedback(true, withHeld(1, 0, 'token-a'));
     release().mockResolvedValue({ released: 0, remaining: 1, failed: 1, status: withHeld(1, 0, 'token-a') });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     openSend();
     await confirm('Send');
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -128,7 +128,7 @@ describe('held reports', () => {
   it('a stale release before status catches up says so, rather than asking with the same token', async () => {
     setFeedback(true, withHeld(1, 0, 'token-a'));
     release().mockResolvedValue({ released: 0, remaining: 2, failed: 0, code: 'stale-release', status: withHeld(1, 0, 'token-a') });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     openSend();
     await confirm('Send');
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -141,7 +141,7 @@ describe('held reports', () => {
     it('clears with the token shown when the confirmation opened, even if status moved on', async () => {
       setFeedback(true, withHeld(2, 0, 'token-a', {}, 'clear-shown'));
       clear().mockResolvedValue({ cleared: 2, remaining: 0, failed: 0, status: none });
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       openClear();
       expect(clear()).not.toHaveBeenCalled();
       act(() => { useFeedbackStore.setState({ status: withHeld(3, 0, 'token-b', {}, 'clear-newer') }); });
@@ -155,7 +155,7 @@ describe('held reports', () => {
     it('a stale token deletes nothing and asks again with the new count and token', async () => {
       setFeedback(true, withHeld(2, 0, 'token-a', {}, 'clear-old'));
       clear().mockResolvedValueOnce({ cleared: 0, remaining: 3, failed: 0, code: 'stale-release', status: withHeld(3, 0, 'token-b', {}, 'clear-new') });
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       openClear();
       await confirm('Clear');
       expect(clear()).toHaveBeenCalledTimes(1);
@@ -172,7 +172,7 @@ describe('held reports', () => {
     it('a stale token with nothing left to clear stops asking, in its own words', async () => {
       setFeedback(true, withHeld(1, 0, 'token-a'));
       clear().mockResolvedValue({ cleared: 0, remaining: 0, failed: 0, code: 'stale-release', status: none });
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       openClear();
       await confirm('Clear');
       expect(screen.queryByRole('dialog')).toBeNull();
@@ -182,7 +182,7 @@ describe('held reports', () => {
     it('a stale token before status catches up says so, rather than asking with the same token', async () => {
       setFeedback(true, withHeld(1, 0, 'token-a', {}, 'clear-a'));
       clear().mockResolvedValue({ cleared: 0, remaining: 2, failed: 0, code: 'stale-release', status: withHeld(1, 0, 'token-a', {}, 'clear-a') });
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       openClear();
       await confirm('Clear');
       expect(screen.queryByRole('dialog')).toBeNull();
@@ -192,7 +192,7 @@ describe('held reports', () => {
     it('says what a failed clear leaves behind', async () => {
       setFeedback(true, withHeld(2, 0, 'token-a'));
       clear().mockResolvedValue({ cleared: 1, remaining: 1, failed: 1, status: withHeld(1, 0, 'token-b') });
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       openClear();
       await confirm('Clear');
       expect(screen.getByTestId('feedback-held-message').textContent).toBe('1 report cleared. 1 still held. Try Clear again.');
@@ -201,15 +201,15 @@ describe('held reports', () => {
     it('says when storage stopped it, and that nothing went', async () => {
       setFeedback(true, withHeld(1, 0, 'token-a'));
       clear().mockResolvedValue({ cleared: 0, remaining: 1, failed: 0, code: 'storage-unavailable', status: withHeld(1, 0, 'token-a') });
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       openClear();
       await confirm('Clear');
       expect(screen.getByTestId('feedback-held-message').textContent).toBe('Couldn\'t read saved feedback on this computer. Nothing was cleared. Try Clear again. If it keeps happening, restart Clubhouse.');
     });
 
-    it('is off with no token, and says why', () => {
+    it('is off with no token, and says why', async () => {
       setFeedback(true, withHeld(2, 0, null, {}, null));
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       const area = within(screen.getByTestId('feedback-held'));
       expect(area.getByRole('button', { name: 'Clear' })).toBeDisabled();
       expect(area.getByRole('button', { name: 'Send' })).toBeDisabled();
@@ -221,9 +221,9 @@ describe('held reports', () => {
     it.each([
       ['token-a', 'They stay on this computer until you send or clear them.'],
       [null, 'Send isn\'t available without a working connection.'],
-    ])('names both reasons a report is held, with release token %s', (releaseToken, rest) => {
+    ])('names both reasons a report is held, with release token %s', async (releaseToken, rest) => {
       setFeedback(true, withHeld(1, 0, releaseToken));
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       expect(held()).toContain(`${WHY} ${rest}`);
       expect(held()).not.toMatch(/usually|because|Framebriar|\u2014/);
     });
@@ -231,9 +231,9 @@ describe('held reports', () => {
     it.each([
       ['token-a', 'A held report may be one that could still be sent. To queue them to send instead, choose Cancel, then Send.'],
       [null, 'A held report may be one that could still be sent. Send isn\'t available without a working connection, so choose Cancel to keep them.'],
-    ])('says before deleting that a held report may still be sendable, with release token %s', (releaseToken, line) => {
+    ])('says before deleting that a held report may still be sendable, with release token %s', async (releaseToken, line) => {
       setFeedback(true, withHeld(1, 0, releaseToken));
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       openClear();
       const asked = screen.getByTestId('feedback-held-confirm').textContent ?? '';
       expect(asked).toContain('1 report will be deleted from this computer. They can\'t be sent after this.');
@@ -245,11 +245,11 @@ describe('held reports', () => {
   it('unenrolled: Send is off and says to connect, and Clear still works', async () => {
     setFeedback(true, withHeld(2, 0, null, { state: 'disconnected', connected: false, enrolled: false, canCapture: false, expiresAt: null }));
     clear().mockResolvedValue({ cleared: 2, remaining: 0, failed: 0, status: none });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     const area = within(screen.getByTestId('feedback-held'));
     expect((area.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
     expect(held()).toMatch(/connect and send/);
-    fireEvent.click(area.getByRole('button', { name: 'Clear' }));
+    await act(async () => { fireEvent.click(area.getByRole('button', { name: 'Clear' })); });
     expect(clear()).not.toHaveBeenCalled();
     expect(screen.getByTestId('feedback-held-confirm').textContent).toMatch(/2 reports will be deleted/);
     await confirm('Clear');
@@ -259,11 +259,11 @@ describe('held reports', () => {
     expect(screen.getByTestId('feedback-held-message').textContent).toBe('2 reports cleared.');
   });
 
-  it('Cancel leaves everything held', () => {
+  it('Cancel leaves everything held', async () => {
     setFeedback(true, withHeld(2, 0, 'token-a'));
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     openSend();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' })); });
     expect(release()).not.toHaveBeenCalled();
     expect(held()).toMatch(/2 reports held/);
   });
@@ -290,9 +290,9 @@ describe('held reports', () => {
 });
 
 describe('FeedbackSettingsView', () => {
-  it('says Feedback is unavailable when main reports no status', () => {
+  it('says Feedback is unavailable when main reports no status', async () => {
     setFeedback(false);
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-settings').textContent).toMatch(/isn't available right now/);
     expect(screen.queryByLabelText('Invitation')).toBeNull();
   });
@@ -301,13 +301,13 @@ describe('FeedbackSettingsView', () => {
     setFeedback(true, disconnected);
     let resolve!: (v: unknown) => void;
     vi.mocked(window.clubhouse.feedback.connect).mockReturnValue(new Promise((r) => { resolve = r; }) as never);
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-settings').textContent).toContain('Connecting lets you send feedback and screenshots to the developer.');
     expect(screen.getByTestId('feedback-settings').textContent).toContain('After you connect, Clubhouse asks whether to share user activity and errors with the developer too.');
     const input = screen.getByLabelText('Invitation') as HTMLInputElement;
     expect(input.type).toBe('password');
-    fireEvent.change(input, { target: { value: '  the-invitation  ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    await act(async () => { fireEvent.change(input, { target: { value: '  the-invitation  ' } }); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Connect' })); });
     // Cleared before the redemption finishes.
     expect(input.value).toBe('');
     expect(window.clubhouse.feedback.connect).toHaveBeenCalledWith('the-invitation');
@@ -322,8 +322,8 @@ describe('FeedbackSettingsView', () => {
   ] as const)('explains a failed connect with notice %s', async (notice, text) => {
     setFeedback(true, disconnected);
     vi.mocked(window.clubhouse.feedback.connect).mockResolvedValue({ connected: false, status: { ...disconnected, notice } } as never);
-    render(<FeedbackSettingsView />);
-    fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: 'inv' } });
+    await renderSettled(<FeedbackSettingsView />);
+    await act(async () => { fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: 'inv' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Connect' })); });
     expect(screen.getByTestId('feedback-message').textContent).toMatch(text);
   });
@@ -331,7 +331,7 @@ describe('FeedbackSettingsView', () => {
   it('shows the connection, its expiry and Disconnect', async () => {
     setFeedback(true);
     vi.mocked(window.clubhouse.feedback.disconnect).mockResolvedValue({ forgotten: true, revoked: true, status: disconnected });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-connected').textContent).toContain('2026');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Disconnect' })); });
     expect(screen.getByTestId('feedback-message').textContent).toBe('Disconnected.');
@@ -341,7 +341,7 @@ describe('FeedbackSettingsView', () => {
   it('lets an enrolled user who is offline or has a notice disconnect and clear it', async () => {
     setFeedback(true, feedbackStatus({ ...disconnected, state: 'offline', enrolled: true, canCapture: true, notice: null }));
     vi.mocked(window.clubhouse.feedback.disconnect).mockResolvedValue({ forgotten: true, revoked: true, status: disconnected });
-    const { unmount } = render(<FeedbackSettingsView />);
+    const { unmount } = await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-state').textContent).toMatch(/Offline/);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Disconnect' })); });
     expect(window.clubhouse.feedback.disconnect).toHaveBeenCalled();
@@ -349,7 +349,7 @@ describe('FeedbackSettingsView', () => {
     unmount();
 
     setFeedback(true, feedbackStatus({ ...disconnected, enrolled: false, notice: 'access-required' }));
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-notice')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Disconnect' })).toBeTruthy();
   });
@@ -357,14 +357,14 @@ describe('FeedbackSettingsView', () => {
   it('says so when the saved access could not be removed', async () => {
     setFeedback(true);
     vi.mocked(window.clubhouse.feedback.disconnect).mockResolvedValue({ forgotten: false, revoked: false, status: feedbackStatus() });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Disconnect' })); });
     expect(screen.getByTestId('feedback-message').textContent).toMatch(/couldn't be removed from secure storage/);
   });
 
-  it('hides Disconnect when never enrolled', () => {
+  it('hides Disconnect when never enrolled', async () => {
     setFeedback(true, disconnected);
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
   });
 
@@ -372,15 +372,15 @@ describe('FeedbackSettingsView', () => {
     ['expired', /access expired/],
     ['access-required', /revoked/],
     ['connection-uncertain', /couldn't confirm/],
-  ] as const)('shows the %s notice', (notice, text) => {
+  ] as const)('shows the %s notice', async (notice, text) => {
     setFeedback(true, feedbackStatus({ ...disconnected, enrolled: true, canCapture: true, notice }));
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-notice').textContent).toMatch(text);
   });
 
-  it('explains when the system keyring is unavailable, and disables Connect', () => {
+  it('explains when the system keyring is unavailable, and disables Connect', async () => {
     setFeedback(true, feedbackStatus({ ...disconnected, state: 'storage-unavailable', storage: { available: false, reason: 'plaintext-backend' } }));
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-storage-unavailable').textContent).toMatch(/never stores the credential in plain text/);
     expect(screen.getByRole('button', { name: 'Connect' }).hasAttribute('disabled')).toBe(true);
   });
@@ -410,8 +410,8 @@ describe('FeedbackSettingsView', () => {
     it('shows the message once after a failed connect, and doesn\'t say connected', async () => {
       setFeedback(true, disconnected);
       vi.mocked(window.clubhouse.feedback.connect).mockResolvedValue({ connected: false, status: rejected() } as never);
-      render(<FeedbackSettingsView />);
-      fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: 'inv' } });
+      await renderSettled(<FeedbackSettingsView />);
+      await act(async () => { fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: 'inv' } }); });
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Connect' })); });
       expect(screen.getByTestId('feedback-notice').textContent).toBe(REJECTION);
       expect(screen.queryByTestId('feedback-message')).toBeNull();
@@ -420,18 +420,18 @@ describe('FeedbackSettingsView', () => {
       expect(screen.getByLabelText('Invitation')).toBeTruthy();
     });
 
-    it('says why the saved reports can\'t go, what to do, and how to delete them, with no Send to press', () => {
+    it('says why the saved reports can\'t go, what to do, and how to delete them, with no Send to press', async () => {
       setFeedback(true, rejected(2));
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       const text = screen.getByTestId('feedback-outbox').textContent;
       expect(text).toBe('2 reports are saved on this computer and can\'t be sent yet. To send, connect with a new invitation, then choose Send under Held reports. To delete, choose Disconnect, then Clear under Held reports.');
       expect(screen.queryByTestId('feedback-held')).toBeNull();
     });
 
-    it('doesn\'t blame the service for tracing references while there is no connection', () => {
+    it('doesn\'t blame the service for tracing references while there is no connection', async () => {
       const status = rejected(1);
       setFeedback(true, { ...status, outbox: { ...status.outbox, correlationWaiting: 1 } });
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       expect(screen.getByTestId('feedback-outbox').textContent).not.toMatch(/tracing references/);
     });
 
@@ -440,13 +440,13 @@ describe('FeedbackSettingsView', () => {
       const after = withHeld(2, 0, null, { ...disconnected });
       vi.mocked(window.clubhouse.feedback.disconnect).mockResolvedValue({ forgotten: true, revoked: null, status: after });
       clear().mockResolvedValue({ cleared: 2, remaining: 0, failed: 0, status: none });
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       expect(screen.getByTestId('feedback-enrolled').textContent).toMatch(/Failed connection.*Disconnect clears this message, and saved reports stay on this computer/);
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Disconnect' })); });
       expect(screen.queryByTestId('feedback-notice')).toBeNull();
       expect(held()).toMatch(/2 reports held/);
       expect(within(screen.getByTestId('feedback-held')).getByRole('button', { name: 'Send' })).toBeDisabled();
-      fireEvent.click(within(screen.getByTestId('feedback-held')).getByRole('button', { name: 'Clear' }));
+      await act(async () => { fireEvent.click(within(screen.getByTestId('feedback-held')).getByRole('button', { name: 'Clear' })); });
       await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Clear' })); });
       expect(clear()).toHaveBeenCalledOnce();
       expect(clear()).toHaveBeenCalledWith('clear-token');
@@ -457,11 +457,11 @@ describe('FeedbackSettingsView', () => {
       const status = withHeld(1, 0, null, { ...rejected(1) });
       setFeedback(true, status);
       clear().mockResolvedValue({ cleared: 1, remaining: 0, failed: 0, status: rejected() });
-      render(<FeedbackSettingsView />);
+      await renderSettled(<FeedbackSettingsView />);
       expect(held()).toMatch(/Send isn't available without a working connection\. You can clear them now, or connect and send them\./);
       const area = within(screen.getByTestId('feedback-held'));
       expect(area.getByRole('button', { name: 'Send' })).toBeDisabled();
-      fireEvent.click(area.getByRole('button', { name: 'Clear' }));
+      await act(async () => { fireEvent.click(area.getByRole('button', { name: 'Clear' })); });
       await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Clear' })); });
       expect(clear()).toHaveBeenCalledWith('clear-token');
       expect(screen.getByTestId('feedback-held-message').textContent).toBe('1 report cleared.');
@@ -472,8 +472,8 @@ describe('FeedbackSettingsView', () => {
       const connected = withHeld(2, 0, 'token-after');
       vi.mocked(window.clubhouse.feedback.connect).mockResolvedValue({ connected: true, status: connected } as never);
       release().mockResolvedValue({ released: 2, remaining: 0, failed: 0, status: none });
-      render(<FeedbackSettingsView />);
-      fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: 'inv' } });
+      await renderSettled(<FeedbackSettingsView />);
+      await act(async () => { fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: 'inv' } }); });
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Connect' })); });
       expect(screen.getByTestId('feedback-connected')).toBeTruthy();
       expect(release()).not.toHaveBeenCalled();
@@ -488,23 +488,23 @@ describe('FeedbackSettingsView', () => {
     ['expired', 'connect with a new invitation'],
     ['access-required', 'connect with a new invitation'],
     ['connection-uncertain', 'connect again'],
-  ] as const)('with the %s notice, says saved reports need a connection and a Send', (notice, connect) => {
+  ] as const)('with the %s notice, says saved reports need a connection and a Send', async (notice, connect) => {
     const status = feedbackStatus({ ...disconnected, state: notice, notice, enrolled: true, canCapture: true });
     setFeedback(true, { ...status, outbox: { ...status.outbox, pending: 2, correlationWaiting: 1 } });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-outbox').textContent).toBe(`2 reports are saved on this computer and can't be sent yet. To send, ${connect}, then choose Send under Held reports. To delete, choose Disconnect, then Clear under Held reports.`);
   });
 
-  it('offline still says waiting to send', () => {
+  it('offline still says waiting to send', async () => {
     const status = feedbackStatus({ ...disconnected, state: 'offline', enrolled: true, canCapture: true });
     setFeedback(true, { ...status, outbox: { ...status.outbox, pending: 2 } });
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-outbox').textContent).toBe('2 reports are saved and waiting to send.');
   });
 
-  it('shows feedback waiting to send and blocked reports', () => {
+  it('shows feedback waiting to send and blocked reports', async () => {
     setFeedback(true, feedbackStatus({ outbox: { ...feedbackStatus().outbox, pending: 2, blocked: 1 } }));
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     expect(screen.getByTestId('feedback-outbox').textContent).toMatch(/2 reports are saved and waiting to send\. 1 couldn't be delivered/);
   });
 });
@@ -534,13 +534,14 @@ describe('FeedbackSettingsView telemetry prompt', () => {
       sendTest: vi.fn(async () => ({ ok: true, message: 'Sent.' })),
     } as never;
   });
-  afterEach(() => { window.clubhouse.telemetrySettings = realTelemetry; });
+  afterEach(() => {
+    cleanup(); window.clubhouse.telemetrySettings = realTelemetry; });
 
   async function connect() {
     setFeedback(true, disconnected);
     vi.mocked(window.clubhouse.feedback.connect).mockResolvedValue({ connected: true, status: feedbackStatus() } as never);
-    render(<FeedbackSettingsView />);
-    fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: 'inv' } });
+    await renderSettled(<FeedbackSettingsView />);
+    await act(async () => { fireEvent.change(screen.getByLabelText('Invitation'), { target: { value: 'inv' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Connect' })); });
   }
 
@@ -587,7 +588,7 @@ describe('FeedbackSettingsView telemetry prompt', () => {
 
   it('has the developer switch on the Feedback page, which asks before it shares (#2097)', async () => {
     setFeedback(true);
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     const section = await screen.findByTestId('developer-telemetry');
     expect(section).toHaveTextContent('Telemetry for the developer');
     expect(section.textContent).not.toMatch(/framebriar/i);
@@ -603,7 +604,7 @@ describe('FeedbackSettingsView telemetry prompt', () => {
     const resume = vi.fn(async () => ({ ok: true, status: { ...status, exportPaused: false } }));
     window.clubhouse.telemetrySettings.resume = resume as never;
     setFeedback(true);
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     await act(async () => {});
     expect(screen.getByTestId('telemetry-paused')).toHaveTextContent('Other experimental settings may not be as you left them.');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Resume' })); });
@@ -614,8 +615,15 @@ describe('FeedbackSettingsView telemetry prompt', () => {
   it('hides the developer switch when there is no developer destination to show (#2097)', async () => {
     vi.mocked(window.clubhouse.telemetrySettings.getStatus).mockResolvedValue({ destinations: [] } as never);
     setFeedback(true);
-    render(<FeedbackSettingsView />);
+    await renderSettled(<FeedbackSettingsView />);
     await act(async () => {});
     expect(screen.queryByTestId('developer-telemetry')).toBeNull();
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor, cleanup } from '@testing-library/react';
 import type { Agent, AgentMcpConnection } from '../../../../shared/types';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../../shared/chat';
 import { createChatViewState } from '../../../stores/chatStore';
@@ -71,6 +71,8 @@ describe('MCP servers card', () => {
   });
 
   afterEach(() => {
+
+    cleanup();
     useDispatcherStore.getState().setState(DISPATCHER_OFF);
     useProjectStore.setState({ projects: [] });
     useMcpBindingStore.setState({ bindings: [] });
@@ -86,7 +88,7 @@ describe('MCP servers card', () => {
         { name: 'linear', status: 'failed' as const },
       ],
     };
-    render(<AgentDetails agent={{ ...agent, mcpIds: [] }} chat={chat} />);
+    await renderSettled(<AgentDetails agent={{ ...agent, mcpIds: [] }} chat={chat} />);
     expect(screen.getByTestId('details-card-mcp-summary')).toHaveTextContent('3 connected · 1 not connected');
     const card = screen.getByTestId('details-card-mcp');
     expect(card).not.toHaveTextContent('none configured');
@@ -100,16 +102,16 @@ describe('MCP servers card', () => {
   });
 
   it('leaves the Dispatcher connections to its own card and keeps ordinary target connections', async () => {
-    useDispatcherStore.getState().setState({
+    await act(async () => { useDispatcherStore.getState().setState({
       ...DISPATCHER_OFF, agentId: 'work', chatAgentId: 'chat',
       config: { id: 'work', name: 'Rosie', color: 'indigo', createdAt: 'then' },
-    });
-    useMcpBindingStore.setState({ bindings: [
+    }); });
+    await act(async () => { useMcpBindingStore.setState({ bindings: [
       { agentId: 'a1', targetId: 'work', targetKind: 'agent', label: 'Dispatcher controller', targetName: 'Rosie' },
       { agentId: 'a1', targetId: 'chat', targetKind: 'agent', label: 'Rosie', targetName: 'Rosie' },
       { agentId: 'a1', targetId: 'a2', targetKind: 'agent', label: 'Agent', targetName: 'curious-tapir' },
-    ] });
-    render(<AgentDetails agent={agent} />);
+    ] }); });
+    await renderSettled(<AgentDetails agent={agent} />);
     await waitFor(() => expect(screen.getByTestId('details-mcp-wires')).toBeInTheDocument());
     expect(screen.queryByText('Connected to Rosie')).toBeNull();
     expect(screen.getByText('Connected to curious-tapir')).toBeInTheDocument();
@@ -117,7 +119,7 @@ describe('MCP servers card', () => {
   });
 
   it('shows a terminal agent\'s Clubhouse MCP connection and keeps configured servers apart', async () => {
-    render(<AgentDetails agent={agent} />);
+    await renderSettled(<AgentDetails agent={agent} />);
     await waitFor(() => expect(screen.getByTestId('details-card-mcp-summary')).toHaveTextContent('1 connected · 1 configured'));
     expect(screen.getAllByTestId('details-mcp-row')[0]).toHaveTextContent('ClubhouseConnected · 9 tools');
     expect(screen.getByTestId('details-mcp-configured')).toHaveTextContent('githubConfigured');
@@ -126,7 +128,7 @@ describe('MCP servers card', () => {
 
   it('doesn\'t count a handshake from before the agent started', async () => {
     window.clubhouse.mcpBinding.getAgentConnection = vi.fn(async () => ({ connectedAt: SPAWNED - 1, toolCount: 9 }));
-    render(<AgentDetails agent={{ ...agent, mcpIds: [] }} />);
+    await renderSettled(<AgentDetails agent={{ ...agent, mcpIds: [] }} />);
     await waitFor(() => expect(window.clubhouse.mcpBinding.getAgentConnection).toHaveBeenCalled());
     expect(screen.getByTestId('details-card-mcp-summary')).toHaveTextContent('none');
     expect(screen.getByTestId('details-card-mcp')).toHaveTextContent('isn’t connected to any MCP servers');
@@ -135,7 +137,7 @@ describe('MCP servers card', () => {
   it('updates an open terminal card after a delayed handshake and later tool discovery (#2163)', async () => {
     const getConnection = vi.fn<() => Promise<AgentMcpConnection | null>>().mockResolvedValue(null);
     window.clubhouse.mcpBinding.getAgentConnection = getConnection;
-    render(<AgentDetails agent={{ ...agent, orchestrator: 'copilot-cli', mcpIds: [] }} />);
+    await renderSettled(<AgentDetails agent={{ ...agent, orchestrator: 'copilot-cli', mcpIds: [] }} />);
     await act(async () => {});
     expect(screen.getByTestId('details-card-mcp-summary')).toHaveTextContent('none');
 
@@ -164,7 +166,7 @@ describe('MCP servers card', () => {
     const connected = { connectedAt: SPAWNED + 4_000, toolCount: 9 };
     window.clubhouse.mcpBinding.getAgentConnection = vi.fn()
       .mockReturnValueOnce(pending).mockResolvedValue(connected);
-    const { result } = renderHook(() => useClubhouseMcpConnection(agent, SPAWNED, 'unchanged'));
+    const { result } = await renderHookSettled(() => useClubhouseMcpConnection(agent, SPAWNED, 'unchanged'));
     await act(async () => {});
     notifyConnection();
     await waitFor(() => expect(result.current).toEqual(connected));
@@ -176,13 +178,13 @@ describe('MCP servers card', () => {
   });
 
   it('clears the old run on respawn, rejects old handshakes, and unsubscribes on stop and unmount', async () => {
-    const { result, rerender, unmount } = renderHook(
+    const { result, rerender, unmount } = await renderHookSettled(
       ({ currentAgent, spawnedAt }) => useClubhouseMcpConnection(currentAgent, spawnedAt, 'unchanged'),
       { initialProps: { currentAgent: agent, spawnedAt: SPAWNED } },
     );
     await waitFor(() => expect(result.current?.toolCount).toBe(9));
     expect(connectionListeners.size).toBe(1);
-    rerender({ currentAgent: agent, spawnedAt: SPAWNED + 10_000 });
+    await act(async () => { rerender({ currentAgent: agent, spawnedAt: SPAWNED + 10_000 }); });
     await act(async () => {});
     expect(result.current).toBeNull();
     notifyConnection();
@@ -190,9 +192,9 @@ describe('MCP servers card', () => {
     expect(result.current).toBeNull();
     expect(connectionListeners.size).toBe(1);
 
-    rerender({ currentAgent: { ...agent, status: 'sleeping' }, spawnedAt: SPAWNED + 10_000 });
+    await act(async () => { rerender({ currentAgent: { ...agent, status: 'sleeping' }, spawnedAt: SPAWNED + 10_000 }); });
     expect(connectionListeners.size).toBe(0);
-    rerender({ currentAgent: agent, spawnedAt: SPAWNED });
+    await act(async () => { rerender({ currentAgent: agent, spawnedAt: SPAWNED }); });
     await waitFor(() => expect(result.current?.toolCount).toBe(9));
     unmount();
     expect(connectionListeners.size).toBe(0);
@@ -203,12 +205,12 @@ describe('MCP servers card', () => {
     window.clubhouse.mcpBinding.getAgentConnection = vi.fn()
       .mockReturnValueOnce(new Promise<AgentMcpConnection | null>((res) => { resolve = res; }))
       .mockResolvedValue(null);
-    const { result, rerender } = renderHook(
+    const { result, rerender } = await renderHookSettled(
       (currentAgent) => useClubhouseMcpConnection(currentAgent, SPAWNED, 'unchanged'),
       { initialProps: agent },
     );
     await act(async () => {});
-    rerender({ ...agent, id: 'other' });
+    await act(async () => { rerender({ ...agent, id: 'other' }); });
     await act(async () => { resolve({ connectedAt: SPAWNED + 5, toolCount: 9 }); });
     expect(result.current).toBeNull();
     expect(connectionListeners.size).toBe(1);
@@ -216,7 +218,7 @@ describe('MCP servers card', () => {
 
   it('lists no connection when the Clubhouse MCP is off and its handler is missing', async () => {
     window.clubhouse.mcpBinding.getAgentConnection = vi.fn(async () => { throw new Error('No handler registered'); });
-    render(<AgentDetails agent={agent} />);
+    await renderSettled(<AgentDetails agent={agent} />);
     await waitFor(() => expect(window.clubhouse.mcpBinding.getAgentConnection).toHaveBeenCalled());
     expect(screen.getByTestId('details-card-mcp-summary')).toHaveTextContent('1 configured');
   });
@@ -231,9 +233,9 @@ describe('Session context window', () => {
 
   it('is left out until reported, then appears inside Session through the old focus target', async () => {
     const chat = { ...createChatViewState('a1'), capabilities: { ...MINIMAL_CHAT_CAPABILITIES, usage: 'tokens' as const } };
-    const { rerender } = render(<AgentDetails agent={agent} chat={chat} />);
+    const { rerender } = await renderSettled(<AgentDetails agent={agent} chat={chat} />);
     expect(screen.queryByTestId('details-card-context')).not.toBeInTheDocument();
-    rerender(<AgentDetails agent={agent} chat={{ ...chat, usage: { ...chat.usage, context: { used: 62_000, size: 100_000 } } }} />);
+    await act(async () => { rerender(<AgentDetails agent={agent} chat={{ ...chat, usage: { ...chat.usage, context: { used: 62_000, size: 100_000 } } }} />); });
     await act(async () => useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'context' }));
     expect(screen.getByTestId('details-card-session')).toHaveAttribute('data-open', 'true');
     expect(screen.getByTestId('details-session-context')).toHaveTextContent('62% of 100k');
@@ -246,14 +248,27 @@ describe('Session context window', () => {
       capabilities: { ...MINIMAL_CHAT_CAPABILITIES, usage: 'tokens' as const },
       usage: { ...createChatViewState('a1').usage, context: { used: 25_000, size: 100_000, window: 'input' as const } },
     };
-    const { rerender } = render(<AgentDetails agent={agent} chat={chat} />);
+    const { rerender } = await renderSettled(<AgentDetails agent={agent} chat={chat} />);
     await act(async () => useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'context' }));
     expect(screen.getByTestId('details-session-context')).toHaveTextContent('25% of 100k input');
     expect(screen.getByTestId('details-session-context')).toHaveTextContent('after its output reserve');
-    rerender(<AgentDetails agent={agent} chat={{ ...chat, capabilities: MINIMAL_CHAT_CAPABILITIES }} />);
+    await act(async () => { rerender(<AgentDetails agent={agent} chat={{ ...chat, capabilities: MINIMAL_CHAT_CAPABILITIES }} />); });
     expect(screen.queryByTestId('details-session-context')).not.toBeInTheDocument();
-    rerender(<AgentDetails agent={{ ...agent, status: 'sleeping' }} chat={chat} />);
+    await act(async () => { rerender(<AgentDetails agent={{ ...agent, status: 'sleeping' }} chat={chat} />); });
     expect(screen.getByTestId('details-card-session')).toHaveAccessibleName('Last session');
     expect(screen.queryByTestId('details-session-context')).not.toBeInTheDocument();
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
+
+async function renderHookSettled<Result, Props>(...args: Parameters<typeof renderHook<Result, Props>>) {
+  let view!: ReturnType<typeof renderHook<Result, Props>>;
+  await act(async () => { view = renderHook(...args); });
+  return view;
+}

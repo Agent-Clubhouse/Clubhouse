@@ -2,7 +2,7 @@
  * The theme picker with the real 48 built-ins plus plugin themes (#2754),
  * and a larger set, so the design isn't tuned to one count.
  */
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DisplaySettingsView } from './DisplaySettingsView';
@@ -23,9 +23,9 @@ function addPluginTheme(pluginId: string, id: string, name: string, type: 'dark'
   return theme.id;
 }
 
-function show(ids: ThemeId[], current: ThemeId = 'catppuccin-mocha') {
+async function show(ids: ThemeId[], current: ThemeId = 'catppuccin-mocha') {
   useThemeStore.setState({ themeId: current, availableThemeIds: ids, setTheme, experimentalGradients: true });
-  return render(<DisplaySettingsView />);
+  return await renderSettled(<DisplaySettingsView />);
 }
 
 const cards = () => screen.getAllByRole('button', { pressed: false }).concat(screen.queryAllByRole('button', { pressed: true }))
@@ -53,12 +53,14 @@ describe('theme picker with 48 built-ins and plugin themes (#2754)', () => {
   });
 
   afterEach(() => {
+
+    cleanup();
     for (const id of registered.splice(0)) unregisterTheme(id);
     usePluginStore.setState({ plugins: {} });
   });
 
-  it('shows every built-in and plugin theme, grouped by where it comes from', () => {
-    show([...builtinIds, ...pluginIds]);
+  it('shows every built-in and plugin theme, grouped by where it comes from', async () => {
+    await show([...builtinIds, ...pluginIds]);
     expect(cards()).toHaveLength(53);
     const headings = within(screen.getByTestId('theme-picker')).getAllByRole('heading', { level: 4 }).map((h) => h.textContent);
     expect(headings).toEqual(['Clubhouse', 'Gradients', 'Fall', 'Winter', 'Spring', 'Summer', 'Ocean', 'Tech Modern', 'Neon', 'Acme Themes', 'Beta Colors']);
@@ -68,19 +70,19 @@ describe('theme picker with 48 built-ins and plugin themes (#2754)', () => {
     expect(within(winter).getAllByRole('button').map((b) => b.textContent)).toEqual(['Frost', 'Evergreen', 'Northern Lights', 'Snowfall', 'Polar Night']);
   });
 
-  it('finds a theme by name, collection or plugin, and says what is current', () => {
-    show([...builtinIds, ...pluginIds], 'frost');
+  it('finds a theme by name, collection or plugin, and says what is current', async () => {
+    await show([...builtinIds, ...pluginIds], 'frost');
     expect(screen.getByTestId('current-theme')).toHaveTextContent('Using Frost, from Winter.');
-    fireEvent.change(search(), { target: { value: 'acme' } });
+    await act(async () => { fireEvent.change(search(), { target: { value: 'acme' } }); });
     expect(cards().map((c) => c.textContent)).toEqual(['Dusk', 'Dawn', 'Ember']);
     expect(screen.getByRole('status')).toHaveTextContent('3 themes');
-    fireEvent.change(search(), { target: { value: 'polar' } });
+    await act(async () => { fireEvent.change(search(), { target: { value: 'polar' } }); });
     expect(cards().map((c) => c.textContent)).toEqual(['Polar Night']);
   });
 
-  it('filters to light or dark themes', () => {
-    show([...builtinIds, ...pluginIds]);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Show' }), { target: { value: 'light' } });
+  it('filters to light or dark themes', async () => {
+    await show([...builtinIds, ...pluginIds]);
+    await act(async () => { fireEvent.change(screen.getByRole('combobox', { name: 'Show' }), { target: { value: 'light' } }); });
     const shown = cards().map((c) => c.dataset.testid!.replace('theme-card-', ''));
     expect(shown.length).toBeGreaterThan(0);
     for (const id of shown) {
@@ -91,24 +93,24 @@ describe('theme picker with 48 built-ins and plugin themes (#2754)', () => {
     expect(shown).not.toContain('plugin:beta-pack:slate');
   });
 
-  it('keeps the current theme findable when the search hides it, and clears back to everything', () => {
-    show([...builtinIds, ...pluginIds], 'nord');
-    fireEvent.change(search(), { target: { value: 'frost' } });
+  it('keeps the current theme findable when the search hides it, and clears back to everything', async () => {
+    await show([...builtinIds, ...pluginIds], 'nord');
+    await act(async () => { fireEvent.change(search(), { target: { value: 'frost' } }); });
     expect(screen.getByTestId('current-theme')).toHaveTextContent("It's hidden by the search or filter.");
-    fireEvent.click(screen.getByRole('button', { name: 'Show all themes' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Show all themes' })); });
     expect(search()).toHaveValue('');
     expect(search()).toHaveFocus();
     expect(cards()).toHaveLength(53);
     expect(screen.getByTestId('theme-card-nord')).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('says when nothing matches, and clears search and filter together', () => {
-    show([...builtinIds, ...pluginIds]);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Show' }), { target: { value: 'light' } });
-    fireEvent.change(search(), { target: { value: 'synthwave' } });
+  it('says when nothing matches, and clears search and filter together', async () => {
+    await show([...builtinIds, ...pluginIds]);
+    await act(async () => { fireEvent.change(screen.getByRole('combobox', { name: 'Show' }), { target: { value: 'light' } }); });
+    await act(async () => { fireEvent.change(search(), { target: { value: 'synthwave' } }); });
     expect(screen.getByTestId('theme-picker-empty')).toHaveTextContent('No themes match "synthwave" among light themes.');
     expect(screen.getByRole('status')).toHaveTextContent('No themes match');
-    fireEvent.click(screen.getByRole('button', { name: 'Clear search and filter' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear search and filter' })); });
     expect(search()).toHaveFocus();
     expect(screen.getByRole('status')).toHaveTextContent('');
     expect(screen.getByRole('combobox', { name: 'Show' })).toHaveValue('all');
@@ -117,7 +119,7 @@ describe('theme picker with 48 built-ins and plugin themes (#2754)', () => {
 
   it('picks with the keyboard: search, then filter, then the cards in order', async () => {
     const user = userEvent.setup();
-    show([...builtinIds, ...pluginIds]);
+    await show([...builtinIds, ...pluginIds]);
     await user.click(search());
     await user.keyboard('maple');
     await user.tab();
@@ -131,26 +133,33 @@ describe('theme picker with 48 built-ins and plugin themes (#2754)', () => {
     expect(setTheme).toHaveBeenCalledWith('maple');
   });
 
-  it('says when the saved theme is not installed, and marks the theme that is showing', () => {
-    useThemeStore.setState({ theme: BUILTIN_THEMES['catppuccin-mocha'] });
-    show([...builtinIds, ...pluginIds], 'plugin:gone-pack:old');
+  it('says when the saved theme is not installed, and marks the theme that is showing', async () => {
+    await act(async () => { useThemeStore.setState({ theme: BUILTIN_THEMES['catppuccin-mocha'] }); });
+    await show([...builtinIds, ...pluginIds], 'plugin:gone-pack:old');
     expect(screen.getByTestId('current-theme')).toHaveTextContent("Your saved theme isn't installed, so Catppuccin Mocha is showing. Pick a theme below.");
     expect(screen.getByTestId('theme-card-catppuccin-mocha')).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('keeps the selection it is given when filters change', () => {
-    show([...builtinIds, ...pluginIds], 'electric');
-    fireEvent.change(screen.getByRole('combobox', { name: 'Show' }), { target: { value: 'dark' } });
+  it('keeps the selection it is given when filters change', async () => {
+    await show([...builtinIds, ...pluginIds], 'electric');
+    await act(async () => { fireEvent.change(screen.getByRole('combobox', { name: 'Show' }), { target: { value: 'dark' } }); });
     expect(screen.getByTestId('theme-card-electric')).toHaveAttribute('aria-pressed', 'true');
     expect(setTheme).not.toHaveBeenCalled();
   });
 
-  it('handles a larger set the same way (64 themes)', () => {
+  it('handles a larger set the same way (64 themes)', async () => {
     const extra: ThemeId[] = [];
     for (let i = 0; i < 11; i++) extra.push(addPluginTheme('beta-pack', `extra-${i}`, `Extra ${i}`, i % 2 ? 'light' : 'dark'));
-    show([...builtinIds, ...pluginIds, ...extra]);
+    await show([...builtinIds, ...pluginIds, ...extra]);
     expect(cards()).toHaveLength(64);
     act(() => { fireEvent.change(search(), { target: { value: 'extra 1' } }); });
     expect(cards().map((c) => c.textContent)).toEqual(['Extra 1', 'Extra 10']);
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
