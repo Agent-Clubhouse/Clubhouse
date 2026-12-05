@@ -233,12 +233,11 @@ describe('opted-in legacy ACP models', () => {
 
   it('refuses unexpected client operations during readback without a tool effect or an automatic approval', async () => {
     let requested!: ReturnType<ScriptedAcpAgent['requestPermission']>;
-    let agent!: ScriptedAcpAgent;
     const opened = await open({ loadResponse: (response) => {
       requested = agent.requestPermission('session-1', { toolCallId: 'not-run', title: 'Inert operation' });
       return response;
     } });
-    agent = opened.agent;
+    const agent: ScriptedAcpAgent = opened.agent;
     await opened.session.setModel('legacy-b');
     expect(await requested.response).toMatchObject({ error: { code: -32600 } });
     expect(agent.answers).toBe(0);
