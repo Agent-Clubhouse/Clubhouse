@@ -21,7 +21,9 @@ const agent: Agent = {
 };
 
 const terminal = <div data-testid="fake-terminal">terminal</div>;
-const api = window.clubhouse;
+let api = window.clubhouse;
+// The renderer setup installs a fresh bridge before each test; follow it.
+beforeEach(() => { api = window.clubhouse; });
 
 function setFlag(on: boolean, eligible = true) {
   api.app.getExperimentalSettings = vi.fn(async () => ({ chat: on })) as typeof api.app.getExperimentalSettings;

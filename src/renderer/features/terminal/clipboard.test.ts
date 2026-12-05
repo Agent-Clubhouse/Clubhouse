@@ -8,13 +8,16 @@ const mockReadClipboardText = vi.fn<() => Promise<string>>(async () => '');
 const mockReadClipboardImage = vi.fn<() => Promise<{ base64: string; mimeType: string } | null>>(async () => null);
 
 // Override the default setup-renderer stub with a getter so tests can swap platform
-Object.defineProperty(window, 'clubhouse', {
-  configurable: true,
-  get: () => ({
-    platform: mockPlatform,
-    pty: { write: vi.fn(), resize: vi.fn(), getBuffer: vi.fn(async () => ''), onData: () => vi.fn(), onExit: () => vi.fn() },
-    app: { readClipboardText: mockReadClipboardText, readClipboardImage: mockReadClipboardImage },
-  }),
+// Installed per test: the renderer setup replaces the bridge before each one.
+beforeEach(() => {
+  Object.defineProperty(window, 'clubhouse', {
+    configurable: true,
+    get: () => ({
+      platform: mockPlatform,
+      pty: { write: vi.fn(), resize: vi.fn(), getBuffer: vi.fn(async () => ''), onData: () => vi.fn(), onExit: () => vi.fn() },
+      app: { readClipboardText: mockReadClipboardText, readClipboardImage: mockReadClipboardImage },
+    }),
+  });
 });
 
 // navigator.clipboard is not available in jsdom — stub it

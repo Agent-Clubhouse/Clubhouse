@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { vi } from 'vitest';
+import { beforeEach, vi } from 'vitest';
 import { createBridgeMock } from './bridge-mock';
 
 // jsdom has no layout engine. ProseMirror's selection scrolling can measure
@@ -37,3 +37,7 @@ if (typeof Element.prototype.scrollIntoView !== 'function') {
 // The preload bridge stand-in. test/bridge-mock.ts is type-checked against the real bridge
 // (tsconfig.test-setup.json), so drift fails `npm run typecheck`.
 vi.stubGlobal('clubhouse', createBridgeMock());
+// A fresh stand-in for every test, so an assignment one test makes doesn't leak into the next.
+beforeEach(() => {
+  vi.stubGlobal('clubhouse', createBridgeMock());
+});
