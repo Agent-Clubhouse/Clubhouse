@@ -295,7 +295,7 @@ Since 2026-11-16, desktop macOS jobs in Validate are **paused** to free the shar
 
 - No Validate run starts a macOS job: not on PRs, pushes to `main`, the daily schedule or `full-ci`. The `macOS unit` and `macOS build + E2E smoke` jobs show as **skipped**, never as passed, and the run summary says macOS was paused. Linux and Windows checks are unchanged.
 - Coverage gap: macOS-only behaviour (window chrome, Cmd shortcuts, the macOS node-pty spawn helper, macOS packaging) isn't checked per PR or per merge.
-- One-off macOS check: Actions > Validate > Run workflow on `main` with **Run macOS jobs** checked, or `gh workflow run Validate --ref main -f macos=true`. That runs the complete matrix, macOS included, for the chosen ref.
+- One-off macOS check: Actions > Validate > Run workflow on `main` with **Run macOS jobs** checked, or `gh workflow run Validate --ref main -f macos=true`. That runs the complete matrix, macOS included, for the chosen ref, plus the macOS build + E2E smoke, the only job that launches the packaged macOS app (terminal included).
 - To resume: set `MACOS_PAUSED: 'false'` in `.github/workflows/validate.yml` and run one manual macOS check on `main` to catch anything that landed while paused.
 
 `release.yml` and `stable-candidate.yml` are unaffected; they're dispatched by hand for releases.

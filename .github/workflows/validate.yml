@@ -145,7 +145,11 @@ jobs:
             MACOS_ON=false
             echo "macOS jobs are paused for this run: they are skipped, not passed. Run Validate manually with 'Run macOS jobs' for a macOS check (docs/ci.md)." >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ "$EVENT" = "workflow_dispatch" ] || [ "$FULL_CI" = "true" ]; then
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$MACOS_INPUT" = "true" ]; then
+            # Manual macOS check: the complete matrix, plus the packaged macOS
+            # build + E2E smoke, the only job that launches the packaged app.
+            out complete=true full=true e2e=true macos_build=true
+          elif [ "$EVENT" = "workflow_dispatch" ] || [ "$FULL_CI" = "true" ]; then
             out complete=true full=true e2e=true macos_build=false
           elif [ "$EVENT" = "schedule" ]; then
             # Daily: everything on Linux/Windows, both macOS jobs (catches
@@ -863,7 +867,7 @@ jobs:
   # and the terminal's node-pty spawn helper.
   macos-build:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.macos_build == 'true' && needs.changes.outputs.complete != 'true' && needs.changes.outputs.macos == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.macos_build == 'true' && (needs.changes.outputs.complete != 'true' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.macos == 'true' }}
     name: macOS build + E2E smoke
     runs-on: macos-latest
     timeout-minutes: 30
