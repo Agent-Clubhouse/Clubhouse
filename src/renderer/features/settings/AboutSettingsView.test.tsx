@@ -16,15 +16,18 @@ const mockGetCliStatus = vi.fn().mockResolvedValue({ supported: false, installed
 const mockInstallCli = vi.fn();
 const mockUninstallCli = vi.fn();
 
-(window as any).clubhouse = {
-  app: {
-    getVersion: mockGetVersion,
-    getArchInfo: mockGetArchInfo,
-    getCliInstallStatus: mockGetCliStatus,
-    installCli: mockInstallCli,
-    uninstallCli: mockUninstallCli,
-  },
-};
+// Installed per test: the renderer setup replaces the bridge before each one.
+beforeEach(() => {
+  (window as any).clubhouse = {
+    app: {
+      getVersion: mockGetVersion,
+      getArchInfo: mockGetArchInfo,
+      getCliInstallStatus: mockGetCliStatus,
+      installCli: mockInstallCli,
+      uninstallCli: mockUninstallCli,
+    },
+  };
+});
 
 describe('AboutSettingsView', () => {
   beforeEach(() => {

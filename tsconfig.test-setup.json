@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "noImplicitAny": false
+  },
+  "include": [
+    "test/bridge-mock.ts",
+    "test/setup-renderer.ts",
+    "src/preload/index.ts"
+  ],
+  "exclude": []
+}

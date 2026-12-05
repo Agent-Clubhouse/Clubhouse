@@ -1,3 +1,4 @@
+import { classifyQuota } from '../../shared/helper-routing';
 import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
 import { preparePressure } from './helper-burn-pressure';
 import { AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
@@ -11,7 +12,7 @@ import type { PressureDecision } from '../../shared/helper-burn-pressure';
  * Presets are checked against the CLI's own list when written and again when
  * used. A saved value is never rewritten: one no longer offered shows as stale,
  * the built-in is used if it's valid and says so, and otherwise the start is
- * refused. Nothing falls back to the CLI's default model.
+ * refused. Only Antigravity deliberately maps to its CLI default.
  */
 
 import { createHash, randomUUID } from 'crypto';
@@ -91,7 +92,7 @@ const CLI_DEFAULT_MODEL = 'default';
  * `default`, and Copilot's own `auto`, where Copilot picks (#3085).
  */
 function leavesModelToCli(provider: string, model: string): boolean {
-  return model === CLI_DEFAULT_MODEL || (provider === 'copilot-cli' && model === 'auto');
+  return (model === CLI_DEFAULT_MODEL && provider !== 'antigravity-cli') || (provider === 'copilot-cli' && model === 'auto');
 }
 
 interface CellCheck {
@@ -103,7 +104,7 @@ interface CellCheck {
 
 /** Check a model and effort against the CLI's list. Never throws. */
 async function checkCell(provider: string, cell: PresetCell): Promise<CellCheck> {
-  // A difficulty must not run on whatever the CLI happens to default to.
+  // Antigravity's shipped mapping deliberately follows its CLI default (#4629).
   if (leavesModelToCli(provider, cell.model)) {
     return { state: 'stale', staleReason: 'model_unavailable', message: 'A preset has to name a model, not leave it to the CLI.' };
   }
@@ -281,6 +282,8 @@ export interface StartPlanRequest {
   effort?: string;
   difficulty?: string;
   taskProfile?: HelperTaskProfile;
+  /** Unattended Actions must use a provider that supports headless starts. */
+  requireHeadless?: boolean;
   /** The CLI the helper gets when nothing else names one. */
   orchestratorCli?: string;
   /** The project the helper is created in: Auto checks its CLIs there. */
@@ -450,9 +453,22 @@ function autoAllowed(provider: string): boolean | undefined {
  * quota read can take a CLI handshake. The choice waits for the lock, so a burst
  * of starts sees each other's.
  */
+/** Auto uses only Antigravity's weekly allowance. A readable usage reply proves the CLI's signed-in session. */
+export function antigravityAutoQuota(provider: string, quota: QuotaView, now = Date.now()): QuotaView {
+  if (provider !== 'antigravity-cli' || quota.state === 'unknown') return quota;
+  const weekly = (quota.buckets ?? []).filter((b) => b.window === 'weekly');
+  return { ...classifyQuota(weekly.map((b) => ({ name: 'week',
+    ...(b.usedPercent !== null && { usedPercent: b.usedPercent }),
+    ...(b.resetsAt && { resetsAt: Date.parse(b.resetsAt) }),
+    asOf: quota.asOf ? Date.parse(quota.asOf) : NaN,
+  })).sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0) || (b.resetsAt ?? 0) - (a.resetsAt ?? 0)), now), source: quota.source, ...(quota.buckets && { buckets: quota.buckets }) };
+}
+
 async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> {
   try {
-    await orchestrationSettings.ensurePresetCellGenerations();
+    await orchestrationSettings.ensurePresetCellGenerations({
+      antigravityEnabled: !!getProvider('antigravity-cli') && (getOrchestratorSettings().enabled ?? []).includes('antigravity-cli'),
+    });
   } catch (err) {
     // telemetry-exempt: missing metadata leaves shadow calibration cold, not routing unavailable.
     appLog('core:mcp', 'warn', 'Could not initialize helper calibration generations', { meta: { error: errorType(err) } });
@@ -465,17 +481,18 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     if (!isAutoCandidateProvider(other.id) && (enabled.length === 0 || enabled.includes(other.id))) skipped[other.id] = 'auto_not_supported';
   }
   const options: AutoOption[] = [];
-  await Promise.all(AUTO_CANDIDATE_PROVIDERS.map(async (provider) => {
+  await Promise.all(AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p)).map(async (provider) => {
     if (enabled.length > 0 && !enabled.includes(provider)) { skipped[provider] = 'cli_disabled'; return; }
     const policySkip = autoPolicySkip(provider, autoAllowed(provider));
     if (policySkip) { skipped[provider] = policySkip; return; }
-    if (!(await providerUsable(provider))) { skipped[provider] = 'cli_unavailable'; return; }
+    if (!(await providerUsable(provider)) || request.requireHeadless && !getProvider(provider)?.getCapabilities().headless) { skipped[provider] = 'cli_unavailable'; return; }
     if (await isProviderCoolingDown(provider)) { skipped[provider] = 'cooling_down'; return; }
     const configuredCell = { ...(orchestrationSettings.getPresets()[provider]?.[difficulty] ?? BUILTIN_PRESETS[provider][difficulty]) };
     const configuredGeneration = orchestrationSettings.getPresetCellGeneration(provider, difficulty);
     const { resolved } = await resolveCell(provider, difficulty);
     if (!resolved) { skipped[provider] = 'no_valid_mapping'; return; }
-    const quota = await readProviderQuota(provider, { model: resolved.cell.model });
+    const quota = antigravityAutoQuota(provider, await readProviderQuota(provider, { model: resolved.cell.model }));
+    if (provider === 'antigravity-cli' && (quota.state === 'unknown' || !quota.weekly)) { skipped[provider] = 'quota_incomplete'; return; }
     options.push({ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) });
   }));
   // A stable order for what's shown. The choice doesn't depend on it.
@@ -702,7 +719,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   // Reads happened outside the lock. Recheck mutable eligibility and cached evidence synchronously with load and reservations.
   const options = pending.options.map((option) => ({
     ...option,
-    quota: peekProviderQuota(option.provider, { model: option.cell.cell.model, now }),
+    quota: antigravityAutoQuota(option.provider, peekProviderQuota(option.provider, { model: option.cell.cell.model, now }), now),
   }));
   const eligible = options.filter((option) => {
     const currentGeneration = orchestrationSettings.getPresetCellGeneration(option.provider, difficulty);
@@ -710,6 +727,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     const policySkip = cliDisabled ? undefined : autoPolicySkip(option.provider, autoAllowed(option.provider));
     if (cliDisabled) skipped[option.provider] = 'cli_disabled';
     else if (policySkip) skipped[option.provider] = policySkip;
+    else if (option.provider === 'antigravity-cli' && (option.quota.state === 'unknown' || !option.quota.weekly)) skipped[option.provider] = 'quota_incomplete';
     else if (isProviderCoolingDownNow(option.provider, now)) skipped[option.provider] = 'cooling_down';
     else if (!sameCell(option.configuredCell, orchestrationSettings.getPresets()[option.provider]?.[difficulty] ?? BUILTIN_PRESETS[option.provider][difficulty])
       || (option.configuredGeneration !== undefined && currentGeneration !== undefined
@@ -781,7 +799,8 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     ok: true,
     plan: {
       provider: decision.provider,
-      model: cell.cell.model,
+      // The CLI default is a routing sentinel, never an ACP model id.
+      ...(decision.provider !== 'antigravity-cli' || cell.cell.model !== 'default' ? { model: cell.cell.model } : {}),
       ...(effort && { effort }),
       routing,
       decision: autoDecisionRecord({ decisionId, now, difficulty, orchestratorCli, options, skipped, load, decision, routing, pressure: pressures.get(chosen.provider), taskProfile }),
@@ -968,7 +987,7 @@ async function viewProvider(provider: PresetProvider, refresh: boolean): Promise
     autoCandidate: isAutoCandidateProvider(provider),
     enabled: enabledList.length === 0 || enabledList.includes(provider),
     available,
-    quota,
+    quota: antigravityAutoQuota(provider, quota),
     choices,
     cells: Object.fromEntries(AUTO_LEVELS.map((level, i) => [level, cells[i]])) as Record<AutoLevel, PresetCellView>,
   };
@@ -983,16 +1002,17 @@ async function viewProvider(provider: PresetProvider, refresh: boolean): Promise
  */
 export async function readHelperRouting(options: { projectPath?: string; autoContext?: Parameters<typeof readHelperAuto>[0]; refresh?: boolean } = {}): Promise<HelperRoutingSettings> {
   // Keys go in in PRESET_PROVIDERS order, not the order the reads finish, so the page's sections don't move (#3186).
-  const views = await Promise.all(PRESET_PROVIDERS.map((p) => viewProvider(p, options.refresh === true)));
+  const visibleProviders = PRESET_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p));
+  const views = await Promise.all(visibleProviders.map((p) => viewProvider(p, options.refresh === true)));
   const providers: Record<string, ProviderRoutingView> = {};
-  PRESET_PROVIDERS.forEach((p, i) => { providers[p] = views[i]; });
+  visibleProviders.forEach((p, i) => { providers[p] = views[i]; });
   for (const other of getAllProviders()) {
     if (!isPresetProvider(other.id)) {
       providers[other.id] = { autoEligible: false, reason: 'auto_not_supported', quota: await readProviderQuota(other.id), cells: null };
     }
   }
   if (!options.projectPath) {
-    const signature = JSON.stringify(PRESET_PROVIDERS.map((p) => {
+    const signature = JSON.stringify(visibleProviders.map((p) => {
       const view = providers[p];
       return view.autoEligible ? AUTO_LEVELS.map((level) => view.cells[level].state) : null;
     }));

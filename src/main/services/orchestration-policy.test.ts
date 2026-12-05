@@ -1120,7 +1120,7 @@ describe('checkHelperLimitFor', () => {
   it('counts the orchestrator\'s live helpers against its limit', async () => {
     setAgents(PROJECT, [
       await orchestrating('orch', { orchestration: { maxHelpers: 2 } }),
-      agent('h1', { parentAgentId: 'orch' }),
+      agent('h1', { parentAgentId: 'orch', orchestrator: 'antigravity-cli' }),
       agent('h2', { parentAgentId: 'orch' }),
       agent('gone', { parentAgentId: 'orch', disposedAt: '2026-10-18T00:00:00Z' }),
     ]);
@@ -1136,9 +1136,9 @@ describe('checkHelperLimitFor', () => {
       { id: 'p1b', name: 'app again', path: path.join(PROJECT, '.') },
       { id: 'p2', name: 'other', path: OTHER_PROJECT },
     ]);
-    setAgents(PROJECT, [await orchestrating('orch'), agent('h1', { parentAgentId: 'orch' })]);
+    setAgents(PROJECT, [await orchestrating('orch'), agent('h1', { parentAgentId: 'orch', orchestrator: 'antigravity-cli' })]);
     setAgents(path.join(PROJECT, '.'), agentsOf(PROJECT));
-    setAgents(OTHER_PROJECT, [agent('o2'), agent('x1', { parentAgentId: 'o2' }), agent('x2', { parentAgentId: 'o2' })]);
+    setAgents(OTHER_PROJECT, [agent('o2'), agent('x1', { parentAgentId: 'o2', orchestrator: 'antigravity-cli' }), agent('x2', { parentAgentId: 'o2' })]);
     live('orch');
     await syncOrchestrationGate(PROJECT, 'orch');
     expect(await checkHelperLimitFor(PROJECT, 'orch')).toMatchObject({ ok: true, totalHelperCount: 3, globalCap: 4 });
@@ -1148,7 +1148,7 @@ describe('checkHelperLimitFor', () => {
 
   it('skips a project it can\'t read', async () => {
     mocks.projectList.mockResolvedValue([{ id: 'p2', name: 'other', path: OTHER_PROJECT }]);
-    setAgents(PROJECT, [await orchestrating('orch'), agent('h1', { parentAgentId: 'orch' })]);
+    setAgents(PROJECT, [await orchestrating('orch'), agent('h1', { parentAgentId: 'orch', orchestrator: 'antigravity-cli' })]);
     live('orch');
     await syncOrchestrationGate(PROJECT, 'orch');
     vi.mocked(agentConfig.listDurable).mockImplementation(async (p: string) => {
@@ -1179,7 +1179,7 @@ describe('dispose_helper and turn-off share the orchestrator lock (#2229)', () =
   beforeEach(async () => {
     setAgents(PROJECT, [
       agent('orch', { orchestration: { orchestrate: true } }),
-      agent('h1', { parentAgentId: 'orch' }),
+      agent('h1', { parentAgentId: 'orch', orchestrator: 'antigravity-cli' }),
     ]);
     live('orch');
     await syncOrchestrationGate(PROJECT, 'orch');

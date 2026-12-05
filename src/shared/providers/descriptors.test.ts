@@ -30,20 +30,21 @@ describe('descriptors reproduce the former lists exactly', () => {
   });
 
   it('helper routing lists and built-in presets (helper-routing.ts)', () => {
-    expect(PRESET_PROVIDERS).toEqual(['claude-code', 'codex-cli', 'copilot-cli']);
-    expect(AUTO_CANDIDATE_PROVIDERS).toEqual(['claude-code', 'codex-cli', 'copilot-cli']);
+    expect(PRESET_PROVIDERS).toEqual(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']);
+    expect(AUTO_CANDIDATE_PROVIDERS).toEqual(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']);
     expect(BUILTIN_PRESETS).toEqual({
       'claude-code': { easy: { model: 'haiku', effort: 'low' }, medium: { model: 'sonnet', effort: 'medium' }, hard: { model: 'opus', effort: 'high' } },
       'codex-cli': { easy: { model: 'gpt-6-luna', effort: 'low' }, medium: { model: 'gpt-6.1-terra', effort: 'medium' }, hard: { model: 'gpt-6.1-sol', effort: 'high' } },
       'copilot-cli': { easy: { model: 'claude-haiku-5.5', effort: 'low' }, medium: { model: 'claude-sonnet-5.5', effort: 'medium' }, hard: { model: 'claude-opus-5.5', effort: 'high' } },
+      'antigravity-cli': { easy: { model: 'default', effort: null }, medium: { model: 'default', effort: null }, hard: { model: 'default', effort: null } },
     });
     // mobile-helper-routing.ts lastResortCandidates: ['copilot-cli'].
     expect(AUTO_CANDIDATE_PROVIDERS.filter(isLastResortProvider)).toEqual(['copilot-cli']);
   });
 
   it('Auto budget reserves (helper-auto-budget.ts)', () => {
-    expect(AUTO_RESERVE_PROVIDERS).toEqual(['claude-code', 'codex-cli']);
-    expect(defaultAutoBudgetPolicy()).toEqual({ version: 1, enabled: true, reserves: { 'claude-code': 10, 'codex-cli': 10 } });
+    expect(AUTO_RESERVE_PROVIDERS).toEqual(['claude-code', 'codex-cli', 'antigravity-cli']);
+    expect(defaultAutoBudgetPolicy()).toEqual({ version: 1, enabled: true, reserves: { 'claude-code': 10, 'codex-cli': 10, 'antigravity-cli': 10 } });
   });
 
   it('handoff capacity keys (handoff-capacity.ts); the legacy three keep their wire order', () => {
@@ -127,18 +128,18 @@ describe('Antigravity descriptor', () => {
     expect(accessLevelsFor('antigravity-cli', 'chat')).toEqual(['plan', 'ask', 'auto_edit', 'full_access']);
   });
 
-  it('is opt-in for Auto with readable quota, and has no presets, so Auto never picks it (#3803)', () => {
-    expect(d.helperRouting.auto).toBe('opt_in');
+  it('joins Auto with CLI-default mappings and readable quota (#4629)', () => {
+    expect(d.helperRouting.auto).toBe('candidate');
     expect(d.helperRouting.quota).toBe('reader');
-    expect('presets' in d.helperRouting).toBe(false);
-    expect(AUTO_CANDIDATE_PROVIDERS).not.toContain('antigravity-cli');
-    expect(PRESET_PROVIDERS).not.toContain('antigravity-cli');
+    expect(d.helperRouting.presets.hard).toEqual({ model: 'default', effort: null });
+    expect(AUTO_CANDIDATE_PROVIDERS).toContain('antigravity-cli');
+    expect(PRESET_PROVIDERS).toContain('antigravity-cli');
   });
 
   it('has its reviewed telemetry value, and is capacity-tracked behind the capacity-providers feature', () => {
     expect(d.telemetryCode).toBe('antigravity-cli');
     expect(CAPACITY_PROVIDERS).toContain('antigravity-cli');
-    expect(AUTO_RESERVE_PROVIDERS).not.toContain('antigravity-cli');
+    expect(AUTO_RESERVE_PROVIDERS).toContain('antigravity-cli');
   });
 
   it('declares no session history, since the transcript format is undocumented', () => {
@@ -153,7 +154,7 @@ describe('Auto policy (#3803)', () => {
     // Copilot's copilotAuto reads as on unless saved off.
     ['copilot-cli', true, undefined],
     ['copilot-cli', false, 'auto_disabled'],
-    ['antigravity-cli', true, 'auto_not_supported'],
+    ['antigravity-cli', true, undefined],
   ] as const)('%s allowed=%s skips with %s', (id, allowed, skip) => {
     expect(autoPolicySkip(id, allowed)).toBe(skip);
   });

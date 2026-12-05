@@ -64,9 +64,7 @@ declared `quota: 'unknown'` has no reader at all and ranks `last_resort`,
 behind every other eligible tier. Today that is Copilot. Settings explains the
 ranking: "Its quota is unknown."
 
-Status: the generic policy and ranking are implemented. No provider uses
-`opt_in` or `excluded` yet. The Antigravity entry and its starting Auto value
-(proposed `opt_in`) are deferred to the provider integration (#3789, #3803).
+Antigravity is a candidate only when enabled, available and its weekly usage is readable. Its shipped mappings use the CLI default model, without a retiring model slug. Unknown Antigravity usage is ineligible, including when rechecked under the start lock. Its weekly reset and reserve use the same policy as the other quota readers. Existing saved presets, provider rules and reserve settings are preserved; older reserve policies omit Antigravity and use its shipped reserve in memory. The Dispatcher still excludes Antigravity.
 
 ## Adding a provider
 

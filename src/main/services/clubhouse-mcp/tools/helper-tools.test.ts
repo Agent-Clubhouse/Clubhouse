@@ -139,7 +139,7 @@ vi.mock('../../helper-index', () => ({
 const projects: Array<{ id: string; name: string; path: string; displayName?: string }> = [];
 const gitDirs = new Map<string, string | null>();
 vi.mock('../../project-store', () => ({ list: async () => [...projects] }));
-vi.mock('../../orchestrator-settings', () => ({ getSettings: () => ({ enabled: ['claude-code', 'codex-cli', 'copilot-cli'] }) }));
+vi.mock('../../orchestrator-settings', () => ({ getSettings: () => ({ enabled: ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'] }) }));
 const mockContextCheck = vi.fn();
 vi.mock('../../context-window', () => ({ contextWindowCheck: (...args: unknown[]) => mockContextCheck(...args) }));
 
@@ -214,15 +214,16 @@ vi.mock('../../orchestration-policy', () => ({
 
 /** Model lists per provider id (#2569); a provider without one can't list models. */
 const modelLists = new Map<string, ModelList>();
+let agyQuota: unknown = null;
 /** Claude Code's real alias rules, loaded in beforeAll. */
 let claudeAcceptsModel: (model: string, list: ModelList) => boolean;
 vi.mock('../../../orchestrators', () => ({
-  getProvider: (id: string) => (['claude-code', 'codex-cli', 'copilot-cli'].includes(id)
+  getProvider: (id: string) => (['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].includes(id)
     ? {
       id,
       getCapabilities: () => ({}),
       checkAvailability: async () => ({ available: true }),
-      ...(id !== 'copilot-cli' && { readPlanQuota: async () => null }),
+      ...(id !== 'copilot-cli' && { readPlanQuota: async () => id === 'antigravity-cli' ? agyQuota : null }),
       ...(modelLists.has(id) && { listModels: async () => modelLists.get(id) }),
       ...(id === 'claude-code' && { acceptsModel: (m: string, l: ModelList) => claudeAcceptsModel(m, l) }),
     }
@@ -271,6 +272,7 @@ import { CLUBHOUSE_MCP_PART_ID } from '../../../../shared/managed-agents-types';
 
 /** The orchestrator's live launch access, the ceiling the policy mock ranks against. */
 let live: AgentLaunchAccess;
+const setLiveAccess = (value: AgentLaunchAccess) => { live = value; };
 
 const PROJECT = path.join(path.sep, 'tmp', 'project');
 /** Another registered project, in another repository (#2515). */
@@ -1172,6 +1174,30 @@ describe('start_helper cli "auto" (#2671)', () => {
     mockRecordReuse.mockClear();
   });
 
+  it('keeps Full access and its ceiling when Auto resolves to Antigravity', async () => {
+    const now = Date.now();
+    modelLists.set('antigravity-cli', live([['default', []]]));
+    agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 20, resetsAt: now + 86400_000, asOf: now }] };
+    const full = { freeAgentMode: true, permissionMode: 'skip-all' as const, level: 'bypass', ceiling: 'bypass', access: 'full_access', ceilingAccess: 'full_access', clamped: false };
+    mockResolveLaunch.mockResolvedValue(full);
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    // Simulate the human choosing Full access for the orchestrator.
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      const body = parse(await start({ access: 'full_access' }));
+      expect(body.routing).toMatchObject({ resolved: { provider: 'antigravity-cli' } });
+      expect(mockCheckLimit).toHaveBeenCalledWith(PROJECT, 'orch');
+      expect((await currentHelperLoad(PROJECT))['antigravity-cli']).toMatchObject({ live: 1 });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      expect(mockSpawnAgent).toHaveBeenLastCalledWith(expect.objectContaining({ orchestrator: 'antigravity-cli', access: 'full_access', permissionMode: 'skip-all', freeAgentMode: true }));
+      expect(mockResolveLaunch).toHaveBeenLastCalledWith(PROJECT, 'orch', { helperProvider: 'antigravity-cli' });
+      expect((await currentHelperLoad(PROJECT))['antigravity-cli']).toMatchObject({ live: 1 });
+      expect(mockStartDurableCreation.mock.calls.at(-1)?.[1]).toMatchObject({ access: 'full_access' });
+    } finally { agyQuota = null; }
+  });
+
   it('counts live quick agents from every project but not sleeping, stopping or ordinary agents', async () => {
     for (const id of ['quick_live', 'quick_sleeping', 'quick_stopping', 'ordinary']) {
       agentRegistry.register(id, { projectPath: FAR, orchestrator: 'claude-code', runtime: 'pty' });
@@ -1483,7 +1509,7 @@ describe('start_helper re-checks at spawn time', () => {
   });
 
   it('ranks a requested level for the helper CLI and reports the real level', async () => {
-    live = { freeAgentMode: true, permissionMode: 'skip-all' };
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
     controllableCreation();
     const result = parse(await callTool('orch', 'start_helper', { name: 'h', task: 't', cli: 'copilot-cli', access: 'auto' }));
     // Copilot has no auto: Free Agent Mode would be --yolo, so it starts standard.
@@ -1576,7 +1602,7 @@ describe('start_helper re-checks at spawn time', () => {
     expect(mockSpawnAgent.mock.calls[0][0]).toMatchObject({ freeAgentMode: false });
 
     running.delete('helper_h');
-    live = { freeAgentMode: true, permissionMode: 'skip-all' };
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
     await callTool('orch', 'wake_helper', { helper: 'h' });
     expect(mockSpawnAgent).toHaveBeenCalledTimes(2);
     expect(mockSpawnAgent.mock.calls[1][0]).toMatchObject({ freeAgentMode: false });

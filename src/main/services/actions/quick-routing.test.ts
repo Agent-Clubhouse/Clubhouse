@@ -90,7 +90,7 @@ describe('Action quick-agent routing', () => {
 
   it('uses helper Auto with medium difficulty and returns its receipt', async () => {
     expect(await startActionQuickAgent(request)).toMatchObject({ id: 'quick_1', routing });
-    expect(planHelperStart).toHaveBeenCalledWith({ cli: 'auto', difficulty: 'medium', projectPath: '/p1', auto: { effective: true } });
+    expect(planHelperStart).toHaveBeenCalledWith({ cli: 'auto', difficulty: 'medium', requireHeadless: true, projectPath: '/p1', auto: { effective: true } });
     expect(decideAutoPlan).toHaveBeenCalledWith({ routing }, { 'codex-cli': { live: 1, reserved: 0 } });
     expect(startQuickAgent).toHaveBeenCalledWith(expect.objectContaining({ orchestrator: 'codex-cli', model: 'gpt-5.3-codex', effort: 'high' }));
     expect(commitAutoDecision).toHaveBeenCalledWith('d1', 'quick_1');

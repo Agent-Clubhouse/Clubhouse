@@ -79,6 +79,7 @@ export const KNOWN_LOG_NAMESPACES: readonly string[] = [
   'telemetry:control',
   'ui:chat:switch',
   'ui:perf',
+  'ui:terminal:failure',
   'ui:terminal:render',
   'ui:terminal:scroll',
   'update:apply',

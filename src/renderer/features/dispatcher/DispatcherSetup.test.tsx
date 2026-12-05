@@ -40,8 +40,9 @@ function makeState(over: Partial<DispatcherState> = {}): DispatcherState {
 const chatAgent = (over: Partial<Agent> = {}): Agent =>
   ({ id: 'disp', projectId: DISPATCHER_PROJECT_ID, name: 'Dispatcher', kind: 'durable', status: 'sleeping', color: 'indigo', ...over }) as Agent;
 
-const d = window.clubhouse.dispatcher;
-const original = { ...d };
+let d = window.clubhouse.dispatcher;
+// The renderer setup installs a fresh bridge before each test; follow it.
+beforeEach(() => { d = window.clubhouse.dispatcher; });
 
 /** Every agent-facing call the renderer could make. Try it out must make none of them. */
 const AGENT_CALLS = ['spawnAgent', 'wakeAgent', 'killAgent', 'sendMessage', 'sendInput'] as const;
@@ -64,7 +65,6 @@ beforeEach(() => {
 afterEach(() => {
 
   cleanup();
-  Object.assign(d, original);
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
   useDispatcherStore.setState({ setupOpen: false });
 });

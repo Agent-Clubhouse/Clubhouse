@@ -15,20 +15,23 @@ const mockSaveClipboardSettings = vi.fn(async () => {});
 
 let mockPlatform = 'darwin';
 
-Object.defineProperty(window, 'clubhouse', {
-  configurable: true,
-  get: () => ({
-    platform: mockPlatform,
-    settings: {
-      get: mockSettingsGet,
-      save: mockSettingsSave,
-    },
-    app: {
-      getClipboardSettings: mockGetClipboardSettings,
-      saveClipboardSettings: mockSaveClipboardSettings,
-    },
-    pty: { write: vi.fn(), resize: vi.fn(), getBuffer: vi.fn(async () => ''), onData: () => vi.fn(), onExit: () => vi.fn() },
-  }),
+// Installed per test: the renderer setup replaces the bridge before each one.
+beforeEach(() => {
+  Object.defineProperty(window, 'clubhouse', {
+    configurable: true,
+    get: () => ({
+      platform: mockPlatform,
+      settings: {
+        get: mockSettingsGet,
+        save: mockSettingsSave,
+      },
+      app: {
+        getClipboardSettings: mockGetClipboardSettings,
+        saveClipboardSettings: mockSaveClipboardSettings,
+      },
+      pty: { write: vi.fn(), resize: vi.fn(), getBuffer: vi.fn(async () => ''), onData: () => vi.fn(), onExit: () => vi.fn() },
+    }),
+  });
 });
 
 describe('clipboardSettingsStore', () => {
