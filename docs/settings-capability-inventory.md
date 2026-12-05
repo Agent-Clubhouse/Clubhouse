@@ -123,8 +123,10 @@ The review covers `UpdateSettingsView`:
 
 Both preferences already have a paired-host read and a revisioned write
 through the `/api/v1/app/settings` catalog, which is unchanged. Neither is in
-the generic catalog, and no MCP tool reads or writes them. Local saves send the
-renderer's whole cached `UpdateSettings` object, and the last write wins.
+the generic catalog, and no MCP tool reads or writes them. A local save sends
+only the preferences that changed. Main merges them over the saved file in one
+serialized update and ignores updater-owned fields, so a window's stale copy
+can't overwrite them. A failed save puts the switch back.
 
 `update-settings.ts` and `update-settings-control.ts` are pinned under
 `contractSources`. This review adds no new capability.
