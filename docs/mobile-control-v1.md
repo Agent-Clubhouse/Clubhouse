@@ -1615,6 +1615,7 @@ Capabilities: `terminal: {version:1, projectShell:true, agentShell:true, agentAt
   - It's an interactive login shell (`$SHELL -il`, or the default shell on Windows), starting at 120×30. Send `pty:resize` once the view knows its size.
   - Spawning a `sessionId` the phone already owns replaces that shell.
 - `pty:input {agentId: sessionId, data}` and `pty:resize {agentId: sessionId, cols, rows}`. These are the existing messages, keyed by `agentId`. `data` is at most `maxInputLength` UTF-16 code units.
+  - Raw bytes, such as legacy (X10) mouse reports, can go as `pty:input {agentId, binary}` instead: one character per byte (U+0000 to U+00FF), written to the terminal unconverted, with the same length limit and refusals. Send `data` or `binary`, never both (`data` wins). A message with a character above U+00FF is ignored, and so is any `binary` message on a desktop that predates it.
 - `pty:data {agentId: sessionId, data, outputSeq}` and `pty:exit {agentId: sessionId, exitCode}` go **only to the connection that spawned the shell**. They carry no top-level `seq` and are never kept for replay, so `replay` and `mobile:replay` never return shell output.
 - `pty:close {sessionId}` → `pty:close:ack {sessionId}`. The shell is killed, and no `pty:exit` follows.
 - Lifetime: a shell lives until it exits (`pty:exit`), the phone closes it, or its connection drops. On a desktop with `shellReattach`, a dropped connection detaches its shells instead (see [Reattaching a shell](#reattaching-a-shell)). An older desktop ends them, so after a reconnect you spawn again. They also end when Annex stops.
@@ -1661,6 +1662,8 @@ When a phone's connection drops, for example while it is in the background to op
 `session_expired` and `session_exited` are remembered for an hour, at most 256 per device (and 4096 in all), and only for the device that owned the shell. After that, or after a desktop restart, the answer is `session_not_found`.
 
 `GET /api/v1/agents/:id/buffer` serves a controller's shell only to the device that spawned it (attached or detached). Asked for any other device's shell, it answers exactly as for an id with no terminal: 200 with an empty body. Agent and desktop terminals are served as before. `agent:kill` for another connection's shell answers `agent_not_found`, as for an unknown id.
+
+`GET /api/v1/agents/:id/shell-busy` answers `{"busy": boolean}`: whether that terminal is running something other than its shell (always `true` for a live terminal on a Windows host, which doesn't report the foreground process). It follows the buffer route's visibility, so another device's shell and an id with no terminal both answer `false`. A host without the route answers 404; treat that as busy.
 
 A desktop controller (another computer controlling this one) gets the same detachment as a phone. It never reattaches, so its shells wait out the grace, or are replaced when it spawns the same id again.
 

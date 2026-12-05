@@ -1,0 +1,136 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { removeTestTempDir } from '../../../test/temp-dir';
+import { resolveCommitSha } from './git-service';
+import { readDiffSinceCommit, readGithubRepo, readHeadSha, readNumstat, readWorktrees } from './annex-git-read';
+
+describe('run reads for a paired controller (#4669)', () => {
+  let root: string, repo: string, start: string, head: string, tagObject: string;
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  // One repository for the file; every test only reads it.
+  beforeAll(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), 'annex-git-read-')));
+    repo = join(root, 'repo');
+    await mkdir(join(repo, 'sub'), { recursive: true });
+    await mkdir(join(root, 'outside'));
+    await writeFile(join(root, 'outside', 'private.txt'), 'outside\n');
+    git('init', '.');
+    git('remote', 'add', 'origin', 'https://user:not-a-real-secret@github.com/Org/Site.git');
+    await writeFile(join(repo, 'a.txt'), 'one\n');
+    await writeFile(join(repo, 'gone.txt'), 'gone\n');
+    await writeFile(join(repo, 'same.txt'), 'top\n');
+    await writeFile(join(repo, 'sub', 'same.txt'), 'nested\n');
+    git('add', '-A');
+    git('commit', '-m', 'start');
+    start = git('rev-parse', 'HEAD');
+    git('tag', '-a', '-m', 'tag', 'v1');
+    tagObject = git('rev-parse', 'v1');
+    await writeFile(join(repo, 'a.txt'), 'one\ntwo\n');
+    git('rm', '-q', 'gone.txt');
+    git('commit', '-am', 'during the run');
+    head = git('rev-parse', 'HEAD');
+    // A branch spelled like a sha that names no object.
+    git('branch', 'beef', start);
+    await writeFile(join(repo, 'a.txt'), 'one\ntwo\nthree\n');
+    // The same name staged differently at the root and in the subfolder; the working copies stay as committed.
+    await writeFile(join(repo, 'same.txt'), 'top staged\n');
+    await writeFile(join(repo, 'sub', 'same.txt'), 'nested staged\n');
+    git('add', 'same.txt', 'sub/same.txt');
+    await writeFile(join(repo, 'same.txt'), 'top\n');
+    await writeFile(join(repo, 'sub', 'same.txt'), 'nested\n');
+    await symlink(join(repo, 'a.txt'), join(repo, 'near'), 'file');
+    await symlink(join(root, 'outside'), join(repo, 'linked'), 'junction');
+    git('worktree', 'add', '-q', '-b', 'agent', join(root, 'agent-tree'), start);
+    git('worktree', 'add', '-q', '-b', 'loose', join(root, 'loose-tree'), start);
+    await symlink(join(root, 'agent-tree'), join(root, 'agent-alias'), 'junction');
+  }, 60_000);
+  afterAll(async () => {
+    await rm(join(repo, 'linked'), { force: true, recursive: true });
+    await rm(join(root, 'agent-alias'), { force: true, recursive: true });
+    await removeTestTempDir(root);
+  });
+
+  it('takes a full or short sha of a commit and nothing else', async () => {
+    expect(await resolveCommitSha(repo, start)).toBe(start);
+    expect(await resolveCommitSha(repo, start.slice(0, 8))).toBe(start);
+    expect(await resolveCommitSha(repo, start.slice(0, 8).toUpperCase())).toBe(start);
+    for (const bad of ['HEAD', 'v1', `${head}^`, `${head}~1`, `${start}:a.txt`, '--all', '', 'abc', 'beef', tagObject, '0'.repeat(40)]) {
+      expect(await resolveCommitSha(repo, bad), bad).toBeNull();
+    }
+  });
+
+  it('diffs a file against the start commit, so commits the run made still show', async () => {
+    expect(await readDiffSinceCommit(repo, 'a.txt', false, start.slice(0, 10)))
+      .toEqual({ status: 200, body: { original: 'one\n', modified: 'one\ntwo\nthree\n', base: start } });
+    expect(await readDiffSinceCommit(repo, 'gone.txt', false, start))
+      .toEqual({ status: 200, body: { original: 'gone\n', modified: '', base: start } });
+  });
+
+  it('reads both sides from the run folder when it is below the repository root', async () => {
+    expect(await readDiffSinceCommit(join(repo, 'sub'), 'same.txt', false, start))
+      .toEqual({ status: 200, body: { original: 'nested\n', modified: 'nested\n', base: start } });
+    expect(await readDiffSinceCommit(join(repo, 'sub'), 'same.txt', true, start))
+      .toEqual({ status: 200, body: { original: 'nested\n', modified: 'nested staged\n', base: start } });
+    expect(await readDiffSinceCommit(repo, 'same.txt', true, start))
+      .toEqual({ status: 200, body: { original: 'top\n', modified: 'top staged\n', base: start } });
+  });
+
+  it('follows a link that stays in the run folder', async () => {
+    expect(await readDiffSinceCommit(repo, 'near', false, start))
+      .toEqual({ status: 200, body: { original: '', modified: 'one\ntwo\nthree\n', base: start } });
+  });
+
+  it('refuses a base that is not a commit sha here', async () => {
+    for (const base of ['HEAD', `${start}~1`, '--output=x', '']) {
+      expect(await readDiffSinceCommit(repo, 'a.txt', false, base), base).toEqual({ status: 400, body: { error: 'invalid_commit' } });
+      expect(await readNumstat(repo, base), base).toEqual({ status: 400, body: { error: 'invalid_commit' } });
+    }
+    for (const base of ['beef', '0'.repeat(40), tagObject]) {
+      expect(await readDiffSinceCommit(repo, 'a.txt', false, base), base).toEqual({ status: 404, body: { error: 'commit_not_found' } });
+      expect(await readNumstat(repo, base), base).toEqual({ status: 404, body: { error: 'commit_not_found' } });
+    }
+  });
+
+  it('refuses paths that leave the run folder, by name or through a link', async () => {
+    expect(await readDiffSinceCommit(repo, join(root, 'outside', 'private.txt'), false, start)).toEqual({ status: 400, body: { error: 'invalid_path' } });
+    expect(await readDiffSinceCommit(repo, 'a.txt\0', false, start)).toEqual({ status: 400, body: { error: 'invalid_path' } });
+    for (const file of ['../outside/private.txt', 'sub/../../outside/private.txt', '.', 'linked/private.txt', 'linked/deleted/file.txt']) {
+      expect(await readDiffSinceCommit(repo, file, false, start), file).toEqual({ status: 403, body: { error: 'path_traversal' } });
+    }
+  });
+
+  it('counts lines against the start commit and reports HEAD', async () => {
+    const since = await readNumstat(repo, start.slice(0, 12));
+    expect(since.status).toBe(200);
+    expect(since.body).toEqual(expect.arrayContaining([
+      { path: 'a.txt', added: 2, removed: 0, binary: false },
+      { path: 'gone.txt', added: 0, removed: 1, binary: false },
+    ]));
+    expect((await readNumstat(repo, null)).body).toEqual(expect.arrayContaining([{ path: 'a.txt', added: 1, removed: 0, binary: false }]));
+    expect(await readHeadSha(repo)).toEqual({ status: 200, body: { sha: head } });
+    expect(await readHeadSha(join(root, 'outside'))).toEqual({ status: 200, body: { sha: null } });
+  });
+
+  it('lists worktrees, naming the agent that owns one, in the spelling it registered', async () => {
+    const alias = join(root, 'agent-alias');
+    const reply = await readWorktrees(repo, [
+      { id: 'plain' }, { id: 'missing', worktreePath: join(root, 'nope') },
+      { id: 'owner', worktreePath: alias }, { id: 'second', worktreePath: join(root, 'agent-tree') },
+    ]);
+    const entries = reply.body as Array<{ label: string; branch: string; agentId?: string; agentRoot?: string }>;
+    expect(reply.status).toBe(200);
+    expect(entries.map((e) => [e.label, e.agentId, e.agentRoot])).toEqual(expect.arrayContaining([
+      ['repo', undefined, undefined], ['agent-tree', 'owner', alias], ['loose-tree', undefined, undefined],
+    ]));
+    expect(entries).toHaveLength(3);
+  });
+
+  it('names the GitHub repository without the remote’s address', async () => {
+    const reply = await readGithubRepo(repo);
+    expect(reply).toEqual({ status: 200, body: { repo: 'Org/Site' } });
+    expect(await readGithubRepo(join(root, 'outside'))).toEqual({ status: 200, body: { repo: null } });
+  });
+});

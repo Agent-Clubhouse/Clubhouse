@@ -1,5 +1,6 @@
-import type { GithubRefResult } from '../../../../../shared/github-ref';
+import { isGithubRepo, type GithubRefResult } from '../../../../../shared/github-ref';
 import type { GithubRef } from './link-tokens';
+import { parseNamespacedId } from '../../../../stores/remoteProjectStore';
 
 /**
  * The renderer's side of GitHub lookups (#2351). Main caches too; this copy
@@ -54,16 +55,34 @@ const repos = new Map<string, Promise<string | null>>();
 
 /** The "owner/repo" of a directory's GitHub remote. A found repo is kept for the session; none is asked again next time. */
 export function resolveGithubRepo(dirPath: string): Promise<string | null> {
-  let p = repos.get(dirPath);
+  return cachedRepo(dirPath, () => window.clubhouse.git.githubRepo(dirPath));
+}
+
+/**
+ * The same for a project on another computer, asked of its host (#4669). The
+ * host's project folder answers for its agents too: worktrees share remotes.
+ */
+export function resolveRemoteGithubRepo(projectId: string): Promise<string | null> {
+  const project = parseNamespacedId(projectId);
+  if (!project) return Promise.resolve(null);
+  return cachedRepo(projectId, async () => {
+    const repo: unknown = await window.clubhouse.annexClient.gitOperation(project.satelliteId, project.agentId, { operation: 'github-repo' });
+    return typeof repo === 'string' && isGithubRepo(repo) ? repo : null;
+  });
+}
+
+function cachedRepo(key: string, read: () => Promise<string | null>): Promise<string | null> {
+  let p = repos.get(key);
   if (!p) {
     p = Promise.resolve()
-      .then(() => window.clubhouse.git.githubRepo(dirPath))
+      .then(read)
+      // telemetry-exempt: no repository means bare references stay plain text.
       .catch((): null => null)
       .then((r) => {
-        if (!r) repos.delete(dirPath);
+        if (!r) repos.delete(key);
         return r ?? null;
       });
-    repos.set(dirPath, p);
+    repos.set(key, p);
   }
   return p;
 }

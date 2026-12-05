@@ -188,6 +188,7 @@ import * as fileService from './file-service';
 import * as gitService from './git-service';
 import { gitEffectFence } from './annex-git-fence';
 import { resolveGitTarget, GitTargetError, type GitTargetSelection } from './annex-git-target';
+import * as gitRead from './annex-git-read';
 import { shell, app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
 import { isSessionCapable, getProvider } from '../orchestrators';
@@ -3373,6 +3374,13 @@ function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): 
   return !!owner && !!fingerprint && sameDevice({ fingerprint, pin: wsPeerPins.get(owner) }, asker);
 }
 
+/** Whether a terminal is running something other than its shell, to whoever may read its screen (#4669). */
+async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const id = decodeURIComponent(match[1]);
+  // Someone else's shell is answered exactly as an id with no terminal.
+  sendJson(ctx.res, 200, { busy: terminalReadableBy(id, ctx.principal) && ptyManager.isShellBusy(id) });
+}
+
 async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   // Someone else's shell is answered exactly as an id with no terminal: no screen, no sign it exists.
@@ -4343,12 +4351,44 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   const filePath = url.searchParams.get('file');
   if (!filePath) { sendJson(ctx.res, 400, { error: 'file_required' }); return; }
   const staged = url.searchParams.get('staged') === 'true';
+  const base = url.searchParams.get('base');
   try {
+    if (base !== null) { sendGitRead(ctx, await gitRead.readDiffSinceCommit(cwd, filePath, staged, base)); return; }
     const diff = await gitService.getFileDiff(cwd, filePath, staged);
     sendJson(ctx.res, 200, diff);
   } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'git_diff_failed' });
+    sendGitFailure(ctx, err, 'git_diff_failed');
   }
+}
+
+/** A failure is answered under the same check as a result: Git's message is no more public than its output. */
+function sendGitFailure(ctx: AnnexRouteContext, err: unknown, fallback: string): void {
+  sendGitRead(ctx, { status: 500, body: { error: err instanceof Error ? err.message : fallback } });
+}
+
+/** A read that took more git after the target check answers only a peer that is still allowed. */
+function sendGitRead(ctx: AnnexRouteContext, reply: gitRead.GitReadReply): void {
+  const authorization = ctx.reauthorize();
+  if (isRefusal(authorization)) { sendJson(ctx.res, authorization.status, { error: authorization.error }); return; }
+  sendJson(ctx.res, reply.status, reply.body);
+}
+
+async function handleGitRunReadRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const projectId = decodeURIComponent(match[1]);
+  if (refuseDispatcherGit(ctx, projectId)) return;
+  const project = await findProjectById(projectId);
+  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const cwd = await selectedGitCwd(ctx, project);
+  if (!cwd) return;
+  const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+  try {
+    switch (match[2]) {
+      case 'diff-numstat': sendGitRead(ctx, await gitRead.readNumstat(cwd, qs.get('base'))); return;
+      case 'head-sha': sendGitRead(ctx, await gitRead.readHeadSha(cwd)); return;
+      case 'list-worktrees': sendGitRead(ctx, await gitRead.readWorktrees(cwd, await agentConfig.listDurable(project.path))); return;
+      case 'github-repo': sendGitRead(ctx, await gitRead.readGithubRepo(cwd)); return;
+    }
+  } catch (err) { sendGitFailure(ctx, err, 'git_read_failed'); }
 }
 
 async function handleGitShowCommitRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -7547,6 +7587,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/runtime$/, handler: handleAgentRuntimeRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/runtime$/, handler: handleAgentRuntimeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/buffer$/, handler: handleAgentBufferRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/shell-busy$/, handler: handleShellBusyRoute },
   { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/details(\?.*)?$/, handler: handleSelectedDispatcherDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(details)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
@@ -7564,6 +7605,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/show-commit(\?.*)?$/, handler: handleGitShowCommitRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/commit-diff(\?.*)?$/, handler: handleGitCommitDiffRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(branch-changes|branch-log|branch-file-patch|pull-request-info)(\?.*)?$/, handler: handleGitReviewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(diff-numstat|head-sha|list-worktrees|github-repo)(\?.*)?$/, handler: handleGitRunReadRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(discard|push-branch|open-pull-request|stage|unstage|stage-all|unstage-all|commit|push|pull|checkout|stash|stash-pop)$/, handler: handleGitOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions(\?.*)?$/, handler: handleSessionListRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/resume$/, handler: handleSessionResumeRoute },
@@ -8166,8 +8208,13 @@ function handleWsMessage(ws: WebSocket, data: string): void {
   switch (type) {
     case 'pty:input': {
       const agentId = payload.agentId as string;
-      const inputData = payload.data as string;
+      // `binary` is one byte per character (xterm's onBinary, e.g. legacy mouse reports). It stands in for
+      // `data`, so a desktop that doesn't know it ignores the message instead of UTF-8 encoding the bytes (#4669).
+      const binary = payload.data === undefined && payload.binary !== undefined;
+      const inputData = (binary ? payload.binary : payload.data) as string;
       if (!agentId || typeof inputData !== 'string') break;
+      // eslint-disable-next-line no-control-regex
+      if (binary && !/^[\x00-\xff]*$/.test(inputData)) break;
       if (inputData.length > MAX_PTY_INPUT_SIZE) {
         sendPtyError(ws, 'pty:input', 'pty:input data exceeds 64KB limit', { agentId });
         break;
@@ -8176,7 +8223,8 @@ function handleWsMessage(ws: WebSocket, data: string): void {
         sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
         break;
       }
-      ptyManager.write(agentId, inputData);
+      if (binary) ptyManager.writeBinary(agentId, inputData);
+      else ptyManager.write(agentId, inputData);
       break;
     }
 

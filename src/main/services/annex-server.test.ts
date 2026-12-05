@@ -1,4 +1,21 @@
 import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent } from '../../shared/chat';
+const gitHold = vi.hoisted(() => ({ show: null as null | (() => Promise<void>) }));
+// Real child processes. A test may hold one `git show` answer while it changes the files underneath.
+vi.mock('child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('child_process')>();
+  const execFile = new Proxy(actual.execFile, {
+    apply(target, self, args: unknown[]) {
+      const hold = gitHold.show;
+      if (hold && args[0] === 'git' && (args[1] as string[])[0] === 'show') {
+        gitHold.show = null;
+        const done = args.at(-1) as (...result: unknown[]) => void;
+        args = [...args.slice(0, -1), (...result: unknown[]) => { void hold().then(() => done(...result), (err: unknown) => done(err, '', '')); }];
+      }
+      return Reflect.apply(target, self, args);
+    },
+  });
+  return { ...actual, execFile, default: { ...actual, execFile } };
+});
 const phoneGroupCreateFixture = vi.hoisted(() => ({ run: vi.fn() }));
 vi.mock('./mobile-group-create', () => ({ runMobileGroupCreate: phoneGroupCreateFixture.run }));
 const otherPreferencesReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
@@ -78,7 +95,8 @@ vi.mock('./project-links-store', () => ({ hydrateProjectLinks: vi.fn(async () =>
 import { hydrateProjectLinks } from './project-links-store';
 import { receiveProjectLinks } from './project-links-network';
 vi.mock('./project-links-network', () => ({ projectLinksCapabilities: () => ({ version: 1, maxRecords: 200 }), receiveProjectLinks: vi.fn(async () => ({ version: 1, records: [] })) }));
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { tel } from '../telemetry/facade';
 import { EventEmitter } from 'events';
 import http from 'http';
@@ -292,6 +310,8 @@ vi.mock('./pty-manager', () => ({
   processIdentity: vi.fn(),
   getShellCwd: vi.fn(),
   write: vi.fn(),
+  writeBinary: vi.fn(),
+  isShellBusy: vi.fn().mockReturnValue(false),
   resize: vi.fn(),
   spawnShell: vi.fn().mockResolvedValue(undefined),
   killShell: vi.fn().mockReturnValue(true),
@@ -5801,6 +5821,35 @@ describe('annex-server', () => {
       expect(ptyManagerModule.resize).toHaveBeenCalledWith('s1', 80, 24);
     });
 
+    it('writes binary input unconverted, under the same rules as text input (#4669)', async () => {
+      await startAndPair();
+      const a = await connect();
+      const b = await connect();
+      await spawn(a, { sessionId: 's1', projectId: 'p' });
+      vi.mocked(ptyManagerModule.write).mockClear();
+      vi.mocked(ptyManagerModule.writeBinary).mockClear();
+      const send = (ws: typeof a, payload: object) => ws.emit('message', JSON.stringify({ type: 'pty:input', payload }));
+      const report = `\x1b[M ${String.fromCharCode(0xe8, 0xff)}`;
+
+      send(a, { agentId: 's1', binary: report });
+      expect(vi.mocked(ptyManagerModule.writeBinary).mock.calls).toEqual([['s1', report]]);
+      expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      vi.mocked(ptyManagerModule.writeBinary).mockClear();
+
+      // Not one byte per character, or not a string: nothing is written, truncated or converted.
+      for (const binary of ['\u0100', 'ok\u2603', 7, null]) send(a, { agentId: 's1', binary });
+      send(b, { agentId: 's1', binary: report });
+      send(a, { agentId: 's1', binary: 'x'.repeat(64 * 1024 + 1) });
+      expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
+      expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      expect(sent(b)).toEqual([{ type: 'error', payload: { message: 'session_not_found', op: 'pty:input', agentId: 's1' } }]);
+      expect(sent(a).at(-1)).toEqual({ type: 'error', payload: { message: 'pty:input data exceeds 64KB limit', op: 'pty:input', agentId: 's1' } });
+
+      send(a, { agentId: 's1', data: 'text', binary: report });
+      expect(vi.mocked(ptyManagerModule.write).mock.calls).toEqual([['s1', 'text']]);
+      expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
+    });
+
     it('closes a shell on pty:close and only for its owner', async () => {
       await startAndPair();
       const a = await connect();
@@ -6341,6 +6390,39 @@ describe('annex-server', () => {
         expect(await read('mine')).toMatchObject({ status: 200, body: AUTH_PROMPT });
         drop(mine);
         expect(await read('mine')).toMatchObject({ status: 200, body: AUTH_PROMPT });
+      });
+
+      it('reports whether a shell is running a command, to whoever may read it (#4669)', async () => {
+        const shells = fakeShells();
+        vi.mocked(ptyManagerModule.isShellBusy).mockImplementation((id) => shells.procs.has(id) && id !== 'idle');
+        const { port, token } = await startAndPair();
+        const read = async (id: string) => {
+          const res = await request(port, 'GET', `/api/v1/agents/${encodeURIComponent(id)}/shell-busy`, undefined, authHeaders(token));
+          return { status: res.status, body: JSON.parse(res.body) };
+        };
+        const mine = await connectAs(PHONE);
+        await spawn(mine, { sessionId: 'plugin:terminal:running', projectId: 'p' });
+        await spawn(mine, { sessionId: 'idle', projectId: 'p' });
+        const other = await connectAs(OTHER_PHONE);
+        await spawn(other, { sessionId: 'other-live', projectId: 'p' });
+        const leaving = await connectAs(OTHER_PHONE);
+        await spawn(leaving, { sessionId: 'other-detached', projectId: 'p' });
+        drop(leaving);
+
+        expect(await read('plugin:terminal:running')).toEqual({ status: 200, body: { busy: true } });
+        expect(await read('idle')).toEqual({ status: 200, body: { busy: false } });
+        vi.mocked(ptyManagerModule.isShellBusy).mockClear();
+        // Another device's shell, attached or detached, reads as an id with no terminal.
+        for (const id of ['other-live', 'other-detached']) expect(await read(id)).toEqual({ status: 200, body: { busy: false } });
+        expect(ptyManagerModule.isShellBusy).not.toHaveBeenCalled();
+        expect(await read('never-existed')).toEqual({ status: 200, body: { busy: false } });
+        drop(mine);
+        expect(await read('plugin:terminal:running')).toEqual({ status: 200, body: { busy: true } });
+
+        peers.delete(PHONE.fingerprint);
+        vi.mocked(ptyManagerModule.isShellBusy).mockClear();
+        expect((await request(port, 'GET', '/api/v1/agents/idle/shell-busy', undefined, authHeaders(token))).status).not.toBe(200);
+        expect(ptyManagerModule.isShellBusy).not.toHaveBeenCalled();
       });
 
       it('ends a detached shell on the heartbeat once its device is no longer allowed, with no revoke or close', async () => {
@@ -15971,6 +16053,141 @@ describe('annex-server', () => {
         expect(stage).toHaveBeenCalledTimes(1);
         worktrees.mockRestore(); info.mockRestore(); stage.mockRestore(); branch.mockRestore();
       } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
+
+    describe('#4669 reads a paired controller makes of a run', () => {
+      let folder: string, start: string;
+      const route = (rest: string) => `/api/v1/projects/${PROJECT.id}/git/${rest}`;
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd: folder, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      beforeAll(async () => {
+        folder = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-run-reads-')));
+        git('init', '.');
+        await fsp.writeFile(path.join(folder, 'a.txt'), 'one\n');
+        git('add', '-A');
+        git('commit', '-m', 'start');
+        start = git('rev-parse', 'HEAD');
+        await fsp.writeFile(path.join(folder, 'a.txt'), 'one\ntwo\n');
+      }, 60_000);
+      afterAll(async () => { await fsp.rm(folder, { recursive: true, force: true }); });
+      const link = async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([] as any);
+        await startAndPair();
+        return targetLink();
+      };
+
+      it('serves the diff, line counts and HEAD against the start commit', async () => {
+        const { ask } = await link();
+        expect(await ask('GET', route(`diff?file=a.txt&staged=false&base=${start.slice(0, 9)}`)))
+          .toMatchObject({ status: 200, body: { original: 'one\n', modified: 'one\ntwo\n', base: start } });
+        expect(await ask('GET', route(`diff-numstat?base=${start}`)))
+          .toMatchObject({ status: 200, body: [{ path: 'a.txt', added: 1, removed: 0, binary: false }] });
+        expect(await ask('GET', route('head-sha'))).toMatchObject({ status: 200, body: { sha: start } });
+      });
+
+      it('lists the project’s worktrees with the agent that owns the folder', async () => {
+        const { ask } = await link();
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'owner', worktreePath: folder }] as any);
+        expect(await ask('GET', route('list-worktrees')))
+          .toMatchObject({ status: 200, body: [{ path: expect.any(String), agentId: 'owner', agentRoot: folder }] });
+      });
+
+      it('names only the project’s GitHub repository', async () => {
+        const { ask } = await link();
+        const repo = vi.spyOn(gitService, 'getGithubRepo').mockResolvedValueOnce('Org/Site');
+        const reply = await ask('GET', route('github-repo'));
+        expect(reply).toMatchObject({ status: 200, body: { repo: 'Org/Site' } });
+        expect(repo).toHaveBeenCalledExactlyOnceWith(folder);
+        repo.mockRestore();
+      });
+
+      it('refuses a bad commit, a path outside, an unknown project and an unregistered folder', async () => {
+        const { ask } = await link();
+        const numstat = vi.spyOn(gitService, 'getDiffNumstat');
+        const diff = vi.spyOn(gitService, 'getFileDiff');
+        for (const rest of ['diff?file=a.txt&base=HEAD', 'diff?file=a.txt&base=', 'diff-numstat?base=main', 'diff-numstat?base=--all']) {
+          expect(await ask('GET', route(rest)), rest).toMatchObject({ status: 400, body: { error: 'invalid_commit' } });
+        }
+        for (const rest of [`diff?file=a.txt&base=${'0'.repeat(40)}`, `diff-numstat?base=${'0'.repeat(40)}`]) {
+          expect(await ask('GET', route(rest)), rest).toMatchObject({ status: 404, body: { error: 'commit_not_found' } });
+        }
+        expect(await ask('GET', route(`diff?file=..%2Fsecret&base=${start}`))).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+        for (const rest of [`diff?file=a.txt&base=${start}`, 'diff-numstat', 'head-sha', 'list-worktrees', 'github-repo']) {
+          expect(await ask('GET', `/api/v1/projects/nope/git/${rest}`), rest).toMatchObject({ status: 404, body: { error: 'project_not_found' } });
+          expect(await ask('GET', `/api/v1/projects/__dispatcher__/git/${rest}`), rest).toMatchObject({ status: 409, body: { error: 'not_git_repo' } });
+          const stale = `${rest}${rest.includes('?') ? '&' : '?'}agentId=nobody&expectedWorktreePath=%2Ftmp`;
+          expect(await ask('GET', route(stale)), rest).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+        }
+        expect(numstat).not.toHaveBeenCalled();
+        expect(diff).not.toHaveBeenCalled();
+        numstat.mockRestore(); diff.mockRestore();
+      });
+
+      it.each([
+        ['folder', 'held/note.txt'], ['file', 'held/note.txt'], ['run folder', 'held/note.txt'],
+      ])('refuses a %s swapped for a link while git was reading, with nothing from outside', async (what, file) => {
+        const { ask } = await link();
+        const elsewhere = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-swap-')));
+        await fsp.mkdir(path.join(elsewhere, 'held'));
+        for (const at of [path.join(elsewhere, 'note.txt'), path.join(elsewhere, 'held', 'note.txt')]) await fsp.writeFile(at, 'OUTSIDE-BYTES\n');
+        await fsp.mkdir(path.join(folder, 'held'), { recursive: true });
+        await fsp.writeFile(path.join(folder, file), 'inside\n');
+        const target = what === 'folder' ? path.join(folder, 'held') : what === 'file' ? path.join(folder, file) : folder;
+        const outside = what === 'folder' ? path.join(elsewhere, 'held') : what === 'file' ? path.join(elsewhere, 'note.txt') : elsewhere;
+        // Before the swap the same request reads the file.
+        expect(await ask('GET', route(`diff?file=${encodeURIComponent(file)}&base=${start}`))).toMatchObject({ status: 200, body: { modified: 'inside\n' } });
+        let swapped = false;
+        gitHold.show = async () => {
+          await fsp.rename(target, `${target}.moved`);
+          await fsp.symlink(outside, target, what === 'file' ? 'file' : 'junction');
+          swapped = true;
+        };
+        try {
+          const reply = await ask('GET', route(`diff?file=${encodeURIComponent(file)}&base=${start}`));
+          expect(swapped).toBe(true);
+          expect(JSON.stringify(reply)).not.toContain('OUTSIDE-BYTES');
+          expect(reply).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+        } finally {
+          gitHold.show = null;
+          if (swapped) { await fsp.rm(target, { force: true }); await fsp.rename(`${target}.moved`, target); }
+          await fsp.rm(path.join(folder, 'held'), { recursive: true, force: true });
+          await fsp.rm(elsewhere, { recursive: true, force: true });
+        }
+      });
+
+      it.each([
+        ['diff-numstat', 'getDiffNumstat' as const], ['diff?file=a.txt', 'getFileDiff' as const], ['diff?file=a.txt&base=START', 'getFileDiff' as const],
+      ])('tells a peer removed while git was failing nothing of the failure: %s', async (rest, method) => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        // Asked directly: the reverse link has its own last check, which would hide a missing one in the route.
+        const { port, token } = await startAndPair();
+        const url = route(rest.replace('START', start));
+        const ask = () => request(port, 'GET', url, undefined, authHeaders(token));
+        const failure = (retire: boolean) => async (): Promise<never> => {
+          if (retire) current = { ...MEMBER, tlsCertificateFingerprint: 'replacement' };
+          throw new Error('PRIVATE-failure-detail');
+        };
+        const read = vi.spyOn(gitService, method).mockImplementationOnce(failure(false)).mockImplementationOnce(failure(true));
+        try {
+          // A peer still allowed is told why.
+          expect(await ask()).toMatchObject({ status: 500, body: expect.stringContaining('PRIVATE-failure-detail') });
+          const reply = await ask();
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(JSON.stringify(reply)).not.toContain('PRIVATE-failure-detail');
+        } finally { read.mockRestore(); current = MEMBER; }
+      });
+
+      it('answers nothing to a peer removed while git was reading', async () => {
+        const { ask } = await link();
+        const numstat = vi.spyOn(gitService, 'getDiffNumstat').mockImplementationOnce(async () => {
+          current = { ...MEMBER, tlsCertificateFingerprint: 'replacement' };
+          return [{ path: 'private.txt', added: 1, removed: 0, binary: false }];
+        });
+        const reply = await ask('GET', route('diff-numstat'));
+        expect(JSON.stringify(reply)).not.toContain('private.txt');
+        numstat.mockRestore();
+        current = MEMBER;
+      });
     });
 
     it.each([9 * 1024 * 1024, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1])('GET Git diff envelope real target dispatch preserves the finite boundary at %i bytes', async (size) => {

@@ -168,6 +168,17 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  // Proxy IPC: send binary PTY input (one byte per character) to a satellite
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_INPUT_BINARY, withValidatedArgs(
+    [stringArg(), stringArg(), stringArg()],
+    (_event, satelliteId, agentId, data) => {
+      // ASCII is the same bytes as text, which every host takes. Anything else goes as `binary`.
+      // eslint-disable-next-line no-control-regex
+      const payload = /^[\x00-\x7f]*$/.test(data) ? { agentId, data } : { agentId, binary: data };
+      return annexClient.sendToSatellite(satelliteId, { type: 'pty:input', payload });
+    },
+  ));
+
   // Proxy IPC: resize PTY on a satellite's agent
   ipcMain.handle(IPC.ANNEX_CLIENT.PTY_RESIZE, withValidatedArgs(
     [stringArg(), stringArg(), numberArg(), numberArg()],
@@ -223,6 +234,12 @@ export function registerAnnexClientHandlers(): void {
     async (_event, satelliteId, agentId) => {
       return annexClient.requestPtyBufferSnapshot(satelliteId, agentId);
     },
+  ));
+
+  // Whether a satellite's shell is running a command (#4669)
+  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_IS_SHELL_BUSY, withValidatedArgs(
+    [stringArg(), stringArg()],
+    (_event, satelliteId, sessionId) => annexClient.requestShellBusy(satelliteId, sessionId),
   ));
 
   // Permanently forget a satellite (disconnect + remove peer + clear state)

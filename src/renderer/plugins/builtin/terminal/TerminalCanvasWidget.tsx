@@ -15,6 +15,7 @@ import { RemoteComputerBadge } from '../../../features/annex/RemoteComputerBadge
 import { satellitePtyDataBus, satellitePtyExitBus, useAnnexClientStore } from '../../../stores/annexClientStore';
 import { windowsPtyForHost } from '../../../../shared/annex-pty';
 import { WidgetPicker, PickerBack, projectRows } from '../canvas/WidgetPicker';
+import { findRemoteWorktree, listRemoteWorktrees } from '../canvas/remote-worktrees';
 import { Button } from '../../../components/Button';
 import { Tooltip } from '../../../components/Tooltip';
 
@@ -35,6 +36,11 @@ function createRemoteTerminalIO(satelliteIdRef: React.RefObject<string | null>, 
     write(sessionId: string, data: string) {
       if (satelliteIdRef.current) {
         annex.ptyInput(satelliteIdRef.current, sessionId, data);
+      }
+    },
+    writeBinary(sessionId: string, data: string) {
+      if (satelliteIdRef.current) {
+        void useAnnexClientStore.getState().sendPtyBinary(satelliteIdRef.current, sessionId, data);
       }
     },
     resize(sessionId: string, cols: number, rows: number) {
@@ -127,14 +133,14 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     return createRemoteTerminalIO(satelliteIdRef, api.annex);
   }, [remote.isRemote, api.annex]);
 
-  // Fetch worktrees when project is selected (skip for remote — no worktree listing over annex)
+  // Fetch this computer's worktrees when a local project is selected
   useEffect(() => {
     if (!activeProject?.path) {
       setWorktrees([]);
       return;
     }
     if (remote.isRemote) {
-      // Remote projects don't support worktree listing; auto-select project root
+      // A remote picker offers the host's project root and agents, whose worktrees the host can open
       setWorktrees([]);
       setLoadingWorktrees(false);
       return;
@@ -157,8 +163,14 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     setExitCode(null);
     try {
       if (remote.isRemote && remote.satelliteId && remote.originalProjectId) {
+        // A card made on the host names its worktree's folder; the host opens it only as the owning agent.
+        let agentId = shellAgentId;
+        if (!agentId && dir !== '__remote__' && dir !== activeProject?.path) {
+          agentId = findRemoteWorktree(await listRemoteWorktrees(remote.satelliteId, remote.originalProjectId), dir)?.agentId;
+          if (!agentId) throw new Error('This computer can\u2019t open that worktree. Choose another folder.');
+        }
         await api.annex.ptySpawnShell(
-          remote.satelliteId, sessionId, remote.originalProjectId, shellAgentId,
+          remote.satelliteId, sessionId, remote.originalProjectId, agentId,
         );
         setReplayVersion((version) => version + 1);
       } else {
@@ -169,7 +181,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       useToastStore.getState().addToast(`Could not open terminal: ${err instanceof Error ? err.message : String(err)}`, 'error');
       setStatus('exited');
     }
-  }, [sessionId, remote, api.annex, shellAgentId]);
+  }, [sessionId, remote, api.annex, shellAgentId, activeProject?.path]);
 
   useEffect(() => {
     if (!cwd) return;

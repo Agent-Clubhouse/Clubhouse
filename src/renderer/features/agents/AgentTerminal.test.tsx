@@ -78,6 +78,7 @@ vi.mock('../../plugins/renderer-logger', () => ({
 
 g.__annexMockState = {
   sendPtyInput: vi.fn(),
+  sendPtyBinary: vi.fn(),
   sendClipboardImage: vi.fn(),
   requestPtyBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),
   satellites: [],
@@ -150,6 +151,7 @@ describe('AgentTerminal', () => {
     g.__testAttachClipboard.mockReturnValue(vi.fn());
     g.__annexMockState = {
       sendPtyInput: vi.fn(),
+      sendPtyBinary: vi.fn(),
       sendClipboardImage: vi.fn(),
       requestPtyBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),
       satellites: [],
@@ -481,15 +483,14 @@ describe('AgentTerminal', () => {
       expect(window.clubhouse.pty.write).not.toHaveBeenCalled();
     });
 
-    it('forwards ASCII-only binary input to remote agents and drops non-ASCII', () => {
+    it('forwards remote binary input over the byte-preserving channel, never as text', () => {
       render(<AgentTerminal agentId="remote||sat-1||agent-1" />);
       const onBinaryCb = term().onBinary.mock.calls[0][0];
-      onBinaryCb('\x1b[M !!');
-      expect(g.__annexMockState.sendPtyInput).toHaveBeenCalledWith('sat-1', 'agent-1', '\x1b[M !!');
-
-      g.__annexMockState.sendPtyInput.mockClear();
-      onBinaryCb('\x1b[M ' + String.fromCharCode(0xe8) + '!');
+      const report = '\x1b[M ' + String.fromCharCode(0xe8) + '!';
+      onBinaryCb(report);
+      expect(g.__annexMockState.sendPtyBinary).toHaveBeenCalledWith('sat-1', 'agent-1', report);
       expect(g.__annexMockState.sendPtyInput).not.toHaveBeenCalled();
+      expect(window.clubhouse.pty.writeBinary).not.toHaveBeenCalled();
     });
 
     it('ignores PTY data for other agentIds', () => {

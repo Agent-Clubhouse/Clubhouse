@@ -6,6 +6,7 @@ import { useAgentStore } from '../../../../stores/agentStore';
 import { useProjectStore } from '../../../../stores/projectStore';
 import { useUIStore } from '../../../../stores/uiStore';
 import { usePluginStore } from '../../../../plugins/plugin-store';
+import { useRemoteProjectStore } from '../../../../stores/remoteProjectStore';
 import { Markdown } from '../MessageBlocks';
 import { CommandCard } from '../ToolBlocks';
 import type { ToolCallItem } from '../../../../stores/chatStore';
@@ -209,6 +210,49 @@ describe('GithubRefCardBody', () => {
   it('shows loading before details arrive', () => {
     render(<GithubRefCardBody refLabel="#1" details={null} />);
     expect(screen.getByText('Loading…')).toBeInTheDocument();
+  });
+});
+
+describe('references in a remote chat (#4669)', () => {
+  const agentId = 'remote||host||a1';
+  const open = async (projectId: string) => {
+    setFlag(true);
+    useRemoteProjectStore.setState({ remoteAgents: { [agentId]: { id: agentId, projectId, name: 'a', kind: 'durable', status: 'running', color: 'indigo' } } } as never);
+    const r = render(<RichLinkProvider agentId={agentId}><Markdown text="Fixes #5." /></RichLinkProvider>);
+    await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); });
+    return r;
+  };
+  afterEach(() => { useRemoteProjectStore.setState({ remoteAgents: {} }); });
+
+  it('links bare references to the repository its host names', async () => {
+    const gitOperation = vi.fn(async () => 'host-owner/host-repo');
+    window.clubhouse.annexClient.gitOperation = gitOperation as never;
+    const { container } = await open('remote||host||p1');
+    expect(gitOperation).toHaveBeenCalledWith('host', 'p1', { operation: 'github-repo' });
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('https://github.com/host-owner/host-repo/issues/5');
+    expect(window.clubhouse.git.githubRepo).not.toHaveBeenCalled();
+  });
+
+  it('leaves them as text when the host can’t say', async () => {
+    window.clubhouse.annexClient.gitOperation = vi.fn(async () => { throw new Error('HTTP 404'); }) as never;
+    const { container } = await open('remote||host||p1');
+    expect(container.querySelector('a')).toBeNull();
+    expect(window.clubhouse.git.githubRepo).not.toHaveBeenCalled();
+  });
+
+  it.each([[[]], [{ repo: 'a/b' }], ['not a repository'], [null]])('leaves them as text for a reply that is no repository: %j', async (reply) => {
+    resetGithubRefClient();
+    window.clubhouse.annexClient.gitOperation = vi.fn(async () => reply) as never;
+    const { container } = await open('remote||host||p1');
+    expect(container.querySelector('a')).toBeNull();
+    expect(container).toHaveTextContent('Fixes #5.');
+  });
+
+  it('asks nothing for the host’s Dispatcher, whose folder is no repository', async () => {
+    const gitOperation = vi.fn();
+    window.clubhouse.annexClient.gitOperation = gitOperation as never;
+    await open('remote||host||__dispatcher__');
+    expect(gitOperation).not.toHaveBeenCalled();
   });
 });
 

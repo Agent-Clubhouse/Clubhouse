@@ -16,6 +16,9 @@ export function createRemoteTerminalIO(satelliteId: string): TerminalIO {
     write(sessionId: string, data: string): void {
       window.clubhouse.annexClient.ptyInput(satelliteId, sessionId, data);
     },
+    writeBinary(sessionId: string, data: string): void {
+      window.clubhouse.annexClient.ptyInputBinary(satelliteId, sessionId, data);
+    },
     resize(sessionId: string, cols: number, rows: number): void {
       window.clubhouse.annexClient.ptyResize(satelliteId, sessionId, cols, rows);
     },
@@ -115,8 +118,8 @@ export function createTerminalAPI(ctx: PluginContext): TerminalAPI {
       return window.clubhouse.pty.getBuffer(fullId(sessionId));
     },
     async isBusy(sessionId: string): Promise<boolean> {
-      // Satellites don't report the foreground process yet; assume busy.
-      if (isRemote && remoteParts) return true;
+      // A question that fails keeps the shell: only the host saying it is idle lets it close unasked.
+      if (isRemote && remoteParts) return window.clubhouse.annexClient.ptyIsShellBusy(remoteParts.satelliteId, fullId(sessionId)).catch(() => true);
       return window.clubhouse.pty.isShellBusy(fullId(sessionId));
     },
     onData(sessionId: string, callback: (data: string) => void): Disposable {

@@ -87,6 +87,7 @@ vi.mock('../services/annex-client', () => ({
   requestFileRead: vi.fn(async () => ''),
   requestPtyBuffer: vi.fn(async () => ''),
   requestPtyBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),
+  requestShellBusy: vi.fn().mockResolvedValue(true),
   resizeRemoteBuffer: vi.fn(),
   requestOperationReceipt: vi.fn(async () => ({ ok: true })),
   requestGitOperation: vi.fn(async () => ({})),
@@ -738,6 +739,15 @@ describe('annex-client-handlers', () => {
     });
   });
 
+  it('PTY_INPUT_BINARY sends bytes above ASCII unconverted, and ASCII as the text every host takes', () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.PTY_INPUT_BINARY)!;
+    const report = `\x1b[M ${String.fromCharCode(0xe8)}!`;
+    handler({}, 'sat-123', 'agent-1', report);
+    expect(annexClient.sendToSatellite).toHaveBeenLastCalledWith('sat-123', { type: 'pty:input', payload: { agentId: 'agent-1', binary: report } });
+    handler({}, 'sat-123', 'agent-1', '\x1b[M !!');
+    expect(annexClient.sendToSatellite).toHaveBeenLastCalledWith('sat-123', { type: 'pty:input', payload: { agentId: 'agent-1', data: '\x1b[M !!' } });
+  });
+
   it('PTY_GET_BUFFER delegates to annexClient.requestPtyBuffer', async () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.PTY_GET_BUFFER)!;
     await handler({}, 'sat-123', 'agent-1');
@@ -748,6 +758,12 @@ describe('annex-client-handlers', () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.PTY_GET_BUFFER_SNAPSHOT)!;
     await handler({}, 'sat-123', 'agent-1');
     expect(annexClient.requestPtyBufferSnapshot).toHaveBeenCalledWith('sat-123', 'agent-1');
+  });
+
+  it('PTY_IS_SHELL_BUSY delegates to annexClient.requestShellBusy', async () => {
+    const handler = handlers.get(IPC.ANNEX_CLIENT.PTY_IS_SHELL_BUSY)!;
+    await handler({}, 'sat-123', 'plugin:terminal:a');
+    expect(annexClient.requestShellBusy).toHaveBeenCalledWith('sat-123', 'plugin:terminal:a');
   });
 
   it('waits for remote reorder success and propagates failure', async () => {

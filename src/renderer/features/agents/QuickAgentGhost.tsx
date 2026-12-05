@@ -5,6 +5,7 @@ import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAct
 import { getOrchestratorLabel, formatModelLabel } from './orchestrator-colors';
 import { HeadlessRunFinished, completedFailed } from './states/HeadlessRunFinished';
 import { useRunFiles } from './states/useDiffStats';
+import { runTargetAgentId } from './states/run-git';
 import { DiffIcon, FileDiffInset } from './states/RunInsets';
 import { runDetail } from './states/RunMonitor';
 import { DiffStat, FileRow, ModelLabel, SectionHead, StateToolbar, ToolbarSeparator } from './states/parts';
@@ -41,7 +42,8 @@ function QuickAgentFinished({ completed, onDismiss, onDelete }: Props) {
   const failed = completedFailed(completed);
   const cwd = completed.cwd;
   const paths = useMemo(() => completed.filesModified.map((f) => relativeTo(f, cwd)), [completed.filesModified, cwd]);
-  const files = useRunFiles(paths, cwd, completed.baseSha, completed.id);
+  const target = { projectId: completed.projectId, agentId: runTargetAgentId(completed) };
+  const files = useRunFiles(paths, cwd, completed.baseSha, completed.id, target);
   const added = files.reduce((n, f) => n + (f.added ?? 0), 0);
   const removed = files.reduce((n, f) => n + (f.removed ?? 0), 0);
   const now = Date.now();
@@ -108,7 +110,7 @@ function QuickAgentFinished({ completed, onDismiss, onDelete }: Props) {
 
           {selected && cwd && (
             <div className="mt-5">
-              <FileDiffInset cwd={cwd} path={selected} base={completed.baseSha} onClose={() => setSelected(null)} />
+              <FileDiffInset cwd={cwd} path={selected} base={completed.baseSha} target={target} onClose={() => setSelected(null)} />
             </div>
           )}
 

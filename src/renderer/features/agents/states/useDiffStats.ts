@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GitNumstatEntry } from '../../../../shared/types';
 import type { ChangedFileStat } from './RunMonitor';
+import { createRunGit } from './run-git';
 
 /** Minimum gap between numstat calls while a run is busy. */
 const REFRESH_THROTTLE_MS = 2_000;
+
+/** Whose computer a run's folder is on: absent for a run on this one. */
+export interface RunTarget { projectId: string; agentId: string }
 
 /**
  * `git diff --numstat` for the run's directory against the sha it started
  * from (#2033), refreshed whenever `refreshKey` changes (post-tool events),
  * at most every two seconds.
  */
-export function useDiffStats(cwd: string | undefined, base: string | undefined, refreshKey: unknown): GitNumstatEntry[] {
+export function useDiffStats(cwd: string | undefined, base: string | undefined, refreshKey: unknown, target?: RunTarget): GitNumstatEntry[] {
+  const projectId = target?.projectId;
+  const agentId = target?.agentId;
   const [entries, setEntries] = useState<GitNumstatEntry[]>([]);
   // One call at a time, always for the latest cwd and base: a tick during a
   // call queues one more run instead of cancelling it, so a busy run still
@@ -18,6 +24,8 @@ export function useDiffStats(cwd: string | undefined, base: string | undefined, 
   const st = useRef({
     cwd: undefined as string | undefined,
     base: undefined as string | undefined,
+    projectId: undefined as string | undefined,
+    agentId: undefined as string | undefined,
     inFlight: false,
     pending: false,
     lastRun: 0,
@@ -35,12 +43,13 @@ export function useDiffStats(cwd: string | undefined, base: string | undefined, 
       if (st.inFlight) { st.pending = true; return; }
       const cwdAtCall = st.cwd;
       const baseAtCall = st.base;
+      const projectAtCall = st.projectId;
       st.inFlight = true;
       st.lastRun = Date.now();
       try {
-        const result = await window.clubhouse.git.diffNumstat(cwdAtCall, baseAtCall);
+        const result = await createRunGit(cwdAtCall, projectAtCall, st.agentId).diffNumstat(baseAtCall);
         // Drop only an answer for a directory or base we've since left
-        if (st.mounted && st.cwd === cwdAtCall && st.base === baseAtCall && Array.isArray(result)) setEntries(result);
+        if (st.mounted && st.cwd === cwdAtCall && st.base === baseAtCall && st.projectId === projectAtCall && Array.isArray(result)) setEntries(result);
       } catch {
         // telemetry-exempt: diff sizes are optional; rows show without them
       } finally {
@@ -54,11 +63,13 @@ export function useDiffStats(cwd: string | undefined, base: string | undefined, 
   };
 
   useEffect(() => {
-    if (st.cwd !== cwd || st.base !== base) setEntries([]);
+    if (st.cwd !== cwd || st.base !== base || st.projectId !== projectId) setEntries([]);
     st.cwd = cwd;
     st.base = base;
+    st.projectId = projectId;
+    st.agentId = agentId;
     if (cwd) runRef.current();
-  }, [cwd, base, refreshKey, st]);
+  }, [cwd, base, projectId, agentId, refreshKey, st]);
 
   useEffect(() => {
     st.mounted = true;
@@ -104,7 +115,7 @@ export function mergeFileStats(paths: string[], numstat: GitNumstatEntry[]): Cha
   });
 }
 
-export function useRunFiles(paths: string[], cwd: string | undefined, base: string | undefined, refreshKey: unknown): ChangedFileStat[] {
-  const numstat = useDiffStats(paths.length ? cwd : undefined, base, refreshKey);
+export function useRunFiles(paths: string[], cwd: string | undefined, base: string | undefined, refreshKey: unknown, target?: RunTarget): ChangedFileStat[] {
+  const numstat = useDiffStats(paths.length ? cwd : undefined, base, refreshKey, target);
   return useMemo(() => mergeFileStats(paths, numstat), [paths, numstat]);
 }

@@ -153,6 +153,20 @@ describe('plugin-api-terminal', () => {
       await expect(api.kill('shell-1')).rejects.toThrow('Host refused');
     });
 
+    it('isBusy() asks the host about its own shell, and keeps it when the question fails', async () => {
+      const ask = vi.fn().mockResolvedValue(false);
+      window.clubhouse.annexClient.ptyIsShellBusy = ask;
+      window.clubhouse.pty.isShellBusy = vi.fn();
+      const api = createTerminalAPI(remoteCtx);
+      await expect(api.isBusy('shell-1')).resolves.toBe(false);
+      expect(ask).toHaveBeenCalledWith('sat-123', 'plugin:terminal:shell-1');
+      ask.mockResolvedValueOnce(true);
+      await expect(api.isBusy('shell-1')).resolves.toBe(true);
+      ask.mockRejectedValueOnce(new Error('gone'));
+      await expect(api.isBusy('shell-1')).resolves.toBe(true);
+      expect(window.clubhouse.pty.isShellBusy).not.toHaveBeenCalled();
+    });
+
     it('remote write does not call local pty.write', () => {
       const api = createTerminalAPI(remoteCtx);
       api.write('shell-1', 'hello');
@@ -194,6 +208,16 @@ describe('plugin-api-terminal', () => {
         'session-1',
         'ls -la\n',
       );
+    });
+
+    it('writeBinary() hands the bytes to the satellite unconverted', () => {
+      window.clubhouse.annexClient.ptyInputBinary = vi.fn(async () => {});
+      window.clubhouse.pty.writeBinary = vi.fn();
+      const report = `\x1b[M ${String.fromCharCode(0xe8)}!`;
+      createRemoteTerminalIO(SAT_ID).writeBinary!('session-1', report);
+      expect(window.clubhouse.annexClient.ptyInputBinary).toHaveBeenCalledWith(SAT_ID, 'session-1', report);
+      expect(window.clubhouse.annexClient.ptyInput).not.toHaveBeenCalled();
+      expect(window.clubhouse.pty.writeBinary).not.toHaveBeenCalled();
     });
 
     it('write() does not call local pty.write', () => {

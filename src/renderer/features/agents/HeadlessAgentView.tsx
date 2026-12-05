@@ -8,6 +8,7 @@ import type { RunPhase } from './states/Treehouse';
 import { changedPaths } from './states/timeline';
 import { useNow, useRunTranscript } from './states/useRunTranscript';
 import { useRunFiles } from './states/useDiffStats';
+import { runTargetAgentId } from './states/run-git';
 import { FileDiffInset, StopIcon, TerminalIcon, TranscriptInset } from './states/RunInsets';
 import { ModelLabel, ToolbarSeparator } from './states/parts';
 import { Button } from '../../components/Button';
@@ -45,7 +46,8 @@ export function HeadlessAgentView({ agent, stacked }: Props) {
 
   const cwd = agent.runCwd ?? agent.worktreePath;
   const paths = useMemo(() => changedPaths(steps, cwd), [steps, cwd]);
-  const files = useRunFiles(paths, cwd, agent.runBaseSha, toolTick);
+  const target = { projectId: agent.projectId, agentId: runTargetAgentId(agent) };
+  const files = useRunFiles(paths, cwd, agent.runBaseSha, toolTick, target);
 
   const phase = livePhase(agent, steps.length > 0 || eventCount > 0, totals.summary !== null);
   const run: RunInfo = {
@@ -112,7 +114,7 @@ export function HeadlessAgentView({ agent, stacked }: Props) {
         inset={inset?.kind === 'transcript'
           ? <TranscriptInset agentId={agent.id} onClose={() => setInset(null)} />
           : inset?.kind === 'file' && cwd
-            ? <FileDiffInset cwd={cwd} path={inset.path} base={agent.runBaseSha} onClose={() => setInset(null)} />
+            ? <FileDiffInset cwd={cwd} path={inset.path} base={agent.runBaseSha} target={target} onClose={() => setInset(null)} />
             : undefined}
       />
       <ConfirmDestructiveAction
