@@ -58,3 +58,107 @@ describe('canvas content context menu boundary', () => {
     expect(e.preventDefault).not.toHaveBeenCalled(); expect(result.current.viewContextMenu).toBeNull();
   });
 });
+
+describe('useCanvasContextMenu actions and layout center', () => {
+  it('opens canvas menu only on container background (ignoring child clicks) and dispatches builtin and plugin selections', () => {
+    const container = document.createElement('div');
+    container.getBoundingClientRect = () => ({ left: 100, top: 50, width: 800, height: 600, right: 900, bottom: 650, x: 100, y: 50, toJSON() {} });
+    const onAddView = vi.fn();
+    const onAddPluginView = vi.fn();
+    const { result } = renderHook(() => useCanvasContextMenu({
+      viewport: { panX: 10, panY: 20, zoom: 1 },
+      containerRef: { current: container },
+      layoutCenterId: null,
+      onAddView,
+      onAddPluginView,
+      onSetLayoutCenterId: vi.fn(),
+    }));
+
+    // Child event must be ignored (e.target !== e.currentTarget)
+    const child = document.createElement('span');
+    act(() => result.current.handleContextMenu({
+      target: child,
+      currentTarget: container,
+      clientX: 200,
+      clientY: 150,
+      preventDefault: vi.fn(),
+    } as unknown as React.MouseEvent));
+    expect(result.current.contextMenu).toBeNull();
+
+    // Background event opens menu with canvas coordinates
+    const preventDefault = vi.fn();
+    act(() => result.current.handleContextMenu({
+      target: container,
+      currentTarget: container,
+      clientX: 200,
+      clientY: 150,
+      preventDefault,
+    } as unknown as React.MouseEvent));
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(result.current.contextMenu).toEqual({ x: 200, y: 150, canvasX: 90, canvasY: 80 });
+
+    // Builtin action dispatches onAddView and clears menu
+    act(() => result.current.handleContextMenuAction({ kind: 'builtin', type: 'agent' }));
+    expect(onAddView).toHaveBeenCalledWith('agent', { x: 90, y: 80 });
+    expect(result.current.contextMenu).toBeNull();
+
+    // Re-open and dispatch plugin action
+    act(() => result.current.handleContextMenu({
+      target: container,
+      currentTarget: container,
+      clientX: 220,
+      clientY: 170,
+      preventDefault: vi.fn(),
+    } as unknown as React.MouseEvent));
+    act(() => result.current.handleContextMenuAction({
+      kind: 'plugin',
+      pluginId: 'browser',
+      qualifiedType: 'plugin:browser:webview',
+      label: 'Browser',
+      defaultSize: { width: 640, height: 480 },
+    }));
+    expect(onAddPluginView).toHaveBeenCalledWith(
+      'browser',
+      'plugin:browser:webview',
+      'Browser',
+      { x: 110, y: 100 },
+      { width: 640, height: 480 },
+    );
+    expect(result.current.contextMenu).toBeNull();
+  });
+
+  it('toggles layout center and centers view while dismissing the view menu', () => {
+    const onSetLayoutCenterId = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ layoutCenterId }: { layoutCenterId: string | null }) => useCanvasContextMenu({
+        viewport: { panX: 0, panY: 0, zoom: 1 },
+        containerRef: { current: document.createElement('div') },
+        layoutCenterId,
+        onAddView: vi.fn(),
+        onAddPluginView: vi.fn(),
+        onSetLayoutCenterId,
+      }),
+      { initialProps: { layoutCenterId: null as string | null } },
+    );
+
+    // Open view menu, then set layout center
+    act(() => result.current.handleViewContextMenu('v1', event(document.createElement('div'))));
+    expect(result.current.viewContextMenu?.viewId).toBe('v1');
+
+    act(() => result.current.handleSetLayoutCenter('v1'));
+    expect(onSetLayoutCenterId).toHaveBeenCalledWith('v1');
+    expect(result.current.viewContextMenu).toBeNull();
+
+    // Re-clicking same view clears layout center back to null
+    rerender({ layoutCenterId: 'v1' });
+    act(() => result.current.handleSetLayoutCenter('v1'));
+    expect(onSetLayoutCenterId).toHaveBeenLastCalledWith(null);
+
+    // Center view from menu invokes callback and dismisses view menu
+    const onCenterView = vi.fn();
+    act(() => result.current.handleViewContextMenu('v1', event(document.createElement('div'))));
+    act(() => result.current.handleCenterViewFromMenu('v1', onCenterView));
+    expect(onCenterView).toHaveBeenCalledWith('v1');
+    expect(result.current.viewContextMenu).toBeNull();
+  });
+});
