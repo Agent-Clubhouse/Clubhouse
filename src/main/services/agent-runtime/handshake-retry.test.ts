@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -43,7 +44,7 @@ beforeEach(() => {
   driver.probe = vi.fn(async () => ({ handshakeOk: fs.readFileSync(script, 'utf8') === 'repaired', capabilities: driver.capabilities, cliVersion: '0.166.0', error: 'synthetic prefix failed' }));
   vi.spyOn(driver, 'start'); registerChatDriver(driver);
 });
-afterEach(() => { clearChatDrivers(); clearDriverHealth(); fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { clearChatDrivers(); clearDriverHealth(); removeTestTempDirSync(dir); });
 describe('explicit scoped handshake retry', () => {
   it('does not probe the Copilot SDK selection through another provider\'s driver', async () => {
     clearChatDrivers();

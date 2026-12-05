@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -946,7 +947,7 @@ describe('FeedbackService (fake SDK)', () => {
 describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', { timeout: 20_000 }, () => {
   let dataDir: string;
   beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-framebriar-')); });
-  afterEach(() => { fs.rmSync(dataDir, { recursive: true, force: true }); });
+  afterEach(() => { removeTestTempDirSync(dataDir); });
 
   function observedOptions(options: Parameters<typeof createFramebriar>[0], diagnostic: TestPhaseDiagnostic) {
     return { ...options,

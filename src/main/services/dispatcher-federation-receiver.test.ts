@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { messageFileStoreRoot } from './clubhouse-mcp/tools/message-file-store';
 /** Transport → real receiver → real agent tool → real Dispatcher delivery/wake.
  * Only the CLI/runtime boundary and saved device/config I/O are fakes. */
@@ -97,7 +98,7 @@ beforeEach(async () => {
   });
 });
 afterEach(() => { stopRequests(); stop(); stopSource(); vi.clearAllMocks(); });
-afterAll(() => { fs.rmSync(state.base, { recursive: true, force: true }); });
+afterAll(() => { removeTestTempDirSync(state.base); });
 describe('production sleeping-controller delivery (#3345)', () => {
   it.each(['send_message', 'send_file'])('admits a network member project agent directly through %s with its true origin', async (tool) => {
     stopRequests = startFederatedRequests();

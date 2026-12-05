@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -99,7 +100,7 @@ beforeEach(() => {
   });
   agent = { id: 'a1', name: 'cool-gazelle', color: 'indigo', createdAt: '2026-11-23T00:00:00.000Z', worktreePath: wt, branch: 'cool-gazelle/standby' };
 });
-afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(root); });
 
 describe('Antigravity managed delivery (#3792)', () => {
   it('writes the managed block to AGENTS.md and skills to .agents/skills, records the per-file receipt, and writes no GEMINI.md', async () => {

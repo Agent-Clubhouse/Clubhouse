@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -31,7 +32,7 @@ beforeEach(() => {
   stop = watchFederation(() => {});
 });
 afterEach(() => { stop(); resetDeviceSignalForTests(); });
-afterAll(() => { fs.rmSync(state.base, { recursive: true, force: true }); });
+afterAll(() => { removeTestTempDirSync(state.base); });
 const info = (agentId: string, enabled = true) => ({ agentId, enabled, name: 'Dispatcher controller' });
 const local = { agentId: 'controller-here' };
 const remote = { agentId: 'controller-desk', machineId: 'desk' };
