@@ -181,9 +181,18 @@ export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
 }
 
 export function probeAgyQuota(ctx: ModelProbeContext): Promise<PlanQuotaReading> {
-  const env = buildCliSpawnEnv(ctx.env);
-  const launch = resolveProcessLaunch(ctx.binary, ['usage', '--json'], env);
   return new Promise((resolve, reject) => {
+    let env: ReturnType<typeof buildCliSpawnEnv>;
+    let launch: ReturnType<typeof resolveProcessLaunch>;
+    try {
+      env = buildCliSpawnEnv(ctx.env);
+      launch = resolveProcessLaunch(ctx.binary, ['usage', '--json'], env);
+    } catch {
+      // Missing executables (notably Windows resolution) are unreadable usage.
+      // Empty evidence classifies as unknown; never propagate resolver details.
+      resolve({ kind: 'windows', windows: [] });
+      return;
+    }
     execFile(launch.binary, launch.args, { cwd: ctx.cwd, env, shell: false, windowsHide: true,
       windowsVerbatimArguments: launch.windowsVerbatimArguments, signal: ctx.signal,
       timeout: Math.min(ctx.timeoutMs, 5000), maxBuffer: 256 * 1024 }, (err, stdout) => {

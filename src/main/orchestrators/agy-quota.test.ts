@@ -1,8 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { execFile } from 'child_process';
+import { resolveProcessLaunch } from '../util/process-launch';
 import { parseAgyUsage, probeAgyQuota } from './quota-probes';
 import { autoPolicySkip, classifyQuota } from '../../shared/helper-routing';
 vi.mock('child_process', async (original) => ({ ...await original<typeof import('child_process')>(), execFile: vi.fn() }));
+vi.mock('../util/process-launch', () => ({ resolveProcessLaunch: vi.fn((binary: string, args: string[]) => ({ binary, args })) }));
 vi.mock('../util/shell', () => ({ buildCliSpawnEnv: () => ({}) }));
 const reset = '2027-12-01T00:00:00.000Z';
 // Handwritten public limit fields only; no captured CLI output.
@@ -29,9 +31,18 @@ it.each(['older', 'malformed', 'timeout'])('fails safely without fallback: %s', 
     cb(mode === 'malformed' ? null : new Error(mode), mode === 'malformed' ? '{' : 'unknown command');
     return {} as ReturnType<typeof execFile>;
   });
-  await expect(probeAgyQuota({ binary: '/bin/agy', cwd: '/tmp', timeoutMs: 100, signal: new AbortController().signal })).rejects.toThrow('agy usage unavailable');
+  await expect(probeAgyQuota({ binary: 'agy', cwd: '/tmp', timeoutMs: 100, signal: new AbortController().signal })).rejects.toThrow('agy usage unavailable');
   expect(execFile).toHaveBeenCalledTimes(1);
   expect(vi.mocked(execFile).mock.calls[0][1]).toEqual(['usage', '--json']);
   expect(vi.mocked(execFile).mock.calls[0][2]).toMatchObject({ timeout: 100, shell: false });
   expect(classifyQuota([], Date.now()).state).toBe('unknown');
+});
+
+it('returns unknown evidence without spawning when the binary cannot be resolved', async () => {
+  vi.mocked(resolveProcessLaunch).mockImplementationOnce(() => { throw new Error('executable unavailable'); });
+  const reading = await probeAgyQuota({ binary: 'agy', cwd: '.', timeoutMs: 100, signal: new AbortController().signal });
+  expect(reading).toEqual({ kind: 'windows', windows: [] });
+  if (reading.kind === 'windows') expect(classifyQuota(reading.windows, Date.now()).state).toBe('unknown');
+  expect(execFile).not.toHaveBeenCalled();
+  expect(resolveProcessLaunch).toHaveBeenCalledWith('agy', ['usage', '--json'], {});
 });
