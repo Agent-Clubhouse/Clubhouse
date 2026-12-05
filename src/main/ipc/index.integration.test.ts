@@ -3,10 +3,9 @@ vi.mock('../services/linked-project-state-network', () => ({ startLinkedProjectS
 /**
  * Integration tests for registerAllHandlers().
  *
- * Unlike index.test.ts (which mocks every handler module and only verifies
- * wiring order), these tests let the real handler registration functions run
- * and verify that representative IPC handlers actually respond correctly when
- * invoked.  This closes the gap identified in GitHub Issue #659 / TC-25.
+ * Lets the real handler registration functions run, verifies startup ordering
+ * and lifecycle wiring, and confirms that representative IPC handlers and every
+ * preload-invoked channel are registered and respond correctly.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
@@ -386,10 +385,25 @@ vi.mock('../services/mcp-bridge-starter', async (importOriginal) => {
   return { ...actual, setMcpBridgeStarter: vi.fn(actual.setMcpBridgeStarter) };
 });
 
+// ── Startup retention: keep real getLogDir/retention, spy on startup invocation order (#2313).
+vi.mock('../telemetry/local-control', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../telemetry/local-control')>();
+  return { ...actual, runStartupRetention: vi.fn(actual.runStartupRetention) };
+});
+
 // ── Imports ────────────────────────────────────────────────────────────
+import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAllHandlers } from './index';
 import { execFile } from 'child_process';
+import { registerBuiltinProviders } from '../orchestrators';
+import * as hookServer from '../services/hook-server';
+import * as logService from '../services/log-service';
+import { registerDefaultBroadcastPolicies } from '../util/ipc-broadcast-policies';
+import { runStartupRetention } from '../telemetry/local-control';
+import * as annexSettings from '../services/annex-settings';
+import * as annexServer from '../services/annex-server';
+import * as annexClient from '../services/annex-client';
 import * as notificationService from '../services/notification-service';
 import * as projectStore from '../services/project-store';
 import { getAllowedCommands } from '../services/plugin-manifest-registry';
@@ -423,6 +437,56 @@ describe('registerAllHandlers — integration', () => {
 
   it('lets a starting agent bring up the MCP bridge (#2610)', () => {
     expect(setMcpBridgeStarter).toHaveBeenCalledWith(ensureMcpBridgeStarted);
+  });
+
+  // ── Startup ordering & lifecycle wiring ─────────────────────────────
+
+  it('initializes providers, logging, startup retention (#2313), and broadcast policies before registering IPC handlers', () => {
+    const firstHandleOrder = vi.mocked(ipcMain.handle).mock.invocationCallOrder[0];
+    expect(firstHandleOrder).toBeGreaterThan(0);
+
+    const providersOrder = vi.mocked(registerBuiltinProviders).mock.invocationCallOrder[0];
+    const logInitOrder = vi.mocked(logService.init).mock.invocationCallOrder[0];
+    const retentionOrder = vi.mocked(runStartupRetention).mock.invocationCallOrder[0];
+    const policiesOrder = vi.mocked(registerDefaultBroadcastPolicies).mock.invocationCallOrder[0];
+
+    expect(providersOrder).toBeLessThan(firstHandleOrder);
+    expect(logInitOrder).toBeLessThan(retentionOrder);
+    expect(retentionOrder).toBeLessThan(firstHandleOrder);
+    expect(policiesOrder).toBeLessThan(firstHandleOrder);
+  });
+
+  it('starts the hook server after IPC handler registration', () => {
+    const handleOrders = vi.mocked(ipcMain.handle).mock.invocationCallOrder;
+    const lastHandleOrder = handleOrders[handleOrders.length - 1];
+    expect(hookServer.start).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(hookServer.start).mock.invocationCallOrder[0]).toBeGreaterThan(lastHandleOrder);
+  });
+
+  it('runs maybeStartAnnex and maybeStartAnnexClient after handler registration when enabled', () => {
+    const startClientSpy = vi.spyOn(annexClient, 'startClient').mockImplementation(() => {});
+    try {
+      vi.clearAllMocks();
+      handleHandlers.clear();
+      onHandlers.clear();
+      vi.mocked(annexSettings.getSettings).mockReturnValue({
+        enableServer: true,
+        enableClient: true,
+        deviceName: 'Test',
+      } as never);
+
+      registerAllHandlers();
+
+      const handleOrders = vi.mocked(ipcMain.handle).mock.invocationCallOrder;
+      const lastHandleOrder = handleOrders[handleOrders.length - 1];
+      expect(annexServer.start).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(annexServer.start).mock.invocationCallOrder[0]).toBeGreaterThan(lastHandleOrder);
+      expect(startClientSpy).toHaveBeenCalledTimes(1);
+      expect(startClientSpy.mock.invocationCallOrder[0]).toBeGreaterThan(lastHandleOrder);
+    } finally {
+      startClientSpy.mockRestore();
+      vi.mocked(annexSettings.getSettings).mockReturnValue({ enabled: false, pin: '1234' } as never);
+    }
   });
 
   // ── Smoke: handlers are actually registered ─────────────────────────

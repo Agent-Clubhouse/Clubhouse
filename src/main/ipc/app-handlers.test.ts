@@ -1149,4 +1149,20 @@ describe('app-handlers', () => {
     await handleHandlers.get(IPC.APP.SAVE_ORCHESTRATION_SETTINGS)!({}, { globalHelperCap: 7 });
     expect(orchestrationBroadcast).toHaveBeenCalledWith(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, { globalHelperCap: 7 });
   });
+
+  describe('DEV_SIMULATE_UPDATE_RESTART guard', () => {
+    it('registers DEV_SIMULATE_UPDATE_RESTART when app is not packaged and omits it when packaged', () => {
+      expect(handleHandlers.has(IPC.APP.DEV_SIMULATE_UPDATE_RESTART)).toBe(true);
+
+      const originalIsPackaged = app.isPackaged;
+      try {
+        (app as { isPackaged: boolean }).isPackaged = true;
+        handleHandlers.clear();
+        registerAppHandlers();
+        expect(handleHandlers.has(IPC.APP.DEV_SIMULATE_UPDATE_RESTART)).toBe(false);
+      } finally {
+        (app as { isPackaged: boolean }).isPackaged = originalIsPackaged;
+      }
+    });
+  });
 });

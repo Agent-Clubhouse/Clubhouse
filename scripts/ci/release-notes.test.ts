@@ -230,6 +230,36 @@ describe('release-notes', () => {
 
     it('handles a missing body', () => {
       expect(parsePrBody(null)).toEqual({ message: null, notes: '' });
+      expect(parsePrBody('')).toEqual({ message: null, notes: '' });
+    });
+
+    it('preserves special characters in the Release: title and leaves non-first-line Release: untouched', () => {
+      expect(parsePrBody('Release: Bug Fixes & Performance — v2\n\n# Bug Fixes\n- Fixed crash'))
+        .toEqual({ message: 'Bug Fixes & Performance — v2', notes: '# Bug Fixes\n- Fixed crash' });
+      expect(parsePrBody('# Notes\nRelease: Not a title\n- Stuff'))
+        .toEqual({ message: null, notes: '# Notes\nRelease: Not a title\n- Stuff' });
+    });
+
+    it('preserves body as-is when no Release: prefix is present and strips capital-P Test Plan and bot lines', () => {
+      const noPrefix = '# New Features\n- Added widget\n\n# Bug Fixes\n- Fixed crash';
+      expect(parsePrBody(noPrefix)).toEqual({ message: null, notes: noPrefix });
+
+      const withTrailers = [
+        'Release: Plugin System & Agent Improvements',
+        '',
+        '# New Features',
+        '- Added widget',
+        '',
+        '## Test Plan',
+        '- Run tests',
+        '',
+        '🤖 Auto-generated',
+        'Co-Authored-By: Claude <noreply@anthropic.com>',
+      ].join('\n');
+      expect(parsePrBody(withTrailers)).toEqual({
+        message: 'Plugin System & Agent Improvements',
+        notes: '# New Features\n- Added widget',
+      });
     });
   });
 
