@@ -182,6 +182,16 @@ export interface RuntimeTranscriptSlice {
   lastSeq?: number;
 }
 
+/** Bounded snapshot explaining why a chat runtime counts as having pending work (#4727). */
+export interface ChatPendingWorkDiagnostic {
+  state: ChatSessionState;
+  hasTurnId: boolean;
+  draining: boolean;
+  queuedCount: number;
+  pendingTurnsCount: number;
+  driverId: string;
+}
+
 export interface AgentRuntime {
   readonly kind: AgentRuntimeKind;
   readonly agentId: string;
@@ -205,6 +215,8 @@ export interface AgentRuntime {
    * `heldQueue: false` leaves out messages the runtime still holds unsent (#4703).
    */
   hasPendingWork?(options?: { heldQueue?: boolean }): boolean;
+  /** Bounded pending-work counters for update-gate diagnostics; no agent ids or text (#4727). */
+  getPendingWorkDiagnostic?(): ChatPendingWorkDiagnostic;
   /** Whether this runtime has accepted input or started a turn since launch, including direct MCP/Annex input. */
   hasReceivedInput?(): boolean;
   /** Clubhouse chat session identity, used to reject stale remote commands. */
