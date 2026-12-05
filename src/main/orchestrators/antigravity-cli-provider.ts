@@ -140,10 +140,9 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
 
   getCapabilities(): ProviderCapabilities {
     return {
-      // Full access runs without Clubhouse tools; dependent runs refuse below.
       headless: true,
       headlessSessionPersistence: 'native-only',
-      headlessClubhouseTools: false,
+      headlessClubhouseTools: true,
       structuredOutput: false,
       // Hook commands are verified for POSIX shells only (antigravity/hooks.ts).
       hooks: antigravityHooksSupported(),
@@ -241,18 +240,12 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     if (antigravityStartLevel(opts) !== 'full_access') {
       throw new AntigravityAccessError('Antigravity headless runs require an existing Full access grant. Ask first cannot run without a person to answer approvals.');
     }
-    if (this.getCapabilities().headlessClubhouseTools === false && opts.requiresClubhouseTools !== false) {
-      throw new AntigravityAccessError("Clubhouse tools aren't confirmed in Antigravity headless runs.");
-    }
     if (opts.outputFormat && opts.outputFormat !== 'stream-json') throw new AntigravityAccessError('Antigravity headless runs require stream-json output.');
     if (opts.disallowedTools?.length && (opts.disallowedTools.length !== ANTIGRAVITY_NO_TOOLS.length || !ANTIGRAVITY_NO_TOOLS.every((tool) => opts.disallowedTools!.includes(tool)))) {
       throw new AntigravityAccessError('Antigravity cannot apply this custom tool restriction.');
     }
     const command = await this.buildSpawnCommand({ ...opts, mission: undefined, systemPrompt: undefined });
     const settingsIndex = command.args.indexOf('--settings') + 1;
-    if (this.getCapabilities().headlessClubhouseTools === false) {
-      command.args[settingsIndex] = JSON.stringify({ agentMode: '', permissions: { deny: ['mcp(clubhouse/*)'] } });
-    }
     if (opts.disallowedTools?.length) {
       command.args[settingsIndex] = JSON.stringify({ agentMode: '', permissions: { deny: ANTIGRAVITY_DENY_ACTIONS } });
     }
