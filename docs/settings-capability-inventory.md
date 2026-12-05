@@ -244,3 +244,19 @@ it and stays unclassified.
 
 `log-settings.ts` and `local-control.ts` are pinned. This review adds no new
 capability.
+
+### About (`app.about`)
+
+This review lists every component in `AboutSettingsView.tsx`. The panels the
+page renders from their own files (the paired-host panels and the recovered
+patches section) are not part of it and stay unclassified.
+
+- Application, Architecture and Supported plugin API versions are read-only
+  status: the running version, the architecture (with a Rosetta warning), and
+  a build constant.
+- Command line tool installs or removes the `clubhouse` command. It is shown
+  only in packaged builds and needs no admin rights. It writes the script to
+  `<base dir>/bin` and puts it on PATH. It is not a setting, and no remote
+  route or agent can run it.
+
+`cli-install.ts` is pinned. This review adds no new capability.
