@@ -65,3 +65,28 @@ it('does not decide using cached defaults after a transient flags read failure',
   expect(fixture.toast).not.toHaveBeenCalled();
   expect(localStorage.getItem(CHAT_TIP_RULED_OUT_KEY)).toBe('saved_choice');
 });
+
+it('shows the tip once on a 0.41 upgrade with legacy structuredMode flags and agents', async () => {
+  const file = path.join(fixture.dir, 'experimental-settings.json');
+  fs.writeFileSync(file, JSON.stringify({ structuredMode: true, themeGradients: true }));
+  vi.stubGlobal('window', { clubhouse: {
+    app: { isChatTipReadUncertain: async () => flags.isChatTipExperimentalReadUncertain(), isExperimentalSettingsUnreadable: async () => flags.savedSettingsUnreadable(), getExperimentalSettings: async () => flags.getSettingsForRenderer() },
+    chat: { getRuntimeSettings: async () => ({}), getAgentRuntime: async () => ({ chat: true }) },
+    project: { list: async () => [{ path: '/synthetic' }] },
+    agent: { listDurable: async () => [{ id: 'a1', structuredMode: true }] },
+  } });
+  resetAllSettingsStoresForTests();
+
+  const rendererFlags = flags.getSettingsForRenderer();
+  expect(rendererFlags).not.toHaveProperty('chat');
+  expect(rendererFlags).not.toHaveProperty('structuredMode');
+
+  await showChatDefaultTip();
+  expect(localStorage.getItem(CHAT_MESSAGE_SHOWN_KEY)).toBe('true');
+  expect(localStorage.getItem(CHAT_TIP_RULED_OUT_KEY)).toBeNull();
+  expect(fixture.toast).toHaveBeenCalledTimes(1);
+
+  resetAllSettingsStoresForTests();
+  await showChatDefaultTip();
+  expect(fixture.toast).toHaveBeenCalledTimes(1);
+});

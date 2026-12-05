@@ -22,13 +22,11 @@ import {
   PREVIEW_PAGES,
   SAVED_SIDEBAR_WIDTH,
   UNTOUCHED_FILES,
-  V041_FLAGS,
   betaAgents,
   betaFiles,
   stableAgents,
   stableFiles,
   updateSettings,
-  v041Agents,
 } from './stable-state-seeds.mjs';
 
 /**
@@ -202,17 +200,21 @@ async function expectSettingsPages(w: Page, listed: string[]): Promise<void> {
   await expect(settingsNav(w, 'Updates')).toBeHidden();
 }
 
-test('Preview off, fresh install: the new layout, and turning Preview on is the only way in', async () => {
+test('Preview off, fresh install: new layout, Preview toggle roundtrip, Chat default, no tip, and saved terminal override', async () => {
+  const cli = installIdleCli();
   profile = createDisposableProfile({ label: 'stable-fresh' });
-  app = await launchApp({ preserveFirstLoad: true, profile, env: STABLE_BUILD });
-  const w = app.window;
+  app = await launchApp({ preserveFirstLoad: true, profile, env: { ...STABLE_BUILD, ...cli.env } });
+  const { electronApp, window: w } = app;
 
   expect(await eligible(w)).toBe(false);
   await expectNewLayout(w);
   expect(await flagsInForce(w)).toEqual({});
+  // Ruled out by having no agents, so agents added from now on don't bring it back.
+  await expect.poll(() => chatTipRuledOut(w)).toBe('no_chat_agents');
   await expectSettingsPages(w, []);
 
   // The opt-in itself: the pages follow the switch at once, and it saves only that.
+  // With no saved flags, Preview on lists Experimental (not Goobers).
   await w.locator('[data-testid="nav-settings"]').click();
   await settingsNav(w, 'Updates').click();
   const preview = w.getByRole('switch', { name: 'Preview versions' });
@@ -221,7 +223,10 @@ test('Preview off, fresh install: the new layout, and turning Preview on is the 
   await expect(preview).toHaveAttribute('aria-checked', 'true');
   await expect(settingsNav(w, 'Experimental')).toBeVisible({ timeout: 10_000 });
   await expect(settingsNav(w, 'Annex Network')).toBeVisible();
+  await w.waitForTimeout(1_000);
+  await expect(settingsNav(w, 'Goobers')).toHaveCount(0);
   expect(await eligible(w)).toBe(true);
+  expect(await flagsInForce(w)).toEqual({});
   await expectSavedPreview(profile, true);
 
   await preview.click();
@@ -230,6 +235,23 @@ test('Preview off, fresh install: the new layout, and turning Preview on is the 
   await expect(settingsNav(w, 'Annex Network')).toBeVisible();
   expect(await eligible(w)).toBe(false);
   await expectSavedPreview(profile, false);
+
+  await w.locator('[data-testid="nav-settings"]').click();
+  await expect(settingsNav(w, 'Updates')).toBeHidden();
+
+  const overrideId = 'durable_stable_mode_cli';
+  const projectDir = makeProject([...stableAgents(), ...stableAgents({ id: overrideId, name: 'stable-mode-cli', runtimeMode: 'terminal' })]);
+  await addProject(electronApp, w, projectDir);
+  expect(await wakesInChat(w, projectDir)).toBe(true);
+  expect(await wakesInChat(w, projectDir, overrideId)).toBe(false);
+
+  await w.locator('[data-testid^="sleeping-fold-"]').first().click();
+  await w.locator(`[data-testid="agent-item-${overrideId}"]`).click();
+  await w.locator('[data-testid="wake-button"]').click();
+  await expect(w.locator('[data-testid="agent-terminal"]')).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => fs.existsSync(cli.argvFile(overrideId)), { timeout: 20_000 }).toBe(true);
+  expect(JSON.parse(await readText(cli.argvFile(overrideId)))).not.toContain('stream-json');
+  expect(await chatMessageShown(w)).toBeNull();
 });
 
 test('Preview off, saved beta state with Chat off: the new layout, a terminal, and nothing saved changes', async () => {
@@ -280,66 +302,27 @@ test('Preview off, saved beta state with Chat off: the new layout, a terminal, a
   expect(telemetry.destinations.find((d: { id: string }) => d.id === 'framebriar').framebriar.userOff).toBe(true);
 });
 
-test('Preview on, no saved flags: the new layout with the Preview pages to opt in from', async () => {
-  profile = createDisposableProfile({ label: 'stable-preview-on' });
-  app = await launchApp({ preserveFirstLoad: true, profile, userDataFiles: updateSettings(true), env: STABLE_BUILD });
+test('Preview off, upgrade from 0.42: agents open in Chat and the tip shows', async () => {
+  // Legacy 0.41 structuredMode migration and tip-eligibility parity are covered by
+  // src/main/services/stable-mode-gates.test.ts, chat-tip-recovery.test.ts, and agent-config.test.ts.
+  const cli = installIdleCli();
+  const projectDir = makeProject(stableAgents());
+  profile = createDisposableProfile({ label: 'stable-chat-0.42' });
+  // Registered before launch, so the first launch finds the agent as an upgrade would.
+  seedProfile(profile, { userDataFiles: stableFiles() });
+  const baseDir = path.join(profile.userDataDir, '.clubhouse-dev');
+  fs.mkdirSync(baseDir, { recursive: true });
+  fs.writeFileSync(path.join(baseDir, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'proj_stable_mode', name: 'stable', path: projectDir }] }));
+  app = await launchApp({ preserveFirstLoad: true, profile, env: { ...STABLE_BUILD, ...cli.env } });
   const w = app.window;
 
-  expect(await eligible(w)).toBe(true);
-  await expectNewLayout(w);
-  expect(await flagsInForce(w)).toEqual({});
-  await expectSettingsPages(w, ['Experimental']);
-});
-
-test('Preview off, fresh install: Chat is on, no tip, and a saved agent choice wins', async () => {
-  const cli = installIdleCli();
-  profile = createDisposableProfile({ label: 'stable-chat-fresh' });
-  app = await launchApp({ preserveFirstLoad: true, profile, userDataFiles: stableFiles(), env: { ...STABLE_BUILD, ...cli.env } });
-  const { electronApp, window: w } = app;
-
   expect(await eligible(w)).toBe(false);
-  expect(await flagsInForce(w)).toEqual({});
-  // Ruled out by having no agents, so agents added from now on don't bring it back.
-  await expect.poll(() => chatTipRuledOut(w)).toBe('no_chat_agents');
-
-  const overrideId = 'durable_stable_mode_cli';
-  const projectDir = makeProject([...stableAgents(), ...stableAgents({ id: overrideId, name: 'stable-mode-cli', runtimeMode: 'terminal' })]);
-  await addProject(electronApp, w, projectDir);
+  await expect.poll(() => chatMessageShown(w)).toBe('true');
   expect(await wakesInChat(w, projectDir)).toBe(true);
-  expect(await wakesInChat(w, projectDir, overrideId)).toBe(false);
-
-  await w.locator('[data-testid^="sleeping-fold-"]').first().click();
-  await w.locator(`[data-testid="agent-item-${overrideId}"]`).click();
-  await w.locator('[data-testid="wake-button"]').click();
-  await expect(w.locator('[data-testid="agent-terminal"]')).toBeVisible({ timeout: 20_000 });
-  await expect.poll(() => fs.existsSync(cli.argvFile(overrideId)), { timeout: 20_000 }).toBe(true);
-  expect(JSON.parse(await readText(cli.argvFile(overrideId)))).not.toContain('stream-json');
+  const flags = await flagsInForce(w);
+  expect(flags).not.toHaveProperty('chat');
+  expect(flags).not.toHaveProperty('structuredMode');
 });
-
-for (const seed of [
-  { from: '0.42', flags: undefined as Record<string, boolean> | undefined, agents: stableAgents },
-  { from: '0.41', flags: V041_FLAGS, agents: v041Agents },
-]) {
-  test(`Preview off, upgrade from ${seed.from}: agents open in Chat and the tip shows`, async () => {
-    const cli = installIdleCli();
-    const projectDir = makeProject(seed.agents());
-    profile = createDisposableProfile({ label: `stable-chat-${seed.from}` });
-    // Registered before launch, so the first launch finds the agent as an upgrade would.
-    seedProfile(profile, { experimental: seed.flags, userDataFiles: stableFiles() });
-    const baseDir = path.join(profile.userDataDir, '.clubhouse-dev');
-    fs.mkdirSync(baseDir, { recursive: true });
-    fs.writeFileSync(path.join(baseDir, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'proj_stable_mode', name: 'stable', path: projectDir }] }));
-    app = await launchApp({ preserveFirstLoad: true, profile, env: { ...STABLE_BUILD, ...cli.env } });
-    const w = app.window;
-
-    expect(await eligible(w)).toBe(false);
-    await expect.poll(() => chatMessageShown(w)).toBe('true');
-    expect(await wakesInChat(w, projectDir)).toBe(true);
-    const flags = await flagsInForce(w);
-    expect(flags).not.toHaveProperty('chat');
-    expect(flags).not.toHaveProperty('structuredMode');
-  });
-}
 
 test('Preview off, saved Chat off: Agents & CLIs turns it back on', async () => {
   const cli = installIdleCli();
