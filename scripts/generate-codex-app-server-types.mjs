@@ -8,6 +8,14 @@
 // the CLI itself (`codex app-server generate-ts`, stable surface only — no
 // `--experimental`), which needs no login and makes no model request.
 //
+// Only bindings transitively reachable from non-generated consumers of
+// `codex-protocol/generated` (such as `codex-protocol/index.ts` and
+// `codex-protocol/__fixtures__/app-server-session.ts`) are retained, and they
+// are emitted verbatim as `.d.ts` declaration modules so `skipLibCheck: true`
+// avoids re-checking generated bindings while keeping consumer checks strict.
+// Runtime method lists in `generated-meta.ts` are still extracted from the full
+// generated `ServerNotification.ts` and `ServerRequest.ts`.
+//
 //   node scripts/generate-codex-app-server-types.mjs           # regenerate
 //   node scripts/generate-codex-app-server-types.mjs --check   # fail on drift
 //   node scripts/generate-codex-app-server-types.mjs --version 0.159.3
@@ -24,16 +32,13 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const targetDir = path.join(repoRoot, 'src', 'main', 'orchestrators', 'adapters', 'codex-protocol', 'generated');
 const metaFile = path.join(repoRoot, 'src', 'main', 'orchestrators', 'adapters', 'codex-protocol', 'generated-meta.ts');
+const CONSUMER_SCAN_ROOTS = ['src', 'test'];
+const SKIP_DIRS = new Set(['node_modules', '.webpack', 'out', 'dist']);
 
-const args = process.argv.slice(2);
-const check = args.includes('--check');
-const versionFlag = args.indexOf('--version');
-const version = versionFlag >= 0 ? args[versionFlag + 1] : readPinnedVersion();
-
-function readPinnedVersion() {
-  const meta = fs.existsSync(metaFile) ? fs.readFileSync(metaFile, 'utf8') : '';
+function readPinnedVersion(metaPath = metaFile) {
+  const meta = fs.existsSync(metaPath) ? fs.readFileSync(metaPath, 'utf8') : '';
   const match = /CODEX_APP_SERVER_SCHEMA_VERSION = '([^']+)'/.exec(meta);
-  if (!match) throw new Error(`Could not find CODEX_APP_SERVER_SCHEMA_VERSION in ${metaFile}; pass --version <x.y.z>`);
+  if (!match) throw new Error(`Could not find CODEX_APP_SERVER_SCHEMA_VERSION in ${metaPath}; pass --version <x.y.z>`);
   return match[1];
 }
 
@@ -48,11 +53,15 @@ function readLf(file) {
   return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 }
 
-function listFiles(dir, base = dir) {
+function toPosix(p) {
+  return p.split(path.sep).join('/');
+}
+
+export function listFiles(dir, base = dir) {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
-    return entry.isDirectory() ? listFiles(full, base) : [path.relative(base, full).split(path.sep).join('/')];
+    return entry.isDirectory() ? listFiles(full, base) : [toPosix(path.relative(base, full))];
   });
 }
 
@@ -63,7 +72,7 @@ function methodsOf(outDir, file) {
   return methods;
 }
 
-function metaModule(v, outDir) {
+export function metaModule(v, outDir) {
   const list = (methods) => methods.map((m) => `  '${m}',`).join('\n');
   return [
     '// Written by scripts/generate-codex-app-server-types.mjs. Do not edit by hand.',
@@ -87,43 +96,438 @@ function metaModule(v, outDir) {
   ].join('\n');
 }
 
-const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-generate-ts-'));
-try {
-  const outDir = path.join(workDir, 'out');
-  console.log(`Generating codex app-server bindings from @openai/codex@${version}`);
-  run('npx', ['-y', `@openai/codex@${version}`, 'app-server', 'generate-ts', '--out', outDir], { cwd: workDir });
+/**
+ * Minimal comment- and string-aware tokenizer for TypeScript module syntax.
+ * Uses only Node built-ins because the `codex-schema-drift` CI job runs
+ * without `npm ci`.
+ */
+function tokenize(source) {
+  const tokens = [];
+  let i = 0;
+  const len = source.length;
+  while (i < len) {
+    const ch = source[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      i++;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      let value = '';
+      i++;
+      while (i < len && source[i] !== quote && source[i] !== '\n') {
+        if (source[i] === '\\' && i + 1 < len) {
+          value += source[i + 1];
+          i += 2;
+        } else {
+          value += source[i];
+          i++;
+        }
+      }
+      if (i < len && source[i] === quote) i++;
+      tokens.push({ kind: 'string', value });
+      continue;
+    }
+    if (ch === '`') {
+      // Skip template literals (including nested ${...}) so embedded text is
+      // never misread as an import/export declaration.
+      i++;
+      let depth = 0;
+      while (i < len) {
+        if (source[i] === '\\') {
+          i += 2;
+        } else if (source[i] === '$' && source[i + 1] === '{') {
+          depth++;
+          i += 2;
+        } else if (source[i] === '}' && depth > 0) {
+          depth--;
+          i++;
+        } else if (source[i] === '`' && depth === 0) {
+          i++;
+          break;
+        } else {
+          i++;
+        }
+      }
+      tokens.push({ kind: 'template', value: '' });
+      continue;
+    }
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$') {
+      const start = i;
+      i++;
+      while (
+        i < len &&
+        ((source[i] >= 'a' && source[i] <= 'z') ||
+          (source[i] >= 'A' && source[i] <= 'Z') ||
+          (source[i] >= '0' && source[i] <= '9') ||
+          source[i] === '_' ||
+          source[i] === '$')
+      ) {
+        i++;
+      }
+      tokens.push({ kind: 'ident', value: source.slice(start, i) });
+      continue;
+    }
+    tokens.push({ kind: 'punct', value: ch });
+    i++;
+  }
+  return tokens;
+}
 
-  if (check) {
-    const generated = listFiles(outDir).sort();
-    const committed = listFiles(targetDir).sort();
-    const drift = [];
-    const committedSet = new Set(committed);
-    for (const file of generated) {
-      if (!committedSet.has(file)) drift.push(`added: ${file}`);
-      else if (readLf(path.join(outDir, file)) !== readLf(path.join(targetDir, file))) {
-        drift.push(`changed: ${file}`);
+/**
+ * Extract all module specifiers from `import ... from '...'`,
+ * `export ... from '...'`, side-effect `import '...'`, and `import('...')`.
+ */
+export function extractModuleSpecifiers(source) {
+  const tokens = tokenize(source);
+  const specs = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.kind !== 'ident' || (tok.value !== 'import' && tok.value !== 'export')) continue;
+    const prev = i > 0 ? tokens[i - 1] : null;
+    if (prev && prev.kind === 'punct' && prev.value === '.') continue;
+
+    const next = tokens[i + 1];
+    if (!next) continue;
+
+    // Inline `import('...')` type query or dynamic import.
+    if (tok.value === 'import' && next.kind === 'punct' && next.value === '(') {
+      const arg = tokens[i + 2];
+      const close = tokens[i + 3];
+      if (arg?.kind === 'string' && close?.kind === 'punct' && close.value === ')') {
+        specs.push(arg.value);
+        i += 3;
+      }
+      continue;
+    }
+
+    // Side-effect `import '...'`.
+    if (tok.value === 'import' && next.kind === 'string') {
+      specs.push(next.value);
+      i += 1;
+      continue;
+    }
+
+    // `import [type] ... from '...'` or `export [type] ... from '...'`.
+    let j = i + 1;
+    if (tokens[j]?.kind === 'ident' && tokens[j].value === 'type') {
+      // `export type Foo = ...` is a declaration, not a re-export, unless followed by `{` or `*`.
+      const afterType = tokens[j + 1];
+      if (tok.value === 'export' && !(afterType?.kind === 'punct' && (afterType.value === '{' || afterType.value === '*'))) {
+        continue;
+      }
+      j++;
+    } else if (tok.value === 'export') {
+      // Only `export { ... } from`, `export * from`, `export * as X from` carry a module specifier.
+      if (!(tokens[j]?.kind === 'punct' && (tokens[j].value === '{' || tokens[j].value === '*'))) {
+        continue;
       }
     }
-    const generatedSet = new Set(generated);
-    for (const file of committed) if (!generatedSet.has(file)) drift.push(`removed: ${file}`);
-    const versionDrift = !fs.existsSync(metaFile) || readLf(metaFile) !== metaModule(version, outDir);
-    if (drift.length || versionDrift) {
-      console.error(`Vendored codex app-server bindings are out of date with @openai/codex@${version}:`);
-      for (const line of drift.slice(0, 50)) console.error(`  ${line}`);
-      if (drift.length > 50) console.error(`  …and ${drift.length - 50} more`);
-      if (versionDrift) console.error('  changed: generated-meta.ts');
-      console.error('Run: node scripts/generate-codex-app-server-types.mjs');
-      // exitCode rather than exit() so the finally block still removes the temp dir.
-      process.exitCode = 1;
-    } else {
-      console.log('Vendored codex app-server bindings match.');
+
+    let braceDepth = 0;
+    while (j < tokens.length) {
+      const cur = tokens[j];
+      if (cur.kind === 'punct' && cur.value === '{') {
+        braceDepth++;
+      } else if (cur.kind === 'punct' && cur.value === '}') {
+        braceDepth--;
+      } else if (braceDepth === 0) {
+        if (cur.kind === 'ident' && cur.value === 'from' && tokens[j + 1]?.kind === 'string') {
+          specs.push(tokens[j + 1].value);
+          i = j + 1;
+          break;
+        }
+        if (cur.kind === 'punct' && (cur.value === ';' || cur.value === '=')) {
+          break;
+        }
+      }
+      j++;
     }
-  } else {
-    fs.rmSync(targetDir, { recursive: true, force: true });
-    fs.cpSync(outDir, targetDir, { recursive: true });
-    fs.writeFileSync(metaFile, metaModule(version, outDir));
-    console.log(`Wrote ${listFiles(targetDir).length} files to ${path.relative(repoRoot, targetDir)}`);
   }
-} finally {
-  fs.rmSync(workDir, { recursive: true, force: true });
+  return specs;
+}
+
+/**
+ * Verify a generated binding file is a type-only ES module safe to emit as `.d.ts`.
+ * Fails loudly if a future Codex release introduces runtime code in a kept file.
+ */
+export function assertTypeOnlyModule(source, relPath) {
+  const tokens = tokenize(source);
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let atStatementStart = true;
+  let inInterface = false;
+  let hasExport = false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && atStatementStart) {
+      if (tok.kind === 'punct' && tok.value === ';') continue;
+      if (tok.kind === 'ident' && tok.value === 'import') {
+        if (tokens[i + 1]?.kind !== 'ident' || tokens[i + 1].value !== 'type') {
+          throw new Error(`Expected type-only import in ${relPath}`);
+        }
+        atStatementStart = false;
+      } else if (tok.kind === 'ident' && tok.value === 'export') {
+        hasExport = true;
+        const next = tokens[i + 1];
+        const allowed =
+          (next?.kind === 'ident' && (next.value === 'type' || next.value === 'interface' || next.value === 'declare')) ||
+          (next?.kind === 'punct' && next.value === '*');
+        if (!allowed) {
+          throw new Error(`Unexpected non-type export in ${relPath}: export ${next?.value ?? '<eof>'}`);
+        }
+        inInterface = next?.kind === 'ident' && next.value === 'interface';
+        atStatementStart = false;
+      } else {
+        throw new Error(`Unexpected top-level statement in ${relPath}: ${tok.value}`);
+      }
+    }
+
+    if (tok.kind === 'punct') {
+      if (tok.value === '{') braceDepth++;
+      else if (tok.value === '}') {
+        braceDepth--;
+        if (inInterface && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+          inInterface = false;
+          atStatementStart = true;
+        }
+      } else if (tok.value === '(') parenDepth++;
+      else if (tok.value === ')') parenDepth--;
+      else if (tok.value === '[') bracketDepth++;
+      else if (tok.value === ']') bracketDepth--;
+      else if (tok.value === ';' && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        inInterface = false;
+        atStatementStart = true;
+      }
+    }
+  }
+
+  if (!hasExport) {
+    throw new Error(`Generated binding ${relPath} has no top-level export (would be ambient as .d.ts)`);
+  }
+}
+
+function listConsumerSourceFiles(rootDir, excludedDir) {
+  const excludedAbs = path.resolve(excludedDir);
+  const results = [];
+  const walk = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (full === excludedAbs) continue;
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        walk(full);
+      } else if (/\.(ts|tsx|mts|cts)$/.test(entry.name)) {
+        results.push(full);
+      }
+    }
+  };
+  for (const sub of CONSUMER_SCAN_ROOTS) walk(path.join(rootDir, sub));
+  return results.sort();
+}
+
+function resolveInDir(baseDir, rawRoot, spec) {
+  const resolved = path.resolve(baseDir, spec);
+  const rootAbs = path.resolve(rawRoot);
+  if (resolved !== rootAbs && !resolved.startsWith(rootAbs + path.sep)) return null;
+
+  const stripped = resolved.replace(/\.d\.ts$|\.ts$/, '');
+  const candidates = [
+    resolved,
+    `${stripped}.ts`,
+    `${stripped}.d.ts`,
+    path.join(resolved, 'index.ts'),
+    path.join(resolved, 'index.d.ts'),
+  ];
+  for (const cand of candidates) {
+    if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+      return toPosix(path.relative(rootAbs, cand));
+    }
+  }
+  return null;
+}
+
+/**
+ * Compute the pruned `.d.ts` output map (relative POSIX path -> LF-normalized content)
+ * for all raw bindings in `rawOutDir` transitively reachable from non-generated
+ * consumers of `generatedDir` under `rootDir`.
+ */
+export function buildPrunedBindings({ rawOutDir, rootDir = repoRoot, generatedDir = targetDir }) {
+  const rawFiles = listFiles(rawOutDir).sort();
+  const generatedAbs = path.resolve(generatedDir);
+  const seeds = new Set();
+
+  for (const consumerFile of listConsumerSourceFiles(rootDir, generatedAbs)) {
+    const source = readLf(consumerFile);
+    if (!source.includes('generated')) continue;
+    for (const spec of extractModuleSpecifiers(source)) {
+      if (!spec.startsWith('./') && !spec.startsWith('../')) continue;
+      const targetAbs = path.resolve(path.dirname(consumerFile), spec);
+      if (targetAbs !== generatedAbs && !targetAbs.startsWith(generatedAbs + path.sep)) continue;
+
+      const relFromTarget = path.relative(generatedAbs, targetAbs);
+      const rawRel = resolveInDir(rawOutDir, rawOutDir, relFromTarget || '.');
+      if (!rawRel) {
+        throw new Error(
+          `Consumer ${toPosix(path.relative(rootDir, consumerFile))} imports missing generated binding '${spec}'`,
+        );
+      }
+      seeds.add(rawRel);
+    }
+  }
+
+  if (seeds.size === 0) {
+    throw new Error(`No consumer references to ${toPosix(path.relative(rootDir, generatedAbs))} found`);
+  }
+
+  // BFS transitive closure across the raw generated bindings.
+  const reachable = new Set([...seeds].sort());
+  const queue = [...reachable];
+  const rawContents = new Map();
+
+  while (queue.length > 0) {
+    const rel = queue.shift();
+    const full = path.join(rawOutDir, rel);
+    const content = readLf(full);
+    rawContents.set(rel, content);
+
+    for (const spec of extractModuleSpecifiers(content)) {
+      if (!spec.startsWith('./') && !spec.startsWith('../')) {
+        throw new Error(`Unexpected non-relative import '${spec}' in generated binding ${rel}`);
+      }
+      const dep = resolveInDir(path.dirname(full), rawOutDir, spec);
+      if (!dep) {
+        throw new Error(`Unresolved import '${spec}' in generated binding ${rel}`);
+      }
+      if (!reachable.has(dep)) {
+        reachable.add(dep);
+        queue.push(dep);
+      }
+    }
+  }
+
+  // Emit each reachable type-only `.ts` file verbatim as `.d.ts`.
+  const expectedFiles = new Map();
+  for (const rel of [...reachable].sort()) {
+    const content = rawContents.get(rel);
+    assertTypeOnlyModule(content, rel);
+    const outRel = rel.endsWith('.d.ts') ? rel : rel.replace(/\.ts$/, '.d.ts');
+    if (!outRel.endsWith('.d.ts')) {
+      throw new Error(`Expected .ts/.d.ts generated binding, got ${rel}`);
+    }
+    if (expectedFiles.has(outRel)) {
+      throw new Error(`Duplicate output declaration path ${outRel}`);
+    }
+    expectedFiles.set(outRel, content);
+  }
+
+  // Verify every emitted declaration file's relative imports stay inside the pruned set.
+  for (const [outRel, content] of expectedFiles) {
+    const outDir = path.posix.dirname(outRel);
+    for (const spec of extractModuleSpecifiers(content)) {
+      const joined = path.posix.normalize(path.posix.join(outDir, spec));
+      const stripped = joined.replace(/\.d\.ts$|\.ts$/, '');
+      const found =
+        expectedFiles.has(joined) ||
+        expectedFiles.has(`${stripped}.d.ts`) ||
+        expectedFiles.has(path.posix.join(joined, 'index.d.ts'));
+      if (!found) {
+        throw new Error(`Pruned declaration ${outRel} has dangling import '${spec}'`);
+      }
+    }
+  }
+
+  return {
+    totalRawCount: rawFiles.length,
+    seedCount: seeds.size,
+    expectedFiles,
+  };
+}
+
+export function checkBindingsDrift({ expectedFiles, metaContent, generatedDir = targetDir, metaPath = metaFile }) {
+  const generated = [...expectedFiles.keys()].sort();
+  const committed = listFiles(generatedDir).sort();
+  const drift = [];
+  const committedSet = new Set(committed);
+  for (const file of generated) {
+    if (!committedSet.has(file)) drift.push(`added: ${file}`);
+    else if (expectedFiles.get(file) !== readLf(path.join(generatedDir, file))) {
+      drift.push(`changed: ${file}`);
+    }
+  }
+  const generatedSet = new Set(generated);
+  for (const file of committed) {
+    if (!generatedSet.has(file)) drift.push(`removed: ${file}`);
+  }
+  const versionDrift = !fs.existsSync(metaPath) || readLf(metaPath) !== metaContent;
+  return { drift, versionDrift };
+}
+
+export function writePrunedBindings({ expectedFiles, metaContent, generatedDir = targetDir, metaPath = metaFile }) {
+  fs.rmSync(generatedDir, { recursive: true, force: true });
+  for (const [rel, content] of expectedFiles) {
+    const full = path.join(generatedDir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+  fs.writeFileSync(metaPath, metaContent);
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const check = args.includes('--check');
+  const versionFlag = args.indexOf('--version');
+  const version = versionFlag >= 0 ? args[versionFlag + 1] : readPinnedVersion();
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-generate-ts-'));
+  try {
+    const outDir = path.join(workDir, 'out');
+    console.log(`Generating codex app-server bindings from @openai/codex@${version}`);
+    run('npx', ['-y', `@openai/codex@${version}`, 'app-server', 'generate-ts', '--out', outDir], { cwd: workDir });
+
+    const metaContent = metaModule(version, outDir);
+    const { totalRawCount, expectedFiles } = buildPrunedBindings({ rawOutDir: outDir });
+
+    if (check) {
+      const { drift, versionDrift } = checkBindingsDrift({ expectedFiles, metaContent });
+      if (drift.length || versionDrift) {
+        console.error(`Vendored codex app-server bindings are out of date with @openai/codex@${version}:`);
+        for (const line of drift.slice(0, 50)) console.error(`  ${line}`);
+        if (drift.length > 50) console.error(`  …and ${drift.length - 50} more`);
+        if (versionDrift) console.error('  changed: generated-meta.ts');
+        console.error('Run: node scripts/generate-codex-app-server-types.mjs');
+        // exitCode rather than exit() so the finally block still removes the temp dir.
+        process.exitCode = 1;
+      } else {
+        console.log(
+          `Vendored codex app-server bindings match (${expectedFiles.size} reachable declaration files from ${totalRawCount} generated).`,
+        );
+      }
+    } else {
+      writePrunedBindings({ expectedFiles, metaContent });
+      console.log(
+        `Wrote ${expectedFiles.size} reachable declaration files (pruned ${totalRawCount - expectedFiles.size} of ${totalRawCount} generated) to ${toPosix(path.relative(repoRoot, targetDir))}`,
+      );
+    }
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
 }
