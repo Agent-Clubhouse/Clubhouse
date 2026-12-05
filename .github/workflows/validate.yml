@@ -990,7 +990,18 @@ jobs:
         run: |
           set -euo pipefail
           failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" -q '.jobs[] | select(.conclusion == "failure") | "- " + .name' || true)
-          body=$(printf 'Validate failed on `%s` (%s) at %s.\n\n%s\n\nRun: %s\n' "$EVENT" "${SHA:0:12}" "$(date -u +%Y-%m-%dT%H:%MZ)" "${failed:-"- (job list unavailable)"}" "$RUN_URL")
+          # Pushes that arrive while a run is pending replace it, so this run can
+          # cover several commits. List them since the last completed push run.
+          range=''
+          if [ "$EVENT" = "push" ]; then
+            prev=$(gh api "repos/$GH_REPO/actions/workflows/validate.yml/runs?branch=main&event=push&status=completed&per_page=20" \
+              -q "[.workflow_runs[] | select(.id != $RUN_ID and (.conclusion == \"success\" or .conclusion == \"failure\"))][0].head_sha // empty" || true)
+            if [ -n "$prev" ] && [ "$prev" != "$SHA" ]; then
+              commits=$(gh api "repos/$GH_REPO/compare/$prev...$SHA" -q '.commits[] | "- " + .sha[0:12] + " " + (.commit.message | split("\n")[0])' || true)
+              [ -n "$commits" ] && range=$(printf '\n\nCommits since the last completed main run (%s):\n%s' "${prev:0:12}" "$commits")
+            fi
+          fi
+          body=$(printf 'Validate failed on `%s` (%s) at %s.\n\n%s%s\n\nRun: %s\n' "$EVENT" "${SHA:0:12}" "$(date -u +%Y-%m-%dT%H:%MZ)" "${failed:-"- (job list unavailable)"}" "$range" "$RUN_URL")
           gh label create ci-main-failure --color B60205 --description "Validate failed on main or the daily run" 2>/dev/null || true
           n=$(gh issue list --state open --label ci-main-failure --limit 1 --json number -q '.[0].number // empty')
           if [ -n "$n" ]; then
