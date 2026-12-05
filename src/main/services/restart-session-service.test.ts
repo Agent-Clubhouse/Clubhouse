@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as fs from 'fs';
@@ -89,7 +90,7 @@ describe('restart-session-service', () => {
   });
 
   afterEach(async () => {
-    await fsp.rm(userDataPath, { recursive: true, force: true });
+    await removeTestTempDir(userDataPath);
   });
 
   describe('captureSessionState', () => {

@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -16,7 +17,7 @@ beforeEach(async () => {
   await fs.writeFile(agents, JSON.stringify([target.agent]));
   await fs.writeFile(projects, JSON.stringify({ version: 1, projects: [target.project] }));
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 describe('synchronous admitted target inventory witness', () => {
   it('keeps catalog limits when the native launch reader follows local file-size parity', async () => {
     await fs.writeFile(agents, JSON.stringify([{ ...target.agent, mission: 'x'.repeat(4 * 1024 * 1024) }]));

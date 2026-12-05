@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -39,7 +40,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(W.userData, { recursive: true, force: true });
+  removeTestTempDirSync(W.userData);
 });
 
 describe('noteRemovedProviderProfiles (#2749)', () => {

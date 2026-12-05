@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -13,7 +14,7 @@ const put = (value: unknown) => fs.writeFileSync(path.join(root, filename), JSON
 const disk = () => Object.fromEntries(fs.readdirSync(root).sort().map((name) => { const file = path.join(root, name), stat = fs.statSync(file); return [name, { bytes: fs.readFileSync(file).toString('base64'), ino: stat.ino, mtimeMs: stat.mtimeMs }]; }));
 const agedTemp = () => { const file = path.join(root, `.${filename}.tmp-${process.pid + 100000}-1`); fs.writeFileSync(file, 'keep aged metadata temp'); const old = new Date(Date.now() - 3 * 86400000); fs.utimesSync(file, old, old); };
 beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-orchestration-display-'))); vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests(); });
-afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); removeTestTempDirSync(root); });
 it.each(['missing', 'empty'])('reads verified %s scalar defaults without initialization/recovery or temp sweeping', (kind) => {
   if (kind === 'empty') put({}); agedTemp(); const before = disk();
   expect.soft(readGlobalHelperCapForDisplay()).toMatchObject({ state: 'ok', value: 20 }); expect.soft(readAutoHelpersForDisplay()).toMatchObject({ state: 'ok', value: false }); expect.soft(readCopilotAutoForDisplay()).toMatchObject({ state: 'ok', value: true });

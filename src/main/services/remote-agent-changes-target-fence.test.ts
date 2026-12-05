@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -40,7 +41,7 @@ beforeEach(async () => {
     return { agent: selected, project: { id: 'p1', name: 'Project', path: m.project } };
   });
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 describe('Changes final-await target fence with real inventory files', () => {
   it('accepts unchanged sleeping target evidence with a real no-recovery witness', async () => {
     expect((await readRemoteAgentChanges('a1', { scope: 'branch' }, () => true)).status).toBe(200);

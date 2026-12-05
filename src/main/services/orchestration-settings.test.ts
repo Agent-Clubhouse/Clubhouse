@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
@@ -22,7 +23,7 @@ beforeEach(() => {
 
 afterAll(() => {
   resetAllSettingsStoresForTests();
-  fs.rmSync(userData, { recursive: true, force: true });
+  removeTestTempDirSync(userData);
 });
 
 it('preserves cap rollback and unrelated policy when a paired-human commit retires while queued', async () => {

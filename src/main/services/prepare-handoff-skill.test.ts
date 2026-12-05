@@ -4,6 +4,7 @@
  * preflight, preparation and real agreement/grant scope, with fake peers and no model. It proves the
  * skill's instructions produce a valid offer, and that every tool it names exists.
  */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
@@ -105,7 +106,7 @@ afterEach(async () => {
   callerGate.forgetMcpCaller('sender'); callerGate.forgetMcpCaller('receiver');
   (await import('./agent-config')).clearAgentConfigCache();
   vi.unstubAllEnvs();
-  fs.rmSync(state.dir, { recursive: true, force: true });
+  removeTestTempDirSync(state.dir);
 });
 
 describe('the prepare-handoff skill (#3344)', () => {

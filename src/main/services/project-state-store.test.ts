@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -40,7 +41,7 @@ describe('project-state-store (#2458)', () => {
   });
   afterEach(async () => {
     await flushProjectStateForTests();
-    fs.rmSync(userData.dir, { recursive: true, force: true });
+    removeTestTempDirSync(userData.dir);
   });
 
   it('is not ready until a window hands over its localStorage state', () => {

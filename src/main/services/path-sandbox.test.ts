@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -192,7 +193,7 @@ describe('a write can\'t escape through a symlink (#3177)', () => {
   // The target as written, not normalised: L/.. must be left for the OS to follow.
   link(`L${path.sep}..${path.sep}b.txt`, path.join(project, 'B'));
 
-  afterAll(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  afterAll(() => { removeTestTempDirSync(tmp); });
 
   beforeEach(() => {
     vi.mocked(projectStore.list).mockResolvedValue([{ id: 'p', name: 'project', path: project }] as Awaited<ReturnType<typeof projectStore.list>>);

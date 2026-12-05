@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -35,7 +36,7 @@ beforeEach(async () => {
   m.target.mockImplementation(async (id: string, project: unknown, options: unknown) => { expect(project).toBeUndefined(); expect(options).toEqual({ strict: true }); const matches = JSON.parse(await fs.readFile(file(other), 'utf8')).filter((h: HelperEntry['config']) => h.id === id); if (matches.length !== 1) throw new Error('PRIVATE_LOOKUP'); return { project: q, agent: matches[0] }; });
   m.work.mockResolvedValue({ dirty: 2, unpushed: 150, unmerged: null }); m.running.clear(); m.registrations.clear(); m.runtimes.clear(); _resetAgentDisplayStateForTesting();
 });
-afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); await removeTestTempDir(root); });
 const read = (offset = 0, entries: HelperEntry[] | undefined = helpers, authorized = () => true, pending: import('./display-settings').DisplayValue<import('./helper-start-requests').HelperStartRequestDisplay[]> = requests) => {
   const receipts = [captureReadOnlyAgentTargetWitness(parent), captureReadOnlyAgentInventoryWitness(other, helpers.map((h) => h.config))];
   return readSelectedHelperPage(parent, entries, pending, { offset, authorized, target: receipts[0], receipts }).then((page) => ({ page, receipts }));

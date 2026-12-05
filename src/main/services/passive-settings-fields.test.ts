@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { resolvedMobileExecutionPolicy } from './mobile-policy-evidence';
 import type { DurableAgentConfig } from '../../shared/types';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -17,7 +18,7 @@ const write = (name: string, value: unknown) => fs.writeFileSync(path.join(root,
 const disk = () => Object.fromEntries(fs.readdirSync(root).map((name) => { const file = path.join(root, name), stat = fs.statSync(file); return [name, { bytes: fs.readFileSync(file).toString('base64'), ino: stat.ino, mtimeMs: stat.mtimeMs }]; }));
 function temps() { for (const name of files) { const file = path.join(root, `.${name}.tmp-${process.pid + 100000}-1`); fs.writeFileSync(file, 'do not sweep'); const old = new Date(Date.now() - 3 * 86400000); fs.utimesSync(file, old, old); } }
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-settings-fields-')); vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests(); });
-afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); removeTestTempDirSync(root); });
 it.each(['missing', 'empty'])('projects verified %s defaults without cold initialization or recovery', (mode) => {
   if (mode === 'empty') for (const name of files) write(name, {}); temps(); const before = disk();
   expect(readRuntimeModeForDisplay('claude-code')).toMatchObject({ state: 'ok', value: { mode: 'chat' } });

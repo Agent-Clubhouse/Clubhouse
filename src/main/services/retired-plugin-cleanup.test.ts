@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const logs = vi.hoisted(() => [] as Array<{ level: string; msg: string; meta?: Record<string, unknown> }>);
@@ -32,7 +33,7 @@ describe('cleanupRetiredPluginData', () => {
   });
 
   afterEach(async () => {
-    await fsp.rm(root, { recursive: true, force: true });
+    await removeTestTempDir(root);
   });
 
   const run = async () => (await cleanupRetiredPluginData({
@@ -193,7 +194,7 @@ describe('retired Workshop plugins (Lounge, KanBoss, Bug Report)', () => {
   });
 
   afterEach(async () => {
-    await fsp.rm(root, { recursive: true, force: true });
+    await removeTestTempDir(root);
   });
 
   it('cleans up exactly Lounge, KanBoss and Bug Report', () => {

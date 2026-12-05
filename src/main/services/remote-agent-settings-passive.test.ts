@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -28,7 +29,7 @@ beforeEach(() => {
   m.target.mockImplementation(async () => ({ agent: structuredClone(agent), project: { id: 'p', name: 'Project', path: root } }));
   m.instructions.mockReset().mockResolvedValue({ instructions: { text: 'Selected line\n', truncated: false } });
 });
-afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); removeTestTempDirSync(root); });
 it.each(files)('keeps cold corrupt %s uncertain without SettingsStore recovery or temp sweeping', async (bad) => {
   for (const file of files) write(file, {}); fs.writeFileSync(path.join(root, bad), '{broken'); temps(); const before = disk();
   const result = await readRemoteAgentSettings(agent.id, () => true);

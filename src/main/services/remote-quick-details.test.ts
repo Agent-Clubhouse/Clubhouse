@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { fixtureBindingPage, fixtureSourcePage, fixtureDirectionPage, fixturePeerMetadata } from './connection-card-fixtures.qa';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
@@ -68,7 +69,7 @@ beforeEach(async () => {
   m.template.mockResolvedValue({ name: 'Review template', source: 'primary', observedAt: Date.now() }); m.entries.mockResolvedValue({ added: { name: 'Extra' }, removed: { name: 'Tone' } });
   m.durable.mockImplementation(() => { throw new Error('Quick reads must not resolve a durable config.'); });
 });
-afterEach(async () => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); clearQuickAgentRuns(); m.service = undefined; await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); clearQuickAgentRuns(); m.service = undefined; await removeTestTempDir(root); });
 const read = async () => {
   const target = await resolveReadOnlyQuickTarget('quick', () => true);
   expect(target).not.toBeNull();

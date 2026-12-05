@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,7 +13,7 @@ const filename = 'orchestration-settings.json';
 const put = (value: unknown) => fs.writeFileSync(path.join(root, filename), JSON.stringify(value));
 const disk = () => Object.fromEntries(fs.readdirSync(root).sort().map(name => { const file = path.join(root, name); return [name, `${fs.statSync(file).mtimeMs}:${fs.readFileSync(file, 'utf8')}`]; }));
 beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'helper-cap-read-'))); vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests(); });
-afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); removeTestTempDirSync(root); });
 
 describe('passive configured global helper cap', () => {
   it.each([undefined, {}, { globalHelperCap: 20 }, { globalHelperCap: 1 }, { globalHelperCap: 100 }])('distinguishes defaults and saved valid boundaries: %j', raw => {

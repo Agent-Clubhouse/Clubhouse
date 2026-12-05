@@ -1,5 +1,6 @@
 /** Actual Details -> Settings -> passive fields/provider/instruction read composition.
  * Other cards, target admission and runtime are modeled; selected storage is real. */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -56,7 +57,7 @@ beforeEach(() => {
   }
   fs.writeFileSync(path.join(root, 'CLAUDE.md'), 'PRIVATE_INSTRUCTION_BODY\n');
 });
-afterEach(() => { _resetStartRequestsForTesting(); resetAllSettingsStoresForTests(); vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { _resetStartRequestsForTesting(); resetAllSettingsStoresForTests(); vi.restoreAllMocks(); removeTestTempDirSync(root); });
 it.each(['same', 'instruction', 'runtime', 'legacy-provider', 'revoked'] as const)('holds actual Settings evidence through final Details assembly: %s', async (mode) => {
   if (mode === 'legacy-provider') { delete target.agent.orchestrator; fs.mkdirSync(path.join(root, '.clubhouse')); fs.writeFileSync(path.join(root, '.clubhouse', 'settings.json'), '{"orchestrator":"claude-code"}'); }
   let allowed = true;
