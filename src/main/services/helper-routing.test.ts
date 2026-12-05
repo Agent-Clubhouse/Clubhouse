@@ -134,6 +134,7 @@ import {
   HelperRoutingError,
   _resetHelperRoutingForTesting,
   _settleHelperRoutingForTesting,
+  antigravityAutoQuota,
   decideAutoPlan,
   helperRoutingRevision,
   onHelperRoutingChanged,
@@ -996,6 +997,128 @@ describe('Auto (#2671)', () => {
     const rules = JSON.stringify(W.rules);
     expect((await decided()).provider).toBe('claude-code');
     expect(JSON.stringify(W.rules)).toBe(rules);
+  });
+
+  it('counts Antigravity 5-hour buckets for provider choice, pressure, budget, and reports the blocking window (#4769)', async () => {
+    const now = Date.parse('2027-01-15T08:00:00.000Z');
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const fiveHourReset = new Date(now + 2 * 3600_000).toISOString();
+    const weeklyReset = new Date(now + 5 * 24 * 3600_000).toISOString();
+    const agyBuckets = (weeklyUsed: number, fiveHourUsed: number, extra: Array<{ group: string; bucket: string; window: string; usedPercent: number; resetsAt: string }> = []) => ({
+      ...known,
+      asOf: new Date(now).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: weeklyUsed, resetsAt: weeklyReset },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: fiveHourUsed, resetsAt: fiveHourReset },
+        ...extra,
+      ],
+    });
+
+    // Direct antigravityAutoQuota: tighter 5-hour window wins over low weekly usage.
+    const fiveTight = antigravityAutoQuota('antigravity-cli', agyBuckets(11, 96) as never, now);
+    expect(fiveTight).toMatchObject({
+      state: 'near_limit',
+      limitingWindow: 'fiveHour',
+      resetsAt: fiveHourReset,
+      weekly: { usedPercent: 11, resetsAt: weeklyReset },
+      fiveHour: { usedPercent: 96, resetsAt: fiveHourReset },
+    });
+    // Tighter weekly window wins when weekly exceeds 5h.
+    const weekTight = antigravityAutoQuota('antigravity-cli', agyBuckets(97, 95) as never, now);
+    expect(weekTight).toMatchObject({
+      state: 'near_limit',
+      limitingWindow: 'weekly',
+      resetsAt: weeklyReset,
+    });
+    // Multiple groups: worst 5h bucket wins across groups.
+    const multiGroup = antigravityAutoQuota('antigravity-cli', agyBuckets(11, 42, [
+      { group: 'Partner Models', bucket: '5-hour limit', window: '5h', usedPercent: 96, resetsAt: fiveHourReset },
+    ]) as never, now);
+    expect(multiGroup).toMatchObject({ state: 'near_limit', limitingWindow: 'fiveHour', fiveHour: { usedPercent: 96 } });
+
+    // Legacy Auto: 5h near limit holds Antigravity back while Claude stays eligible, exposing fiveHour as the blocking window.
+    W.enabled = ['claude-code', 'antigravity-cli'];
+    W.copilotAuto = false;
+    W.lists.set('antigravity-cli', live([m('default', [], { isDefault: true })]));
+    W.quota.set('claude-code', { ...known, asOf: new Date(now).toISOString(), weekly: { usedPercent: 40, resetsAt: weeklyReset } });
+    W.quota.set('antigravity-cli', agyBuckets(11, 96));
+    const heldBack = await decided();
+    expect(heldBack.provider).toBe('claude-code');
+    expect(heldBack.routing).toMatchObject({
+      skipped: { 'antigravity-cli': 'quota_near_limit' },
+      skippedWindow: { 'antigravity-cli': 'fiveHour' },
+      quota: { 'antigravity-cli': { state: 'near_limit', limitingWindow: 'fiveHour' } },
+    });
+
+    // When 5h is in the low band (85%) while weekly is 11%, Antigravity ranks behind headroom Claude.
+    W.quota.set('antigravity-cli', agyBuckets(11, 85));
+    const lowTier = await decided();
+    expect(lowTier.provider).toBe('claude-code');
+    expect(lowTier.routing.reason).toBe('better_quota_tier');
+    expect(lowTier.routing.quota?.['antigravity-cli']).toMatchObject({ state: 'low', limitingWindow: 'fiveHour' });
+
+    // When only Antigravity is enabled and its 5h window is near limit, refusal names the 5-hour limit.
+    W.enabled = ['antigravity-cli'];
+    W.quota.set('antigravity-cli', agyBuckets(11, 96));
+    const refused = await auto();
+    expect(refused.ok).toBe(false);
+    if (refused.ok === false) {
+      expect(refused.message).toContain('5-hour limit');
+      expect(refused.decision?.candidates.find((c) => c.provider === 'antigravity-cli')).toMatchObject({
+        excluded: 'quota_near_limit',
+        excludedWindow: 'fiveHour',
+      });
+    }
+
+    // After the 5-hour window resets, Antigravity is eligible again and pressure tracks both weekly and fiveHour.
+    const afterReset = now + 2 * 3600_000 + 1000;
+    vi.spyOn(Date, 'now').mockReturnValue(afterReset);
+    W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' })]), fetchedAt: afterReset });
+    W.quota.set('antigravity-cli', {
+      ...known,
+      asOf: new Date(afterReset).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 11, resetsAt: weeklyReset },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: 0, resetsAt: new Date(afterReset + 5 * 3600_000).toISOString() },
+      ],
+    });
+    const preparedAfter = await auto();
+    expect(preparedAfter.ok).toBe(true);
+    if (preparedAfter.ok) {
+      const resumed = decideAutoPlan(preparedAfter.plan!, {}, afterReset);
+      expect(resumed.ok).toBe(true);
+      if (resumed.ok) {
+        expect(resumed.plan?.provider).toBe('antigravity-cli');
+        expect(resumed.plan?.decision?.pressure?.windows.map((w) => w.name).sort()).toEqual(['fiveHour', 'weekly']);
+      }
+    }
+
+    // Budget mode: 5h reserve blocks Antigravity even when weekly is urgent (<24h), leaving saved reserves untouched.
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    W.enabled = ['claude-code', 'antigravity-cli'];
+    W.budget = defaultAutoBudgetPolicy();
+    const savedReserves = JSON.stringify(W.budget);
+    W.quota.set('claude-code', { ...known, asOf: new Date(now).toISOString(), weekly: { usedPercent: 40, resetsAt: weeklyReset } });
+    W.quota.set('antigravity-cli', {
+      ...known,
+      asOf: new Date(now).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 82, resetsAt: new Date(now + 12 * 3600_000).toISOString() },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: 91, resetsAt: fiveHourReset },
+      ],
+    });
+    const budgetHeld = await decided();
+    expect(budgetHeld.provider).toBe('claude-code');
+    expect(budgetHeld.routing).toMatchObject({
+      skipped: { 'antigravity-cli': 'auto_reserve' },
+      skippedWindow: { 'antigravity-cli': 'fiveHour' },
+    });
+    expect(budgetHeld.decision?.candidates.find((c) => c.provider === 'antigravity-cli')).toMatchObject({
+      excluded: 'auto_reserve',
+      excludedWindow: 'fiveHour',
+      autoBudget: { block: 'observed_reserve', blockingWindow: 'fiveHour' },
+    });
+    expect(JSON.stringify(W.budget)).toBe(savedReserves);
   });
 
   it('uses calendar urgency on the real fresh start path while rechecking quota and saved Copilot opt-out under lock', async () => {

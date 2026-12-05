@@ -6,6 +6,7 @@ const W = vi.hoisted(() => ({
   invalidateModels: vi.fn(),
   chat: null as null | ((event: unknown) => void),
   telemetry: [] as unknown[][],
+  samples: [] as unknown[][],
   cooldowns: [] as unknown[][],
   logs: [] as unknown[],
   registrations: new Map<string, { projectPath: string; orchestrator: string }>(),
@@ -31,6 +32,9 @@ vi.mock('../telemetry/feature-events', () => ({
   helperQuotaRead: (...args: unknown[]) => { W.telemetry.push(args); },
   helperAutoCooldown: (...args: unknown[]) => { W.cooldowns.push(args); },
 }));
+vi.mock('../telemetry/helper-usage', () => ({
+  recordQuotaSample: (...args: unknown[]) => { W.samples.push(args); },
+}));
 
 import {
   QUOTA_CACHE_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, noteProviderFailure, peekProviderQuota, peekQuotaCalibrationPlan, providerStartWarning, readProviderQuota, watchSessionQuota,
@@ -48,6 +52,7 @@ beforeEach(() => {
   W.read = null;
   W.invalidateModels.mockReset();
   W.telemetry = [];
+  W.samples = [];
   W.cooldowns = [];
   W.logs = [];
   W.registrations = new Map();
@@ -536,4 +541,52 @@ it('watchSessionQuota preserves Antigravity bucket readings when a chat session 
   expect(view.buckets).toHaveLength(2);
   expect(view.weekly).toBeNull();
   expect(view.fiveHour).toBeNull();
+});
+
+describe('Antigravity quota failures and samples (#4769)', () => {
+  it.each<[unknown, string]>([
+    [new Error('RESOURCE_EXHAUSTED: quota exceeded for 5-hour window'), 'quota'],
+    [new Error('HTTP 429 Too Many Requests'), 'quota'],
+    [new Error('You have hit your 5-hour limit'), 'quota'],
+    [Object.assign(new Error('failed'), { code: 'resource_exhausted' }), 'quota'],
+    [Object.assign(new Error('failed'), { code: 'quota_exceeded' }), 'quota'],
+    [Object.assign(new Error('failed'), { code: 429 }), 'quota'],
+  ])('classifies Antigravity quota failure %s as %s', (err, kind) => {
+    expect(classifyStartFailure(err)).toBe(kind);
+  });
+
+  it('cools down Antigravity on rate_limited and unclassified quota/resource_exhausted session errors', async () => {
+    watchSessionQuota();
+    W.registrations.set('agy-1', { projectPath: '/p', orchestrator: 'antigravity-cli' });
+    W.chat!({ type: 'error', agentId: 'agy-1', data: { code: 'unknown', message: 'RESOURCE_EXHAUSTED: 5-hour quota exceeded' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await isProviderCoolingDown('antigravity-cli')).toBe(true);
+    expect(isProviderCoolingDownNow('antigravity-cli', NOW)).toBe(true);
+    expect(W.cooldowns).toEqual([['antigravity-cli', 'quota']]);
+    vi.setSystemTime(NOW + AUTO_COOLDOWN_QUOTA_MS);
+    expect(await isProviderCoolingDown('antigravity-cli')).toBe(false);
+  });
+
+  it('records Antigravity weekly and fiveHour windows (plus buckets by model group) in quota samples', async () => {
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 11, resetsAt: NOW + 86_400_000 * 5, asOf: NOW },
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: 42, resetsAt: NOW + 3_600_000 * 4, asOf: NOW },
+      ],
+    });
+    await readProviderQuota('antigravity-cli');
+    expect(W.samples).toHaveLength(1);
+    expect(W.samples[0][0]).toBe('antigravity-cli');
+    expect(W.samples[0][1]).toMatchObject({
+      state: 'known',
+      limitingWindow: 'fiveHour',
+      weekly: { usedPercent: 11 },
+      fiveHour: { usedPercent: 42 },
+      buckets: [
+        expect.objectContaining({ group: 'Gemini Models', window: 'weekly', usedPercent: 11 }),
+        expect.objectContaining({ group: 'Gemini Models', window: '5h', usedPercent: 42 }),
+      ],
+    });
+  });
 });
