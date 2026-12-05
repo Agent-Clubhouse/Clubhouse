@@ -151,8 +151,10 @@ function patchChanges(text: string, disk: unknown, before: unknown, after: unkno
 /** Run the update against the file as stored, then write only what it changed. */
 async function writeChanges(update: (current: OrchestrationSettings) => OrchestrationSettings, precondition?: SettingsCommitPrecondition): Promise<OrchestrationSettings> {
   if (!store.updateStoredText) return store.update(update, precondition);
+  let read = false;
   try {
     return await store.updateStoredText((original) => {
+      read = true;
       let raw: unknown;
       try { raw = JSON.parse(original); } catch { throw new UnusableSettingsText(); }
       if (!isRecord(raw)) throw new UnusableSettingsText();
@@ -161,7 +163,7 @@ async function writeChanges(update: (current: OrchestrationSettings) => Orchestr
     }, precondition);
   } catch (err) {
     // Missing or unparseable: nothing to keep, and the store backs an unreadable file up before replacing it.
-    if (err instanceof UnusableSettingsText || (err as NodeJS.ErrnoException)?.code === 'ENOENT') return store.update(update, precondition);
+    if (err instanceof UnusableSettingsText || (!read && (err as NodeJS.ErrnoException)?.code === 'ENOENT')) return store.update(update, precondition);
     throw err;
   }
 }
