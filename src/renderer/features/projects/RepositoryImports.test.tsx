@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { ImportPlan, ImportStatus, ImportedAgentReview } from '../../../shared/project-import';
-import { RepositoryImports } from './RepositoryImports';
+import { RepositoryImports, RepositoryImportsPanel } from './RepositoryImports';
 import { ImportAgentReview } from './ImportReview';
 import { GrantRequestList } from '../agents/GrantRequestList';
 import { useGrantRequestStore } from '../../stores/grantRequestStore';
@@ -150,14 +150,18 @@ describe('repository import user review and progress (#2808)', () => {
   });
 });
 
-it('lists remote imports and retries the exact cancellation only after host approval', async () => {
+it('lists remote imports inside Settings RepositoryImportsPanel and retries the exact cancellation only after host approval (#4700)', async () => {
   useUIStore.setState({ activeHostId: 'host' });
   const manage = vi.mocked(window.clubhouse.annexClient.projectManagement);
   manage.mockImplementation(async (_machine, operation) => operation === 'imports'
     ? { status: 'completed', computer: 'Studio', imports: [receipt()] }
     : { status: 'needs_approval', computer: 'Studio', message: 'Review cancellation on Studio.' });
-  render(<RepositoryImports />);
-  fireEvent.click(await screen.findByTestId('repository-imports-open'));
+  // The global footer launcher stays hidden for remote computers.
+  const footer = render(<RepositoryImports />);
+  expect(screen.queryByTestId('repository-imports-open')).not.toBeInTheDocument();
+  footer.unmount();
+
+  render(<RepositoryImportsPanel machine="host" computer="Studio" />);
   await screen.findByText(plan.destination);
   fireEvent.click(screen.getByRole('button', { name: 'Cancel this import' }));
   await screen.findByText('Review cancellation on Studio.');
@@ -196,43 +200,41 @@ it('reviews the exact independent project and requires a separate explicit retir
   expect(window.clubhouse.agent.spawnAgent).not.toHaveBeenCalled();
 });
 
-describe('repository import polling backoff (#4722)', () => {
-  it('backs off remote /mobile/projects/imports polling when idle and refreshes on modal open', async () => {
+describe('repository import polling backoff (#4722, #4700)', () => {
+  it('backs off local footer polling when idle and refreshes immediately when the modal opens', async () => {
     vi.useFakeTimers();
-    useUIStore.setState({ activeHostId: 'host' });
-    const manage = vi.mocked(window.clubhouse.annexClient.projectManagement);
-    manage.mockResolvedValue({ status: 'completed', computer: 'Studio', imports: [] });
+    const listImports = vi.mocked(window.clubhouse.project.listImports);
+    listImports.mockResolvedValue({ ok: true, value: [receipt({ phase: 'completed', progress: 100, cloneCompleted: true })] });
     render(<RepositoryImports />);
     await act(async () => {});
-    expect(manage).toHaveBeenCalledTimes(1);
+    expect(listImports).toHaveBeenCalledTimes(1);
 
     // Idle and closed: must NOT poll every 1s.
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(manage).toHaveBeenCalledTimes(1);
+    expect(listImports).toHaveBeenCalledTimes(1);
 
     // Idle closed interval (60s) eventually refreshes once.
     await act(async () => { await vi.advanceTimersByTimeAsync(50_000); });
-    expect(manage).toHaveBeenCalledTimes(2);
+    expect(listImports).toHaveBeenCalledTimes(2);
 
     // Opening the modal while idle triggers an immediate refresh and uses the idle-open interval (15s).
     fireEvent.click(screen.getByTestId('repository-imports-open'));
     await act(async () => {});
-    expect(manage).toHaveBeenCalledTimes(3);
+    expect(listImports).toHaveBeenCalledTimes(3);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(manage).toHaveBeenCalledTimes(3);
+    expect(listImports).toHaveBeenCalledTimes(3);
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(manage).toHaveBeenCalledTimes(4);
+    expect(listImports).toHaveBeenCalledTimes(4);
   });
 
-  it('polls every 1s while a remote import is active and backs off once it finishes', async () => {
+  it('polls every 1s while a remote import is active in Settings and backs off to 15s once idle', async () => {
     vi.useFakeTimers();
-    useUIStore.setState({ activeHostId: 'host' });
     const manage = vi.mocked(window.clubhouse.annexClient.projectManagement);
     manage
       .mockResolvedValueOnce({ status: 'completed', computer: 'Studio', imports: [receipt({ phase: 'fetching', progress: 20 })] })
       .mockResolvedValue({ status: 'completed', computer: 'Studio', imports: [receipt({ phase: 'completed', progress: 100, cloneCompleted: true })] });
-    render(<RepositoryImports />);
+    render(<RepositoryImportsPanel machine="host" computer="Studio" />);
     await act(async () => {});
     expect(manage).toHaveBeenCalledTimes(1);
 
@@ -240,21 +242,25 @@ describe('repository import polling backoff (#4722)', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(manage).toHaveBeenCalledTimes(2);
 
-    // Now idle: no further polls within 10s.
+    // Now idle in open Settings panel: backs off to 15s (no polls within 10s).
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(manage).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(manage).toHaveBeenCalledTimes(3);
   });
 
-  it('backs off on read errors instead of hammering every 1s', async () => {
+  it('backs off to 60s on remote read errors instead of hammering every 1s', async () => {
     vi.useFakeTimers();
-    useUIStore.setState({ activeHostId: 'host' });
     const manage = vi.mocked(window.clubhouse.annexClient.projectManagement);
     manage.mockRejectedValue(new Error('offline'));
-    render(<RepositoryImports />);
+    render(<RepositoryImportsPanel machine="host" computer="Studio" />);
     await act(async () => {});
     expect(manage).toHaveBeenCalledTimes(1);
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(manage).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+    expect(manage).toHaveBeenCalledTimes(2);
   });
 });
