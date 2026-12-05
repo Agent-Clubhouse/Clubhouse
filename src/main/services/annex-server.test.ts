@@ -16555,6 +16555,96 @@ describe('annex-server', () => {
           expect.arrayContaining(['root-only.txt', 'same.txt', 'sub/nested.txt', 'sub2/sibling.txt']),
         );
       });
+
+      it('refuses committed or indexed outside symlink targets on commit-diff, staged diff, and branch-file-patch routes before git reads', async () => {
+        const histTop = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-git-link-route-')));
+        try {
+          const histRepo = path.join(histTop, 'repo');
+          const histSub = path.join(histRepo, 'sub');
+          await fsp.mkdir(histSub, { recursive: true });
+          gitIn(histRepo, 'init', '-b', 'main', '.');
+          await fsp.writeFile(path.join(histRepo, 'root-only.txt'), `${ROOT_MARKER}\n`);
+          await fsp.writeFile(path.join(histSub, 'nested.txt'), 'nested\n');
+          gitIn(histRepo, 'add', '-A');
+          gitIn(histRepo, 'commit', '-m', 'init');
+
+          const outOid = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: histRepo, input: '../root-only.txt', encoding: 'utf8' }).trim();
+          gitIn(histRepo, 'update-index', '--add', '--cacheinfo', `120000,${outOid},sub/hist-link`);
+          gitIn(histRepo, 'commit', '-m', 'add link');
+          const linkCommit = gitIn(histRepo, 'rev-parse', 'HEAD');
+
+          gitIn(histRepo, 'checkout', '-b', 'feature/hist');
+          await fsp.rm(path.join(histSub, 'hist-link'), { force: true });
+          await fsp.writeFile(path.join(histSub, 'hist-link'), 'regular replacement\n');
+
+          const { ask } = await linkFor(histSub);
+          const diffSpy = vi.spyOn(gitService, 'getFileDiff');
+          const commitDiffSpy = vi.spyOn(gitService, 'getCommitFileDiff');
+          const patchSpy = vi.spyOn(gitService, 'getBranchFilePatch');
+          try {
+            for (const url of [
+              route(`commit-diff?hash=${linkCommit}&file=sub%2Fhist-link`),
+              route('diff?file=sub%2Fhist-link&staged=true'),
+              route('diff?file=sub%2Fhist-link&staged=false'),
+              route('branch-file-patch?file=sub%2Fhist-link&base=main'),
+            ]) {
+              vi.mocked(appLog).mockClear();
+              const reply = await ask('GET', url);
+              expect(reply, url).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+              const combined = JSON.stringify(reply) + JSON.stringify(vi.mocked(appLog).mock.calls);
+              expect(combined).not.toContain('root-only.txt');
+              expect(combined).not.toContain(ROOT_MARKER);
+            }
+            expect(diffSpy).not.toHaveBeenCalled();
+            expect(commitDiffSpy).not.toHaveBeenCalled();
+            expect(patchSpy).not.toHaveBeenCalled();
+          } finally {
+            diffSpy.mockRestore();
+            commitDiffSpy.mockRestore();
+            patchSpy.mockRestore();
+          }
+        } finally {
+          await fsp.rm(histTop, { recursive: true, force: true });
+        }
+      });
+
+      it('scopes remote log and branch-log routes literally when the project folder contains pathspec characters', async () => {
+        const litTop = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-git-lit-route-')));
+        try {
+          const litRepo = path.join(litTop, 'repo');
+          const projDir = path.join(litRepo, 'sub[1]');
+          const sibDir = path.join(litRepo, 'sub1');
+          await fsp.mkdir(projDir, { recursive: true });
+          await fsp.mkdir(sibDir, { recursive: true });
+          gitIn(litRepo, 'init', '-b', 'main', '.');
+          await fsp.writeFile(path.join(projDir, 'a.txt'), 'a1\n');
+          await fsp.writeFile(path.join(sibDir, 'b.txt'), 'b1\n');
+          gitIn(litRepo, 'add', '-A');
+          gitIn(litRepo, 'commit', '-m', 'base');
+
+          gitIn(litRepo, 'checkout', '-b', 'feature/lit');
+          await fsp.writeFile(path.join(sibDir, 'b.txt'), 'b2\n');
+          gitIn(litRepo, 'add', '-A');
+          gitIn(litRepo, 'commit', '-m', 'outside-sibling-only');
+
+          await fsp.writeFile(path.join(projDir, 'a.txt'), 'a2\n');
+          gitIn(litRepo, 'add', '-A');
+          gitIn(litRepo, 'commit', '-m', 'inside-bracket-only');
+
+          const { ask } = await linkFor(projDir);
+          const log = await ask('GET', route('log?limit=20&offset=0'));
+          expect(log.status).toBe(200);
+          const logSubjects = (log.body as Array<{ subject: string }>).map((e) => e.subject);
+          expect(logSubjects).toContain('inside-bracket-only');
+          expect(logSubjects).not.toContain('outside-sibling-only');
+
+          const branchLog = await ask('GET', route('branch-log?base=main'));
+          expect(branchLog.status).toBe(200);
+          expect((branchLog.body as Array<{ subject: string }>).map((e) => e.subject)).toEqual(['inside-bracket-only']);
+        } finally {
+          await fsp.rm(litTop, { recursive: true, force: true });
+        }
+      });
     });
 
     it.each([9 * 1024 * 1024, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1])('GET Git diff envelope real target dispatch preserves the finite boundary at %i bytes', async (size) => {

@@ -66,10 +66,24 @@ function validateFilePath(filePath: string): void {
   }
 }
 
-function gitExec(args: string[], cwd: string, timeout = 10000, op: GitOp = 'other', maxBuffer?: number): Promise<string> {
+function gitExec(
+  args: string[],
+  cwd: string,
+  timeout = 10000,
+  op: GitOp = 'other',
+  maxBuffer?: number,
+  literalPathspecs = false,
+): Promise<string> {
   const startMs = Date.now();
   return new Promise((resolve, reject) => {
-    nodeExecFile('git', args, { cwd, encoding: 'utf-8', timeout, ...(maxBuffer ? { maxBuffer } : {}) }, (error, stdout, stderr) => {
+    const opts = {
+      cwd,
+      encoding: 'utf-8' as const,
+      timeout,
+      ...(maxBuffer ? { maxBuffer } : {}),
+      ...(literalPathspecs ? { env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } } : {}),
+    };
+    nodeExecFile('git', args, opts, (error, stdout, stderr) => {
       if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp(op)]);
       if (error) {
         (error as any).stderr = stderr;
@@ -98,9 +112,17 @@ interface Attempt<T> {
   failure?: GitFailure;
 }
 
-async function runResultDetailed(args: string[], cwd: string, timeout = 30000, op: GitOp = 'other', preserveWhitespace = false, maxBuffer?: number): Promise<Attempt<GitOpResult>> {
+async function runResultDetailed(
+  args: string[],
+  cwd: string,
+  timeout = 30000,
+  op: GitOp = 'other',
+  preserveWhitespace = false,
+  maxBuffer?: number,
+  literalPathspecs = false,
+): Promise<Attempt<GitOpResult>> {
   try {
-    const output = await gitExec(args, cwd, timeout, op, maxBuffer);
+    const output = await gitExec(args, cwd, timeout, op, maxBuffer, literalPathspecs);
     return { value: { ok: true, message: preserveWhitespace ? output : output.trim() } };
   } catch (err: unknown) {
     const msg = extractGitError(err);
@@ -111,8 +133,8 @@ async function runResultDetailed(args: string[], cwd: string, timeout = 30000, o
   }
 }
 
-async function run(args: string[], cwd: string, op: GitOp = 'other'): Promise<string> {
-  const { value } = await runResultDetailed(args, cwd, undefined, op);
+async function run(args: string[], cwd: string, op: GitOp = 'other', literalPathspecs = false): Promise<string> {
+  const { value } = await runResultDetailed(args, cwd, undefined, op, false, undefined, literalPathspecs);
   return value.ok ? value.message : '';
 }
 
@@ -308,13 +330,14 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
   }
 
   const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
+  const literal = !!pathPrefix;
 
   // Run independent git commands in parallel
   const [branchRead, branchesRaw, statusRead, logRaw, remoteRaw, stashRaw] = await Promise.all([
     runResultDetailed(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status'),
     run(['branch', '--no-color'], dirPath, 'status'),
-    runResultDetailed(['status', '--porcelain', '-uall', ...scopeArgs], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER),
-    run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20', ...scopeArgs], dirPath, 'status'),
+    runResultDetailed(['status', '--porcelain', '-uall', ...scopeArgs], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER, literal),
+    run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20', ...scopeArgs], dirPath, 'status', literal),
     run(['remote'], dirPath, 'status'),
     run(['stash', 'list'], dirPath, 'status'),
   ]);
@@ -619,6 +642,8 @@ export async function getLog(
   const raw = await run(
     ['log', '--format=%H|||%h|||%s|||%an|||%ar', `-${safeLimit}`, `--skip=${safeOffset}`, '-M', ...scopeArgs],
     dirPath,
+    'other',
+    !!pathPrefix,
   );
   if (!raw) return [];
   return raw
@@ -646,6 +671,7 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
     ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', hash, ...scopeArgs],
     dirPath,
     'show_commit',
+    !!pathPrefix,
   );
   const files: GitCommitFileEntry[] = [];
   for (const line of raw.split('\n').filter(Boolean)) {
@@ -785,6 +811,41 @@ export async function getHeadSha(dirPath: string): Promise<string | null> {
   }
 }
 
+/** Resolve a ref expression (such as `HEAD` or `<sha>^`) to a commit sha, or null when absent. */
+export async function resolveTreeCommit(dirPath: string, ref: string): Promise<string | null> {
+  if (!ref || ref.startsWith('-') || ref.includes(':') || ref.includes('\0')) return null;
+  const sha = await tryGitExec(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], dirPath, 'diff');
+  return sha && /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null;
+}
+
+/** Read one exact tree entry (`mode` and `oid`) at `commitSha` using a literal pathspec. */
+export async function readTreeEntry(dirPath: string, commitSha: string, repoRel: string): Promise<{ mode: string; oid: string } | null> {
+  if (!/^[0-9a-f]{40,64}$/i.test(commitSha)) throw new Error('Invalid commit sha');
+  const raw = await gitExec(['ls-tree', '-z', commitSha, '--', repoRel], dirPath, undefined, 'diff', undefined, true);
+  for (const item of raw.split('\0').filter(Boolean)) {
+    const match = /^(\d+) (blob|tree|commit) ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(item);
+    if (match && match[4] === repoRel) return { mode: match[1], oid: match[3] };
+  }
+  return null;
+}
+
+/** Read index stage entries for `repoRel` using a literal pathspec. */
+export async function readIndexEntries(dirPath: string, repoRel: string): Promise<Array<{ mode: string; oid: string; stage: string }>> {
+  const raw = await gitExec(['ls-files', '--stage', '-z', '--', repoRel], dirPath, undefined, 'diff', undefined, true);
+  const out: Array<{ mode: string; oid: string; stage: string }> = [];
+  for (const item of raw.split('\0').filter(Boolean)) {
+    const match = /^(\d+) ([0-9a-f]{40,64}) (\d+)\t([\s\S]+)$/.exec(item);
+    if (match && match[4] === repoRel) out.push({ mode: match[1], oid: match[2], stage: match[3] });
+  }
+  return out;
+}
+
+/** Read the exact raw blob content for `oid` without trimming whitespace. */
+export async function readBlobRaw(dirPath: string, oid: string): Promise<string> {
+  if (!/^[0-9a-f]{40,64}$/i.test(oid)) throw new Error('Invalid blob oid');
+  return gitExec(['cat-file', 'blob', oid], dirPath, undefined, 'diff');
+}
+
 /**
  * The full sha of the commit that `sha` (a full or short hex object name) names
  * in the repository at `dirPath`, or null. Revision expressions are refused, and
@@ -905,9 +966,10 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
     if (!root) return [];
     const diffArgs = ['diff', '--numstat', '-z', ref, '--', ...(pathPrefix ? [pathPrefix] : [])];
     const untrackedArgs = ['ls-files', '--others', '--exclude-standard', '-z', ...(pathPrefix ? ['--', pathPrefix] : [])];
+    const literal = !!pathPrefix;
     const [diffRaw, untrackedRaw] = await Promise.all([
-      gitExec(diffArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER),
-      gitExec(untrackedArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER),
+      gitExec(diffArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal),
+      gitExec(untrackedArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal),
     ]);
     const parsed = parseNumstatZ(diffRaw);
     const entries = pathPrefix ? parsed.filter((e) => matchesPathPrefix(e.path, pathPrefix)) : parsed;
@@ -937,9 +999,9 @@ function validateBaseRef(ref: string): void {
   }
 }
 
-async function tryGitExec(args: string[], cwd: string, op: GitOp): Promise<string | null> {
+async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspecs = false): Promise<string | null> {
   try {
-    return (await gitExec(args, cwd, undefined, op)).trim();
+    return (await gitExec(args, cwd, undefined, op, undefined, literalPathspecs)).trim();
   } catch {
     // telemetry-exempt: a probe (a ref, a merge base); failing just means it isn't there.
     return null;
@@ -1019,9 +1081,10 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
   const resolved = await resolveMergeBase(root, base);
   if (!resolved) return { available: true, branch, files: [], noBase: true };
   const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
+  const literal = !!pathPrefix;
   const [numstat, nameStatus] = await Promise.all([
     getDiffNumstat(root, resolved.sha, pathPrefix),
-    gitExec(['diff', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--', ...(pathPrefix ? [pathPrefix] : [])], root, undefined, op, NUMSTAT_MAX_BUFFER).catch(() => ''),
+    gitExec(['diff', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--', ...(pathPrefix ? [pathPrefix] : [])], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
   ]);
   const statuses = parseNameStatusZ(nameStatus);
   const files: ChangedFile[] = numstat
@@ -1031,8 +1094,8 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
   const out: BranchChanges = { available: true, branch, base: resolved.name, mergeBase: resolved.sha, files };
   if (counts) {
     const [ahead, dirty] = await Promise.all([
-      tryGitExec(['rev-list', '--count', `${resolved.sha}..HEAD`, ...scopeArgs], root, op),
-      gitExec(['status', '--porcelain', '-z', '--untracked-files=normal', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER).catch(() => ''),
+      tryGitExec(['rev-list', '--count', `${resolved.sha}..HEAD`, ...scopeArgs], root, op, literal),
+      gitExec(['status', '--porcelain', '-z', '--untracked-files=normal', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
     ]);
     out.ahead = Number(ahead) || 0;
     // -z puts a rename's old path in its own field, with no status letters in front.
@@ -1054,7 +1117,7 @@ export async function getBranchLog(dirPath: string, base?: string, limit = 100, 
   if (!resolved) return [];
   const n = Math.max(1, Math.min(500, Math.floor(limit)));
   const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
-  const raw = await gitExec(['log', `-${n}`, '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1e', `${resolved.sha}..HEAD`, ...scopeArgs], root, undefined, op);
+  const raw = await gitExec(['log', `-${n}`, '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1e', `${resolved.sha}..HEAD`, ...scopeArgs], root, undefined, op, undefined, !!pathPrefix);
   return raw.split('\x1e').map((r) => r.trim()).filter(Boolean).map((r) => {
     const [hash, shortHash, subject, author, date] = r.split('\x1f');
     return { hash, shortHash, subject, author, date };
@@ -1197,12 +1260,14 @@ export async function getBranchFilePatch(
   base?: string,
   /** Reads an untracked file in place of a plain read, for callers that pin the path within a project folder. */
   readUntracked?: () => Promise<BranchFilePatch>,
+  options?: { literalPathspecs?: boolean; resolvedFrom?: string },
 ): Promise<BranchFilePatch> {
   validateFilePath(filePath);
   const op: GitOp = 'branch_patch';
   const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
   if (!root) return {};
-  const untracked = (await gitExec(['ls-files', '--others', '--exclude-standard', '-z', '--', filePath], root, undefined, op)).split('\0');
+  const literal = options?.literalPathspecs ?? !!readUntracked;
+  const untracked = (await gitExec(['ls-files', '--others', '--exclude-standard', '-z', '--', filePath], root, undefined, op, undefined, literal)).split('\0');
   if (untracked.includes(filePath)) {
     if (readUntracked) return await readUntracked();
     const full = path.join(root, filePath);
@@ -1221,12 +1286,11 @@ export async function getBranchFilePatch(
     if (buf.includes(0)) return { binary: true };
     return { newText: buf.toString('utf-8') };
   }
-  const resolved = await resolveMergeBase(root, base);
-  const from = resolved?.sha ?? 'HEAD';
+  const from = options?.resolvedFrom ?? (await resolveMergeBase(root, base))?.sha ?? 'HEAD';
   try {
     const patch = await gitExec(
       ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', from, '--', filePath],
-      root, undefined, op, BRANCH_PATCH_MAX_BYTES,
+      root, undefined, op, BRANCH_PATCH_MAX_BYTES, literal,
     );
     return { patch };
   } catch (err) {

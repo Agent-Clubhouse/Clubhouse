@@ -357,6 +357,75 @@ async function readUntrackedPatch(spot: Spot, cwdRel: string): Promise<{ patch: 
   }
 }
 
+/**
+ * Require a committed or indexed symlink target to stay inside `scope.prefix`.
+ * Targets must be relative POSIX paths without NUL, backslash, newlines, `.git`
+ * segments, or traversal above the project folder.
+ */
+function isSymlinkTargetWithinScope(target: string, repoRel: string, scope: GitScope): boolean {
+  if (!target || target.includes('\0') || target.includes('\\') || target.includes('\r') || target.includes('\n')) return false;
+  if (path.isAbsolute(target) || target.startsWith('/') || /^[a-zA-Z]:/.test(target)) return false;
+
+  const linkDir = path.posix.dirname(repoRel);
+  const normalized = path.posix.normalize(linkDir === '.' ? target : `${linkDir}/${target}`);
+  const resolved = normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
+  if (!resolved || resolved === '..' || resolved.startsWith('../') || resolved.startsWith('/')) return false;
+  if (resolved.split('/').some((s) => s.toLowerCase() === '.git')) return false;
+
+  if (!scope.prefix) return true;
+  return resolved === scope.prefix || resolved.startsWith(`${scope.prefix}/`);
+}
+
+/** Check a tree entry at `ref`; refuse mode 120000 links whose target leaves the project folder. */
+async function authorizeGitTreeEntry(scope: GitScope, ref: string, repoRel: string): Promise<GitReadReply | null> {
+  const commitSha = await gitService.resolveTreeCommit(scope.topReal, ref);
+  if (!commitSha) return null;
+  const entry = await gitService.readTreeEntry(scope.topReal, commitSha, repoRel);
+  if (entry?.mode === '120000') {
+    const target = await gitService.readBlobRaw(scope.topReal, entry.oid);
+    if (!isSymlinkTargetWithinScope(target, repoRel, scope)) return refuse(403, 'path_traversal');
+  }
+  return null;
+}
+
+/** Check index stage entries for `repoRel`; refuse mode 120000 links whose target leaves the project folder. */
+async function authorizeGitIndexEntry(scope: GitScope, repoRel: string): Promise<GitReadReply | null> {
+  const entries = await gitService.readIndexEntries(scope.topReal, repoRel);
+  for (const entry of entries) {
+    if (entry.mode === '120000') {
+      const target = await gitService.readBlobRaw(scope.topReal, entry.oid);
+      if (!isSymlinkTargetWithinScope(target, repoRel, scope)) return refuse(403, 'path_traversal');
+    }
+  }
+  return null;
+}
+
+/** Verify any symlink mode hunks in a unified tracked diff stay within `scope`. */
+function authorizeTrackedPatchModes(patchText: string, repoRel: string, scope: GitScope): boolean {
+  let oldIsLink = false;
+  let newIsLink = false;
+  let inHunk = false;
+  for (const line of patchText.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      oldIsLink = false;
+      newIsLink = false;
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk) {
+      if (line === 'old mode 120000' || line === 'deleted file mode 120000') oldIsLink = true;
+      else if (line === 'new mode 120000' || line === 'new file mode 120000') newIsLink = true;
+      else if (/^index [0-9a-f]+\.\.[0-9a-f]+ 120000$/i.test(line)) { oldIsLink = true; newIsLink = true; }
+      else if (line.startsWith('@@ ')) inHunk = true;
+      continue;
+    }
+    if (!oldIsLink && !newIsLink) continue;
+    if (line.startsWith('-') && oldIsLink && !isSymlinkTargetWithinScope(line.slice(1), repoRel, scope)) return false;
+    if (line.startsWith('+') && newIsLink && !isSymlinkTargetWithinScope(line.slice(1), repoRel, scope)) return false;
+  }
+  return true;
+}
+
 // ── Public remote git read entrypoints ─────────────────────────────────────
 
 /** A file at HEAD and now, in the working tree or the index. */
@@ -375,8 +444,21 @@ export async function readDiff(
   if (!('cwdRel' in auth)) return auth;
   const spot = await locate(scope, auth.cwdRel);
   if (!('root' in spot)) return spot;
+  const headCheck = await authorizeGitTreeEntry(scope, 'HEAD', norm.repoRel);
+  if (headCheck) return headCheck;
+  if (staged) {
+    const indexCheck = await authorizeGitIndexEntry(scope, norm.repoRel);
+    if (indexCheck) return indexCheck;
+  }
   const read = await diffFrom(spot, scope.topReal, norm.repoRel, staged);
-  return 'diff' in read ? { status: 200, body: read.diff } : read;
+  if (!('diff' in read)) return read;
+  const postHeadCheck = await authorizeGitTreeEntry(scope, 'HEAD', norm.repoRel);
+  if (postHeadCheck) return postHeadCheck;
+  if (staged) {
+    const postIndexCheck = await authorizeGitIndexEntry(scope, norm.repoRel);
+    if (postIndexCheck) return postIndexCheck;
+  }
+  return { status: 200, body: read.diff };
 }
 
 /** A file at a run's start commit and now. The reply names the commit, so a controller can tell it was used. */
@@ -398,8 +480,19 @@ export async function readDiffSinceCommit(
   if (!('root' in spot)) return spot;
   const commit = await requireCommit(scope.topReal, base);
   if (!('sha' in commit)) return commit;
+  const baseCheck = await authorizeGitTreeEntry(scope, commit.sha, norm.repoRel);
+  if (baseCheck) return baseCheck;
+  if (staged) {
+    const indexCheck = await authorizeGitIndexEntry(scope, norm.repoRel);
+    if (indexCheck) return indexCheck;
+  }
   const read = await diffFrom(spot, scope.topReal, norm.repoRel, staged, commit.sha);
-  return 'diff' in read ? { status: 200, body: { ...read.diff, base: commit.sha } } : read;
+  if (!('diff' in read)) return read;
+  if (staged) {
+    const postIndexCheck = await authorizeGitIndexEntry(scope, norm.repoRel);
+    if (postIndexCheck) return postIndexCheck;
+  }
+  return { status: 200, body: { ...read.diff, base: commit.sha } };
 }
 
 /** Repository status, branch, and recent log, scoped to the project folder. */
@@ -468,6 +561,10 @@ export async function readCommitDiff(
   if (!('cwdRel' in auth)) return auth;
   const commit = await requireCommit(scope.topReal, hash);
   if (!('sha' in commit)) return commit;
+  const parentCheck = await authorizeGitTreeEntry(scope, `${commit.sha}^`, norm.repoRel);
+  if (parentCheck) return parentCheck;
+  const commitCheck = await authorizeGitTreeEntry(scope, commit.sha, norm.repoRel);
+  if (commitCheck) return commitCheck;
   const pinRoot = scope.prefix && !(await lstat(scope.cwdReal).catch((): null => null)) ? scope.topReal : scope.cwdReal;
   const folder = await folderIdentity(pinRoot).catch((): null => null);
   if (!folder) return refuse(403, 'path_traversal');
@@ -554,17 +651,36 @@ export async function readBranchFilePatch(
   if (base !== undefined && (!base || base.startsWith('-') || base.includes('\0') || base.includes(':') || base.includes('..'))) {
     return refuse(400, 'invalid_base');
   }
+  const resolvedBase = await gitService.resolveMergeBase(scope.topReal, base);
+  const from = resolvedBase?.sha ?? 'HEAD';
+  const fromCheck = await authorizeGitTreeEntry(scope, from, norm.repoRel);
+  if (fromCheck) return fromCheck;
   const spot = await inspectPatchTarget(scope, auth.cwdRel);
   if (!('folder' in spot)) return spot;
   const refusals: GitReadReply[] = [];
-  const patch = await gitService.getBranchFilePatch(scope.topReal, norm.repoRel, base, async () => {
-    const untracked = await readUntrackedPatch(spot, auth.cwdRel);
-    if ('patch' in untracked) return untracked.patch;
-    refusals.push(untracked);
-    return {};
-  });
+  const patch = await gitService.getBranchFilePatch(
+    scope.topReal,
+    norm.repoRel,
+    base,
+    async () => {
+      const untracked = await readUntrackedPatch(spot, auth.cwdRel);
+      if ('patch' in untracked) return untracked.patch;
+      refusals.push(untracked);
+      return {};
+    },
+    { literalPathspecs: true, resolvedFrom: from },
+  );
   if (refusals.length) return refusals[0];
   if (!await unmoved(spot)) return refuse(403, 'path_traversal');
+  const postTarget = await inspectPatchTarget(scope, auth.cwdRel);
+  if (!('folder' in postTarget)) return postTarget;
+  if (from === 'HEAD') {
+    const postFromCheck = await authorizeGitTreeEntry(scope, 'HEAD', norm.repoRel);
+    if (postFromCheck) return postFromCheck;
+  }
+  if (patch.patch && !authorizeTrackedPatchModes(patch.patch, norm.repoRel, scope)) {
+    return refuse(403, 'path_traversal');
+  }
   return { status: 200, body: patch };
 }
 

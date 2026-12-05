@@ -327,4 +327,174 @@ describe('git reads scoped to a project folder (#4709)', () => {
     const rootSame = await gitRead.readDiff(repo, 'same.txt', false, 'repo');
     expect(rootSame).toEqual({ status: 200, body: { original: 'root same v1\n', modified: 'root same working\n' } });
   });
+
+  it('checks committed and indexed symlink modes in commit-diff, staged diff, and tracked branch patches', async () => {
+    const linkTmp = await realpath(await mkdtemp(join(tmpdir(), 'annex-git-link-history-')));
+    try {
+      const linkRepo = join(linkTmp, 'repo');
+      const linkSub = join(linkRepo, 'sub');
+      await mkdir(linkSub, { recursive: true });
+      git(linkRepo, 'init', '-b', 'main', '.');
+      await writeFile(join(linkRepo, 'root-only.txt'), `${ROOT_MARKER}\n`);
+      await writeFile(join(linkSub, 'nested.txt'), 'nested content\n');
+      await writeFile(join(linkSub, 'other.txt'), 'other content\n');
+      git(linkRepo, 'add', '-A');
+      git(linkRepo, 'commit', '-m', 'base');
+
+      // Stage and commit an outside-pointing link and an in-project link via update-index
+      // so the test works portably across platforms without depending on filesystem symlink privileges.
+      const outTarget = '../root-only.txt';
+      const inTarget = 'nested.txt';
+      const outOid = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: linkRepo, input: outTarget, encoding: 'utf8' }).trim();
+      const inOid = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: linkRepo, input: inTarget, encoding: 'utf8' }).trim();
+      git(linkRepo, 'update-index', '--add', '--cacheinfo', `120000,${outOid},sub/hist-out-link`);
+      git(linkRepo, 'update-index', '--add', '--cacheinfo', `120000,${inOid},sub/hist-in-link`);
+      git(linkRepo, 'commit', '-m', 'add tracked links on main');
+      const linkCommit = git(linkRepo, 'rev-parse', 'HEAD');
+
+      // Plain commit-diff refuses outside link even before any working-tree change, and allows in-project link.
+      const plainOut = await gitRead.readCommitDiff(linkSub, linkCommit, 'sub/hist-out-link');
+      expect(plainOut).toEqual({ status: 403, body: { error: 'path_traversal' } });
+      expect(JSON.stringify(plainOut)).not.toContain('root-only.txt');
+
+      const plainIn = await gitRead.readCommitDiff(linkSub, linkCommit, 'sub/hist-in-link');
+      expect(plainIn).toEqual({ status: 200, body: { original: '', modified: inTarget } });
+
+      // Branch off main, replace only the working-tree entry of sub/hist-out-link with a regular file.
+      git(linkRepo, 'checkout', '-b', 'feature/replace-link');
+      await rm(join(linkSub, 'hist-out-link'), { force: true });
+      await writeFile(join(linkSub, 'hist-out-link'), 'regular file now\n');
+
+      // Working diff and staged diff must both refuse because HEAD/index still hold the 120000 outside target.
+      const unstaged = await gitRead.readDiff(linkSub, 'sub/hist-out-link', false, 'repo');
+      expect(unstaged).toEqual({ status: 403, body: { error: 'path_traversal' } });
+      expect(JSON.stringify(unstaged)).not.toContain('root-only.txt');
+
+      const staged = await gitRead.readDiff(linkSub, 'sub/hist-out-link', true, 'repo');
+      expect(staged).toEqual({ status: 403, body: { error: 'path_traversal' } });
+      expect(JSON.stringify(staged)).not.toContain('root-only.txt');
+
+      const sinceCommit = await gitRead.readDiffSinceCommit(linkSub, 'hist-out-link', false, linkCommit, 'cwd');
+      expect(sinceCommit).toEqual({ status: 403, body: { error: 'path_traversal' } });
+      expect(JSON.stringify(sinceCommit)).not.toContain('root-only.txt');
+
+      // Tracked branch-file-patch against main (which holds the 120000 outside link) must refuse removed target lines.
+      const branchPatch = await gitRead.readBranchFilePatch(linkSub, 'sub/hist-out-link', 'main');
+      expect(branchPatch).toEqual({ status: 403, body: { error: 'path_traversal' } });
+      expect(JSON.stringify(branchPatch)).not.toContain('root-only.txt');
+
+      // Commit replacing the outside link with a regular file: commit-diff on the replacement commit also refuses
+      // because its parent holds the outside link target.
+      git(linkRepo, 'add', 'sub/hist-out-link');
+      git(linkRepo, 'commit', '-m', 'replace outside link with regular file');
+      const replaceCommit = git(linkRepo, 'rev-parse', 'HEAD');
+      const replaceCommitDiff = await gitRead.readCommitDiff(linkSub, replaceCommit, 'sub/hist-out-link');
+      expect(replaceCommitDiff).toEqual({ status: 403, body: { error: 'path_traversal' } });
+      expect(JSON.stringify(replaceCommitDiff)).not.toContain('root-only.txt');
+
+      const branchPatchAfterCommit = await gitRead.readBranchFilePatch(linkSub, 'sub/hist-out-link', 'main');
+      expect(branchPatchAfterCommit).toEqual({ status: 403, body: { error: 'path_traversal' } });
+      expect(JSON.stringify(branchPatchAfterCommit)).not.toContain('root-only.txt');
+
+      // Index-only staged outside link (not in HEAD), with a regular working-tree file on disk, is also refused.
+      git(linkRepo, 'update-index', '--add', '--cacheinfo', `120000,${outOid},sub/index-only-link`);
+      await writeFile(join(linkSub, 'index-only-link'), 'regular on disk\n');
+      const indexOnlyStaged = await gitRead.readDiff(linkSub, 'sub/index-only-link', true, 'repo');
+      expect(indexOnlyStaged).toEqual({ status: 403, body: { error: 'path_traversal' } });
+      expect(JSON.stringify(indexOnlyStaged)).not.toContain('root-only.txt');
+
+      // Legitimate in-project tracked link continues to work in staged diff and tracked branch patch.
+      const inTarget2 = 'other.txt';
+      const inOid2 = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: linkRepo, input: inTarget2, encoding: 'utf8' }).trim();
+      git(linkRepo, 'update-index', '--cacheinfo', `120000,${inOid2},sub/hist-in-link`);
+      if (process.platform !== 'win32') {
+        await rm(join(linkSub, 'hist-in-link'), { force: true });
+        await symlink(inTarget2, join(linkSub, 'hist-in-link'), 'file');
+      }
+      const inStaged = await gitRead.readDiff(linkSub, 'sub/hist-in-link', true, 'repo');
+      expect(inStaged).toEqual({ status: 200, body: { original: inTarget, modified: inTarget2 } });
+
+      if (process.platform !== 'win32') {
+        const inBranchPatch = await gitRead.readBranchFilePatch(linkSub, 'sub/hist-in-link', 'main');
+        expect(inBranchPatch.status).toBe(200);
+        expect((inBranchPatch.body as { patch?: string }).patch).toContain(`-${inTarget}`);
+        expect((inBranchPatch.body as { patch?: string }).patch).toContain(`+${inTarget2}`);
+      }
+    } finally {
+      await removeTestTempDir(linkTmp);
+    }
+  });
+
+  it.each([
+    { label: 'bracket', projectDir: 'sub[1]', siblingDir: 'sub1', winSkip: false },
+    { label: 'wildcard', projectDir: 'sub*', siblingDir: 'subOUTSIDE', winSkip: true },
+    { label: 'colon', projectDir: ':(top)sub', siblingDir: 'sub', winSkip: true },
+  ])('treats $label project folder prefixes ($projectDir) literally in remote listings', async ({ projectDir, siblingDir, winSkip }) => {
+    if (winSkip && process.platform === 'win32') return;
+    const specTmp = await realpath(await mkdtemp(join(tmpdir(), 'annex-git-literal-')));
+    try {
+      const specRepo = join(specTmp, 'repo');
+      const targetFolder = join(specRepo, projectDir);
+      const siblingFolder = join(specRepo, siblingDir);
+      await mkdir(targetFolder, { recursive: true });
+      await mkdir(siblingFolder, { recursive: true });
+
+      git(specRepo, 'init', '-b', 'main', '.');
+      await writeFile(join(targetFolder, 'inside.txt'), 'inside v1\n');
+      await writeFile(join(siblingFolder, 'outside.txt'), 'sibling v1\n');
+      git(specRepo, 'add', '-A');
+      git(specRepo, 'commit', '-m', 'base commit');
+      const baseSha = git(specRepo, 'rev-parse', 'HEAD');
+
+      git(specRepo, 'checkout', '-b', 'feature/literal');
+
+      // Commit touching ONLY the sibling folder (which a glob/magic pathspec would match).
+      await writeFile(join(siblingFolder, 'outside.txt'), 'sibling v2\n');
+      git(specRepo, 'add', '-A');
+      git(specRepo, 'commit', '-m', 'sibling-only commit');
+      const siblingCommit = git(specRepo, 'rev-parse', 'HEAD');
+
+      // Commit touching ONLY the literal project folder.
+      await writeFile(join(targetFolder, 'inside.txt'), 'inside v2\n');
+      git(specRepo, 'add', '-A');
+      git(specRepo, 'commit', '-m', 'inside-only commit');
+
+      // Working-tree edits in both folders.
+      await writeFile(join(targetFolder, 'inside.txt'), 'inside working\n');
+      await writeFile(join(siblingFolder, 'outside.txt'), 'sibling working\n');
+
+      const info = await gitRead.readInfo(targetFolder);
+      expect(info.status).toBe(200);
+      const infoBody = info.body as { status: Array<{ path: string }>; log: Array<{ subject: string }> };
+      expect(infoBody.status.map((s) => s.path)).toEqual([`${projectDir}/inside.txt`]);
+      expect(infoBody.log.map((e) => e.subject)).toContain('inside-only commit');
+      expect(infoBody.log.map((e) => e.subject)).not.toContain('sibling-only commit');
+
+      const log = await gitRead.readLog(targetFolder, 20, 0);
+      expect(log.status).toBe(200);
+      const logSubjects = (log.body as Array<{ subject: string }>).map((e) => e.subject);
+      expect(logSubjects).toContain('inside-only commit');
+      expect(logSubjects).not.toContain('sibling-only commit');
+
+      const branchLog = await gitRead.readBranchLog(targetFolder, 'main');
+      expect(branchLog.status).toBe(200);
+      expect((branchLog.body as Array<{ subject: string }>).map((e) => e.subject)).toEqual(['inside-only commit']);
+
+      const showSibling = await gitRead.readShowCommit(targetFolder, siblingCommit);
+      expect(showSibling).toEqual({ status: 200, body: { hash: siblingCommit, files: [] } });
+
+      const numstat = await gitRead.readNumstat(targetFolder, baseSha);
+      expect(numstat.status).toBe(200);
+      expect((numstat.body as Array<{ path: string }>).map((e) => e.path)).toEqual([`${projectDir}/inside.txt`]);
+
+      const branchChanges = await gitRead.readBranchChanges(targetFolder, 'main', true);
+      expect(branchChanges.status).toBe(200);
+      const bc = branchChanges.body as { files: Array<{ path: string }>; ahead?: number; uncommitted?: number };
+      expect(bc.files.map((f) => f.path)).toEqual([`${projectDir}/inside.txt`]);
+      expect(bc.ahead).toBe(1);
+      expect(bc.uncommitted).toBe(1);
+    } finally {
+      await removeTestTempDir(specTmp);
+    }
+  });
 });
