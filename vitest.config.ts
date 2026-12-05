@@ -51,13 +51,29 @@ const integrationAliases = {
 
 // Explicit modes partition files, independently of the host platform. The default
 // selection is unchanged; Validate chooses these modes only for Windows units.
+// Balanced from 6 green main Validate runs (47567463002..47576168246, #4526):
+// the 5 original isolated suites plus the 13 remaining main-project suites >=30s
+// median in Windows shard 2/2, distributed across transfer and producer (9 each).
 const heavyTransferFiles = [
+  'src/main/services/agent-runtime/checkpoints.test.ts',
+  'src/main/services/annex-agent-calls.test.ts',
+  'src/main/services/framebriar/feedback-service.sdk.test.ts',
+  'src/main/services/group-project-network.sim.test.ts',
+  'src/main/services/handoff-apply.test.ts',
   'src/main/services/handoff-host-transfer.test.ts',
+  'src/main/services/handoff-preparations.test.ts',
   'src/main/services/handoff-snapshot.test.ts',
+  'src/main/services/read-only-repository-changes.test.ts',
 ];
 const heavyProducerMainFiles = [
-  'src/main/services/handoff-git-receive.test.ts',
   'src/main/services/annex-server.test.ts',
+  'src/main/services/clubhouse-mcp/tools/project-import-tools.test.ts',
+  'src/main/services/git-service.branch.test.ts',
+  'src/main/services/git-watcher.git.test.ts',
+  'src/main/services/handoff-git-bundle.test.ts',
+  'src/main/services/handoff-git-receive.test.ts',
+  'src/main/services/handoff-transfer-integration.test.ts',
+  'src/main/services/project-import/service.test.ts',
 ];
 const producerAdmissionFile = 'test/annex-v2/handoff-producer-admission.test.ts';
 
