@@ -459,10 +459,17 @@ vi.mock('./mobile-execution-policy', async original => {
 });
 vi.mock('./agent-config', async () => {
   const find = (projectPath: string, id: string) => (W.durables[projectPath] ?? []).find((d) => d.id === id) ?? null;
+  let mockConfigGeneration = 0;
+  let lastDurablesSnapshot = '';
+  const agentConfigGeneration = () => {
+    const snap = JSON.stringify(W.durables);
+    if (snap !== lastDurablesSnapshot) { lastDurablesSnapshot = snap; mockConfigGeneration++; }
+    return mockConfigGeneration;
+  };
   const access = await import('../../shared/agent-access');
   return {
     peekCachedDurableConfigs: () => ({ state: 'unloaded', current: () => true }),
-    agentConfigGeneration: () => 0,
+    agentConfigGeneration,
     flushAgentConfig: async () => { W.providerV2Flushes++; },
     listDurable: async (projectPath: string) => W.durables[projectPath] ?? [],
     peekDurableConfigs: async (projectPath: string) => W.durables[projectPath] ?? [],

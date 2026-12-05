@@ -17902,3 +17902,153 @@ describe('a saved pairing that ended', () => {
     expect(control).not.toHaveBeenCalled();
   });
 });
+
+describe('Annex mobile runtime fixes (#4722)', () => {
+  afterEach(() => {
+    annexServer._testing.clearAgentLookupCache();
+    vi.mocked(agentConfigModule.agentConfigGeneration).mockReturnValue(0);
+  });
+
+  it('caches findAgentAcrossProjects across repeated 404s, coalesces concurrent scans, and invalidates on config/project change', async () => {
+    const projects = [
+      { id: 'p1', name: 'One', path: '/proj/one' },
+      { id: 'p2', name: 'Two', path: '/proj/two' },
+      { id: 'p3', name: 'Three', path: '/proj/three' },
+    ];
+    let generation = 1;
+    vi.mocked(agentConfigModule.agentConfigGeneration).mockImplementation(() => generation);
+    vi.mocked(projectStore.list).mockResolvedValue(projects as never);
+    const listDurable = vi.mocked(agentConfigModule.listDurable);
+    listDurable.mockClear();
+    listDurable.mockImplementation(async (projectPath: string) => (
+      projectPath === '/proj/two'
+        ? [{ id: 'agent-two', name: 'Two', color: 'indigo', createdAt: '2026-01-01' }]
+        : []
+    ) as never);
+
+    // Concurrent 404 lookups coalesce into a single scan across the 3 projects.
+    const [m1, m2, m3] = await Promise.all([
+      annexServer._testing.findAgentAcrossProjects('missing-a'),
+      annexServer._testing.findAgentAcrossProjects('missing-b'),
+      annexServer._testing.findAgentAcrossProjects('agent-two'),
+    ]);
+    expect(m1).toBeNull();
+    expect(m2).toBeNull();
+    expect(m3?.config.id).toBe('agent-two');
+    expect(m3?.project.id).toBe('p2');
+    expect(listDurable).toHaveBeenCalledTimes(3);
+
+    // Subsequent 404s and hits are served from the in-memory index with zero disk scans.
+    expect(await annexServer._testing.findAgentAcrossProjects('missing-c')).toBeNull();
+    expect((await annexServer._testing.findAgentAcrossProjects('agent-two'))?.project.id).toBe('p2');
+    expect(listDurable).toHaveBeenCalledTimes(3);
+
+    // Bumping agentConfigGeneration invalidates the cache immediately.
+    generation = 2;
+    listDurable.mockImplementation(async (projectPath: string) => (
+      projectPath === '/proj/three'
+        ? [{ id: 'agent-new', name: 'New', color: 'teal', createdAt: '2026-01-02' }]
+        : []
+    ) as never);
+    expect((await annexServer._testing.findAgentAcrossProjects('agent-new'))?.project.id).toBe('p3');
+    expect(await annexServer._testing.findAgentAcrossProjects('agent-two')).toBeNull();
+    expect(listDurable).toHaveBeenCalledTimes(6);
+
+    // Changing the registered project list also invalidates the cache.
+    vi.mocked(projectStore.list).mockResolvedValue([projects[0]] as never);
+    expect(await annexServer._testing.findAgentAcrossProjects('agent-new')).toBeNull();
+    expect(listDurable).toHaveBeenCalledTimes(7);
+  });
+
+  it('boundedErrorMeta extracts safe errorName and errorCode without leaking messages or paths', () => {
+    const withCode = Object.assign(new TypeError('failed reading /Users/secret/transcript.jsonl'), { code: 'ENOENT' });
+    expect(annexServer._testing.boundedErrorMeta(withCode)).toEqual({ errorName: 'TypeError', errorCode: 'ENOENT' });
+
+    const unsafe = Object.assign(new Error('/secret/path'), { name: 'Bad /secret/name', code: '/secret/code with spaces' });
+    expect(annexServer._testing.boundedErrorMeta(unsafe)).toEqual({ errorName: 'Error' });
+    expect(annexServer._testing.boundedErrorMeta('raw secret string')).toEqual({ errorName: 'string' });
+  });
+
+  it('logs bounded error metadata (no paths or content) on HTTP 500 mobile routes and WS spawn_failed', async () => {
+    vi.mocked(projectStore.list).mockResolvedValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
+    vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
+
+    const makeRouteCtx = (method: string, url: string) => {
+      let status = 0;
+      let body = '';
+      const res = {
+        setHeader: vi.fn(),
+        writeHead: vi.fn((code: number) => { status = code; }),
+        end: vi.fn((chunk?: string | Buffer) => { body = chunk ? String(chunk) : ''; }),
+        destroyed: false,
+      } as any;
+      const req = { aborted: false, socket: { destroyed: false }, url } as any;
+      const ctx = {
+        req,
+        res,
+        url,
+        method,
+        principal: { fingerprint: 'fp-test', kind: 'phone', role: 'controller', label: 'Phone' },
+        mobilePrincipal: 'fp-test',
+        reauthorize: () => ({ ok: true }),
+        requireMtls: () => false,
+      } as any;
+      return { ctx, getStatus: () => status, getBody: () => body };
+    };
+
+    const secretErr = Object.assign(new Error('SECRET_TRANSCRIPT_OR_PATH /Users/private/secret.txt'), { code: 'EACCES' });
+
+    // 1. handleMobileCreateOptionsRoute
+    vi.mocked(appLog).mockClear();
+    vi.mocked(mobileAgents.buildCreateOptions).mockRejectedValueOnce(secretErr);
+    const createUrl = '/api/v1/mobile/projects/p/create-options';
+    const createRoute = annexServer.resolveAnnexHttpRoute('GET', createUrl)!;
+    const createCall = makeRouteCtx('GET', createUrl);
+    await createRoute.handler(createCall.ctx, createUrl.match(createRoute.pattern)!);
+    expect(createCall.getStatus()).toBe(500);
+    expect(appLog).toHaveBeenCalledWith('core:annex', 'warn', 'Mobile create options read failed', {
+      meta: { errorName: 'Error', errorCode: 'EACCES' },
+    });
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('SECRET_TRANSCRIPT_OR_PATH');
+
+    // 2. handleMobileChatSessionsRoute
+    vi.mocked(appLog).mockClear();
+    const transcripts = await import('./agent-runtime/chat-transcript');
+    const sessionsSpy = vi.spyOn(transcripts, 'listChatSessions').mockRejectedValueOnce(secretErr);
+    try {
+      const sessionsUrl = '/api/v1/mobile/agents/a/chat/sessions';
+      const sessionsRoute = annexServer.resolveAnnexHttpRoute('GET', sessionsUrl)!;
+      const sessionsCall = makeRouteCtx('GET', sessionsUrl);
+      await sessionsRoute.handler(sessionsCall.ctx, sessionsUrl.match(sessionsRoute.pattern)!);
+      expect(sessionsCall.getStatus()).toBe(500);
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'warn', 'Mobile chat sessions read failed', {
+        meta: { errorName: 'Error', errorCode: 'EACCES' },
+      });
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('SECRET_TRANSCRIPT_OR_PATH');
+    } finally {
+      sessionsSpy.mockRestore();
+    }
+
+    // 3. handleSpawnQuickAgentWs
+    vi.mocked(appLog).mockClear();
+    const quickSvc = await import('./quick-agent-service');
+    const spawnSpy = vi.spyOn(quickSvc, 'startQuickAgent').mockRejectedValueOnce(secretErr);
+    try {
+      const sent: string[] = [];
+      const fakeWs = { readyState: 1, send: (data: string) => { sent.push(data); } } as any;
+      await annexServer._testing.handleSpawnQuickAgentWs(
+        fakeWs,
+        { id: 'p', name: 'Project', path: '/test/project' } as any,
+        { prompt: 'SECRET_PROMPT_TEXT', parentAgentId: null },
+      );
+      expect(sent.map((s) => JSON.parse(s))).toEqual([{ type: 'error', payload: { message: 'spawn_failed' } }]);
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'warn', 'Annex quick agent spawn failed', {
+        meta: { errorName: 'Error', errorCode: 'EACCES' },
+      });
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('SECRET_TRANSCRIPT_OR_PATH');
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('SECRET_PROMPT_TEXT');
+    } finally {
+      spawnSpy.mockRestore();
+    }
+  });
+});
