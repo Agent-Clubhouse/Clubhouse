@@ -1,24 +1,51 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function copyNativeModule(srcRoot, destRoot, moduleName) {
-  const src = path.join(srcRoot, 'node_modules', moduleName);
-  const dest = path.join(destRoot, 'node_modules', moduleName);
-  if (!fs.existsSync(src)) return;
-  fs.cpSync(src, dest, { recursive: true });
+/** What a source build leaves in node-pty's build/Release that is loaded or run. */
+const NODE_PTY_BUILT = /^build\/Release\/(?:[^/]+\.node|spawn-helper|winpty-agent\.exe|winpty\.dll|conpty\/[^/]+\.(?:dll|exe))$/;
 
-  // Also copy transitive native dependencies listed in the module's package.json
-  const pkgPath = path.join(src, 'package.json');
-  if (fs.existsSync(pkgPath)) {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-    const deps = { ...pkg.dependencies, ...pkg.optionalDependencies };
-    for (const dep of Object.keys(deps)) {
-      const depSrc = path.join(srcRoot, 'node_modules', dep);
-      const depDest = path.join(destRoot, 'node_modules', dep);
-      if (fs.existsSync(depSrc) && !fs.existsSync(depDest)) {
-        fs.cpSync(depSrc, depDest, { recursive: true });
-      }
-    }
+/**
+ * Whether one file of the installed node-pty belongs in the package for a
+ * target (#4454). The install carries every platform's prebuild, Windows debug
+ * symbols and the sources; the app loads its JavaScript and one platform's
+ * binaries. `built` says the install compiled them (Linux has no prebuild), in
+ * build/Release, where node-pty's loader looks before the prebuilds.
+ */
+function isPackagedNodePtyFile(file, platform, arch, built) {
+  return file === 'package.json' || file === 'LICENSE'
+    || (file.startsWith('lib/') && file.endsWith('.js') && !file.endsWith('.test.js'))
+    // All of the target's prebuild: Windows also needs its conpty and winpty programs.
+    || (file.startsWith(`prebuilds/${platform}-${arch}/`) && !file.endsWith('.pdb'))
+    // Without a compiled module, build/Release only holds what node-pty's install copied there for the host.
+    || (built && NODE_PTY_BUILT.test(file))
+    // winpty's license goes with its Windows binaries.
+    || (platform === 'win32' && file === 'deps/winpty/LICENSE');
+}
+
+/** Every file under a directory, relative to it, with forward slashes. */
+function filesUnder(root, relative = '') {
+  return fs.readdirSync(path.join(root, relative), { withFileTypes: true }).flatMap((entry) => {
+    const child = relative ? `${relative}/${entry.name}` : entry.name;
+    return entry.isDirectory() ? filesUnder(root, child) : [child];
+  });
+}
+
+/** Stages node-pty for one target. Its one dependency, node-addon-api, is headers for compiling it and stays out. */
+function copyNodePty(srcRoot, destRoot, platform, arch) {
+  const src = path.join(srcRoot, 'node_modules', 'node-pty');
+  const dest = path.join(destRoot, 'node_modules', 'node-pty');
+  if (!fs.existsSync(src)) return;
+  const files = filesUnder(src);
+  const built = files.some((file) => /^build\/Release\/[^/]+\.node$/.test(file));
+  const kept = files.filter((file) => isPackagedNodePtyFile(file, platform, arch, built));
+  const binary = platform === 'win32' ? 'conpty.node' : 'pty.node';
+  if (!kept.includes(`build/Release/${binary}`) && !kept.includes(`prebuilds/${platform}-${arch}/${binary}`)) {
+    throw new Error(`node-pty has no ${binary} for ${platform}-${arch}, so the packaged app couldn't start a terminal. Looked in build/Release and prebuilds/${platform}-${arch}.`);
+  }
+  for (const file of kept) {
+    fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true });
+    // Keeps the mode, which spawn-helper needs to run.
+    fs.cpSync(path.join(src, file), path.join(dest, file), { dereference: true });
   }
 }
 
@@ -34,9 +61,9 @@ function assertNoCopilotPackages(buildPath) {
   }
 }
 
-/** The exact native-package staging step used by Forge afterCopy. */
-function prepareNativeModules(projectRoot, buildPath) {
-  copyNativeModule(projectRoot, buildPath, 'node-pty');
+/** The exact native-package staging step used by Forge afterCopy, for the target being packaged. */
+function prepareNativeModules(projectRoot, buildPath, platform = process.platform, arch = process.arch) {
+  copyNodePty(projectRoot, buildPath, platform, arch);
   // Local file dependencies are symlinks in development; ship an owned regular tree.
   const owned = path.join(projectRoot, 'node_modules', 'clubhouse-file-save-native');
   if (fs.existsSync(owned)) {
