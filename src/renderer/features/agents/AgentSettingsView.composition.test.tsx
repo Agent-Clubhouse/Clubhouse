@@ -53,6 +53,8 @@ describe('AgentSettingsView composition', () => {
     vi.clearAllMocks();
     resetStores();
     installSettingsBridge();
+    // The pages store outlives a view; a shell left open by one test mustn't show in the next.
+    useAgentSettingsPages.getState().reset();
     useChromeFlagStore.setState({ enabled: false });
     useToastStore.setState({ toasts: [] });
   });
