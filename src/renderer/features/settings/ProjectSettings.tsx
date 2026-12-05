@@ -464,7 +464,7 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
             Close…
           </Button>
         </SettingsField>
-        <SettingsField label="Reset project" help="Also deletes the .clubhouse folder: agents, canvases and settings.">
+        <SettingsField label="Reset project" help="Also deletes the .clubhouse folder, including agents and their worktrees, canvases, saved connections and settings.">
           <Button onClick={() => setShowResetDialog(true)} kind="danger">
             Reset…
           </Button>
@@ -506,10 +506,10 @@ export function ProjectSettings({ projectId }: { projectId?: string }) {
         <AppearanceFields projectId={project.id} />
       </div>
       {/* Pending wrapper work belongs to the project where it started. */}
-      <LaunchWrapperSection key={project.id} projectId={project.id} projectPath={project.path} />
+      <LaunchWrapperSection key={`wrapper-${project.id}`} projectId={project.id} projectPath={project.path} />
       <LinkedProjectsSection projectId={project.id} />
       <HandoffTransferSettingsSection key={`transfer-${project.id}`} projectId={project.id} />
-      <HandoffSecretSettingsSection key={project.id} projectId={project.id} />
+      <HandoffSecretSettingsSection key={`secrets-${project.id}`} projectId={project.id} />
       <RemoveProjectSection projectId={project.id} projectPath={project.path} projectName={name} />
     </SettingsPage>
   );

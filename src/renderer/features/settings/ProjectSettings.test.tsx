@@ -318,6 +318,23 @@ describe('ProjectSettings', () => {
   });
 
   describe('remove project', () => {
+    it('says Reset also deletes agent worktrees and saved connections', async () => {
+      resetStores();
+      await renderSettled(<ProjectSettings />);
+      expect(screen.getByText('Also deletes the .clubhouse folder, including agents and their worktrees, canvases, saved connections and settings.')).toBeInTheDocument();
+    });
+
+    it('gives each project section its own React key', async () => {
+      const errors = vi.spyOn(console, 'error');
+      try {
+        resetStores();
+        await renderSettled(<ProjectSettings />);
+        expect(errors.mock.calls.filter((call) => String(call[0]).includes('two children with the same key'))).toEqual([]);
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
     it('renders Close project and Reset project rows', async () => {
       resetStores();
       await renderSettled(<ProjectSettings />);
