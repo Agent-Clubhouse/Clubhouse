@@ -1,6 +1,7 @@
 import { useDisplayedHost } from './useDisplayedHost';
 import { RemoteProjectDialog } from '../features/projects/RemoteProjectDialog';
 import { RemoteHostControls } from '../features/annex/RemoteHostControls';
+import { useSettingsHostStore } from '../features/settings/settingsHostStore';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStatuses } from '../features/agents/agent-status-store';
 import { useProjectStore } from '../stores/projectStore';
@@ -804,6 +805,7 @@ export function ChromeSidebar() {
     ui.setSettingsContext('app');
     ui.setSettingsSubPage('annex');
     if (ui.explorerTab !== 'settings') ui.toggleSettings();
+    useSettingsHostStore.getState().setHostId(null);
     reportChromeFeature('host_settings_open');
   }, []);
 

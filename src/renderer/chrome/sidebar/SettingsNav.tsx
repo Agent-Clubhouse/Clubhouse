@@ -1,9 +1,11 @@
 import { useMemo } from 'react';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useChromeStore } from '../chromeStore';
 import { orderProjects } from './treeModel';
 import { useSettingsCategories, isSettingsPageActive, type SettingsCategory } from '../../panels/AccessoryPanel';
+import { useSettingsHost } from '../../features/settings/settingsHostStore';
 import type { SettingsSubPage } from '../../../shared/types';
 
 /**
@@ -34,10 +36,13 @@ export function SettingsNav() {
   // the sidebar and this list doesn't move while someone is editing.
   const savedOrder = useProjectStore((s) => s.projects);
   const pinnedIds = useChromeStore((s) => s.pinnedProjectIds);
+  const { satellite, hostId } = useSettingsHost();
+  const satelliteProjects = useRemoteProjectStore((s) => (hostId ? s.satelliteProjects[hostId] : undefined));
   const projects = useMemo(() => {
+    if (satellite) return satelliteProjects ?? [];
     const { pinned, rest } = orderProjects(savedOrder, pinnedIds);
     return [...pinned, ...rest];
-  }, [savedOrder, pinnedIds]);
+  }, [satellite, satelliteProjects, savedOrder, pinnedIds]);
   const { app, project } = useSettingsCategories();
   const isApp = settingsContext === 'app';
 
