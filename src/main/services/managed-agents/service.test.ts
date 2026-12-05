@@ -90,6 +90,35 @@ describe('built-ins', () => {
     expect((await user(() => service.getPart(BUILTIN_BLOCK_IDS.identity))).revision).toBe(before);
   });
 
+  it('includes helper-lifecycle disposal defaults and preservation exceptions in Clubhouse basics, and updates inheriting catalog revisions (#4723)', async () => {
+    const basics = await user(() => service.getPart(BUILTIN_BLOCK_IDS.basics));
+    expect(basics.content.kind).toBe('block');
+    if (basics.content.kind !== 'block') return;
+    expect(basics.content.content).toContain('`start_helper`');
+    expect(basics.content.content).toContain('`hand_off`');
+    expect(basics.content.content).toContain('`dispose_helper`');
+    expect(basics.content.content).toContain('idle helpers');
+    expect(basics.content.content).toContain('unique work in progress');
+    expect(basics.content.content).toContain('completed source not yet landed');
+    expect(basics.content.content).toContain('named agent identities');
+    expect(basics.content.content).toContain('user-edited custom text or setups');
+
+    // Simulating an older installed built-in revision: ensureBuiltins bumps headRevision so inheriting agents pick up the new text on next start.
+    const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog-upgrade') });
+    await withSettingsSurface('system', undefined, () => installBuiltinAsset(catalog, {
+      assetId: BUILTIN_BLOCK_IDS.basics, kind: 'block', name: 'Clubhouse basics', builtinId: BUILTIN_BLOCK_IDS.basics,
+      expectedRevision: 0, payload: { content: '# Working in Clubhouse\n\nOld text.' },
+    }));
+    const fresh = createManagedAgentsService({
+      catalog, state: createManagedStateStore(path.join(root, 'managed-upgrade')),
+      listProjects: async () => [], listAgents: async () => [], getAgent: async () => null, setManagedSetup: async () => {}, isRunning: () => false,
+    });
+    await fresh.ensureBuiltins();
+    const upgraded = await user(() => fresh.getPart(BUILTIN_BLOCK_IDS.basics));
+    expect(upgraded.revision).toBe(2);
+    expect(upgraded.content).toEqual(basics.content);
+  });
+
   it('logs and skips one built-in that won\'t install, installs the rest, and fails at the end so a later start retries', async () => {
     const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog-bad') });
     // A built-in record of another kind under the Identity block's id: the install of the block is refused.
