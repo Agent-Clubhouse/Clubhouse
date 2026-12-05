@@ -162,8 +162,20 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
     });
   }, []);
 
-  const handleRestart = () => {
+  const handleRestart = async () => {
     if (hasRunningAgents) {
+      openGate();
+      return;
+    }
+    // The restart stops what the main process lists, which can include agents this
+    // window doesn't show, such as the Dispatcher controller (#4703). A failed check opens the gate.
+    let live: LiveAgentInfo[] | null;
+    try { live = await window.clubhouse.app.getLiveAgentsForUpdate(); }
+    catch {
+      // telemetry-exempt: the gate opens and shows the lookup failure with a retry action.
+      live = null;
+    }
+    if (!live || live.length > 0) {
       openGate();
       return;
     }
@@ -286,7 +298,7 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
         ) : hasFailedBefore ? (
           <NoticeCard tone="warning" title="Update did not apply" meta={version} testId="update-banner"
             actions={<>
-              <Button kind="primary" onClick={handleRestart} data-testid="update-restart-btn">Try again</Button>
+              <Button kind="primary" onClick={() => void handleRestart()} data-testid="update-restart-btn">Try again</Button>
               {status.artifactUrl && download('ghost')}
               {later}
             </>}>
@@ -295,7 +307,7 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
         ) : (
           <NoticeCard tone="success" title="Update ready" meta={version} testId="update-banner"
             actions={<>
-              <Button kind="primary" onClick={handleRestart} data-testid="update-restart-btn">Restart</Button>
+              <Button kind="primary" onClick={() => void handleRestart()} data-testid="update-restart-btn">Restart</Button>
               {status.artifactUrl && download('ghost')}
               {later}
             </>}>
@@ -352,12 +364,12 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
             {status.artifactUrl && (
               <button onClick={openUpdateDownload} className={`px-3 py-1 text-xs rounded ${tone.primary} transition-colors cursor-pointer`} data-testid="update-manual-download-btn">Download manually</button>
             )}
-            <button onClick={handleRestart} className={`${tone.secondary} transition-colors cursor-pointer px-2 text-xs`} data-testid="update-restart-btn">Try again</button>
+            <button onClick={() => void handleRestart()} className={`${tone.secondary} transition-colors cursor-pointer px-2 text-xs`} data-testid="update-restart-btn">Try again</button>
             <button onClick={dismiss} className={`${tone.secondary} transition-colors cursor-pointer px-1`} data-testid="update-dismiss-btn">x</button>
           </>
         ) : (
           <>
-            <button onClick={handleRestart} className={`px-3 py-1 text-xs rounded ${tone.primary} transition-colors cursor-pointer`} data-testid="update-restart-btn">Restart to update</button>
+            <button onClick={() => void handleRestart()} className={`px-3 py-1 text-xs rounded ${tone.primary} transition-colors cursor-pointer`} data-testid="update-restart-btn">Restart to update</button>
             {status.artifactUrl && (
               <button onClick={openUpdateDownload} className={`${tone.secondary} transition-colors cursor-pointer px-2 text-xs`} data-testid="update-manual-download-btn">Download manually</button>
             )}

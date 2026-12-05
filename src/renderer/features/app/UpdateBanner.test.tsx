@@ -67,6 +67,7 @@ Object.defineProperty(globalThis, 'window', {
 function resetStores() {
   useDispatcherStore.setState({ state: null });
   vi.mocked(window.clubhouse.app.getAppUpdateRequest).mockResolvedValue(null);
+  vi.mocked(window.clubhouse.app.getLiveAgentsForUpdate).mockResolvedValue([]);
   vi.mocked(window.clubhouse.app.onAppUpdateRequestChanged).mockReturnValue(vi.fn());
   useUpdateStore.setState({
     status: {
@@ -255,7 +256,7 @@ describe('UpdateBanner', () => {
     expect(useUpdateStore.getState().dismissed).toBe(true);
   });
 
-  it('restart button calls confirmUpdateRestart when no agents running', () => {
+  it('restart button calls confirmUpdateRestart when no agents running', async () => {
     useUpdateStore.setState({
       status: {
         state: 'ready',
@@ -271,7 +272,7 @@ describe('UpdateBanner', () => {
 
     render(<UpdateBanner />);
 
-    fireEvent.click(screen.getByTestId('update-restart-btn'));
+    await act(async () => { fireEvent.click(screen.getByTestId('update-restart-btn')); });
 
     // With no running agents, should call confirmUpdateRestart directly
     expect(vi.mocked(window.clubhouse.app.confirmUpdateRestart)).toHaveBeenCalledWith({ agentNames: {} });
@@ -688,10 +689,10 @@ describe('UpdateBanner card variant (new chrome)', () => {
     expect(screen.queryByTestId('update-manual-download-btn')).toBeNull();
   });
 
-  it('restarts straight away when no agents are running', () => {
+  it('restarts straight away when no agents are running', async () => {
     ready();
     render(<UpdateBanner variant="card" />);
-    fireEvent.click(screen.getByTestId('update-restart-btn'));
+    await act(async () => { fireEvent.click(screen.getByTestId('update-restart-btn')); });
     expect(window.clubhouse.app.confirmUpdateRestart).toHaveBeenCalled();
   });
 

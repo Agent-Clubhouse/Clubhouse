@@ -14,7 +14,7 @@ import * as freeAgentSettings from './free-agent-settings';
 import { getDurableConfig } from './agent-config';
 import { isAssistantAgent } from '../../shared/assistant-utils';
 import { isDispatcherChatPath, isDispatcherCoordinatorPath } from './dispatcher/dispatcher-paths';
-import { hasAgentWorkInFlight } from './launch-gate';
+import { agentWorkOpen, hasAgentWorkInFlight } from './launch-gate';
 
 const SCHEMA_VERSION = 1;
 const STALENESS_THRESHOLD_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -266,7 +266,11 @@ export function getLiveAgentsForUpdate(options: { includePendingWork?: boolean }
     } else if (reg.runtime === 'chat') {
       const runtime = getAgentRuntime(agentId);
       if (!runtime || !runtime.isRunning() && !pendingWork) continue;
-      const queued = options.includePendingWork && (runtime.hasPendingWork?.() ?? !!runtime.getQueueState?.().queuedMessageIds.length);
+      // Once a restart closes agent work, a held message can't be sent; shutdown drops it.
+      // Counting it would refuse Restart now after the interrupt (#4703).
+      const heldQueue = agentWorkOpen();
+      const queued = options.includePendingWork && (runtime.hasPendingWork?.({ heldQueue })
+        ?? (heldQueue && !!runtime.getQueueState?.().queuedMessageIds.length));
       result.push({ ...base, isWorking: !!pendingWork || !!queued || CHAT_WORKING_STATES.has(runtime.getState()), lastActivity: null, resumeStrategy: resumeStrategyFor(reg.orchestrator) });
     } else if (reg.runtime === 'headless') {
       if (!headlessManager.isHeadless(agentId)) continue;

@@ -200,8 +200,11 @@ export interface AgentRuntime {
    * Runtimes that always know leave it out. Terminal only.
    */
   getTurnState?(): ChatSessionState | 'unknown';
-  /** Work not yet reflected by the coarse state, including accepted messages and queued turns. */
-  hasPendingWork?(): boolean;
+  /**
+   * Work not yet reflected by the coarse state, including accepted messages and queued turns.
+   * `heldQueue: false` leaves out messages the runtime still holds unsent (#4703).
+   */
+  hasPendingWork?(options?: { heldQueue?: boolean }): boolean;
   /** Whether this runtime has accepted input or started a turn since launch, including direct MCP/Annex input. */
   hasReceivedInput?(): boolean;
   /** Clubhouse chat session identity, used to reject stale remote commands. */
