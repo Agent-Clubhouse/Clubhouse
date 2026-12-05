@@ -1,0 +1,120 @@
+// A typecheck held to a committed baseline of errors per file (#4508).
+//
+//   node scripts/ci/tsc-baseline.mjs <tsconfig> <baseline.json> [--update]
+//
+// Fails when a file has more errors than its baseline entry, or has errors and
+// no entry. `--update` writes the current counts, and refuses to raise or add
+// one. A renamed file with errors is the one case to move by hand in the JSON.
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** Checking the whole project with its tests needs more than Node's default heap. */
+const HEAP_MB = 8192;
+
+/** `file(line,column): error TSnnnn: message`, as `tsc --pretty false` prints it. */
+const IN_FILE = /^(.+?)\(\d+,\d+\): error TS\d+: /;
+/** An error with no file: the project itself couldn't be checked. */
+const GLOBAL = /^error TS\d+: /;
+
+export function parseDiagnostics(output) {
+  const byFile = new Map();
+  const global = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (GLOBAL.test(line)) global.push(line);
+    const match = IN_FILE.exec(line);
+    if (!match) continue;
+    const file = match[1].replace(/\\/g, '/');
+    byFile.set(file, [...(byFile.get(file) ?? []), line]);
+  }
+  return { byFile, global };
+}
+
+export function countsOf(byFile) {
+  return Object.fromEntries([...byFile].map(([file, lines]) => [file, lines.length]).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** Files with more errors than allowed, and files with fewer than the baseline holds. */
+export function compare(counts, baseline) {
+  const allowed = (file) => (Object.hasOwn(baseline, file) ? baseline[file] : 0);
+  const raised = Object.keys(counts).filter((file) => counts[file] > allowed(file))
+    .map((file) => ({ file, now: counts[file], was: allowed(file) }));
+  const lowered = Object.keys(baseline).filter((file) => (counts[file] ?? 0) < baseline[file])
+    .map((file) => ({ file, now: counts[file] ?? 0, was: baseline[file] }));
+  return { raised, lowered };
+}
+
+/** One entry per line, sorted, so two changes to the baseline merge line by line. */
+export function formatBaseline(counts) {
+  return `${JSON.stringify(counts, null, 2)}\n`;
+}
+
+const sum = (counts) => Object.values(counts).reduce((total, n) => total + n, 0);
+
+export function runTsc(project, cwd) {
+  const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
+  const result = spawnSync(process.execPath, [`--max-old-space-size=${HEAP_MB}`, tsc, '--noEmit', '-p', project, '--pretty', 'false'], {
+    cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+/** Returns the process exit code. */
+export function checkBaseline({ project, baselinePath, update = false, cwd = process.cwd(), tsc = runTsc, log = console.log }) {
+  const { status, output } = tsc(project, cwd);
+  const { byFile, global } = parseDiagnostics(output);
+  // A crashed or killed tsc prints part of its errors or none, which would read as progress.
+  const finished = status === 0 || ((status === 1 || status === 2) && byFile.size > 0);
+  if (!finished || global.length > 0) {
+    log(`tsc -p ${project} didn't complete a check (exit ${status}):\n${output.slice(-4000)}`);
+    return 1;
+  }
+
+  const file = path.resolve(cwd, baselinePath);
+  if (!existsSync(file) && !update) {
+    log(`${baselinePath} doesn't exist. Create it with --update.`);
+    return 1;
+  }
+  const counts = countsOf(byFile);
+  // The first --update records what is there.
+  const baseline = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : counts;
+  const { raised, lowered } = compare(counts, baseline);
+
+  if (raised.length > 0) {
+    for (const { file: name, now, was } of raised) {
+      log(`\n${name}: ${now} type errors, ${was} allowed`);
+      // All of them: only counts are kept, so any one of these may be the new one.
+      for (const line of byFile.get(name)) log(`  ${line}`);
+    }
+    log(`\n${raised.length} file(s) have more type errors than ${baselinePath} allows. ${update
+      ? 'The baseline only shrinks, so it was not changed.'
+      : `Fix the new errors (tsc -p ${project} lists them all). If you renamed a file, move its entry by hand.`}`);
+    return 1;
+  }
+
+  const total = `${sum(counts)} errors in ${Object.keys(counts).length} files`;
+  if (update) {
+    writeFileSync(file, formatBaseline(counts));
+    log(`Wrote ${baselinePath}: ${total}.`);
+    return 0;
+  }
+  log(`No new type errors (${total}, all in the baseline).`);
+  if (lowered.length > 0) {
+    log(`${lowered.length} file(s) now have fewer errors than the baseline. Lock that in:\n  node scripts/ci/tsc-baseline.mjs ${project} ${baselinePath} --update`);
+  }
+  return 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const [project, baselinePath] = args.filter((arg) => !arg.startsWith('--'));
+  if (!project || !baselinePath) {
+    console.error('usage: tsc-baseline.mjs <tsconfig> <baseline.json> [--update]');
+    process.exitCode = 2;
+  } else {
+    process.exitCode = checkBaseline({ project, baselinePath, update: args.includes('--update') });
+  }
+}
