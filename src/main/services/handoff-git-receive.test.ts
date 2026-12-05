@@ -5,7 +5,9 @@ import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { createHash, randomUUID } from 'crypto';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFailed, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFailed, vi } from 'vitest';
+import { copyGitFixture, prepareGitFixture } from '../../../test/git-fixture';
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { quarantineFailureCapture } from '../../../test/handoff-quarantine-diagnostics';
 import * as logging from './log-service';
 import { HANDOFF_TRANSFER_DEFAULTS, canonicalHandoffManifest } from '../../shared/handoff-manifest';
@@ -37,36 +39,25 @@ const exec = promisify(execFile);
 let root: string; let sender: string; let receiver: string; let staging: string;
 let crossDriveRoot: string | undefined;
 const url = 'https://example.invalid/team/project.git';
-const git = (cwd: string, ...args: string[]) => exec('git', args, { cwd });
-async function initialize(repo: string, message: string, hooksParent: string) {
-  fs.mkdirSync(repo); await git(repo, 'init', '-b', 'main'); await git(repo, 'config', 'user.name', 'Fixture'); await git(repo, 'config', 'user.email', 'test@example.invalid');
-  fs.writeFileSync(path.join(repo, 'public.txt'), message); await git(repo, 'add', '.'); await git(repo, '-c', `core.hooksPath=${path.join(hooksParent, 'no-hooks')}`, 'commit', '-qm', message);
-  await git(repo, 'config', 'remote.origin.url', url);
-}
-// The two fixture repositories cost 12 Git processes to build, and the per-test hook
-// that built them hit its 10 s hook timeout on hosted Windows (process creation is
-// slow there). Build them once; each test gets its own copy, so nothing is shared.
-let templates: string;
+const git = (cwd: string, ...args: string[]) => exec('git', args, { cwd, env: { ...process.env, GIT_ATTR_NOSYSTEM: '1' } });
+const senderSeed = { files: { 'public.txt': 'Sender base' }, message: 'Sender base', origin: url };
+const receiverSeed = { files: { 'public.txt': 'Receiver original' }, message: 'Receiver original', origin: url };
+// This suite already reused private templates (#3847). Keep its setup budget
+// while sharing the immutable seed builder/copy and owned cleanup helpers.
 const TEMPLATE_BUILD_BUDGET_MS = 60_000;
 beforeAll(async () => {
-  templates = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-commit-template-')));
-  const config = path.join(templates, 'empty-config'); fs.writeFileSync(config, '');
-  vi.stubEnv('GIT_CONFIG_GLOBAL', config); vi.stubEnv('GIT_CONFIG_SYSTEM', config); vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
-  try {
-    await initialize(path.join(templates, 'sender'), 'Sender base', templates);
-    await initialize(path.join(templates, 'receiver'), 'Receiver original', templates);
-  } finally { vi.unstubAllEnvs(); }
+  await prepareGitFixture(senderSeed);
+  await prepareGitFixture(receiverSeed);
 }, TEMPLATE_BUILD_BUDGET_MS);
-afterAll(async () => { await remove(templates); });
 // An absent file remote fails locally and deterministically; no test reaches the internet.
 async function copyRegisteredReceiver(destination: string) {
-  fs.cpSync(path.join(templates, 'receiver'), destination, { recursive: true });
+  await copyGitFixture(destination, receiverSeed);
   await git(destination, 'config', `url.${pathToFileURL(path.join(root, 'absent.git')).href}.insteadOf`, url);
 }
 beforeEach(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-commit-'))); sender = path.join(root, 'sender'); receiver = path.join(root, 'receiver'); staging = path.join(root, 'stage'); fs.mkdirSync(staging);
   const config = path.join(root, 'empty-config'); fs.writeFileSync(config, ''); vi.stubEnv('GIT_CONFIG_GLOBAL', config); vi.stubEnv('GIT_CONFIG_SYSTEM', config); vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
-  fs.cpSync(path.join(templates, 'sender'), sender, { recursive: true });
+  await copyGitFixture(sender, senderSeed);
   await copyRegisteredReceiver(receiver);
 });
 // Every receive is tracked: a case that times out leaves its receive (and Git
@@ -95,9 +86,8 @@ async function settleGit() {
   await within(Promise.all([...execution.children].map((child) => new Promise((resolve) => child.once('close', resolve)))), 10_000);
   await within(Promise.all([...receiving]), 10_000);
 }
-// Windows holds folders open briefly after a process exits (EBUSY/EPERM/ENOTEMPTY):
-// retry with a short bounded backoff (about 1.5 s total at the defaults below).
-const remove = (directory: string) => fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+// The shared remover retries transient Windows handle contention after writers stop.
+const remove = removeTestTempDir;
 afterEach(async () => {
   vi.unstubAllEnvs();
   await settleGit();
