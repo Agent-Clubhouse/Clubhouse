@@ -74,4 +74,6 @@ export interface AutoBudgetReceipt {
   urgency: 'none' | 'within_48h' | 'within_24h';
   forecast: 'unavailable' | 'qualified';
   block?: 'invalid_policy' | 'incomplete_quota' | 'observed_reserve' | 'predicted_reserve';
+  /** Which quota window tripped `observed_reserve` or `predicted_reserve`. */
+  blockingWindow?: 'weekly' | 'fiveHour' | 'model' | 'other';
 }

@@ -298,6 +298,8 @@ export interface HelperRouting {
   /** Decision-time reserve/urgency snapshot; running or outside work may still use more. */
   autoBudget?: AutoBudgetReceipt;
   skipped?: Record<string, HelperRoutingSkip>;
+  /** For quota/reserve skips, which window held each skipped provider back (e.g. `fiveHour` or `weekly`). */
+  skippedWindow?: Record<string, QuotaWindowName>;
 }
 
 /**
@@ -581,6 +583,44 @@ export function classifyQuota(windows: readonly QuotaWindow[], now: number, opti
     resetsAt: iso(limiting.resetsAt),
     ...listed,
   };
+}
+
+export function antigravityBucketWindowName(window: string): 'week' | '5h' | null {
+  const normalized = window.trim().toLowerCase();
+  if (normalized === 'weekly' || normalized === 'week') return 'week';
+  if (normalized === '5h' || normalized === '5-hour' || normalized === '5_hour' || normalized === 'five_hour' || normalized === 'fivehour' || normalized === 'five-hour') return '5h';
+  return null;
+}
+
+/** Auto uses Antigravity's weekly and 5-hour allowances. A readable usage reply proves the CLI's signed-in session. */
+export function antigravityAutoQuota(provider: string, quota: QuotaView, now = Date.now()): QuotaView {
+  if (provider !== 'antigravity-cli' || quota.state === 'unknown') return quota;
+  const asOf = quota.asOf ? Date.parse(quota.asOf) : NaN;
+  const mapped: QuotaWindow[] = [];
+  for (const b of quota.buckets ?? []) {
+    const name = antigravityBucketWindowName(b.window);
+    if (!name) continue;
+    mapped.push({
+      name,
+      ...(b.usedPercent !== null && { usedPercent: b.usedPercent }),
+      ...(b.resetsAt && { resetsAt: Date.parse(b.resetsAt) }),
+      ...(b.limitReached && { limitReached: true }),
+      asOf,
+    });
+  }
+  if (quota.state === 'exhausted' && !mapped.some((w) => w.limitReached)) {
+    const resetsAt = quota.resetsAt ? Date.parse(quota.resetsAt) : undefined;
+    mapped.push({
+      name: 'window',
+      limitReached: true,
+      ...(resetsAt !== undefined && Number.isFinite(resetsAt) && { resetsAt }),
+      asOf,
+    });
+  }
+  mapped.sort((a, b) => Number(!!b.limitReached) - Number(!!a.limitReached)
+    || (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
+    || (b.resetsAt ?? 0) - (a.resetsAt ?? 0));
+  return { ...classifyQuota(mapped, now), source: quota.source, ...(quota.buckets && { buckets: quota.buckets }) };
 }
 
 /** The least a client waits before fetching again, whatever a provider says, so a 0 can't make it spin. */

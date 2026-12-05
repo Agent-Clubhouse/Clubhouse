@@ -16,6 +16,7 @@ import type { QuotaCalibrationPlan, QuotaCalibrationIdentity } from '../../share
  */
 
 import {
+  antigravityAutoQuota,
   classifyQuota,
   QUOTA_STALE_MS,
   type HelperStartWarning,
@@ -119,7 +120,7 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       }
       const view = viewOf(entry, now);
       helperQuotaRead(providerId, view.state, true);
-      recordQuotaSample(providerId, view);
+      recordQuotaSample(providerId, antigravityAutoQuota(providerId, view, now));
       return { startedAt, outcome: reading.kind };
     })
     .catch((err: unknown): SettledRead => {
@@ -266,12 +267,24 @@ const COOLDOWN_MS: Record<StartFailureClass, number> = {
   availability: AUTO_COOLDOWN_AVAILABILITY_MS,
 };
 
+const QUOTA_LIMIT_MESSAGE = /rate.?limit|usage limit|quota.*(?:exceed|exhaust|limit|reach)|resource_exhausted|too many requests|\b429\b|limit reached|(?:5-?hour|five-?hour|weekly)\s+limit/i;
+const QUOTA_LIMIT_CODES = new Set<unknown>(['rate_limited', 'quota_exceeded', 'resource_exhausted', 'RESOURCE_EXHAUSTED', 429]);
+
+function hasQuotaLimitCode(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as { code?: unknown; status?: unknown; statusCode?: unknown; reason?: unknown; data?: unknown };
+  if (QUOTA_LIMIT_CODES.has(obj.code) || QUOTA_LIMIT_CODES.has(obj.status) || QUOTA_LIMIT_CODES.has(obj.statusCode) || QUOTA_LIMIT_CODES.has(obj.reason)) {
+    return true;
+  }
+  return obj.data !== undefined && obj.data !== value && hasQuotaLimitCode(obj.data);
+}
+
 /** What a failed start tells Auto about the provider. A task's own failure isn't a start's. */
 export function classifyStartFailure(err: unknown): StartFailureClass {
   const code = (err as { code?: unknown } | null)?.code;
   const message = err instanceof Error ? err.message : String(err);
   if (code === 'auth_required' || code === 'account_issue' || isLoginRequiredError(message)) return 'auth';
-  if (code === 'rate_limited' || /rate.?limit|usage limit/i.test(message)) return 'quota';
+  if (hasQuotaLimitCode(err) || QUOTA_LIMIT_MESSAGE.test(message)) return 'quota';
   return 'availability';
 }
 
@@ -358,7 +371,10 @@ const SESSION_ERROR_CLASS: Record<string, StartFailureClass> = {
 export function watchSessionQuota(): () => void {
   return onChatEvent((event) => {
     if (event.type === 'error') {
-      const kind = SESSION_ERROR_CLASS[(event.data as { code?: string }).code ?? ''];
+      const data = event.data as { code?: string; message?: string };
+      const code = data.code ?? '';
+      const kind = SESSION_ERROR_CLASS[code]
+        ?? (code === 'unknown' && typeof data.message === 'string' && QUOTA_LIMIT_MESSAGE.test(data.message) ? 'quota' : undefined);
       const running = kind && agentRegistry.get(event.agentId);
       if (running && running.orchestrator) void noteProviderFailure(running.orchestrator, kind);
       return;

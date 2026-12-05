@@ -1091,8 +1091,19 @@ function flatValues(option: Extract<SessionConfigOption, { type: 'select' }>): s
   return option.options.flatMap((o) => ('group' in o ? o.options : [o])).map((o) => o.value);
 }
 
+const ACP_RATE_LIMIT_MESSAGE = /rate.?limit|usage limit|quota.*(?:exceed|exhaust|limit|reach)|resource_exhausted|too many requests|\b429\b|limit reached|(?:5-?hour|five-?hour|weekly)\s+limit/i;
+const ACP_RATE_LIMIT_CODES = new Set<unknown>(['rate_limited', 'quota_exceeded', 'resource_exhausted', 'RESOURCE_EXHAUSTED', 429]);
+
+function isAcpRateLimitData(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const obj = data as { code?: unknown; status?: unknown; statusCode?: unknown; reason?: unknown };
+  return ACP_RATE_LIMIT_CODES.has(obj.code) || ACP_RATE_LIMIT_CODES.has(obj.status)
+    || ACP_RATE_LIMIT_CODES.has(obj.statusCode) || ACP_RATE_LIMIT_CODES.has(obj.reason);
+}
+
 function rpcErrorCode(err: RpcError): ChatErrorCode {
   if (err.code === ACP_ERROR_CODES.authRequired) return 'auth_required';
   if (err.code === ACP_ERROR_CODES.invalidParams || err.code === ACP_ERROR_CODES.invalidRequest || err.code === ACP_ERROR_CODES.methodNotFound) return 'protocol_error';
+  if (err.code === 429 || isAcpRateLimitData(err.data) || ACP_RATE_LIMIT_MESSAGE.test(err.message)) return 'rate_limited';
   return 'unknown';
 }
