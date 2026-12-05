@@ -16,7 +16,9 @@ export function parseArguments(args) {
 
 /** @param {string} cwd @param {string} [base] */
 export function changedFiles(cwd, base) {
-  const root = git(cwd, 'rev-parse', '--show-toplevel').trim();
+  // Git for Windows prints forward slashes; return/pass a native Node path,
+  // consistently with path.join when locating the installed Vitest entrypoint.
+  const root = path.normalize(git(cwd, 'rev-parse', '--show-toplevel').trim());
   // Comparing the merge base directly with the working tree includes branch
   // commits, staged changes and unstaged changes in the same selection.
   const against = base === undefined ? 'HEAD' : git(root, 'merge-base', 'HEAD',
