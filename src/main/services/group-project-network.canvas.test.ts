@@ -27,8 +27,13 @@ import { purgeGroupProjectViews } from './group-project-delete-service';
 import { globalCanvasKvDir } from './canvas-store-reader';
 import { writeKey } from './plugin-storage';
 import { GROUP_PROJECT_SYNC_PATH } from '../../shared/group-project-network';
+import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 
 let stop: (() => void) | null = null;
+
+// The host stands in for a paired computer without a saved peer file: answer it as a saved, pinned pairing.
+beforeEach(() => seedPairedPeers());
+afterEach(() => clearPairedPeers());
 
 beforeEach(async () => {
   fixture.home = await fs.mkdtemp(path.join(os.tmpdir(), 'group-project-network-canvas-'));
