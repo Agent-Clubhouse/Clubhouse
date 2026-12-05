@@ -494,7 +494,47 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       }, p => p.agentIcons[phoneId] === undefined);
     }, 30_000);
 
-    it('keeps a user image when an older mirror pauses after the native update read', async () => {
+    /** Follows config reports: whose was the last one, and a wait until none has come for a while. */
+    const followReports = () => {
+      const last = { dir: '', at: Date.now() };
+      const stop = agentConfig.onAgentConfigChanged((dir) => { last.dir = dir; last.at = Date.now(); });
+      const over = () => vi.waitFor(() => expect(Date.now() - last.at).toBeGreaterThan(500), { timeout: 15_000, interval: 25 });
+      return { last, over, stop };
+    };
+
+    /** Once no more reports are coming, and the Dispatcher has dealt with them. */
+    const reportsOver = async () => {
+      const reports = followReports();
+      try { await reports.over(); } finally { reports.stop(); }
+      await dispatcher._whenIdleForTesting();
+    };
+
+    /**
+     * Once the watchers have said all they will, saves a record's file again unchanged, so a report
+     * of its earlier write is the last one heard, as a late one is.
+     */
+    const reportedLast = async (dir: string) => {
+      const reports = followReports();
+      const file = path.join(dir, '.clubhouse', 'agents.json');
+      let again: ReturnType<typeof setInterval> | undefined;
+      try {
+        await reports.over();
+        const text = await fsp.readFile(file, 'utf8');
+        const save = () => fs.writeFileSync(file, text);
+        reports.last.dir = '';
+        save();
+        again = setInterval(save, 2000);
+        await vi.waitFor(() => expect(reports.last.dir).toBe(dir), { timeout: 15_000, interval: 25 });
+        clearInterval(again);
+        // One save can be reported more than once.
+        await reports.over();
+      } finally {
+        clearInterval(again);
+        reports.stop();
+      }
+    };
+
+    const keepsTheUserImage = async ({ olderWriteReportedLast }: { olderWriteReportedLast: boolean }) => {
       await dispatcher._whenIdleForTesting();
       const oldImage = dataUrl(png(23)), image = dataUrl(png(24));
       await expectSnapshotAfter(async () => {
@@ -517,6 +557,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
           await Promise.race([reading, dispatcher._whenIdleForTesting().then(() => expect(paused).toBe(true))]);
           // The real native update has read its target, but has not accepted its stale payload.
           filename = await ipc(IPC.AGENT.SAVE_ICON, dispatcherPath(), dispatcherId, image) as string;
+          if (olderWriteReportedLast) await reportedLast(dispatcher.getDispatcherChatPath());
           release(); await dispatcher._whenIdleForTesting();
         }, p => p.agentIcons[phoneId] === image && p.agentIcons[dispatcherId] === undefined);
         for (const [dir, id] of [[dispatcherPath(), dispatcherId], [dispatcher.getDispatcherChatPath(), phoneId]]) {
@@ -526,7 +567,50 @@ describe('every appearance change reaches a phone as a snapshot', () => {
         }
         expect(await agentConfig.readAgentIconData(filename) === image).toBe(true);
       } finally { release(); update.mockRestore(); await dispatcher._whenIdleForTesting(); }
-    }, 30_000);
+    };
+
+    it('keeps a user image when an older mirror pauses after the native update read',
+      () => keepsTheUserImage({ olderWriteReportedLast: false }), 30_000);
+
+    it('keeps a user image when the older write is reported after the newer one',
+      () => keepsTheUserImage({ olderWriteReportedLast: true }), 60_000);
+
+    // The report drops the store's copy of the record, and the later save loads it again before announcing itself.
+    it.each(['work', 'chat'] as const)('keeps a %s image saved after an earlier report of that record the store couldn’t compare', async (newer) => {
+      await dispatcher._whenIdleForTesting();
+      const work = { dir: dispatcherPath(), id: dispatcherId }, chat = { dir: dispatcher.getDispatcherChatPath(), id: phoneId };
+      const [last, earlier] = newer === 'work' ? [work, chat] : [chat, work];
+      const shared = dataUrl(png(25)), image = dataUrl(png(26));
+      await expectSnapshotAfter(async () => {
+        await ipc(IPC.AGENT.SAVE_ICON, work.dir, work.id, shared);
+        await dispatcher._whenIdleForTesting();
+      }, p => p.agentIcons[phoneId] === shared);
+      for (const side of [work, chat]) await agentConfig.flushAgentConfig(side.dir);
+      // Every report of that setup is read first, so none is left over to date either record.
+      await reportsOver();
+      let entered!: () => void, release!: () => void, held = false, filename = '';
+      const reading = new Promise<void>(resolve => { entered = resolve; });
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const original = agentConfig.getDurableConfig;
+      const read = vi.spyOn(agentConfig, 'getDurableConfig').mockImplementation(async (...args) => {
+        if (!held && args[0] === work.dir && args[2]?.forLaunch) { held = true; entered(); await pending; }
+        return original(...args);
+      });
+      try {
+        await expectSnapshotAfter(async () => {
+          await reportedLast(last.dir);
+          await reading;
+          await agentConfig.updateDurable(earlier.dir, earlier.id, { emoji: '🛰️' });
+          filename = await ipc(IPC.AGENT.SAVE_ICON, last.dir, last.id, image) as string;
+          release(); await dispatcher._whenIdleForTesting();
+        }, p => p.agentIcons[phoneId] === image);
+        for (const { dir, id } of [work, chat]) {
+          await agentConfig.flushAgentConfig(dir);
+          const row = await agentConfig.getDurableConfig(dir, id, { forLaunch: true });
+          expect(row?.icon === filename).toBe(true); expect(!!row?.emoji).toBe(false);
+        }
+      } finally { release(); read.mockRestore(); await dispatcher._whenIdleForTesting(); }
+    }, 60_000);
 
     it('image through the Settings crop, a replacement crop, then removed', async () => {
       let phase: 'first_crop' | 'replacement_crop' | 'remove' = 'first_crop', saved = false;
