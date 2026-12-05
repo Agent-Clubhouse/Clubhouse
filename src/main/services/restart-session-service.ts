@@ -10,6 +10,7 @@ import { getAgentRuntime } from './agent-runtime';
 import { getProvider, isSessionCapable, supportsAutoResumeAfterUpdate } from '../orchestrators';
 import { pathExists } from './fs-utils';
 import type { AgentKind, RestartSessionEntry, RestartSessionState, LiveAgentInfo, FreeAgentPermissionMode, ResumeStrategy } from '../../shared/types';
+import type { ChatPendingWorkDiagnostic } from '../../shared/chat';
 import * as freeAgentSettings from './free-agent-settings';
 import { getDurableConfig } from './agent-config';
 import { isAssistantAgent } from '../../shared/assistant-utils';
@@ -248,7 +249,10 @@ const CHAT_WORKING_STATES = new Set(['running', 'waiting_permission', 'waiting_i
  * and headless runs. Chat agents resume like terminals; a headless run ends
  * with the restart and isn't resumed.
  */
-export function getLiveAgentsForUpdate(options: { includePendingWork?: boolean } = {}): LiveAgentInfo[] {
+export function getLiveAgentsForUpdate(options: {
+  includePendingWork?: boolean;
+  onWorkingChatDiagnostic?: (agentId: string, diag: ChatPendingWorkDiagnostic) => void;
+} = {}): LiveAgentInfo[] {
   const all = agentRegistry.getAllRegistrations();
   const result: LiveAgentInfo[] = [];
   const now = Date.now();
@@ -271,7 +275,12 @@ export function getLiveAgentsForUpdate(options: { includePendingWork?: boolean }
       const heldQueue = agentWorkOpen();
       const queued = options.includePendingWork && (runtime.hasPendingWork?.({ heldQueue })
         ?? (heldQueue && !!runtime.getQueueState?.().queuedMessageIds.length));
-      result.push({ ...base, isWorking: !!pendingWork || !!queued || CHAT_WORKING_STATES.has(runtime.getState()), lastActivity: null, resumeStrategy: resumeStrategyFor(reg.orchestrator) });
+      const isWorking = !!pendingWork || !!queued || CHAT_WORKING_STATES.has(runtime.getState());
+      if (isWorking && options.onWorkingChatDiagnostic) {
+        const diag = runtime.getPendingWorkDiagnostic?.();
+        if (diag) options.onWorkingChatDiagnostic(agentId, diag);
+      }
+      result.push({ ...base, isWorking, lastActivity: null, resumeStrategy: resumeStrategyFor(reg.orchestrator) });
     } else if (reg.runtime === 'headless') {
       if (!headlessManager.isHeadless(agentId)) continue;
       result.push({ ...base, isWorking: true, lastActivity: null, resumeStrategy: 'manual' });

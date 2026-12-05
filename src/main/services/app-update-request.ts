@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import { APP_UPDATE_FAILURE_MESSAGES, APP_UPDATE_IDLE_WAIT_MS, APP_UPDATE_OWNER_ID, APP_UPDATE_OWNER_PATH, AppUpdateError, type AppUpdateMode, type AppUpdateRequest, type AppUpdateStatus } from '../../shared/app-update';
 import type { UpdateStatus } from '../../shared/types';
+import type { ChatPendingWorkDiagnostic } from '../../shared/chat';
 import { GRANT_REQUEST_DETAILS_MAX, type GrantRequestAnswer } from '../../shared/grant-requests';
 import * as updater from './auto-update-service';
 import { getDispatcherState, getDispatcherPath } from './dispatcher/dispatcher-service';
@@ -20,6 +21,8 @@ let reviewed = new Map<string, AgentRegistration | undefined>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let offRequests: (() => void) | null = null;
 const listeners = new Set<() => void>();
+/** In-memory deduplication for once-per-agent-per-wait chat idle diagnostics (#4727). */
+const loggedIdleWaitAgents = new Set<string>();
 let closing = false;
 let creating = false;
 let checking = false;
@@ -74,8 +77,28 @@ function closeApproval(allow: boolean): void {
   } finally { closing = false; }
 }
 
+function logChatIdleWait(phase: 'waiting' | 'timeout', diag: ChatPendingWorkDiagnostic): void {
+  appLog(
+    'update:session-resume',
+    phase === 'timeout' ? 'warn' : 'info',
+    phase === 'timeout' ? 'Restart when idle timed out with chat agent working' : 'Restart when idle waiting on chat agent',
+    {
+      meta: {
+        phase,
+        state: diag.state,
+        hasTurnId: diag.hasTurnId,
+        draining: diag.draining,
+        queuedCount: diag.queuedCount,
+        pendingTurnsCount: diag.pendingTurnsCount,
+        driverId: diag.driverId,
+      },
+    },
+  );
+}
+
 function fail(message: string, error?: unknown): void {
   clearTimer();
+  loggedIdleWaitAgents.clear();
   closeApproval(false);
   if (request) request = { ...request, state: 'failed', expiresAt: null, error: message };
   const cause = error instanceof Error && 'cause' in error ? error.cause : undefined;
@@ -177,6 +200,7 @@ export function cancelAppUpdate(requestId: string): AppUpdateRequest {
   if (!request || request.requestId !== requestId) throw new MobileControlError('update_request_not_found', 404, 'rejected', 'That update request is no longer available.');
   if (request.state === 'restarting') throw new MobileControlError('update_restart_started', 409, 'rejected', 'Restart has already started and cannot be cancelled.');
   clearTimer();
+  loggedIdleWaitAgents.clear();
   closeApproval(false);
   request = { ...request, state: 'cancelled', expiresAt: null, error: null };
   emit();
@@ -188,12 +212,28 @@ async function restart(mode: AppUpdateMode, id: string): Promise<void> {
   const reason = readyReason(request.version, reviewedInstallerIdentity);
   if (reason) { fail(reason); return; }
   if (mode === 'when_idle') {
-    if (Date.now() >= Date.parse(request.expiresAt!)) { fail('Agents did not become idle within 30 minutes. Nothing was interrupted.'); return; }
-    if (getLiveAgentsForUpdate({ includePendingWork: true }).some((agent) => agent.isWorking)) {
+    if (Date.now() >= Date.parse(request.expiresAt!)) {
+      getLiveAgentsForUpdate({
+        includePendingWork: true,
+        onWorkingChatDiagnostic: (_agentId, diag) => logChatIdleWait('timeout', diag),
+      });
+      fail('Agents did not become idle within 30 minutes. Nothing was interrupted.');
+      return;
+    }
+    const live = getLiveAgentsForUpdate({
+      includePendingWork: true,
+      onWorkingChatDiagnostic: (agentId, diag) => {
+        if (loggedIdleWaitAgents.has(agentId)) return;
+        loggedIdleWaitAgents.add(agentId);
+        logChatIdleWait('waiting', diag);
+      },
+    });
+    if (live.some((agent) => agent.isWorking)) {
       timer = setTimeout(() => { void restart(mode, id).catch(failUnexpected); }, 1000);
       timer.unref?.();
       return;
     }
+    loggedIdleWaitAgents.clear();
   }
   request = { ...request, state: 'restarting', expiresAt: null };
   emit();
@@ -254,6 +294,7 @@ export function answerAppUpdateRequest(requestId: string, allow: boolean, mode?:
     return { ok: false, error: request.error! };
   }
   closeApproval(true);
+  loggedIdleWaitAgents.clear();
   request = { ...request, state: mode === 'now' ? 'restarting' : 'waiting_for_idle',
     expiresAt: mode === 'now' ? null : new Date(Date.now() + APP_UPDATE_IDLE_WAIT_MS).toISOString() };
   emit();
@@ -265,6 +306,7 @@ export function answerAppUpdateRequest(requestId: string, allow: boolean, mode?:
 
 export function _resetAppUpdateForTesting(opts: { keepListeners?: boolean } = {}): void {
   clearTimer();
+  loggedIdleWaitAgents.clear();
   offRequests?.();
   offRequests = null;
   request = null;

@@ -31,6 +31,7 @@ import {
   type ChatCapabilities,
   type ChatDriverId,
   type ChatMcpServer,
+  type ChatPendingWorkDiagnostic,
   type ChatProviderInventory,
   type ProviderSessionReport,
   type ChatDriverSession,
@@ -784,6 +785,17 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   hasPendingWork(options: { heldQueue?: boolean } = {}): boolean {
     return this.turnId !== undefined || this.draining || (options.heldQueue !== false && this.queued.length > 0) || this.pendingTurns.size > 0;
+  }
+
+  getPendingWorkDiagnostic(): ChatPendingWorkDiagnostic {
+    return {
+      state: this.state,
+      hasTurnId: this.turnId !== undefined,
+      draining: this.draining,
+      queuedCount: this.queued.length,
+      pendingTurnsCount: this.pendingTurns.size,
+      driverId: this.opts.driverId,
+    };
   }
 
   hasReceivedInput(): boolean {
