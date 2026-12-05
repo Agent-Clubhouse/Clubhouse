@@ -133,6 +133,7 @@ import { registerDispatcherTools } from './dispatcher-tools';
 import { registerHelperTools, _resetHelperToolsForTesting } from './helper-tools';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
+import { bindingManager } from '../binding-manager';
 import { onOrchestrationGateChange, setOrchestrationEnabled, _resetOrchestrationGateForTesting } from '../orchestration-gate';
 import { isDispatcherAgent, syncDispatcherGate, _resetDispatcherGateForTesting } from '../dispatcher-gate';
 import * as agentConfig from '../../agent-config';
@@ -274,6 +275,30 @@ describe('list_agents', () => {
     } finally {
       vi.mocked(readWorkTreeBranch).mockImplementation(async (dir) => branches.get(dir) ?? 'main');
     }
+  });
+  it("reads the caller's bindings once however many rows there are", async () => {
+    await runDispatcher();
+    const read = vi.spyOn(bindingManager, 'getBindingsForAgent').mockReturnValue(
+      ['wired', 'quick', 'far@member'].map((targetId) => ({ agentId: 'dispatcher', targetId, targetKind: 'agent', label: targetId })));
+    const list = async () => {
+      read.mockClear();
+      const rows = parse(await callTool('dispatcher', 'list_agents', {})).agents as Array<{ id: string; connected_to_dispatcher: boolean }>;
+      return { rows, reads: read.mock.calls.length };
+    };
+    try {
+      // The tool registry reads them too, so compare against a call with one row.
+      addAgent(PROJECT_A, { id: 'wired' });
+      const alone = await list();
+      expect(alone.rows).toHaveLength(1);
+      for (const id of ['unwired', 'other']) addAgent(PROJECT_A, { id });
+      runAgent('quick', PROJECT_B);
+      setMcpCallerQuick('quick', PROJECT_B);
+      satellites.push({ fingerprint: 'member', alias: 'member', snapshot: { agents: { project: [{ id: 'far' }, { id: 'near' }] } } });
+      const many = await list();
+      expect(many.rows).toHaveLength(6);
+      expect(many.reads).toBe(alone.reads);
+      expect(many.rows.filter((row) => row.connected_to_dispatcher).map((row) => row.id).sort()).toEqual(['far@member', 'quick', 'wired']);
+    } finally { read.mockRestore(); satellites.length = 0; }
   });
   it('runs one git process per distinct folder', async () => {
     const actual = await vi.importActual<typeof import('../../git-service')>('../../git-service');
