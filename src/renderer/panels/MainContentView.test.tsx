@@ -132,45 +132,45 @@ describe('MainContentView selectedCompleted derivation', () => {
     resetStores();
   });
 
-  it('renders the Group Projects directory without an active project', () => {
-    useProjectStore.setState({ activeProjectId: null });
-    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'group-projects' });
-    render(<MainContentView />);
+  it('renders the Group Projects directory without an active project', async () => {
+    await act(async () => { useProjectStore.setState({ activeProjectId: null }); });
+    await act(async () => { useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'group-projects' }); });
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('group-projects-settings')).toBeInTheDocument();
   });
 
-  it('shows QuickAgentGhost when a completed agent is selected', () => {
-    useQuickAgentStore.setState({
+  it('shows QuickAgentGhost when a completed agent is selected', async () => {
+    await act(async () => { useQuickAgentStore.setState({
       completedAgents: { 'proj-1': [completedAgent] },
       selectedCompletedId: 'completed-1',
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('quick-agent-ghost')).toBeInTheDocument();
     expect(screen.getByTestId('ghost-mission')).toHaveTextContent('fix the bug');
   });
 
-  it('shows no-active-agent view when no agent or completed is selected', () => {
-    useQuickAgentStore.setState({
+  it('shows no-active-agent view when no agent or completed is selected', async () => {
+    await act(async () => { useQuickAgentStore.setState({
       completedAgents: {},
       selectedCompletedId: null,
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('no-active-agent')).toBeInTheDocument();
   });
 
-  it('shows no-active-agent when selectedCompletedId does not match any record', () => {
-    useQuickAgentStore.setState({
+  it('shows no-active-agent when selectedCompletedId does not match any record', async () => {
+    await act(async () => { useQuickAgentStore.setState({
       completedAgents: { 'proj-1': [completedAgent] },
       selectedCompletedId: 'nonexistent-id',
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('no-active-agent')).toBeInTheDocument();
   });
 
-  it('derives selectedCompleted from raw state without calling store getters', () => {
+  it('derives selectedCompleted from raw state without calling store getters', async () => {
     // Populate completed agents across multiple projects
     const otherCompleted: CompletedQuickAgent = {
       ...completedAgent,
@@ -178,27 +178,27 @@ describe('MainContentView selectedCompleted derivation', () => {
       projectId: 'proj-2',
       mission: 'other project task',
     };
-    useQuickAgentStore.setState({
+    await act(async () => { useQuickAgentStore.setState({
       completedAgents: {
         'proj-1': [completedAgent],
         'proj-2': [otherCompleted],
       },
       selectedCompletedId: 'completed-2',
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     // Should find completed-2 from proj-2 via Object.values iteration
     expect(screen.getByTestId('quick-agent-ghost')).toBeInTheDocument();
     expect(screen.getByTestId('ghost-mission')).toHaveTextContent('other project task');
   });
 
-  it('updates when completedAgents state changes', () => {
-    useQuickAgentStore.setState({
+  it('updates when completedAgents state changes', async () => {
+    await act(async () => { useQuickAgentStore.setState({
       completedAgents: { 'proj-1': [completedAgent] },
       selectedCompletedId: 'completed-1',
-    });
+    }); });
 
-    const { rerender } = render(<MainContentView />);
+    const { rerender } = await renderSettled(<MainContentView />);
     expect(screen.getByTestId('quick-agent-ghost')).toBeInTheDocument();
 
     // Dismiss the completed agent — remove from store
@@ -208,7 +208,7 @@ describe('MainContentView selectedCompleted derivation', () => {
       });
     });
 
-    rerender(<MainContentView />);
+    await act(async () => { rerender(<MainContentView />); });
     // selectedCompletedId still set but no matching record => no-active-agent
     expect(screen.getByTestId('no-active-agent')).toBeInTheDocument();
   });
@@ -220,75 +220,75 @@ describe('MainContentView annex plugin gating', () => {
     resetStores();
   });
 
-  it('shows AnnexDisabledView for non-annex-enabled plugin on remote project', () => {
+  it('shows AnnexDisabledView for non-annex-enabled plugin on remote project', async () => {
     const satelliteId = 'sat-fp';
     const remoteProjectId = `remote||${satelliteId}||proj-1`;
 
-    useUIStore.setState({ explorerTab: 'plugin:my-plugin' });
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    useRemoteProjectStore.setState({
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:my-plugin' }); });
+    await act(async () => { useProjectStore.setState({ activeProjectId: remoteProjectId }); });
+    await act(async () => { useRemoteProjectStore.setState({
       pluginMatchState: {
         [satelliteId]: [
           { id: 'my-plugin', name: 'My Plugin', status: 'matched', annexEnabled: false, scope: 'project' },
         ],
       },
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('annex-disabled-view')).toBeInTheDocument();
     expect(screen.getByTestId('annex-disabled-view')).toHaveAttribute('data-plugin-name', 'My Plugin');
     expect(screen.queryByTestId('plugin-content-view')).not.toBeInTheDocument();
   });
 
-  it('shows PluginContentView for annex-enabled plugin on remote project', () => {
+  it('shows PluginContentView for annex-enabled plugin on remote project', async () => {
     const satelliteId = 'sat-fp';
     const remoteProjectId = `remote||${satelliteId}||proj-1`;
 
-    useUIStore.setState({ explorerTab: 'plugin:my-plugin' });
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    useRemoteProjectStore.setState({
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:my-plugin' }); });
+    await act(async () => { useProjectStore.setState({ activeProjectId: remoteProjectId }); });
+    await act(async () => { useRemoteProjectStore.setState({
       pluginMatchState: {
         [satelliteId]: [
           { id: 'my-plugin', name: 'My Plugin', status: 'matched', annexEnabled: true, scope: 'project' },
         ],
       },
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('plugin-content-view')).toBeInTheDocument();
     expect(screen.queryByTestId('annex-disabled-view')).not.toBeInTheDocument();
   });
 
-  it('shows PluginContentView for local (non-remote) project regardless', () => {
-    useUIStore.setState({ explorerTab: 'plugin:my-plugin' });
-    useProjectStore.setState({ activeProjectId: 'local-proj-1' });
+  it('shows PluginContentView for local (non-remote) project regardless', async () => {
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:my-plugin' }); });
+    await act(async () => { useProjectStore.setState({ activeProjectId: 'local-proj-1' }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('plugin-content-view')).toBeInTheDocument();
     expect(screen.queryByTestId('annex-disabled-view')).not.toBeInTheDocument();
   });
 
-  it('shows AnnexDisabledView when plugin is not found in match state on remote project', () => {
+  it('shows AnnexDisabledView when plugin is not found in match state on remote project', async () => {
     const satelliteId = 'sat-fp';
     const remoteProjectId = `remote||${satelliteId}||proj-1`;
 
-    useUIStore.setState({ explorerTab: 'plugin:unknown-plugin' });
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    useRemoteProjectStore.setState({
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:unknown-plugin' }); });
+    await act(async () => { useProjectStore.setState({ activeProjectId: remoteProjectId }); });
+    await act(async () => { useRemoteProjectStore.setState({
       pluginMatchState: {
         [satelliteId]: [],
       },
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('annex-disabled-view')).toBeInTheDocument();
     expect(screen.queryByTestId('plugin-content-view')).not.toBeInTheDocument();
   });
 
-  it('routes to GoobersSettingsView when settingsSubPage is goobers', () => {
-    useUIStore.setState({ explorerTab: 'settings', settingsSubPage: 'goobers', settingsContext: 'app' });
+  it('routes to GoobersSettingsView when settingsSubPage is goobers', async () => {
+    await act(async () => { useUIStore.setState({ explorerTab: 'settings', settingsSubPage: 'goobers', settingsContext: 'app' }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('goobers-settings')).toBeInTheDocument();
   });
 });
@@ -300,12 +300,12 @@ describe('MainContentView terminal focus', () => {
   });
 
   it('passes focused=true to AgentTerminal when on agents tab', async () => {
-    useAgentStore.setState({
+    await act(async () => { useAgentStore.setState({
       agents: { 'a-1': { id: 'a-1', projectId: 'proj-1', status: 'running', kind: 'durable' } as any },
       activeAgentId: 'a-1',
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
 
     // Allow the useEffect + rAF to settle
     await act(async () => {
@@ -316,12 +316,12 @@ describe('MainContentView terminal focus', () => {
   });
 
   it('passes focused=false when switching away from agents tab', async () => {
-    useAgentStore.setState({
+    await act(async () => { useAgentStore.setState({
       agents: { 'a-1': { id: 'a-1', projectId: 'proj-1', status: 'running', kind: 'durable' } as any },
       activeAgentId: 'a-1',
-    });
+    }); });
 
-    const { rerender } = render(<MainContentView />);
+    const { rerender } = await renderSettled(<MainContentView />);
 
     await act(async () => {
       await new Promise((r) => requestAnimationFrame(r));
@@ -334,22 +334,22 @@ describe('MainContentView terminal focus', () => {
       useUIStore.setState({ explorerTab: 'settings' });
     });
 
-    rerender(<MainContentView />);
+    await act(async () => { rerender(<MainContentView />); });
 
     // AgentTerminal should no longer be rendered at all
     expect(screen.queryByTestId('agent-terminal')).not.toBeInTheDocument();
   });
 
   it('re-focuses terminal after project switch', async () => {
-    useAgentStore.setState({
+    await act(async () => { useAgentStore.setState({
       agents: {
         'a-1': { id: 'a-1', projectId: 'proj-1', status: 'running', kind: 'durable' } as any,
         'a-2': { id: 'a-2', projectId: 'proj-2', status: 'running', kind: 'durable' } as any,
       },
       activeAgentId: 'a-1',
-    });
+    }); });
 
-    const { rerender } = render(<MainContentView />);
+    const { rerender } = await renderSettled(<MainContentView />);
 
     await act(async () => {
       await new Promise((r) => requestAnimationFrame(r));
@@ -363,7 +363,7 @@ describe('MainContentView terminal focus', () => {
       useAgentStore.setState({ activeAgentId: 'a-2' });
     });
 
-    rerender(<MainContentView />);
+    await act(async () => { rerender(<MainContentView />); });
 
     // The effect sets focused=false first, then rAF sets true
     // After rAF settles, focused should be true again
@@ -398,39 +398,39 @@ describe('MainContentView satellite disconnected overlay', () => {
     resetStores();
   });
 
-  it('shows disconnected overlay when remote project satellite is disconnected (no-agent view)', () => {
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any });
+  it('shows disconnected overlay when remote project satellite is disconnected (no-agent view)', async () => {
+    await act(async () => { useProjectStore.setState({ activeProjectId: remoteProjectId }); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('satellite-disconnected-overlay')).toBeInTheDocument();
     expect(screen.getByTestId('satellite-disconnected-overlay')).toHaveAttribute('data-satellite-alias', 'My Laptop');
   });
 
-  it('does not show disconnected overlay when satellite is connected', () => {
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    useAnnexClientStore.setState({ satellites: [makeSatellite('connected')] as any });
+  it('does not show disconnected overlay when satellite is connected', async () => {
+    await act(async () => { useProjectStore.setState({ activeProjectId: remoteProjectId }); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [makeSatellite('connected')] as any }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.queryByTestId('satellite-disconnected-overlay')).not.toBeInTheDocument();
   });
 
-  it('does not show disconnected overlay for local projects', () => {
-    useProjectStore.setState({ activeProjectId: 'local-proj' });
-    useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any });
+  it('does not show disconnected overlay for local projects', async () => {
+    await act(async () => { useProjectStore.setState({ activeProjectId: 'local-proj' }); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.queryByTestId('satellite-disconnected-overlay')).not.toBeInTheDocument();
   });
 
   it('shows disconnected overlay over agent terminal when viewing remote agent', async () => {
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any });
-    useAgentStore.setState({
+    await act(async () => { useProjectStore.setState({ activeProjectId: remoteProjectId }); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any }); });
+    await act(async () => { useAgentStore.setState({
       agents: {},
       activeAgentId: `remote||${satelliteId}||a-1`,
-    });
-    useRemoteProjectStore.setState({
+    }); });
+    await act(async () => { useRemoteProjectStore.setState({
       remoteAgents: {
         [`remote||${satelliteId}||a-1`]: {
           id: `remote||${satelliteId}||a-1`,
@@ -441,9 +441,9 @@ describe('MainContentView satellite disconnected overlay', () => {
           color: '',
         } as any,
       },
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
 
     await act(async () => {
       await new Promise((r) => requestAnimationFrame(r));
@@ -453,14 +453,14 @@ describe('MainContentView satellite disconnected overlay', () => {
     expect(screen.getByTestId('satellite-disconnected-overlay')).toBeInTheDocument();
   });
 
-  it('shows disconnected overlay over sleeping agent view', () => {
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any });
-    useAgentStore.setState({
+  it('shows disconnected overlay over sleeping agent view', async () => {
+    await act(async () => { useProjectStore.setState({ activeProjectId: remoteProjectId }); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any }); });
+    await act(async () => { useAgentStore.setState({
       agents: {},
       activeAgentId: `remote||${satelliteId}||a-1`,
-    });
-    useRemoteProjectStore.setState({
+    }); });
+    await act(async () => { useRemoteProjectStore.setState({
       remoteAgents: {
         [`remote||${satelliteId}||a-1`]: {
           id: `remote||${satelliteId}||a-1`,
@@ -471,26 +471,26 @@ describe('MainContentView satellite disconnected overlay', () => {
           color: '',
         } as any,
       },
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('sleeping-agent')).toBeInTheDocument();
     expect(screen.getByTestId('satellite-disconnected-overlay')).toBeInTheDocument();
   });
 
-  it('shows disconnected overlay over plugin content view', () => {
-    useUIStore.setState({ explorerTab: 'plugin:my-plugin' });
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any });
-    useRemoteProjectStore.setState({
+  it('shows disconnected overlay over plugin content view', async () => {
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:my-plugin' }); });
+    await act(async () => { useProjectStore.setState({ activeProjectId: remoteProjectId }); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [makeSatellite('disconnected')] as any }); });
+    await act(async () => { useRemoteProjectStore.setState({
       pluginMatchState: {
         [satelliteId]: [
           { id: 'my-plugin', name: 'My Plugin', status: 'matched', annexEnabled: true, scope: 'project' },
         ],
       },
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('plugin-content-view')).toBeInTheDocument();
     expect(screen.getByTestId('satellite-disconnected-overlay')).toBeInTheDocument();
   });
@@ -505,7 +505,7 @@ describe('MainContentView legacy structuredMode agents', () => {
   });
 
   it('renders AgentTerminal for a running agent that still carries structuredMode', async () => {
-    useAgentStore.setState({
+    await act(async () => { useAgentStore.setState({
       agents: {
         'a-1': {
           id: 'a-1',
@@ -518,9 +518,9 @@ describe('MainContentView legacy structuredMode agents', () => {
         } as any,
       },
       activeAgentId: 'a-1',
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     await act(async () => {
       await Promise.resolve();
       await new Promise((r) => requestAnimationFrame(r));
@@ -530,7 +530,7 @@ describe('MainContentView legacy structuredMode agents', () => {
   });
 
   it('renders AgentTerminal for a running agent without structuredMode', async () => {
-    useAgentStore.setState({
+    await act(async () => { useAgentStore.setState({
       agents: {
         'a-1': {
           id: 'a-1',
@@ -542,9 +542,9 @@ describe('MainContentView legacy structuredMode agents', () => {
         } as any,
       },
       activeAgentId: 'a-1',
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
 
     await act(async () => {
       await new Promise((r) => requestAnimationFrame(r));
@@ -553,8 +553,8 @@ describe('MainContentView legacy structuredMode agents', () => {
     expect(screen.getByTestId('agent-terminal')).toBeInTheDocument();
   });
 
-  it('renders SleepingAgent for a sleeping agent that still carries structuredMode', () => {
-    useAgentStore.setState({
+  it('renders SleepingAgent for a sleeping agent that still carries structuredMode', async () => {
+    await act(async () => { useAgentStore.setState({
       agents: {
         'a-1': {
           id: 'a-1',
@@ -567,14 +567,14 @@ describe('MainContentView legacy structuredMode agents', () => {
         } as any,
       },
       activeAgentId: 'a-1',
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('sleeping-agent')).toBeInTheDocument();
   });
 
-  it('renders the headless view for a headless agent that still carries structuredMode', () => {
-    useAgentStore.setState({
+  it('renders the headless view for a headless agent that still carries structuredMode', async () => {
+    await act(async () => { useAgentStore.setState({
       agents: {
         'a-1': {
           id: 'a-1',
@@ -588,31 +588,38 @@ describe('MainContentView legacy structuredMode agents', () => {
         } as any,
       },
       activeAgentId: 'a-1',
-    });
+    }); });
 
-    render(<MainContentView />);
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('headless-agent')).toBeInTheDocument();
   });
 
-  it.each(['spawning', 'running', 'sleeping', 'error'] as const)('keeps the run monitor for a headless quick agent that is %s', (status) => {
-    useAgentStore.setState({
+  it.each(['spawning', 'running', 'sleeping', 'error'] as const)('keeps the run monitor for a headless quick agent that is %s', async (status) => {
+    await act(async () => { useAgentStore.setState({
       agents: {
         'q-1': { id: 'q-1', projectId: 'proj-1', status, kind: 'quick', name: 'quick-one', color: 'gray', headless: true, mission: 'm' },
       },
       activeAgentId: 'q-1',
-    });
-    render(<MainContentView />);
+    }); });
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('headless-agent')).toBeInTheDocument();
     expect(screen.queryByTestId('sleeping-agent')).toBeNull();
   });
 
-  it('shows a finished headless run in the monitor layout, not the ghost card', () => {
-    useQuickAgentStore.setState({
+  it('shows a finished headless run in the monitor layout, not the ghost card', async () => {
+    await act(async () => { useQuickAgentStore.setState({
       completedAgents: { 'proj-1': [{ ...completedAgent, headless: true }] },
       selectedCompletedId: 'completed-1',
-    });
-    render(<MainContentView />);
+    }); });
+    await renderSettled(<MainContentView />);
     expect(screen.getByTestId('headless-run-finished')).toHaveTextContent('fix the bug');
     expect(screen.queryByTestId('quick-agent-ghost')).toBeNull();
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}

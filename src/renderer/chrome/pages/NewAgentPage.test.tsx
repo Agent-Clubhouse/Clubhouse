@@ -52,7 +52,7 @@ beforeEach(() => {
 
 describe('NewAgentPage', () => {
   it('starts on Durable in the selected project, with the worktree switch on', async () => {
-    render(<NewAgentPage request={req()} />);
+    await renderSettled(<NewAgentPage request={req()} />);
     expect(screen.getByRole('radio', { name: 'Durable' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByTestId('new-agent-project').textContent).toContain('Clubhouse');
     expect(screen.getByText('Starts on Clubhouse, selected in the sidebar.')).toBeTruthy();
@@ -64,32 +64,32 @@ describe('NewAgentPage', () => {
     expect(screen.queryByRole('textbox', { name: /Task/ })).toBeNull();
   });
 
-  it('starts on the last project used when none is selected', () => {
-    useUIStore.setState({ explorerTab: 'plugin:app:canvas' });
-    render(<NewAgentPage request={req()} />);
+  it('starts on the last project used when none is selected', async () => {
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:app:canvas' }); });
+    await renderSettled(<NewAgentPage request={req()} />);
     expect(screen.getByTestId('new-agent-project').textContent).toContain('Goobers');
     expect(screen.getByText('Starts on Goobers, the last project you used.')).toBeTruthy();
   });
 
-  it('shows the project as plain text when there is only one', () => {
-    useProjectStore.setState({ projects: [projects[0]] as never });
-    render(<NewAgentPage request={req()} />);
+  it('shows the project as plain text when there is only one', async () => {
+    await act(async () => { useProjectStore.setState({ projects: [projects[0]] as never }); });
+    await renderSettled(<NewAgentPage request={req()} />);
     expect(screen.getByTestId('new-agent-project').tagName).toBe('SPAN');
   });
 
   it('hides the worktree row in a project without git', async () => {
     window.clubhouse.project.checkGit = vi.fn().mockResolvedValue(false);
-    render(<NewAgentPage request={req()} />);
+    await renderSettled(<NewAgentPage request={req()} />);
     await waitFor(() => expect(window.clubhouse.project.checkGit).toHaveBeenCalled());
     expect(screen.queryByLabelText('Own worktree and branch')).toBeNull();
   });
 
   it('creates a durable agent with the form, then opens it', async () => {
-    openWith({});
+    (await openWith({}));
     await waitFor(() => expect(screen.getByLabelText('Own worktree and branch')).toBeTruthy());
-    fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'keen-heron' } });
-    fireEvent.click(screen.getByRole('radio', { name: 'Emerald' }));
-    fireEvent.click(screen.getByTestId('new-agent-submit'));
+    await act(async () => { fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'keen-heron' } }); });
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Emerald' })); });
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-submit')); });
     expect(createDurableAgent).toHaveBeenCalledWith(
       { id: 'p1', path: '/tmp/ch' },
       expect.objectContaining({ name: 'keen-heron', color: 'emerald', useWorktree: true, orchestrator: 'claude-code', model: 'default', access: 'ask' }),
@@ -108,12 +108,12 @@ describe('NewAgentPage', () => {
       agentName: 'keen-heron', cli: 'Claude Code', blocked: null,
       changes: [{ item: 'instructions', target: 'CLAUDE.md', action: 'write', detail: 'Written with the project\'s instructions (1 lines).' }],
     });
-    openWith({});
+    (await openWith({}));
     const toggle = await screen.findByTestId('new-agent-copy-legacy');
     expect(toggle).toHaveAttribute('aria-checked', 'true');
     expect(await screen.findByTestId('legacy-copy-preview')).toHaveTextContent('CLAUDE.md: Written with the project\'s instructions');
-    fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'keen-heron' } });
-    fireEvent.click(screen.getByTestId('new-agent-submit'));
+    await act(async () => { fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'keen-heron' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-submit')); });
     expect(createDurableAgent).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ copyLegacyDefaults: true }), expect.anything());
   });
 
@@ -122,18 +122,18 @@ describe('NewAgentPage', () => {
       hasValues: true, instructions: 'x', pluginInstructions: [], permissions: { allow: [], deny: [] },
       mcpServers: [], mcpJsonValid: true, mcpJson: '', commands: {}, inheritingMcp: [], plainAgents: [],
     });
-    openWith({});
-    fireEvent.click(await screen.findByTestId('new-agent-copy-legacy'));
+    (await openWith({}));
+    await clickWhenReady(screen.findByTestId('new-agent-copy-legacy'));
     expect(screen.getByText(/Nothing from them is copied/)).toBeTruthy();
-    fireEvent.click(screen.getByTestId('new-agent-submit'));
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-submit')); });
     expect(createDurableAgent).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ copyLegacyDefaults: false }), expect.anything());
   });
 
   it('checks a worktree name inline and keeps Create off until it is valid (#2221)', async () => {
-    openWith({});
+    (await openWith({}));
     await waitFor(() => expect(screen.getByLabelText('Own worktree and branch')).toBeTruthy());
     const input = screen.getByTestId('new-agent-name');
-    fireEvent.change(input, { target: { value: 'My Agent' } });
+    await act(async () => { fireEvent.change(input, { target: { value: 'My Agent' } }); });
     const error = screen.getByTestId('new-agent-name-error');
     expect(error.textContent).toBe('Use only letters, digits, - and _ in the agent name.');
     expect(input).toHaveAttribute('aria-invalid', 'true');
@@ -142,10 +142,10 @@ describe('NewAgentPage', () => {
     // The worktree help never shows a branch or folder the main process would refuse.
     expect(screen.queryByText('My Agent/standby')).toBeNull();
     expect(screen.getByText('name/standby')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('new-agent-submit'));
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-submit')); });
     expect(createDurableAgent).not.toHaveBeenCalled();
 
-    fireEvent.change(input, { target: { value: 'my-agent' } });
+    await act(async () => { fireEvent.change(input, { target: { value: 'my-agent' } }); });
     expect(screen.queryByTestId('new-agent-name-error')).toBeNull();
     expect(input).not.toHaveAttribute('aria-invalid');
     expect(screen.getByText('my-agent/standby')).toBeTruthy();
@@ -153,12 +153,12 @@ describe('NewAgentPage', () => {
   });
 
   it('allows a free-form name when the worktree switch is off', async () => {
-    openWith({});
+    (await openWith({}));
     await waitFor(() => expect(screen.getByLabelText('Own worktree and branch')).toBeTruthy());
-    fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'My Agent' } });
-    fireEvent.click(screen.getByRole('switch', { name: 'Own worktree and branch' }));
+    await act(async () => { fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'My Agent' } }); });
+    await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Own worktree and branch' })); });
     expect(screen.queryByTestId('new-agent-name-error')).toBeNull();
-    fireEvent.click(screen.getByTestId('new-agent-submit'));
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-submit')); });
     expect(createDurableAgent).toHaveBeenCalledWith(
       { id: 'p1', path: '/tmp/ch' },
       expect.objectContaining({ name: 'My Agent', useWorktree: false }),
@@ -167,7 +167,7 @@ describe('NewAgentPage', () => {
   });
 
   it('Quick swaps the durable rows for a required Task and Runs in', async () => {
-    render(<NewAgentPage request={req({ kind: 'quick' })} />);
+    await renderSettled(<NewAgentPage request={req({ kind: 'quick' })} />);
     const mission = screen.getByTestId('new-agent-mission');
     expect(screen.getByRole('textbox', { name: 'Task' })).toBe(mission);
     expect(screen.getByText('Runs one task, reports back, and finishes.')).toBeTruthy();
@@ -179,47 +179,47 @@ describe('NewAgentPage', () => {
     const submit = screen.getByTestId('new-agent-submit') as HTMLButtonElement;
     expect(submit.textContent).toBe('Start');
     expect(submit.disabled).toBe(true);
-    fireEvent.change(mission, { target: { value: 'Fix the build' } });
-    fireEvent.keyDown(mission, { key: 'Enter', metaKey: true });
+    await act(async () => { fireEvent.change(mission, { target: { value: 'Fix the build' } }); });
+    await act(async () => { fireEvent.keyDown(mission, { key: 'Enter', metaKey: true }); });
     await waitFor(() => expect(spawnQuickAgent).toHaveBeenCalledWith('p1', '/tmp/ch', 'Fix the build', 'default', undefined, 'claude-code', undefined, undefined, undefined, { fallbackAccess: 'ask' }));
   });
 
   it("runs a quick agent in a durable agent's worktree from the picked project", async () => {
-    render(<NewAgentPage request={req({ kind: 'quick' })} />);
-    fireEvent.click(screen.getByTestId('new-agent-project'));
-    fireEvent.click(screen.getByRole('option', { name: /Goobers/ }));
+    await renderSettled(<NewAgentPage request={req({ kind: 'quick' })} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-project')); });
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: /Goobers/ })); });
     expect(screen.getByTestId('new-agent-project').textContent).toContain('Goobers');
-    fireEvent.change(screen.getByLabelText('Runs in'), { target: { value: 'a1' } });
-    fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'Run tests' } });
+    await act(async () => { fireEvent.change(screen.getByLabelText('Runs in'), { target: { value: 'a1' } }); });
+    await act(async () => { fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'Run tests' } }); });
     await submitWhenReady();
     await waitFor(() => expect(spawnQuickAgent).toHaveBeenCalledWith('p2', '/tmp/gb', 'Run tests', 'default', 'a1', undefined, undefined, undefined, undefined, { fallbackAccess: 'ask' }));
   });
 
   it("starts a quick agent in a durable agent's worktree at that agent's quick agent defaults, leaving the level to the spawn", async () => {
     window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({ id: 'a1', quickAgentDefaults: { access: 'auto' } });
-    render(<NewAgentPage request={req({ kind: 'quick' })} />);
-    fireEvent.click(screen.getByTestId('new-agent-project'));
-    fireEvent.click(screen.getByRole('option', { name: /Goobers/ }));
+    await renderSettled(<NewAgentPage request={req({ kind: 'quick' })} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-project')); });
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: /Goobers/ })); });
     const access = screen.getByLabelText('Access') as HTMLSelectElement;
     expect(access.value).toBe('ask');
-    fireEvent.change(screen.getByLabelText('Runs in'), { target: { value: 'a1' } });
+    await act(async () => { fireEvent.change(screen.getByLabelText('Runs in'), { target: { value: 'a1' } }); });
     await waitFor(() => expect(access.value).toBe('auto'));
     expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/tmp/gb', 'a1');
-    fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'Run tests' } });
+    await act(async () => { fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'Run tests' } }); });
     await submitWhenReady();
     await waitFor(() => expect(spawnQuickAgent).toHaveBeenCalledWith('p2', '/tmp/gb', 'Run tests', 'default', 'a1', undefined, undefined, undefined, undefined, { fallbackAccess: 'ask' }));
   });
 
   it('Access starts at the Default access and can be changed (#2761)', async () => {
     window.clubhouse.app.getDefaultAccess = vi.fn().mockResolvedValue('auto');
-    openWith({});
+    (await openWith({}));
     const access = screen.getByLabelText('Access') as HTMLSelectElement;
     await waitFor(() => expect(access.value).toBe('auto'));
     expect([...access.options].map((o) => o.textContent)).toEqual(['Plan', 'Ask first', 'Auto-accept edits', 'Auto', 'Full access']);
     expect(screen.getByText('A check decides what needs your approval. It can be wrong.')).toBeTruthy();
-    fireEvent.change(access, { target: { value: 'auto_edit' } });
+    await act(async () => { fireEvent.change(access, { target: { value: 'auto_edit' } }); });
     await waitFor(() => expect(screen.getByLabelText('Own worktree and branch')).toBeTruthy());
-    fireEvent.click(screen.getByTestId('new-agent-submit'));
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-submit')); });
     expect(createDurableAgent).toHaveBeenCalledWith(
       { id: 'p1', path: '/tmp/ch' },
       expect.objectContaining({ access: 'auto_edit' }),
@@ -229,9 +229,9 @@ describe('NewAgentPage', () => {
 
   it('a quick agent starts at the Default access', async () => {
     window.clubhouse.app.getDefaultAccess = vi.fn().mockResolvedValue('full_access');
-    render(<NewAgentPage request={req({ kind: 'quick' })} />);
+    await renderSettled(<NewAgentPage request={req({ kind: 'quick' })} />);
     await waitFor(() => expect((screen.getByLabelText('Access') as HTMLSelectElement).value).toBe('full_access'));
-    fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'Fix the build' } });
+    await act(async () => { fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'Fix the build' } }); });
     await submitWhenReady();
     // Left at the Default access, the level goes as the fallback, for the spawn to resolve.
     await waitFor(() => expect(spawnQuickAgent).toHaveBeenCalledWith('p1', '/tmp/ch', 'Fix the build', 'default', undefined, 'claude-code', undefined, undefined, undefined, { fallbackAccess: 'full_access' }));
@@ -239,37 +239,37 @@ describe('NewAgentPage', () => {
 
   it("keeps Access at Ask first, disabled, for a CLI that doesn't support permissions", async () => {
     window.clubhouse.app.getDefaultAccess = vi.fn().mockResolvedValue('full_access');
-    useOrchestratorStore.setState({ allOrchestrators: [{ id: 'claude-code', displayName: 'Claude Code', capabilities: { permissions: false } }] as never });
-    openWith({});
+    await act(async () => { useOrchestratorStore.setState({ allOrchestrators: [{ id: 'claude-code', displayName: 'Claude Code', capabilities: { permissions: false } }] as never }); });
+    (await openWith({}));
     const access = screen.getByLabelText('Access') as HTMLSelectElement;
     await waitFor(() => expect(useDefaultAccessStore.getState().defaultAccess).toBe('full_access'));
     expect(access.value).toBe('ask');
     expect(access.disabled).toBe(true);
     expect(screen.getByText("Claude Code doesn't support it.")).toBeTruthy();
     await waitFor(() => expect(screen.getByLabelText('Own worktree and branch')).toBeTruthy());
-    fireEvent.click(screen.getByTestId('new-agent-submit'));
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-submit')); });
     expect(createDurableAgent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ access: 'ask' }), expect.anything());
   });
 
-  it('calls the CLI field "Runs on" (#2233)', () => {
-    render(<NewAgentPage request={req()} />);
+  it('calls the CLI field "Runs on" (#2233)', async () => {
+    await renderSettled(<NewAgentPage request={req()} />);
     expect(screen.getByLabelText('Runs on').tagName).toBe('SELECT');
     expect(screen.queryByText('Orchestrator', { selector: 'label' })).toBeNull();
   });
 
-  it("says a quick agent in another agent's worktree runs on that agent's CLI", () => {
-    render(<NewAgentPage request={req({ kind: 'quick' })} />);
-    fireEvent.click(screen.getByTestId('new-agent-project'));
-    fireEvent.click(screen.getByRole('option', { name: /Goobers/ }));
-    fireEvent.change(screen.getByLabelText('Runs in'), { target: { value: 'a1' } });
+  it("says a quick agent in another agent's worktree runs on that agent's CLI", async () => {
+    await renderSettled(<NewAgentPage request={req({ kind: 'quick' })} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-project')); });
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: /Goobers/ })); });
+    await act(async () => { fireEvent.change(screen.getByLabelText('Runs in'), { target: { value: 'a1' } }); });
     expect(screen.getByText('Runs on the same CLI as gallant-swift.')).toBeTruthy();
     expect(screen.getByLabelText('Runs on')).toBeDisabled();
   });
 
-  it('the picker searches every project', () => {
-    render(<NewAgentPage request={req()} />);
-    fireEvent.click(screen.getByTestId('new-agent-project'));
-    fireEvent.change(screen.getByLabelText('Find a project'), { target: { value: 'goob' } });
+  it('the picker searches every project', async () => {
+    await renderSettled(<NewAgentPage request={req()} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-project')); });
+    await act(async () => { fireEvent.change(screen.getByLabelText('Find a project'), { target: { value: 'goob' } }); });
     const list = screen.getByRole('listbox', { name: 'Project' });
     expect(within(list).getAllByRole('option').map((o) => o.textContent)).toEqual([expect.stringContaining('Goobers')]);
   });
@@ -277,28 +277,28 @@ describe('NewAgentPage', () => {
   const submitWhenReady = async () => {
     const submit = screen.getByTestId('new-agent-submit') as HTMLButtonElement;
     await waitFor(() => expect(submit.disabled).toBe(false));
-    fireEvent.click(submit);
+    await act(async () => { fireEvent.click(submit); });
   };
-  const openWith = (over: Partial<NewAgentRequest>) => {
+  const openWith = async (over: Partial<NewAgentRequest>) => {
     const request = req(over);
     useChromeStore.setState({ newAgent: request, newAgentBusy: false, newAgentKnownIds: null });
-    return render(<NewAgentPage request={request} />);
+    return await renderSettled(<NewAgentPage request={request} />);
   };
 
   it('waits for the git check before Create is enabled', async () => {
     let resolveGit: (v: boolean) => void = () => {};
     window.clubhouse.project.checkGit = vi.fn(() => new Promise<boolean>((r) => { resolveGit = r; }));
-    render(<NewAgentPage request={req()} />);
+    await renderSettled(<NewAgentPage request={req()} />);
     expect((screen.getByTestId('new-agent-submit') as HTMLButtonElement).disabled).toBe(true);
     resolveGit(true);
     await waitFor(() => expect((screen.getByTestId('new-agent-submit') as HTMLButtonElement).disabled).toBe(false));
   });
 
   it('hands the new agent id to the opener and, with stayInView, stays put', async () => {
-    useUIStore.setState({ explorerTab: 'plugin:app:canvas' });
+    await act(async () => { useUIStore.setState({ explorerTab: 'plugin:app:canvas' }); });
     const onCreated = vi.fn();
     const onClosed = vi.fn();
-    openWith({ projectId: 'p2', onCreated, onClosed, stayInView: true });
+    (await openWith({ projectId: 'p2', onCreated, onClosed, stayInView: true }));
     expect(screen.getByTestId('new-agent-project').textContent).toContain('Goobers');
     await submitWhenReady();
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith('a-new'));
@@ -310,8 +310,8 @@ describe('NewAgentPage', () => {
   it('keeps the form open, with the error inline, when creation fails', async () => {
     createDurableAgent.mockImplementation(async (_p: unknown, _i: unknown, opts: { onError: (m: string) => void }) => { opts.onError('branch exists'); return null; });
     const onCreated = vi.fn();
-    openWith({ onCreated });
-    fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'keen-heron' } });
+    (await openWith({ onCreated }));
+    await act(async () => { fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'keen-heron' } }); });
     await submitWhenReady();
     expect((await screen.findByTestId('new-agent-error')).textContent).toBe("Couldn't create the agent: branch exists");
     expect(useChromeStore.getState().newAgent).not.toBeNull();
@@ -322,8 +322,8 @@ describe('NewAgentPage', () => {
 
   it('shows a quick agent that fails to start inline, keeping the mission', async () => {
     spawnQuickAgent.mockRejectedValue(new Error('CLI not found'));
-    openWith({ kind: 'quick' });
-    fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'Fix it' } });
+    (await openWith({ kind: 'quick' }));
+    await act(async () => { fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'Fix it' } }); });
     await submitWhenReady();
     expect((await screen.findByTestId('new-agent-error')).textContent).toBe("Couldn't start the agent: CLI not found");
     expect((screen.getByTestId('new-agent-mission') as HTMLTextAreaElement).value).toBe('Fix it');
@@ -335,11 +335,11 @@ describe('NewAgentPage', () => {
       opts.onError('CLI not found', 'a-created');
       return null;
     });
-    openWith({});
+    (await openWith({}));
     await submitWhenReady();
     expect(await screen.findByTestId('new-agent-error')).toHaveTextContent("Created the agent and its worktree, but couldn't start it: CLI not found");
     expect(screen.queryByTestId('new-agent-submit')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Change CLI' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Change CLI' })); });
     expect(useAgentStore.getState().agentSettingsOpenFor).toBe('a-created');
     expect(useAgentSettingsPages.getState().requestedPage).toEqual({ agentId: 'a-created', page: 'runtime' });
     expect(useChromeStore.getState().newAgent).toBeNull();
@@ -353,7 +353,7 @@ describe('NewAgentPage', () => {
     });
     const onCreated = vi.fn();
     const onClosed = vi.fn();
-    openWith({ onCreated, onClosed });
+    (await openWith({ onCreated, onClosed }));
     await submitWhenReady();
     await screen.findByRole('button', { name: 'Change CLI' });
     act(() => {
@@ -366,7 +366,7 @@ describe('NewAgentPage', () => {
 
   it('is busy while creating: Cancel is disabled and the button says so', async () => {
     createDurableAgent.mockReturnValue(new Promise(() => {}));
-    openWith({});
+    (await openWith({}));
     await submitWhenReady();
     expect(screen.getByTestId('new-agent-submit').textContent).toBe('Creating…');
     expect((screen.getByText('Cancel') as HTMLButtonElement).disabled).toBe(true);
@@ -385,7 +385,7 @@ describe('NewAgentPage', () => {
       });
       const onCreated = vi.fn();
       const onClosed = vi.fn();
-      const page = openWith({ onCreated, onClosed });
+      const page = (await openWith({ onCreated, onClosed }));
       await submitWhenReady();
       page.unmount();
       await act(async () => {
@@ -408,7 +408,7 @@ describe('NewAgentPage', () => {
         return pending.promise;
       });
       const onClosed = vi.fn();
-      const page = openWith({ onClosed });
+      const page = (await openWith({ onClosed }));
       await submitWhenReady();
       act(() => {
         useChromeStore.getState().closeNewAgent();
@@ -433,7 +433,7 @@ describe('NewAgentPage', () => {
         return pending.promise;
       });
       for (let index = 0; index < 2; index++) {
-        const page = openWith({});
+        const page = (await openWith({}));
         await submitWhenReady();
         act(() => useChromeStore.getState().closeNewAgent());
         page.unmount();
@@ -458,7 +458,7 @@ describe('NewAgentPage', () => {
       const pending = deferred<string | null>();
       createDurableAgent.mockReturnValue(pending.promise);
       const events: string[] = [];
-      const page = openWith({ onCreated: (id) => events.push(`created:${id}`), onClosed: (id) => events.push(`closed:${id}`) });
+      const page = (await openWith({ onCreated: (id) => events.push(`created:${id}`), onClosed: (id) => events.push(`closed:${id}`) }));
       await submitWhenReady();
       // The user goes to Help.
       act(() => { useUIStore.setState({ explorerTab: 'help' }); useChromeStore.getState().closeNewAgent(); });
@@ -486,7 +486,7 @@ describe('NewAgentPage', () => {
       const pending = deferred<string | null>();
       createDurableAgent.mockReturnValue(pending.promise);
       const first = vi.fn();
-      openWith({ onClosed: first });
+      (await openWith({ onClosed: first }));
       await submitWhenReady();
       act(() => useChromeStore.getState().openNewAgent('quick', 'p2'));
       const second = useChromeStore.getState().newAgent;
@@ -500,8 +500,8 @@ describe('NewAgentPage', () => {
       spawnQuickAgent.mockReturnValue(pending.promise);
       const onCreated = vi.fn();
       const onClosed = vi.fn();
-      openWith({ kind: 'quick', onCreated, onClosed });
-      fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'x' } });
+      (await openWith({ kind: 'quick', onCreated, onClosed }));
+      await act(async () => { fireEvent.change(screen.getByTestId('new-agent-mission'), { target: { value: 'x' } }); });
       await submitWhenReady();
       act(() => useChromeStore.getState().closeNewAgent());
       expect(onClosed).not.toHaveBeenCalled();
@@ -519,7 +519,7 @@ describe('NewAgentPage', () => {
         return pending.promise;
       });
       const onClosed = vi.fn();
-      const page = openWith({ onClosed });
+      const page = (await openWith({ onClosed }));
       await submitWhenReady();
       act(() => useChromeStore.getState().closeNewAgent());
       page.unmount();
@@ -540,24 +540,36 @@ describe('NewAgentPage', () => {
 
   it('adding a project from the picker selects it and keeps the page', async () => {
     const added = { id: 'p3', name: 'Site', path: '/tmp/site' };
-    useProjectStore.setState({
+    await act(async () => { useProjectStore.setState({
       pickAndAddProject: vi.fn(async () => {
         useProjectStore.setState((st) => ({ projects: [...st.projects, added] as never, activeProjectId: 'p3' }));
         return added;
       }),
-    } as never);
-    openWith({});
-    fireEvent.click(screen.getByTestId('new-agent-project'));
-    fireEvent.click(screen.getByText('Add project…'));
+    } as never); });
+    (await openWith({}));
+    await act(async () => { fireEvent.click(screen.getByTestId('new-agent-project')); });
+    await act(async () => { fireEvent.click(screen.getByText('Add project…')); });
     await waitFor(() => expect(screen.getByTestId('new-agent-project').textContent).toContain('Site'));
     expect(useChromeStore.getState().newAgent).not.toBeNull();
   });
 
-  it('Cancel closes the page and tells the opener nothing was made', () => {
+  it('Cancel closes the page and tells the opener nothing was made', async () => {
     const onClosed = vi.fn();
-    openWith({ onClosed });
-    fireEvent.click(screen.getByText('Cancel'));
+    (await openWith({ onClosed }));
+    await act(async () => { fireEvent.click(screen.getByText('Cancel')); });
     expect(useChromeStore.getState().newAgent).toBeNull();
     expect(onClosed).toHaveBeenCalledWith(null);
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
+
+async function clickWhenReady(target: Promise<HTMLElement>) {
+  const element = await target;
+  await act(async () => { fireEvent.click(element); });
+}

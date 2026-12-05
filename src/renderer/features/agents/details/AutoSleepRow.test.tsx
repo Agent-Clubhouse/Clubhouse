@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within, act, cleanup } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
 import { createChatViewState } from '../../../stores/chatStore';
 import { useChatIdleSettingsStore } from '../../../stores/chatIdleSettingsStore';
@@ -30,11 +30,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+
+  cleanup();
   useProjectStore.setState({ projects: [] });
 });
 
-function openSettings() {
-  fireEvent.click(screen.getByTestId('details-card-settings-toggle'));
+async function openSettings() {
+  await act(async () => { fireEvent.click(screen.getByTestId('details-card-settings-toggle')); });
   return within(screen.getByTestId('details-card-settings'));
 }
 
@@ -48,8 +50,8 @@ describe('autoSleepSource', () => {
 
 describe('Auto-sleep in the Settings card (#2143, #2280)', () => {
   it('shows the app default for an agent that inherits', async () => {
-    render(<AgentDetails agent={agent} chat={chat} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} chat={chat} />);
+    const card = (await openSettings());
     const select = card.getByTestId('details-auto-sleep') as HTMLSelectElement;
     await waitFor(() => expect(select).not.toBeDisabled());
     expect(select.value).toBe('inherit');
@@ -59,28 +61,28 @@ describe('Auto-sleep in the Settings card (#2143, #2280)', () => {
   });
 
   it('saves the agent\'s own value, and clears it back to inherit', async () => {
-    render(<AgentDetails agent={agent} chat={chat} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} chat={chat} />);
+    const card = (await openSettings());
     const select = card.getByTestId('details-auto-sleep') as HTMLSelectElement;
     await waitFor(() => expect(select).not.toBeDisabled());
 
-    fireEvent.change(select, { target: { value: '15' } });
+    await act(async () => { fireEvent.change(select, { target: { value: '15' } }); });
     await waitFor(() => expect(select).not.toBeDisabled());
     expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenLastCalledWith('/work/proj', 'a1', { idleSleep: 15 });
     expect(card.getByTestId('details-auto-sleep-source')).toHaveTextContent('Set for this agent. App default: 30 min');
 
-    fireEvent.change(select, { target: { value: 'never' } });
+    await act(async () => { fireEvent.change(select, { target: { value: 'never' } }); });
     await waitFor(() => expect(saved.idleSleep).toBe('never'));
 
-    fireEvent.change(select, { target: { value: 'inherit' } });
+    await act(async () => { fireEvent.change(select, { target: { value: 'inherit' } }); });
     await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenLastCalledWith('/work/proj', 'a1', { idleSleep: null }));
     expect(saved).not.toHaveProperty('idleSleep');
   });
 
   it('shows a saved value, including one outside the list', async () => {
     saved = { idleSleep: 45 };
-    render(<AgentDetails agent={agent} chat={chat} />);
-    const select = openSettings().getByTestId('details-auto-sleep') as HTMLSelectElement;
+    await renderSettled(<AgentDetails agent={agent} chat={chat} />);
+    const select = (await openSettings()).getByTestId('details-auto-sleep') as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe('45'));
     expect(screen.getByRole('option', { name: 'After 45 min idle' })).toBeInTheDocument();
   });
@@ -88,32 +90,32 @@ describe('Auto-sleep in the Settings card (#2143, #2280)', () => {
   it('goes back to the saved value when the save fails', async () => {
     saved = { idleSleep: 60 };
     window.clubhouse.agent.updateDurableConfig = vi.fn(async () => { throw new Error('disk full'); }) as never;
-    render(<AgentDetails agent={agent} chat={chat} />);
-    const card = openSettings();
+    await renderSettled(<AgentDetails agent={agent} chat={chat} />);
+    const card = (await openSettings());
     const select = card.getByTestId('details-auto-sleep') as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe('60'));
-    fireEvent.change(select, { target: { value: 'never' } });
+    await act(async () => { fireEvent.change(select, { target: { value: 'never' } }); });
     await waitFor(() => expect(card.getByTestId('details-auto-sleep-source')).toHaveTextContent('Couldn’t save'));
     expect(select.value).toBe('60');
   });
 
-  it('is left out for terminal agents, which don\'t idle-sleep', () => {
-    render(<AgentDetails agent={agent} />);
-    expect(openSettings().queryByTestId('details-auto-sleep')).not.toBeInTheDocument();
+  it('is left out for terminal agents, which don\'t idle-sleep', async () => {
+    await renderSettled(<AgentDetails agent={agent} />);
+    expect((await openSettings()).queryByTestId('details-auto-sleep')).not.toBeInTheDocument();
   });
 
   it('works in a popout, which has no project list, by asking main for the folder', async () => {
-    useProjectStore.setState({ projects: [] });
+    await act(async () => { useProjectStore.setState({ projects: [] }); });
     const isPopout = window.clubhouse.window.isPopout;
     const list = window.clubhouse.project.list;
     window.clubhouse.window.isPopout = () => true;
     window.clubhouse.project.list = vi.fn(async () => [{ id: 'p1', name: 'proj', path: '/work/proj' }]) as never;
     try {
-      render(<AgentDetails agent={agent} chat={chat} />);
-      const card = openSettings();
+      await renderSettled(<AgentDetails agent={agent} chat={chat} />);
+      const card = (await openSettings());
       const select = await card.findByTestId('details-auto-sleep') as HTMLSelectElement;
       await waitFor(() => expect(select).not.toBeDisabled());
-      fireEvent.change(select, { target: { value: '240' } });
+      await act(async () => { fireEvent.change(select, { target: { value: '240' } }); });
       await waitFor(() => expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenLastCalledWith('/work/proj', 'a1', { idleSleep: 240 }));
     } finally {
       window.clubhouse.window.isPopout = isPopout;
@@ -121,3 +123,10 @@ describe('Auto-sleep in the Settings card (#2143, #2280)', () => {
     }
   });
 });
+
+// Settle bridge reads triggered by mount before asserting on the resulting UI.
+async function renderSettled(...args: Parameters<typeof render>) {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(...args); });
+  return view;
+}
