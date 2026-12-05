@@ -305,16 +305,16 @@ describe('Auto replay', () => {
     it('learns 5-hour ratio from quota samples, spends leftover end-of-week allowance, and holds back near 5h limit', () => {
       // Antigravity has weekly capacity 100 and 5h capacity 25 (true ratio = 4 full 5h windows per week).
       // Starts with 20% weekly used and resets in 20h; Codex starts at 0% weekly and resets in 6 days.
-      // 1 helper/tick (work 4) + outsidePerHour 2 fills AGY's 5h window to 96% by tick 4, triggering 5h hold-back.
+      // 1 helper/tick (work 5) + outsidePerHour 1 fills AGY's 5h window to 96% by tick 4, triggering 5h hold-back.
       const pacingConfig = base({
         subscriptions: [
-          { key: AGY, provider: 'antigravity-cli', capacity: 100, resetsAt: T0 + 20 * HOUR, used: 20, fiveHourCapacity: 25, fiveHourResetsAt: T0 + 5 * HOUR, outsidePerHour: 2 },
+          { key: AGY, provider: 'antigravity-cli', capacity: 100, resetsAt: T0 + 20 * HOUR, used: 20, fiveHourCapacity: 25, fiveHourResetsAt: T0 + 5 * HOUR, outsidePerHour: 1 },
           { key: B, provider: 'codex-cli', capacity: 100, resetsAt: T0 + 6 * DAY, used: 0 },
         ],
         end: T0 + 21 * HOUR,
         tickMs: HOUR,
         arrivals: () => 1,
-        work: 4,
+        work: 5,
         runMs: HOUR,
         sampleEveryMs: 0,
       });

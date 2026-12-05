@@ -1,5 +1,6 @@
 import type { HelperAutoRule, HelperAutoRuleChange } from './helper-auto-rules';
 import type { AutoBudgetPolicy, AutoBudgetReceipt } from './helper-auto-budget';
+import type { AutoPacingReceipt } from './helper-quota-pacing';
 import type { QuotaCalibrationPlan } from './helper-burn-pressure';
 /**
  * Helper routing (#2671, docs/helper-auto-routing.md): what an orchestrator can
@@ -156,7 +157,7 @@ export function normalizeSavedPresets(raw: unknown): SavedPresets {
 
 export type HelperRoutingMode = 'explicit' | 'preset' | 'auto';
 /** `sticky` and `default_order` are policy 1's, and `persona_pinned` is from before personas were retired (#2901), kept so an older saved decision still reads. */
-export type HelperRoutingReason = 'explicit_request' | 'persona_pinned' | 'preset_on_cli' | 'only_candidate' | 'lower_pressure' | 'lower_load' | 'fair_rotation' | 'better_quota_tier' | 'unknown_fallback' | 'last_resort_unmeasured' | 'sticky' | 'default_order' | 'reset_urgency' | 'scheduled_provider';
+export type HelperRoutingReason = 'explicit_request' | 'persona_pinned' | 'preset_on_cli' | 'only_candidate' | 'lower_pressure' | 'lower_load' | 'fair_rotation' | 'better_quota_tier' | 'unknown_fallback' | 'last_resort_unmeasured' | 'sticky' | 'default_order' | 'reset_urgency' | 'scheduled_provider' | 'pacing_end_of_week';
 export type HelperRoutingFallback = 'none' | 'builtin_preset' | 'candidate_skipped' | 'model_unverified';
 /** `persona` is from before personas were retired (#2901), kept so an older saved decision still reads. */
 export type HelperRoutingFieldSource = 'request' | 'persona' | 'orchestrator' | 'auto' | 'custom_mapping' | 'builtin_mapping' | 'cli_default';
@@ -168,7 +169,7 @@ export type HelperContextStatus = 'none' | 'applied' | 'reset' | 'not_applied';
 
 /** What the desktop advertises at this stage. A client keys on these, so nothing is listed before it works. */
 export const HELPER_ROUTING_MODES: readonly HelperRoutingMode[] = ['explicit', 'preset', 'auto'];
-export const HELPER_ROUTING_REASONS: readonly HelperRoutingReason[] = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency', 'scheduled_provider'];
+export const HELPER_ROUTING_REASONS: readonly HelperRoutingReason[] = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency', 'scheduled_provider', 'pacing_end_of_week'];
 export const HELPER_ROUTING_FALLBACKS: readonly HelperRoutingFallback[] = ['none', 'builtin_preset', 'candidate_skipped', 'model_unverified'];
 export const HELPER_ROUTING_SKIPS: readonly HelperRoutingSkip[] = ['cli_disabled', 'cli_unavailable', 'auto_disabled', 'auto_not_supported', 'no_valid_mapping', 'mapping_changed', 'cooling_down', 'quota_near_limit', 'quota_exhausted', 'auto_reserve', 'quota_incomplete', 'auto_budget_invalid'];
 export const HELPER_AUTO_OFF_REASONS: readonly HelperAutoOffReason[] = ['not_enabled', 'project_off', 'orchestration_off', 'mcp_off', 'dispatcher_locked'];
@@ -185,6 +186,7 @@ export const HELPER_ROUTING_LABELS = {
     preset_on_cli: 'From the helper settings for this difficulty',
     scheduled_provider: 'Preferred by an active provider rule',
     reset_urgency: 'Preferred usable weekly budget before its reset',
+    pacing_end_of_week: 'Preferred leftover weekly allowance before its reset',
     only_candidate: 'The only provider available',
     lower_pressure: 'Less of this provider’s weekly limit is used',
     lower_load: 'Fewer helpers running on this provider',
@@ -297,6 +299,8 @@ export interface HelperRouting {
   appliedRule?: HelperAutoRule;
   /** Decision-time reserve/urgency snapshot; running or outside work may still use more. */
   autoBudget?: AutoBudgetReceipt;
+  /** Decision-time pacing snapshot: 5-hour-to-weekly ratio (or weekly-only) and end-of-week stranding risk. */
+  pacing?: AutoPacingReceipt;
   skipped?: Record<string, HelperRoutingSkip>;
   /** For quota/reserve skips, which window held each skipped provider back (e.g. `fiveHour` or `weekly`). */
   skippedWindow?: Record<string, QuotaWindowName>;

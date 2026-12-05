@@ -6,6 +6,8 @@ import {
   MIN_LEARNED_FIVE_HOUR_DELTA_BP,
   QuotaPacingTracker,
   computePacingAssessment,
+  hasUnusableAntigravityFiveHourBucket,
+  primaryPacingModelGroup,
 } from './helper-quota-pacing';
 
 const T0 = Date.parse('2027-01-15T08:00:00.000Z');
@@ -218,5 +220,45 @@ describe('computePacingAssessment (#4770)', () => {
       fiveHourUnreadable: true,
     });
     expect(failedFiveHour).toBeUndefined();
+  });
+
+  it('scopes primaryPacingModelGroup and unusable 5h detection to the routed Antigravity model group', () => {
+    const weekReset = T0 + 5 * DAY;
+    const fiveReset = T0 + 4 * HOUR;
+    const multiGroup = agyView(T0, [
+      { group: 'Gemini Models', weeklyUsed: 15, weeklyReset: weekReset, fiveUsed: 20, fiveReset },
+      { group: 'Partner Models', weeklyUsed: 10, weeklyReset: weekReset, fiveUsed: 90, fiveReset },
+    ]);
+    // Routed Gemini model uses Gemini Models even though Partner Models has a higher 5h percent.
+    expect(primaryPacingModelGroup('antigravity-cli', multiGroup, 'gemini-3-pro')).toBe('Gemini Models');
+    // Unmapped model falls back to the tightest 5h group.
+    expect(primaryPacingModelGroup('antigravity-cli', multiGroup)).toBe('Partner Models');
+
+    // Weekly-only fallback dropped a null/expired 5h bucket: fiveHour is null, but buckets still carry a 5h entry.
+    const droppedFiveHour: QuotaView = {
+      state: 'known',
+      source: 'cli_query',
+      asOf: new Date(T0).toISOString(),
+      weekly: { usedPercent: 25, resetsAt: new Date(T0 + 10 * HOUR).toISOString() },
+      fiveHour: null,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 25, resetsAt: new Date(T0 + 10 * HOUR).toISOString() },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: null, resetsAt: new Date(fiveReset).toISOString() },
+      ],
+    };
+    expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', droppedFiveHour, 'gemini-3-pro')).toBe(true);
+
+    // A plan genuinely without a 5h bucket (e.g. Antigravity Free / AI Plus) returns false -> clean weekly-only pacing.
+    const trueWeeklyOnly: QuotaView = {
+      state: 'known',
+      source: 'cli_query',
+      asOf: new Date(T0).toISOString(),
+      weekly: { usedPercent: 25, resetsAt: new Date(T0 + 10 * HOUR).toISOString() },
+      fiveHour: null,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 25, resetsAt: new Date(T0 + 10 * HOUR).toISOString() },
+      ],
+    };
+    expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', trueWeeklyOnly, 'gemini-3-pro')).toBe(false);
   });
 });

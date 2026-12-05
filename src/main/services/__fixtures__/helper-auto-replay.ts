@@ -7,9 +7,10 @@
  * percent, as it would from a CLI.
  */
 
-import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, type QuotaState, type QuotaUnknownReason, type QuotaView } from '../../../shared/helper-routing';
+import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, type QuotaState, type QuotaUnknownReason, type QuotaView, type QuotaWindowName } from '../../../shared/helper-routing';
 import type { DecisionQuota } from '../../../shared/telemetry/helper-usage-contract';
 import { AUTO_WEEK_MS, decideAutoProvider, type AutoCandidate, type AutoDecision, type AutoPolicyInput, type AutoPolicyOptions } from '../helper-auto-policy';
+import { AUTO_FIVE_HOUR_MS, QuotaPacingTracker } from '../helper-quota-pacing';
 import { observeHelperBurn, predictHelperBurn, summarizeHelperBurn, type BurnCalibration, type ForecastEntry } from '../helper-auto-forecast';
 
 export const HOUR = 60 * 60_000;
@@ -24,6 +25,14 @@ export interface SimSubscription {
   resetsAt: number;
   /** Already used at the start, in work units. */
   used?: number;
+  /** Optional 5-hour window capacity in the same work units (absent for weekly-only plans). */
+  fiveHourCapacity?: number;
+  /** First 5-hour reset timestamp; later ones follow 5 hours apart. */
+  fiveHourResetsAt?: number;
+  /** Already used in the current 5-hour window, in work units. */
+  fiveHourUsed?: number;
+  /** Optional plan class for ratio cohorting. */
+  plan?: string;
   /** Its readings can't be had: the policy sees `unknown`. */
   unreadable?: boolean;
   unknownReason?: QuotaUnknownReason;
@@ -85,8 +94,15 @@ function stateFor(percent: number, limitReached: boolean): QuotaState {
 }
 
 export function runReplay(config: SimConfig): SimResult {
-  const subs = config.subscriptions.map((s) => ({ ...s, used: s.used ?? 0, resetsAt: s.resetsAt }));
-  const seen = new Map<string, { percent: number; resetsAt: number; at: number }>();
+  const subs = config.subscriptions.map((s) => ({
+    ...s,
+    used: s.used ?? 0,
+    resetsAt: s.resetsAt,
+    fiveHourUsed: s.fiveHourUsed ?? 0,
+    fiveHourResetsAt: s.fiveHourResetsAt ?? (s.fiveHourCapacity !== undefined ? config.start + AUTO_FIVE_HOUR_MS : undefined),
+  }));
+  const seen = new Map<string, { percent: number; resetsAt: number; fivePercent?: number; fiveResetsAt?: number; at: number }>();
+  const pacingTracker = new QuotaPacingTracker();
   const running: Running[] = [];
   const cursors: Record<string, string> = { ...(config.cursors ?? {}) };
   const result: SimResult = {
@@ -97,6 +113,7 @@ export function runReplay(config: SimConfig): SimResult {
   let spreadSum = 0;
   let ticks = 0;
   const truePercent = (s: (typeof subs)[number]) => (100 * s.used) / s.capacity;
+  const trueFivePercent = (s: (typeof subs)[number]) => (s.fiveHourCapacity ? (100 * s.fiveHourUsed) / s.fiveHourCapacity : undefined);
 
   for (let t = config.start; t < config.end; t += config.tickMs) {
     for (const s of subs) {
@@ -106,11 +123,37 @@ export function runReplay(config: SimConfig): SimResult {
         s.resetsAt += AUTO_WEEK_MS;
         seen.delete(s.key);
       }
+      if (s.fiveHourCapacity !== undefined && s.fiveHourResetsAt !== undefined) {
+        while (t >= s.fiveHourResetsAt) {
+          s.fiveHourUsed = 0;
+          s.fiveHourResetsAt += AUTO_FIVE_HOUR_MS;
+          seen.delete(s.key);
+        }
+      }
     }
     for (const s of subs) {
       if (s.used >= s.capacity && result.exhaustedAt[s.key] === undefined) result.exhaustedAt[s.key] = t;
       const last = seen.get(s.key);
-      if (!last || config.sampleEveryMs === 0 || t - last.at >= config.sampleEveryMs) seen.set(s.key, { percent: Math.round(truePercent(s)), resetsAt: s.resetsAt, at: t });
+      if (!last || config.sampleEveryMs === 0 || t - last.at >= config.sampleEveryMs) {
+        const fivePercent = s.fiveHourCapacity !== undefined ? Math.round(trueFivePercent(s)!) : undefined;
+        const sample = {
+          percent: Math.round(truePercent(s)),
+          resetsAt: s.resetsAt,
+          ...(fivePercent !== undefined && s.fiveHourResetsAt !== undefined && { fivePercent, fiveResetsAt: s.fiveHourResetsAt }),
+          at: t,
+        };
+        seen.set(s.key, sample);
+        if (!s.unreadable && fivePercent !== undefined && s.fiveHourResetsAt !== undefined) {
+          const sampleView: QuotaView = {
+            state: stateFor(Math.max(sample.percent, fivePercent), s.used >= s.capacity || s.fiveHourUsed >= s.fiveHourCapacity!),
+            source: 'cli_query',
+            asOf: new Date(t).toISOString(),
+            weekly: { usedPercent: sample.percent, resetsAt: new Date(sample.resetsAt).toISOString() },
+            fiveHour: { usedPercent: fivePercent, resetsAt: new Date(s.fiveHourResetsAt).toISOString() },
+          };
+          pacingTracker.observe(s.provider, sampleView, s.plan, t);
+        }
+      }
     }
 
     for (let n = config.arrivals(t); n > 0; n--) {
@@ -119,10 +162,25 @@ export function runReplay(config: SimConfig): SimResult {
         const forecast = s.expectedBurnBp !== undefined ? { expectedBurnBp: s.expectedBurnBp } : {};
         if (s.unreadable) return { key: s.key, provider: s.provider, quotaState: 'unknown', quotaUnknownReason: s.unknownReason ?? 'read_failed', verified: true, load, ...forecast };
         const reading = seen.get(s.key)!;
+        const fiveHit = s.fiveHourCapacity !== undefined && s.fiveHourUsed >= s.fiveHourCapacity;
+        const weekHit = s.used >= s.capacity;
+        const hasFive = reading.fivePercent !== undefined && reading.fiveResetsAt !== undefined;
+        const limitingWindow: QuotaWindowName = fiveHit
+          ? 'fiveHour'
+          : weekHit
+            ? 'weekly'
+            : hasFive && reading.fivePercent! > reading.percent
+              ? 'fiveHour'
+              : 'weekly';
+        const worstPercent = hasFive ? Math.max(reading.percent, reading.fivePercent!) : reading.percent;
+        const pacingRatio = hasFive ? pacingTracker.ratioFor(s.provider, s.plan, 'default', t) : undefined;
         return {
           key: s.key, provider: s.provider, verified: true, load, ...forecast,
-          quotaState: stateFor(reading.percent, s.used >= s.capacity),
+          quotaState: stateFor(worstPercent, weekHit || fiveHit),
+          quotaLimitingWindow: limitingWindow,
           weekly: { usedPercent: reading.percent, resetsAtMs: reading.resetsAt },
+          ...(hasFive && { fiveHour: { usedPercent: reading.fivePercent!, resetsAtMs: reading.fiveResetsAt! } }),
+          ...(pacingRatio && { pacingRatio }),
         };
       });
       const decision = (config.select ?? decideAutoProvider)({ now: t, candidates, cursors, ...(config.options && { options: config.options }) });
@@ -140,9 +198,16 @@ export function runReplay(config: SimConfig): SimResult {
     const next = t + config.tickMs;
     for (const r of running) {
       const s = subs.find((x) => x.key === r.key)!;
-      s.used = Math.min(s.capacity, s.used + r.rate * Math.max(0, Math.min(next, r.until) - Math.max(t, r.from)));
+      const delta = r.rate * Math.max(0, Math.min(next, r.until) - Math.max(t, r.from));
+      s.used = Math.min(s.capacity, s.used + delta);
+      if (s.fiveHourCapacity !== undefined) s.fiveHourUsed = Math.min(s.fiveHourCapacity, s.fiveHourUsed + delta);
     }
-    for (const s of subs) if (s.outsidePerHour) s.used = Math.min(s.capacity, s.used + (s.outsidePerHour * config.tickMs) / HOUR);
+    for (const s of subs) {
+      if (!s.outsidePerHour) continue;
+      const delta = (s.outsidePerHour * config.tickMs) / HOUR;
+      s.used = Math.min(s.capacity, s.used + delta);
+      if (s.fiveHourCapacity !== undefined) s.fiveHourUsed = Math.min(s.fiveHourCapacity, s.fiveHourUsed + delta);
+    }
     for (let i = running.length - 1; i >= 0; i--) if (running[i].until <= next) running.splice(i, 1);
 
     const measured = subs.filter((s) => !s.unreadable);

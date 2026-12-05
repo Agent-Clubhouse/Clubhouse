@@ -1292,6 +1292,20 @@ describe('Auto (#2671)', () => {
     const ruled = await decided();
     expect(ruled.provider).toBe('claude-code');
     expect(ruled.routing.reason).toBe('scheduled_provider');
+    W.rules = [];
+
+    // A null/expired 5-hour bucket is NOT proof that the 5-hour window is absent: do not promote as weekly-only.
+    W.quota.set('antigravity-cli', {
+      ...known,
+      asOf: new Date(now).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 35, resetsAt: new Date(now + 10 * 3600_000).toISOString() },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: null, resetsAt: fiveHourReset },
+      ],
+    });
+    const unreadable5h = await decided();
+    expect(unreadable5h.provider).toBe('claude-code');
+    expect(unreadable5h.routing.reason).not.toBe('pacing_end_of_week');
   });
 
   it('uses calendar urgency on the real fresh start path while rechecking quota and saved Copilot opt-out under lock', async () => {

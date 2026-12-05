@@ -1,0 +1,376 @@
+/**
+ * Quota pacing and 5-hour-to-weekly ratio learning (#4770, docs/auto-quota-pacing.md).
+ *
+ * Passively observes token-free quota readings already recorded by `provider-quota`
+ * and `recordQuotaSample`, learning per-(provider, plan, modelGroup) ratios as
+ * recency-weighted `sum(Δ5h) / sum(Δweekly)` over same-window pairs once at least
+ * 50 percentage points of 5-hour movement have been observed (docs/auto-quota-window-ratios.md).
+ *
+ * Pure and deterministic: no CLI probes, no prompts, no network or filesystem I/O.
+ */
+
+import {
+  antigravityBucketWindowName,
+  antigravityGroupForModel,
+  QUOTA_LOW_PERCENT,
+  type QuotaView,
+} from '../../shared/helper-routing';
+import {
+  AUTO_FIVE_HOUR_MS,
+  DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK,
+  MIN_LEARNED_FIVE_HOUR_DELTA_BP,
+  PACING_END_OF_WEEK_MS,
+  PACING_URGENT_END_OF_WEEK_MS,
+  type AutoPacingReceipt,
+  type AutoPacingUrgency,
+  type QuotaPacingRatioEstimate,
+} from '../../shared/helper-quota-pacing';
+
+export {
+  AUTO_FIVE_HOUR_MS,
+  DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK,
+  MIN_LEARNED_FIVE_HOUR_DELTA_BP,
+  PACING_END_OF_WEEK_MS,
+  PACING_URGENT_END_OF_WEEK_MS,
+};
+
+const AUTO_WEEK_MS = 7 * 24 * 60 * 60_000;
+const RESET_TOLERANCE_MS = 60_000;
+const RATIO_HALF_LIFE_MS = 14 * 24 * 60 * 60_000;
+const RATIO_RETENTION_MS = 30 * 24 * 60 * 60_000;
+const MAX_PAIRS_PER_COHORT = 128;
+const MAX_COHORTS = 32;
+const MIN_RATIO = 0.5;
+const MAX_RATIO = 33.6;
+const HIGH_UTILIZATION_THRESHOLD = 0.75;
+const MEDIUM_UTILIZATION_THRESHOLD = 0.5;
+
+interface ReadingSnapshot {
+  asOfMs: number;
+  weeklyUsedBp: number;
+  weeklyResetsAtMs: number;
+  fiveHourUsedBp: number;
+  fiveHourResetsAtMs: number;
+}
+
+interface DeltaPair {
+  atMs: number;
+  delta5hBp: number;
+  deltaWeeklyBp: number;
+}
+
+interface CohortState {
+  last?: ReadingSnapshot;
+  pairs: DeltaPair[];
+  touchedAtMs: number;
+}
+
+function toBp(percent: number | null | undefined): number | undefined {
+  return typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100
+    ? Math.round(percent * 100)
+    : undefined;
+}
+
+function toMs(iso: string | null | undefined): number | undefined {
+  if (!iso) return undefined;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, n));
+}
+
+function cohortKey(provider: string, plan: string, modelGroup: string): string {
+  return JSON.stringify([provider, plan, modelGroup]);
+}
+
+function normalizePlan(plan: string | undefined): string {
+  return plan && plan.trim() ? plan.trim() : 'unknown';
+}
+
+function normalizeGroup(group: string | undefined): string {
+  return group && group.trim() ? group.trim() : 'default';
+}
+
+interface ExtractedGroupReading {
+  modelGroup: string;
+  snapshot: ReadingSnapshot;
+}
+
+/**
+ * Extract per-model-group (weekly, 5h) pairs from a QuotaView.
+ * For Antigravity, pairs buckets strictly within each `group` so ratios never leak across groups.
+ * Plans with no 5-hour window yield nothing here (no ratio is learned or applied).
+ */
+function extractReadings(provider: string, quota: QuotaView): ExtractedGroupReading[] {
+  if (quota.state === 'unknown') return [];
+  const asOfMs = toMs(quota.asOf);
+  if (asOfMs === undefined) return [];
+
+  if (provider === 'antigravity-cli' && quota.buckets?.length) {
+    const byGroup = new Map<string, { week?: { usedBp: number; resetsAtMs: number }; five?: { usedBp: number; resetsAtMs: number } }>();
+    for (const bucket of quota.buckets) {
+      const kind = antigravityBucketWindowName(bucket.window);
+      if (!kind) continue;
+      const usedBp = toBp(bucket.usedPercent);
+      const resetsAtMs = toMs(bucket.resetsAt);
+      if (usedBp === undefined || resetsAtMs === undefined || resetsAtMs <= asOfMs) continue;
+      const group = normalizeGroup(bucket.group);
+      const slot = byGroup.get(group) ?? {};
+      const key = kind === 'week' ? 'week' : 'five';
+      const prev = slot[key];
+      if (!prev || usedBp > prev.usedBp || (usedBp === prev.usedBp && resetsAtMs > prev.resetsAtMs)) {
+        slot[key] = { usedBp, resetsAtMs };
+      }
+      byGroup.set(group, slot);
+    }
+    const out: ExtractedGroupReading[] = [];
+    for (const [modelGroup, slot] of byGroup.entries()) {
+      if (!slot.week || !slot.five) continue;
+      out.push({
+        modelGroup,
+        snapshot: {
+          asOfMs,
+          weeklyUsedBp: slot.week.usedBp,
+          weeklyResetsAtMs: slot.week.resetsAtMs,
+          fiveHourUsedBp: slot.five.usedBp,
+          fiveHourResetsAtMs: slot.five.resetsAtMs,
+        },
+      });
+    }
+    return out;
+  }
+
+  const weeklyUsedBp = toBp(quota.weekly?.usedPercent);
+  const weeklyResetsAtMs = toMs(quota.weekly?.resetsAt);
+  const fiveHourUsedBp = toBp(quota.fiveHour?.usedPercent);
+  const fiveHourResetsAtMs = toMs(quota.fiveHour?.resetsAt);
+  if (weeklyUsedBp === undefined || weeklyResetsAtMs === undefined || fiveHourUsedBp === undefined || fiveHourResetsAtMs === undefined) {
+    return [];
+  }
+  if (weeklyResetsAtMs <= asOfMs || fiveHourResetsAtMs <= asOfMs) return [];
+  return [{
+    modelGroup: 'default',
+    snapshot: { asOfMs, weeklyUsedBp, weeklyResetsAtMs, fiveHourUsedBp, fiveHourResetsAtMs },
+  }];
+}
+
+/**
+ * Pick the Antigravity model group backing the routed model (or the tightest 5-hour
+ * bucket when unmapped), or `default` for non-bucket providers.
+ */
+export function primaryPacingModelGroup(provider: string, quota: QuotaView, model?: string): string {
+  if (provider !== 'antigravity-cli' || !quota.buckets?.length) return 'default';
+  const matched = model ? antigravityGroupForModel(model, quota.buckets) : undefined;
+  if (matched) return normalizeGroup(matched);
+  let best: { group: string; usedBp: number; resetsAtMs: number } | undefined;
+  for (const bucket of quota.buckets) {
+    if (antigravityBucketWindowName(bucket.window) !== '5h') continue;
+    const usedBp = toBp(bucket.usedPercent);
+    const resetsAtMs = toMs(bucket.resetsAt) ?? 0;
+    if (usedBp === undefined) continue;
+    if (!best || usedBp > best.usedBp || (usedBp === best.usedBp && resetsAtMs > best.resetsAtMs)) {
+      best = { group: normalizeGroup(bucket.group), usedBp, resetsAtMs };
+    }
+  }
+  return best?.group ?? 'default';
+}
+
+/**
+ * True when an Antigravity candidate's scoped bucket group carries a 5-hour bucket
+ * whose reading was dropped as null, malformed, or expired by weekly-only fallback.
+ * A failed or expired 5-hour read is never proof that the plan has no 5-hour window.
+ */
+export function hasUnusableAntigravityFiveHourBucket(provider: string, quota: QuotaView, model?: string): boolean {
+  if (provider !== 'antigravity-cli' || quota.fiveHour || !quota.buckets?.length) return false;
+  const targetGroup = model ? antigravityGroupForModel(model, quota.buckets) : undefined;
+  const scoped = targetGroup ? quota.buckets.filter((b) => b.group === targetGroup) : quota.buckets;
+  return scoped.some((b) => antigravityBucketWindowName(b.window) === '5h');
+}
+
+export class QuotaPacingTracker {
+  private readonly cohorts = new Map<string, CohortState>();
+
+  observe(provider: string, quota: QuotaView, plan?: string, now = Date.now()): void {
+    const normalizedPlan = normalizePlan(plan);
+    for (const { modelGroup, snapshot } of extractReadings(provider, quota)) {
+      const key = cohortKey(provider, normalizedPlan, modelGroup);
+      let state = this.cohorts.get(key);
+      if (!state) {
+        if (this.cohorts.size >= MAX_COHORTS) {
+          let oldestKey: string | undefined;
+          let oldestAt = Infinity;
+          for (const [k, v] of this.cohorts.entries()) {
+            if (v.touchedAtMs < oldestAt) { oldestAt = v.touchedAtMs; oldestKey = k; }
+          }
+          if (oldestKey !== undefined) this.cohorts.delete(oldestKey);
+        }
+        state = { pairs: [], touchedAtMs: now };
+        this.cohorts.set(key, state);
+      }
+      state.touchedAtMs = now;
+      const prev = state.last;
+      // Deduplicate identical or older timestamps so calling from both provider-quota and recordQuotaSample is idempotent.
+      if (prev && snapshot.asOfMs <= prev.asOfMs) continue;
+      if (prev) {
+        const sameWeek = Math.abs(snapshot.weeklyResetsAtMs - prev.weeklyResetsAtMs) <= RESET_TOLERANCE_MS;
+        const sameFive = Math.abs(snapshot.fiveHourResetsAtMs - prev.fiveHourResetsAtMs) <= RESET_TOLERANCE_MS;
+        const delta5hBp = snapshot.fiveHourUsedBp - prev.fiveHourUsedBp;
+        const deltaWeeklyBp = snapshot.weeklyUsedBp - prev.weeklyUsedBp;
+        if (sameWeek && sameFive && delta5hBp >= 0 && deltaWeeklyBp >= 0 && (delta5hBp > 0 || deltaWeeklyBp > 0)) {
+          state.pairs.push({ atMs: snapshot.asOfMs, delta5hBp, deltaWeeklyBp });
+          if (state.pairs.length > MAX_PAIRS_PER_COHORT) {
+            state.pairs.splice(0, state.pairs.length - MAX_PAIRS_PER_COHORT);
+          }
+        }
+      }
+      state.last = snapshot;
+    }
+  }
+
+  ratioFor(provider: string, plan?: string, modelGroup?: string, now = Date.now()): QuotaPacingRatioEstimate {
+    const normalizedPlan = normalizePlan(plan);
+    const normalizedGroup = normalizeGroup(modelGroup);
+    const state = this.cohorts.get(cohortKey(provider, normalizedPlan, normalizedGroup));
+    const recent = (state?.pairs ?? []).filter((p) => p.atMs <= now && now - p.atMs <= RATIO_RETENTION_MS);
+    let observedFiveHourBp = 0;
+    let weighted5h = 0;
+    let weightedWeekly = 0;
+    for (const pair of recent) {
+      observedFiveHourBp += pair.delta5hBp;
+      const weight = 2 ** (-(now - pair.atMs) / RATIO_HALF_LIFE_MS);
+      weighted5h += pair.delta5hBp * weight;
+      weightedWeekly += pair.deltaWeeklyBp * weight;
+    }
+    if (observedFiveHourBp >= MIN_LEARNED_FIVE_HOUR_DELTA_BP && weightedWeekly > 0) {
+      return {
+        ratio: round2(clamp(weighted5h / weightedWeekly, MIN_RATIO, MAX_RATIO)),
+        source: 'learned',
+        observedFiveHourBp,
+        pairs: recent.length,
+        plan: normalizedPlan,
+        modelGroup: normalizedGroup,
+      };
+    }
+    return {
+      ratio: DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK,
+      source: 'default',
+      observedFiveHourBp,
+      pairs: recent.length,
+      plan: normalizedPlan,
+      modelGroup: normalizedGroup,
+    };
+  }
+
+  clear(): void {
+    this.cohorts.clear();
+  }
+}
+
+export interface PacingAssessmentInput {
+  now: number;
+  /** Active admission ceiling in basis points (e.g. `10000 - reserve*100` in budget mode, or `9500` in legacy mode). */
+  ceilingBp: number;
+  weekly?: { usedBp: number; resetsAtMs: number };
+  /** Absent for plans with no 5-hour window (weekly-only degradation). */
+  fiveHour?: { usedBp: number; resetsAtMs?: number };
+  /** True when a 5-hour window is known to exist but its reading failed or expired; never treated as weekly-only. */
+  fiveHourUnreadable?: boolean;
+  ratio?: QuotaPacingRatioEstimate;
+}
+
+/**
+ * Assess whether a candidate's leftover weekly allowance is at risk of expiring unused
+ * before its weekly reset, strictly within `ceilingBp` and never promoting a nearly spent
+ * 5-hour window.
+ */
+export function computePacingAssessment(input: PacingAssessmentInput): AutoPacingReceipt | undefined {
+  const { now, ceilingBp, weekly, fiveHour, fiveHourUnreadable } = input;
+  if (fiveHourUnreadable) return undefined;
+  if (!weekly || !Number.isFinite(weekly.usedBp) || !Number.isFinite(weekly.resetsAtMs)) return undefined;
+  const leftMs = weekly.resetsAtMs - now;
+  if (leftMs <= 0 || leftMs > AUTO_WEEK_MS) return undefined;
+  const usableWeeklyBp = Math.max(0, Math.round(ceilingBp - weekly.usedBp));
+
+  if (fiveHour !== undefined) {
+    if (!Number.isFinite(fiveHour.usedBp)) return undefined;
+    const estimate = input.ratio ?? {
+      ratio: DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK,
+      source: 'default' as const,
+      observedFiveHourBp: 0,
+      pairs: 0,
+      plan: 'unknown',
+      modelGroup: 'default',
+    };
+    const ratio = clamp(estimate.ratio, MIN_RATIO, MAX_RATIO);
+    const currentFiveHourUsableBp = Math.max(0, ceilingBp - fiveHour.usedBp);
+    const futureMs = fiveHour.resetsAtMs !== undefined && Number.isFinite(fiveHour.resetsAtMs) && fiveHour.resetsAtMs > now
+      ? Math.max(0, weekly.resetsAtMs - fiveHour.resetsAtMs)
+      : Math.max(0, leftMs - AUTO_FIVE_HOUR_MS);
+    const remainingWindows = (ceilingBp > 0 ? currentFiveHourUsableBp / ceilingBp : 0) + (futureMs / AUTO_FIVE_HOUR_MS);
+    const neededWindows = ceilingBp > 0 ? (usableWeeklyBp * ratio) / ceilingBp : 0;
+    const maxSpendableWeeklyBp = Math.min(usableWeeklyBp, Math.round((remainingWindows * ceilingBp) / ratio));
+    const atRiskWeeklyBp = Math.max(0, usableWeeklyBp - maxSpendableWeeklyBp);
+    const utilization = remainingWindows > 0 ? neededWindows / remainingWindows : (neededWindows > 0 ? Infinity : 0);
+
+    // Hold back when the 5-hour window is already in the low/nearly-spent band (>= 80%).
+    const fiveHourLow = fiveHour.usedBp >= QUOTA_LOW_PERCENT * 100;
+    let urgency: AutoPacingUrgency = 'none';
+    if (usableWeeklyBp > 0 && !fiveHourLow) {
+      if (atRiskWeeklyBp > 0 || (leftMs <= PACING_URGENT_END_OF_WEEK_MS && utilization >= HIGH_UTILIZATION_THRESHOLD)) {
+        urgency = 'high';
+      } else if (leftMs <= PACING_END_OF_WEEK_MS && utilization >= MEDIUM_UTILIZATION_THRESHOLD) {
+        urgency = 'medium';
+      }
+    }
+    return {
+      mode: 'five_hour_ratio',
+      windowsPerWeek: round2(ratio),
+      ratioSource: estimate.source,
+      observedFiveHourBp: estimate.observedFiveHourBp,
+      plan: estimate.plan,
+      modelGroup: estimate.modelGroup,
+      usableWeeklyBp,
+      atRiskWeeklyBp,
+      remainingFiveHourWindows: round2(remainingWindows),
+      neededFiveHourWindows: round2(neededWindows),
+      urgency,
+    };
+  }
+
+  // Weekly-only plan (no 5-hour window reported): apply NO 5-hour ratio.
+  const remainingWeekShareBp = Math.max(0, Math.round(10_000 * (leftMs / AUTO_WEEK_MS)));
+  const atRiskWeeklyBp = leftMs <= PACING_END_OF_WEEK_MS ? Math.max(0, usableWeeklyBp - remainingWeekShareBp) : 0;
+  let urgency: AutoPacingUrgency = 'none';
+  if (usableWeeklyBp > 0 && usableWeeklyBp > remainingWeekShareBp) {
+    if (leftMs <= PACING_URGENT_END_OF_WEEK_MS) urgency = 'high';
+    else if (leftMs <= PACING_END_OF_WEEK_MS) urgency = 'medium';
+  }
+  return {
+    mode: 'weekly_only',
+    ratioSource: 'none',
+    usableWeeklyBp,
+    atRiskWeeklyBp,
+    urgency,
+  };
+}
+
+const defaultTracker = new QuotaPacingTracker();
+
+export function observeQuotaPacingSample(provider: string, quota: QuotaView, plan?: string, now = Date.now()): void {
+  defaultTracker.observe(provider, quota, plan, now);
+}
+
+export function peekQuotaPacingRatio(provider: string, plan?: string, modelGroup?: string, now = Date.now()): QuotaPacingRatioEstimate {
+  return defaultTracker.ratioFor(provider, plan, modelGroup, now);
+}
+
+/** For testing. */
+export function _resetQuotaPacingForTesting(): void {
+  defaultTracker.clear();
+}
