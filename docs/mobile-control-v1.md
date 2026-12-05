@@ -614,6 +614,8 @@ Errors:
 
 The same rules as `/content` apply: the pinned client certificate of a paired phone controller, a known agent that isn't disposed, the rich content setting, and authorization and the setting rechecked after the read. `Cache-Control` is `no-store`. Paths are never logged or sent to telemetry. Older desktops have no `chatLinks` capability and answer this route 404 `not_found`; fall back to `/content` there.
 
+A paired desktop uses `/stat`, `/content?path=` and this route for a remote chat's file chips, their previews and its file links (#4668): a file opens in a read-only preview read from the host. It has no Open in Files or Reveal there (both act on that desktop's own files), and a folder link shows nothing.
+
 ## Chat file candidates
 
 Capability `chatStat: {version:1, path:"/api/v1/mobile/agents/{agentId}/stat", maxPaths:200}` advertises

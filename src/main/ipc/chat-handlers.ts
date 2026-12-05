@@ -33,6 +33,10 @@ function remoteImageTarget(agentId: string): { machine: string; agentId: string 
 function localPathOnly(agentId: string): void {
   if (agentId.startsWith('remote||')) throw new Error('Files on another computer cannot be opened on this computer');
 }
+/** A remote chat's files are read on its host (#4668), through the phone routes; never on this computer. */
+async function remoteChatFiles() {
+  return (await import('../services/annex-client')).remoteChatFiles;
+}
 async function imageBytes(agentId: string, mediaRef: string) {
   const target = remoteImageTarget(agentId);
   return target ? (await import('../services/annex-client')).requestChatMedia(target.machine, target.agentId, mediaRef) : readMedia(agentId, mediaRef);
@@ -278,7 +282,12 @@ export function registerChatHandlers(): void {
     [stringArg(), arrayArg(stringArg({ maxLength: 1024 }), { maxLength: MAX_STAT_PATHS })],
     async (event, agentId, paths) => {
       assertRichMedia(event);
-      localPathOnly(agentId);
+      const remote = remoteImageTarget(agentId);
+      if (remote) {
+        const infos = await (await remoteChatFiles()).stat(remote.machine, remote.agentId, paths);
+        assertRichMedia(event);
+        return infos;
+      }
       return statChatPaths(agentId, paths);
     },
   ));
@@ -287,7 +296,12 @@ export function registerChatHandlers(): void {
     [stringArg(), stringArg({ maxLength: 1024 })],
     async (event, agentId, filePath) => {
       assertRichMedia(event);
-      localPathOnly(agentId);
+      const remote = remoteImageTarget(agentId);
+      if (remote) {
+        const preview = await (await remoteChatFiles()).preview(remote.machine, remote.agentId, filePath);
+        assertRichMedia(event);
+        return preview;
+      }
       return readChatFilePreview(agentId, filePath);
     },
   ));
@@ -306,6 +320,15 @@ export function registerChatHandlers(): void {
   handleRich(IPC.CHAT.FILE_ACTION, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 1024 }), stringArg()],
     async (event, agentId, filePath, action) => {
+      // A remote chat's link resolves on its host and shows in the preview read from there.
+      // Open and reveal act on this computer's Files view and file manager, so they stay local only.
+      const remote = remoteImageTarget(agentId);
+      if (remote && action === 'link') {
+        assertRichMedia(event);
+        const target = await (await remoteChatFiles()).link(remote.machine, remote.agentId, filePath);
+        assertRichMedia(event);
+        return target;
+      }
       localPathOnly(agentId);
       assertRichMedia(event);
       // A Markdown link the agent wrote (#3189): a file chat can show goes back to

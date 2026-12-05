@@ -37,6 +37,7 @@ import { isSoundPackImportAdmission, isSoundPackImportCapabilities, isSoundPackI
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
+import { previewRemoteChatFile, resolveRemoteChatLink, statRemoteChatPaths } from './annex-chat-files';
 import { readRemoteRunTranscript, readRemoteRunTranscriptFrom, readRemoteRunTranscriptInfo, readRemoteRunTranscriptPage } from './annex-run-transcript-client';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
@@ -3843,6 +3844,13 @@ export function requestChatMedia(machine: string, agentId: string, mediaRef: str
 export function requestChatImageUpload(machine: string, agentId: string, data: Uint8Array) {
   return uploadRemoteChatImage(requestSatelliteRaw, machine, agentId, data);
 }
+
+/** File chips, previews and links in a remote chat (#4668), from the host's /stat, /content and /link routes. */
+export const remoteChatFiles = {
+  stat: (machine: string, agentId: string, paths: string[]) => statRemoteChatPaths(requestSatelliteRaw, machine, agentId, paths),
+  preview: (machine: string, agentId: string, filePath: string) => previewRemoteChatFile(requestSatelliteRaw, machine, agentId, filePath),
+  link: (machine: string, agentId: string, href: string) => resolveRemoteChatLink(requestSatelliteRaw, machine, agentId, href),
+};
 
 /** A remote headless run's transcript (#4668), from the host's run records. */
 export const remoteRunTranscript = {

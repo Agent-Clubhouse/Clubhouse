@@ -6218,7 +6218,21 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
 /** Rich content stays behind the desktop setting (on unless saved off or unreadable) and pinned mobile mTLS.
  * Recheck authorization after filesystem IO; revocation may race a preview read.
  * `/content` reads a file or stored image; `/link` resolves a chat link (#3208). */
-function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, enabled: () => boolean) => Promise<unknown>) {
+/**
+ * Test seam, unpackaged builds only: rich content reads this host answered (200), per route,
+ * so a two-desktop E2E can show a controller's remote chat read its file here (#4668).
+ * Counts only; never paths or bytes. Read with `electronApp.evaluate`.
+ */
+export const MOBILE_RICH_READS_GLOBAL = '__clubhouseMobileRichReads';
+function countRichRead(route: 'stat' | 'content' | 'link', query: URLSearchParams): void {
+  if (app.isPackaged) return;
+  const global = globalThis as Record<string, unknown>;
+  const counts = (global[MOBILE_RICH_READS_GLOBAL] ??= { stat: 0, content: 0, media: 0, link: 0 }) as Record<string, number>;
+  // `/content` reads a file by path, or a stored image by mediaRef: counted apart.
+  counts[route === 'content' && query.has('mediaRef') ? 'media' : route]++;
+}
+
+function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, enabled: () => boolean) => Promise<unknown>, route: 'stat' | 'content' | 'link') {
   return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
     ctx.res.setHeader('Cache-Control', 'no-store');
     const principal = ctx.mobilePrincipal;
@@ -6242,6 +6256,7 @@ function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, 
       if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
       ctx.res.setHeader('Cache-Control', 'no-store');
       sendPrivateJson(ctx.res, 200, result, current);
+      countRichRead(route, query);
     } catch (err) {
       // telemetry-exempt: paths, bytes and credentials must never enter telemetry.
       if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
@@ -6290,9 +6305,9 @@ const handleRunTranscriptRoute = Object.assign(async (ctx: AnnexRouteContext, ma
   }
 }, { privateRead: true as const });
 
-const handleMobileStatRoute = mobileRichContentRoute(readMobileChatStat);
-const handleMobileContentRoute = mobileRichContentRoute(readMobileChatContent);
-const handleMobileLinkRoute = mobileRichContentRoute(readMobileChatLink);
+const handleMobileStatRoute = mobileRichContentRoute(readMobileChatStat, 'stat');
+const handleMobileContentRoute = mobileRichContentRoute(readMobileChatContent, 'content');
+const handleMobileLinkRoute = mobileRichContentRoute(readMobileChatLink, 'link');
 
 function receivedArtifactPreviewsEnabled(): boolean {
   const settings = annexSettings.getSettings();

@@ -2449,6 +2449,16 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(bearer.status).toBe(403);
   });
 
+  it('counts the rich reads this host answered, by route, for the two-desktop E2E (#4668)', async () => {
+    const reads = () => ({ stat: 0, content: 0, media: 0, link: 0, ...(globalThis as unknown as { __clubhouseMobileRichReads?: Record<string, number> }).__clubhouseMobileRichReads });
+    const before = reads();
+    expect((await send('GET', '/api/v1/mobile/agents/durable_chat/stat?path=README.md')).status).toBe(200);
+    expect(reads()).toEqual({ ...before, stat: before.stat + 1 });
+    // A refused read isn't counted.
+    expect((await send('GET', '/api/v1/mobile/agents/durable_unknown/stat?path=README.md')).status).toBe(404);
+    expect(reads()).toEqual({ ...before, stat: before.stat + 1 });
+  });
+
   it('never serves a run record that is a link, a hard link or not a file, from the real run records folder (#4668)', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'run-records-'));
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'run-outside-'));

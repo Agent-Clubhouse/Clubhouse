@@ -228,11 +228,26 @@ async function openChatLink(agentId: string, href: string): Promise<void> {
   }
 }
 
+/** A remote chat's file link: shown in the preview, read from the host. A folder, or one the host won't show, stays a link to nothing. */
+async function openRemoteChatLink(agentId: string, href: string): Promise<void> {
+  try {
+    const result = await window.clubhouse.chat.openLink(agentId, href);
+    if (result.kind !== 'file') return;
+    const location = wholeFilePath(href);
+    useFilePreviewStore.getState().open(result.path, location?.line, location?.col, agentId);
+  } catch {
+    // telemetry-exempt: never falls back to a local file with the same path.
+  }
+}
+
 /** Open a link: a local path in the app, the project's own issues in the Issues view when it's installed there, else the browser. */
 export function openLink(href: string, rich: (Pick<RichLinkContextValue, 'projectId' | 'repo'> & { agentId?: string; remote?: boolean }) | null, ambiguous = false): void {
   const local = !rich?.remote && !isRemoteAgentId(rich?.agentId || '') && !isRemoteProjectId(rich?.projectId || '');
   const linkPath = local && rich?.agentId ? chatLinkPath(href) : null;
   if (linkPath) { void openChatLink(rich!.agentId!, linkPath); return; }
+  // A remote agent's link to a file resolves on its host, and its preview is read there (#4668).
+  const remotePath = rich?.agentId && isRemoteAgentId(rich.agentId) ? chatLinkPath(href) : null;
+  if (remotePath) { void openRemoteChatLink(rich!.agentId!, remotePath); return; }
   if (local && openLocalFileLink(href)) return;
   if (!/^https?:\/\//i.test(href) && !href.startsWith('mailto:')) return;
   const ref = parseGithubUrl(href);

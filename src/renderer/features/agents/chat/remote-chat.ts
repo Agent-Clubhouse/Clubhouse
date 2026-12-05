@@ -1,8 +1,10 @@
 /**
  * A chat agent on another desktop (#2390). Its chat view reads and acts through
- * that desktop (stores/remoteChatBackend.ts); what only works on this machine
- * (file and media previews by path, attachments, past sessions, Changes review)
- * is left out while this context is set, rather than reading this machine's files.
+ * that desktop (stores/remoteChatBackend.ts). File chips, previews and file links
+ * are read on that desktop through the agent's namespaced id (#4668); what only
+ * works on this machine (Open in Files, Reveal, local attachments, past sessions,
+ * Changes review) is left out while this context is set, rather than reading this
+ * machine's files.
  */
 import { createContext, useContext } from 'react';
 
