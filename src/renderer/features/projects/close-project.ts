@@ -22,6 +22,11 @@ export async function requestCloseProject(projectId: string, onConfirmed?: () =>
   const { promise } = showConfirmDialog('Close this project? Project-specific settings may need to be reconfigured.');
   if (!(await promise)) return false;
   onConfirmed?.();
+  return unregisterProject(projectId);
+}
+
+/** Unregister without asking, for a caller that has already confirmed. A failure shows the Close error. */
+export async function unregisterProject(projectId: string): Promise<boolean> {
   try {
     await useProjectStore.getState().removeProject(projectId);
     return true;

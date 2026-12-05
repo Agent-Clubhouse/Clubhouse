@@ -71,7 +71,7 @@ describe('ProjectSettings', () => {
     vi.clearAllMocks();
     mockPickProjectImage.mockResolvedValue(null);
     mockSaveCroppedProjectIcon.mockResolvedValue(undefined);
-    window.clubhouse.project.resetProject = vi.fn().mockResolvedValue(undefined);
+    window.clubhouse.project.resetProject = vi.fn().mockResolvedValue(true);
   });
 
   describe('no project selected', () => {
