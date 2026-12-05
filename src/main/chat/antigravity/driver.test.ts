@@ -18,6 +18,7 @@ import { agyQuotaToUsageLimits, AntigravityChatStartError, createAntigravityAcpD
 import { ANTIGRAVITY_LOGIN_HINT, antigravityAcpArgs } from './launch';
 import type { AcpStdioMcpServer, AntigravityAcpMcp } from './mcp';
 import { parseAgyUsage } from '../../orchestrators/quota-probes';
+import type { ModelProbeContext } from '../../orchestrators/model-probes';
 
 const MODES: SessionModeState = {
   currentModeId: 'default',
@@ -390,7 +391,7 @@ describe('plan quota (#4705)', () => {
 
   it('reuses parsed agy quota buckets to emit session usage limits on open without spending tokens', async () => {
     const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
-    const readPlanQuota = vi.fn(async () => parseAgyUsage(agyUsageFixture(0.96, 0.98), Date.now()));
+    const readPlanQuota = vi.fn(async (_ctx: ModelProbeContext) => parseAgyUsage(agyUsageFixture(0.96, 0.98), Date.now()));
     const driver = createAntigravityAcpDriver({
       mcp: fakeMcp().mcp,
       logDir: '/logs',
