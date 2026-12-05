@@ -118,6 +118,13 @@ describe('remote parity inventory ratchet', () => {
     expect(routes.length).toBeGreaterThan(100);
     expect(problems(REMOTE_PARITY_INVENTORY)).toEqual([]);
   });
+  it('keeps reviewed app, project and Annex gaps specific rather than resetting them to generic debt', () => {
+    const prefixes = ['app:', 'project:', 'group-project:', 'annex:', 'annex-client:'];
+    for (const [channel, row] of Object.entries(REMOTE_PARITY_INVENTORY)) {
+      if (!prefixes.some(prefix => channel.startsWith(prefix))) continue;
+      expect(row.reason, channel).not.toBe('Existing channel awaiting area-specific parity review.');
+    }
+  });
   it('rejects missing/stale entries and nonexistent routes or commands', () => {
     const inventory = { ...REMOTE_PARITY_INVENTORY };
     delete inventory[IPC.AGENT.ANSWER_GRANT_REQUEST];
