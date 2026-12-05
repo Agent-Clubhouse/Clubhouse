@@ -12,6 +12,9 @@ export async function saveUpdateSettings(settings: UpdateSettings, precondition?
   else updater.stopPeriodicChecks();
 }
 
+/** The app's version format, as the updater parses it: 1.2.3, 1.2.3-beta.1 (any dot-separated prerelease) or legacy 1.2.3rc. */
+const APP_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*|rc)?$/;
+
 /** The fields a window may save. The updater owns lastCheck, lastCheckError and dismissedVersion. */
 export interface UpdatePreferencePatch { autoUpdate?: boolean; previewChannel?: boolean; lastSeenVersion?: string }
 
@@ -31,13 +34,15 @@ export async function saveUpdatePreferences(input: Record<string, unknown>): Pro
   if ('lastSeenVersion' in input) {
     const value = input.lastSeenVersion;
     // A version string only: a null from a stale copy must not clear the saved version.
-    if (typeof value !== 'string' || value.length === 0) throw new Error('lastSeenVersion must be a version string');
+    if (typeof value !== 'string' || !APP_VERSION.test(value)) throw new Error('lastSeenVersion must be a version string');
     patch.lastSeenVersion = value;
   }
   if (Object.keys(patch).length === 0) return;
-  const next = await updater.updateSettings((current) => ({ ...current, ...patch }));
+  // Read the previous value inside the serialized update, so only a real change starts or stops checks.
+  let previousAutoUpdate: boolean | undefined;
+  const next = await updater.updateSettings((current) => { previousAutoUpdate = current.autoUpdate; return { ...current, ...patch }; });
   settingsChanged('update');
-  if (patch.autoUpdate === undefined) return;
+  if (patch.autoUpdate === undefined || previousAutoUpdate === next.autoUpdate) return;
   if (next.autoUpdate) await updater.startPeriodicChecks();
   else updater.stopPeriodicChecks();
 }

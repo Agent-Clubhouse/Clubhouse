@@ -797,10 +797,13 @@ describe('app-handlers', () => {
     expect(result).toEqual({ autoUpdate: true });
   });
 
-  it('SAVE_UPDATE_SETTINGS starts periodic checks when autoUpdate enabled', async () => {
+  it('SAVE_UPDATE_SETTINGS starts periodic checks only when autoUpdate turns on', async () => {
     const handler = handleHandlers.get(IPC.APP.SAVE_UPDATE_SETTINGS)!;
+    await handler({}, { autoUpdate: true }); // Saved value is already true: no restart of startup checks.
+    expect(autoUpdateService.startPeriodicChecks).not.toHaveBeenCalled();
+    vi.mocked(autoUpdateService.updateSettings).mockImplementationOnce(async (change) => change({ autoUpdate: false } as never));
     await handler({}, { autoUpdate: true });
-    expect(autoUpdateService.startPeriodicChecks).toHaveBeenCalled();
+    expect(autoUpdateService.startPeriodicChecks).toHaveBeenCalledOnce();
   });
 
   it('SAVE_UPDATE_SETTINGS keeps a saved dismissedVersion when a window saves a stale copy (#4140)', async () => {

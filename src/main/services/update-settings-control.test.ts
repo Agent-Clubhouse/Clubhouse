@@ -43,9 +43,27 @@ describe('saveUpdatePreferences (#4140)', () => {
     expect(saved.lastSeenVersion).toBe('2.0.0');
     expect(updater.startPeriodicChecks).not.toHaveBeenCalled();
     expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
-    await expect(saveUpdatePreferences({ lastSeenVersion: null })).rejects.toThrow('lastSeenVersion must be a version string');
+    for (const bad of [null, '', ' ', ' 2.0.0', '2.0.0 ', 'not-a-version', '2.0', 'v2.0.0', 7]) {
+      await expect(saveUpdatePreferences({ lastSeenVersion: bad }), String(bad)).rejects.toThrow('lastSeenVersion must be a version string');
+    }
     await expect(saveUpdatePreferences({ autoUpdate: 'yes' })).rejects.toThrow('autoUpdate must be a boolean');
     expect(saved.lastSeenVersion).toBe('2.0.0');
+    for (const good of ['0.43.0-beta.10', '1.0.0', '0.34.0rc']) {
+      await saveUpdatePreferences({ lastSeenVersion: good });
+      expect(saved.lastSeenVersion).toBe(good);
+    }
+  });
+
+  it('starts or stops periodic checks only when autoUpdate actually changes', async () => {
+    await saveUpdatePreferences({ autoUpdate: true });
+    expect(updater.startPeriodicChecks).not.toHaveBeenCalled();
+    expect(updater.stopPeriodicChecks).not.toHaveBeenCalled();
+    await saveUpdatePreferences({ autoUpdate: false });
+    expect(updater.stopPeriodicChecks).toHaveBeenCalledOnce();
+    await saveUpdatePreferences({ autoUpdate: false });
+    expect(updater.stopPeriodicChecks).toHaveBeenCalledOnce();
+    await saveUpdatePreferences({ autoUpdate: true });
+    expect(updater.startPeriodicChecks).toHaveBeenCalledOnce();
   });
   it('writes nothing for a payload with no window-owned field', async () => {
     await saveUpdatePreferences({ dismissedVersion: null, lastCheck: null });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useUpdateStore, initUpdateListener, DISMISS_DURATION_MS } from './updateStore';
+import { useUpdateStore, initUpdateListener, DISMISS_DURATION_MS, _resetPreferenceSavesForTesting } from './updateStore';
 
 // Mock window.clubhouse API
 const mockGetUpdateSettings = vi.fn();
@@ -149,6 +149,8 @@ describe('updateStore', () => {
   describe('saveSettings', () => {
     const shown = { autoUpdate: true, previewChannel: false, lastCheck: null, lastCheckError: null, dismissedVersion: null, lastSeenVersion: '0.26.0' };
 
+    beforeEach(() => _resetPreferenceSavesForTesting());
+
     it('updates local state and sends only the changed preference (#4140)', async () => {
       useUpdateStore.setState({ settings: { ...shown } });
       mockSaveUpdateSettings.mockResolvedValue(undefined);
@@ -168,6 +170,33 @@ describe('updateStore', () => {
 
       expect(useUpdateStore.getState().settings.previewChannel).toBe(false);
       expect(useUpdateStore.getState().settings.autoUpdate).toBe(true);
+    });
+
+    it('keeps a later save when an earlier one fails: off, on, off with the first failing last (#4140)', async () => {
+      useUpdateStore.setState({ settings: { ...shown } });
+      const deferred: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+      mockSaveUpdateSettings.mockImplementation(() => new Promise<void>((resolve, reject) => { deferred.push({ resolve, reject }); }));
+      const save = (autoUpdate: boolean) => useUpdateStore.getState().saveSettings({ ...useUpdateStore.getState().settings, autoUpdate });
+
+      const a = save(false); const b = save(true); const c = save(false);
+      expect(useUpdateStore.getState().settings.autoUpdate).toBe(false);
+      deferred[1].resolve(); deferred[2].resolve(); await Promise.all([b, c]);
+      deferred[0].reject(new Error('disk full')); await a;
+
+      // A's value equals C's, but C is the latest save, so A doesn't put the switch back.
+      expect(useUpdateStore.getState().settings.autoUpdate).toBe(false);
+    });
+
+    it('puts a failed latest save back to the last value main saved, not to a pending one (#4140)', async () => {
+      useUpdateStore.setState({ settings: { ...shown } });
+      const deferred: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+      mockSaveUpdateSettings.mockImplementation(() => new Promise<void>((resolve, reject) => { deferred.push({ resolve, reject }); }));
+      const save = (autoUpdate: boolean) => useUpdateStore.getState().saveSettings({ ...useUpdateStore.getState().settings, autoUpdate });
+
+      const a = save(false); deferred[0].resolve(); await a;
+      const b = save(true); deferred[1].reject(new Error('disk full')); await b;
+
+      expect(useUpdateStore.getState().settings.autoUpdate).toBe(false);
     });
 
     it('sends nothing when no preference changed', async () => {
