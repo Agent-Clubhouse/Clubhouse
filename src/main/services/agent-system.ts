@@ -78,7 +78,7 @@ import { getAgentRuntime, isChatAgent } from './agent-runtime';
 import { announceChatStartFailure, cancelChatStart, tryStartChatAgent, type ChatRuntimeNotice, type ChatStartFacts, type ChatStartResult } from './agent-runtime/chat-spawn';
 import { clearStaleResume, isSessionNotFound, noteNextStartNotice, takeChatStartFailure, takeNextStartNotices, type StaleResumeReason } from './agent-runtime/stale-session';
 import { removedProfileStateDirs } from './provider-profiles-removed';
-import { noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest } from './agent-runtime/sleep-reason';
+import { noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './agent-runtime/sleep-reason';
 import { broadcastAgentExit, onAgentExit } from './agent-exit-broadcast';
 import { noteAgentStarting, noteAgentAwake, noteAgentWakeFailed } from './agent-display-state';
 import { sessionCaptureFor, trackSessionCapture, noteSessionCaptureFailure, noteSessionCaptureOutcome } from './session-capture-barrier';
@@ -173,6 +173,31 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   beforeCreate?: (runtime?: AgentRuntime) => void;
   /** Main-only scoped remote wake: authority for its first message, after creation. */
   beforeInput?: () => void;
+  /** Told where the start ended up and whether it resumed, once the runtime has started (#4619). */
+  onOutcome?: (outcome: SpawnOutcome) => void;
+}
+
+/** Why a start that asked to resume began a new session instead (#4619). */
+export type FreshStartReason = 'session_not_found' | 'session_quarantined' | 'session_in_removed_profile';
+
+/** Where a start ended up, for a caller (wake_agent) to report. */
+export interface SpawnOutcome {
+  /**
+   * `not_started`: spawnAgent returned without a running agent: its chat
+   * start failed with no terminal fallback (`failure` says why), or the start
+   * was cancelled by a stop or a newer start (#4619 review).
+   */
+  runtime: 'chat' | 'terminal' | 'headless' | 'not_started';
+  /** Whether it continued the saved session. */
+  resumed: boolean;
+  /** Set when a resume was asked for and a new session started instead. */
+  freshReason?: FreshStartReason;
+  /** Set when the agent's runtime is chat but it opened in the terminal: why. */
+  terminalFallback?: string;
+  /** With `not_started`: why. */
+  notStarted?: 'start_failed' | 'cancelled';
+  /** With `start_failed`: the reason the agent shows, in the user's words. */
+  failure?: string;
 }
 
 export function isHeadlessAgent(agentId: string): boolean {
@@ -441,6 +466,20 @@ function assertDispatcherCanStart({ kind, projectPath }: SpawnAgentParams): void
 async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, quickRun?: QuickAgentRun): Promise<void> {
   let recoveryAttempt: string | undefined;
   let params = inParams;
+  // Why a requested resume became a new session, for the caller (#4619).
+  let freshReason: FreshStartReason | undefined;
+  const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: { resumed?: boolean; terminalFallback?: string; notStarted?: SpawnOutcome['notStarted']; failure?: string } = {}) => {
+    try {
+      inParams.onOutcome?.({
+        runtime,
+        resumed: runtime === 'not_started' ? false : extra.resumed ?? !!params.resume,
+        ...(freshReason && { freshReason }),
+        ...(extra.terminalFallback && { terminalFallback: extra.terminalFallback }),
+        ...(extra.notStarted && { notStarted: extra.notStarted }),
+        ...(extra.failure && { failure: extra.failure }),
+      });
+    } catch { /* telemetry-exempt: a report callback never affects the started runtime. */ }
+  };
   assertDispatcherCanStart(params);
   // An agent still being created has no worktree yet, and a failed one never
   // will (#2226): refuse before anything touches its folder.
@@ -752,6 +791,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       // Said in the new session's chat, or by the terminal's start below.
       noteNextStartNotice(params.agentId, { level: 'warn', code: 'resume_blocked', message: RESUME_BLOCKED_NOTICE });
       params = { ...params, resume: false, sessionId: undefined };
+      freshReason = 'session_quarantined';
     }
     // A saved id the CLI's own store doesn't have (Codex agents saved made-up
     // ids before #2113, #2132), or another CLI's session (#2593; Claude Code has
@@ -774,6 +814,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         });
         recordResumeOutcome(provider.id, params.agentId, 'fresh_not_found');
         params = { ...params, resume: false, sessionId: undefined };
+        freshReason = 'session_in_removed_profile';
       } else if (exists === false) {
         appLog('core:agent', 'warn', 'Saved session is gone from the CLI store; starting fresh', {
           meta: { agentId: params.agentId, sessionId: params.sessionId },
@@ -781,6 +822,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         await clearResume(params.projectPath, provider.id, params.agentId, params.sessionId, 'store_missing');
         recordResumeOutcome(provider.id, params.agentId, 'fresh_not_found');
         params = { ...params, resume: false, sessionId: undefined };
+        freshReason = 'session_not_found';
       }
     }
 
@@ -872,6 +914,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       if (params.kind === 'durable' && params.resume && params.sessionId && isSessionNotFound(chatFailure)) {
         await clearResume(params.projectPath, provider.id, params.agentId, params.sessionId, 'chat_not_found');
         params = { ...params, resume: false, sessionId: undefined };
+        freshReason = 'session_not_found';
         assertLaunchesOpen();
         assertDispatcherCanStart(params);
         chatStart = await startChat(params);
@@ -880,20 +923,30 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     }
     // Killed, or replaced by a newer start for this agent: that one owns the
     // agent now, so this spawn opens nothing (in particular no terminal).
-    if (chatStart === 'cancelled') return;
+    if (chatStart === 'cancelled') {
+      reportOutcome('not_started', { notStarted: 'cancelled' });
+      return;
+    }
     if (chatStart === 'failed') {
       // No terminal (#3785): the agent shows why chat didn't start, its
       // composer keeps what was typed, and the person picks Retry or the terminal.
       untrackAgent(params.agentId);
       broadcastAgentExit(params.agentId, 1);
       announceChatStartFailure(params.agentId, chatFacts, params);
+      reportOutcome('not_started', { notStarted: 'start_failed', failure: chatFacts.failure ?? "Chat didn't start." });
       return;
     }
     if (chatStart === 'chat') {
       facts.runtime = 'chat';
       announceAwake(params.agentId);
+      // A driver that opened a new session although a resume was asked for didn't resume.
+      reportOutcome('chat', { resumed: !!params.resume && chatFacts.resumeHonored !== false });
       return;
     }
+    // Its runtime is chat, but chat didn't take it: say why with the terminal start (#4619).
+    const terminalFallback = params.kind === 'durable' && resolveRuntimeMode(provider.id, durableConfig?.runtimeMode).mode === 'chat'
+      ? chatFacts.terminalReason ?? chatFacts.reason ?? 'chat did not start'
+      : undefined;
 
     recoveryAttempt = getProviderRecovery(params.agentId)?.attemptId;
 
@@ -1011,6 +1064,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         )));
         facts.noPid = !headlessManager.hasPid(params.agentId);
         announceAwake(params.agentId);
+        reportOutcome('headless');
         return;
       }
     }
@@ -1043,6 +1097,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     await spawnPtyAgent(params, provider, allowedTools, commandPrefix, wrapperConfig, resolvedMcpIds, resolvedMcpConfigs, facts, quickManaged,
       quickRun ? (identity) => observeQuickRuntime(() => !!identity && ptyManager.processIdentity(params.agentId) === identity) : undefined, recoveryAttempt);
     announceAwake(params.agentId);
+    reportOutcome('terminal', { ...(terminalFallback && { terminalFallback }) });
   } catch (err) {
     if (recoveryAttempt && agentRegistry.get(params.agentId) === spawnRegistration) noteProviderRecovery(params.agentId, recoveryAttempt, ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_failed');
     if (!params.beforeCreate || (agentRegistry.get(params.agentId) === spawnRegistration
@@ -1173,6 +1228,9 @@ async function spawnPtyAgent(
 
   // Run hook server setup, MCP bridge setup, and command building in parallel.
   let mcpPort = 0;
+  // Whether this run was given the Clubhouse MCP: a CLI that was, and never
+  // connected before exiting with an error, never started (#4619).
+  let bridgeOffered = false;
   let hookArgs: string[] = [];
   const [, , spawnCmd] = await tel.step('clubhouse.agent.prepare_pty', () => Promise.all([
     waitHookServerReady().then((port) => tel.step('clubhouse.hooks.configure', async () => {
@@ -1191,6 +1249,7 @@ async function spawnPtyAgent(
     waitMcpBridgeReady().then((port) => tel.step('clubhouse.mcp.inject', async () => {
       mcpPort = port;
       if (injectMcpFile) await injectClubhouseMcp(params.cwd, params.agentId, port, provider.conventions);
+      bridgeOffered = port > 0;
     })).catch((err) => {
       // Antigravity refused its config (#3793): launching would run an unintended MCP setup.
       if (err instanceof AntigravityMcpConfigError) throw err;
@@ -1319,7 +1378,13 @@ async function spawnPtyAgent(
   noteSpawnKind(params.agentId, params.kind);
   const spawnedAt = Date.now();
   let createdIdentity: string | undefined;
+  // This run's CLI reached Clubhouse (its MCP handshake with this run's nonce).
+  let connected = false;
+  const stopWatchingConnect = params.kind === 'durable' && bridgeOffered
+    ? onAgentMcpConnected((id) => { if (id === params.agentId && agentRegistry.get(id)?.nonce === nonce) connected = true; })
+    : undefined;
   const spawnArgs: Parameters<typeof ptyManager.spawn> = [params.agentId, params.cwd, binary, args, spawnEnv, (exitAgentId, exitCode, buffer, killed, replaced) => outsideRemoteManagementCall(() => {
+    stopWatchingConnect?.();
     reportRecovery('terminal_closed');
     // Replaced by a second start (#4354): the registration, bindings, config
     // files, kill request and sleep state under this id are that start's now.
@@ -1335,7 +1400,12 @@ async function spawnPtyAgent(
     const kill = replaced ? undefined : takeKillRequest(exitAgentId);
     if (params.kind === 'durable') {
       // A kill nobody asked for through killAgent is Clubhouse's own (quitting): no reason to show.
-      if (!replaced && (kill || !killed)) trackSessionCapture(exitAgentId, recordSleep(params.projectPath, exitAgentId, sleepInfoForExit(kill, exitCode)));
+      // A CLI that quit before it ever started is a failed start, not a sleep (#4619).
+      const startFailure = kill ? undefined : terminalStartFailure({ provider: provider.id, exitCode, killed: killed === true, connected, bridgeOffered, buffer });
+      if (startFailure) {
+        appLog('core:agent', 'warn', 'The CLI exited before it started', { meta: { agentId: exitAgentId, exitCode, startFailure, runMs: Date.now() - spawnedAt } });
+      }
+      if (!replaced && (kill || !killed)) trackSessionCapture(exitAgentId, recordSleep(params.projectPath, exitAgentId, sleepInfoForExit(kill, exitCode, undefined, startFailure)));
       const capture = captureSessionOnExit(params, provider, exitAgentId, {
         exitCode, buffer, killed: killed === true, runMs: Date.now() - spawnedAt, assignedId: spawnCmd.sessionId,
       });
@@ -1378,6 +1448,8 @@ async function spawnPtyAgent(
   } catch (err) {
     reportRecovery('terminal_failed');
     for (const context of federation) context?.refused();
+    // No process, so no exit will stop the watch.
+    if (!createdIdentity && !ptyManager.isRunning(params.agentId)) stopWatchingConnect?.();
     if (!createdIdentity) await rollbackAssignment?.();
     // Refused before a process existed (the Dispatcher turned off, #3110): no exit will restore the files injected above.
     if (!createdIdentity && !isAgentRunning(params.agentId)) void configPipeline.restoreForAgent(params.agentId);

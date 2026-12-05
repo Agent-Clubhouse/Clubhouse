@@ -8,10 +8,41 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 const mockBroadcast = vi.fn();
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...a: unknown[]) => mockBroadcast(...a) }));
 
-import { chatSleepInfo, noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest } from './sleep-reason';
+import { chatSleepInfo, noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './sleep-reason';
 import { IPC } from '../../../shared/ipc-channels';
 
 const AT = new Date('2026-10-18T03:01:06.000Z');
+
+describe('terminal start failures (#4619)', () => {
+  const base = { provider: 'claude-code', exitCode: 1, killed: false, connected: false, bridgeOffered: true };
+  it('a CLI that exited with an error before it reached Clubhouse never started', () => {
+    expect(terminalStartFailure({ ...base, buffer: 'Error: something went wrong' })).toBe('exited_before_ready');
+  });
+  it('names its own folder trust question when that was its last screen', () => {
+    expect(terminalStartFailure({ ...base, buffer: '\x1b[1mDo you trust the files in this folder?\x1b[0m\n> 1. Yes\n  2. No' })).toBe('trust_prompt');
+    expect(terminalStartFailure({ ...base, buffer: 'Is this a project you created or one you trust?' })).toBe('trust_prompt');
+  });
+  it.each([
+    ['a clean exit', { exitCode: 0 }],
+    ['a stop', { killed: true }],
+    ['a CLI that connected', { connected: true }],
+    ['a run without the Clubhouse MCP, which has nothing to connect to', { bridgeOffered: false }],
+  ])('is not a start failure: %s', (_label, over) => {
+    expect(terminalStartFailure({ ...base, buffer: 'trust this folder', ...over })).toBeUndefined();
+  });
+  it.each(['codex-cli', 'copilot-cli'])('says nothing for %s, which may connect after real work', (provider) => {
+    expect(terminalStartFailure({ ...base, provider, buffer: 'did a lot of work\nError: exit' })).toBeUndefined();
+    expect(terminalStartFailure({ ...base, provider, buffer: 'Do you trust the files in this folder?' })).toBeUndefined();
+  });
+  it('a trust phrase earlier in the output, not on the last screen, is no trust question', () => {
+    const earlier = 'Do you trust the files in this folder?\n' + Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') + '\nError: something else';
+    expect(terminalStartFailure({ ...base, buffer: earlier })).toBe('exited_before_ready');
+  });
+  it('is carried on the crashed reason, and never on a stop', () => {
+    expect(sleepInfoForExit(undefined, 1, AT, 'trust_prompt')).toEqual({ reason: 'crashed', at: AT.toISOString(), exitCode: 1, startFailure: 'trust_prompt' });
+    expect(sleepInfoForExit({ trigger: 'user' }, 1, AT, 'trust_prompt')).toEqual({ reason: 'user', at: AT.toISOString() });
+  });
+});
 
 describe('sleep reasons (#2104)', () => {
   beforeEach(() => { vi.clearAllMocks(); takeKillRequest('a1'); });

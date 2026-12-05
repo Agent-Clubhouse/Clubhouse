@@ -2392,6 +2392,132 @@ describe('agent-system', () => {
     /** Let the exit handler's config writes finish. */
     const settle = () => vi.waitFor(() => expect(mockAppLog).toHaveBeenCalledWith('core:agent', expect.any(String), expect.stringMatching(/Captured|Cleared|No session ID|Resume failed/), expect.anything()));
 
+    describe('a CLI that exits before it starts (#4619)', () => {
+      const lastSleeps = () => (mockUpdateDurableConfig.mock.calls as unknown[][])
+        .map((c) => (c[2] as { lastSleep?: unknown }).lastSleep).filter(Boolean);
+      /** The Clubhouse MCP bridge is up for the next start (its mock is typed to reject). */
+      const bridgeReady = () => (mockMcpWaitReady as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(23456);
+      beforeEach(() => { mockUpdateDurableConfig.mockClear(); });
+
+      it('is a start failure that names its trust question, which Clubhouse never answers', async () => {
+        bridgeReady();
+        const { onExit } = await wake('claude-code');
+        onExit('agent-1', 1, 'Quick safety check: Is this a project you created or one you trust?\r\n> 1. Yes, I trust this folder\r\n  2. No, exit\r\n');
+        await vi.waitFor(() => expect(lastSleeps()).toEqual([expect.objectContaining({ reason: 'crashed', exitCode: 1, startFailure: 'trust_prompt' })]));
+        // Nothing was typed into the CLI on the person's behalf.
+        expect(mockAppLog).toHaveBeenCalledWith('core:agent', 'warn', 'The CLI exited before it started', expect.objectContaining({ meta: expect.objectContaining({ startFailure: 'trust_prompt' }) }));
+      });
+
+      it('is an ordinary crash once the CLI reached Clubhouse', async () => {
+        bridgeReady();
+        const { onExit } = await wake('claude-code');
+        const { emitAgentMcpConnected } = await import('./clubhouse-mcp/connection-events');
+        emitAgentMcpConnected('agent-1');
+        onExit('agent-1', 1, 'Error: tool failed');
+        await vi.waitFor(() => expect(lastSleeps()).toHaveLength(1));
+        expect(lastSleeps()[0]).toEqual(expect.objectContaining({ reason: 'crashed', exitCode: 1 }));
+        expect(lastSleeps()[0]).not.toHaveProperty('startFailure');
+      });
+
+      it('is not judged for a CLI that may connect later (Codex)', async () => {
+        sessionCapable(mockCodexProvider);
+        bridgeReady();
+        const { onExit } = await wake('codex-cli');
+        onExit('agent-1', 1, 'worked for a while\r\nError: stream closed\r\n');
+        await vi.waitFor(() => expect(lastSleeps()).toHaveLength(1));
+        expect(lastSleeps()[0]).toEqual(expect.objectContaining({ reason: 'crashed', exitCode: 1 }));
+        expect(lastSleeps()[0]).not.toHaveProperty('startFailure');
+      });
+
+      it('is not judged without the Clubhouse MCP, which it could never reach', async () => {
+        const { onExit } = await wake('claude-code');
+        onExit('agent-1', 1, 'Do you trust the files in this folder?');
+        await vi.waitFor(() => expect(lastSleeps()).toHaveLength(1));
+        expect(lastSleeps()[0]).not.toHaveProperty('startFailure');
+      });
+    });
+
+    describe('where the start ended up (#4619)', () => {
+      it('a chat resume of a session that is gone reports a new chat session and why', async () => {
+        const { noteChatStartFailure } = await import('./agent-runtime/stale-session');
+        const realStart = mockTryStartChatAgent.getMockImplementation()!;
+        mockTryStartChatAgent.mockImplementationOnce(async (params: { agentId: string }) => {
+          noteChatStartFailure(params.agentId, `No conversation found with session ID: ${DEAD}`);
+          return 'terminal';
+        }).mockImplementationOnce(async () => 'chat');
+        const outcomes: unknown[] = [];
+        try {
+          mockPtySpawn.mockClear();
+          await spawnAgent({
+            agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable',
+            orchestrator: 'claude-code', resume: true, sessionId: DEAD, onOutcome: (o) => outcomes.push(o),
+          });
+          expect(mockPtySpawn).not.toHaveBeenCalled();
+          expect(outcomes).toEqual([{ runtime: 'chat', resumed: false, freshReason: 'session_not_found' }]);
+        } finally {
+          mockTryStartChatAgent.mockImplementation(realStart);
+        }
+      });
+
+      it('a chat agent that lands in the terminal says so and why', async () => {
+        mockGetDurableConfig.mockImplementation(async () => ({ id: 'agent-1', ...config }));
+        const features = await import('./experimental-settings');
+        const enabled = vi.spyOn(features, 'isGraduatedFeatureOn').mockReturnValue(true);
+        const realStart = mockTryStartChatAgent.getMockImplementation()!;
+        mockTryStartChatAgent.mockImplementationOnce(async (...args: unknown[]) => {
+          (args[5] as { terminalReason?: string }).terminalReason = 'Claude Code requires sign-in';
+          return 'terminal';
+        });
+        const outcomes: unknown[] = [];
+        try {
+          const { resolveRuntimeMode } = await import('./chat-runtime-settings');
+          expect(resolveRuntimeMode('claude-code', undefined).mode).toBe('chat');
+          await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: 'claude-code', onOutcome: (o) => outcomes.push(o) });
+          expect(outcomes).toEqual([{ runtime: 'terminal', resumed: false, terminalFallback: 'Claude Code requires sign-in' }]);
+        } finally {
+          mockTryStartChatAgent.mockImplementation(realStart);
+          enabled.mockRestore();
+        }
+      });
+
+      it('a chat start that failed with no terminal reports not_started and why', async () => {
+        const realStart = mockTryStartChatAgent.getMockImplementation()!;
+        mockTryStartChatAgent.mockImplementationOnce(async (...args: unknown[]) => {
+          (args[5] as { failure?: string }).failure = "Antigravity chat didn't start: the bridge never authenticated";
+          return 'failed';
+        });
+        const outcomes: unknown[] = [];
+        try {
+          mockPtySpawn.mockClear();
+          await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: 'claude-code', onOutcome: (o) => outcomes.push(o) });
+          expect(mockPtySpawn).not.toHaveBeenCalled();
+          expect(outcomes).toEqual([{ runtime: 'not_started', resumed: false, notStarted: 'start_failed', failure: "Antigravity chat didn't start: the bridge never authenticated" }]);
+        } finally {
+          mockTryStartChatAgent.mockImplementation(realStart);
+        }
+      });
+
+      it('a cancelled start reports not_started', async () => {
+        const realStart = mockTryStartChatAgent.getMockImplementation()!;
+        mockTryStartChatAgent.mockImplementationOnce(async () => 'cancelled');
+        const outcomes: unknown[] = [];
+        try {
+          mockPtySpawn.mockClear();
+          await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: 'claude-code', onOutcome: (o) => outcomes.push(o) });
+          expect(mockPtySpawn).not.toHaveBeenCalled();
+          expect(outcomes).toEqual([{ runtime: 'not_started', resumed: false, notStarted: 'cancelled' }]);
+        } finally {
+          mockTryStartChatAgent.mockImplementation(realStart);
+        }
+      });
+
+      it('a terminal agent reports no fallback', async () => {
+        const outcomes: unknown[] = [];
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: 'claude-code', resume: false, onOutcome: (o) => outcomes.push(o) });
+        expect(outcomes).toEqual([{ runtime: 'terminal', resumed: false }]);
+      });
+    });
+
     for (const { id, provider, notFound } of providers) {
       describe(id, () => {
         beforeEach(() => sessionCapable(provider));
