@@ -1,4 +1,4 @@
-/** Portable fixtures report synthetic high-bit identities and equal lengths/times. */
+/** Portable fixtures model the NTFS Number precision case with synthetic ids and equal lengths/times. */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
