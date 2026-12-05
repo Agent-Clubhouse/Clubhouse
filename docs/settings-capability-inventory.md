@@ -173,3 +173,26 @@ renders (`HtmlPreviewPermissions`, pinned under `surfaceSources`).
 
 `remote-editor-preferences-source.ts`, `html-preview-permissions.ts` and
 `html-preview-handlers.ts` are pinned. This review adds no new capability.
+
+### Keyboard shortcuts (`app.keyboard-shortcuts`)
+
+This review lists every component in `KeyboardShortcutsSettingsView.tsx`.
+
+- Clipboard compatibility is saved in `clipboard-settings.json`
+  (`clipboardCompat`) through the generic settings bridge. It defaults to on
+  for Windows and off elsewhere, and a saved value is kept on every platform.
+  Paired hosts can already read it through the private
+  `/api/v1/app/other-preferences` route. Nothing remote can change it, and no
+  MCP tool reads or writes it.
+- App shortcut bindings live only in the renderer's `localStorage`. The new
+  layout keeps its own set in `clubhouse_chrome_v2`, seeded once from the
+  classic set, which it never deletes. Plugin shortcut bindings live in
+  `clubhouse_plugin_shortcut_overrides`. No main-process store, remote client
+  or agent can read any of them.
+- Reset to default removes one override. Reset all to defaults clears only
+  the active layout's app overrides. Plugin overrides and the other layout's
+  set are kept.
+
+`keyboardShortcutsStore.ts`, `plugin-hotkeys.ts` and
+`remote-clipboard-security-preferences-source.ts` are pinned. This review adds
+no new capability.
