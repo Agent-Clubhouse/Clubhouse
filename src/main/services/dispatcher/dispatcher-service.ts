@@ -119,6 +119,8 @@ export { DISPATCHER_INTERNAL_TOOLS };
 let config: DurableAgentConfig | null = null;
 /** The chat's config as last read from disk; null before it was first created. */
 let chatConfig: DurableAgentConfig | null = null;
+/** Monotonic ordering for watcher-driven refreshes, including those already awaiting reads. */
+let refreshRevision = 0;
 
 /**
  * The name the user gave it (#3053), cleaned, or the working name: what its
@@ -1011,10 +1013,12 @@ async function reconcile(): Promise<void> {
  * shares from the changed one onto the other, and rewrite an instructions file
  * whose CLI changed.
  */
-async function refreshAfterChange(changedDir: string): Promise<void> {
+async function refreshAfterChange(changedDir: string, expectedRevision?: number): Promise<void> {
   const chatDir = getDispatcherChatPath();
   let coordinator = await readConfig();
   let chat = await readConfig(chatDir);
+  // A newer queued callback will re-read both records and own the mirror direction.
+  if (expectedRevision !== undefined && expectedRevision !== refreshRevision) return;
   if (coordinator && chat && isDispatcherEnabled()) {
     if (isDispatcherChatPath(changedDir)) coordinator = await mirror(chat, coordinator, getDispatcherPath());
     else chat = await mirror(coordinator, chat, chatDir);
@@ -1035,7 +1039,8 @@ function watchChanges(): void {
     if (!isDispatcherCoordinatorPath(projectPath) && !isDispatcherChatPath(projectPath)) return;
     // A CLI change gets the new provider's instructions file.
     const queuedIn = generation;
-    void enqueue(() => (queuedIn === generation ? refreshAfterChange(projectPath) : Promise.resolve())).catch((err) => {
+    const revision = ++refreshRevision;
+    void enqueue(() => (queuedIn === generation ? refreshAfterChange(projectPath, revision) : Promise.resolve())).catch((err) => {
       appLog(NS, 'warn', 'Dispatcher config refresh failed', {
         meta: { error: err instanceof Error ? err.message : String(err) },
       });

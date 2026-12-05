@@ -1723,3 +1723,52 @@ describe('chosenModelUpdates (#3191)', () => {
     expect(svc.chosenModelUpdates(record, { provider: 'claude-code', model: 'opus', effort: 'low', contextWindow: null }, undefined)).toEqual({ effort: 'low' });
   });
 });
+
+
+describe('queued identity refreshes', () => {
+  async function deferRefresh() {
+    await svc.initDispatcher(); await settle();
+    vi.mocked(agentConfig.updateDurable).mockClear();
+    const original = vi.mocked(agentConfig.getDurableConfig).getMockImplementation()!;
+    let entered!: () => void, release!: () => void, held = false;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const fresh: Array<{ dir: string; color: string; name: string }> = [];
+    vi.mocked(agentConfig.getDurableConfig).mockImplementation(async (dir, id) => {
+      const row = h.agents.get(dir)?.find(agent => agent.id === id), snapshot = row ? structuredClone(row) : null;
+      if (!held) { held = true; entered(); await pending; }
+      else if (snapshot) fresh.push({ dir, color: snapshot.color, name: snapshot.name });
+      return snapshot;
+    });
+    return { reading, release, fresh, restore: () => vi.mocked(agentConfig.getDurableConfig).mockImplementation(original) };
+  }
+
+  it.each(['source', 'chat'] as const)('the newer %s callback reads fresh state after an older callback is discarded', async newer => {
+    const gate = await deferRefresh(), newerDir = newer === 'source' ? dispatcherDir() : chatDir(), olderDir = newer === 'source' ? chatDir() : dispatcherDir();
+    try {
+      h.agents.get(olderDir)![0].color = 'older'; notify(olderDir);
+      await gate.reading;
+      Object.assign(h.agents.get(newerDir)![0], { color: 'newest', name: 'Latest identity' }); notify(newerDir);
+      gate.release(); await settle();
+      for (const dir of [dispatcherDir(), chatDir()]) expect(h.agents.get(dir)![0]).toMatchObject({ color: 'newest', name: 'Latest identity' });
+      expect(gate.fresh.some(row => row.dir === newerDir && row.color === 'newest' && row.name === 'Latest identity')).toBe(true);
+      expect(vi.mocked(agentConfig.updateDurable).mock.calls.some(call => call[2].color === 'older')).toBe(false);
+    } finally { gate.release(); await settle(); gate.restore(); }
+  });
+
+  it.each(['source', 'chat'] as const)('a burst ending at %s reconciles its last change without starvation', async last => {
+    const gate = await deferRefresh();
+    try {
+      notify(chatDir()); await gate.reading;
+      for (let index = 0; index < 8; index++) {
+        const dir = (index % 2 === 0) === (last === 'source') ? chatDir() : dispatcherDir();
+        Object.assign(h.agents.get(dir)![0], { color: `burst-${index}`, name: `Identity ${index}` }); notify(dir);
+      }
+      gate.release(); await settle();
+      for (const dir of [dispatcherDir(), chatDir()]) expect(h.agents.get(dir)![0]).toMatchObject({ color: 'burst-7', name: 'Identity 7' });
+      const lastDir = last === 'source' ? dispatcherDir() : chatDir();
+      expect(gate.fresh.some(row => row.dir === lastDir && row.color === 'burst-7' && row.name === 'Identity 7')).toBe(true);
+      expect(vi.mocked(agentConfig.updateDurable).mock.calls.every(call => call[2].color === undefined || call[2].color === 'burst-7')).toBe(true);
+    } finally { gate.release(); await settle(); gate.restore(); }
+  });
+});
