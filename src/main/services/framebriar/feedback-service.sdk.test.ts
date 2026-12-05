@@ -2208,4 +2208,160 @@ describe('the report field with the real SDK', () => {
       await expect(after.service.connect(FIRST_INVITE)).resolves.toMatchObject({ connected: false, status: { state: 'access-required', notice: 'access-required', enrolled } });
     });
   });
+
+  describe('v0.10.0 heldUnreadable, transient binding recovery, offline recheck, and upgrade preservation', () => {
+    it('distinguishes unreadable metadata from earlier-enrollment held reports via heldUnreadable and heldUnreadableBytes', async () => {
+      const h = harness();
+      await h.service.connect(FIRST_INVITE);
+      await h.send((await h.capture()).draftId);
+      h.access.redeem = () => json(h.grant(SECOND_TOKEN, 's'));
+      await h.service.disconnect();
+      await h.service.connect(SECOND_INVITE);
+      const firstOnly = await h.settled(1);
+      expect(firstOnly).toMatchObject({ heldForEnrollment: 1, heldBytes: PNG.length, heldUnreadable: 0, heldUnreadableBytes: 0 });
+
+      const current = await h.send((await h.capture()).draftId) as { id: string };
+      writeFileSync(join(h.fb().outbox.dir, 'reports', current.id, 'state.json'), '{not json');
+      await h.fb().outbox.resume();
+      const mixed = await h.settled(2);
+      expect(mixed).toMatchObject({
+        heldForEnrollment: 2,
+        heldBytes: PNG.length * 2,
+        heldUnreadable: 1,
+        heldUnreadableBytes: PNG.length,
+      });
+    });
+
+    it('keeps a transient unreadable binding.json unfenced, refuses a stale Clear token on recovery, and auto-delivers', async () => {
+      const h = harness({ online: false });
+      await h.service.connect(FIRST_INVITE);
+      const saved = await h.send((await h.capture()).draftId) as { id: string };
+      const bindingPath = join(h.fb().outbox.dir, 'reports', saved.id, 'binding.json');
+      const statePath = join(h.fb().outbox.dir, 'reports', saved.id, 'state.json');
+      const originalBinding = readFileSync(bindingPath, 'utf-8');
+
+      writeFileSync(bindingPath, '{not json');
+      await h.fb().outbox.resume();
+      const heldView = await h.settled(1);
+      expect(heldView).toMatchObject({ heldForEnrollment: 1, heldUnreadable: 1, heldUnreadableBytes: PNG.length });
+      // Transient unreadable binding.json must not write a permanent held fence to state.json.
+      expect(existsSync(statePath)).toBe(false);
+      const staleClearToken = heldView.clearToken as string;
+
+      // Readability recovers: stale Clear token is refused and the report auto-delivers once online.
+      writeFileSync(bindingPath, originalBinding);
+      await expect(h.service.clearHeldReports(staleClearToken)).resolves.toMatchObject({
+        cleared: 0,
+        remaining: 0,
+        code: 'stale-release',
+      });
+      h.state.online = true;
+      await h.fb().outbox.resume();
+      await h.fb().outbox.flush();
+      await vi.waitFor(() => expect(h.reports.map((report) => report.body.id)).toEqual([saved.id]), { timeout: 10_000 });
+      expect(h.service.status().outbox).toMatchObject({ pending: 0, heldForEnrollment: 0, heldUnreadable: 0, heldUnreadableBytes: 0 });
+    }, 30_000);
+
+    it('rechecks online state across async awaits before sending unsent reports, then delivers when online', async () => {
+      const h = harness({ online: false });
+      await h.service.connect(FIRST_INVITE);
+      const saved = await h.send((await h.capture()).draftId) as { id: string };
+      const dir = h.fb().outbox.dir;
+      const { enrollmentRef } = await h.fb().access.enrollmentState();
+      await h.service.shutdown();
+
+      let online = true;
+      let flipOfflineOnStateRead = true;
+      const receipts: string[] = [];
+      const delivered: string[] = [];
+      const outbox = createOutbox({
+        dir,
+        appId: 'clubhouse',
+        endpoint: 'https://framebriar.test/api',
+        isOnline: () => online,
+        onReceipt: (r: { id: string }) => { receipts.push(r.id); },
+        access: {
+          gameId: 'clubhouse',
+          enrollmentState: async () => {
+            if (flipOfflineOnStateRead) {
+              flipOfflineOnStateRead = false;
+              online = false;
+            }
+            return { enrollmentRef, active: true };
+          },
+          getTokenFor: async () => FIRST_TOKEN,
+        },
+        fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body));
+          delivered.push(body.id);
+          return json({ id: body.id, status: 'ready', gameId: 'clubhouse' });
+        }) as never,
+      });
+      cleanups.push(async () => outbox.dispose());
+
+      await outbox.start();
+      await outbox.flush();
+      // Flipped offline during enrollmentState() await: zero unsent POSTs should leave.
+      expect(delivered).toEqual([]);
+
+      online = true;
+      await outbox.resume();
+      await outbox.flush();
+      await vi.waitFor(() => expect(receipts).toEqual([saved.id]), { timeout: 10_000 });
+      expect(delivered).toEqual([saved.id]);
+    }, 30_000);
+
+    it('preserves saved enrollment and queue across upgrade, reconnects silently, delivers offline report, and refuses stale Clear token', async () => {
+      // Simulate state written prior to upgrade: 1 earlier-enrollment held report, 1 unreadable-state report, 1 queued current-enrollment report.
+      const before = harness({ online: false });
+      await before.service.connect(FIRST_INVITE);
+      const earlierHeld = await before.send((await before.capture()).draftId) as { id: string };
+      before.access.redeem = () => json(before.grant(SECOND_TOKEN, 's'));
+      await before.service.disconnect();
+      await before.service.connect(SECOND_INVITE);
+      await before.settled(1);
+      const { enrollmentRef } = await before.fb().access.enrollmentState();
+      const queuedOffline = await before.send((await before.capture()).draftId) as { id: string };
+      const unreadableReport = await before.send((await before.capture()).draftId) as { id: string };
+      writeFileSync(join(before.fb().outbox.dir, 'reports', unreadableReport.id, 'state.json'), '{not json');
+      await before.fb().outbox.resume();
+      const beforeHeld = await before.settled(2);
+      const staleClearToken = beforeHeld.clearToken as string;
+      await before.service.shutdown();
+
+      // Restart after upgrade: enrollment reconnects silently via refresh and queue is preserved.
+      const after = harness({ online: false });
+      after.access.refresh = () => json(after.grant(SECOND_TOKEN, 's'));
+      await after.service.start();
+      await vi.waitFor(() => expect(after.service.status().connected).toBe(true));
+      expect((await after.fb().access.enrollmentState()).enrollmentRef).toBe(enrollmentRef);
+      const fetchedPaths = after.fetchImpl.mock.calls.map(([url]) => new URL(String(url)).pathname);
+      expect(fetchedPaths.every((p) => p.endsWith('/v1/access/refresh'))).toBe(true);
+
+      const afterHeld = await after.settled(2);
+      expect(afterHeld).toMatchObject({
+        pending: 3,
+        heldForEnrollment: 2,
+        heldBytes: PNG.length * 2,
+        heldUnreadable: 1,
+        heldUnreadableBytes: PNG.length,
+      });
+
+      // Stale Clear token from another set/token is refused and deletes nothing.
+      await expect(after.service.clearHeldReports(`${staleClearToken}-stale`)).resolves.toMatchObject({
+        cleared: 0,
+        remaining: 2,
+        code: 'stale-release',
+      });
+      expect(await after.saved()).toHaveLength(3);
+
+      // Going online delivers only the queued current-enrollment report with receipt; held reports stay untouched.
+      after.state.online = true;
+      await after.fb().outbox.resume();
+      await after.fb().outbox.flush();
+      await vi.waitFor(() => expect(after.service.status().received).toContain(queuedOffline.id), { timeout: 10_000 });
+      expect(after.reports.map((report) => report.body.id)).toEqual([queuedOffline.id]);
+      expect((await after.saved()).map((report) => report.id).sort()).toEqual([earlierHeld.id, unreadableReport.id].sort());
+    }, 30_000);
+  });
 });
