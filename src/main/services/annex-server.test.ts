@@ -9462,6 +9462,29 @@ describe('annex-server', () => {
       });
     });
 
+    it('says whether each agent\'s CLI session history can be read, from the provider descriptor', async () => {
+      vi.mocked(projectStore.list).mockResolvedValue([
+        { id: 'proj_1', name: 'test', path: '/tmp/test' },
+      ] as Awaited<ReturnType<typeof projectStore.list>>);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
+        { id: 'durable_claude', name: 'c', color: 'indigo', createdAt: '2025-01-01', orchestrator: 'claude-code' },
+        { id: 'durable_agy', name: 'a', color: 'indigo', createdAt: '2025-01-01', orchestrator: 'antigravity-cli' },
+        { id: 'durable_unset', name: 'u', color: 'indigo', createdAt: '2025-01-01' },
+        { id: 'durable_other', name: 'o', color: 'indigo', createdAt: '2025-01-01', orchestrator: 'some-plugin-cli' },
+      ] as any);
+
+      const { port, token } = await startAndPair();
+
+      const res = await request(port, 'GET', '/api/v1/projects/proj_1/agents', undefined, authHeaders(token));
+      expect(res.status).toBe(200);
+      const byId = Object.fromEntries(JSON.parse(res.body).map((a: { id: string }) => [a.id, a]));
+      expect(byId.durable_claude.sessionHistory).toBe('supported');
+      expect(byId.durable_agy.sessionHistory).toBe('unsupported');
+      // Unknown: no saved CLI, or a CLI without a built-in descriptor. Absent, never guessed.
+      expect(byId.durable_unset).not.toHaveProperty('sessionHistory');
+      expect(byId.durable_other).not.toHaveProperty('sessionHistory');
+    });
+
     it('shows running status when PTY is active', async () => {
       vi.mocked(projectStore.list).mockReturnValue([
         { id: 'proj_1', name: 'test', path: '/tmp/test' },

@@ -345,6 +345,16 @@ export function providerDescriptor(id: string | null | undefined): ProviderDescr
   return isBuiltinProviderId(id) ? PROVIDER_DESCRIPTORS[id] : undefined;
 }
 
+/**
+ * Whether Clubhouse reads a provider's own session transcripts (`features.common.session_history`),
+ * as a remote client sees it: `supported` or `unsupported`, or undefined when the provider is
+ * unknown or its support is conditional or unknown.
+ */
+export function providerSessionHistory(id: string | null | undefined): 'supported' | 'unsupported' | undefined {
+  const support = providerDescriptor(id)?.features.common?.session_history?.support;
+  return support === 'supported' || support === 'unsupported' ? support : undefined;
+}
+
 /** Built-in descriptors in `BUILTIN_PROVIDER_IDS` order. */
 export function providerDescriptors(): readonly ProviderDescriptor[] {
   return BUILTIN_PROVIDER_IDS.map((id) => PROVIDER_DESCRIPTORS[id]);

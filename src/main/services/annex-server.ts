@@ -1,3 +1,4 @@
+import { providerSessionHistory } from '../../shared/providers/descriptors';
 import { readMobileChatStat } from './annex-chat-stat';
 import { ChatFileAccessError, MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { ManagedPayloadStaging } from './managed-payload-staging';
@@ -1388,6 +1389,8 @@ function mapDurableAgent(d: DurableConfigs[number], projectId: string, policies?
     ...(getProviderRecovery(agentId) && { providerRecovery: getProviderRecovery(agentId) }),
     /** There's a CLI session to resume, so a controller's default Wake can ask for one. */
     hasSession: !!d.lastSessionId,
+    /** Whether its CLI's own session transcripts can be read (the sessions and transcript routes). Absent when not known. */
+    ...(providerSessionHistory(d.orchestrator) && { sessionHistory: providerSessionHistory(d.orchestrator) }),
     lastActivityAt: lastActivityAt(agentId, d.createdAt),
     /** The agent that started it, so a controller can tell a helper. Absent on a top-level agent. */
     ...(d.parentAgentId && { parentAgentId: d.parentAgentId }),

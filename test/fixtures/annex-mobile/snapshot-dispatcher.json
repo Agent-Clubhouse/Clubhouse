@@ -34,6 +34,7 @@
       "name": "Dispatcher",
       "orchestrator": "claude-code",
       "projectId": "__dispatcher__",
+      "sessionHistory": "supported",
       "status": "sleeping"
     },
     "enabled": true,
