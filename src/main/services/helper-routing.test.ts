@@ -31,6 +31,7 @@ const W = vi.hoisted(() => ({
   unavailable: new Set<string>(),
   /** A provider with no Auto mapping at all, for the page's excluded branch. */
   extraProvider: false,
+  registryAgy: true,
   /** Milliseconds a provider's list read takes, to finish reads out of order. */
   listDelay: new Map<string, number>(),
 }));
@@ -39,6 +40,7 @@ vi.mock('../orchestrators', () => {
   const provider = (id: string) => ({
     id,
     checkAvailability: async () => ({ available: !W.unavailable.has(id) }),
+    getCapabilities: () => ({ headless: id !== 'antigravity-cli' }),
     listModels: async (opts: { refresh?: boolean } = {}) => {
       W.listCalls.push({ provider: id, refresh: opts.refresh === true });
       const delay = W.listDelay.get(id);
@@ -53,7 +55,7 @@ vi.mock('../orchestrators', () => {
   });
   const all = ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].map(provider);
   const other = provider('other-cli');
-  const listed = () => (W.extraProvider ? [...all, other] : all);
+  const listed = () => (W.extraProvider ? [...all, other] : all).filter((p) => p.id !== 'antigravity-cli' || W.registryAgy);
   return { getProvider: (id: string) => listed().find((p) => p.id === id), getAllProviders: listed };
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -164,7 +166,7 @@ async function plan(request: Partial<Parameters<typeof planHelperStart>[0]>) {
 }
 
 beforeEach(() => {
-  W.lists = new Map<string, unknown>([['claude-code', live(CLAUDE)], ['codex-cli', live(CODEX)], ['copilot-cli', live(COPILOT)]]);
+  W.lists = new Map<string, unknown>([['claude-code', live(CLAUDE)], ['codex-cli', live(CODEX)], ['copilot-cli', live(COPILOT)], ['antigravity-cli', live([m('default', [])])]]);
   W.listCache = new Map();
   W.aheadInQueue = null;
   W.listCalls = [];
@@ -187,6 +189,7 @@ beforeEach(() => {
   W.cooling = new Set();
   W.unavailable = new Set();
   W.extraProvider = false;
+  W.registryAgy = true;
   _resetHelperRoutingForTesting();
 });
 
@@ -338,7 +341,7 @@ describe('readHelperRouting', () => {
   it('returns every provider, with one that has no mapping excluded and a reason', async () => {
     W.extraProvider = true;
     const settings = await readHelperRouting();
-    expect(Object.keys(settings.providers).sort()).toEqual(['claude-code', 'codex-cli', 'copilot-cli', 'other-cli']);
+    expect(Object.keys(settings.providers).sort()).toEqual(['antigravity-cli', 'claude-code', 'codex-cli', 'copilot-cli', 'other-cli']);
     expect(settings.providers['other-cli']).toEqual({
       autoEligible: false, reason: 'auto_not_supported', cells: null, quota: { state: 'unknown', unknownReason: 'not_supported', source: 'none', asOf: null },
     });
@@ -377,7 +380,7 @@ describe('readHelperRouting', () => {
     W.listDelay.set('claude-code', 20);
     W.listDelay.set('codex-cli', 10);
     try {
-      expect(Object.keys((await readHelperRouting()).providers)).toEqual(['claude-code', 'codex-cli', 'copilot-cli']);
+      expect(Object.keys((await readHelperRouting()).providers)).toEqual(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']);
     } finally {
       W.listDelay.clear();
     }
@@ -429,8 +432,8 @@ describe('readHelperRouting with refresh (#2786)', () => {
   it('forces each preset CLI\'s list once, and its quota, Copilot included (#3085), and leaves a provider with no mapping alone', async () => {
     W.extraProvider = true;
     await readHelperRouting({ refresh: true });
-    expect(W.listCalls.filter((c) => c.refresh).map((c) => c.provider).sort()).toEqual(['claude-code', 'codex-cli', 'copilot-cli']);
-    expect([...W.forcedQuota].sort()).toEqual(['claude-code', 'codex-cli', 'copilot-cli']);
+    expect(W.listCalls.filter((c) => c.refresh).map((c) => c.provider).sort()).toEqual(['antigravity-cli', 'claude-code', 'codex-cli', 'copilot-cli']);
+    expect([...W.forcedQuota].sort()).toEqual(['antigravity-cli', 'claude-code', 'codex-cli', 'copilot-cli']);
   });
 
   it('without it, nothing is forced and the cached list is what cells use', async () => {
@@ -487,7 +490,7 @@ describe('readHelperRouting with refresh (#2786)', () => {
     W.forcedOutcome = 'failed';
     await readHelperRouting({ refresh: true });
     const metas = forcedLines().map(([namespace, level, , options]) => ({ namespace, level, ...options?.meta }));
-    expect(metas).toHaveLength(3);
+    expect(metas).toHaveLength(4);
     expect(metas).toEqual(expect.arrayContaining([
       { namespace: 'core:mcp', level: 'info', provider: 'claude-code', source: 'live', models: CLAUDE.length, outcome: 'quota_failed' },
       { namespace: 'core:mcp', level: 'info', provider: 'codex-cli', source: 'none', models: 0, outcome: 'list_failed+quota_failed' },
@@ -497,7 +500,7 @@ describe('readHelperRouting with refresh (#2786)', () => {
     W.forcedOutcome = 'not_supported';
     vi.mocked(appLog).mockClear();
     await readHelperRouting({ refresh: true });
-    expect(forcedLines().map(([, , , options]) => options?.meta?.outcome)).toEqual(['ok', 'ok', 'ok']);
+    expect(forcedLines().map(([, , , options]) => options?.meta?.outcome)).toEqual(['ok', 'ok', 'ok', 'ok']);
   });
 });
 
@@ -938,7 +941,13 @@ describe('Auto (#2671)', () => {
     W.quota.set('codex-cli', known);
   });
 
-  it.each(['readable', 'unknown', 'disabled', 'signed-out'])('admits Antigravity only with enabled, signed-in readable weekly usage: %s', async (mode) => {
+  it('keeps the experimental-off provider out of settings and Auto', async () => {
+    W.registryAgy = false;
+    expect((await readHelperRouting()).providers).not.toHaveProperty('antigravity-cli');
+    expect((await decided()).decision?.candidates.some((c) => c.provider === 'antigravity-cli')).toBe(false);
+  });
+
+  it.each(['readable', 'unknown', 'disabled', 'signed-out', 'headless'])('admits Antigravity only with enabled, signed-in readable weekly usage: %s', async (mode) => {
     const now = Date.parse('2027-01-15T08:00:00.000Z');
     vi.spyOn(Date, 'now').mockReturnValue(now);
     W.enabled = mode === 'disabled' ? ['claude-code'] : ['antigravity-cli'];
@@ -947,7 +956,7 @@ describe('Auto (#2671)', () => {
     if (mode !== 'unknown') W.quota.set('antigravity-cli', { ...known, buckets: [
       { group: 'Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 20, resetsAt: known.weekly.resetsAt },
     ] });
-    const prepared = await auto();
+    const prepared = await auto({ requireHeadless: mode === 'headless' });
     if (prepared.ok === false) { expect(mode).not.toBe('readable'); return; }
     const result = decideAutoPlan(prepared.plan!, {});
     if (mode === 'readable') {
@@ -957,7 +966,7 @@ describe('Auto (#2671)', () => {
       // Recheck under the start lock: a now-unknown login cannot inherit headroom.
       W.quota.delete('antigravity-cli');
       expect(decideAutoPlan(prepared.plan!, {}).ok).toBe(false);
-    } else expect(result.ok).toBe(false);
+    } else if (result.ok) expect(result.plan?.provider).not.toBe('antigravity-cli');
     expect(W.saved).toEqual({});
   });
 
@@ -1262,7 +1271,7 @@ describe('Auto (#2671)', () => {
     const plan = await decided({ 'claude-code': 2 });
     expect(plan).toMatchObject({ provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high' });
     expect(plan.routing).toMatchObject({
-      mode: 'auto', balanced: true, policyVersion: 4, reason: 'lower_load', fallback: 'none', quotaBasis: 'known',
+      mode: 'auto', balanced: true, policyVersion: 4, reason: 'lower_load', fallback: 'candidate_skipped', quotaBasis: 'known',
       decisionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
       resolved: { provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', difficulty: 'hard' },
@@ -1282,7 +1291,7 @@ describe('Auto (#2671)', () => {
       tie: { setSize: 2, bandBp: 0, reason: 'lower_load', byLoad: true },
     });
     expect(record.mappingFingerprint).toMatch(/^[0-9a-f]{16}$/);
-    expect(record.candidates.map((c) => c.provider)).toEqual(['claude-code', 'codex-cli', 'copilot-cli']);
+    expect(record.candidates.map((c) => c.provider)).toEqual(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']);
     expect(record.candidates[1]).toMatchObject({
       eligible: true, chosen: true, accountKnown: false, load: { live: 0, reserved: 0 },
       mapped: { model: 'gpt-6.1-sol', effort: 'high', source: 'builtin_mapping', verified: true },
@@ -1351,7 +1360,7 @@ describe('Auto (#2671)', () => {
     W.quota.set('codex-cli', { ...known, state: 'low', weekly: { usedPercent: 94, resetsAt: known.weekly.resetsAt } });
     const plan = await decided();
     expect(plan.provider).toBe('codex-cli');
-    expect(plan.routing.skipped).toEqual({ 'claude-code': 'cooling_down' });
+    expect(plan.routing.skipped).toEqual({ 'claude-code': 'cooling_down', 'antigravity-cli': 'quota_incomplete' });
   });
 
   it.each(['read_failed', 'stale'])('keeps a temporarily unmeasured provider (%s) ahead of Copilot', async (unknownReason) => {
@@ -1367,7 +1376,7 @@ describe('Auto (#2671)', () => {
     const plan = await decided();
     expect(plan.provider).toBe('copilot-cli');
     expect(plan.routing.reason).toBe('last_resort_unmeasured');
-    expect(plan.routing.skipped).toEqual({ 'claude-code': 'quota_near_limit', 'codex-cli': 'quota_exhausted' });
+    expect(plan.routing.skipped).toEqual({ 'claude-code': 'quota_near_limit', 'codex-cli': 'quota_exhausted', 'antigravity-cli': 'quota_incomplete' });
   });
 
   it('with nothing left, refuses at once, naming each provider, and queues nothing', async () => {

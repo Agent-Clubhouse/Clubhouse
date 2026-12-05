@@ -138,7 +138,7 @@ describe('reset-aware reserves with real persistence and prepared starts', () =>
     await firstEntered.promise;
     const saving = saveAutoBudgetPolicy(policy(20)).catch((e: unknown) => e);
     try {
-      expect(getAutoBudgetRules()).toEqual({ mode: 'reset_aware', reserves: policy(20).reserves });
+      expect(getAutoBudgetRules()).toEqual({ mode: 'reset_aware', reserves: { ...policy(20).reserves, 'antigravity-cli': 10 } });
       expect(getAutoBudgetSetting()).toEqual(policy(10));
       expect(allowed(plan)).toBe(false);
       releaseFirst.release(); await preceding; await budgetEntered.promise;
@@ -161,7 +161,7 @@ describe('reset-aware reserves with real persistence and prepared starts', () =>
     const saving = saveAutoBudgetPolicy({ ...policy(0), enabled: !disable });
     try {
       await entered.promise;
-      expect(getAutoBudgetRules()).toEqual({ mode: 'reset_aware', reserves: policy(20).reserves });
+      expect(getAutoBudgetRules()).toEqual({ mode: 'reset_aware', reserves: { ...policy(20).reserves, 'antigravity-cli': 10 } });
       expect(allowed(plan)).toBe(false);
     } finally { release.release(); await saving; }
     expect(allowed(plan)).toBe(true);
@@ -180,7 +180,7 @@ describe('reset-aware reserves with real persistence and prepared starts', () =>
     await entered.promise;
     const budget = updateHelperPresets({ revision, autoBudgetPolicy: policy(20) }, { surface: 'ui' }).catch((e: unknown) => e);
     try {
-      expect(getAutoBudgetRules()).toEqual({ mode: 'reset_aware', reserves: policy(20).reserves });
+      expect(getAutoBudgetRules()).toEqual({ mode: 'reset_aware', reserves: { ...policy(20).reserves, 'antigravity-cli': 10 } });
       expect(allowed(plan)).toBe(false);
     } finally { release.release(); await mapping; }
     expect(await budget).toMatchObject({ code: 'helper_routing_stale' });

@@ -1181,14 +1181,19 @@ describe('start_helper cli "auto" (#2671)', () => {
     const full = { freeAgentMode: true, permissionMode: 'skip-all' as const, level: 'bypass', ceiling: 'bypass', access: 'full_access', ceilingAccess: 'full_access', clamped: false };
     mockResolveLaunch.mockResolvedValue(full);
     setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    // Simulate the human choosing Full access for the orchestrator.
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
     const creation = controllableCreation();
     try {
       const body = parse(await start({ access: 'full_access' }));
       expect(body.routing).toMatchObject({ resolved: { provider: 'antigravity-cli' } });
+      expect(mockCheckLimit).toHaveBeenCalledWith(PROJECT, 'orch');
+      expect((await currentHelperLoad(PROJECT))['antigravity-cli']).toMatchObject({ live: 1 });
       creation.ready('helper_h');
       await _settleHelperStartsForTesting();
       expect(mockSpawnAgent).toHaveBeenLastCalledWith(expect.objectContaining({ orchestrator: 'antigravity-cli', access: 'full_access', permissionMode: 'skip-all', freeAgentMode: true }));
       expect(mockResolveLaunch).toHaveBeenLastCalledWith(PROJECT, 'orch', { helperProvider: 'antigravity-cli' });
+      expect((await currentHelperLoad(PROJECT))['antigravity-cli']).toMatchObject({ live: 1 });
       expect(mockStartDurableCreation.mock.calls.at(-1)?.[1]).toMatchObject({ access: 'full_access' });
     } finally { agyQuota = null; }
   });

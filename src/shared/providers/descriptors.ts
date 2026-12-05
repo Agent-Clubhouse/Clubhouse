@@ -273,9 +273,9 @@ const ANTIGRAVITY_CLI = {
   },
   helperRouting: {
     presets: {
-      easy: { model: 'default', effort: null },
-      medium: { model: 'default', effort: null },
-      hard: { model: 'default', effort: null },
+      easy: { model: 'default', effort: null as string | null },
+      medium: { model: 'default', effort: null as string | null },
+      hard: { model: 'default', effort: null as string | null },
     },
     auto: 'candidate',
     quota: 'reader',

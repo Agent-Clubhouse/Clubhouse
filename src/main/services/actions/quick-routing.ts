@@ -24,6 +24,7 @@ export async function startActionQuickAgent(req: StartQuickAgentParams & { owner
   const prepared = await planHelperStart({
     cli: 'auto',
     difficulty: req.difficulty ?? 'medium',
+    requireHeadless: req.headless === true,
     projectPath: req.project.path,
     auto: await autoState(),
   });
