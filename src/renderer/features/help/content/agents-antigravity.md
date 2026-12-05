@@ -63,7 +63,7 @@ Your own entries in these files are kept, and Clubhouse restores them when the a
 
 The helper catalogue lists the exact model ids reported by `agy models`. Chat uses the model choices its ACP configuration advertises. On 1.5.25, Chat's list can be narrower than the CLI catalogue. A saved model that the chat session does not offer refuses to start with a reason; it does not silently use another model. See [models](https://antigravity.google/docs/models/).
 
-Helper starts currently require an exact model variant from `list_models` when choosing effort. Omit a separate `effort` argument: Clubhouse refuses it rather than ignore it or guess a model id. Chat uses only the model and effort choices its ACP session advertises.
+Helper starts can choose an exact model id from `list_models` and a separate `effort`: `low`, `medium`, `high`, `xhigh` or `max`. Antigravity receives that value through `--effort`; the model id stays unchanged. When the catalogue advertises a smaller effort set for that model, that set applies. Chat uses only the model and effort choices its ACP session advertises.
 
 Context-window selection is not supported by Antigravity CLI. Clubhouse shows that limitation explicitly; it does not invent a size or pass an undocumented flag.
 

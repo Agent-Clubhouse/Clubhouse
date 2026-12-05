@@ -178,7 +178,8 @@ describe('Antigravity CLI help (#3801)', () => {
     expect(quoted.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(25);
     expect(content).toContain('1.5.25');
     expect(content).toContain("Chat's list can be narrower than the CLI catalogue");
-    expect(content).toContain('exact model variant from `list_models`');
+    expect(content).toContain('exact model id from `list_models`');
+    expect(content).toContain('through `--effort`; the model id stays unchanged');
     // No promise about plans, models or quotas.
     expect(content).not.toMatch(/\b(is|are) (allowed|permitted|supported on)\b|guarantee/i);
   });

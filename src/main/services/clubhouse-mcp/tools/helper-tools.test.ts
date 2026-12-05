@@ -509,14 +509,33 @@ describe('start_helper', () => {
     expect(spawn).toHaveProperty('permissionMode', 'auto');
   });
 
-  it.each(['low', 'medium', 'high', 'xhigh', 'max'])('refuses separate Antigravity helper effort %s with exact catalogue guidance', async (effort) => {
-    modelLists.set('antigravity-cli', { source: 'live', via: 'command', fetchedAt: 0,
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'])('passes Antigravity helper effort %s without changing the model id', async (effort) => {
+    modelLists.set('antigravity-cli', { source: 'live', via: 'command', fetchedAt: Date.now(),
       models: [{ id: 'gemini-test-high', label: 'Gemini Test (High)' }] });
+    const creation = controllableCreation();
     const result = await callTool('orch', 'start_helper', { name: 'h', task: 't', provider: 'antigravity-cli', model: 'gemini-test-high', effort });
+    expect(result.isError).toBeFalsy();
+    expect(mockStartDurableCreation.mock.calls[0][1]).toMatchObject({ model: 'gemini-test-high', effort });
+    expect(parse(result).effortWarning).toBeUndefined();
+    creation.ready('helper_h');
+    await _settleHelperStartsForTesting();
+  });
+
+  it.each(['minimal', 'turbo'])('refuses effort %s outside the Antigravity flag values before creation', async (effort) => {
+    const result = await callTool('orch', 'start_helper', { name: 'h', task: 't', provider: 'antigravity-cli', effort });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('Choose an exact model variant from list_models and omit effort');
+    expect(result.content[0].text).toContain('Antigravity effort must be one of: low, medium, high, xhigh, max');
     expect(mockStartDurableCreation).not.toHaveBeenCalled();
     expect(mockSpawnAgent).not.toHaveBeenCalled();
+  });
+
+  it.each([{ efforts: ['low', 'high'] }, { efforts: [] as string[] }])('respects an advertised Antigravity model effort set $efforts', async ({ efforts }) => {
+    modelLists.set('antigravity-cli', { source: 'live', via: 'command', fetchedAt: Date.now(),
+      models: [{ id: 'exact-model', label: 'Exact Model', efforts }] });
+    const result = await callTool('orch', 'start_helper', { name: 'h', task: 't', provider: 'antigravity-cli', model: 'exact-model', effort: 'max' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('selected Antigravity model');
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
   });
 
   it('refuses an unlisted Antigravity variant without synthesizing a model id', async () => {

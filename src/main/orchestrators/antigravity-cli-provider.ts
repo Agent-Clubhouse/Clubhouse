@@ -25,13 +25,13 @@ import type {
   SpawnCommandResult,
 } from './types';
 import type { StreamJsonEvent } from '../services/jsonl-parser';
-import { BaseProvider } from './base-provider';
+import { MODEL_LIST_TTL_MS, BaseProvider } from './base-provider';
 import type { ModelProbeContext } from './model-probes';
 import { homePath } from './shared';
 import { assertExecutionPolicy } from '../../shared/execution-policy';
 import { getShellEnvironment, invalidateShellEnvironmentCache } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
-import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
+import { antigravityEffortError, ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { probeAgyModels } from './antigravity/models';
 import { AntigravityAccessError, antigravityAccessArgs, antigravityStartLevel } from './antigravity/access';
 import { antigravityHooksSupported, parseAntigravityHookEvent, writeAntigravityHooks } from './antigravity/hooks';
@@ -184,6 +184,15 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     }
     // Clubhouse's sandbox and approval policies have no verified Antigravity mapping; refuse rather than drop them.
     assertExecutionPolicy(this.id, 'terminal', opts, opts.resume);
+    if (opts.effort !== undefined) {
+      const catalogue = this.peekModels();
+      const age = catalogue ? Date.now() - catalogue.fetchedAt : Infinity;
+      const entry = catalogue?.source === 'live' && age >= 0 && age <= MODEL_LIST_TTL_MS
+        ? catalogue.models.find((model) => opts.model && opts.model !== 'default' ? model.id === opts.model || model.resolvedId === opts.model : model.isDefault || model.id === 'default')
+        : undefined;
+      const effortError = antigravityEffortError(opts.effort, entry?.efforts);
+      if (effortError) throw new Error(effortError);
+    }
 
     const binary = this.findBinary();
     const args: string[] = [];
