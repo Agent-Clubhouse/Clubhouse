@@ -80,6 +80,8 @@ export function antigravityAcpLaunchSpec(launch: AntigravityLaunchOptions = {}):
       // keeps the turn open until every prompt in it is answered, an
       // assumption until the real-login check (#3802 V13).
       steer: true,
+      // Plan limits come from the token-free `agy usage --json` read (#4705).
+      limits: true,
     },
     levels: ANTIGRAVITY_LEVEL_POLICY,
     loginHint: ANTIGRAVITY_LOGIN_HINT,

@@ -516,3 +516,24 @@ describe('model cache invalidation on quota-observed plan/account changes (#4706
     expect(W.invalidateModels).toHaveBeenCalledTimes(2);
   });
 });
+
+it('watchSessionQuota preserves Antigravity bucket readings when a chat session emits flattened limits (#4705)', async () => {
+  watchSessionQuota();
+  W.registrations.set('agy-1', { projectPath: '/p', orchestrator: 'antigravity-cli' });
+  const reset = NOW + 86_400_000;
+  W.read = async () => ({
+    kind: 'windows',
+    windows: [
+      { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 4, resetsAt: reset, asOf: NOW },
+      { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Five Hour Limit Remaining', window: '5h', usedPercent: 2, resetsAt: reset, asOf: NOW },
+    ],
+  });
+  await readProviderQuota('antigravity-cli');
+  W.chat!({ type: 'usage', agentId: 'agy-1', data: { scope: 'session', limits: [{ window: 'week', utilization: 0.5 }, { window: '5h', utilization: 0.3 }] } });
+  await vi.advanceTimersByTimeAsync(0);
+  const view = peekProviderQuota('antigravity-cli');
+  expect(view.source).toBe('cli_query');
+  expect(view.buckets).toHaveLength(2);
+  expect(view.weekly).toBeNull();
+  expect(view.fiveHour).toBeNull();
+});

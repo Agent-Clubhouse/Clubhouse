@@ -43,6 +43,8 @@ export interface AcpStaticClaims {
   questions?: boolean;
   /** The agent sends `usage_update` (context fill). ACP has no bit for it. */
   usageContext?: boolean;
+  /** Plan/rate-limit windows read out-of-band (token-free). ACP has no bit for them. */
+  limits?: boolean;
   /**
    * A `session/prompt` written while a turn runs joins that turn instead of
    * starting a new one (Antigravity documents this). ACP v1 has no steer
@@ -177,7 +179,7 @@ export function acpChatCapabilities(
     // advertise `subagents` for it, and Clubhouse doesn't yet.
     subagents: 'none',
     usage: facts.usage || claims.usageContext === true ? 'context' : 'none',
-    limits: false,
+    limits: claims.limits === true,
     images: n.prompt.image,
     slashCommands: facts.commands,
     modelSwitch: facts.legacyModels ? (n.loadSession && facts.legacyModels.availableModels.length ? 'per_turn' : 'none') : selectOption(facts.configOptions, 'model') ? 'live' : 'none',
