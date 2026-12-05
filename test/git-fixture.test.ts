@@ -9,6 +9,7 @@ import { removeTestTempDir } from './temp-dir';
 
 const commands = vi.hoisted(() => [] as string[][]);
 const failure = vi.hoisted(() => ({ next: undefined as Error | undefined, cwd: '' }));
+const attributes = vi.hoisted(() => ({ xdg: '', environments: [] as NodeJS.ProcessEnv[] }));
 vi.mock('child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('child_process')>();
   const { promisify } = await import('node:util');
@@ -16,6 +17,11 @@ vi.mock('child_process', async importOriginal => {
   return { ...actual, execFile: Object.assign(actual.execFile.bind(null), {
     [promisify.custom]: (file: string, args: string[], options: import('child_process').ExecFileOptions) => {
       if (file === 'git') commands.push(args);
+      if (file === 'git' && attributes.xdg) {
+        const env = { ...options.env, XDG_CONFIG_HOME: attributes.xdg };
+        options = { ...options, env };
+        attributes.environments.push(env);
+      }
       if (failure.next) {
         const error = failure.next; failure.next = undefined; failure.cwd = String(options.cwd);
         return Promise.reject(error);
@@ -25,7 +31,8 @@ vi.mock('child_process', async importOriginal => {
   }) };
 });
 const exec = promisify(execFile);
-const git = async (cwd: string, ...args: string[]) => (await exec('git', args, { cwd, encoding: 'utf8' })).stdout.trim();
+const fixtureEnv = () => ({ ...process.env, GIT_ATTR_NOSYSTEM: '1' });
+const git = async (cwd: string, ...args: string[]) => (await exec('git', args, { cwd, encoding: 'utf8', env: fixtureEnv() })).stdout.trim();
 const base = { files: { 'file.txt': 'original\r\nbytes\n', 'nested/space file.bin': { contents: new Uint8Array([0, 255, 128]) } }, message: 'Fixture base' };
 let root: string;
 beforeEach(async () => {
@@ -34,6 +41,7 @@ beforeEach(async () => {
   vi.stubEnv('GIT_CONFIG_GLOBAL', config); vi.stubEnv('GIT_CONFIG_SYSTEM', config); vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
   commands.length = 0;
   failure.next = undefined; failure.cwd = '';
+  attributes.xdg = ''; attributes.environments.length = 0;
 });
 afterEach(async () => {
   vi.restoreAllMocks(); vi.unstubAllEnvs();
@@ -148,4 +156,46 @@ it('cleans failed preparation and shares the original rejection instead of expos
   await expect(copyGitFixture(path.join(root, 'partial'), seed)).rejects.toBe(error);
   expect(commands.map(args => args[0])).toEqual(['init']);
   await expect(fs.stat(path.join(root, 'partial'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('ignores disposable XDG attributes during seed construction and later private commits', async () => {
+  const xdg = path.join(root, 'xdg'); await fs.mkdir(path.join(xdg, 'git'), { recursive: true });
+  await fs.writeFile(path.join(xdg, 'git', 'attributes'), '*.txt text eol=lf\n');
+  attributes.xdg = xdg; // Child environments only; no process/user environment changes.
+  const bytes = Buffer.from('first\r\nsecond\r\n');
+  const seed = { files: { 'lines.txt': { contents: bytes } }, message: 'XDG attribute isolation' };
+  const repo = path.join(root, 'repo'); await copyGitFixture(repo, seed);
+  const show = async () => (await exec('git', ['show', 'HEAD:lines.txt'], { cwd: repo, encoding: 'buffer', env: fixtureEnv() })).stdout;
+  expect(await show()).toEqual(bytes);
+  const empty = await git(repo, 'config', 'core.attributesFile');
+  expect(await fs.readFile(path.resolve(repo, empty), 'utf8')).toBe('');
+  // Negative control: the disposable default really would apply without the
+  // owned override. Restore it before the next commit; user files are untouched.
+  await git(repo, 'config', '--unset', 'core.attributesFile');
+  expect(await git(repo, 'check-attr', 'text', 'eol', '--', 'lines.txt')).toBe('lines.txt: text: set\nlines.txt: eol: lf');
+  await git(repo, 'config', 'core.attributesFile', empty);
+  const next = Buffer.from('private\r\nmutation\r\n'); await fs.writeFile(path.join(repo, 'lines.txt'), next);
+  await git(repo, 'add', 'lines.txt'); await git(repo, 'commit', '-qm', 'Private CRLF commit');
+  expect(await show()).toEqual(next);
+  expect(attributes.environments.every(env => env.GIT_ATTR_NOSYSTEM === '1')).toBe(true);
+  expect(attributes.environments.slice(0, 3).every(env => env.GIT_CONFIG_KEY_0 === 'core.attributesFile' && !!env.GIT_CONFIG_VALUE_0)).toBe(true);
+});
+
+it('cleans the raw owned directory if realpath rejects after mkdtemp has created it', async () => {
+  const error = new Error('Owned temp realpath failed');
+  let raw: string | undefined;
+  vi.spyOn(fs, 'realpath').mockImplementationOnce(async directory => {
+    raw = String(directory);
+    expect((await fs.stat(directory)).isDirectory()).toBe(true);
+    throw error;
+  });
+  const keep = path.join(root, 'caller.txt'); await fs.writeFile(keep, 'caller-owned');
+  const seed = { files: { 'raw.txt': 'base' }, message: 'Failed realpath' };
+  await expect(prepareGitFixture(seed)).rejects.toBe(error);
+  if (!raw) throw new Error('Owned mkdtemp path was not captured');
+  await expect(fs.stat(raw)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(commands).toEqual([]);
+  expect(await fs.readFile(keep, 'utf8')).toBe('caller-owned');
+  await expect(copyGitFixture(path.join(root, 'destination'), seed)).rejects.toBe(error);
+  await expect(fs.stat(path.join(root, 'destination'))).rejects.toMatchObject({ code: 'ENOENT' });
 });

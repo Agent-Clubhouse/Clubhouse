@@ -74,21 +74,28 @@ afterAll(async () => {
 });
 
 async function build(spec: ReturnType<typeof specification>): Promise<Seed> {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gf-')));
-  ownedRoots.add(root);
+  const rawRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gf-'));
+  ownedRoots.add(rawRoot);
   try {
+    const root = await fs.realpath(rawRoot);
     const repository = path.join(root, 'r');
     await fs.mkdir(repository);
     const emptyConfig = path.join(root, 'empty-config');
     await fs.writeFile(emptyConfig, '');
     // Seed content cannot depend on the caller's Git configuration or hooks.
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
-    Object.assign(env, { GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_SYSTEM: emptyConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' });
+    Object.assign(env, {
+      GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_SYSTEM: emptyConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+      // Add these after filtering ambient GIT_* variables. XDG attributes
+      // otherwise remain active even when system/global config is isolated.
+      GIT_ATTR_NOSYSTEM: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.attributesFile', GIT_CONFIG_VALUE_0: emptyConfig,
+    });
     const git = (...args: string[]) => exec('git', args, { cwd: repository, env, windowsHide: true, timeout: 30_000 });
     await git('init', '-b', 'main', '--template=');
     // Append to Git's platform-specific core settings rather than replacing
     // filemode/ignorecase detection. Quoted values cannot inject config lines.
-    await fs.appendFile(path.join(repository, '.git', 'config'), '\n[user]\n\tname = Fixture\n\temail = test@example.invalid\n[core]\n\tautocrlf = false\n\thooksPath = .git/no-hooks\n'
+    await fs.writeFile(path.join(repository, '.git', 'fixture-attributes'), '');
+    await fs.appendFile(path.join(repository, '.git', 'config'), '\n[user]\n\tname = Fixture\n\temail = test@example.invalid\n[core]\n\tautocrlf = false\n\thooksPath = .git/no-hooks\n\tattributesFile = .git/fixture-attributes\n'
       + (spec.origin === undefined ? '' : `\n[remote "origin"]\n\turl = ${JSON.stringify(spec.origin)}\n`));
     for (const file of spec.files) {
       const destination = path.join(repository, file.name);
@@ -104,9 +111,9 @@ async function build(spec: ReturnType<typeof specification>): Promise<Seed> {
     await fs.chmod(repository, 0o555);
     return { root: repository, original };
   } catch (error) {
-    await writable(root);
-    await removeTestTempDir(root);
-    ownedRoots.delete(root);
+    await writable(rawRoot);
+    await removeTestTempDir(rawRoot);
+    ownedRoots.delete(rawRoot);
     throw error;
   }
 }

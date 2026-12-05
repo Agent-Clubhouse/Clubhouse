@@ -39,7 +39,7 @@ const exec = promisify(execFile);
 let root: string; let sender: string; let receiver: string; let staging: string;
 let crossDriveRoot: string | undefined;
 const url = 'https://example.invalid/team/project.git';
-const git = (cwd: string, ...args: string[]) => exec('git', args, { cwd });
+const git = (cwd: string, ...args: string[]) => exec('git', args, { cwd, env: { ...process.env, GIT_ATTR_NOSYSTEM: '1' } });
 const senderSeed = { files: { 'public.txt': 'Sender base' }, message: 'Sender base', origin: url };
 const receiverSeed = { files: { 'public.txt': 'Receiver original' }, message: 'Receiver original', origin: url };
 // This suite already reused private templates (#3847). Keep its setup budget

@@ -14,7 +14,7 @@ import { prepareHandoffTransfer } from './handoff-transfer-preparation';
 
 const exec = promisify(execFile);
 let root: string; let repo: string; let staging: string;
-const git = (...args: string[]) => exec('git', args, { cwd: repo });
+const git = (...args: string[]) => exec('git', args, { cwd: repo, env: { ...process.env, GIT_ATTR_NOSYSTEM: '1' } });
 const commit = async (message = 'Fixture') => { await git('add', '-A'); await git('-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'commit', '-qm', message); };
 const seed = { files: { 'file.txt': 'committed bytes' }, message: 'Fixture' };
 beforeAll(async () => { await prepareGitFixture(seed); });
