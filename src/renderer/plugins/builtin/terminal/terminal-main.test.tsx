@@ -244,7 +244,8 @@ describe('Terminal MainPanel', () => {
 
     await showTargets(MAX_TERMINAL_SESSIONS);
 
-    await waitFor(() => expect(notice).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('status')).toHaveTextContent('9 terminals are open in this project and all are running commands, so none were closed.');
+    expect(notice).not.toHaveBeenCalled();
     expect(api.terminal.kill).not.toHaveBeenCalled();
     expect(terminalState.sessionCount('proj-1')).toBe(MAX_TERMINAL_SESSIONS + 1);
   });

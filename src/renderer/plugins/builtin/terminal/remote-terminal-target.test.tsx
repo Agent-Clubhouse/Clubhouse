@@ -3,6 +3,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MainPanel, SidebarPanel } from './main';
 import { makeSessionId, terminalState } from './state';
+import { createPluginAPI } from '../../plugin-api-factory';
+import { manifest } from './manifest';
+import { usePluginStore } from '../../plugin-store';
 import { createMockAPI } from '../../testing';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useChromeStore } from '../../../chrome/chromeStore';
@@ -35,6 +38,28 @@ function apiWithBuffer(buffer = '') {
   api.terminal.ShellTerminal = () => <div data-testid="remote-shell" />;
   return api;
 }
+
+it('shows a bounded Annex open failure with the shipped Terminal manifest and API factory', async () => {
+  const api = createPluginAPI({
+    pluginId: manifest.id, scope: 'project', projectId, projectPath: '__remote__',
+    pluginPath: '', settings: {}, subscriptions: [],
+  }, 'project', manifest);
+  const spawn = vi.spyOn(window.clubhouse.annexClient, 'ptySpawnShell')
+    .mockRejectedValueOnce(new Error('Host refused attach ' + 'x'.repeat(1000) + 'hidden-tail'));
+  const previousViolations = usePluginStore.getState().permissionViolations;
+  try {
+    render(<MainPanel api={api} />);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not open terminal: Host refused attach');
+    expect(alert).not.toHaveTextContent('hidden-tail');
+    expect(spawn).toHaveBeenCalledWith('host', 'plugin:terminal:' + makeSessionId(projectId, 'agent', agent.id), 'project', 'agent');
+    expect(usePluginStore.getState().permissionViolations).toEqual(previousViolations);
+    act(() => useAnnexClientStore.setState({ satellites: [{ id: 'host', state: 'disconnected', connectionGeneration: 2 }] as never }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  } finally {
+    spawn.mockRestore();
+  }
+});
 
 it('offers the original remote agent as a shell target without a disclosed host path', () => {
   render(<SidebarPanel api={apiWithBuffer()} />);
@@ -154,6 +179,7 @@ it('does not replace the current shell status or feedback with a retired connect
   await act(async () => refuse(new Error('Old connection retired')));
   expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running');
   expect(api.ui.showError).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('uses the same host-resolved agent selection from the classic terminal sidebar', async () => {
@@ -173,7 +199,8 @@ it('keeps the live shell and reports a refused close instead of starting a repla
   render(<MainPanel api={api} />);
   await waitFor(() => expect(api.terminal.spawn).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByTestId('terminal-restart-btn'));
-  await waitFor(() => expect(api.ui.showError).toHaveBeenCalledWith('Could not restart terminal: Host refused close'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not restart terminal: Host refused close');
+  expect(api.ui.showError).not.toHaveBeenCalled();
   expect(api.terminal.spawn).toHaveBeenCalledTimes(1);
   expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running');
 });
