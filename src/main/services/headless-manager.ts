@@ -16,7 +16,7 @@ import * as annexEventBus from './annex-event-bus';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { HeadlessOutputKind } from '../orchestrators/types';
 import { StaleSweeper } from './stale-sweeper';
-import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn, structuredTreeCleanupError, treeCleanupDiagnostics } from '../orchestrators/adapters/structured-spawn';
 import { validateSpawnCwd } from './pty-manager';
 import { readTranscriptChunk, type TranscriptChunk } from './transcript-cursor';
 import { agentKillRequested, agentKillStage, agentOutput, agentRunStarted, agentSwept } from '../telemetry/agent-telemetry';
@@ -675,7 +675,7 @@ function setupExitHandlers(
     finalized = true;
     if (session.processGroup && process.platform === 'win32') {
       try { await killStructuredChild(proc, { endStdin: false, processGroup: true, force: true }); }
-      catch (cleanupError) { error = new Error(cleanupError instanceof Error && cleanupError.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.'); }
+      catch (cleanupError) { error = structuredTreeCleanupError(cleanupError); }
     }
     session.logRedactor?.endRun();
     proc.off('exit', noteExit);
@@ -738,7 +738,7 @@ function setupExitHandlers(
     runFinalizationStep(agentId, 'transcript end', () => endTranscript(logStream, agentId));
 
     if (error) {
-      appLog('core:headless', 'error', `Process error`, { meta: { agentId, error: session.logRedactor?.text(error.message) ?? error.message } });
+      appLog('core:headless', 'error', `Process error`, { meta: { agentId, error: session.logRedactor?.text(error.message) ?? error.message, ...treeCleanupDiagnostics(error) } });
     }
 
     // Only clean up and broadcast exit if this session has not been replaced.
@@ -768,7 +768,11 @@ function setupExitHandlers(
 
   proc.on('close', (code, signal) => session.finalize!(code, signal ?? null));
   // Keep the error listener after finalization: late errors must be harmless.
-  proc.on('error', (err) => session.finalize!(1, null, err));
+  proc.on('error', (err) => {
+    const details = treeCleanupDiagnostics(err);
+    if (Object.keys(details).length) appLog('core:headless', 'error', 'Process tree cleanup failed', { meta: { agentId, ...details } });
+    session.finalize!(1, null, err);
+  });
 }
 
 // ── Main Entry Point ────────────────────────────────────────────────────────
@@ -897,7 +901,7 @@ export function kill(agentId: string): void {
     // proc.kill() would stop only cmd.exe and leave the CLI running (#3160).
     // An owned POSIX group includes descendants; other POSIX runs keep SIGTERM.
     void killStructuredChild(proc, { endStdin: false, ...(session.processGroup && { processGroup: true }) })
-      .catch((error) => proc.emit('error', new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.')));
+      .catch((error) => proc.emit('error', structuredTreeCleanupError(error)));
   } catch { /* already dead */ }
   // The shared group terminator owns escalation even if the parent exits first.
   if (session.processGroup && process.platform !== 'win32') return;
@@ -913,7 +917,7 @@ export function kill(agentId: string): void {
       try {
         if (session.processGroup && process.platform === 'win32') {
           void killStructuredChild(proc, { endStdin: false, processGroup: true, force: true })
-            .catch((error) => proc.emit('error', new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.')));
+            .catch((error) => proc.emit('error', structuredTreeCleanupError(error)));
         } else if (proc.kill('SIGKILL') === false) throw new Error('Kill signal was not delivered');
       } catch (error) {
         appLog('core:headless', 'warn', 'Failed to kill headless process', {

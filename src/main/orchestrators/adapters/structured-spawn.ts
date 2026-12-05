@@ -67,6 +67,39 @@ function hasExited(child: ChildProcess): boolean {
 
 /** How long killStructuredChild waits for `taskkill` before falling back. */
 export const TASKKILL_TIMEOUT_MS = 5_000;
+/** CIM discovery includes a cold PowerShell startup; kills retain their existing five seconds. */
+export const WINDOWS_TREE_DISCOVERY_TIMEOUT_MS = 10_000;
+/** Overall cap for the walk, kills and failed-target verification; no periodic polling. */
+export const WINDOWS_TREE_CLEANUP_TIMEOUT_MS = 30_000;
+type CleanupStep = 'discovery' | 'taskkill';
+type CleanupOutcome = 'timeout' | 'exit' | 'spawn' | 'error' | 'invalid_metadata' | 'limit' | 'invalid_lifetime';
+
+/** Fixed diagnostics only: never retain execFile's error, command, stdout or stderr. */
+export class WindowsTreeCleanupError extends Error {
+  constructor(readonly cleanupStep: CleanupStep, readonly cleanupOutcome: CleanupOutcome, readonly cleanupExitCode?: number) {
+    super(`Windows process tree cleanup is incomplete: ${cleanupStep === 'discovery' ? 'metadata query' : 'taskkill'} failed or timed out.`);
+  }
+}
+
+function windowsCleanupError(step: CleanupStep, error: unknown): WindowsTreeCleanupError {
+  const details = error as { killed?: boolean; code?: unknown } | undefined;
+  const outcome = details?.killed || details?.code === 'ETIMEDOUT' ? 'timeout' : typeof details?.code === 'number' ? 'exit' : details?.code === 'ENOENT' ? 'spawn' : 'error';
+  return new WindowsTreeCleanupError(step, outcome, typeof details?.code === 'number' ? details.code : undefined);
+}
+
+/** Preserve the safe cause through public error wording used by both headless callers. */
+export function structuredTreeCleanupError(error: unknown): Error {
+  return new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.', { cause: error });
+}
+
+/** Allowlisted log fields; callers must not serialize the child-process error itself. */
+export function treeCleanupDiagnostics(error: unknown): Record<string, string | number> {
+  for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = error.cause) {
+    if (error instanceof WindowsTreeCleanupError) return { cleanupStep: error.cleanupStep, cleanupOutcome: error.cleanupOutcome, ...(error.cleanupExitCode !== undefined && { cleanupExitCode: error.cleanupExitCode }) };
+    if (error.message === BACKGROUND_TREE_CLEANUP_ERROR) return { cleanupStep: 'pipes', cleanupOutcome: 'open' };
+  }
+  return {};
+}
 export const BACKGROUND_TREE_CLEANUP_ERROR = 'Antigravity may have left a background process running';
 const TREE_PIPE_GRACE_MS = 500;
 
@@ -88,7 +121,7 @@ export function ownStructuredChildTree(child: ChildProcess, startedAt: number): 
     tree.exitedAt = Date.now();
     // Callers retain an error listener through close, so incomplete cleanup is
     // a run error, including when descendants keep the pipes open.
-    const incomplete = (error?: unknown) => child.emit('error', new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.'));
+    const incomplete = (error?: unknown) => child.emit('error', structuredTreeCleanupError(error));
     try { void killStructuredChild(child, { endStdin: false, processGroup: true, force: true }).catch(incomplete); }
     catch { incomplete(); }
   });
@@ -96,8 +129,10 @@ export function ownStructuredChildTree(child: ChildProcess, startedAt: number): 
 
 function taskkillTree(pid: number, timeout = TASKKILL_TIMEOUT_MS): Promise<void> {
   return new Promise((resolve, reject) => {
-    childProcess.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout },
-      (error) => error ? reject(new Error('Windows process tree cleanup is incomplete: taskkill failed or timed out.')) : resolve());
+    try {
+      childProcess.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout },
+        (error) => error ? reject(windowsCleanupError('taskkill', error)) : resolve());
+    } catch (error) { reject(windowsCleanupError('taskkill', error)); }
   });
 }
 
@@ -105,20 +140,22 @@ function taskkillTree(pid: number, timeout = TASKKILL_TIMEOUT_MS): Promise<void>
 async function windowsTreeMetadata(pid: number, timeout: number): Promise<Array<{ pid: number; parent: number; created: number }>> {
   const script = `$ErrorActionPreference='Stop'; @((Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid} OR ParentProcessId = ${pid}' -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop) | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}}) | ConvertTo-Json -Compress`;
   const stdout = await new Promise<string>((resolve, reject) => {
-    childProcess.execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-      { windowsHide: true, timeout, maxBuffer: 1024 * 1024 },
-      (error, output) => error ? reject(new Error('Windows process tree cleanup is incomplete: metadata query failed or timed out.')) : resolve(String(output)));
+    try {
+      childProcess.execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+        { windowsHide: true, timeout, maxBuffer: 1024 * 1024 },
+        (error, output) => error ? reject(windowsCleanupError('discovery', error)) : resolve(String(output)));
+    } catch (error) { reject(windowsCleanupError('discovery', error)); }
   });
   let rows: unknown;
-  try { rows = JSON.parse(stdout || '[]'); } catch { throw new Error('Windows process tree cleanup is incomplete: invalid metadata.'); }
+  try { rows = JSON.parse(stdout || '[]'); } catch { throw new WindowsTreeCleanupError('discovery', 'invalid_metadata'); }
   const candidates = Array.isArray(rows) ? rows : [rows];
   const metadata: Array<{ pid: number; parent: number; created: number }> = [];
   for (const row of candidates) {
-    if (!row || typeof row !== 'object') throw new Error('Windows process tree cleanup is incomplete: invalid metadata.');
+    if (!row || typeof row !== 'object') throw new WindowsTreeCleanupError('discovery', 'invalid_metadata');
     const value = row as Record<string, unknown>;
     const created = typeof value.CreationDate === 'string' ? Date.parse(value.CreationDate) : NaN;
     if (!Number.isInteger(value.ProcessId) || !Number.isInteger(value.ParentProcessId) || !Number.isFinite(created)) {
-      throw new Error('Windows process tree cleanup is incomplete: invalid metadata.');
+      throw new WindowsTreeCleanupError('discovery', 'invalid_metadata');
     }
     metadata.push({ pid: value.ProcessId as number, parent: value.ParentProcessId as number, created });
   }
@@ -126,26 +163,26 @@ async function windowsTreeMetadata(pid: number, timeout: number): Promise<Array<
 }
 
 async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
-  if (tree.exitedAt === undefined || tree.exitedAt < tree.startedAt) throw new Error('Windows process tree cleanup is incomplete: invalid root lifetime.');
-  const deadline = performance.now() + TASKKILL_TIMEOUT_MS;
-  const remaining = () => {
+  if (tree.exitedAt === undefined || tree.exitedAt < tree.startedAt) throw new WindowsTreeCleanupError('discovery', 'invalid_lifetime');
+  const deadline = performance.now() + WINDOWS_TREE_CLEANUP_TIMEOUT_MS;
+  const remaining = (step: CleanupStep) => {
     const timeout = Math.ceil(deadline - performance.now());
-    if (timeout <= 0) throw new Error('Windows process tree cleanup is incomplete: discovery timed out.');
-    return timeout;
+    if (timeout <= 0) throw new WindowsTreeCleanupError(step, 'timeout');
+    return Math.min(timeout, step === 'discovery' ? WINDOWS_TREE_DISCOVERY_TIMEOUT_MS : TASKKILL_TIMEOUT_MS);
   };
   const queue = [{ pid: tree.pid, created: tree.startedAt }];
   const seen = new Set([tree.pid]);
-  const live: number[] = [];
+  const live: Array<{ pid: number; created: number }> = [];
   // A single bounded walk, never periodic process polling or a wider search.
   for (let cursor = 0; cursor < queue.length; cursor++) {
-    if (queue.length > 128) throw new Error('Windows process tree cleanup is incomplete: discovery limit reached.');
+    if (queue.length > 128) throw new WindowsTreeCleanupError('discovery', 'limit');
     const node = queue[cursor];
-    const rows = await windowsTreeMetadata(node.pid, remaining());
+    const rows = await windowsTreeMetadata(node.pid, remaining('discovery'));
     const current = rows.find((row) => row.pid === node.pid);
     const root = node.pid === tree.pid;
     const reused = root || current?.created !== node.created;
     const before = Math.min(tree.exitedAt, reused ? current?.created ?? tree.exitedAt : tree.exitedAt);
-    if (!root && current?.created === node.created) live.push(node.pid);
+    if (!root && current?.created === node.created) live.push(node);
     for (const row of rows) if (!seen.has(row.pid) && row.pid > 0 && row.parent === node.pid
       && row.created >= Math.max(tree.startedAt, node.created) && row.created < before) {
       seen.add(row.pid);
@@ -154,7 +191,22 @@ async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
   }
   // Children first avoids mistaking the parent's successful /T kill for a
   // failure to kill an already-terminated child. Every PID was verified above.
-  for (const pid of live.reverse()) await taskkillTree(pid, remaining());
+  const failed: Array<{ node: typeof live[number]; error: unknown }> = [];
+  for (const node of live.reverse()) {
+    try { await taskkillTree(node.pid, remaining('taskkill')); }
+    catch (error) { failed.push({ node, error }); }
+  }
+  // A leaf can exit before taskkill, or an ancestor's /T can finish it. Always
+  // attempt the remaining verified trees first, then settle failures by exact
+  // creation identity. Never kill a reused PID or claim a still-live target died.
+  let failure: unknown;
+  for (const { node, error } of failed) {
+    try {
+      const rows = await windowsTreeMetadata(node.pid, remaining('discovery'));
+      if (rows.some((row) => row.pid === node.pid && row.created === node.created)) failure ??= error;
+    } catch (verificationError) { failure ??= verificationError; }
+  }
+  if (failure) throw failure;
 }
 
 async function verifyTreePipesClosed(child: ChildProcess): Promise<void> {
