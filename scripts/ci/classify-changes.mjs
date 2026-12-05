@@ -27,6 +27,9 @@ const UNIT_TEST_ONLY = [/\.test\.tsx?$/, /\/__fixtures__\//, /\/__mocks__\//, /^
 /** Shared helpers under test/ that E2E specs import still need E2E to run. */
 const TEST_HELPER = /^test\/.*(?<!\.test)\.tsx?$/;
 
+/** Native-module tests run only in the build job, against the built add-on, so they need it to run. */
+const NATIVE_BUILD_TEST = /\.(linux|windows)-native\.test\.ts$/;
+
 /**
  * Changes that need the macOS app built and launched (the "macOS build" job):
  * packaging and signing inputs, window and app chrome, and the CI that runs
@@ -123,7 +126,7 @@ export function classify(files, changedLines = new Map(), e2eImportsHelper = () 
 
   const docsOnly = changed.every((f) => matchesAny(DOCS_ONLY, f));
   const e2e = !docsOnly && changed.some((f) =>
-    (!matchesAny(DOCS_ONLY, f) && !isTest(f) && !isStableCandidateOnly(f)) || (TEST_HELPER.test(f) && e2eImportsHelper(f)));
+    (!matchesAny(DOCS_ONLY, f) && !isTest(f) && !isStableCandidateOnly(f)) || (TEST_HELPER.test(f) && e2eImportsHelper(f)) || NATIVE_BUILD_TEST.test(f));
 
   let reason;
   if (!docsOnly) {
