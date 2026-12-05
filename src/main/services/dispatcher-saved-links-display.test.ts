@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -13,7 +14,7 @@ const putStore = (rows: unknown[], removedByUser: unknown = []) => put(store, { 
 const disk = async () => Object.fromEntries(await Promise.all((await fs.readdir(root)).sort().map(async (name) => { const f = path.join(root, name), s = await fs.stat(f); return [name, { bytes: (await fs.readFile(f)).toString('base64'), ino: s.ino, mtimeMs: s.mtimeMs }]; })));
 const read = (offset = 0) => { const receipts: Array<{ current(): boolean }> = []; return { result: readSavedDispatcherLinksForDisplay('selected', project, { offset, receipts }), receipts }; };
 beforeEach(async () => { root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-saved-dispatcher-'))); m.base = root; project = path.join(root, 'selected-project'); });
-afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); await removeTestTempDir(root); });
 it.each(['missing', 'empty', 'broken', 'array', 'future', 'backup-only'] as const)('keeps %s cold primary evidence distinct without recovery or temporary-file cleanup', async (mode) => {
   if (mode === 'empty') await putStore([]);
   if (mode === 'broken') await fs.writeFile(path.join(root, store), '{broken');

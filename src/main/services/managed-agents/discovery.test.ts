@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -32,7 +33,7 @@ beforeEach(() => {
   worktree = path.join(root, 'agent');
   write('.github/skills/review/SKILL.md', '---\nname: review\ndescription: Review changes.\n---\nRead supporting files.\n');
 });
-afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(root); });
 
 describe('scoped managed asset discovery (#2855)', () => {
   it('uses only the selected provider folder and never reports loading or runs content', async () => {

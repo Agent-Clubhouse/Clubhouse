@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -8,7 +9,7 @@ vi.mock('./base-dir', () => ({ getBaseDirPath: () => os.tmpdir() }));
 import { recordFederationHandoff } from './dispatcher-federation-handoffs';
 import { parseTopicPage } from './dispatcher/dispatcher-memory';
 let root: string | undefined;
-afterEach(async () => { if (root) await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { if (root) await removeTestTempDir(root); });
 it('retains a discoverable agreement record and deduplicates replay', async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'federation-handoff-memory-'));
   const from = { machine: Array(16).fill('aa').join(':'), agentId: 'project-agent' };

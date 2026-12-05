@@ -4,6 +4,7 @@
  * a plain file opened without following links, a link's target by dev/ino.
  * A swap between the check and the read refuses.
  */
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -43,7 +44,7 @@ describe('Codex reading an AGENTS.md an Antigravity start may have left', () => 
     h.before = undefined;
   });
   afterEach(() => {
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTestTempDirSync(root);
   });
 
   it('reads the file it checked: one without markers is left to Codex', async () => {

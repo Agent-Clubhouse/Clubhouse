@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../../test/temp-dir';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -11,7 +12,7 @@ const roots: string[] = [];
 const event = (seq: number, agentId = 'a', sessionId = 's') => ({ v: CHAT_CONTRACT_VERSION, agentId, sessionId, seq, ts: seq, type: 'session_state', data: { state: 'idle' } });
 let folder: string, file: string;
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'passive-transcript-')); roots.push(root); folder = path.join(root, 'agent-logs', 'chat', 'a'); await fs.mkdir(folder, { recursive: true }); file = path.join(folder, 's.jsonl'); });
-afterAll(async () => { for (const dir of roots) await fs.rm(dir, { recursive: true, force: true }); });
+afterAll(async () => { for (const dir of roots) await removeTestTempDir(dir); });
 async function disk(dir: string, prefix = ''): Promise<Record<string, string>> {
   const result: Record<string, string> = {};
   for (const e of await fs.readdir(dir, { withFileTypes: true })) { const full = path.join(dir, e.name); if (e.isDirectory()) Object.assign(result, await disk(full, prefix + e.name + '/')); else result[prefix + e.name] = e.isSymbolicLink() ? `link:${await fs.readlink(full)}` : (await fs.readFile(full)).toString('base64'); }

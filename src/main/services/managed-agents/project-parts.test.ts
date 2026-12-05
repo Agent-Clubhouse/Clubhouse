@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -69,7 +70,7 @@ beforeEach(() => {
     clubhouse: { command: 'clubhouse-mcp' },
   } }));
 });
-afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(root); });
 
 describe('parts checked into a project repository', () => {
   it('imports the actual release skills from this checkout without changing their bytes', async () => {

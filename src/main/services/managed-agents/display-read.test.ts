@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../../test/temp-dir';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { BUILTINS_SEED_BUDGET_MS, buildBuiltinsSeed, copyBuiltinsSeed, removeBuiltinsSeed } from '../../../../test/managed-builtins-seed';
 import * as fs from 'fs/promises';
@@ -52,7 +53,7 @@ beforeEach(async () => {
   m.provider.mockReset().mockReturnValue({ id: 'claude-code', displayName: 'Host Claude', getCapabilities: () => ({ permissions: true }) });
   m.config.mockReset().mockImplementation(async () => { throw new Error('unadmitted replacement config lookup'); });
 });
-afterEach(async () => { _setManagedAgentsForTesting(null); forgetDelivery('selected'); resetAllSettingsStoresForTests(); vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { _setManagedAgentsForTesting(null); forgetDelivery('selected'); resetAllSettingsStoresForTests(); vi.restoreAllMocks(); await removeTestTempDir(root); });
 it.each([false, true])('reuses the admitted setup and local status model with selected grant-derived skill=%s, without ordinary callback effects', async (held) => {
   await fs.writeFile(path.join(root, 'agent-grants.json'), JSON.stringify({ agents: { selected: { changes: held ? [{ action: 'handoff.offer', target: { kind: 'remote_dispatcher' }, mode: 'ask' }] : [] } } }));
   m.config.mockResolvedValue(agent); const ordinary = await statusFor('/fixture', 'selected'); m.config.mockClear(); m.config.mockImplementation(async () => { throw new Error('unadmitted replacement config lookup'); }); resetAllSettingsStoresForTests();

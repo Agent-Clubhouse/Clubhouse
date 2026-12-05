@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -78,7 +79,7 @@ beforeAll(async () => {
   running = new Set();
   await serviceAt(seed).ensureBuiltins();
 });
-afterAll(() => { fs.rmSync(seed, { recursive: true, force: true }); });
+afterAll(() => { removeTestTempDirSync(seed); });
 
 beforeEach(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-templates-')));
@@ -98,7 +99,7 @@ beforeEach(async () => {
   write('skills/review/SKILL.md', '---\nname: review\n---\nReview the change.\n');
   template('reviewer.json', reviewer);
 });
-afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(root); });
 
 
 describe('templates checked into a project repository', () => {

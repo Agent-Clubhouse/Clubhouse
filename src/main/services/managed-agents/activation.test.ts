@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -28,7 +29,7 @@ beforeAll(async () => {
   seed = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-activation-seed-'));
   await createManagedAgentsService({ ...noAgents, catalog: createAssetCatalogStore({ dir: path.join(seed, 'catalog') }), state: createManagedStateStore(path.join(seed, 'managed')) }).ensureBuiltins();
 }, 60_000);
-afterAll(() => { fs.rmSync(seed, { recursive: true, force: true }); });
+afterAll(() => { removeTestTempDirSync(seed); });
 
 beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-activation-receipt-'));
@@ -48,7 +49,7 @@ beforeEach(async () => {
 afterEach(() => {
   capture.stop();
   _resetSettingsAuditForTesting(false);
-  fs.rmSync(root, { recursive: true, force: true });
+  removeTestTempDirSync(root);
 });
 
 describe('passive managed activation evidence (#2855)', () => {

@@ -3,6 +3,7 @@
  * Clubhouse's `clubhouse-status` comes out by receipt; everything else stays,
  * byte for byte. Files live under a temp folder; the real home is untouched.
  */
+import { removeTestTempDir } from '../../../../test/temp-dir';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
@@ -41,7 +42,7 @@ describe('config-pipeline restore of .agents/hooks.json', () => {
   afterEach(async () => {
     setAntigravityReceiptStore(previousStore);
     configPipeline._resetForTesting();
-    await fsp.rm(tmp, { recursive: true, force: true });
+    await removeTestTempDir(tmp);
   });
 
   it('recognizes only a worktree\'s .agents/hooks.json', () => {

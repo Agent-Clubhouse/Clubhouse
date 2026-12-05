@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../temp-dir';
 import { execFile } from 'child_process';
 import { AsyncLocalStorage } from 'async_hooks';
 import { generateKeyPairSync } from 'crypto';
@@ -565,7 +566,7 @@ async function setupReal(context: TestContext): Promise<void> {
     () => { vi.useRealTimers(); },
     async () => { (await import('../../src/main/services/agent-config')).clearAgentConfigCache(); },
     () => { owner.disposed = true; },
-    async () => { if (owner.directory) await fs.rm(owner.directory, { recursive: true, force: true }); },
+    async () => { if (owner.directory) await removeTestTempDir(owner.directory); },
   ];
   selectFirstRealOwner(owner);
   await observe(owner, 'setup', async () => {
@@ -582,7 +583,7 @@ async function setupLight(context: TestContext): Promise<void> {
     () => { vi.restoreAllMocks(); },
     () => { vi.useRealTimers(); },
     () => { owner.disposed = true; },
-    async () => { if (owner.directory) await fs.rm(owner.directory, { recursive: true, force: true }); },
+    async () => { if (owner.directory) await removeTestTempDir(owner.directory); },
   ];
   await observe(owner, 'setup', async () => {
     allocateDirectory(owner, await fs.mkdtemp(path.join(os.tmpdir(), 'producer-model-')));
@@ -1336,7 +1337,7 @@ describe('isolated real MCP producer domain admission', () => {
     allocateDirectory(owner, directory);
     owner.teardown = [
       () => { owner.disposed = true; },
-      async () => { await fs.rm(directory, { recursive: true, force: true }); },
+      async () => { await removeTestTempDir(directory); },
     ];
     return owner;
   }

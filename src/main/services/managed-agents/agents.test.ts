@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -128,7 +129,7 @@ beforeAll(async () => {
     listProjects: async () => [], listAgents: async () => [], getAgent: async () => null, setManagedSetup: async () => {}, isRunning: () => false,
   }).ensureBuiltins();
 });
-afterAll(() => { fs.rmSync(seed, { recursive: true, force: true }); });
+afterAll(() => { removeTestTempDirSync(seed); });
 
 beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-convert-'));

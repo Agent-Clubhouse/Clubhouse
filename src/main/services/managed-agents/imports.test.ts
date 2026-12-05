@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -34,7 +35,7 @@ beforeEach(async () => {
   service = makeService(createAssetCatalogStore({ dir: path.join(root, 'catalog') }), createManagedStateStore(path.join(root, 'managed')));
   candidateId = (await discoverManagedAssets({ root, conventions })).candidates[0].id;
 });
-afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(root); });
 
 describe('controlled managed library imports (#2855)', () => {
   describe('a prepared independent copy', () => {

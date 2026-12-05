@@ -1,4 +1,5 @@
 /** The logger's own lines, as the local recorder writes them, add up in the rollup (S1 of docs/usage-attribution.md). */
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -24,7 +25,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   _resetUsageAttributionForTesting();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  removeTestTempDirSync(tmp);
 });
 
 function emit(type: string, data: unknown, turnId?: string): void {

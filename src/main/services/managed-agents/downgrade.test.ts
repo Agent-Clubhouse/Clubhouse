@@ -4,6 +4,7 @@
  * loaded fresh, over the same catalog, managed state and agents: older, then
  * newer, then older again, then newer again.
  */
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -127,7 +128,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.doUnmock('./builtins');
   vi.resetModules();
-  fs.rmSync(root, { recursive: true, force: true });
+  removeTestTempDirSync(root);
 });
 
 describe('moving between an older and a newer build (D100)', () => {
