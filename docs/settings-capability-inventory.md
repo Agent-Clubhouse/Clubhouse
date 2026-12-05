@@ -351,3 +351,28 @@ presence list, is not part of it.
 `dispatcher-federation-lead.ts`, `agent-provider-control.ts` and
 `orchestration-policy.ts` are pinned. This review
 adds no new capability.
+
+### Orchestration (`app.managed-orchestration`)
+
+The page has no settings. It explains that orchestration is turned on in each
+agent's own Helpers page, and that templates can turn it on. Its two buttons
+open the Helpers and Smart routing pages.
+
+### Switch agents (`app.managed-switch`)
+
+This review lists every component in `SwitchAgentsSettingsView.tsx`.
+
+- The list shows every unmanaged agent in every local project. Helpers,
+  deleted agents and agents being created aren't listed. The ticks are page
+  state and aren't saved.
+- Switch converts the ticked agents one at a time through
+  `managed:convert-agent` with keep. Each one's instructions file becomes a
+  block for that agent, and its skills and MCP servers become custom parts.
+  Nothing on disk is deleted, and each failure is listed by agent.
+- Preview reads `managed:preview-convert` and changes nothing.
+- Neither channel has a remote route (#4662). Agents can use the existing
+  `switch_agent_to_managed` tool, which needs `agent.grant` on the agent and
+  `library.write`, and asks for a confirm token before it converts.
+
+`agents.ts` and `managed-tools.ts` are pinned. These reviews add no new
+capability.
