@@ -435,7 +435,9 @@ export function MainContentView() {
       )
       : renderLocalPage();
 
-    if (satellites.length === 0) return page;
+    // Keep the settings-shell wrapper mounted regardless of satellites.length so
+    // pairing the first device (0 -> 1) or removing the last (1 -> 0) never unmounts
+    // the active Settings page (e.g. an open Annex PairingWizard confirmation).
     return (
       <div className="flex flex-col h-full min-h-0 bg-ctp-base" data-testid="settings-shell">
         <SettingsHostBar />

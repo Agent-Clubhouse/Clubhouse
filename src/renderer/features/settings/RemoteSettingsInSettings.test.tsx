@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { emptyUsageTotals } from '../../../shared/dispatcher-usage';
 import type { RemoteAppSetting, RemoteAppSettings } from '../../../shared/remote-app-settings';
 import { MainContentView } from '../../panels/MainContentView';
@@ -7,6 +7,7 @@ import { SettingsNav } from '../../chrome/sidebar/SettingsNav';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { useAnnexStore } from '../../stores/annexStore';
 import { namespacedProjectId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useChromeStore } from '../../chrome/chromeStore';
@@ -316,6 +317,72 @@ describe('Settings computer selector and Editing label (#4700)', () => {
     });
     expect(screen.getByTestId('settings-host-status')).toHaveTextContent('Needs pairing');
     expect(remoteRead).not.toHaveBeenCalled();
+  });
+
+  it('keeps the active Settings page and Annex pairing confirmation mounted when satellites transition 0 -> 1 -> 0', async () => {
+    const tlsFp = Array(32).fill('AB').join(':');
+    useAnnexStore.setState({
+      settings: { enableServer: true, enableClient: true, deviceName: 'Controller Mac', alias: 'Controller', icon: 'computer', color: 'indigo', autoReconnect: true },
+      status: {
+        advertising: true, port: 7432, pin: '123456', connectedCount: 0, fingerprint: 'ctrl-fp', alias: 'Controller', icon: 'computer', color: 'indigo',
+        pairingUrl: 'clubhousego://pair?v=1&host=127.0.0.1&port=7432', pairingHosts: ['127.0.0.1'], tlsCertificateFingerprint: tlsFp,
+      },
+      devices: [],
+      loadSettings: vi.fn(),
+      loadStatus: vi.fn(),
+      loadDevices: vi.fn(),
+    } as never);
+    useAnnexClientStore.setState({
+      satellites: [],
+      discoveredServices: [],
+      loadSatellites: vi.fn(),
+      scan: vi.fn(),
+      loadDiscovered: vi.fn(),
+      pairWithEndpoint: vi.fn(async () => {
+        // Pairing succeeds and broadcasts the first paired satellite (0 -> 1).
+        useAnnexClientStore.setState({
+          satellites: [{
+            id: 'sat-a',
+            alias: 'Studio A',
+            fingerprint: 'fp-sat-a',
+            state: 'connected',
+            snapshot: null,
+            host: '127.0.0.1',
+            mainPort: 7432,
+            pairingPort: 7433,
+            icon: 'computer',
+            color: 'indigo',
+            lastError: null,
+          }],
+        });
+        return { success: true, alias: 'Studio A' };
+      }),
+    } as never);
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'annex' });
+    render(<MainContentView />);
+
+    expect(screen.queryByTestId('settings-host-bar')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Pair with another computer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pair without a link' }));
+    const wizard = screen.getByTestId('pairing-wizard');
+    fireEvent.change(within(wizard).getByLabelText('Address and port', { exact: true }), { target: { value: '127.0.0.1:7432' } });
+    fireEvent.change(within(wizard).getByLabelText('Certificate fingerprint', { exact: true }), { target: { value: tlsFp } });
+    fireEvent.change(within(wizard).getByLabelText('One-time code', { exact: true }), { target: { value: '654321' } });
+    fireEvent.click(within(wizard).getByRole('button', { name: 'Pair manually' }));
+
+    // The PairingWizard confirmation and Done button must survive the 0 -> 1 satellite transition.
+    expect(await screen.findByText(/^Paired with Studio A/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(screen.getByTestId('settings-host-bar')).toBeVisible();
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing this computer');
+
+    // Removing the last paired device (1 -> 0) must also keep the wizard mounted until dismissed.
+    act(() => {
+      useAnnexClientStore.setState({ satellites: [] });
+    });
+    expect(screen.queryByTestId('settings-host-bar')).not.toBeInTheDocument();
+    expect(screen.getByText(/^Paired with Studio A/)).toBeInTheDocument();
   });
 });
 
