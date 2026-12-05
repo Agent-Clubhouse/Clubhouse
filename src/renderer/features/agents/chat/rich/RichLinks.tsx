@@ -1,6 +1,7 @@
 import { useRemoteChat } from '../remote-chat';
 import { localMarkdownTarget } from '../../../../utils/local-markdown-links';
-import { isRemoteAgentId, isRemoteProjectId } from '../../../../stores/remoteProjectStore';
+import { isRemoteAgentId, isRemoteProjectId, useRemoteProjectStore, parseNamespacedId } from '../../../../stores/remoteProjectStore';
+import { isDispatcherProjectId } from '../../../dispatcher/dispatcherStore';
 import { chatLinkPath, openLocalFileLink } from '../../../../utils/file-preview';
 import { useFilePreviewStore } from '../../../../stores/filePreviewStore';
 import {
@@ -14,7 +15,7 @@ import { useUIStore } from '../../../../stores/uiStore';
 import { usePluginStore } from '../../../../plugins/plugin-store';
 import { LAYER_PORTAL_ATTR } from '../../../../components/layers';
 import { formatAgo } from '../../states/format';
-import { fetchGithubRef, peekGithubRef, resolveGithubRepo } from './github-ref-client';
+import { fetchGithubRef, peekGithubRef, resolveGithubRepo, resolveRemoteGithubRepo } from './github-ref-client';
 import { findLinkTokens, githubLabel, parseGithubUrl, type GithubRef, type LinkToken } from './link-tokens';
 import { useRichChatContent } from './rich-flag';
 import { enrichTextNodes, type TextMatcher } from './text-enrich';
@@ -344,17 +345,22 @@ export function RichLinkProvider({ agentId, children }: { agentId: string; child
   const projectPath = useProjectStore((s) => s.projects.find((p) => p.id === projectId)?.path);
   // Host provenance cannot depend on a local store containing remote metadata.
   const dir = remote || isRemoteProjectId(projectId || '') ? undefined : worktree ?? projectPath;
+  // A remote chat asks its host, never this computer's git. The Dispatcher's folder is no repository.
+  const hostProject = useRemoteProjectStore((s) => s.remoteAgents[agentId]?.projectId);
+  const remoteProject = remote && hostProject && !isDispatcherProjectId(parseNamespacedId(hostProject)?.agentId) ? hostProject : undefined;
   const [repo, setRepo] = useState<string | null>(null);
   const [card, setCard] = useState<CardState | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hovered = useRef<HTMLAnchorElement | null>(null);
 
   useEffect(() => {
-    if (!enabled || !dir) { setRepo(null); return; }
+    setRepo(null);
+    const lookup = !enabled ? undefined : dir ? resolveGithubRepo(dir) : remoteProject ? resolveRemoteGithubRepo(remoteProject) : undefined;
+    if (!lookup) return;
     let cancelled = false;
-    void resolveGithubRepo(dir).then((r) => { if (!cancelled) setRepo(r); });
+    void lookup.then((r) => { if (!cancelled) setRepo(r); });
     return () => { cancelled = true; };
-  }, [enabled, dir]);
+  }, [enabled, dir, remoteProject]);
 
   const clear = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
 
@@ -394,7 +400,7 @@ export function RichLinkProvider({ agentId, children }: { agentId: string; child
   useEffect(() => clear, []);
 
   const value = useMemo<RichLinkContextValue | null>(
-    () => (enabled ? { agentId, remote, projectId: remote ? null : projectId, repo: remote ? null : repo, showCard, hideCard } : null),
+    () => (enabled ? { agentId, remote, projectId: remote ? null : projectId, repo, showCard, hideCard } : null),
     [enabled, agentId, remote, projectId, repo, showCard, hideCard],
   );
 

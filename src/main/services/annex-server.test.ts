@@ -15988,6 +15988,15 @@ describe('annex-server', () => {
           .toMatchObject({ status: 200, body: [{ path: expect.any(String), agentId: 'owner', agentRoot: folder }] });
       });
 
+      it('names only the project’s GitHub repository', async () => {
+        const { ask } = await link();
+        const repo = vi.spyOn(gitService, 'getGithubRepo').mockResolvedValueOnce('Org/Site');
+        const reply = await ask('GET', route('github-repo'));
+        expect(reply).toMatchObject({ status: 200, body: { repo: 'Org/Site' } });
+        expect(repo).toHaveBeenCalledExactlyOnceWith(folder);
+        repo.mockRestore();
+      });
+
       it('refuses a bad commit, a path outside, an unknown project and an unregistered folder', async () => {
         const { ask } = await link();
         const numstat = vi.spyOn(gitService, 'getDiffNumstat');
@@ -15999,7 +16008,7 @@ describe('annex-server', () => {
           expect(await ask('GET', route(rest)), rest).toMatchObject({ status: 404, body: { error: 'commit_not_found' } });
         }
         expect(await ask('GET', route(`diff?file=..%2Fsecret&base=${start}`))).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
-        for (const rest of [`diff?file=a.txt&base=${start}`, 'diff-numstat', 'head-sha', 'list-worktrees']) {
+        for (const rest of [`diff?file=a.txt&base=${start}`, 'diff-numstat', 'head-sha', 'list-worktrees', 'github-repo']) {
           expect(await ask('GET', `/api/v1/projects/nope/git/${rest}`), rest).toMatchObject({ status: 404, body: { error: 'project_not_found' } });
           expect(await ask('GET', `/api/v1/projects/__dispatcher__/git/${rest}`), rest).toMatchObject({ status: 409, body: { error: 'not_git_repo' } });
           const stale = `${rest}${rest.includes('?') ? '&' : '?'}agentId=nobody&expectedWorktreePath=%2Ftmp`;

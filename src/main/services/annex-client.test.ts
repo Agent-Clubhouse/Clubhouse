@@ -424,6 +424,13 @@ describe('annex-client', () => {
       });
     });
 
+    it.each([['Org/Site', 'Org/Site'], ['org/site/../x', null], ['https://github.com/o/r', null], [null, null]])('takes only owner/repo from the host (%s)', async (sent, repo) => {
+      await host(() => ({ repo: sent }), async (asked) => {
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'github-repo' })).resolves.toBe(repo);
+        expect(asked).toEqual(['/api/v1/projects/p/git/github-repo']);
+      });
+    });
+
     it('uses a diff since a commit only when the host names that commit', async () => {
       let body: Record<string, string> = { original: 'old', modified: 'new', base: sha };
       await host(() => body, async () => {

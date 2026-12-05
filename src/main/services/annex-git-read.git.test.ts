@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { removeTestTempDir } from '../../../test/temp-dir';
 import { resolveCommitSha } from './git-service';
-import { readDiffSinceCommit, readHeadSha, readNumstat, readWorktrees } from './annex-git-read';
+import { readDiffSinceCommit, readGithubRepo, readHeadSha, readNumstat, readWorktrees } from './annex-git-read';
 
 describe('run reads for a paired controller (#4669)', () => {
   let root: string, repo: string, start: string, head: string, tagObject: string;
@@ -18,6 +18,7 @@ describe('run reads for a paired controller (#4669)', () => {
     await mkdir(join(root, 'outside'));
     await writeFile(join(root, 'outside', 'private.txt'), 'outside\n');
     git('init', '.');
+    git('remote', 'add', 'origin', 'https://user:not-a-real-secret@github.com/Org/Site.git');
     await writeFile(join(repo, 'a.txt'), 'one\n');
     await writeFile(join(repo, 'gone.txt'), 'gone\n');
     await writeFile(join(repo, 'same.txt'), 'top\n');
@@ -109,5 +110,11 @@ describe('run reads for a paired controller (#4669)', () => {
       ['repo', undefined, undefined], ['agent-tree', 'owner', alias], ['loose-tree', undefined, undefined],
     ]));
     expect(entries).toHaveLength(3);
+  });
+
+  it('names the GitHub repository without the remote’s address', async () => {
+    const reply = await readGithubRepo(repo);
+    expect(reply).toEqual({ status: 200, body: { repo: 'Org/Site' } });
+    expect(await readGithubRepo(join(root, 'outside'))).toEqual({ status: 200, body: { repo: null } });
   });
 });

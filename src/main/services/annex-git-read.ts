@@ -73,3 +73,8 @@ export async function readWorktrees(cwd: string, agents: ReadonlyArray<{ id: str
   const entries: RemoteWorktreeEntry[] = await gitService.listWorktrees(cwd);
   return { status: 200, body: await Promise.all(entries.map(async (entry) => ({ ...entry, ...owners.get(await real(entry.path) ?? '') }))) };
 }
+
+/** The folder's GitHub repository as "owner/repo" only: the remote's address, and anything in it, stays here. */
+export async function readGithubRepo(cwd: string): Promise<GitReadReply> {
+  return { status: 200, body: { repo: await gitService.getGithubRepo(cwd) } };
+}

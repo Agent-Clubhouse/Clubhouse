@@ -100,7 +100,6 @@
     "feedback:get-status",
     "feedback:release-held",
     "feedback:send",
-    "git:github-repo",
     "goobers:connect",
     "goobers:daemon-start",
     "goobers:daemon-stop",

@@ -4196,7 +4196,7 @@ export async function requestGitOperation(
 ): Promise<unknown> {
   const encodedProjectId = encodeURIComponent(projectId);
   const { operation } = params;
-  const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info', 'diff-numstat', 'head-sha', 'list-worktrees'];
+  const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info', 'diff-numstat', 'head-sha', 'list-worktrees', 'github-repo'];
   if (reads.includes(operation)) {
     const qs = new URLSearchParams();
     for (const key of ['agentId', 'expectedWorktreePath', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'counts'] as const) {
@@ -4207,6 +4207,11 @@ export async function requestGitOperation(
     if (operation === 'head-sha') {
       const sha = (result as { sha?: unknown } | null)?.sha;
       return typeof sha === 'string' && /^[0-9a-f]{7,64}$/i.test(sha) ? sha : null;
+    }
+    if (operation === 'github-repo') {
+      // Used to build links, so only the "owner/repo" shape is accepted from the host.
+      const repo = (result as { repo?: unknown } | null)?.repo;
+      return typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo) ? repo : null;
     }
     // An older host ignores `base` and answers against HEAD: never pass that off as the run's changes.
     if (operation === 'diff' && params.base !== undefined) {
