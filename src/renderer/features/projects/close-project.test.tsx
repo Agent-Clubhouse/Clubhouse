@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { requestCloseProject } from './close-project';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { requestCloseProject, useRemoteCloseStore } from './close-project';
+import { RemoteProjectCloseHost } from './RemoteProjectCloseHost';
+import { getCommandActions } from '../command-palette/command-actions';
+import { useCommandSource } from '../command-palette/use-command-source';
 import { ChromeSidebar } from '../../chrome/ChromeSidebar';
 import { ProjectRail } from '../../panels/ProjectRail';
 import { ProjectSettings } from '../settings/ProjectSettings';
@@ -11,6 +14,8 @@ import { useAgentStore } from '../../stores/agentStore';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useToastStore } from '../../stores/toastStore';
+import { useAnnexClientStore, type SatelliteConnection } from '../../stores/annexClientStore';
+import { namespacedProjectId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import type { Agent } from '../../../shared/types';
 
 vi.mock('../../plugins/PluginDialog', () => ({ showConfirmDialog: vi.fn() }));
@@ -121,5 +126,88 @@ describe('shared non-destructive Close project', () => {
     await act(async () => { resolve(true); });
     expect(useUIStore.getState()).toMatchObject({ explorerTab: 'settings', settingsContext: 'p1', settingsSubPage: 'project' });
     expect(window.clubhouse.project.remove).toHaveBeenCalledWith('p2');
+  });
+});
+
+const studio = { id: 'sat', alias: 'Studio', fingerprint: 'AA:BB', state: 'connected' } as SatelliteConnection;
+
+/** Each prepares the entry point, then returns the keypress or the palette selection. */
+const keyboardEntries = {
+  shortcut: () => () => getCommandActions().find((action) => action.id === 'close-project')!.execute(),
+  palette: () => {
+    const { result } = renderHook(() => useCommandSource());
+    return () => result.current.find((item) => item.id === 'action:close-project')!.execute();
+  },
+};
+
+async function closeFrom(entry: keyof typeof keyboardEntries) {
+  const execute = keyboardEntries[entry]();
+  await act(async () => { execute(); });
+}
+
+describe.each(['shortcut', 'palette'] as const)('Close project from the %s', (entry) => {
+  beforeEach(() => {
+    useRemoteCloseStore.setState({ target: null });
+    useAnnexClientStore.setState({ satellites: [] });
+    vi.mocked(showConfirmDialog).mockClear();
+  });
+
+  it('asks first and removes only after confirmation', async () => {
+    let resolve!: (value: boolean) => void;
+    vi.mocked(showConfirmDialog).mockReturnValue({ promise: new Promise((done) => { resolve = done; }), cleanup: vi.fn() });
+    await closeFrom(entry);
+    expect(showConfirmDialog).toHaveBeenCalledWith('Close this project? Project-specific settings may need to be reconfigured.');
+    expect(window.clubhouse.project.remove).not.toHaveBeenCalled();
+    await act(async () => { resolve(true); });
+    expect(window.clubhouse.project.remove).toHaveBeenCalledWith('p1');
+    expect(useProjectStore.getState().projects.map((project) => project.id)).toEqual(['p2']);
+    expect(useAgentStore.getState().agents).toEqual(agents);
+  });
+
+  it('leaves the project in place when cancelled', async () => {
+    vi.mocked(showConfirmDialog).mockReturnValue({ promise: Promise.resolve(false), cleanup: vi.fn() });
+    await closeFrom(entry);
+    expect(showConfirmDialog).toHaveBeenCalledTimes(1);
+    expect(window.clubhouse.project.remove).not.toHaveBeenCalled();
+    expect(useProjectStore.getState().projects).toEqual(projects);
+  });
+
+  it('shows the close error when removal is rejected', async () => {
+    vi.spyOn(window.clubhouse.project, 'remove').mockRejectedValue(new Error('private path'));
+    await closeFrom(entry);
+    await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message).toBe('Could not close the project. Try again.'));
+    expect(useProjectStore.getState().projects).toEqual(projects);
+  });
+
+  it("opens the other computer's close dialog for a remote project", async () => {
+    const remoteId = namespacedProjectId('sat', 'far');
+    useProjectStore.setState({ activeProjectId: remoteId });
+    useAnnexClientStore.setState({ satellites: [studio] });
+    window.clubhouse.annexClient.projectManagement = vi.fn().mockResolvedValue({ status: 'completed', computer: 'Studio' });
+    render(<RemoteProjectCloseHost />);
+    await closeFrom(entry);
+    expect(screen.getByRole('dialog', { name: 'Close project on Studio' })).toBeInTheDocument();
+    expect(window.clubhouse.annexClient.projectManagement).toHaveBeenCalledWith('sat', 'preview', { projectId: 'far' });
+    expect(showConfirmDialog).not.toHaveBeenCalled();
+    expect(window.clubhouse.project.remove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Done'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('Close project from the sidebar menu on another computer', () => {
+  it("opens the same close dialog", async () => {
+    useRemoteCloseStore.setState({ target: null });
+    const remoteId = namespacedProjectId('sat', 'far');
+    useAnnexClientStore.setState({ satellites: [studio] });
+    useRemoteProjectStore.setState({ satelliteProjects: { sat: [{ id: remoteId, name: 'Far', path: '/synthetic/far', remote: true, satelliteId: 'sat', satelliteName: 'Studio' }] as never } });
+    window.clubhouse.annexClient.projectManagement = vi.fn().mockResolvedValue({ status: 'completed', computer: 'Studio' });
+    render(<><ChromeSidebar /><RemoteProjectCloseHost /></>);
+    fireEvent.click(screen.getByTestId(`project-menu-button-${remoteId}`));
+    await act(async () => { fireEvent.click(screen.getByTestId('project-menu-close-project')); });
+    expect(screen.getAllByRole('dialog', { name: 'Close project on Studio' })).toHaveLength(1);
+    expect(window.clubhouse.project.remove).not.toHaveBeenCalled();
+    useRemoteProjectStore.setState({ satelliteProjects: {} });
+    useAnnexClientStore.setState({ satellites: [] });
   });
 });

@@ -23,6 +23,7 @@ import { switchHost } from '../../chrome/hosts';
 import { reportChromeFeature } from '../../chrome/telemetry';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
+import { closeProjectFromUi } from '../projects/close-project';
 import { isDispatcherAgent } from '../dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../dispatcher/dispatcherNav';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
@@ -51,7 +52,6 @@ const CANVAS_TAB = 'plugin:canvas';
 export function useCommandSource(): CommandItem[] {
   const projects = useProjectStore((s) => s.projects);
   const setActiveProject = useProjectStore((s) => s.setActiveProject);
-  const removeProject = useProjectStore((s) => s.removeProject);
   const agents = useAgentStore((s) => s.agents);
   const detailed = useAgentStatuses();
   const projectIcons = useProjectStore((s) => s.projectIcons);
@@ -471,7 +471,7 @@ export function useCommandSource(): CommandItem[] {
         category: CATEGORY.commands,
         shortcut: getShortcut(shortcuts, 'close-project'),
         keywords: ['remove', 'delete', 'close', 'project'],
-        execute: () => removeProject(activeProjectId),
+        execute: () => closeProjectFromUi(activeProjectId),
       });
     }
 
@@ -523,7 +523,7 @@ export function useCommandSource(): CommandItem[] {
   }, [
     shortcuts, activeProjectId, annexSettings, annexStatus,
     toggleSettings, toggleExplorerCollapse, toggleAccessoryCollapse,
-    removeProject, setSettingsContext, setSettingsSubPage, openProjectSettings,
+    setSettingsContext, setSettingsSubPage, openProjectSettings,
   ]);
 
   // Group Projects (#3544): the hub, and each group by its stable id, never by name alone.

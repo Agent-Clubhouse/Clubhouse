@@ -56,7 +56,7 @@ import { useFollowedLead, useFollowerApprovals } from '../features/dispatcher/le
 import { dispatcherNeedsYouLine } from '../features/dispatcher/RemoteApprovals';
 import { useDispatcherDebug, useDispatcherWorkOpen } from '../features/dispatcher/dispatcherDebug';
 import { visibleRequestAgentId, isDispatcherAgent, useDispatcherAgentId, useDispatcherStore } from '../features/dispatcher/dispatcherStore';
-import { requestCloseProject } from '../features/projects/close-project';
+import { closeProjectFromUi } from '../features/projects/close-project';
 import { useDispatcherPresence } from '../features/dispatcher/useDispatcherPresence';
 import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispatcherSelection';
 import { closeDispatcher, openDispatcher } from '../features/dispatcher/dispatcherNav';
@@ -699,14 +699,13 @@ export function ChromeSidebar() {
     reportChromeFeature('agent_select');
   }, [openAgent]);
 
-  const [remoteProjectAction, setRemoteProjectAction] = useState<{ mode: 'add' | 'close' | 'settings'; machine?: string; projectId?: string } | null>(null);
+  const [remoteProjectAction, setRemoteProjectAction] = useState<{ mode: 'add' | 'settings'; machine?: string; projectId?: string } | null>(null);
   const openProjectSettings = useCallback((projectId: string) => {
     const remote = parseNamespacedId(projectId);
     if (remote) { setRemoteProjectAction({ mode: 'settings', machine: remote.satelliteId, projectId: remote.agentId }); return; }
     returnToThisMachine(projectId);
     useUIStore.getState().openProjectSettings(projectId);
   }, []);
-  const closeProject = useCallback((projectId: string) => { const remote = parseNamespacedId(projectId); if (remote) { setRemoteProjectAction({ mode: 'close', machine: remote.satelliteId, projectId: remote.agentId }); return; } void requestCloseProject(projectId); }, []);
   const reorderProjectAgents = useCallback((projectId: string, orderedIds: string[]) => {
     const remote = parseNamespacedId(projectId);
     if (remote) {
@@ -1058,7 +1057,7 @@ export function ChromeSidebar() {
           onOpenTerminal={openTerminal}
           terminalProjectIds={terminalProjectIds}
           onOpenSettings={openProjectSettings}
-          onCloseProject={closeProject}
+          onCloseProject={closeProjectFromUi}
           onReorderAgents={reorderProjectAgents}
           isRemoteProject={isRemoteProject}
           isLinkedProject={isLinkedProject}
