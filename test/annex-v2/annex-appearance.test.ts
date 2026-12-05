@@ -494,7 +494,30 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       }, p => p.agentIcons[phoneId] === undefined);
     }, 30_000);
 
-    it('keeps a user image when an older mirror pauses after the native update read', async () => {
+    /**
+     * Once the watchers have said all they will, saves a record's file again unchanged, so a report
+     * of its earlier write is the last one heard, as a late one is.
+     */
+    const reportedLast = async (dir: string) => {
+      let heard = '', at = Date.now();
+      const stop = agentConfig.onAgentConfigChanged((changed) => { heard = changed; at = Date.now(); });
+      const file = path.join(dir, '.clubhouse', 'agents.json');
+      let again: ReturnType<typeof setInterval> | undefined;
+      try {
+        await vi.waitFor(() => expect(Date.now() - at).toBeGreaterThan(500), { timeout: 15_000, interval: 25 });
+        const text = await fsp.readFile(file, 'utf8');
+        const save = () => fs.writeFileSync(file, text);
+        heard = '';
+        save();
+        again = setInterval(save, 2000);
+        await vi.waitFor(() => expect(heard).toBe(dir), { timeout: 15_000, interval: 25 });
+      } finally {
+        clearInterval(again);
+        stop();
+      }
+    };
+
+    const keepsTheUserImage = async ({ olderWriteReportedLast }: { olderWriteReportedLast: boolean }) => {
       await dispatcher._whenIdleForTesting();
       const oldImage = dataUrl(png(23)), image = dataUrl(png(24));
       await expectSnapshotAfter(async () => {
@@ -517,6 +540,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
           await Promise.race([reading, dispatcher._whenIdleForTesting().then(() => expect(paused).toBe(true))]);
           // The real native update has read its target, but has not accepted its stale payload.
           filename = await ipc(IPC.AGENT.SAVE_ICON, dispatcherPath(), dispatcherId, image) as string;
+          if (olderWriteReportedLast) await reportedLast(dispatcher.getDispatcherChatPath());
           release(); await dispatcher._whenIdleForTesting();
         }, p => p.agentIcons[phoneId] === image && p.agentIcons[dispatcherId] === undefined);
         for (const [dir, id] of [[dispatcherPath(), dispatcherId], [dispatcher.getDispatcherChatPath(), phoneId]]) {
@@ -526,7 +550,13 @@ describe('every appearance change reaches a phone as a snapshot', () => {
         }
         expect(await agentConfig.readAgentIconData(filename) === image).toBe(true);
       } finally { release(); update.mockRestore(); await dispatcher._whenIdleForTesting(); }
-    }, 30_000);
+    };
+
+    it('keeps a user image when an older mirror pauses after the native update read',
+      () => keepsTheUserImage({ olderWriteReportedLast: false }), 30_000);
+
+    it('keeps a user image when the older write is reported after the newer one',
+      () => keepsTheUserImage({ olderWriteReportedLast: true }), 60_000);
 
     it('image through the Settings crop, a replacement crop, then removed', async () => {
       let phase: 'first_crop' | 'replacement_crop' | 'remove' = 'first_crop', saved = false;

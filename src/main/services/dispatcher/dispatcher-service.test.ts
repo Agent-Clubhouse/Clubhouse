@@ -101,6 +101,7 @@ vi.mock('../agent-config', () => ({
   peekDurableConfigs: vi.fn(async (dir: string) => (h.agents.get(dir) ?? []).map((a) => ({ ...a }))),
   peekDurableConfigsChecked: vi.fn(async (dir: string) => ({ agents: h.agents.get(dir) ?? [], readable: true })),
   getDurableConfig: vi.fn(async (dir: string, id: string) => h.agents.get(dir)?.find((a) => a.id === id) ?? null),
+  peekCachedDurableConfig: vi.fn((dir: string, id: string) => { const row = h.agents.get(dir)?.find((a) => a.id === id); return row ? { ...row } : null; }),
   createDurable: vi.fn(async (dir: string, name: string, color: string, model: string | undefined, _wt: boolean, orchestrator: string | undefined, freeAgentMode: boolean | undefined) => {
     const config: DurableAgentConfig = {
       id: `durable_${h.nextId++}`, name, color, createdAt: 'now',
@@ -1843,6 +1844,59 @@ describe('a notification for a record nobody edited', () => {
       notify(dispatcherDir()); notify(chatDir()); release(); await settle();
       for (const row of records()) expect(row.icon).toBe('old.png');
     } finally { release(); await settle(); vi.mocked(agentConfig.updateDurable).mockImplementation(update); }
+  });
+
+  /** The two folders, with the one whose edit is the newer first. */
+  const newerFirst = (newer: 'source' | 'chat') => (newer === 'source' ? [dispatcherDir(), chatDir()] : [chatDir(), dispatcherDir()]);
+
+  it.each(['source', 'chat'] as const)('keeps a newer %s edit when the other record’s older, uncopied write is reported last', async newer => {
+    await sharing();
+    const [newerDir, olderDir] = newerFirst(newer);
+    const update = vi.mocked(agentConfig.updateDurable).getMockImplementation()!;
+    let entered!: () => void, release!: () => void, paused = false;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(agentConfig.updateDurable).mockImplementation(async (dir, id, patch, guard) => update(dir, id, patch,
+      !paused && guard ? { ...guard, prepare: async () => { paused = true; entered(); await pending; } } : guard));
+    try {
+      h.agents.get(olderDir)![0].emoji = '🛰️'; delete h.agents.get(olderDir)![0].icon;
+      notify(olderDir); await reading;
+      h.agents.get(newerDir)![0].icon = 'new.png';
+      notify(newerDir);
+      // The file watcher reporting the older write, which was never copied.
+      notify(olderDir);
+      release(); await settle();
+      for (const row of records()) { expect(row.icon).toBe('new.png'); expect(row.emoji).toBeUndefined(); }
+    } finally { release(); await settle(); vi.mocked(agentConfig.updateDurable).mockImplementation(update); }
+  });
+
+  /** As `notify`, for a change the store hasn't loaded yet, as one made outside Clubhouse is. */
+  function notifyUnloaded(dir: string) {
+    vi.mocked(agentConfig.peekCachedDurableConfig).mockReturnValueOnce(null);
+    notify(dir);
+  }
+
+  it.each(['source', 'chat'] as const)('keeps an older hand edit from undoing a newer %s edit made in Clubhouse', async newer => {
+    await sharing();
+    const [newerDir, olderDir] = newerFirst(newer);
+    h.agents.get(olderDir)![0].color = 'by-hand';
+    notifyUnloaded(olderDir);
+    h.agents.get(newerDir)![0].color = 'in-app';
+    notify(newerDir); notify(newerDir);
+    await settle();
+    for (const row of records()) expect(row.color).toBe('in-app');
+  });
+
+  it.each(['source', 'chat'] as const)('takes a newer hand edit to the %s record over an older edit reported again after it', async newer => {
+    await sharing();
+    const [newerDir, olderDir] = newerFirst(newer);
+    h.agents.get(olderDir)![0].color = 'in-app';
+    notify(olderDir);
+    h.agents.get(newerDir)![0].color = 'by-hand';
+    notifyUnloaded(newerDir);
+    notify(olderDir);
+    await settle();
+    for (const row of records()) expect(row.color).toBe('by-hand');
   });
 
   /** Switch Choose models yourself, which must find nothing to write on either record. */
