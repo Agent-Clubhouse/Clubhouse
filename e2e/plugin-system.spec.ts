@@ -13,6 +13,7 @@
  * and the marketplace dialog are the same components on both.
  */
 import { test, expect, _electron as electron, Page } from '@playwright/test';
+import * as http from 'node:http';
 import * as path from 'path';
 import { launchApp } from './launch';
 import { isNewLayout } from './layout';
@@ -34,6 +35,179 @@ let window: Page;
 
 // Dedicated fixture for plugin tests, not shared with other spec files
 const FIXTURE_PLUGINS = path.resolve(__dirname, 'fixtures/project-plugins');
+
+const MARKETPLACE_REGISTRY_PREFIX =
+  'https://raw.githubusercontent.com/Agent-Clubhouse/Clubhouse-Workshop/main/registry/';
+
+const FIXTURE_REGISTRY = {
+  version: 1,
+  updated: '2026-12-01T00:00:00Z',
+  plugins: [
+    {
+      id: 'fixture-official-featured',
+      name: 'Atlas Notes',
+      description: 'Structured workspace notes for agents',
+      author: 'Clubhouse Team',
+      official: true,
+      repo: 'https://example.invalid/atlas-notes',
+      path: 'plugins/atlas-notes',
+      tags: ['notes', 'workflow'],
+      latest: '1.2.0',
+      releases: {
+        '1.2.0': {
+          api: 0.9,
+          asset: 'https://example.invalid/atlas-notes-1.2.0.zip',
+          sha256: '0'.repeat(64),
+          permissions: ['storage'],
+          size: 4096,
+        },
+      },
+    },
+    {
+      id: 'fixture-official-only',
+      name: 'Signal Board',
+      description: 'Live status summary for active projects',
+      author: 'Clubhouse Team',
+      official: true,
+      repo: 'https://example.invalid/signal-board',
+      path: 'plugins/signal-board',
+      tags: ['status', 'metrics'],
+      latest: '2.0.1',
+      releases: {
+        '2.0.1': {
+          api: 0.9,
+          asset: 'https://example.invalid/signal-board-2.0.1.zip',
+          sha256: '1'.repeat(64),
+          permissions: [],
+          size: 2048,
+        },
+      },
+    },
+    {
+      id: 'fixture-community',
+      name: 'Quartz Snippets',
+      description: 'Reusable prompt snippets for daily coding',
+      author: 'Community Dev',
+      official: false,
+      repo: 'https://example.invalid/quartz-snippets',
+      path: 'plugins/quartz-snippets',
+      tags: ['snippets', 'editor'],
+      latest: '0.5.0',
+      releases: {
+        '0.5.0': {
+          api: 0.9,
+          asset: 'https://example.invalid/quartz-snippets-0.5.0.zip',
+          sha256: '2'.repeat(64),
+          permissions: ['files'],
+          size: 1024,
+        },
+      },
+    },
+  ],
+};
+
+const FIXTURE_FEATURED = {
+  version: 1,
+  updated: '2026-12-01T00:00:00Z',
+  featured: [
+    {
+      id: 'fixture-official-featured',
+      reason: 'Curated workflow companion',
+    },
+  ],
+};
+
+interface LocalMarketplaceFixture {
+  baseUrl: string;
+  requests: string[];
+  setMode: (mode: 'error' | 'ok') => void;
+  close: () => Promise<void>;
+}
+
+let marketplaceFixture: LocalMarketplaceFixture | undefined;
+
+async function startLocalMarketplaceFixture(): Promise<LocalMarketplaceFixture> {
+  // Start in error mode so any background plugin update check before Part C
+  // cannot populate marketplace-service's in-memory registryCache.
+  let mode: 'error' | 'ok' = 'error';
+  const requests: string[] = [];
+
+  const server = http.createServer((req, res) => {
+    const reqPath = (req.url ?? '/').split('?')[0];
+    requests.push(reqPath);
+
+    if (mode === 'error') {
+      res.writeHead(503, 'Service Unavailable', { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Fixture marketplace unavailable' }));
+      return;
+    }
+
+    if (reqPath === '/registry.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(FIXTURE_REGISTRY));
+      return;
+    }
+
+    if (reqPath === '/featured.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(FIXTURE_FEATURED));
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('Failed to bind local marketplace fixture server');
+  }
+
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/`,
+    requests,
+    setMode: (nextMode) => { mode = nextMode; },
+    close: () => new Promise<void>((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    }),
+  };
+}
+
+async function redirectMarketplaceFetch(
+  app: Awaited<ReturnType<typeof electron.launch>>,
+  localBaseUrl: string,
+): Promise<void> {
+  await app.evaluate(
+    (_electron, { officialPrefix, baseUrl }) => {
+      const g = globalThis as typeof globalThis & { __e2eOrigMarketplaceFetch?: typeof fetch };
+      if (!g.__e2eOrigMarketplaceFetch) {
+        g.__e2eOrigMarketplaceFetch = g.fetch.bind(g);
+      }
+      const origFetch = g.__e2eOrigMarketplaceFetch;
+      g.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const rawUrl = typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+        if (rawUrl.startsWith(officialPrefix)) {
+          return origFetch(baseUrl + rawUrl.slice(officialPrefix.length), init);
+        }
+        return origFetch(input, init);
+      }) as typeof fetch;
+    },
+    { officialPrefix: MARKETPLACE_REGISTRY_PREFIX, baseUrl: localBaseUrl },
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -113,12 +287,25 @@ async function closeSettingsView() {
 // ---------------------------------------------------------------------------
 
 test.beforeAll(async () => {
-  ({ electronApp, window } = await launchApp());
-  await assertRunLayout(window);
+  marketplaceFixture = await startLocalMarketplaceFixture();
+  try {
+    ({ electronApp, window } = await launchApp());
+    await redirectMarketplaceFetch(electronApp, marketplaceFixture.baseUrl);
+    await assertRunLayout(window);
+  } catch (err) {
+    await marketplaceFixture.close();
+    marketplaceFixture = undefined;
+    throw err;
+  }
 });
 
 test.afterAll(async () => {
-  await electronApp?.close();
+  try {
+    await electronApp?.close();
+  } finally {
+    await marketplaceFixture?.close();
+    marketplaceFixture = undefined;
+  }
 });
 
 // ===========================================================================
@@ -366,18 +553,69 @@ test.describe('Plugin Settings', () => {
 // ===========================================================================
 
 test.describe('Plugin Marketplace Dialog', () => {
-  test('open Marketplace dialog from plugin settings', async () => {
+  test('shows explicit error state when marketplace registry fetch fails', async () => {
+    marketplaceFixture!.setMode('error');
+    marketplaceFixture!.requests.length = 0;
+
     await openSettings(window);
     await navigateToPluginsSettings();
 
-    // Click the "Browse marketplace" button
-    const marketplaceBtn = window.locator('[data-testid="marketplace-button"]');
-    await marketplaceBtn.click();
-    await window.waitForTimeout(500);
+    await window.locator('[data-testid="marketplace-button"]').click();
 
-    // Marketplace dialog should be visible
     const dialog = window.locator('[data-testid="marketplace-dialog"]');
     await expect(dialog).toBeVisible({ timeout: 10_000 });
+
+    await expect(dialog.getByText('Failed to load marketplace')).toBeVisible({ timeout: 10_000 });
+    await expect(dialog).toContainText('503');
+    await expect(dialog.getByText('Loading marketplace...')).toBeHidden();
+    await expect(dialog.getByText('No plugins available.')).toBeHidden();
+    await expect(dialog.locator('[data-testid="marketplace-list"]')).toHaveCount(0);
+    await expect(dialog.locator('[data-testid^="marketplace-plugin-"]')).toHaveCount(0);
+    expect(marketplaceFixture!.requests).toContain('/registry.json');
+
+    // Close before switching to the healthy fixture so reopening mounts fresh.
+    await window.locator('[data-testid="marketplace-close"]').click();
+    await expect(dialog).toBeHidden({ timeout: 5_000 });
+  });
+
+  test('open Marketplace dialog and render plugins from local registry fixture', async () => {
+    marketplaceFixture!.setMode('ok');
+    marketplaceFixture!.requests.length = 0;
+
+    await window.locator('[data-testid="marketplace-button"]').click();
+
+    const dialog = window.locator('[data-testid="marketplace-dialog"]');
+    await expect(dialog).toBeVisible({ timeout: 10_000 });
+
+    const list = dialog.locator('[data-testid="marketplace-list"]');
+    await expect(list).toBeVisible({ timeout: 10_000 });
+
+    // Explicitly reject loading, error, and empty states on the success path.
+    await expect(dialog.getByText('Loading marketplace...')).toBeHidden();
+    await expect(dialog.getByText('Failed to load marketplace')).toBeHidden();
+    await expect(dialog.getByText('No plugins available.')).toBeHidden();
+
+    await expect(list.locator('[data-testid^="marketplace-plugin-"]')).toHaveCount(3);
+
+    const featuredCard = list.getByTestId('marketplace-plugin-fixture-official-featured');
+    await expect(featuredCard).toBeVisible();
+    await expect(featuredCard).toContainText('Atlas Notes');
+    await expect(featuredCard).toContainText('Official');
+    await expect(featuredCard).toContainText('Curated workflow companion');
+
+    const officialCard = list.getByTestId('marketplace-plugin-fixture-official-only');
+    await expect(officialCard).toBeVisible();
+    await expect(officialCard).toContainText('Signal Board');
+    await expect(officialCard).toContainText('Official');
+
+    const communityCard = list.getByTestId('marketplace-plugin-fixture-community');
+    await expect(communityCard).toBeVisible();
+    await expect(communityCard).toContainText('Quartz Snippets');
+    await expect(communityCard).not.toContainText('Official');
+
+    await expect(window.locator('[data-testid="marketplace-overlay"]')).toContainText('3 plugin(s) available');
+    expect(marketplaceFixture!.requests).toContain('/registry.json');
+    expect(marketplaceFixture!.requests).toContain('/featured.json');
   });
 
   test('Marketplace dialog shows title', async () => {
@@ -405,80 +643,83 @@ test.describe('Plugin Marketplace Dialog', () => {
     await expect(officialTab).toBeVisible({ timeout: 3_000 });
   });
 
-  test('Marketplace dialog shows loading state or plugin list', async () => {
-    // The dialog should either show "Loading marketplace..." or a list of plugins.
-    // In CI, the fetch may fail due to no network — we handle both cases.
-    const loadingMsg = window.locator('text=Loading marketplace...');
-    const errorMsg = window.locator('text=Failed to load marketplace');
-    const noPluginsMsg = window.locator('text=No plugins available.');
-    const pluginCards = window.locator('[data-testid="marketplace-list"] [data-testid^="marketplace-plugin-"]');
+  test('filter tabs filter plugins by Featured, Official, and All', async () => {
+    const dialog = window.locator('[data-testid="marketplace-dialog"]');
+    const featuredCard = dialog.getByTestId('marketplace-plugin-fixture-official-featured');
+    const officialCard = dialog.getByTestId('marketplace-plugin-fixture-official-only');
+    const communityCard = dialog.getByTestId('marketplace-plugin-fixture-community');
 
-    // Wait for loading to finish
-    await window.waitForTimeout(5_000);
-
-    const hasLoading = await loadingMsg.isVisible().catch(() => false);
-    const hasError = await errorMsg.isVisible().catch(() => false);
-    const hasNoPlugins = await noPluginsMsg.isVisible().catch(() => false);
-    const hasCards = (await pluginCards.count()) > 0;
-
-    // At least one of these states should be present (not a blank dialog)
-    expect(hasLoading || hasError || hasNoPlugins || hasCards).toBe(true);
-  });
-
-  test('filter tabs can be clicked without crashing', async () => {
-    // Click each filter tab
     const featuredTab = window.locator('[data-testid="marketplace-tab-featured"]');
     await featuredTab.click();
-    await window.waitForTimeout(300);
-    await assertNotBlankScreen(window);
+    await expect(featuredTab).toHaveAttribute('aria-selected', 'true');
+    await expect(featuredCard).toBeVisible();
+    await expect(officialCard).toBeHidden();
+    await expect(communityCard).toBeHidden();
 
     const officialTab = window.locator('[data-testid="marketplace-tab-official"]');
     await officialTab.click();
-    await window.waitForTimeout(300);
-    await assertNotBlankScreen(window);
+    await expect(officialTab).toHaveAttribute('aria-selected', 'true');
+    await expect(featuredCard).toBeVisible();
+    await expect(officialCard).toBeVisible();
+    await expect(communityCard).toBeHidden();
 
     const allTab = window.locator('[data-testid="marketplace-tab-all"]');
     await allTab.click();
-    await window.waitForTimeout(300);
+    await expect(allTab).toHaveAttribute('aria-selected', 'true');
+    await expect(featuredCard).toBeVisible();
+    await expect(officialCard).toBeVisible();
+    await expect(communityCard).toBeVisible();
     await assertNotBlankScreen(window);
   });
 
-  test('search input accepts text without crashing', async () => {
+  test('search input filters plugins and shows empty state for no match', async () => {
+    const dialog = window.locator('[data-testid="marketplace-dialog"]');
     const searchInput = window.locator('[data-testid="marketplace-search"]');
-    await searchInput.fill('test-plugin');
-    await window.waitForTimeout(500);
-    await assertNotBlankScreen(window);
+    const featuredCard = dialog.getByTestId('marketplace-plugin-fixture-official-featured');
+    const officialCard = dialog.getByTestId('marketplace-plugin-fixture-official-only');
+    const communityCard = dialog.getByTestId('marketplace-plugin-fixture-community');
 
-    // Clear search
+    await searchInput.fill('Quartz');
+    await expect(communityCard).toBeVisible();
+    await expect(featuredCard).toBeHidden();
+    await expect(officialCard).toBeHidden();
+
+    await searchInput.fill('nonexistent-plugin-e2e');
+    await expect(dialog.getByText('No plugins match your search.')).toBeVisible();
+    await expect(dialog.locator('[data-testid="marketplace-list"]')).toBeHidden();
+
+    // Clear search restores all fixture plugins
     await searchInput.fill('');
-    await window.waitForTimeout(300);
+    await expect(dialog.getByText('No plugins match your search.')).toBeHidden();
+    await expect(featuredCard).toBeVisible();
+    await expect(officialCard).toBeVisible();
+    await expect(communityCard).toBeVisible();
+    await assertNotBlankScreen(window);
   });
 
   test('close button dismisses the Marketplace dialog', async () => {
     const closeBtn = window.locator('[data-testid="marketplace-close"]');
     await closeBtn.click();
-    await window.waitForTimeout(500);
 
-    // Dialog should be gone
     const dialog = window.locator('[data-testid="marketplace-dialog"]');
-    await expect(dialog).not.toBeVisible({ timeout: 3_000 });
+    await expect(dialog).toBeHidden({ timeout: 3_000 });
   });
 
   test('Marketplace can be reopened after closing', async () => {
     const marketplaceBtn = window.locator('[data-testid="marketplace-button"]');
     await marketplaceBtn.click();
-    await window.waitForTimeout(500);
 
     const dialog = window.locator('[data-testid="marketplace-dialog"]');
     await expect(dialog).toBeVisible({ timeout: 5_000 });
+    await expect(dialog.locator('[data-testid="marketplace-list"]')).toBeVisible({ timeout: 5_000 });
+    await expect(dialog.getByText('Failed to load marketplace')).toBeHidden();
 
     // Close via overlay click
     const overlay = window.locator('[data-testid="marketplace-overlay"]');
     // Click at the edge of the overlay (outside dialog body)
     await overlay.click({ position: { x: 10, y: 10 } });
-    await window.waitForTimeout(500);
 
-    await expect(dialog).not.toBeVisible({ timeout: 3_000 });
+    await expect(dialog).toBeHidden({ timeout: 3_000 });
   });
 
   test('close settings after marketplace tests', async () => {
@@ -683,10 +924,10 @@ test.describe('Plugin System Console Errors (Part F)', () => {
     await navigateToPluginsSettings();
     const marketplaceBtn = window.locator('[data-testid="marketplace-button"]');
     await marketplaceBtn.click();
-    await window.waitForTimeout(2_000);
+    await expect(window.locator('[data-testid="marketplace-list"]')).toBeVisible({ timeout: 10_000 });
     const closeBtn = window.locator('[data-testid="marketplace-close"]');
     await closeBtn.click();
-    await window.waitForTimeout(500);
+    await expect(window.locator('[data-testid="marketplace-dialog"]')).toBeHidden({ timeout: 5_000 });
     await closeSettingsView();
 
     // Wait for any deferred errors
