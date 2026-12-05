@@ -21,6 +21,8 @@ export interface SettingsStore<T> {
   save(settings: T, precondition?: SettingsCommitPrecondition): Promise<void>;
   /** Sequential read-modify-write: reads the current value, applies `fn`, saves, and returns the updated value. */
   update(fn: (current: T) => T, precondition?: SettingsCommitPrecondition): Promise<T>;
+  /** Opt-in metadata patch: preserve stored text, using the same write queue and normalized read cache. */
+  updateStoredText?(fn: (text: string) => string, precondition?: SettingsCommitPrecondition): Promise<T>;
 }
 
 export interface SettingsCommitPrecondition {
@@ -527,9 +529,9 @@ export function createSettingsStore<T>(
     }
   }
 
-  function queueWrite(settings: T, precondition?: SettingsCommitPrecondition): Promise<void> {
+  function queueWrite(settings: T, precondition?: SettingsCommitPrecondition, storedText?: string): Promise<void> {
     const snapshot = cloneSettings(settings);
-    const serialized = JSON.stringify(snapshot, null, 2);
+    const serialized = storedText ?? JSON.stringify(snapshot, null, 2);
     const filePath = getFilePath();
     const writeTask = pendingWrite
       .catch((err): void => {
@@ -620,6 +622,25 @@ export function createSettingsStore<T>(
       // A failed write stays this promise's failure, and records nothing. The audit's own failure stays out of it.
       void written.then(() => reportAudit(before, after), (): void => undefined);
       return written;
+    },
+    updateStoredText(fn, precondition) {
+      precondition = remoteManagementPrecondition(precondition);
+      const result = updateLock.catch(() => {}).then(async (): Promise<T> => {
+        await pendingWrite.catch(() => {});
+        if (precondition) { await precondition.prepare(); precondition.check(); }
+        const before = auditSnapshot();
+        const original = await fs.promises.readFile(getFilePath(), 'utf-8');
+        const text = fn(original);
+        const parsed = parseSettings(text);
+        if (text !== original) await queueWrite(parsed, precondition, text);
+        cachedSettings = parsed;
+        cacheLoaded = true;
+        displaySnapshot = options?.displaySnapshot ? { value: parsed as Readonly<T>, primary: parsePeeked(text), origin: text === original ? 'loaded' : 'accepted-save', observedAt: Date.now() } : undefined;
+        if (text !== original && before !== undefined) await reportAudit(before, parsed);
+        return cloneSettings(parsed);
+      });
+      updateLock = result;
+      return result;
     },
     update(fn: (current: T) => T, precondition?: SettingsCommitPrecondition): Promise<T> {
       precondition = remoteManagementPrecondition(precondition);

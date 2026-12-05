@@ -100,6 +100,8 @@ A brief phrase (not a full sentence, no period) capturing the marquee theme. Gui
 - If multiple features, generalize: `"Plugin System & Agent Improvements"`
 - If only fixes/internals: `"Bug Fixes & Performance Improvements"`
 - If nothing meaningful: `"Various Bug Fixes & Improvements"`
+- Keep it short: about 50 characters and at most 4 items. Check it with `node scripts/ci/release-notes.mjs check-beta-title --previous "<last beta title>" --proposed "<proposed>"`.
+- When stable follows a beta cycle, judge the title fresh as a short summary of the biggest and best things since the last stable, the same way the betas were titled. Usually that is the last beta's title, unchanged; replace an item only if something outranks it, never append, and never title a stable after the last beta's delta. Show the last beta's title beside the proposal in the report, with a one-line reason for any change.
 
 ### Release Notes Table
 

@@ -402,7 +402,10 @@ function restartConfigSnapshot(agent: Readonly<DurableAgentConfig>): DurableAgen
   const snapshot = { ...agent };
   // spawnAgent clears this exit annotation before opening the new runtime.
   delete snapshot.lastSleep;
-  return snapshot;
+  // Compared as it is saved (#4619): the cache reloaded from agents.json between
+  // the stop and the start (an external change, or the watcher seeing a write)
+  // drops keys whose value is undefined. The same saved config isn't a change.
+  return JSON.parse(JSON.stringify(snapshot)) as DurableAgentConfig;
 }
 
 function assertRestartConfig(projectPath: string, agentId: string, pinned: DurableAgentConfig): void {

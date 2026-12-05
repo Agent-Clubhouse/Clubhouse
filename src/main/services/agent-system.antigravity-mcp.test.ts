@@ -9,10 +9,11 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import * as path from 'path';
 import { mkdirSync } from 'fs';
 import { app } from 'electron';
-import type { OrchestratorConventions } from '../orchestrators';
+import type { OrchestratorConventions, SpawnOpts } from '../orchestrators';
+import { antigravityAccessArgs, antigravityStartLevel } from '../orchestrators/antigravity/access';
 import { IPC } from '../../shared/ipc-channels';
 import type { FreeAgentPermissionMode } from '../../shared/types';
-import { resolveHelperAccess, type AgentLaunchAccess } from '../../shared/orchestration-policy';
+import { launchAccessFor, resolveHelperAccess, type AgentLaunchAccess } from '../../shared/orchestration-policy';
 
 // Mock config-pipeline
 const mockSnapshotFile = vi.fn();
@@ -302,6 +303,7 @@ const mockAntigravityProvider = {
   id: 'antigravity-cli',
   displayName: 'Antigravity CLI',
   shortName: 'AG',
+  buildSpawnCommand: vi.fn(async (opts: SpawnOpts) => ({ binary: '/test/agy', args: antigravityAccessArgs(antigravityStartLevel(opts)) })),
   conventions: { ...mockClaudeConventions, configDir: '.agents', localInstructionsFile: 'AGENTS.md', mcpConfigFile: '.agents/mcp_config.json' },
   getCapabilities: vi.fn(() => ({
     headless: false, structuredOutput: false, hooks: false,
@@ -425,6 +427,26 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
     process.env.USERPROFILE = savedEnv.USERPROFILE;
     fsp.rmSync(home, { recursive: true, force: true });
     untrackAgent('agent-1');
+  });
+
+  it.each([
+    ['plan', ['--mode', 'plan']],
+    ['ask', ['--settings', '{"agentMode":""}']],
+    ['auto_edit', ['--mode', 'accept-edits']],
+    ['full_access', ['--settings', '{"agentMode":""}', '--dangerously-skip-permissions']],
+  ] as const)('preserves a helper at %s through the terminal launch', async (access, expectedArgs) => {
+    orchestratorLive = { ...launchAccessFor('bypass'), access: 'full_access' };
+    mockGetDurableConfig.mockReturnValue({ id: 'agent-1', parentAgentId: 'parent', requestedAccess: access } as never);
+    mockMcpWaitReady.mockResolvedValue(23456);
+    try {
+      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'durable', orchestrator: 'antigravity-cli', access });
+      expect(mockAntigravityProvider.buildSpawnCommand).toHaveBeenCalledWith(expect.objectContaining({ access }));
+      expect(mockPtySpawn.mock.calls[0][3]).toEqual(expectedArgs);
+    } finally {
+      mockGetDurableConfig.mockReturnValue(null);
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+      orchestratorLive = undefined;
+    }
   });
 
   it('a project server named clubhouse refuses before anything is written or spawned', async () => {

@@ -9,15 +9,15 @@ const input = vi.hoisted(() => ({ writeChunkedBracketedPaste: vi.fn(async () => 
 vi.mock('./pty-input', () => input);
 const timing = { initialDelayMs: 1200, retryDelayMs: 400, finalCheckDelayMs: 300, chunkSize: 256, chunkDelayMs: 40, postEndMarkerDelayMs: 200 };
 vi.mock('../../orchestrators', () => ({ getProvider: () => ({ getPasteSubmitTiming: () => timing, getExitCommand: () => '/quit\r' }) }));
-const registry = vi.hoisted(() => ({ markConversationStart: vi.fn() }));
-vi.mock('../agent-registry', () => ({ agentRegistry: { get: () => ({ orchestrator: 'copilot-cli', runtime: 'pty', projectPath: '/p' }), markConversationStart: registry.markConversationStart } }));
+const registry = vi.hoisted(() => ({ markConversationStart: vi.fn(), provider: 'copilot-cli' }));
+vi.mock('../agent-registry', () => ({ agentRegistry: { get: () => ({ orchestrator: registry.provider, runtime: 'pty', projectPath: '/p' }), markConversationStart: registry.markConversationStart } }));
 const queue = vi.hoisted(() => ({ resolvePermissionDetailed: vi.fn(() => ({ status: 'resolved' })) }));
 vi.mock('../annex-permission-queue', () => queue);
 
 import { PtyAgentRuntime, contentToText } from './pty-runtime';
 import { runAgentWork } from '../launch-gate';
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => { vi.clearAllMocks(); registry.provider = 'copilot-cli'; });
 
 describe('PtyAgentRuntime', () => {
   const rt = new PtyAgentRuntime('a1');
@@ -123,6 +123,21 @@ describe('PtyAgentRuntime', () => {
     // Only /clear starts a new conversation.
     expect(registry.markConversationStart.mock.calls).toEqual([['a1']]);
     expect(pty.kill).toHaveBeenCalledWith('a1');
+  });
+
+  it.each(['y', 'n'])('leaves an inert Antigravity terminal approval pending until local input %s', async (answer) => {
+    registry.provider = 'antigravity-cli';
+    pty.getBuffer.mockReturnValueOnce('Inert approval: Allow? [y/n]');
+    terminalPromptState.hookTimedOut('a1');
+    try {
+      expect(rt.getState()).toBe('waiting_input');
+      await rt.readTranscript({ tail: 1 });
+      expect(pty.write).not.toHaveBeenCalled();
+      expect(queue.resolvePermissionDetailed).not.toHaveBeenCalled();
+      await rt.sendMessage(answer, { source: 'user', submit: false });
+      expect(pty.write).toHaveBeenCalledExactlyOnceWith('a1', answer);
+      expect(input.submitAfterPaste).not.toHaveBeenCalled();
+    } finally { terminalPromptState.clear('a1'); }
   });
 
   it('resolves permissions through the hook queue', async () => {

@@ -66,9 +66,9 @@ function fakeMcp(plan?: ReturnType<AntigravityAcpMcp['planAntigravityAcpMcpServe
 }
 
 async function open(agentOpts: ScriptedAgentOptions = {}, start: Partial<ChatDriverStartOptions> = {}, mcp = fakeMcp()) {
-  const agent = new ScriptedAcpAgent({ modes: MODES, configOptions: OPTIONS, ...agentOpts });
+  const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS, ...agentOpts });
   const commands: StructuredSpawnCommand[] = [];
-  const driver = createAntigravityAcpDriver({ mcp: mcp.mcp, logDir: '/logs', clientVersion: '1.2.3', connect: (command) => { commands.push(command); return agent.connector; } });
+  const driver = createAntigravityAcpDriver({ mcp: mcp.mcp, logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: (command) => { commands.push(command); return agent.connector; } });
   const session = await driver.start({ ...START, ...start });
   const drafts: ChatEventDraft[] = [];
   void (async () => { for await (const d of session.events) drafts.push(d); })();
@@ -137,16 +137,16 @@ describe('capabilities', () => {
   });
 
   it('a saved model the account is not offered refuses the start, naming it, with no switch to the default', async () => {
-    const agent = new ScriptedAcpAgent({ modes: MODES, configOptions: OPTIONS });
-    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, logDir: '/logs', clientVersion: '1.2.3', connect: () => agent.connector });
+    const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
+    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: () => agent.connector });
     const err = await driver.start({ ...START, model: 'model-gone' }).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'model_unavailable', message: expect.stringContaining('model-gone is not available for this account') });
     expect(agent.received.some((r) => r.method === 'session/set_config_option')).toBe(false);
   });
 
   it('an offered model the agent then fails to set also refuses the start', async () => {
-    const agent = new ScriptedAcpAgent({ modes: MODES, configOptions: OPTIONS, setConfigError: { code: -32603, message: 'quota' } });
-    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, logDir: '/logs', clientVersion: '1.2.3', connect: () => agent.connector });
+    const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS, setConfigError: { code: -32603, message: 'quota' } });
+    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: () => agent.connector });
     const err = await driver.start({ ...START, model: 'model-b' }).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'model_unavailable', message: expect.stringContaining('model-b is not available for this account') });
   });
@@ -177,6 +177,111 @@ describe('capabilities', () => {
 });
 
 describe('levels', () => {
+  for (const reopen of ['new', 'resume', 'load'] as const) {
+    const resume = reopen !== 'new';
+    const initialize = { protocolVersion: 1, agentCapabilities: { loadSession: true, ...(reopen === 'resume' && { sessionCapabilities: { resume: {} } }) } };
+    const start = resume ? { resumeNativeSessionId: 'stored' } : {};
+    const sessions = resume ? { stored: [] } : undefined;
+    it.each(['missing', 'unchanged', 'wrong'] as const)(`refuses ${reopen} Ask first with a %s mode acknowledgment`, async (reply) => {
+      const option: SessionConfigOption = {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto',
+        options: ['default', 'auto', 'plan'].map((value) => ({ value, name: value })),
+      };
+      const agent = new ScriptedAcpAgent({
+        sessions, initialize, modes: { ...MODES, currentModeId: 'auto' }, configOptions: [option],
+        setConfigResponse: reply === 'missing' ? {} : { configOptions: [{ ...option, currentValue: reply === 'unchanged' ? 'auto' : 'plan' }] },
+      });
+      const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, timeouts: { requestMs: 20 }, connect: () => agent.connector });
+      await expect(driver.start({ ...START, ...start })).rejects.toThrow(/did not acknowledge requested mode "default"/);
+      expect(agent.sentRequests('session/prompt')).toEqual([]);
+      expect(agent.sentRequests(reopen === 'new' ? 'session/new' : `session/${reopen}`)).toHaveLength(1);
+    });
+
+    it(`requires a fresh native acknowledgment on a ${reopen} mode-only session`, async () => {
+      const agent = new ScriptedAcpAgent({ sessions, initialize, modes: MODES });
+      const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, timeouts: { requestMs: 20 }, connect: () => agent.connector });
+      await expect(driver.start({ ...START, ...start })).rejects.toThrow(/did not acknowledge requested mode "default"/);
+      expect(agent.sentRequests('session/prompt')).toEqual([]);
+    });
+
+    it.each(['ask', 'plan', 'auto_edit', 'full_access'] as const)(`confirms %s on a ${reopen} session through a native update`, async (level) => {
+      const { agent, session } = await open({ sessions, initialize }, { ...start, level });
+      expect(agent.sentRequests('session/set_mode')).toHaveLength(1);
+      expect(session.nativeSessionId).toBe(resume ? 'stored' : 'session-1');
+    });
+
+    it(`accepts an effective config currentValue on a ${reopen} session`, async () => {
+      const option: SessionConfigOption = {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto',
+        options: ['default', 'auto'].map((value) => ({ value, name: value })),
+      };
+      const { agent } = await open({ sessions, initialize, configOptions: [option], confirmModeChanges: false }, start);
+      expect(agent.sentRequests('session/set_config_option')).toEqual([{ sessionId: resume ? 'stored' : 'session-1', configId: 'mode', value: 'default' }]);
+    });
+  }
+
+  it('accepts a native acknowledgment when a config response omits the option', async () => {
+    const option: SessionConfigOption = {
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto',
+      options: ['default', 'auto'].map((value) => ({ value, name: value })),
+    };
+    await expect(open({ configOptions: [option], setConfigResponse: {} })).resolves.toBeTruthy();
+  });
+
+  it.each([
+    ['ask', 'default'],
+    ['plan', 'plan'],
+    ['auto_edit', 'accept-edits'],
+    ['full_access', 'default'],
+  ] as const)('explicitly selects %s as %s even when it is already current', async (level, mode) => {
+    const { agent, commands } = await open({ modes: { ...MODES, currentModeId: mode } }, { level });
+    expect(agent.sentRequests('session/set_mode')).toEqual([{ sessionId: 'session-1', modeId: mode }]);
+    expect(commands[0].args.includes('--dangerously-skip-permissions')).toBe(level === 'full_access');
+  });
+
+  it('explicitly selects Ask first when newer agy starts in Auto', async () => {
+    const { agent } = await open({ modes: { ...MODES, currentModeId: 'auto' } }, { level: 'ask' });
+    expect(agent.sentRequests('session/set_mode')).toEqual([{ sessionId: 'session-1', modeId: 'default' }]);
+  });
+
+  it.each([
+    ['ask', 'default'],
+    ['plan', 'plan'],
+    ['auto_edit', 'accept-edits'],
+    ['full_access', 'default'],
+  ] as const)('selects %s through the advertised mode config option', async (level, mode) => {
+    const option: SessionConfigOption = {
+      id: 'execution-mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode,
+      options: MODES.availableModes.map(({ id, name }) => ({ value: id, name })),
+    };
+    const { agent } = await open({ configOptions: [...OPTIONS, option] }, { level });
+    expect(agent.sentRequests('session/set_config_option')).toEqual([{ sessionId: 'session-1', configId: 'execution-mode', value: mode }]);
+    expect(agent.sentRequests('session/set_mode')).toEqual([]);
+  });
+
+  it.each(['ask', 'full_access'] as const)('refuses %s when the explicit default mode is unavailable', async (level) => {
+    await expect(open({ modes: undefined }, { level })).rejects.toThrow(/doesn't offer mode "default"/);
+  });
+
+  it('does not prompt when explicit Ask first selection fails', async () => {
+    const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: [{
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto',
+      options: [{ value: 'default', name: 'Default' }, { value: 'auto', name: 'Auto' }],
+    }], setConfigError: { code: -32603, message: 'mode selection failed' } });
+    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, connect: () => agent.connector });
+    await expect(driver.start(START)).rejects.toThrow(/mode selection failed/);
+    expect(agent.sentRequests('session/prompt')).toEqual([]);
+  });
+
+  it('keeps Full access and its restart requirement across native base-mode updates', async () => {
+    const { agent, session, drafts } = await open({ modes: { ...MODES, currentModeId: 'auto' } }, { level: 'full_access' });
+    agent.update('session-1', { sessionUpdate: 'current_mode_update', currentModeId: 'accept-edits' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(session.capabilities.liveLevels).toEqual([]);
+    expect(drafts.filter((d) => d.type === 'mode_changed')).toEqual([]);
+    await expect(session.setLevel('ask')).rejects.toThrow(/without a restart/);
+  });
+
   it('starts in the mapped mode; Auto is refused, Full access is the launch flag', async () => {
     const plan = await open({}, { level: 'plan' });
     expect(plan.agent.sentRequests('session/set_mode')).toEqual([{ sessionId: 'session-1', modeId: 'plan' }]);
@@ -229,5 +334,21 @@ describe('sign-in', () => {
   it('never calls authenticate', async () => {
     const { agent } = await open({ initialize: { protocolVersion: 1, authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }] } });
     expect(agent.sentRequests('authenticate')).toEqual([]);
+  });
+});
+
+
+describe('inert permission requests', () => {
+  it.each(['ask', 'full_access'] as const)('never answers a request automatically at %s', async (level) => {
+    const { agent, session, drafts } = await open({}, { level });
+    const request = agent.requestPermission('session-1', { toolCallId: 'inert', title: 'Inert approval fixture', kind: 'execute' });
+    await vi.waitFor(() => expect(drafts.some((d) => d.type === 'permission_request')).toBe(true));
+    expect(agent.answers).toBe(0);
+    const event = drafts.find((d) => d.type === 'permission_request')!;
+    if (event.type !== 'permission_request') throw new Error('Missing approval');
+    // This explicit call represents the person's approval UI response.
+    await session.respondPermission(event.data.requestId, 'reject');
+    expect((await request.response).result).toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } });
+    expect(agent.answers).toBe(1);
   });
 });

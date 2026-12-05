@@ -249,6 +249,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     const resume = requestedResume ?? !!agentConfig.lastSessionId;
     announced = true;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, targetId);
+    let outcome: agentSystem.SpawnOutcome | undefined;
     await agentSystem.spawnAgent({
       ...(groupWakeRegistration && { groupWakeRegistration }),
       agentId: targetId,
@@ -263,14 +264,38 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       freeAgentMode: agentConfig.freeAgentMode,
       resume,
       sessionId: resume ? agentConfig.lastSessionId : undefined,
+      onOutcome: (o) => { outcome = o; },
       ...(admission && { beforeCreate: () => {
         if (!admission(durable)) throw new Error('The connection was revoked before the agent could be woken.');
       }, ...(mission && { beforeInput: () => {
         if (!admission(durable)) throw new Error('The connection was revoked before input.');
       } }) }),
     });
-    appLog('core:mcp', 'info', 'wake_agent: target woken', { meta: { callerId, targetId, projectPath, resume } });
-    return jsonResult({ ...target, status: 'running', resumed: resume, ...(mission && { messageDelivered: true }) });
+    // Returned without a running agent (#4619 review): say so, never "running".
+    if (outcome?.runtime === 'not_started' || (!outcome && !isAlive(targetId))) {
+      const failed = outcome?.notStarted === 'start_failed';
+      appLog('core:mcp', 'warn', 'wake_agent: target did not start', { meta: { callerId, targetId, projectPath, notStarted: outcome?.notStarted ?? 'unknown' } });
+      return jsonResult({
+        ...target, status: failed ? 'start_failed' : 'not_started', ...undelivered,
+        ...(failed && outcome?.failure && { reason: outcome.failure }),
+        note: failed
+          ? 'It did not start. The reason is shown on the agent, where the person can retry or open the terminal.'
+          : outcome?.notStarted === 'cancelled'
+            ? 'The start was cancelled: it was stopped, or another start replaced it. Check get_status before waking it again.'
+            : 'It is not running after the start: it may have exited at once. Check get_status for why.',
+      }, failed);
+    }
+    // What actually happened, not what was asked (#4619): a saved session the
+    // runtime couldn't resume starts a new one, and a chat agent can land in the terminal.
+    const resumed = outcome ? outcome.resumed : resume;
+    appLog('core:mcp', 'info', 'wake_agent: target woken', { meta: { callerId, targetId, projectPath, resume, resumed, runtime: outcome?.runtime ?? null, freshReason: outcome?.freshReason ?? null, terminalFallback: !!outcome?.terminalFallback } });
+    return jsonResult({
+      ...target, status: 'running', resumed,
+      ...(outcome && { runtime: outcome.runtime }),
+      ...(resume && !resumed && { notResumedReason: outcome?.freshReason ?? 'not_honored', note: 'The saved session could not be resumed here, so a new session started.' }),
+      ...(outcome?.terminalFallback && { terminalFallback: outcome.terminalFallback }),
+      ...(mission && { messageDelivered: true }),
+    });
   } catch (err) {
     // telemetry-exempt: logged, and the error reaches the caller as the tool result
     const reason = errorText(err);

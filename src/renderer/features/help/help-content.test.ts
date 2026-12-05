@@ -160,7 +160,7 @@ describe('Antigravity CLI help (#3801)', () => {
     const content = find(HELP_SECTIONS).content;
     for (const part of [
       'https://antigravity.google/docs/getting-started/', 'agy --version', 'agy acp --login', 'asks whether you trust that folder',
-      '`agy -p`', 'not supported under consumer plans', 'not available for business or enterprise accounts',
+      '`agy -p`', 'unmodified Antigravity runtime', 'not available for business or enterprise accounts',
       '"modelProvider": "gemini"', '`GEMINI_API_KEY`', '~/.gemini/antigravity-cli/log/acp-*.log', '~/.gemini', 'AGY_CLI_DISABLE_AUTO_UPDATE',
     ]) expect(content, part).toContain(part);
   });
@@ -170,7 +170,8 @@ describe('Antigravity CLI help (#3801)', () => {
     expect(content).toContain('https://antigravity.google/docs/faq/');
     expect(content).toContain('https://antigravity.google/docs/ide/extensions/acp/');
     expect(content).toContain('2026-11-23');
-    expect(content).toContain('Clubhouse does not decide which one covers you');
+    expect(content).toContain('checked on 2026-12-04');
+    expect(content).toContain('without affecting the broader Google account');
     // Paraphrase, not copied passages: at most one short quoted phrase.
     expect(content).not.toMatch(/^>/m);
     const quoted = [...content.replace(/`[^`]*`/g, '').matchAll(/"([^"]+)"/g)].map((m) => m[1]).join(' ');

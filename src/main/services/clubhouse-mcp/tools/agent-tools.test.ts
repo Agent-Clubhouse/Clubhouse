@@ -18,7 +18,7 @@ const mockWriteFile = vi.fn().mockResolvedValue(undefined);
 const mockUnlink = vi.fn().mockResolvedValue(undefined);
 vi.mock('fs/promises', () => ({
   readdir: async () => [],
-  lstat: async () => ({ dev: 1, ino: 1, isDirectory: () => true, isSymbolicLink: () => false }),
+  lstat: async (_path: unknown, options?: { bigint?: boolean }) => ({ dev: options?.bigint ? 1n : 1, ino: options?.bigint ? 1n : 1, isDirectory: () => true, isSymbolicLink: () => false }),
   mkdir: (...args: unknown[]) => mockMkdir(...args),
   mkdtemp: (...args: [string]) => mockMkdtemp(...args),
   rmdir: (...args: unknown[]) => mockRmdir(...args),

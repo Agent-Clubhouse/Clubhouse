@@ -70,7 +70,8 @@ function quotaView(quota: QuotaView | undefined, supported: boolean): ProviderUs
     // "other" collapses several durations; keep current windows without claiming
     // which duration the separate incomplete-category marker belongs to.
     otherWindows: others.slice(0, PROVIDER_USAGE_MAX_OTHER_WINDOWS).map((item) => windowView(item, missing)),
-    truncated: models.length > PROVIDER_USAGE_MAX_MODEL_WINDOWS || others.length > PROVIDER_USAGE_MAX_OTHER_WINDOWS,
+    ...(quota?.buckets && { buckets: quota.buckets.slice(0, PROVIDER_USAGE_MAX_OTHER_WINDOWS).map((item) => ({ ...windowView(item, missing), group: item.group, bucket: item.bucket, window: item.window })) }),
+    truncated: (quota?.buckets?.length ?? 0) > PROVIDER_USAGE_MAX_OTHER_WINDOWS || models.length > PROVIDER_USAGE_MAX_MODEL_WINDOWS || others.length > PROVIDER_USAGE_MAX_OTHER_WINDOWS,
   };
 }
 

@@ -12,6 +12,8 @@ describe('describeSleep (#2104)', () => {
     [{ reason: 'agent', at }, 'put to sleep by another agent'],
     [{ reason: 'crashed', at, exitCode: 1 }, 'CLI exited (code 1)'],
     [{ reason: 'exited', at }, 'CLI exited'],
+    [{ reason: 'crashed', at, exitCode: 1, startFailure: 'trust_prompt' }, "CLI didn't start (code 1): it stopped at its folder trust question, which you answer in the CLI"],
+    [{ reason: 'crashed', at, exitCode: 1, startFailure: 'exited_before_ready' }, "CLI didn't start (code 1): it exited before it was ready"],
   ] as const)('%o → %s', (info, text) => {
     expect(describeSleep(info)).toBe(text);
   });

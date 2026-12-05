@@ -466,6 +466,9 @@ export type QuotaSource = (typeof QUOTA_SOURCES)[number];
 export interface QuotaWindow {
   /** `week`, `5h`, `week_opus`, `week:<model>`, or another duration such as `1d`. */
   name: string;
+  group?: string;
+  bucket?: string;
+  window?: string;
   usedPercent?: number;
   /** Epoch milliseconds. */
   resetsAt?: number;
@@ -500,6 +503,7 @@ export interface QuotaView {
   fiveHour?: QuotaWindowView | null;
   /** Other plan durations, without the provider's arbitrary window labels. */
   otherWindows?: QuotaWindowView[];
+  buckets?: Array<QuotaWindowView & { group: string; bucket: string; window: string }>;
   /** Limits for one model. They don't set this state, because they only apply to that model. */
   modelWindows?: Array<QuotaWindowView & { name: string }>;
   /** Windows that exist but couldn't be read, so the others decided. */
@@ -545,6 +549,7 @@ export function classifyQuota(windows: readonly QuotaWindow[], now: number, opti
     || (w.resetsAt !== undefined && (!Number.isFinite(w.resetsAt) || w.resetsAt <= now))
     || (w.usedPercent !== undefined && (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100)))).map((w) => wireName(w.name));
   const listed = {
+    ...(current.some((w) => w.name === 'agy_bucket') && { buckets: current.filter((w) => w.name === 'agy_bucket').map((w) => ({ ...windowView(w)!, group: w.group!, bucket: w.bucket!, window: w.window! })) }),
     ...(incomplete.length > 0 && { incompleteWindows: incomplete }),
     weekly: windowView(current.find((w) => w.name === 'week')),
     fiveHour: windowView(current.find((w) => w.name === '5h')),

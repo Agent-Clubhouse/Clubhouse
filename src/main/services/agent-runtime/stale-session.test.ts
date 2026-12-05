@@ -12,7 +12,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcast(...args),
 }));
 
-import { clearStaleResume, isSessionNotFound } from './stale-session';
+import { clearStaleResume, isSessionNotFound, noteChatStartFailure, takeChatStartFailure } from './stale-session';
 import { IPC } from '../../../shared/ipc-channels';
 
 describe('isSessionNotFound', () => {
@@ -35,6 +35,29 @@ describe('isSessionNotFound', () => {
     ['file not found', 'Error: file not found: src/index.ts'],
   ])('ignores %s', (_label, text) => {
     expect(isSessionNotFound(text)).toBe(false);
+  });
+});
+
+describe('chat start failures (#4619)', () => {
+  const NOT_FOUND = 'Claude Code returned an error result: No conversation found with session ID: 5465c150-0000-4000-8000-000000000000';
+
+  it('keeps an earlier driver\'s not-found over a later driver\'s vaguer error', () => {
+    noteChatStartFailure('a1', NOT_FOUND);
+    noteChatStartFailure('a1', 'claude exited (code 1, signal null)');
+    expect(takeChatStartFailure('a1')).toBe(NOT_FOUND);
+    expect(takeChatStartFailure('a1')).toBeUndefined();
+  });
+
+  it('a later not-found still replaces an earlier other error', () => {
+    noteChatStartFailure('a2', 'handshake timed out');
+    noteChatStartFailure('a2', NOT_FOUND);
+    expect(isSessionNotFound(takeChatStartFailure('a2'))).toBe(true);
+  });
+
+  it('without a not-found, the last error is kept', () => {
+    noteChatStartFailure('a3', 'first');
+    noteChatStartFailure('a3', 'second');
+    expect(takeChatStartFailure('a3')).toBe('second');
   });
 });
 

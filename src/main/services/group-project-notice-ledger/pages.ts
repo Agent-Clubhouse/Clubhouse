@@ -4,6 +4,7 @@ import * as path from 'path';
 import { constants } from 'fs';
 import { createHash, randomUUID } from 'crypto';
 import { NoticeDirectoryFlusher } from './durability';
+import { sameExactFileIdentity } from '../../util/exact-file-identity';
 
 export type NoticeJson = null | boolean | number | string | NoticeJson[] | { [key: string]: NoticeJson };
 export interface NoticePageEntry { key: string; value: NoticeJson }
@@ -128,14 +129,14 @@ export class NoticePageIndex {
   private location(hash: string): string { return path.join(this.directory, hash.slice(0, 2), `${hash}.json`); }
   /** Bound allocation and reads before decoding even damaged on-disk content. */
   private async readPage(location: string, expectedDigest: string, syncValidated = false): Promise<Buffer> {
-    let initial: import('fs').Stats;
-    try { initial = await fs.lstat(location); }
+    let initial: import('fs').BigIntStats;
+    try { initial = await fs.lstat(location, { bigint: true }); }
     catch (error) {
       // telemetry-exempt: only initial absence is new-page permission; all other IO propagates
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new NoticePageAbsentError('Notice index page is missing');
       throw error;
     }
-    if (!initial.isFile() || initial.size > NOTICE_INDEX_PAGE_BYTES) throw new Error('Notice index page type or byte bound invalid');
+    if (!initial.isFile() || initial.size > BigInt(NOTICE_INDEX_PAGE_BYTES)) throw new Error('Notice index page type or byte bound invalid');
     await this.options.testFailure?.('beforePageOpen', location);
     // A regular file may be replaced after lstat. Never block on a swapped FIFO.
     // Windows FlushFileBuffers needs write access. Open non-truncating BEFORE
@@ -145,9 +146,9 @@ export class NoticePageIndex {
     const flags = (writableSync ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
     const handle = await (this.options.testOpenPage ?? fs.open)(location, flags);
     try {
-      const opened = await handle.stat();
-      const same = (stat: typeof opened) => stat.isFile() && stat.dev === initial.dev && stat.ino === initial.ino
-        && stat.size === initial.size && stat.mtimeMs === initial.mtimeMs && stat.ctimeMs === initial.ctimeMs;
+      const opened = await handle.stat({ bigint: true });
+      const same = (stat: typeof opened) => stat.isFile() && sameExactFileIdentity(stat, initial)
+        && stat.size === initial.size && stat.mtimeNs === initial.mtimeNs && stat.ctimeNs === initial.ctimeNs;
       if (!same(opened)) throw new Error('Notice index page changed while opening');
       const buffer = Buffer.alloc(NOTICE_INDEX_PAGE_BYTES + 1);
       let used = 0;
@@ -158,14 +159,14 @@ export class NoticePageIndex {
         if (!bytesRead) break;
       }
       if (used > NOTICE_INDEX_PAGE_BYTES) throw new Error('Notice index page exceeds byte bound');
-      if (used !== initial.size || !same(await handle.stat()) || !same(await fs.lstat(location))) throw new Error('Notice index page changed while reading');
+      if (BigInt(used) !== initial.size || !same(await handle.stat({ bigint: true })) || !same(await fs.lstat(location, { bigint: true }))) throw new Error('Notice index page changed while reading');
       const body = buffer.subarray(0, used);
       if (digest(body) !== expectedDigest) throw new Error('Notice index page checksum mismatch');
       if (syncValidated) {
         await this.options.testFailure?.('beforeReusedSync', location);
         await handle.sync();
         await this.options.testFailure?.('reusedPageSynced', location);
-        if (!same(await handle.stat()) || !same(await fs.lstat(location))) throw new Error('Reused notice page changed while syncing');
+        if (!same(await handle.stat({ bigint: true })) || !same(await fs.lstat(location, { bigint: true }))) throw new Error('Reused notice page changed while syncing');
       }
       return body;
     } finally { await handle.close(); }

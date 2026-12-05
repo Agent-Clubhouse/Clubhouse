@@ -4,18 +4,19 @@ import { constants, openSync, closeSync, fstatSync, fchmodSync, lstatSync } from
 import * as fsp from 'fs/promises';
 import { randomUUID } from 'crypto';
 import type { InstructionReplacementPrecondition } from './types';
+import { sameExactFileIdentity } from '../util/exact-file-identity';
 
 export async function replaceInstructionFileIfUnchanged(filePath: string, expected: string, content: string,
   precondition?: InstructionReplacementPrecondition,
   parentsCurrent?: () => boolean, sourceCurrent?: () => boolean, bounded = !!precondition): Promise<boolean> {
-  const before = await fsp.lstat(filePath);
+  const before = await fsp.lstat(filePath, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink()) return false;
-  if (bounded && before.size > 2 * 1024 * 1024) throw new Error('instructions_too_large');
+  if (bounded && before.size > BigInt(2 * 1024 * 1024)) throw new Error('instructions_too_large');
   const file = await fsp.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let current: string;
   try {
-    const opened = await file.stat();
-    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) return false;
+    const opened = await file.stat({ bigint: true });
+    if (!opened.isFile() || !sameExactFileIdentity(opened, before)) return false;
     if (bounded) {
       const bytes = Buffer.alloc(2 * 1024 * 1024 + 1);
       let size = 0;
@@ -39,12 +40,12 @@ export async function replaceInstructionFileIfUnchanged(filePath: string, expect
   try {
     if (precondition) await precondition.prepare();
     authorize('temporary-write');
-    await fsp.writeFile(temp, content, { encoding: 'utf-8', flag: 'wx', mode: precondition ? 0o600 : before.mode & 0o777 });
+    await fsp.writeFile(temp, content, { encoding: 'utf-8', flag: 'wx', mode: precondition ? 0o600 : Number(before.mode & 0o777n) });
     const ownedTemp = precondition && lstatSync(temp, { bigint: true });
     // Changed or swapped while the new text was being written: leave it.
-    const after = await fsp.lstat(filePath);
-    if (!after.isFile() || after.isSymbolicLink() || after.dev !== before.dev || after.ino !== before.ino
-      || after.mtimeMs !== before.mtimeMs || after.size !== before.size) {
+    const after = await fsp.lstat(filePath, { bigint: true });
+    if (!after.isFile() || after.isSymbolicLink() || !sameExactFileIdentity(after, before)
+      || after.mtimeNs !== before.mtimeNs || after.size !== before.size) {
       await cleanup();
       return false;
     }
@@ -56,12 +57,12 @@ export async function replaceInstructionFileIfUnchanged(filePath: string, expect
       const fd = openSync(temp, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const current = fstatSync(fd, { bigint: true });
-        if (!current.isFile() || current.dev !== ownedTemp.dev || current.ino !== ownedTemp.ino || current.size !== ownedTemp.size
+        if (!current.isFile() || !sameExactFileIdentity(current, ownedTemp) || current.size !== ownedTemp.size
           || current.mtimeNs !== ownedTemp.mtimeNs || current.ctimeNs !== ownedTemp.ctimeNs) throw new Error('instructions_temp_changed');
         // Observed staged-file drift has not touched the primary. Only mark
         // replacement started after this check, before restoring mode/rename.
         authorize('replace');
-        fchmodSync(fd, before.mode & 0o777);
+        fchmodSync(fd, Number(before.mode & 0o777n));
       } finally { closeSync(fd); }
     }
     assertRemoteManagementAuthority();

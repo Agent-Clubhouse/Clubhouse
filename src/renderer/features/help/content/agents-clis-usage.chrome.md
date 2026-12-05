@@ -31,7 +31,7 @@ Clubhouse checks each CLI's version when chat starts. A CLI older than chat supp
 
 **Settings > Usage** shows plan limits as each CLI reports them, and the tokens your agents used. It reads files on this computer only and spends no tokens.
 
-- **Plan limits** shows each plan's limits for Claude Code and Codex CLI. Clubhouse can't read the plan for Copilot CLI or Antigravity CLI.
+- **Plan limits** shows each plan's limits for Claude Code, Codex CLI and newer Antigravity CLIs (via the free `agy usage --json` command). Older Antigravity CLIs show unknown. Clubhouse can't read the plan for Copilot CLI.
 - **Tokens used** covers **Today** or the **Last 7 days**.
 - **By role** splits that between the Dispatcher, orchestrators, helpers, quick agents and other agents.
 
@@ -39,6 +39,6 @@ Usage is recorded while **Record locally** is on in **Settings > Logging**, with
 
 ## Experimental CLIs
 
-Antigravity CLI is experimental. Turn it on with **Antigravity CLI** in **Settings > Experimental**, then restart Clubhouse. Clubhouse never turns it on or picks it for you. See [Antigravity CLI](#help:agents-antigravity).
+Antigravity CLI is experimental. Turn it on with **Antigravity CLI** in **Settings > Experimental**, then restart Clubhouse. Clubhouse never turns it on for you. When enabled and signed in, Antigravity can join Smart selection if its weekly usage is readable. See [Antigravity CLI](#help:agents-antigravity).
 
 See also [Agents and CLIs](#help:orchestrators), [Durable agents](#help:agents-durable)

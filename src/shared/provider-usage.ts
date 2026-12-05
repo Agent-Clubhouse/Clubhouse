@@ -96,6 +96,7 @@ export interface ProviderUsageReport {
         items: Array<ProviderUsageWindow & { model: ProviderUsageModel | null; modelNameReason: 'unrecognized_public_family' | null }>;
       };
       otherWindows: ProviderUsageWindow[];
+      buckets?: Array<ProviderUsageWindow & { group: string; bucket: string; window: string }>;
       truncated: boolean;
     };
     usage: {

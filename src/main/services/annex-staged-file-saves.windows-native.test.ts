@@ -39,6 +39,20 @@ function statChanges(before: DiagnosticStat, after: DiagnosticStat) {
     write_time: before.times.write !== after.times.write, change_time: before.times.change !== after.times.change,
   };
 }
+/** Only fixed categories cross the failure-output boundary. */
+function nativeErrorCategory(error: unknown) {
+  const candidate = error as { code?: unknown; message?: unknown } | null;
+  const codes = ['EACCES', 'EPERM', 'ENOENT', 'EIO', 'ENOTSUP', 'ENOSYS', 'ENOSPC', 'changed_since_read', 'publication_parent_changed', 'windows_file_path_changed', 'windows_staging_lease_missing'] as const;
+  const details = ['rename_source_changed', 'rename_target_changed', 'rename_directory_boundary', 'rename_name_preservation_unconfirmed', 'security_absent_acl', 'file_basic', 'set_basic_info', 'rename'] as const;
+  return { code: codes.find(code => code === candidate?.code) ?? 'other', detail: details.find(detail => detail === candidate?.message) ?? 'other' };
+}
+it('never includes arbitrary native error fields in durability diagnostics', () => {
+  const secret = { code: 'PRIVATE-CODE', message: 'PRIVATE-PATH', path: 'PRIVATE-PATH', acl: 'PRIVATE-ACL', bytes: 'PRIVATE-BYTES' };
+  expect(nativeErrorCategory(secret)).toEqual({ code: 'other', detail: 'other' });
+  expect(nativeErrorCategory({ ...secret, code: 'EACCES', message: 'rename_source_changed' })).toEqual({ code: 'EACCES', detail: 'rename_source_changed' });
+  expect(nativeErrorCategory(null)).toEqual({ code: 'other', detail: 'other' });
+  expect(JSON.stringify(nativeErrorCategory(secret))).not.toContain('PRIVATE');
+});
 it('bounds native durability diagnostics to fixed field names and booleans on every platform', () => {
   const before: DiagnosticStat = { identity: 'PRIVATE-ID', witness: 'PRIVATE-WITNESS', kind: 'file', links: 1, size: 10, attributes: 0x20, reparseTag: 0,
     times: { creation: '1', access: '2', write: '3', change: '4' } };
@@ -201,8 +215,20 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
     let injectedFlush = false, publications = 0, statusPhase = false, recoveryFlushReached = false, recoveryFlushSucceeded = false;
     let metadataInspected = false, metadataMatches = true, metadataInspectionFailed = false;
     const originalStat = io.rawStat(target), inspect = io.metadata.inspect.bind(io.metadata), metadata = await inspect(target);
-    const rename = io.renameChecked.bind(io);
-    io.renameChecked = (...args) => { rename(...args); if (args[1] === target) publications++; };
+    const phases = { preparation_reached: false, preparation_completed: false, publication_reached: false, publication_completed: false };
+    let preparationError: ReturnType<typeof nativeErrorCategory> | null = null, publicationError: ReturnType<typeof nativeErrorCategory> | null = null, recoveryFlushError: ReturnType<typeof nativeErrorCategory> | null = null;
+    const prepare = io.preparePublication.bind(io), rename = io.renameChecked.bind(io);
+    io.preparePublication = (...args) => {
+      phases.preparation_reached = true;
+      try { const result = prepare(...args); phases.preparation_completed = true; return result; }
+      catch (error) { preparationError = nativeErrorCategory(error); throw error; }
+    };
+    io.renameChecked = (...args) => {
+      const publication = args[1] === target;
+      if (publication) phases.publication_reached = true;
+      try { rename(...args); if (publication) { publications++; phases.publication_completed = true; } }
+      catch (error) { if (publication) publicationError = nativeErrorCategory(error); throw error; }
+    };
     io.metadata.inspect = async name => {
       try {
         const result = await inspect(name);
@@ -215,14 +241,23 @@ describe.skipIf(process.platform !== 'win32' || !native)('real Windows native la
     };
     saves = new StagedFileSaves({ journalRoot: () => path.join(root, 'journal'), windowsBackend: io, syncDirectory: async name => {
       if (!injectedFlush) { injectedFlush = true; throw new Error('fixture directory flush'); }
-      recoveryFlushReached = true; io.checkDirectorySync(name); recoveryFlushSucceeded = true;
+      recoveryFlushReached = true;
+      try { io.checkDirectorySync(name); recoveryFlushSucceeded = true; }
+      catch (error) { recoveryFlushError = nativeErrorCategory(error); throw error; }
     } });
-    const session = await begin(); await upload(session); expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'unknown' });
-    expect(publications === 1).toBe(true); expect(injectedFlush).toBe(true);
-    const publishedStat = io.rawStat(target); expect(publishedStat.identity !== originalStat.identity).toBe(true);
+    const session = await begin(); await upload(session);
+    const beforeCommit = io.rawStat(target), parentBeforeCommit = io.rawStat(root);
+    const commit = await call({ op: 'saveCommit', session }), publishedStat = io.rawStat(target);
+    const commitDiagnostics = JSON.stringify({ ...phases, preparationError, publicationError, injectedFlush, published_once: publications === 1,
+      commit_outcome_uncertain: commit.reason === 'commit_outcome_uncertain',
+      changed_before_commit: statChanges(originalStat, beforeCommit), changed_after_commit: statChanges(beforeCommit, publishedStat),
+      parent_changed_during_commit: statChanges(parentBeforeCommit, io.rawStat(root)) });
+    expect(commit, commitDiagnostics).toMatchObject({ state: 'unknown' });
+    expect(publications === 1, commitDiagnostics).toBe(true); expect(injectedFlush, commitDiagnostics).toBe(true);
+    expect(publishedStat.identity !== originalStat.identity, commitDiagnostics).toBe(true);
     statusPhase = true;
     const status = await call({ op: 'saveStatus', session }), reconciledStat = io.rawStat(target), savedBytes = await fs.readFile(target);
-    const diagnostics = JSON.stringify({ published_once: publications === 1, injectedFlush, recoveryFlushReached, recoveryFlushSucceeded, metadataInspected, metadataMatches, metadataInspectionFailed,
+    const diagnostics = JSON.stringify({ published_once: publications === 1, injectedFlush, recoveryFlushReached, recoveryFlushSucceeded, recoveryFlushError, metadataInspected, metadataMatches, metadataInspectionFailed,
       draft_matches: savedBytes.equals(draft), integrity_unconfirmed: status.reason === 'status_integrity_unconfirmed', commit_outcome_uncertain: status.reason === 'commit_outcome_uncertain',
       changed_after_commit: statChanges(originalStat, publishedStat), changed_during_status: statChanges(publishedStat, reconciledStat) });
     expect(status, diagnostics).toMatchObject({ state: 'committed' });

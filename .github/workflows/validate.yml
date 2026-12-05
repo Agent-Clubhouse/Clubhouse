@@ -294,6 +294,8 @@ jobs:
       - run: npm run typecheck:test-matchers
       # The tests, held to the errors each file already had (#4508).
       - run: npm run typecheck:tests
+      # The renderer tests' preload bridge mock must match ClubhouseAPI (#4462).
+      - run: npm run typecheck:test-setup
       # Baseline: 20 marker-bearing test files tracked by #1594.
       - run: npm run check:test-coverage-ratchet
       # The plugin-API compatibility gate, independent of the broader test suite.

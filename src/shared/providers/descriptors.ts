@@ -272,10 +272,14 @@ const ANTIGRAVITY_CLI = {
     terminal: ['plan', 'ask', 'auto_edit', 'full_access'],
   },
   helperRouting: {
-    auto: 'opt_in',
-    // No token-free quota read is documented (`/usage` is interactive).
-    quota: 'unknown',
-    budgetReserve: false,
+    presets: {
+      easy: { model: 'default', effort: null as string | null },
+      medium: { model: 'default', effort: null as string | null },
+      hard: { model: 'default', effort: null as string | null },
+    },
+    auto: 'candidate',
+    quota: 'reader',
+    budgetReserve: true,
   },
   capacityTracked: true,
   experimental: true,
