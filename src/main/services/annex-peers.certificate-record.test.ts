@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import * as path from 'path';
@@ -50,7 +51,7 @@ describe('the peer store records certificates before a pairing ends', () => {
   });
   afterEach(() => {
     resetForTests();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeTestTempDirSync(tmpDir);
   });
 
   it('records a pairing when it is saved, before anything can remove it', () => {

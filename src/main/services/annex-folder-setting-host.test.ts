@@ -1,4 +1,5 @@
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { removeTestTempDir } from '../../../test/temp-dir';
+import { mkdtemp, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +10,7 @@ const current = () => undefined;
 const commit = (a: { operation: string; admission: string }) => ({ operation: a.operation, admission: a.admission });
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'folder-setting-')); });
-afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(dir); });
 
 describe('validateHostFolder', () => {
   it('accepts an absolute readable folder on the host and normalizes it', async () => {

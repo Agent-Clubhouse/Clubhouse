@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -65,7 +66,7 @@ afterEach(async () => {
   setLocalSink(null);
   abortPending();
   vi.restoreAllMocks();
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeTestTempDirSync(dir);
 });
 
 const candidate = (provider: string, over: Partial<DecisionCandidate> = {}): DecisionCandidate => ({

@@ -1,4 +1,5 @@
 /** Both delete paths remove the deleted agent's transcripts (#4485), on real files in a temp folder. */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -47,7 +48,7 @@ afterEach(async () => {
   await flushAllAgentConfigs();
   resetTranscriptCache();
   clearAgentConfigCache();
-  fs.rmSync(m.root, { recursive: true, force: true });
+  removeTestTempDirSync(m.root);
 });
 
 describe('deleting an agent removes its transcripts (#4485)', () => {

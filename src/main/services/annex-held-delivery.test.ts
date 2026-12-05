@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -31,7 +32,7 @@ beforeEach(() => {
     run: vi.fn(async (record, beforeInput) => { beforeInput(); effects.push(record.heldMessage.body.callId); return { content: [{ type: 'text', text: 'accepted by runtime' }] }; }) };
   queue = new HeldAgentDeliveryQueue(store, hooks, () => now);
 });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(disk.base, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(disk.base); });
 
 describe('receiver-owned held messages', () => {
   it('persists asleep, then delivers once after an ordinary wake, including duplicate submissions and restarts', async () => {

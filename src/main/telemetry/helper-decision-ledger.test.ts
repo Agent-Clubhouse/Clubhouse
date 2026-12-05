@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -25,7 +26,7 @@ beforeEach(() => {
 afterEach(async () => {
   await ledger.flushLedger();
   ledger._resetLedgerForTests();
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeTestTempDirSync(dir);
 });
 
 describe('join ledger', () => {

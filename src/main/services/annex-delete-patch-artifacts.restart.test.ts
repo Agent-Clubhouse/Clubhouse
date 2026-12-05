@@ -1,4 +1,5 @@
 /** Actual disposable saved-peer and artifact stores reopened; no server sockets, real pairing, delete or OS Save. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -52,7 +53,7 @@ beforeEach(async () => {
   peers = new AnnexPeerStore(path.join(directory, 'peers.json')); peers.load(); rows = [freshSavedPairing(peer())]; peers.save(rows);
   resetLifetimes(); store = open();
 });
-afterEach(async () => { await store.close(); peers.dispose(); await fs.rm(directory, { recursive: true, force: true }); });
+afterEach(async () => { await store.close(); peers.dispose(); await removeTestTempDir(directory); });
 
 nativeIt.each(['direct', 'reverse'] as const)('retrieves the same saved-owner artifact after actual peer/artifact reopen (%s)', async via => {
   const original = await publish(), oldOwner = { ...original.owner }, incarnation = savedPairingIncarnation(rows[0]);

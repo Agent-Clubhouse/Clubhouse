@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -75,7 +76,7 @@ beforeEach(() => {
   fx.nextProject = '/project'; fx.nextCwd = '/project';
   _resetGrantRequestsForTesting();
 });
-afterEach(() => { _resetGrantRequestsForTesting(); resetAllSettingsStoresForTests(); fs.rmSync(fx.base, { recursive: true, force: true }); vi.clearAllMocks(); });
+afterEach(() => { _resetGrantRequestsForTesting(); resetAllSettingsStoresForTests(); removeTestTempDirSync(fx.base); vi.clearAllMocks(); });
 
 it.each(['off', 'ask'] as const)('lead membership does not imply the receiver member-action grant: %s', async mode => {
   await grants('agent.sleep', mode);

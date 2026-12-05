@@ -1,4 +1,5 @@
 /** Real services and filesystem, with call-through pauses inside their own awaits. */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -10,7 +11,7 @@ import type { Handoff } from '../../shared/handoffs';
 import { HandoffTransferSource } from './handoff-transfer-source';
 let root: string | undefined;
 let source: HandoffTransferSource | undefined;
-afterEach(async () => { vi.restoreAllMocks(); await source?.close(); source = undefined; if (root) fs.rmSync(root, { recursive: true, force: true }); root = undefined; });
+afterEach(async () => { vi.restoreAllMocks(); await source?.close(); source = undefined; if (root) removeTestTempDirSync(root); root = undefined; });
 it.each(['peer-revoked', 'cancelled', 'acceptance-removed', 'record-removed', 'agreement-changed', 'target-changed', 'grant-generation', 'policy-generation'] as const)('P6 real handoff descriptor stat await: %s prevents the next filesystem read and closes its descriptor', async (change) => {
   // Match production's async canonicalization (expands Windows DOS 8.3 aliases).
   root = await fs.promises.realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'binary-fence-')));

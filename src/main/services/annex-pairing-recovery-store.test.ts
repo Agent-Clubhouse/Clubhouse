@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,7 +14,7 @@ const original = { fingerprint: 'fixture-phone', publicKey: 'inert-key', alias: 
 const expected = () => ({ ...peers.trustOf(original), kind: original.kind });
 const current = () => {};
 beforeEach(() => { fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'pairing-recovery-store-')); peers.resetForTests(); });
-afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); peers.resetForTests(); fs.rmSync(fixture.root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); peers.resetForTests(); removeTestTempDirSync(fixture.root); });
 it('removes only the original pairing and preserves unrelated trust on reopen', () => {
   peers.addPeer(original); peers.addPeer({ ...original, fingerprint: 'other-phone' });
   expect(peers.removePeerIfCurrent(expected(), current)).toBe('removed');

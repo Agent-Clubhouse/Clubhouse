@@ -1,4 +1,5 @@
 /** Real membership admission and atomic peer files; cryptography/channel and membership-state storage are inert leaves. */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,7 +33,7 @@ beforeEach(() => {
   peers.addPeer(freshSavedPairing({ fingerprint: 'introducer', publicKey: 'key:introducer', alias: 'Introducer', role: 'member', kind: 'phone',
     icon: 'phone', color: 'blue', pairedAt: '2026-01-01', lastSeen: '', tlsCertificateFingerprint: 'introducer-pin' }));
 });
-afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); peers.resetForTests(); fs.rmSync(fixture.root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); peers.resetForTests(); removeTestTempDirSync(fixture.root); });
 it('a real membership-admitted saved owner is stable from first capture through atomic-store reopen', () => {
   expect(membership.vouchFromPhone('introducer', [member()]).added).toEqual(['introduced']);
   const captured = tracker().capture('introduced'), stamp = savedPairingIncarnation(peers.getPeer('introduced')!);

@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -23,7 +24,7 @@ beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-passive-role-'));
   vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests(); resetNewChromeCacheForTests();
 });
-afterEach(async () => { resetAllSettingsStoresForTests(); resetNewChromeCacheForTests(); vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { resetAllSettingsStoresForTests(); resetNewChromeCacheForTests(); vi.restoreAllMocks(); await removeTestTempDir(root); });
 it.each(['dispatcher-settings.json', 'experimental-settings.json', 'free-agent-settings.json'])('strict selected identity does not read/recover unrelated cold %s', async (filename) => {
   for (const name of ['dispatcher-settings.json', 'experimental-settings.json', 'free-agent-settings.json']) {
     await fs.writeFile(path.join(root, name), name === filename ? 'broken selected global file' : '{}');

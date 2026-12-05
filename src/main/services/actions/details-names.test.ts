@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -37,7 +38,7 @@ beforeEach(async () => {
   m.satellite = { alias: 'Desk', state: 'connected', snapshot: { machine: { fingerprint: m.machine, name: 'Desk' }, agents: { p: [{ id: 'remote-agent', kind: 'durable', projectId: 'p', name: 'Retained Remote' }] }, quickAgents: {} } };
   m.actions = [{ id: 'own', name: 'Reminder', owner: { kind: 'agent', agentId: 'selected' }, enabled: false, createdAt: 1, updatedAt: 1, overlap: 'skip', trigger: { kind: 'once', at: 1000 }, steps: [{ kind: 'message', agentId: 'selected', text: 'PRIVATE_LOCAL_PROMPT' }, { kind: 'message', agentId: `remote-agent@${m.machine}`, text: 'PRIVATE_REMOTE_PROMPT' }] }];
 });
-afterEach(async () => { _resetPairingBindingsForTesting(); resetAllSettingsStoresForTests(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { _resetPairingBindingsForTesting(); resetAllSettingsStoresForTests(); await removeTestTempDir(root); });
 it.each(['cold-federation', 'cold-membership', 'warm'] as const)('preserves real federation/membership files and stale temp artifacts while resolving selected cached names: %s', async (mode) => {
   const valid = JSON.stringify({ controllers: { [m.machine]: { agentId: 'controller-other', name: 'Dispatcher controller', enabled: true, pairingId: 'pair' } } });
   await fs.writeFile(path.join(root, 'dispatcher-federation.json'), mode === 'cold-federation' ? 'broken federation' : valid);

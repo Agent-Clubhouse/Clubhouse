@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -6,7 +7,7 @@ import { readRecordedEvents, recordFilesNewestFirst } from './local-record-reade
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'record-reader-')); });
-afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(dir); });
 
 const line = (name: string, ts: string, extra: object = {}) => JSON.stringify({ t: 'event', ts, name, severity: 'info', attrs: {}, ...extra });
 const write = (file: string, lines: string[]) => fs.writeFileSync(path.join(dir, file), `${lines.join('\n')}\n`);
