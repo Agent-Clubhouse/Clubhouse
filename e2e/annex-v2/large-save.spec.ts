@@ -24,7 +24,7 @@ async function saveLargeFile(reverse: ReverseDesktops, protectedParent = false) 
   const target = path.join(saveDirectory, 'large-save.txt');
   const original = Buffer.from('original target\n');
   await fs.writeFile(target, original);
-  const securityBefore = protectedParent ? await windowsSecurityFingerprint(target) : undefined;
+  const securityBefore = protectedParent ? await windowsSecurityFingerprint(target, 'initial') : undefined;
   const request = (request: RemoteFileRequest) => caller.app.window.evaluate(
     ({ machine, projectId, request }) => window.clubhouse.annexClient.fileOperation(machine, projectId, request),
     { machine: receiver.fingerprint, projectId: receiver.projectId, request },
@@ -68,7 +68,7 @@ async function saveLargeFile(reverse: ReverseDesktops, protectedParent = false) 
       expect(diagnostic && diagnostic.controlDiff).toBeTruthy();
       throw error;
     })).rejects.toThrow(namedControlRefusal);
-    expect(await windowsSecurityFingerprint(target) === securityBefore, 'Refused save must preserve visible permissions and control flags exactly').toBe(true);
+    expect(await windowsSecurityFingerprint(target, 'after_refusal') === securityBefore, 'Refused save must preserve visible permissions and control flags exactly').toBe(true);
     expect(await fs.readFile(target)).toEqual(original);
     expect(await fs.readdir(saveDirectory)).toEqual(['large-save.txt']);
     return;

@@ -1,0 +1,27 @@
+import { ConfirmDestructiveAction } from '../../../components/ConfirmDestructiveAction';
+import { useAgentStore } from '../../../stores/agentStore';
+import { AGENT_SETTINGS_PAGES, useAgentSettingsPages, type AgentSettingsPage } from '../agentSettingsPages';
+import { joinNames } from './joinNames';
+
+/** Asks before leaving settings with unsaved edits, then goes where the person was going. */
+export function LeaveSettingsDialog({ dirtyPages }: { dirtyPages: AgentSettingsPage[] }) {
+  const closeAgentSettings = useAgentStore((s) => s.closeAgentSettings);
+  const pendingLeave = useAgentSettingsPages((s) => s.pendingLeave);
+  const setPendingLeave = useAgentSettingsPages((s) => s.setPendingLeave);
+  const names = dirtyPages.map((p) => AGENT_SETTINGS_PAGES.find((x) => x.page === p)?.label ?? p);
+  return (
+    <ConfirmDestructiveAction
+      open={pendingLeave !== null}
+      title="Leave with unsaved changes?"
+      description={`Your changes to ${joinNames(names.map((n) => (n.startsWith('MCP') ? n : n.toLowerCase())))} will be lost.`}
+      confirmLabel="Leave"
+      onCancel={() => setPendingLeave(null)}
+      onConfirm={() => {
+        const next = pendingLeave;
+        setPendingLeave(null);
+        closeAgentSettings();
+        next?.();
+      }}
+    />
+  );
+}

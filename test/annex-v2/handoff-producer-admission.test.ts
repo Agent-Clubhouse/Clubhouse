@@ -923,6 +923,8 @@ describe('isolated real MCP producer domain admission', () => {
       fx.machine.peers.addPeer({
         fingerprint, publicKey: publicKeyBase64, alias: 'Remote fixture', icon: 'computer', color: 'indigo',
         role: 'member', kind: 'desktop', pairedAt: '2026-01-01T00:00:00.000Z', lastSeen: '',
+        // Pinned, as a paired computer is: an unpinned row needs pairing and admits nothing.
+        tlsCertificateFingerprint: fx.machine.tls.certificateFingerprint(fx.machine.cert.certPem), tlsCertificatePem: fx.machine.cert.certPem,
       });
       await fx.grants.updateAgentGrantChanges(caller, () => ({
         changes: [

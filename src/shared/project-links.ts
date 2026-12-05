@@ -9,7 +9,11 @@ export interface ProjectLinkRecord {
 }
 export type ProjectLinksOp = { type: 'link' | 'keepSeparate'; a: string; b: string }
   | { type: 'unlink' | 'split'; a: string };
-export interface ProjectLinksView { revision: number; links: string[][]; keptSeparate: string[] }
+export interface ProjectLinksView {
+  revision: number; links: string[][]; keptSeparate: string[];
+  /** Links kept from a pairing with another computer that has since ended: shown, not acting, until linked again here. */
+  inactive?: string[][];
+}
 export const PROJECT_LINKS_CAPABILITIES_PATH = '/api/v1/network/project-links-capabilities';
 export const PROJECT_LINKS_SYNC_PATH = '/api/v1/network/project-links';
 export const PROJECT_LINKS_PAGE_SIZE = 200;
@@ -117,8 +121,9 @@ export function parseProjectLinksOp(raw: unknown): ProjectLinksOp {
     || (['link', 'keepSeparate'].includes(raw.type as string) ? !text(raw.b) : raw.b !== undefined)) throw new Error('Invalid project link change.');
   return raw as unknown as ProjectLinksOp;
 }
-export function applyProjectLinksOp(records: ProjectLinkRecord[], op: ProjectLinksOp, self: string, now: number): ProjectLinkRecord[] {
-  const a = sidebarProjectRef(op.a, self), groups = projectLinkGroups(records);
+/** `acting`: the records whose links count when grouping (inactive links left out); all of them by default. */
+export function applyProjectLinksOp(records: ProjectLinkRecord[], op: ProjectLinksOp, self: string, now: number, acting: readonly ProjectLinkRecord[] = records): ProjectLinkRecord[] {
+  const a = sidebarProjectRef(op.a, self), groups = projectLinkGroups(acting);
   const groupOf = (p: NetworkProjectRef) => groups.find((g) => g.some((x) => projectRefKey(x) === projectRefKey(p))) ?? [p];
   let pairs: Array<[NetworkProjectRef, NetworkProjectRef]> = [];
   const linked = op.type === 'link';

@@ -18,6 +18,8 @@ interface Saved {
 }
 
 interface NetworkSidebarState extends Saved {
+  /** Links kept from a pairing with another computer that has since ended: off until linked again here. */
+  inactiveLinks: string[][];
   handoffLinkError: boolean;
   linkErrorRetryable: boolean;
   retryHandoffLinks: () => void;
@@ -69,7 +71,7 @@ function optimistic(state: Pick<Saved, 'links' | 'keptSeparate'>, op: ProjectLin
 function publish(view: ProjectLinksView): void {
   if (view.revision >= base.revision) base = view;
   const next = pending.reduce(optimistic, base);
-  useNetworkSidebarStore.setState({ links: next.links, keptSeparate: next.keptSeparate });
+  useNetworkSidebarStore.setState({ links: next.links, keptSeparate: next.keptSeparate, inactiveLinks: base.inactive ?? [] });
 }
 async function flush(): Promise<void> {
   if (running || !window.clubhouse?.project?.hydrateProjectLinks) return;
@@ -120,6 +122,7 @@ function saveShow(show: ShowFilter): void {
 
 export const useNetworkSidebarStore = create<NetworkSidebarState>((set, get) => ({
   ...load(),
+  inactiveLinks: [],
   handoffLinkError: false, linkErrorRetryable: false,
   retryHandoffLinks: () => { void flush(); },
   setShow: (show) => { set({ show }); saveShow(show); },
@@ -136,6 +139,6 @@ export function _resetNetworkSidebarForTesting(): void {
   epoch++; offChanged?.(); offChanged = undefined;
   pending = []; hydrated = false; running = false;
   base = { revision: -1, links: [], keptSeparate: [] };
-  useNetworkSidebarStore.setState({ handoffLinkError: false, linkErrorRetryable: false, show: 'all', links: [], keptSeparate: [] });
+  useNetworkSidebarStore.setState({ handoffLinkError: false, linkErrorRetryable: false, show: 'all', links: [], keptSeparate: [], inactiveLinks: [] });
   try { localStorage.removeItem(STORAGE_KEY); } catch { /* telemetry-exempt: test reset */ }
 }

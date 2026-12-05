@@ -36,3 +36,25 @@ it('fails closed on corrupt routing hints and does not overwrite them', async ()
   await expect(save([['local', `remote||${machine}||remote-project`]])).rejects.toThrow('unreadable');
   expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
 });
+it('keeps a legacy group working for a computer only until it is removed or paired again', async () => {
+  const { freshSavedPairing } = await import('./annex-pairing-incarnation');
+  const { configurePairingBindings, retireEndedPairings, _resetPairingBindingsForTesting } = await import('./pairing-bindings');
+  const { inspectHandoffProjectsLinked } = await import('./handoff-project-links');
+  const studio = () => freshSavedPairing({ fingerprint: machine, publicKey: 'k', alias: 'Studio', pairedAt: '', role: 'member', kind: 'desktop', tlsCertificateFingerprint: 't' } as import('../../shared/types').AnnexPeer);
+  let peers = [studio()];
+  configurePairingBindings({
+    peer: (fingerprint) => peers.find((p) => p.fingerprint.toLowerCase() === fingerprint), approved: () => true,
+    self: () => Array(16).fill('ee').join(':'), file: () => path.join(state.root, 'pairing-bindings.json'),
+  });
+  try {
+    await save([['local', `remote||${machine}||remote-project`]]);
+    expect(handoffProjectsLinked('local', machine, 'remote-project')).toBe(true);
+    expect(inspectHandoffProjectsLinked('local', machine, 'remote-project')).toBe(true);
+    const next = [studio()]; retireEndedPairings(peers, next); peers = next;
+    expect(handoffProjectsLinked('local', machine, 'remote-project')).toBe(false);
+    expect(inspectHandoffProjectsLinked('local', machine, 'remote-project')).toBe(false);
+    // The group itself is kept; only its authority is off.
+    expect(JSON.parse(fs.readFileSync(path.join(state.root, 'handoff-project-links.json'), 'utf8')).groups).toEqual([['local', `remote||${machine}||remote-project`]]);
+    expect(handoffProjectsLinked('local', machine, 'remote-project', false)).toBe(false);
+  } finally { _resetPairingBindingsForTesting(); }
+});
