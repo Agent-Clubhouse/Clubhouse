@@ -56,7 +56,7 @@ beforeEach(() => {
   capture(window.clubhouse.agent, 'onAgentWaking', (callback) => { waking = callback; });
   capture(window.clubhouse.agent, 'onAgentAwoke', (callback) => { awoke = callback; });
   capture(window.clubhouse.annex, 'onAgentSpawned', (callback) => { startedElsewhere = callback; });
-  for (const name of ['agent:spawned', 'agent:completed', 'agent:hook']) {
+  for (const name of ['agent:spawned', 'agent:completed', 'agent:hook', 'agent:status-changed']) {
     listening.push(pluginEventBus.on(name, (payload) => seen.push([name, payload])));
   }
 });
@@ -126,5 +126,33 @@ describe('agent lifecycle plugin events (#4505)', () => {
     useAgentStore.getState().updateAgentStatus(agent.id, 'sleeping', 0);
     await useAgentStore.getState().loadDurableAgents('proj-reopened', '/reopened');
     expect(events('agent:spawned')).toEqual([{ agentId: agent.id, name: agent.name }]);
+  });
+
+  it('emits agent:status-changed on status transitions, skips unchanged updates and initial appearances, and stops after teardown', async () => {
+    start();
+
+    waking(agent.id);
+    awoke(agent.id);
+    await exit(agent.id, 0);
+
+    expect(events('agent:status-changed')).toEqual([
+      { agentId: agent.id, status: 'waking', prevStatus: 'sleeping', name: agent.name },
+      { agentId: agent.id, status: 'running', prevStatus: 'waking', name: agent.name },
+      { agentId: agent.id, status: 'sleeping', prevStatus: 'running', name: agent.name },
+    ]);
+
+    // Unrelated state updates without a status change do not re-emit.
+    useAgentStore.setState((s) => ({
+      agents: { ...s.agents, [agent.id]: { ...s.agents[agent.id], name: 'renamed' } },
+    }));
+    // An agent appearing for the first time has no previous status to transition from.
+    startedElsewhere({ id: 'quick-2', name: 'calm-lynx', kind: 'quick', status: 'running', projectId: 'proj-1', prompt: 'run' });
+    expect(events('agent:status-changed')).toHaveLength(3);
+
+    // Teardown unsubscribes from useAgentStore.
+    teardown?.();
+    teardown = undefined;
+    useAgentStore.getState().updateAgentStatus(agent.id, 'running');
+    expect(events('agent:status-changed')).toHaveLength(3);
   });
 });

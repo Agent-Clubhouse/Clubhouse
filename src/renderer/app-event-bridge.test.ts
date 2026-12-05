@@ -334,7 +334,9 @@ vi.mock('./stores/soundStore', () => ({
 import { useHelperStartRequestStore } from './stores/helperStartRequestStore';
 import { useHelperDisposeRequestStore } from './stores/helperDisposeRequestStore';
 import { initAppEventBridge, handleProtocolAction } from './app-event-bridge';
-import { useAgentStore } from './stores/agentStore';
+import { handleShortcutKeydown } from './shortcut-dispatch';
+import { useAgentStore, consumeCancelled } from './stores/agentStore';
+import { useAnnexStore } from './stores/annexStore';
 import { useQuickAgentStore } from './stores/quickAgentStore';
 import { useProjectStore } from './stores/projectStore';
 import { useUIStore } from './stores/uiStore';
@@ -672,6 +674,36 @@ describe('initAppEventBridge', () => {
       expect(record).toMatchObject({ summary: 'done', filesModified: ['x.ts'], cwd: '/repo/wt', startedAt: 1_000 });
       expect(record.stderrTail).toBeUndefined();
     });
+
+    it('records cancellation via consumeCancelled when true and false otherwise', async () => {
+      vi.mocked(consumeCancelled).mockReturnValueOnce(true);
+      const cancelledRecord = await exitQuickAgent(headlessAgent, '', 143);
+      expect(consumeCancelled).toHaveBeenCalledWith('q1');
+      expect(cancelledRecord.cancelled).toBe(true);
+
+      vi.mocked(consumeCancelled).mockReturnValueOnce(false);
+      const normalRecord = await exitQuickAgent(headlessAgent, '', 0);
+      expect(normalRecord.cancelled).toBe(false);
+    });
+
+    it('catches errors thrown by pluginEventBus.emit("agent:completed") on PTY exit without breaking completion', async () => {
+      vi.mocked(pluginEventBus.emit).mockImplementation((event: string) => {
+        if (event === 'agent:completed') {
+          throw new Error('plugin bus failure');
+        }
+      });
+      try {
+        const record = await exitQuickAgent(headlessAgent, '', 0);
+        expect(record).toMatchObject({ id: 'q1', exitCode: 0 });
+        expect(pluginEventBus.emit).toHaveBeenCalledWith('agent:completed', {
+          agentId: 'q1',
+          exitCode: 0,
+          name: 'quick-fox',
+        });
+      } finally {
+        vi.mocked(pluginEventBus.emit).mockReset();
+      }
+    });
   });
 
   it('patches a durable agent a phone changed into the agent list (#2452)', () => {
@@ -750,8 +782,67 @@ describe('initAppEventBridge', () => {
     });
   });
 
-  it('should register keyboard event listener', () => {
-    expect(window.addEventListener).toHaveBeenCalledWith('keydown', expect.any(Function));
+  it('should register keyboard event listener with handleShortcutKeydown', () => {
+    expect(window.addEventListener).toHaveBeenCalledWith('keydown', handleShortcutKeydown);
+    expect(window.removeEventListener).not.toHaveBeenCalledWith('keydown', handleShortcutKeydown);
+  });
+
+  it('registers the annex status listener once, updates annexStore, and unsubscribes on cleanup (#4505)', () => {
+    const prevStatus = useAnnexStore.getState().status;
+    try {
+      expect(window.clubhouse.annex.onStatusChanged).toHaveBeenCalledTimes(1);
+      const statusCallback = vi.mocked(window.clubhouse.annex.onStatusChanged).mock.calls[0][0];
+      const nextStatus = {
+        advertising: true,
+        port: 4321,
+        pin: '1234',
+        connectedCount: 2,
+        fingerprint: 'fp-annex',
+        alias: 'Studio',
+        icon: 'computer',
+        color: 'indigo',
+      };
+      statusCallback(nextStatus);
+      expect(useAnnexStore.getState().status).toEqual(nextStatus);
+
+      cleanup();
+      expect(mockRemovers.onStatusChanged).toHaveBeenCalledTimes(1);
+      cleanup = initAppEventBridge();
+    } finally {
+      useAnnexStore.setState({ status: prevStatus });
+    }
+  });
+
+  it('clears stale agent statuses every 10s and stops the interval on cleanup', () => {
+    vi.useFakeTimers();
+    try {
+      cleanup();
+      const clearStaleStatuses = vi.fn();
+      vi.mocked(useAgentStore.getState).mockReturnValue({
+        ...useAgentStore.getState(),
+        clearStaleStatuses,
+      });
+
+      cleanup = initAppEventBridge();
+
+      vi.advanceTimersByTime(9_999);
+      expect(clearStaleStatuses).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1);
+      expect(clearStaleStatuses).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(10_000);
+      expect(clearStaleStatuses).toHaveBeenCalledTimes(2);
+
+      cleanup();
+      cleanup = () => {};
+      clearStaleStatuses.mockClear();
+
+      vi.advanceTimersByTime(30_000);
+      expect(clearStaleStatuses).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should subscribe to agentStore for status change emitter', () => {
@@ -769,13 +860,13 @@ describe('initAppEventBridge', () => {
     expect(typeof cleanup).toBe('function');
   });
 
-  it('should remove keyboard listener on cleanup', () => {
+  it('should remove handleShortcutKeydown keyboard listener on cleanup', () => {
     cleanup();
-    expect(window.removeEventListener).toHaveBeenCalledWith('keydown', expect.any(Function));
+    expect(window.removeEventListener).toHaveBeenCalledWith('keydown', handleShortcutKeydown);
   });
 
   it('should access stores via getState() not hooks', () => {
-    // The hook event handler should use getState()
+    // The hook event handler should use getState() and never invoke React store hooks
     const hookCallback = vi.mocked(window.clubhouse.agent.onHookEvent).mock.calls[0][0];
     hookCallback('agent_1', {
       kind: 'pre_tool',
@@ -784,6 +875,11 @@ describe('initAppEventBridge', () => {
     });
 
     expect(useAgentStore.getState).toHaveBeenCalled();
+    expect(useAgentStore).not.toHaveBeenCalled();
+    expect(useProjectStore).not.toHaveBeenCalled();
+    expect(useUIStore).not.toHaveBeenCalled();
+    expect(useToastStore).not.toHaveBeenCalled();
+    expect(useQuickAgentStore).not.toHaveBeenCalled();
   });
 
   it('plays agent-focus when the active agent changes', () => {

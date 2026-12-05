@@ -19,6 +19,7 @@ const {
   mockInitBadgeSideEffects,
   mockInitializePluginSystem,
   mockStartWelcomeTour,
+  mockRendererLog,
 } = vi.hoisted(() => ({
   mockLoadProjects: vi.fn().mockResolvedValue(undefined),
   mockLoadNotificationSettings: vi.fn().mockResolvedValue(undefined),
@@ -36,6 +37,7 @@ const {
   mockInitBadgeSideEffects: vi.fn(),
   mockInitializePluginSystem: vi.fn().mockResolvedValue(undefined),
   mockStartWelcomeTour: vi.fn().mockResolvedValue(false),
+  mockRendererLog: vi.fn(),
 }));
 
 vi.mock('./stores/projectStore', () => ({
@@ -121,9 +123,14 @@ vi.mock('./plugins/plugin-loader', () => ({
   initializePluginSystem: mockInitializePluginSystem,
 }));
 
+vi.mock('./plugins/renderer-logger', () => ({
+  rendererLog: mockRendererLog,
+}));
+
 import { initApp } from './app-initializer';
 import { initUpdateListener } from './stores/updateStore';
 import { initPluginUpdateListener } from './stores/pluginUpdateStore';
+import { useToastStore } from './stores/toastStore';
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
@@ -209,50 +216,193 @@ describe('initApp', () => {
 });
 
 describe('initApp – ordering', () => {
-  it('should await settings before plugin system and badge side effects', async () => {
+  function createDeferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => { resolve = res; });
+    return { promise, resolve };
+  }
+
+  async function flushMicrotasks() {
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve();
+    }
+  }
+
+  it('should await loadProjects, loadTheme, and all loadSettings before plugin system, and plugin system before badge side effects', async () => {
     vi.useFakeTimers();
-    const callOrder: string[] = [];
+    let teardown: (() => void) | undefined;
+    try {
+      const callOrder: string[] = [];
+      const projectsDeferred = createDeferred();
+      const themeDeferred = createDeferred();
+      const settingsDeferred = createDeferred();
+      const pluginDeferred = createDeferred();
 
-    // Make settings load take time via a delayed promise
-    mockLoadProjects.mockImplementation(() => {
-      callOrder.push('loadProjects:start');
-      return new Promise<void>((resolve) => {
-        setTimeout(() => { callOrder.push('loadProjects:done'); resolve(); }, 100);
+      mockLoadProjects.mockImplementation(async () => {
+        callOrder.push('loadProjects:start');
+        await projectsDeferred.promise;
+        callOrder.push('loadProjects:done');
       });
-    });
-    mockInitializePluginSystem.mockImplementation(() => {
-      callOrder.push('pluginSystem');
-      return Promise.resolve();
-    });
-    mockInitBadgeSideEffects.mockImplementation(() => {
-      callOrder.push('badgeSideEffects');
-    });
+      mockLoadTheme.mockImplementation(async () => {
+        callOrder.push('loadTheme:start');
+        await themeDeferred.promise;
+        callOrder.push('loadTheme:done');
+      });
+      const settingsLoaders = [
+        ['notification', mockLoadNotificationSettings],
+        ['orchestrator', mockLoadOrchestratorSettings],
+        ['logging', mockLoadLoggingSettings],
+        ['headless', mockLoadHeadlessSettings],
+        ['badge', mockLoadBadgeSettings],
+        ['session', mockLoadSessionSettings],
+        ['update', mockLoadUpdateSettings],
+      ] as const;
+      for (const [name, loader] of settingsLoaders) {
+        loader.mockImplementation(async () => {
+          callOrder.push(`loadSettings:${name}:start`);
+          await settingsDeferred.promise;
+          callOrder.push(`loadSettings:${name}:done`);
+        });
+      }
+      mockInitializePluginSystem.mockImplementation(async () => {
+        callOrder.push('pluginSystem:start');
+        await pluginDeferred.promise;
+        callOrder.push('pluginSystem:done');
+      });
+      mockInitBadgeSideEffects.mockImplementation(() => {
+        callOrder.push('badgeSideEffects');
+      });
 
+      (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+      (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+      (window.clubhouse.app.getPendingResumes as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+
+      const initPromise = initApp();
+      await flushMicrotasks();
+
+      // Settings haven't resolved yet — plugin system and badge side effects must NOT run
+      expect(callOrder).toContain('loadProjects:start');
+      expect(callOrder).toContain('loadTheme:start');
+      expect(callOrder).toContain('loadSettings:update:start');
+      expect(callOrder).not.toContain('pluginSystem:start');
+      expect(callOrder).not.toContain('badgeSideEffects');
+
+      // Resolving only loadProjects is not enough while loadTheme and loadSettings are pending
+      projectsDeferred.resolve();
+      await flushMicrotasks();
+      expect(callOrder).not.toContain('pluginSystem:start');
+
+      // Resolving loadTheme is still not enough while loadSettings are pending
+      themeDeferred.resolve();
+      await flushMicrotasks();
+      expect(callOrder).not.toContain('pluginSystem:start');
+
+      // Resolving remaining settings starts plugin init, but badge side effects still wait
+      settingsDeferred.resolve();
+      await flushMicrotasks();
+      expect(callOrder).toContain('pluginSystem:start');
+      expect(callOrder).not.toContain('badgeSideEffects');
+
+      // Resolving plugin init lets badge side effects run and initApp finish
+      pluginDeferred.resolve();
+      teardown = await initPromise;
+
+      const pluginStartIdx = callOrder.indexOf('pluginSystem:start');
+      const pluginDoneIdx = callOrder.indexOf('pluginSystem:done');
+      const badgeIdx = callOrder.indexOf('badgeSideEffects');
+
+      expect(callOrder.indexOf('loadProjects:done')).toBeLessThan(pluginStartIdx);
+      expect(callOrder.indexOf('loadTheme:done')).toBeLessThan(pluginStartIdx);
+      for (const [name] of settingsLoaders) {
+        expect(callOrder.indexOf(`loadSettings:${name}:done`)).toBeLessThan(pluginStartIdx);
+      }
+      expect(pluginDoneIdx).toBeLessThan(badgeIdx);
+    } finally {
+      teardown?.();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('initApp – plugin init failure recovery and listener ownership', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.setState({ toasts: [] });
     (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
     (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
     (window.clubhouse.app.getPendingResumes as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+  });
 
-    const initPromise = initApp();
-
-    // Settings haven't resolved yet — plugin system should NOT have been called
-    expect(callOrder).toContain('loadProjects:start');
-    expect(callOrder).not.toContain('pluginSystem');
-    expect(callOrder).not.toContain('badgeSideEffects');
-
-    // Advance timers to let the delayed settings resolve
-    await vi.advanceTimersByTimeAsync(100);
-    await initPromise;
-
-    // Now plugin system and badge side effects should have been called, in order
-    const pluginIdx = callOrder.indexOf('pluginSystem');
-    const badgeIdx = callOrder.indexOf('badgeSideEffects');
-    const settingsDoneIdx = callOrder.indexOf('loadProjects:done');
-
-    expect(settingsDoneIdx).toBeLessThan(pluginIdx);
-    expect(pluginIdx).toBeLessThan(badgeIdx);
-
-    (await initPromise)?.();
+  afterEach(() => {
+    useToastStore.setState({ toasts: [] });
     vi.useRealTimers();
+  });
+
+  it('catches initializePluginSystem failure, logs and shows an error toast, and still completes startup', async () => {
+    mockInitializePluginSystem.mockRejectedValueOnce(new Error('plugin load failed'));
+
+    const teardown = await initApp();
+    try {
+      expect(mockRendererLog).toHaveBeenCalledWith(
+        'core:plugins',
+        'error',
+        'Failed to initialize plugin system',
+        expect.objectContaining({
+          meta: expect.objectContaining({ error: 'plugin load failed' }),
+        }),
+      );
+      expect(useToastStore.getState().toasts).toContainEqual(
+        expect.objectContaining({
+          message: 'Failed to initialize plugin system. Some features may be unavailable.',
+          type: 'error',
+        }),
+      );
+      // Startup continues past plugin failure
+      expect(mockInitBadgeSideEffects).toHaveBeenCalledTimes(1);
+      expect(initUpdateListener).toHaveBeenCalledTimes(1);
+      expect(initPluginUpdateListener).toHaveBeenCalledTimes(1);
+      expect(mockCleanupRemovedOnboarding).toHaveBeenCalledTimes(1);
+    } finally {
+      teardown();
+    }
+  });
+
+  it('does not log a plugin init error or show a toast when initializePluginSystem succeeds', async () => {
+    mockInitializePluginSystem.mockResolvedValueOnce(undefined);
+
+    const teardown = await initApp();
+    try {
+      expect(mockRendererLog).not.toHaveBeenCalledWith(
+        'core:plugins',
+        'error',
+        'Failed to initialize plugin system',
+        expect.anything(),
+      );
+      expect(useToastStore.getState().toasts).toEqual([]);
+    } finally {
+      teardown();
+    }
+  });
+
+  it('starts update and plugin-update listeners without subscribing to annex status (#4505)', async () => {
+    const unsubUpdate = vi.fn();
+    const unsubPluginUpdate = vi.fn();
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(unsubUpdate);
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(unsubPluginUpdate);
+    const onAnnexStatusSpy = vi.spyOn(window.clubhouse.annex, 'onStatusChanged');
+
+    const teardown = await initApp();
+    try {
+      expect(initUpdateListener).toHaveBeenCalledTimes(1);
+      expect(initPluginUpdateListener).toHaveBeenCalledTimes(1);
+      // Annex status listener is owned exclusively by initAppEventBridge (#4505)
+      expect(onAnnexStatusSpy).not.toHaveBeenCalled();
+    } finally {
+      teardown();
+    }
+
+    expect(unsubUpdate).toHaveBeenCalledTimes(1);
+    expect(unsubPluginUpdate).toHaveBeenCalledTimes(1);
   });
 });
 
