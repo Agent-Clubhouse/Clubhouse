@@ -27,6 +27,8 @@ import {
   resolveHookServerEnabled,
   isHookServerEnabled,
   setHookServerEnabled,
+  updateSettingsChecked,
+  LastAvailableCliError,
 } from './orchestrator-settings';
 
 describe('orchestrator-settings', () => {
@@ -305,6 +307,46 @@ describe('orchestrator-settings', () => {
       const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
       expect(written.enabled).toEqual(['claude-code']);
       expect(written.autoDetected).toBe(true);
+    });
+  });
+
+  describe('updateSettingsChecked (#4140)', () => {
+    const saved = (value: unknown) => vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(value));
+    const installed = (...ids: string[]) => vi.fn(async (id: string) => ids.includes(id));
+
+    it('refuses turning off the last installed CLI and saves nothing', async () => {
+      saved({ enabled: ['claude-code', 'codex-cli'], hookServerEnabled: { 'claude-code': true }, autoDetected: true });
+      await expect(updateSettingsChecked({ enabled: ['codex-cli'] }, installed('claude-code'))).rejects.toBeInstanceOf(LastAvailableCliError);
+      await expect(updateSettingsChecked({ enabled: [] }, installed('claude-code'))).rejects.toThrow('At least one installed CLI must stay turned on.');
+      expect(vi.mocked(fs.promises.writeFile)).not.toHaveBeenCalled();
+      expect(getSettings()).toEqual({ enabled: ['claude-code', 'codex-cli'], hookServerEnabled: { 'claude-code': true }, autoDetected: true });
+    });
+
+    it('allows turning off a CLI that is not installed, even the only one', async () => {
+      saved({ enabled: ['codex-cli'], autoDetected: true });
+      await updateSettingsChecked({ enabled: [] }, installed('claude-code'));
+      expect(getSettings().enabled).toEqual([]);
+    });
+
+    it('allows a change that keeps an installed CLI on, and merges sibling fields', async () => {
+      saved({ enabled: ['claude-code', 'codex-cli'], hookServerEnabled: { 'claude-code': true }, autoDetected: true });
+      await updateSettingsChecked({ enabled: ['codex-cli'] }, installed('codex-cli'));
+      expect(getSettings()).toEqual({ enabled: ['codex-cli'], hookServerEnabled: { 'claude-code': true }, autoDetected: true });
+    });
+
+    it('treats a failed probe as not installed and skips probes when nothing is turned off', async () => {
+      saved({ enabled: ['claude-code'], autoDetected: true });
+      const probe = vi.fn(async () => { throw new Error('probe failed'); });
+      await updateSettingsChecked({ enabled: ['claude-code', 'codex-cli'] }, probe);
+      expect(probe).not.toHaveBeenCalled();
+      await updateSettingsChecked({ enabled: ['codex-cli'] }, probe);
+      expect(getSettings().enabled).toEqual(['codex-cli']);
+    });
+
+    it('rejects an enabled value that is not a list of ids', async () => {
+      saved({ enabled: ['claude-code'], autoDetected: true });
+      await expect(updateSettingsChecked({ enabled: 'claude-code' as unknown as string[] }, installed('claude-code'))).rejects.toThrow('enabled must be a list of CLI ids');
+      expect(getSettings().enabled).toEqual(['claude-code']);
     });
   });
 });
