@@ -81,9 +81,11 @@ function modelEntry(list: ModelList, model: string | undefined): ModelInfo | und
  * has no levels at all (Copilot's fallback `--help` list, say), or it doesn't
  * have the model (an alias the CLI accepts). Copilot's live list, from the
  * SDK's models.list, reports each model's levels, so it refuses like the
- * others (#2868). Never throws.
+ * others (#2868). Antigravity helper launches do not yet pass a separate effort;
+ * they refuse it with exact-variant guidance instead of silently ignoring it. Never throws.
  */
 export async function checkHelperEffort(cli: string | undefined, model: string | undefined, effort: string): Promise<ModelCheck> {
+  if (cli === 'antigravity-cli') return { ok: false, message: 'Separate Antigravity helper effort is not supported here. Choose an exact model variant from list_models and omit effort.' };
   const unchecked = (why: string): ModelCheck => ({
     ok: true,
     warning: `Could not check effort "${effort}" for ${cli ?? 'this CLI'}: ${why} The helper is started with it anyway; if its CLI rejects it, it fails to start or uses its default.`,

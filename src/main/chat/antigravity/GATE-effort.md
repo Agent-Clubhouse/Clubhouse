@@ -1,7 +1,11 @@
 # Gate 3: changing effort when the agent offers no model choice
 
-Status: implemented; the gate stays open until the proof below passes on the
-composed head. This is registration gate 3 in `src/main/chat/acp/README.md`.
+Status: the effort-only caller contract is implemented. The deterministic proof
+below covers the missing-model-option case; the real 1.5.25 check in
+`../acp/README.md` covers advertised model and effort selections without a
+prompt. That account offered a model option, so the missing-model-option case
+remains deterministic evidence. Registration gate 3 does not claim real legacy
+model-picker coverage.
 
 ## The case
 

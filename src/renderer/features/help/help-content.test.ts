@@ -165,7 +165,7 @@ describe('Antigravity CLI help (#3801)', () => {
     ]) expect(content, part).toContain(part);
   });
 
-  it('states both documented eligibility statements and the model discrepancy without a verdict', () => {
+  it('states the current terms and the verified CLI/chat catalogue limit', () => {
     const content = find(HELP_SECTIONS).content;
     expect(content).toContain('https://antigravity.google/docs/faq/');
     expect(content).toContain('https://antigravity.google/docs/ide/extensions/acp/');
@@ -176,7 +176,9 @@ describe('Antigravity CLI help (#3801)', () => {
     expect(content).not.toMatch(/^>/m);
     const quoted = [...content.replace(/`[^`]*`/g, '').matchAll(/"([^"]+)"/g)].map((m) => m[1]).join(' ');
     expect(quoted.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(25);
-    expect(content).toContain('1.5.1 changelog');
+    expect(content).toContain('1.5.25');
+    expect(content).toContain("Chat's list can be narrower than the CLI catalogue");
+    expect(content).toContain('exact model variant from `list_models`');
     // No promise about plans, models or quotas.
     expect(content).not.toMatch(/\b(is|are) (allowed|permitted|supported on)\b|guarantee/i);
   });

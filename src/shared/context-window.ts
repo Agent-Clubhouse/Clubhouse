@@ -60,6 +60,11 @@ export interface ContextLimits {
 export const CLAUDE_WORKING_WINDOW_NOTE = 'Claude Code\'s working context. The model\'s own window isn\'t changed.';
 export const INPUT_WINDOW_NOTE = 'Counts input tokens. The output reserve is separate.';
 
+/** No launch-time choice is offered; this says nothing about the model's actual token limit. */
+export function unsupportedContextWindowOptions(displayName: string): ContextWindowOptions {
+  return { configurable: false, state: 'unsupported', label: 'Context', reason: `Context-window selection is not supported by ${displayName}.` };
+}
+
 export const CONTEXT_WINDOW_APPLIES: ContextWindowApplies[] = ['launch', 'resume'];
 export const CONTEXT_WINDOW_NEXT_START = 'Applies the next time the agent starts. A running session keeps its size.';
 
