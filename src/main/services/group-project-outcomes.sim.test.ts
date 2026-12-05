@@ -26,6 +26,8 @@ interface Machine {
   delivery?: typeof import('./group-project-delivery');
   persisted?: typeof import('./persisted-bindings');
   bindings?: typeof import('./clubhouse-mcp/binding-manager');
+  pairing?: typeof import('./pairing-bindings');
+  incarnation?: typeof import('./annex-pairing-incarnation');
 }
 
 const world = vi.hoisted(() => ({
@@ -126,6 +128,8 @@ beforeEach(async () => {
     m.delivery = await import('./group-project-delivery');
     m.persisted = await import('./persisted-bindings');
     m.bindings = await import('./clubhouse-mcp/binding-manager');
+    m.pairing = await import('./pairing-bindings');
+    m.incarnation = await import('./annex-pairing-incarnation');
     m.host.groupProjectHost.setNetworkLink(linkFor(m));
     // These machines stand in for paired computers without a saved peer file: answer each as a saved, pinned pairing.
     await seedPairedPeers(() => m.fp);
@@ -576,5 +580,168 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
     B.host!.groupProjectHost._resetForTesting();
     B.host!.groupProjectHost.setNetworkLink(linkFor(B));
     expect((await operations(B, id)).operations.map((o) => o.outcome.status)).toEqual(['queued']);
+  });
+});
+
+describe('waiting changes stay with the pairing they were made under', () => {
+  // B holds a copy of A's group project. B's pairing with A is P1, then A is removed and paired again as P2.
+  let pairingWithA: import('../../shared/types').AnnexPeer;
+  const row = () => B.incarnation!.freshSavedPairing({ fingerprint: A.fp, publicKey: 'k', alias: 'Desk', pairedAt: '', role: 'member', kind: 'desktop',
+    tlsCertificateFingerprint: 'pin', tlsCertificatePem: 'cert' } as import('../../shared/types').AnnexPeer);
+  const pairAgain = () => { const next = row(); B.pairing!.retireEndedPairings([pairingWithA], [next]); pairingWithA = next; };
+  const configure = () => B.pairing!.configurePairingBindings({ peer: (f) => (f === A.fp ? pairingWithA : undefined), approved: () => true, self: () => B.fp, file: () => undefined });
+  beforeEach(() => { pairingWithA = row(); configure(); });
+
+  const outboxFile = () => path.join(B.home, '.clubhouse-dev', 'group-projects', 'network-outbox.json');
+  const outboxBytes = () => fs.readFileSync(outboxFile(), 'utf-8');
+  const outboxItem = (itemId: string) => (JSON.parse(outboxBytes()) as { items: Array<{ id: string; attempt?: unknown }> }).items.find((i) => i.id === itemId);
+  const description = async (id: string) => (await as(A, (h) => h.groupProjectHost.get(id)))!.description;
+  const flush = () => as(B, (h) => h.groupProjectHost.flushOutbox(A.fp));
+  const reachedInTime = (reached: Promise<void>) => Promise.race([reached.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 5_000))]);
+  const gate = () => {
+    let reach!: () => void, release!: () => void;
+    const reached = new Promise<void>((r) => { reach = r; }), released = new Promise<void>((r) => { release = r; });
+    return { reached, released, reach, release };
+  };
+  /** The next save of B's outbox (after `skip` saves) completes, then waits: the last wait before a change goes out. */
+  const pauseAfterOutboxSave = (skip = 0) => {
+    const g = gate(), rename = fs.promises.rename;
+    let armed = true;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to);
+      if (armed && String(to) === outboxFile()) {
+        if (skip > 0) { skip -= 1; return; }
+        armed = false; g.reach(); await g.released;
+      }
+    });
+    return { ...g, restore: () => spy.mockRestore() };
+  };
+  const countingLink = () => {
+    const link = linkFor(B), sent: string[] = [];
+    const sendWrites = vi.fn(async (machine: string, writes: unknown[]) => {
+      sent.push(...writes.map((w) => (w as { id: string }).id));
+      return link.sendWrites(machine, writes);
+    });
+    B.host!.groupProjectHost.setNetworkLink({ ...link, sendWrites });
+    return { link, sent, sendWrites };
+  };
+  const queueWhileAway = async (id: string, text: string) => {
+    down.add('Desk');
+    await as(B, (h) => h.groupProjectHost.update(id, { description: text }, { author: { label: 'user' } }));
+    down.delete('Desk');
+  };
+
+  it('a flush paused after its claim is saved and released after P2 sends nothing and leaves the outbox byte-identical', async () => {
+    const id = await sharedProject();
+    await queueWhileAway(id, 'under P1');
+    const [p1] = await outboxIds(B);
+    const before = outboxBytes(), statuses = await operations(B, id);
+    const { sent } = countingLink();
+    const pause = pauseAfterOutboxSave();
+    let flushing: Promise<void> | undefined;
+    try {
+      flushing = flush();
+      expect(await reachedInTime(pause.reached)).toBe(true);
+      // The claim is on disk: the change is about to go.
+      expect(outboxItem(p1)?.attempt).toBeDefined();
+      pairAgain();
+    } finally { pause.release(); await flushing?.catch(() => undefined); pause.restore(); }
+    expect(sent).toEqual([]);
+    expect(await description(id)).toBe('');
+    expect(outboxBytes()).toBe(before);
+    expect(await operations(B, id)).toEqual(statuses);
+    // A later flush under P2 doesn't send it either, and keeps it.
+    await flush();
+    expect(sent).toEqual([]);
+    expect(await outboxIds(B)).toEqual([p1]);
+    expect(B.pairing!.recordActive('group-write', p1, [A.fp])).toBe(false);
+  });
+
+  it('a direct send paused after its claim is saved and released after P2 is not sent and stays queued', async () => {
+    const id = await sharedProject();
+    const { sent } = countingLink();
+    // The first save queues the change, the second claims it.
+    const pause = pauseAfterOutboxSave(1);
+    let posting: Promise<unknown> | undefined;
+    try {
+      posting = as(B, (h) => h.groupProjectHost.update(id, { description: 'under P1' }, { author: { label: 'user' } }));
+      expect(await reachedInTime(pause.reached)).toBe(true);
+      pairAgain();
+    } finally { pause.release(); await posting?.catch(() => undefined); pause.restore(); }
+    expect(sent).toEqual([]);
+    expect(await description(id)).toBe('');
+    const [p1] = await outboxIds(B);
+    expect(outboxItem(p1)?.attempt).toBeUndefined();
+    expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: p1, outcome: expect.objectContaining({ status: 'queued' }) })]);
+  });
+
+  it('a send the pairing ends during stays unknown: no reissue, no applied or not-sent, and the next change under P2 goes alone', async () => {
+    const id = await sharedProject();
+    await queueWhileAway(id, 'under P1');
+    const [p1] = await outboxIds(B);
+    const link = linkFor(B), sent: string[] = [], g = gate();
+    let hold = true;
+    B.host!.groupProjectHost.setNetworkLink({ ...link, sendWrites: async (machine: string, writes: unknown[]) => {
+      sent.push(...writes.map((w) => (w as { id: string }).id));
+      const answer = await link.sendWrites(machine, writes);
+      if (hold) { hold = false; g.reach(); await g.released; }
+      return answer;
+    } });
+    let flushing: Promise<void> | undefined;
+    try {
+      flushing = flush();
+      expect(await reachedInTime(g.reached)).toBe(true);
+      // The host received it; the answer hasn't come back yet.
+      expect(await description(id)).toBe('under P1');
+      pairAgain();
+    } finally { g.release(); await flushing?.catch(() => undefined); }
+    expect(sent).toEqual([p1]);
+    const claim = outboxItem(p1);
+    expect(claim?.attempt).toBeDefined();
+    const status = (await operations(B, id)).operations.find((o) => o.id === p1)!.outcome.status;
+    expect(status).not.toBe('applied');
+    expect(status).not.toBe('queued');
+    // Nothing reissues it: not a flush, and not under the new pairing.
+    await flush();
+    expect(sent).toEqual([p1]);
+    // A person's new change under P2 is a new intent: it goes alone, is applied, and leaves the old claim as it was.
+    await as(B, (h) => h.groupProjectHost.post(id, 'user', 'work', 'under P2', { author: { label: 'user' } }));
+    await flush();
+    expect(sent).toHaveLength(2);
+    const [, p2] = sent;
+    expect(p2).not.toBe(p1);
+    expect((await operations(B, id)).operations.find((o) => o.id === p2)!.outcome).toEqual({ status: 'applied' });
+    expect((await as(A, (h) => h.groupProjectHost.readTopic(id, 'work'))).map((post) => post.body)).toEqual(['under P2']);
+    expect(outboxItem(p1)).toEqual(claim);
+    expect((await operations(B, id)).operations.find((o) => o.id === p1)!.outcome.status).toBe(status);
+  });
+
+  it('an ordinary reconnect under the same pairing still sends the waiting change and records it applied', async () => {
+    const id = await sharedProject();
+    await queueWhileAway(id, 'same pairing');
+    const [p1] = await outboxIds(B);
+    const { sent } = countingLink();
+    await flush();
+    expect(sent).toEqual([p1]);
+    expect(await description(id)).toBe('same pairing');
+    expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: p1, outcome: { status: 'applied' } })]);
+    expect(await outboxIds(B)).toEqual([]);
+  });
+
+  it('a change queued before pairings were recorded is never stamped with the new pairing, sent under it, or deleted', async () => {
+    const id = await sharedProject();
+    B.pairing!._resetPairingBindingsForTesting();
+    await queueWhileAway(id, 'from before');
+    configure();
+    const [legacy] = await outboxIds(B);
+    expect(B.pairing!.recordBound('group-write', legacy, [A.fp])).toBe(false);
+    pairAgain();
+    const before = outboxBytes();
+    const { sent } = countingLink();
+    await flush();
+    expect(sent).toEqual([]);
+    expect(outboxBytes()).toBe(before);
+    expect(B.pairing!.recordBound('group-write', legacy, [A.fp])).toBe(false);
+    expect((await operations(B, id)).operations).toEqual([expect.objectContaining({ id: legacy, outcome: expect.objectContaining({ status: 'queued' }) })]);
   });
 });
