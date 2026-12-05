@@ -117,6 +117,7 @@ jobs:
       os_unit: ${{ steps.plan.outputs.os_unit }}
       os_build: ${{ steps.plan.outputs.os_build }}
       os_lw: ${{ steps.plan.outputs.os_lw }}
+      plugin_types_changed: ${{ steps.plan.outputs.plugin_types_changed }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -210,6 +211,22 @@ jobs:
             MAC=',"macos-latest"'
           fi
           out "os_unit=[\"ubuntu-latest\"${WIN_UNIT}${MAC}]" "os_build=[\"ubuntu-latest\"${WIN_BUILD}${MAC}]" "os_lw=[\"ubuntu-latest\"${WIN_BUILD}]"
+          # Emit plugin-types.ts status here while fetch-depth: 0 is already checked out,
+          # so the typecheck job can use a shallow checkout (#4714).
+          PLUGIN_TYPES_CHANGED=false
+          if [ "$EVENT" = "pull_request" ]; then
+            # grep reads all of its input (no -q) so pipefail can't SIGPIPE git diff.
+            if [ -n "$PR_BASE" ] && git rev-parse --verify --quiet "$PR_BASE^{commit}" > /dev/null; then
+              if [ -n "$PR_HEAD" ] && git rev-parse --verify --quiet "$PR_HEAD^{commit}" > /dev/null; then
+                if git diff --name-only "$PR_BASE...$PR_HEAD" | grep 'plugin-types\.ts' > /dev/null; then
+                  PLUGIN_TYPES_CHANGED=true
+                fi
+              elif git diff --name-only "$PR_BASE..HEAD" | grep 'plugin-types\.ts' > /dev/null; then
+                PLUGIN_TYPES_CHANGED=true
+              fi
+            fi
+          fi
+          out "plugin_types_changed=$PLUGIN_TYPES_CHANGED"
 
   lint:
     needs: changes
@@ -225,11 +242,20 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       - run: npm ci
+      # All rules in eslint.config.mjs + eslint-rules/** are single-file AST checks;
+      # content strategy avoids mtime misses after checkout, and the restore prefix
+      # pins lockfile + config + custom rules so rule/dep changes force a cold lint (#4714).
+      - uses: actions/cache@v6
+        with:
+          path: .eslintcache
+          key: eslint-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint-rules/**') }}-${{ github.sha }}
+          restore-keys: |
+            eslint-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint-rules/**') }}-
       # This repo currently has a large warning backlog; the gate is intentionally
       # set to fail on ESLint errors only, not on warnings. This job is expected
       # to be added to the repo's required status checks when #1599 lands so it is
       # enforced on protected branches instead of remaining advisory.
-      - run: npm run lint
+      - run: npm run lint -- --cache --cache-location .eslintcache --cache-strategy content
 
   # Linux only, no npm ci, and nothing needs it, so it can't lengthen the long pole.
   actionlint:
@@ -288,8 +314,6 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '22.23.4'
@@ -307,11 +331,8 @@ jobs:
       # The plugin-API compatibility gate, independent of the broader test suite.
       - run: npx vitest run --project renderer plugin-api-version-contracts
       - name: Check plugin-types changes
-        if: github.event_name == 'pull_request'
-        run: |
-          if git diff --name-only ${{ github.event.pull_request.base.sha }}..HEAD | grep -q 'plugin-types.ts'; then
-            echo "::warning file=src/shared/plugin-types.ts::plugin-types.ts was modified — verify API backward compatibility"
-          fi
+        if: github.event_name == 'pull_request' && needs.changes.outputs.plugin_types_changed == 'true'
+        run: echo "::warning file=src/shared/plugin-types.ts::plugin-types.ts was modified — verify API backward compatibility"
 
   unit-and-component:
     needs: changes
@@ -782,6 +803,9 @@ jobs:
     name: Copilot SDK chunk (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      # --static-only builds and checks the chunk without launching Electron (#4714).
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -792,15 +816,6 @@ jobs:
         with:
           node-version: '22.23.4'
           cache: npm
-      # The Electron binary (~100 MB), which the check downloads when it first requires
-      # `electron`, in its default cache dir per OS.
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cache/electron
-            ~/Library/Caches/electron
-            ~/AppData/Local/electron/Cache
-          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       # Foreground, so the log shows what koffi's install script did.
       - run: npm ci --foreground-scripts
       # koffi isn't optional: its script falls back to a CMake build when the
