@@ -89,12 +89,14 @@ function windowsCleanupError(step: CleanupStep, error: unknown): WindowsTreeClea
 
 /** Preserve the safe cause through public error wording used by both headless callers. */
 export function structuredTreeCleanupError(error: unknown): Error {
-  return new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.', { cause: error });
+  const failure = new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.');
+  Object.defineProperty(failure, 'cause', { value: error });
+  return failure;
 }
 
 /** Allowlisted log fields; callers must not serialize the child-process error itself. */
 export function treeCleanupDiagnostics(error: unknown): Record<string, string | number> {
-  for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = error.cause) {
+  for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = (error as Error & { cause?: unknown }).cause) {
     if (error instanceof WindowsTreeCleanupError) return { cleanupStep: error.cleanupStep, cleanupOutcome: error.cleanupOutcome, ...(error.cleanupExitCode !== undefined && { cleanupExitCode: error.cleanupExitCode }) };
     if (error.message === BACKGROUND_TREE_CLEANUP_ERROR) return { cleanupStep: 'pipes', cleanupOutcome: 'open' };
   }
