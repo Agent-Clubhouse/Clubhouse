@@ -176,6 +176,7 @@ describe('a setup the old gate held back ends up off', () => {
 
   const cases: Array<{ name: string; flag: boolean | undefined | 'corrupt'; eligible: boolean | 'corrupt'; raw: Record<string, unknown>; userOff: boolean }> = [
     { name: 'flag saved false with an enabled azure destination', flag: false, eligible: true, raw: file(1, azure(true), otlp(false), framebriar()), userOff: true },
+    { name: 'flag saved false with confirmed OTLP enabled and confirmed Framebriar', flag: false, eligible: true, raw: file(1, otlp(true), framebriar({ confirmedHost: FB_HOST })), userOff: true },
     { name: 'flag missing with recorded consent', flag: undefined, eligible: true, raw: file(1, otlp(true), framebriar()), userOff: true },
     { name: 'flag saved true on a stable build with Preview off (dormant before)', flag: true, eligible: false, raw: file(1, otlp(true), framebriar()), userOff: true },
     { name: 'framebriar confirmed, not userOff, flag off, consent recorded', flag: false, eligible: true, raw: file(1, otlp(false), framebriar({ confirmedHost: FB_HOST })), userOff: true },
@@ -199,6 +200,8 @@ describe('a setup the old gate held back ends up off', () => {
     expect(saved.consentVersion).toBe(typeof raw.consentVersion === 'number' ? raw.consentVersion : 0);
     expect(isTelemetryConfigured()).toBe(false);
     expect(exportAttempts()).toBe(0);
+    expect((await control.getStatus()).running).toBe(false);
+    if (flag === false) expect(JSON.parse(readText('experimental-settings.json')).telemetry).toBe(false);
 
     // Second launch: no second migration, and the file isn't written.
     const bytes = readText(SETTINGS_FILE);
