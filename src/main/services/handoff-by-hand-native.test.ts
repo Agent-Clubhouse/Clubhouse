@@ -1,4 +1,5 @@
 /** Real primary bytes and registration lease; no loaded cache or MCP actor. */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -36,7 +37,7 @@ beforeEach(() => {
   fs.mkdirSync(path.dirname(config())); fs.writeFileSync(config(), JSON.stringify([actor]));
   clearAgentConfigCache(); state.effects = 0; state.beforeOffer = async () => {};
 });
-afterEach(() => { clearAgentConfigCache(); fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { clearAgentConfigCache(); removeTestTempDirSync(state.dir); });
 it('works from cold saved storage without loading mutable records or registering a running caller', async () => {
   expect(peekCachedDurableConfigs(state.dir).state).toBe('unloaded');
   expect((await runHandoffByHand(offer, () => {}, 'human-lifetime')).isError).not.toBe(true);

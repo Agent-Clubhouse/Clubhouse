@@ -1,4 +1,5 @@
 /** Real disposable Git consumer: ignored bytes are absent from both represented inventories. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -22,7 +23,7 @@ beforeEach(async () => {
   await git(root, 'init', '--template=', '-b', 'main'); await fs.writeFile(path.join(root, 'tracked'), 'base\n'); await fs.writeFile(path.join(root, 'deleted'), 'deleted working file\n');
   await fs.writeFile(path.join(root, '.gitignore'), '.env\nignored.bin\nnode_modules/\n'); await git(root, 'add', '.'); await git(root, 'commit', '-m', 'base'); base = await git(root, 'rev-parse', 'HEAD');
 });
-afterEach(async () => { vi.unstubAllEnvs(); await fs.rm(temporary, { recursive: true, force: true }); });
+afterEach(async () => { vi.unstubAllEnvs(); await removeTestTempDir(temporary); });
 async function inventory(directory: string, excluded: (name: string) => boolean, relative = ''): Promise<unknown[]> {
   const result: unknown[] = [];
   for (const name of (await fs.readdir(path.join(directory, relative))).sort()) {

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -11,7 +12,7 @@ import { inspectHandoffSecretExceptionCount } from './handoff-secret-settings';
 const w = vi.hoisted(() => ({ dir: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => w.dir } }));
 beforeEach(() => { w.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-handoff-read-')); });
-afterEach(() => { fs.rmSync(w.dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(w.dir); });
 
 describe('passive handoff metadata', () => {
   it('reads defaults without creating settings or starting recovery', () => {

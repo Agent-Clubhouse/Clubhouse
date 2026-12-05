@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -27,7 +28,7 @@ beforeEach(async () => {
   for (const p of [a, b]) await fs.mkdir(path.join(p, '.clubhouse'), { recursive: true }); await fs.mkdir(getBaseDirPath(), { recursive: true });
   await fs.writeFile(path.join(getBaseDirPath(), 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'a', name: 'Selected project', path: a }, { id: 'b', name: 'Parent custom project', path: b }] })); await put(b, [{ id: 'parent', name: 'Qualified parent', instructions: 'PRIVATE_INSTRUCTIONS' }]);
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 it('shows the exact-project parent and two configured defaults without global-ID adoption, owner loads or writes', async () => {
   const s = await selected(), before = await disk(), receipts: Array<{ current(): boolean }> = [], result = read(s, { authorized: () => true, receipts });
   expect(result).toMatchObject({ state: 'ok', value: { complete: true, knownMatches: 1, parentReference: { agentId: 'parent', projectName: { value: 'Parent custom project' } }, entries: [{ source: 'helper-parent', endpoint: { projectId: 'b', fields: { name: { value: 'Qualified parent' } } }, applicability: 'configured', directions: [{ from: 'selected' }, { from: 'endpoint' }] }] } }); expect(JSON.stringify(result)).not.toMatch(/PRIVATE_|projectPath|ProjectPath|instructions/); expect(receipts.every((r) => r.current())).toBe(true); expect(await disk()).toEqual(before);

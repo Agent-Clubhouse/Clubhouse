@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -23,7 +24,7 @@ const machine = Array(16).fill('aa').join(':');
 const actor = { agentId: 'sender', machine };
 const offer = { to: { agentId: 'receiver', machine }, task: { title: 'Task', brief: 'Brief' }, mode: 'worktree' as const };
 beforeEach(() => { state.afterSave = undefined; state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-human-')); });
-afterEach(() => { fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(state.dir); });
 describe('optional human control authority at handoff persistence', () => {
   it('keeps existing no-scope offer and cancellation persistence unchanged', async () => {
     const store = new HandoffStore();

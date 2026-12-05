@@ -1,4 +1,5 @@
 /** Actual disposable atomic journal; original authority and failure timing are inert callbacks. */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -14,7 +15,7 @@ import { HandoffArtifactError } from './handoff-artifact-errors';
 
 let store: HandoffArtifactStore;
 beforeEach(() => { fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-journal-')); store = new HandoffArtifactStore(); });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(fixture.root, { recursive: true, force: true }); expect(fixture.deny).not.toHaveBeenCalled(); });
+afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(fixture.root); expect(fixture.deny).not.toHaveBeenCalled(); });
 const primary = () => path.join(fixture.root, 'artifact-handoffs.json');
 const current = () => {};
 function offer(): StoredHandoffArtifact {

@@ -1,4 +1,5 @@
 /** Small binary fixtures exercise the real receiver, durable writes and full-file verification. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -14,7 +15,7 @@ import type { HandoffTransferRequest } from '../../shared/handoff-transfer';
 
 let root: string;
 beforeEach(async () => { root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'artifact-pipeline-'))); });
-afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); await removeTestTempDir(root); });
 function fixture(size: number) {
   const data = Buffer.alloc(size, 0x87), id = randomUUID();
   const manifest = sealArtifactManifest({ v: 1, kind: 'artifact', file: { name: 'fixture.bin', size, sha256: createHash('sha256').update(data).digest('hex') },

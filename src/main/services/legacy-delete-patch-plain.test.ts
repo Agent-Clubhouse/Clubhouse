@@ -1,4 +1,5 @@
 /** Independent ordinary-Git consumer in disposable repositories; no lifecycle/delete ports. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -28,7 +29,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(source, 'tracked'), 'base\n'); await fs.writeFile(path.join(source, 'deleted'), 'remove this working file\n'); await git(source, 'add', '.'); await git(source, 'commit', '-m', 'base');
   base = (await git(source, 'rev-parse', 'HEAD')).toString().trim();
 });
-afterEach(async () => { if (temp.root) { const root = temp.root; temp.root = ''; await fs.rm(root, { recursive: true, force: true }); } });
+afterEach(async () => { if (temp.root) { const root = temp.root; temp.root = ''; await removeTestTempDir(root); } });
 async function consume() {
   const index = await fs.readFile(path.join(source, '.git', 'index'));
   const generated = await generateDeletePatch(source, () => {}, base);

@@ -1,4 +1,5 @@
 /** Real registry/Ask-first/source sandbox/frozen bytes/journal; synthetic peers, transport and human answers. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -62,7 +63,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   for (const id of ['agent', 'dispatcher']) agentRegistry.untrack(id);
-  _resetForTesting(); _resetGrantRequestsForTesting(); await fs.promises.rm(state.root, { recursive: true, force: true });
+  _resetForTesting(); _resetGrantRequestsForTesting(); await removeTestTempDir(state.root);
 });
 it.each(['ui', 'annex_desktop', 'mobile'] as const)('uses ordinary Ask-first, answered by %s, then reads/offers once on exact retry', async surface => {
   expect((await call()).isError).toBe(true); expect(state.calls).toEqual([]); expect(await fs.promises.readdir(sent)).toEqual([]);

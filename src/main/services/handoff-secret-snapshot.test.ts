@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { randomUUID } from 'crypto';
@@ -29,7 +30,7 @@ beforeEach(async () => {
   fs.mkdirSync(state.repo); fs.mkdirSync(staging); _resetHandoffSecretSettingsForTesting(); state.receipt.mockReset().mockResolvedValue(undefined);
   for (const args of [['init', '-b', 'main'], ['config', 'user.name', 'Test'], ['config', 'user.email', 'test@example.invalid'], ['-c', `core.hooksPath=${path.join(state.dir, 'no-hooks')}`, 'commit', '--allow-empty', '-qm', 'Base']]) await exec('git', args, { cwd: state.repo });
 });
-afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); removeTestTempDirSync(state.dir); });
 const options = () => ({ worktreeRoot: state.repo, stagingRoot: staging, handoffId: randomUUID() });
 const summary = (manifest: Awaited<ReturnType<typeof prepareHandoffSnapshot>>['manifest']) => ({ fileCount: manifest.files.length + manifest.deletions.length, totalBytes: manifest.total_bytes, sha256: manifest.manifest_sha256 });
 it('blocks before creating staging or sending bytes; reports only safe path, rule and line', async () => {

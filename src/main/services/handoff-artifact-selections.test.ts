@@ -1,4 +1,5 @@
 /** Real disposable picker bytes; human documents/destination connection are inert witnesses. */
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -17,7 +18,7 @@ beforeEach(async () => {
   selections = new HandoffArtifactSelections({ stagingRoot, now: () => now });
   owner = { current() { if (!live) throw new HandoffArtifactError('cancelled'); } };
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); expect(external.deny).not.toHaveBeenCalled(); });
+afterEach(async () => { await removeTestTempDir(root); expect(external.deny).not.toHaveBeenCalled(); });
 const destination = () => ({ machine: Array(32).fill('ab').join(':'), current: vi.fn() });
 const pick = () => selections.pick(owner, async () => source);
 

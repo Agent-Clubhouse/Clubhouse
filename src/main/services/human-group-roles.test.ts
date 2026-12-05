@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -33,7 +34,7 @@ beforeEach(async () => {
   state.exclusive = async (_id, work) => work(); service = createHumanGroupRoles();
   await updateAgentGrantChanges('member', () => undefined);
 });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(state.dir); });
 describe('one native guarded human role-change service', () => {
   it.each(['ui', 'mobile', 'annex_desktop'] as const)('uses the same exact native writer and GET-only outcome for %s', async surface => {
     const intent = await change();

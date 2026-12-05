@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -28,7 +29,7 @@ beforeEach(async () => {
   W.enabled = ['codex-cli', 'copilot-cli'];
   observe = (await import('./helper-model-catalog')).observeHelperModelCatalog;
 });
-afterEach(() => fs.rmSync(W.dir, { recursive: true, force: true }));
+afterEach(() => removeTestTempDirSync(W.dir));
 
 describe('model catalog notices', () => {
   it.each(['default', 'best', 'opus', 'sonnet', 'haiku', 'fable', 'opusplan'].flatMap((alias) => [

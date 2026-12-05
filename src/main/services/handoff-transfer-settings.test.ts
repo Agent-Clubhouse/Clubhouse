@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -12,7 +13,7 @@ import { getHandoffTransferBounds, setHandoffTransferBounds, _resetHandoffTransf
 const limits = { totalBytes: 2 * 1024 ** 3, perFileBytes: 512 * 1024 ** 2, maxFiles: 1000 };
 const set = (value: unknown, id = 'project') => withSettingsSurface('ui', undefined, () => setHandoffTransferBounds(id, value));
 beforeEach(() => { state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-transfer-limits-')); _resetHandoffTransferSettingsForTesting(); });
-afterEach(() => fs.rmSync(state.dir, { recursive: true, force: true }));
+afterEach(() => removeTestTempDirSync(state.dir));
 it('persists person-selected bounds independently per registered project and across restart', async () => {
   expect(await getHandoffTransferBounds('project')).toEqual(HANDOFF_TRANSFER_DEFAULTS);
   expect(await set(limits)).toEqual(limits); _resetHandoffTransferSettingsForTesting();

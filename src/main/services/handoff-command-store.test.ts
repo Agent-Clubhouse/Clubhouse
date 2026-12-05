@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -14,7 +15,7 @@ function barrier() {
   return { promise, release };
 }
 beforeEach(() => { state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-commands-')); });
-afterEach(() => { fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(state.dir); });
 
 describe('durable handoff cancellation and notification claims', () => {
   it('keeps one pending cancellation across restart and removes only the acknowledged operation', async () => {
