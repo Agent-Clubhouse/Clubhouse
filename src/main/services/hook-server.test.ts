@@ -77,6 +77,8 @@ vi.mock('./annex-event-bus', () => ({
 
 import { start, stop, getPort, waitReady, setEnabled, isEnabled } from './hook-server';
 
+// The real response is a completion barrier: non-permission processing and
+// refusal happen before handleRequest ends it. No post-response sleep needed.
 function postToServer(port: number, path: string, body: unknown, extraHeaders?: Record<string, string>): Promise<number> {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(body);
@@ -246,9 +248,6 @@ describe('hook-server', () => {
         tool_input: { command: 'ls' },
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
 
-      // Give the event handler a tick to process
-      await new Promise(r => setTimeout(r, 50));
-
       expect(mockSend).toHaveBeenCalledWith(
         'agent:hook-event',
         'agent-1',
@@ -271,7 +270,7 @@ describe('hook-server', () => {
       await postToServer(port, '/hook/agent-1', body, { 'X-Clubhouse-Nonce': VALID_NONCE });
       // The post hook of the same call is not noted again.
       await postToServer(port, '/hook/agent-1', { ...body, hook_event_name: 'PostToolUse' }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-      await new Promise((r) => setTimeout(r, 30));
+
       expect(recentGitCommands().map((r) => [r.agentId, r.verb, r.cwd])).toEqual([['agent-1', 'commit', '/my/project/sub']]);
       resetGitCommandLog();
     });
@@ -283,7 +282,6 @@ describe('hook-server', () => {
           toolVerb: vi.fn(),
         });
         await postToServer(port, '/hook/agent-1', { hook_event_name: 'PreToolUse' }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-        await new Promise((r) => setTimeout(r, 30));
       }
       const access = () => realRegistry.get('agent-1')?.launchAccess;
 
@@ -328,7 +326,6 @@ describe('hook-server', () => {
       const data = Buffer.from(JSON.stringify({ hook_event_name: 'PreToolUse', tool_input: { command: 'echo €🎉' } }));
       const splitAt = data.indexOf(Buffer.from('🎉')) + 2;
       await postSplitBody(port, '/hook/agent-1', data, splitAt, { 'X-Clubhouse-Nonce': VALID_NONCE });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(parseHookEvent).toHaveBeenCalledWith(
         expect.objectContaining({ tool_input: { command: 'echo €🎉' } }),
@@ -337,7 +334,6 @@ describe('hook-server', () => {
 
     it('resolves orchestrator with correct project path', async () => {
       await postToServer(port, '/hook/agent-1', { hook_event_name: 'Stop' }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(mockResolveOrchestrator).toHaveBeenCalledWith('/my/project', 'claude-code');
     });
@@ -359,8 +355,6 @@ describe('hook-server', () => {
         toolName: 'shell',
         toolArgs: '{"command": "ls"}',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-
-      await new Promise(r => setTimeout(r, 50));
 
       // parseHookEvent should receive the injected hook_event_name
       expect(parseHookEvent).toHaveBeenCalledWith(
@@ -417,8 +411,6 @@ describe('hook-server', () => {
         tool_name: 'Bash',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
 
-      await new Promise(r => setTimeout(r, 50));
-
       expect(parseHookEvent).toHaveBeenCalledWith(
         expect.objectContaining({ hook_event_name: 'PreToolUse' })
       );
@@ -434,7 +426,6 @@ describe('hook-server', () => {
       });
 
       await postToServer(port, '/hook/agent-1', { hook_event_name: 'PreToolUse', tool_name: 'CustomTool' }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(mockSend).toHaveBeenCalledWith(
         'agent:hook-event',
@@ -450,7 +441,6 @@ describe('hook-server', () => {
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
       }, { 'X-Clubhouse-Nonce': 'wrong-nonce' });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(status).toBe(200);
       expect(mockSend).not.toHaveBeenCalled();
@@ -465,7 +455,6 @@ describe('hook-server', () => {
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
       }, { 'X-Clubhouse-Nonce': nonce });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(status).toBe(200);
       expect(mockSend).not.toHaveBeenCalled();
@@ -476,7 +465,6 @@ describe('hook-server', () => {
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
       });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(status).toBe(200);
       expect(mockSend).not.toHaveBeenCalled();
@@ -488,7 +476,6 @@ describe('hook-server', () => {
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
       });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(status).toBe(200);
       expect(mockSend).not.toHaveBeenCalled();
@@ -509,7 +496,6 @@ describe('hook-server', () => {
         hook_event_name: 'Stop',
         message: 'finished',
       });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(status).toBe(200);
       expect(mockSend).not.toHaveBeenCalled();
@@ -520,7 +506,6 @@ describe('hook-server', () => {
         hook_event_name: 'PreToolUse',
         tool_name: 'Read',
       });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(status).toBe(200);
       expect(mockSend).not.toHaveBeenCalled();
@@ -582,7 +567,7 @@ describe('hook-server', () => {
       });
 
       expect(status).toBe(200); // Still returns 200
-      await new Promise(r => setTimeout(r, 50));
+
       expect(mockSend).not.toHaveBeenCalled();
     });
 
@@ -592,7 +577,7 @@ describe('hook-server', () => {
 
       const status = await postToServer(port, '/hook/agent-1', { hook_event_name: 'Stop' });
       expect(status).toBe(200);
-      await new Promise(r => setTimeout(r, 50));
+
       expect(mockSend).not.toHaveBeenCalled();
     });
 
@@ -608,7 +593,7 @@ describe('hook-server', () => {
 
       const status = await postToServer(port, '/hook/agent-1', { hook_event_name: 'PreToolUse' }, { 'X-Clubhouse-Nonce': VALID_NONCE });
       expect(status).toBe(200);
-      await new Promise(r => setTimeout(r, 50));
+
       expect(mockSend).not.toHaveBeenCalled();
     });
   });
@@ -646,8 +631,8 @@ describe('hook-server', () => {
         tool_name: 'Bash',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
 
-      // Give server time to process
-      await new Promise(r => setTimeout(r, 50));
+      // Wait for the real HTTP handler to reach the held decision.
+      await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled(), { interval: 1 });
 
       // Verify createPermission was called
       expect(mockCreatePermission).toHaveBeenCalledWith(
@@ -739,7 +724,6 @@ describe('hook-server', () => {
       );
     });
 
-
     // ── Desktop approve/deny path (issue #1553) ──────────────────────
     it('broadcasts the pending permission with its requestId so the desktop can resolve it', async () => {
       mockCreatePermission.mockReturnValue({
@@ -759,7 +743,7 @@ describe('hook-server', () => {
       postToServerWithBody(port, '/hook/agent-1', {
         hook_event_name: 'PermissionRequest',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-      await new Promise((r) => setTimeout(r, 50));
+      await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled(), { interval: 1 });
 
       // The generic hook event carries no requestId — this one must.
       expect(mockSend).toHaveBeenCalledWith(
@@ -984,17 +968,15 @@ describe('hook-server', () => {
       req.write(data);
       req.end();
 
-      // Give server time to set up the .catch() handler before rejecting
-      await new Promise(r => setTimeout(r, 50));
+      // The handler attaches its decision rejection path in this same turn.
+      await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled(), { interval: 1 });
       rejectDecision(new Error('connection closed'));
-      await new Promise(r => setTimeout(r, 50));
-
-      expect(mockAppLog).toHaveBeenCalledWith(
+      await vi.waitFor(() => expect(mockAppLog).toHaveBeenCalledWith(
         'core:hook-server', 'error', 'Permission decision promise rejected',
         expect.objectContaining({
           meta: expect.objectContaining({ agentId: 'agent-1', error: 'connection closed' }),
         }),
-      );
+      ), { interval: 1 });
     });
   });
 
@@ -1017,7 +999,6 @@ describe('hook-server', () => {
         hook_event_name: 'UnknownEvent',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
 
-      await new Promise(r => setTimeout(r, 50));
       expect(status).toBe(200);
       expect(mockSend).not.toHaveBeenCalled();
     });
@@ -1033,7 +1014,6 @@ describe('hook-server', () => {
         hook_event_name: 'SomeEvent',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
 
-      await new Promise(r => setTimeout(r, 50));
       expect(mockToolVerb).not.toHaveBeenCalled();
     });
   });
@@ -1074,7 +1054,6 @@ describe('hook-server', () => {
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(mockAppLog).toHaveBeenCalledWith(
         'core:hook-server', 'info', 'Hook event received',
@@ -1099,7 +1078,6 @@ describe('hook-server', () => {
       await postToServer(port, '/hook/agent-1/UnknownEvent', {
         hook_event_name: 'UnknownEvent',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(mockAppLog).toHaveBeenCalledWith(
         'core:hook-server', 'warn', 'Hook event ignored (unknown event for orchestrator)',
@@ -1118,7 +1096,6 @@ describe('hook-server', () => {
       await postToServer(port, '/hook/orphan-agent/preToolUse', {
         tool_name: 'Bash',
       });
-      await new Promise(r => setTimeout(r, 50));
 
       expect(mockAppLog).toHaveBeenCalledWith(
         'core:hook-server', 'warn', 'Hook event ignored (no project path for agent)',
@@ -1225,7 +1202,7 @@ describe('hook-server', () => {
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-      await new Promise(r => setTimeout(r, 50));
+
       expect(status).toBe(200);
       expect(mockSend).not.toHaveBeenCalled();
       expect(mockResolveOrchestrator).not.toHaveBeenCalled();
@@ -1250,7 +1227,7 @@ describe('hook-server', () => {
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-      await new Promise(r => setTimeout(r, 50));
+
       expect(mockSend).toHaveBeenCalled();
     });
 
@@ -1292,8 +1269,6 @@ describe('hook-server', () => {
         hook_event_name: 'PreToolUse',
         tool_name: 'Read',
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
-
-      await new Promise(r => setTimeout(r, 50));
 
       expect(mockEmitHookEvent).toHaveBeenCalledWith(
         'agent-1',

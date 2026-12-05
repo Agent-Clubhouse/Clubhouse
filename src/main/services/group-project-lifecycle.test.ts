@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const mockIsStopping = vi.hoisted(() => vi.fn((_id?: unknown) => false));
 vi.mock('./group-project-host', async () =>
@@ -79,6 +79,7 @@ import {
 
 describe('GroupProjectLifecycle', () => {
   beforeEach(() => {
+    vi.useFakeTimers();
     store.clear();
     mockPtyWrite.mockClear();
     mockIsRunning.mockReturnValue(false);
@@ -88,6 +89,11 @@ describe('GroupProjectLifecycle', () => {
     _resetAllBoardsForTesting();
     _resetLifecycleForTesting();
     _resetPersistedBindingSourcesForTesting();
+  });
+
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
   });
 
   it('does not write a group-project message into a terminal that is shutting down', () => {
@@ -110,8 +116,8 @@ describe('GroupProjectLifecycle', () => {
       agentName: 'robin',
     });
 
-    // Wait for async lifecycle handler
-    await new Promise(r => setTimeout(r, 50));
+    // Drain the mocked lifecycle work without waiting on wall time.
+    await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_123');
     const messages = await board.getTopicMessages('system');
@@ -133,11 +139,11 @@ describe('GroupProjectLifecycle', () => {
       agentName: 'robin',
     });
 
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     bindingManager.unbind('agent-1', 'gp_123');
 
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_123');
     const messages = await board.getTopicMessages('system');
@@ -159,7 +165,7 @@ describe('GroupProjectLifecycle', () => {
       agentName: 'robin',
     });
 
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_123');
     const messages = await board.getTopicMessages('system');
@@ -176,7 +182,7 @@ describe('GroupProjectLifecycle', () => {
       agentName: 'robin',
     });
 
-    await new Promise(r => setTimeout(r, 250));
+    await vi.advanceTimersByTimeAsync(250);
 
     // Should NOT inject any welcome message into the PTY
     const calls = mockPtyWrite.mock.calls;
@@ -198,13 +204,13 @@ describe('GroupProjectLifecycle', () => {
     injectPtyMessage('agent-ghcp', 'Read the new board post');
     expect(mockPtyWrite).toHaveBeenCalledWith('agent-ghcp', expect.stringContaining('Read the new board post'));
     mockPtyWrite.mockClear();
-    await new Promise(r => setTimeout(r, 200));
+    await vi.advanceTimersByTimeAsync(200);
     const earlyEnter = mockPtyWrite.mock.calls.find(
       (c: unknown[]) => c[1] === '\r',
     );
     expect(earlyEnter).toBeUndefined();
 
-    await new Promise(r => setTimeout(r, 700));
+    await vi.advanceTimersByTimeAsync(700);
     const lateEnter = mockPtyWrite.mock.calls.find(
       (c: unknown[]) => c[1] === '\r',
     );
@@ -223,7 +229,7 @@ describe('GroupProjectLifecycle', () => {
       agentName: 'robin',
     });
 
-    await new Promise(r => setTimeout(r, 250));
+    await vi.advanceTimersByTimeAsync(250);
 
     // No welcome PTY message should be injected
     const calls = mockPtyWrite.mock.calls;
@@ -254,11 +260,11 @@ describe('GroupProjectLifecycle', () => {
       label: 'GP',
       agentName: 'robin',
     });
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     // Agent leaves
     bindingManager.unbind('agent-1', 'gp_123');
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     // Spurious re-bind (e.g., from canvas wire restore) — agent is NOT running
     mockIsRunning.mockReturnValue(false);
@@ -268,7 +274,7 @@ describe('GroupProjectLifecycle', () => {
       label: 'GP',
       agentName: 'robin',
     });
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_123');
     const messages = await board.getTopicMessages('system');
@@ -293,11 +299,11 @@ describe('GroupProjectLifecycle', () => {
       label: 'GP',
       agentName: 'robin',
     });
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     // Agent leaves
     bindingManager.unbind('agent-1', 'gp_123');
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     // Re-bind — agent IS running (legitimate reconnect)
     mockIsRunning.mockReturnValue(true);
@@ -307,7 +313,7 @@ describe('GroupProjectLifecycle', () => {
       label: 'GP',
       agentName: 'robin',
     });
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_123');
     const messages = await board.getTopicMessages('system');
@@ -326,11 +332,11 @@ describe('GroupProjectLifecycle', () => {
       label: 'GP',
       agentName: 'robin',
     });
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     // Agent leaves
     bindingManager.unbind('agent-1', 'gp_123');
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     // Re-bind — agent is in registry (headless mode, no PTY)
     mockIsRunning.mockReturnValue(false);
@@ -346,7 +352,7 @@ describe('GroupProjectLifecycle', () => {
       label: 'GP',
       agentName: 'robin',
     });
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_123');
     const messages = await board.getTopicMessages('system');
@@ -367,11 +373,11 @@ describe('GroupProjectLifecycle', () => {
       label: 'GP',
       agentName: 'robin',
     });
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     // Agent leaves
     bindingManager.unbind('agent-1', 'gp_123');
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     // Simulate debounce window having expired by backdating the leave timestamp
     _recentLeavesForTesting.set('agent-1:gp_123', Date.now() - 60_000);
@@ -384,7 +390,7 @@ describe('GroupProjectLifecycle', () => {
       label: 'GP',
       agentName: 'robin',
     });
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_123');
     const messages = await board.getTopicMessages('system');
@@ -402,10 +408,10 @@ describe('GroupProjectLifecycle', () => {
       label: 'GP',
       agentName: 'robin',
     });
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     bindingManager.unbind('agent-1', 'gp_123');
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(_recentLeavesForTesting.has('agent-1:gp_123')).toBe(true);
     const ts = _recentLeavesForTesting.get('agent-1:gp_123')!;
@@ -422,7 +428,7 @@ describe('GroupProjectLifecycle', () => {
       agentName: 'Robin',
     });
 
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_inbox');
     const digest = await board.getDigest();
@@ -443,7 +449,7 @@ describe('GroupProjectLifecycle', () => {
       agentName: 'robin',
     });
 
-    await new Promise(r => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
 
     const board = getBulletinBoard('gp_legacy');
     const digest = await board.getDigest();
@@ -462,7 +468,7 @@ describe('GroupProjectLifecycle', () => {
       initGroupProjectLifecycle();
       restore('agent-1', 'gp_r', 'robin');
       bindingManager.bind('agent-2', { targetId: 'gp_r', targetKind: 'group-project', label: 'GP', agentName: 'finch' });
-      await new Promise(r => setTimeout(r, 50));
+      await vi.advanceTimersByTimeAsync(50);
 
       const messages = await getBulletinBoard('gp_r').getTopicMessages('system');
       expect(messages.map((m) => m.body)).toEqual([expect.stringContaining('finch joined')]);
@@ -471,12 +477,12 @@ describe('GroupProjectLifecycle', () => {
     it('announces a restored member that leaves and is drawn again', async () => {
       initGroupProjectLifecycle();
       restore('agent-1', 'gp_r', 'robin');
-      await new Promise(r => setTimeout(r, 50));
+      await vi.advanceTimersByTimeAsync(50);
       bindingManager.unbind('agent-1', 'gp_r');
       _recentLeavesForTesting.clear();
-      await new Promise(r => setTimeout(r, 50));
+      await vi.advanceTimersByTimeAsync(50);
       bindingManager.bind('agent-1', { targetId: 'gp_r', targetKind: 'group-project', label: 'GP', agentName: 'robin' });
-      await new Promise(r => setTimeout(r, 50));
+      await vi.advanceTimersByTimeAsync(50);
 
       const bodies = (await getBulletinBoard('gp_r').getTopicMessages('system')).map((m) => m.body);
       expect(bodies.filter((b) => b.includes('joined'))).toHaveLength(1);
