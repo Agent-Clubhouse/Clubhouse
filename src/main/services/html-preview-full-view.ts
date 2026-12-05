@@ -5,6 +5,7 @@ import { randomUUID, createHash } from 'crypto';
 import { pathToFileURL } from 'url';
 import { verifyWindowsQuarantineRoot } from './handoff-quarantine-windows';
 import { HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
+import { sameExactFileIdentity } from '../util/exact-file-identity';
 const TTL = 24 * 60 * 60 * 1000;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const digest = (body: string | Buffer) => createHash('sha256').update(body).digest('hex');
@@ -46,23 +47,23 @@ export async function sweepHtmlFullViews(now = Date.now()): Promise<void> {
   for (const id of entries) {
     if (!uuid.test(id)) continue;
     const dir = path.join(folder, id),
-      stat = await fs.lstat(dir).catch((): undefined => undefined);
+      stat = await fs.lstat(dir, { bigint: true }).catch((): undefined => undefined);
     if (!stat?.isDirectory() || stat.isSymbolicLink()) continue;
     try {
       const names = (await fs.readdir(dir)).sort();
       if (JSON.stringify(names) !== JSON.stringify(['.owner.json', 'index.html'])) continue;
       const marker = path.join(dir, '.owner.json'),
         file = path.join(dir, 'index.html');
-      const [ownerStat, fileStat] = await Promise.all([fs.lstat(marker), fs.lstat(file)]);
+      const [ownerStat, fileStat] = await Promise.all([fs.lstat(marker, { bigint: true }), fs.lstat(file, { bigint: true })]);
       if (
         !ownerStat.isFile() ||
         ownerStat.isSymbolicLink() ||
-        ownerStat.nlink !== 1 ||
-        ownerStat.size > 1024 ||
+        ownerStat.nlink !== 1n ||
+        ownerStat.size > 1024n ||
         !fileStat.isFile() ||
         fileStat.isSymbolicLink() ||
-        fileStat.nlink !== 1 ||
-        fileStat.size > HTML_PREVIEW_LIMITS.sourceBytes
+        fileStat.nlink !== 1n ||
+        fileStat.size > BigInt(HTML_PREVIEW_LIMITS.sourceBytes)
       )
         continue;
       const owner = JSON.parse(await fs.readFile(marker, 'utf8')) as {
@@ -81,18 +82,18 @@ export async function sweepHtmlFullViews(now = Date.now()): Promise<void> {
       )
         continue;
       if (digest(await fs.readFile(file)) !== owner.sha256) continue;
-      const after = await fs.lstat(file),
-        parent = await fs.lstat(dir),
-        markerAfter = await fs.lstat(marker);
+      const after = await fs.lstat(file, { bigint: true }),
+        parent = await fs.lstat(dir, { bigint: true }),
+        markerAfter = await fs.lstat(marker, { bigint: true });
       if (
-        after.ino !== fileStat.ino ||
-        after.mtimeMs !== fileStat.mtimeMs ||
+        !sameExactFileIdentity(after, fileStat) ||
+        after.mtimeNs !== fileStat.mtimeNs ||
         after.size !== fileStat.size ||
-        markerAfter.ino !== ownerStat.ino ||
-        markerAfter.mtimeMs !== ownerStat.mtimeMs ||
+        !sameExactFileIdentity(markerAfter, ownerStat) ||
+        markerAfter.mtimeNs !== ownerStat.mtimeNs ||
         markerAfter.size !== ownerStat.size ||
         markerAfter.isSymbolicLink() ||
-        parent.ino !== stat.ino ||
+        !sameExactFileIdentity(parent, stat) ||
         parent.isSymbolicLink()
       )
         continue;

@@ -1,3 +1,4 @@
+import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { captureIconCleanup } from './icon-cleanup';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, remoteManagementPrecondition } from './remote-management-authority';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
@@ -192,19 +193,19 @@ function ensureGuardedGitignore(projectPath: string, assertSafe: () => void): bo
   const limit = 1024 * 1024;
   const unsafe = () => new Error('The import .gitignore changed or is not a bounded, singly linked regular file. It was preserved; inspect it before updating ignore rules.');
   assertSafe();
-  const before = fs.lstatSync(gitignorePath, { throwIfNoEntry: false });
-  if (before && (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > limit)) throw unsafe();
+  const before = fs.lstatSync(gitignorePath, { throwIfNoEntry: false, bigint: true });
+  if (before && (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size > BigInt(limit))) throw unsafe();
   const flags = (before ? fs.constants.O_RDWR | fs.constants.O_APPEND : fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL)
     | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
   // The final guard and fd acquisition/write have no asynchronous gap.
   assertSafe();
   const fd = fs.openSync(gitignorePath, flags, 0o644);
   try {
-    const opened = fs.fstatSync(fd);
-    const current = fs.lstatSync(gitignorePath);
-    if (!opened.isFile() || opened.nlink !== 1 || opened.size > limit || current.isSymbolicLink()
-      || current.dev !== opened.dev || current.ino !== opened.ino
-      || (before && (before.dev !== opened.dev || before.ino !== opened.ino))) throw unsafe();
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const current = fs.lstatSync(gitignorePath, { bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n || opened.size > BigInt(limit) || current.isSymbolicLink()
+      || !sameExactFileIdentity(current, opened)
+      || (before && !sameExactFileIdentity(before, opened))) throw unsafe();
     let content: string | undefined;
     if (before) {
       const buffer = Buffer.alloc(limit + 1);
@@ -214,17 +215,17 @@ function ensureGuardedGitignore(projectPath: string, assertSafe: () => void): bo
         if (!read) break;
         length += read;
       }
-      if (length > limit || length !== opened.size) throw unsafe();
+      if (length > limit || BigInt(length) !== opened.size) throw unsafe();
       content = buffer.subarray(0, length).toString('utf8');
       assertSafe();
-      const latest = fs.lstatSync(gitignorePath);
-      const held = fs.fstatSync(fd);
-      if (!latest.isFile() || latest.isSymbolicLink() || latest.nlink !== 1 || latest.dev !== held.dev || latest.ino !== held.ino
-        || held.size !== opened.size || held.mtimeMs !== opened.mtimeMs || held.ctimeMs !== opened.ctimeMs) throw unsafe();
+      const latest = fs.lstatSync(gitignorePath, { bigint: true });
+      const held = fs.fstatSync(fd, { bigint: true });
+      if (!latest.isFile() || latest.isSymbolicLink() || latest.nlink !== 1n || !sameExactFileIdentity(latest, held)
+        || !sameExactFileIdentity(held, opened) || held.size !== opened.size || held.mtimeNs !== opened.mtimeNs || held.ctimeNs !== opened.ctimeNs) throw unsafe();
     }
     const addition = gitignoreAddition(content);
     if (addition === undefined) return false;
-    if (opened.size + Buffer.byteLength(addition) > limit) throw unsafe();
+    if (opened.size + BigInt(Buffer.byteLength(addition)) > BigInt(limit)) throw unsafe();
     fs.writeFileSync(fd, addition, 'utf8');
     return true;
   } finally {
@@ -3463,15 +3464,15 @@ async function claimAgentFolder(wtPath: string, folder: string): Promise<true> {
   const parent = path.dirname(wtPath);
   await ensureCreationDirectory(parent);
   assertAgentMutationAuthority();
-  const identity = scope ? fs.lstatSync(parent) : undefined;
+  const identity = scope ? fs.lstatSync(parent, { bigint: true }) : undefined;
   if (scope) await scope.assertCurrent();
   assertAgentMutationAuthority();
   try {
     if (scope) {
       scope.assertConsent();
       scope.assertFilesystem();
-      const current = fs.lstatSync(parent);
-      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== identity!.dev || current.ino !== identity!.ino
+      const current = fs.lstatSync(parent, { bigint: true });
+      if (!current.isDirectory() || current.isSymbolicLink() || !sameExactFileIdentity(current, identity)
         || fs.realpathSync.native(parent) !== path.resolve(parent)) throw new Error('Imported worktree parent changed; no folder was created.');
       fs.mkdirSync(wtPath);
     } else await fsp.mkdir(wtPath);

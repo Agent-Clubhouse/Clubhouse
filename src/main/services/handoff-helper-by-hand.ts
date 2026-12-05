@@ -11,6 +11,7 @@ import { localHandoffAgent } from './handoff-host';
 import * as fs from 'node:fs';
 import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
 import { withHandoffControlAuthority } from './handoff-control-authority';
+import { sameExactFileIdentity } from '../util/exact-file-identity';
 
 const refused = (): McpToolResult => ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'helper_creation_refused' }) }] });
 interface Context {
@@ -24,11 +25,11 @@ interface Context {
 export async function createReceivingHelperByHand(context: Context, project: { id: string; path: string; name: string }, name: string): Promise<McpToolResult | HandoffAgent> {
   const { agentId, caller, grants, approve } = context;
   const projectWitness = captureReadOnlyProjectWitness(project);
-  const root = fs.realpathSync(project.path), anchor = fs.statSync(root);
+  const root = fs.realpathSync(project.path), anchor = fs.statSync(root, { bigint: true });
   const current = () => {
     context.current();
-    const stat = fs.statSync(root);
-    if (!projectWitness.current() || !stat.isDirectory() || stat.dev !== anchor.dev || stat.ino !== anchor.ino
+    const stat = fs.statSync(root, { bigint: true });
+    if (!projectWitness.current() || !stat.isDirectory() || !sameExactFileIdentity(stat, anchor)
       || fs.realpathSync(project.path) !== root) throw new Error('Receiving project changed.');
   };
   current();
