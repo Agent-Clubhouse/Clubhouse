@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import type { AgentConfigWritePrecondition } from '../agent-config';
 import type { DurableAgentConfig, DurableConfigUpdates, AnnexPeer } from '../../../shared/types';
 
 const chatStarting = vi.hoisted(() => new Set<string>());
@@ -15,7 +16,7 @@ const h = vi.hoisted(() => ({
   detection: Promise.resolve() as Promise<void>,
   enabledProviders: ['claude-code'] as string[],
   agents: new Map<string, DurableAgentConfig[]>(),
-  configListeners: new Set<(projectPath: string) => void>(),
+  configListeners: new Set<(projectPath: string, origin?: symbol) => void>(),
   running: new Set<string>(),
   nextId: 1,
   routingListeners: new Set<() => void>(),
@@ -91,8 +92,8 @@ vi.mock('../../orchestrators', () => ({
   getProvider: (id: string) => providers.list.find((p) => p.id === id),
 }));
 
-function notify(projectPath: string) {
-  for (const l of h.configListeners) l(projectPath);
+function notify(projectPath: string, origin?: symbol) {
+  for (const l of h.configListeners) { if (origin === undefined) l(projectPath); else l(projectPath, origin); }
 }
 vi.mock('../agent-config', () => ({
   flushAgentConfig: vi.fn(async (_dir: string) => {}),
@@ -110,20 +111,24 @@ vi.mock('../agent-config', () => ({
     notify(dir);
     return config;
   }),
-  updateDurableConfig: vi.fn(async (dir: string, id: string, updates: DurableConfigUpdates) => {
+  updateDurableConfig: vi.fn(async (dir: string, id: string, updates: DurableConfigUpdates, _before?: unknown, _precondition?: unknown, _persisted?: unknown, _identity?: unknown, writePrecondition?: AgentConfigWritePrecondition) => {
     const agent = h.agents.get(dir)?.find((a) => a.id === id);
     if (!agent) return;
+    if (writePrecondition?.prepare) await writePrecondition.prepare();
+    writePrecondition?.check();
     Object.assign(agent, updates);
-    notify(dir);
+    notify(dir, writePrecondition?.origin);
   }),
-  updateDurable: vi.fn(async (dir: string, id: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }) => {
+  updateDurable: vi.fn(async (dir: string, id: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }, writePrecondition?: AgentConfigWritePrecondition) => {
     const agent = h.agents.get(dir)?.find((a) => a.id === id) as Record<string, unknown> | undefined;
     if (!agent) return;
+    if (writePrecondition?.prepare) await writePrecondition.prepare();
+    writePrecondition?.check();
     for (const [key, value] of Object.entries(updates)) {
       if (value === null || value === '') delete agent[key];
       else agent[key] = value;
     }
-    notify(dir);
+    notify(dir, writePrecondition?.origin);
   }),
   saveAgentIcon: vi.fn(async (dir: string, id: string) => {
     const agent = h.agents.get(dir)?.find((a) => a.id === id);
@@ -136,7 +141,7 @@ vi.mock('../agent-config', () => ({
     if (agent) delete agent.icon;
     notify(dir);
   }),
-  onAgentConfigChanged: (l: (p: string) => void) => { h.configListeners.add(l); return () => { h.configListeners.delete(l); }; },
+  onAgentConfigChanged: (l: (p: string, origin?: symbol) => void) => { h.configListeners.add(l); return () => { h.configListeners.delete(l); }; },
 }));
 
 // Session starts are mocked; no provider or model is contacted.
@@ -1721,5 +1726,97 @@ describe('chosenModelUpdates (#3191)', () => {
     expect(svc.chosenModelUpdates(record, { provider: 'codex-cli', model: 'default', effort: null, contextWindow: null }, undefined))
       .toEqual({ orchestrator: 'codex-cli', model: 'default', effort: null, contextWindow: null });
     expect(svc.chosenModelUpdates(record, { provider: 'claude-code', model: 'opus', effort: 'low', contextWindow: null }, undefined)).toEqual({ effort: 'low' });
+  });
+});
+
+
+describe('queued identity refreshes', () => {
+  async function deferRefresh() {
+    await svc.initDispatcher(); await settle();
+    vi.mocked(agentConfig.updateDurable).mockClear();
+    const original = vi.mocked(agentConfig.getDurableConfig).getMockImplementation()!;
+    let entered!: () => void, release!: () => void, held = false;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const fresh: Array<{ dir: string; color: string; name: string }> = [];
+    vi.mocked(agentConfig.getDurableConfig).mockImplementation(async (dir, id) => {
+      const row = h.agents.get(dir)?.find(agent => agent.id === id), snapshot = row ? structuredClone(row) : null;
+      if (!held) { held = true; entered(); await pending; }
+      else if (snapshot) fresh.push({ dir, color: snapshot.color, name: snapshot.name });
+      return snapshot;
+    });
+    return { reading, release, fresh, restore: () => vi.mocked(agentConfig.getDurableConfig).mockImplementation(original) };
+  }
+
+  it.each(['source', 'chat'] as const)('the newer %s callback reads fresh state after an older callback is discarded', async newer => {
+    const gate = await deferRefresh(), newerDir = newer === 'source' ? dispatcherDir() : chatDir(), olderDir = newer === 'source' ? chatDir() : dispatcherDir();
+    try {
+      h.agents.get(olderDir)![0].color = 'older'; notify(olderDir);
+      await gate.reading;
+      Object.assign(h.agents.get(newerDir)![0], { color: 'newest', name: 'Latest identity' }); notify(newerDir);
+      gate.release(); await settle();
+      for (const dir of [dispatcherDir(), chatDir()]) expect(h.agents.get(dir)![0]).toMatchObject({ color: 'newest', name: 'Latest identity' });
+      expect(gate.fresh.some(row => row.dir === newerDir && row.color === 'newest' && row.name === 'Latest identity')).toBe(true);
+      expect(vi.mocked(agentConfig.updateDurable).mock.calls.some(call => call[2].color === 'older')).toBe(false);
+    } finally { gate.release(); await settle(); gate.restore(); }
+  });
+
+  it.each(['source', 'chat'] as const)('a burst ending at %s reconciles its last change without starvation', async last => {
+    const gate = await deferRefresh();
+    try {
+      notify(chatDir()); await gate.reading;
+      for (let index = 0; index < 8; index++) {
+        const dir = (index % 2 === 0) === (last === 'source') ? chatDir() : dispatcherDir();
+        Object.assign(h.agents.get(dir)![0], { color: `burst-${index}`, name: `Identity ${index}` }); notify(dir);
+      }
+      gate.release(); await settle();
+      for (const dir of [dispatcherDir(), chatDir()]) expect(h.agents.get(dir)![0]).toMatchObject({ color: 'burst-7', name: 'Identity 7' });
+      const lastDir = last === 'source' ? dispatcherDir() : chatDir();
+      expect(gate.fresh.some(row => row.dir === lastDir && row.color === 'burst-7' && row.name === 'Identity 7')).toBe(true);
+      expect(vi.mocked(agentConfig.updateDurable).mock.calls.every(call => call[2].color === undefined || call[2].color === 'burst-7')).toBe(true);
+    } finally { gate.release(); await settle(); gate.restore(); }
+  });
+});
+
+
+describe('mirror mutation acceptance', () => {
+  it.each(['identity', 'config'] as const)('refuses a superseded %s patch after the native read', async axis => {
+    await svc.initDispatcher(); await settle();
+    const source = h.agents.get(dispatcherDir())![0], chat = h.agents.get(chatDir())![0];
+    let entered!: () => void, release!: () => void, paused = false;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const prepare = async () => { paused = true; entered(); await pending; };
+    const updateIdentity = vi.mocked(agentConfig.updateDurable).getMockImplementation()!;
+    const updateConfig = vi.mocked(agentConfig.updateDurableConfig).getMockImplementation()!;
+    if (axis === 'identity') vi.mocked(agentConfig.updateDurable).mockImplementation(async (dir, id, patch, guard) => {
+      return updateIdentity(dir, id, patch, !paused && guard ? { ...guard, prepare } : guard);
+    });
+    else vi.mocked(agentConfig.updateDurableConfig).mockImplementation(async (...args) => {
+      if (!paused && args[7]) args[7] = { ...args[7], prepare };
+      return updateConfig(...args);
+    });
+    try {
+      if (axis === 'identity') chat.color = 'older'; else chat.runtimeMode = 'terminal';
+      notify(chatDir()); await reading;
+      if (axis === 'identity') source.color = 'newest'; else source.runtimeMode = 'chat';
+      notify(dispatcherDir()); release(); await settle();
+      for (const dir of [dispatcherDir(), chatDir()]) {
+        if (axis === 'identity') expect(h.agents.get(dir)![0].color).toBe('newest');
+        else expect(h.agents.get(dir)![0].runtimeMode).toBe('chat');
+      }
+    } finally {
+      release(); await settle();
+      vi.mocked(agentConfig.updateDurable).mockImplementation(updateIdentity);
+      vi.mocked(agentConfig.updateDurableConfig).mockImplementation(updateConfig);
+    }
+  });
+
+  it('does not let its own identity notification retire the settings half of a mirror', async () => {
+    await svc.initDispatcher(); await settle();
+    Object.assign(h.agents.get(dispatcherDir())![0], { color: 'latest', runtimeMode: 'terminal' });
+    notify(dispatcherDir()); await settle();
+    expect(h.agents.get(chatDir())![0]).toMatchObject({ color: 'latest', runtimeMode: 'terminal' });
+    expect(h.agents.get(dispatcherDir())![0]).toMatchObject({ color: 'latest', runtimeMode: 'terminal' });
   });
 });
