@@ -161,7 +161,7 @@ describe('reset-aware reserves with real persistence and prepared starts', () =>
     const saving = saveAutoBudgetPolicy({ ...policy(0), enabled: !disable });
     try {
       await entered.promise;
-      expect(getAutoBudgetRules()).toEqual({ mode: 'reset_aware', reserves: { ...policy(20).reserves, 'antigravity-cli': 10 } });
+      expect(getAutoBudgetRules()).toEqual({ mode: 'reset_aware', reserves: disable ? policy(20).reserves : { ...policy(20).reserves, 'antigravity-cli': 10 } });
       expect(allowed(plan)).toBe(false);
     } finally { release.release(); await saving; }
     expect(allowed(plan)).toBe(true);
