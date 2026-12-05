@@ -35,11 +35,13 @@ describe('git for a run in a remote project (#4669)', () => {
     gitOperation.mockResolvedValue(null);
     await createRunGit('/host/repo', projectId, parent).diffNumstat(sha);
     await createRunGit('/host/wt', projectId, parent).diff('a.ts', false, sha);
+    await createRunGit('/host/wt', projectId, parent).diff('a.ts', false);
     await createRunGit('/host/wt', projectId, parent).headSha();
     const target = { agentId: 'parent', expectedWorktreePath: '/host/wt' };
     expect(gitOperation.mock.calls).toEqual([
       ['host', 'proj', { operation: 'diff-numstat', base: sha }],
-      ['host', 'proj', { operation: 'diff', ...target, file: 'a.ts', staged: false, base: sha }],
+      ['host', 'proj', { operation: 'diff', ...target, file: 'a.ts', staged: false, base: sha, pathScope: 'cwd' }],
+      ['host', 'proj', { operation: 'diff', ...target, file: 'a.ts', staged: false, base: undefined, pathScope: 'cwd' }],
       ['host', 'proj', { operation: 'head-sha', ...target }],
     ]);
     expect(diffNumstat).not.toHaveBeenCalled();
@@ -50,7 +52,7 @@ describe('git for a run in a remote project (#4669)', () => {
     await createRunGit('/wt', 'proj', 'q').diffNumstat(sha);
     await createRunGit('/wt', 'proj', 'q').diff('a.ts', false, sha);
     expect(diffNumstat).toHaveBeenCalledWith('/wt', sha);
-    expect(diff).toHaveBeenCalledWith('/wt', 'a.ts', false, sha);
+    expect(diff).toHaveBeenCalledWith('/wt', 'a.ts', false, sha, 'cwd');
     expect(gitOperation).not.toHaveBeenCalled();
   });
 
@@ -67,7 +69,7 @@ describe('git for a run in a remote project (#4669)', () => {
     gitOperation.mockRejectedValueOnce(new Error('HTTP 404'));
     render(<FileDiffInset cwd="/host/repo" path="a.ts" base={sha} target={{ projectId, agentId: parent }} onClose={() => {}} />);
     expect(await screen.findByText(/read the changes for a\.ts/)).toBeInTheDocument();
-    expect(gitOperation).toHaveBeenCalledWith('host', 'proj', { operation: 'diff', file: 'a.ts', staged: false, base: sha });
+    expect(gitOperation).toHaveBeenCalledWith('host', 'proj', { operation: 'diff', file: 'a.ts', staged: false, base: sha, pathScope: 'cwd' });
     expect(diff).not.toHaveBeenCalled();
   });
 });
