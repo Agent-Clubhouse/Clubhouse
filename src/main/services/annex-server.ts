@@ -4,6 +4,8 @@ import { ChatFileAccessError, MAX_STAT_PATHS } from './agent-runtime/chat-files'
 import { ManagedPayloadStaging } from './managed-payload-staging';
 import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
+import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
+import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES } from '../../shared/remote-managed-mcps';
 import { createAnnexManagedTemplates } from './annex-managed-templates-host';
 import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES } from '../../shared/remote-managed-templates';
@@ -6252,6 +6254,42 @@ function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, 
     }
   }, { privateRead: true as const });
 }
+/**
+ * A headless run's transcript for a pinned controller (#4668), from the run
+ * records the host's own run views read. Admits a run the host knows: a
+ * durable agent, a tracked quick agent, or a quick run it recorded. Rechecks
+ * authorization after the read.
+ */
+const handleRunTranscriptRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const epoch = mobileCommands.epoch;
+  const server = tlsServer, generation = serverGeneration;
+  const authorized = () => mobileCommands.epoch === epoch && stillAuthorized(ctx.principal, authorizerDeps)
+    && tlsServer === server && serverGeneration === generation && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => { if (!authorized()) throw new Error('transcript_authorization_revoked'); });
+  ctx.assertRecoveryCurrent = current;
+  try {
+    let agentId: string;
+    try { agentId = decodeURIComponent(match[1]); } catch { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; } // telemetry-exempt: a malformed id is answered.
+    if (!isRunTranscriptAgentId(agentId)) { sendJson(ctx.res, 404, { error: 'agent_not_found' }); return; }
+    const durable = await findMobileAgent(agentId);
+    if ((!durable || isDisposedAgent(durable.config)) && !trackedQuickAgents.has(agentId) && !knownQuickAgents().has(agentId)) {
+      sendJson(ctx.res, 404, { error: 'agent_not_found' }); return;
+    }
+    const body = await readRunTranscriptBody(new URL(ctx.url, 'http://localhost').searchParams, agentId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendPrivateJson(ctx.res, 200, JSON.parse(body), current);
+  } catch (err) {
+    // telemetry-exempt: transcript content and paths must never enter telemetry.
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (err instanceof RunTranscriptQueryError) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
+    if (err instanceof RunTranscriptTooLargeError) { sendJson(ctx.res, 413, { error: 'transcript_too_large' }); return; }
+    if (err instanceof RunTranscriptRefusedError) { sendJson(ctx.res, 404, { error: 'run_record_unavailable' }); return; }
+    sendJson(ctx.res, 500, { error: 'transcript_read_failed' });
+  }
+}, { privateRead: true as const });
+
 const handleMobileStatRoute = mobileRichContentRoute(readMobileChatStat);
 const handleMobileContentRoute = mobileRichContentRoute(readMobileChatContent);
 const handleMobileLinkRoute = mobileRichContentRoute(readMobileChatLink);
@@ -7381,6 +7419,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/attachments\/([^/?]+)(\?.*)?$/, handler: handleSentFileRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/stat(\?.*)?$/, handler: handleMobileStatRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/run-transcript(\?.*)?$/, handler: handleRunTranscriptRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/artifacts(\?.*)?$/, handler: handleMobileArtifactInboxRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/artifacts\/([^/?]+)\/content(\?.*)?$/, handler: handleMobileArtifactContentRoute },

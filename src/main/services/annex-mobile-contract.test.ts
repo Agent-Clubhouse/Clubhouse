@@ -2436,6 +2436,67 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     delete W.durables[DISPATCHER_PATH][0].emoji;
   });
 
+  it('serves a headless run transcript only to a pinned client, for a run the host knows (#4668)', async () => {
+    const route = (id: string, query = 'op=info') => `/api/v1/mobile/agents/${encodeURIComponent(id)}/run-transcript?${query}`;
+    const ok = await send('GET', route('durable_term'));
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ version: 1, op: 'info' });
+    expect(await send('GET', route('durable_term', 'op=page&offset=0&limit=5000'))).toMatchObject({ status: 400, body: { error: 'invalid_query' } });
+    expect(await send('GET', route('durable_term', 'op=full&path=/etc/hosts'))).toMatchObject({ status: 400, body: { error: 'invalid_query' } });
+    expect(await send('GET', route('durable_unknown'))).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+    expect(await send('GET', route('../durable_term'))).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+    const bearer = await send('GET', route('durable_term'), undefined, { client: null, headers: { Authorization: `Bearer ${bearerToken}` } });
+    expect(bearer.status).toBe(403);
+  });
+
+  it('never serves a run record that is a link, a hard link or not a file, from the real run records folder (#4668)', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'run-records-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'run-outside-'));
+    const getPath = vi.spyOn(app, 'getPath').mockReturnValue(root);
+    const logs = path.join(root, 'agent-logs');
+    const record = path.join(logs, 'durable_term.jsonl');
+    const sentinel = path.join(outside, 'sentinel.jsonl');
+    const SECRET = 'OUTSIDE_SENTINEL_7f3a';
+    fs.mkdirSync(logs);
+    fs.writeFileSync(sentinel, `{"type":"result","result":"${SECRET}"}\n`);
+    const route = (query: string) => `/api/v1/mobile/agents/durable_term/run-transcript?${query}`;
+    const OPS = ['op=full', 'op=info', 'op=page&offset=0&limit=10', 'op=from&cursor=0'];
+    const refusedEverywhere = async () => {
+      for (const query of OPS) {
+        const answer = await send('GET', route(query));
+        expect(answer, query).toMatchObject({ status: 404, body: { error: 'run_record_unavailable' } });
+        expect(JSON.stringify(answer.body), query).not.toContain(SECRET);
+      }
+    };
+    try {
+      // A plain record is served.
+      fs.writeFileSync(record, '{"type":"result","result":"own"}\n');
+      expect(await send('GET', route('op=full'))).toMatchObject({ status: 200, body: { op: 'full', result: '{"type":"result","result":"own"}\n' } });
+      expect(await send('GET', route('op=info'))).toMatchObject({ status: 200, body: { result: { totalEvents: 1 } } });
+      // A link to an outside file: refused for every op, and none of its bytes sent.
+      // (Symlinks need privileges on Windows runners; the hard link below runs everywhere.)
+      fs.rmSync(record);
+      if (process.platform !== 'win32') {
+        fs.symlinkSync(sentinel, record);
+        await refusedEverywhere();
+        fs.rmSync(record);
+      }
+      // A hard link to it, and a folder in its place.
+      fs.linkSync(sentinel, record);
+      await refusedEverywhere();
+      fs.rmSync(record);
+      fs.mkdirSync(record);
+      await refusedEverywhere();
+      // No record at all is no record, as the local readers answer.
+      fs.rmdirSync(record);
+      expect(await send('GET', route('op=full'))).toMatchObject({ status: 200, body: { op: 'full', result: null } });
+    } finally {
+      getPath.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('serves the Dispatcher\'s image, which is in no project, only while it is on (#2645)', async () => {
     const route = '/api/v1/icons/agent/durable_dispatcher';
     const saved = W.durables[DISPATCHER_PATH][0];

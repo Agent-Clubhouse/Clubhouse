@@ -37,6 +37,7 @@ import { isSoundPackImportAdmission, isSoundPackImportCapabilities, isSoundPackI
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
+import { readRemoteRunTranscript, readRemoteRunTranscriptFrom, readRemoteRunTranscriptInfo, readRemoteRunTranscriptPage } from './annex-run-transcript-client';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
@@ -3842,6 +3843,14 @@ export function requestChatMedia(machine: string, agentId: string, mediaRef: str
 export function requestChatImageUpload(machine: string, agentId: string, data: Uint8Array) {
   return uploadRemoteChatImage(requestSatelliteRaw, machine, agentId, data);
 }
+
+/** A remote headless run's transcript (#4668), from the host's run records. */
+export const remoteRunTranscript = {
+  full: (machine: string, agentId: string) => readRemoteRunTranscript(requestSatelliteRaw, machine, agentId),
+  info: (machine: string, agentId: string) => readRemoteRunTranscriptInfo(requestSatelliteRaw, machine, agentId),
+  page: (machine: string, agentId: string, offset: number, limit: number) => readRemoteRunTranscriptPage(requestSatelliteRaw, machine, agentId, offset, limit),
+  from: (machine: string, agentId: string, cursor: number) => readRemoteRunTranscriptFrom(requestSatelliteRaw, machine, agentId, cursor),
+};
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
   const known = satelliteEpochs.get(fingerprint);

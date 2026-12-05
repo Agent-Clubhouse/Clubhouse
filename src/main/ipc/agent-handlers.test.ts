@@ -79,6 +79,14 @@ vi.mock('../services/headless-manager', () => ({
   readTranscriptFrom: vi.fn(async () => ({ events: [], cursor: 42, skipped: 0, more: false, reset: false })),
 }));
 
+const remoteRuns = vi.hoisted(() => ({
+  full: vi.fn(async () => 'remote transcript'),
+  info: vi.fn(async () => ({ totalEvents: 3, fileSizeBytes: 90 })),
+  page: vi.fn(async () => ({ events: [{ type: 'remote' }], totalEvents: 3 })),
+  from: vi.fn(async () => ({ events: [], cursor: 7, skipped: 0, more: false, reset: false })),
+}));
+vi.mock('../services/annex-client', () => ({ remoteRunTranscript: remoteRuns }));
+
 vi.mock('../orchestrators/shared', () => ({
   buildSummaryInstruction: vi.fn(() => 'Summarize the work done.'),
   readQuickSummary: vi.fn(async () => 'Quick summary'),
@@ -932,6 +940,28 @@ describe('agent-handlers', () => {
     const result = await handler({}, 'a1', 1024);
     expect(headlessManager.readTranscriptFrom).toHaveBeenCalledWith('a1', 1024);
     expect(result).toMatchObject({ cursor: 42 });
+  });
+
+  it('reads a remote run\'s transcript from its host, never from this computer\'s run records (#4668)', async () => {
+    const id = 'remote||sat-fp||quick_run_1';
+    expect(await handlers.get(IPC.AGENT.READ_TRANSCRIPT)!({}, id)).toBe('remote transcript');
+    expect(await handlers.get(IPC.AGENT.GET_TRANSCRIPT_INFO)!({}, id)).toEqual({ totalEvents: 3, fileSizeBytes: 90 });
+    expect(await handlers.get(IPC.AGENT.READ_TRANSCRIPT_PAGE)!({}, id, 0, 100)).toEqual({ events: [{ type: 'remote' }], totalEvents: 3 });
+    expect(await handlers.get(IPC.AGENT.READ_TRANSCRIPT_FROM)!({}, id, 64)).toMatchObject({ cursor: 7 });
+    expect(remoteRuns.full).toHaveBeenCalledWith('sat-fp', 'quick_run_1');
+    expect(remoteRuns.info).toHaveBeenCalledWith('sat-fp', 'quick_run_1');
+    expect(remoteRuns.page).toHaveBeenCalledWith('sat-fp', 'quick_run_1', 0, 100);
+    expect(remoteRuns.from).toHaveBeenCalledWith('sat-fp', 'quick_run_1', 64);
+    expect(headlessManager.readTranscript).not.toHaveBeenCalled();
+    expect(headlessManager.getTranscriptInfo).not.toHaveBeenCalled();
+    expect(headlessManager.readTranscriptPage).not.toHaveBeenCalled();
+    expect(headlessManager.readTranscriptFrom).not.toHaveBeenCalled();
+  });
+
+  it('refuses a malformed remote run id instead of reading it locally', async () => {
+    await expect(handlers.get(IPC.AGENT.READ_TRANSCRIPT)!({}, 'remote||')).rejects.toThrow('Invalid remote run');
+    expect(headlessManager.readTranscript).not.toHaveBeenCalled();
+    expect(remoteRuns.full).not.toHaveBeenCalled();
   });
 
   // --- Input validation ---

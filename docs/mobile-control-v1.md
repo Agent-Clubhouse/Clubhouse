@@ -641,6 +641,17 @@ The reserved 404 `{error:"content_unavailable",code:"expired"}` identifies retai
 retention integration is deferred to #4317. Generic refusals never claim a file is missing.
 `chat-stat.json` captures stat and missing/refused content responses.
 
+## Headless run transcripts
+
+`GET /api/v1/mobile/agents/{agentId}/run-transcript?op=…`, with pinned mTLS (a bearer token is 403 `client_certificate_required`). The transcript of a headless run, read from the host's run records with the readers its own run views use (#4668). `agentId` is a run the host knows (a durable agent, a tracked quick agent, or a quick run it recorded) and only letters, digits, `_` and `-`; anything else is 404 `agent_not_found`.
+
+- `op=full`: the whole transcript text (JSON lines).
+- `op=info`: `{totalEvents, fileSizeBytes}`.
+- `op=page&offset=N&limit=M`: `{events, totalEvents}`, with `limit` from 1 to 1000.
+- `op=from&cursor=N`: `{events, cursor, skipped, more, reset}` from a byte cursor, the run monitor's reader.
+
+The answer is `{version:1, op, result}`, with `result` null when the run has no record. Any other query is 400 `invalid_query`. An answer over 16 MiB is 413 `transcript_too_large`: it is refused, never cut short. The record is read only as a regular file with one link in the host's run records folder, through the descriptor it was checked on: a record that is a link, a hard link, a folder or any other kind of file is 404 `run_record_unavailable`, and none of it is sent. Authorization is checked again after the read (403 `authorization_revoked`). A paired desktop uses this for a remote run's transcript views.
+
 ## Project files
 
 Capabilities `projectFiles: {version:1, route, operations, scopes, read, list, errors}` (#3718). A paired phone can browse a project, or one agent's worktree, and read any file in it a chunk at a time, without an agent-authored link. This is the read half of the route every paired controller uses; it adds no grant, and the writes on that route are not part of this contract. Desktops older than the capability answer the route 404: keep the bounded `/content` preview and `/link` listing there.
