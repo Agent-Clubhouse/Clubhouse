@@ -9,10 +9,14 @@
 // `--experimental`), which needs no login and makes no model request.
 //
 // Only bindings transitively reachable from non-generated consumers of
-// `codex-protocol/generated` (such as `codex-protocol/index.ts` and
-// `codex-protocol/__fixtures__/app-server-session.ts`) are retained, and they
-// are emitted verbatim as `.d.ts` declaration modules so `skipLibCheck: true`
-// avoids re-checking generated bindings while keeping consumer checks strict.
+// `codex-protocol/generated` across tracked source (`src/`, `test/`, `e2e/`,
+// `e2e/fixtures/`, `scripts/`, etc.) are retained, and they are emitted
+// verbatim as `.d.ts` declaration modules so `skipLibCheck: true` avoids
+// re-checking generated bindings while keeping consumer checks strict.
+// Because `skipLibCheck: true` suppresses TS2304/TS2305 inside `.d.ts` files,
+// this generator enforces strict export/import/re-export resolution and
+// type-reference resolution across the emitted closure using Node built-ins
+// only (so `codex-schema-drift` continues to run without `npm ci`).
 // Runtime method lists in `generated-meta.ts` are still extracted from the full
 // generated `ServerNotification.ts` and `ServerRequest.ts`.
 //
@@ -23,7 +27,7 @@
 // --check regenerates into a temp dir and exits non-zero when the result
 // differs from what is committed, for a CI schema-drift job.
 
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -32,8 +36,104 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const targetDir = path.join(repoRoot, 'src', 'main', 'orchestrators', 'adapters', 'codex-protocol', 'generated');
 const metaFile = path.join(repoRoot, 'src', 'main', 'orchestrators', 'adapters', 'codex-protocol', 'generated-meta.ts');
-const CONSUMER_SCAN_ROOTS = ['src', 'test'];
-const SKIP_DIRS = new Set(['node_modules', '.webpack', 'out', 'dist']);
+const SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.clubhouse',
+  '.agents',
+  '.webpack',
+  'out',
+  'dist',
+  'recovery',
+  'coverage',
+  'test-results',
+  'playwright-report',
+]);
+const SOURCE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+
+const PRIMITIVE_AND_KEYWORD_TYPES = new Set([
+  'any',
+  'bigint',
+  'boolean',
+  'false',
+  'never',
+  'null',
+  'number',
+  'object',
+  'string',
+  'symbol',
+  'this',
+  'true',
+  'undefined',
+  'unknown',
+  'void',
+]);
+
+const BUILTIN_GLOBAL_TYPES = new Set([
+  'Array',
+  'ArrayBuffer',
+  'AsyncGenerator',
+  'AsyncIterable',
+  'AsyncIterableIterator',
+  'Awaited',
+  'BigInt',
+  'Boolean',
+  'Capitalize',
+  'ConstructorParameters',
+  'DataView',
+  'Date',
+  'Error',
+  'Exclude',
+  'Extract',
+  'Float32Array',
+  'Float64Array',
+  'Function',
+  'Generator',
+  'InstanceType',
+  'Int16Array',
+  'Int32Array',
+  'Int8Array',
+  'Iterable',
+  'IterableIterator',
+  'Iterator',
+  'Lowercase',
+  'Map',
+  'NoInfer',
+  'NonNullable',
+  'Number',
+  'Object',
+  'Omit',
+  'OmitThisParameter',
+  'Parameters',
+  'Partial',
+  'Pick',
+  'Promise',
+  'PromiseLike',
+  'PropertyKey',
+  'Readonly',
+  'ReadonlyArray',
+  'ReadonlyMap',
+  'ReadonlySet',
+  'Record',
+  'RegExp',
+  'Required',
+  'ReturnType',
+  'Set',
+  'SharedArrayBuffer',
+  'String',
+  'Symbol',
+  'TemplateStringsArray',
+  'ThisParameterType',
+  'ThisType',
+  'Uint16Array',
+  'Uint32Array',
+  'Uint8Array',
+  'Uint8ClampedArray',
+  'Uncapitalize',
+  'Uppercase',
+  'WeakMap',
+  'WeakSet',
+]);
 
 function readPinnedVersion(metaPath = metaFile) {
   const meta = fs.existsSync(metaPath) ? fs.readFileSync(metaPath, 'utf8') : '';
@@ -163,6 +263,22 @@ function tokenize(source) {
       tokens.push({ kind: 'template', value: '' });
       continue;
     }
+    if (ch >= '0' && ch <= '9') {
+      const start = i;
+      i++;
+      while (
+        i < len &&
+        ((source[i] >= '0' && source[i] <= '9') ||
+          (source[i] >= 'a' && source[i] <= 'z') ||
+          (source[i] >= 'A' && source[i] <= 'Z') ||
+          source[i] === '_' ||
+          source[i] === '.')
+      ) {
+        i++;
+      }
+      tokens.push({ kind: 'number', value: source.slice(start, i) });
+      continue;
+    }
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$') {
       const start = i;
       i++;
@@ -179,10 +295,70 @@ function tokenize(source) {
       tokens.push({ kind: 'ident', value: source.slice(start, i) });
       continue;
     }
+    if (ch === '.' && source[i + 1] === '.' && source[i + 2] === '.') {
+      tokens.push({ kind: 'punct', value: '...' });
+      i += 3;
+      continue;
+    }
+    if (ch === '=' && source[i + 1] === '>') {
+      tokens.push({ kind: 'punct', value: '=>' });
+      i += 2;
+      continue;
+    }
     tokens.push({ kind: 'punct', value: ch });
     i++;
   }
   return tokens;
+}
+
+/**
+ * Parse `{ A, type B as C, "str" as D }` starting at the `{` token.
+ * Returns `{ items: [{ imported, local }], nextIndex }`.
+ */
+function parseNamedSpecifierList(tokens, openBraceIndex, relPath) {
+  const items = [];
+  let j = openBraceIndex + 1;
+  while (j < tokens.length) {
+    const cur = tokens[j];
+    if (cur.kind === 'punct' && cur.value === '}') {
+      return { items, nextIndex: j + 1 };
+    }
+    if (cur.kind === 'punct' && cur.value === ',') {
+      j++;
+      continue;
+    }
+    // Optional inline `type` modifier: `{ type Foo as Bar }`, unless `type` itself is the identifier (`{ type }` / `{ type as T }`).
+    if (
+      cur.kind === 'ident' &&
+      cur.value === 'type' &&
+      (tokens[j + 1]?.kind === 'ident' || tokens[j + 1]?.kind === 'string') &&
+      !(tokens[j + 1]?.kind === 'ident' && tokens[j + 1].value === 'as')
+    ) {
+      j++;
+    }
+    const nameTok = tokens[j];
+    if (!nameTok || (nameTok.kind !== 'ident' && nameTok.kind !== 'string')) {
+      throw new Error(`Malformed specifier list in ${relPath}: unexpected '${nameTok?.value ?? '<eof>'}'`);
+    }
+    const imported = nameTok.value;
+    let local = imported;
+    j++;
+    if (tokens[j]?.kind === 'ident' && tokens[j].value === 'as') {
+      const aliasTok = tokens[j + 1];
+      if (!aliasTok || (aliasTok.kind !== 'ident' && aliasTok.kind !== 'string')) {
+        throw new Error(`Malformed alias in ${relPath}: unexpected '${aliasTok?.value ?? '<eof>'}'`);
+      }
+      local = aliasTok.value;
+      j += 2;
+    }
+    items.push({ imported, local });
+    if (tokens[j]?.kind === 'punct' && tokens[j].value === ',') {
+      j++;
+    } else if (!(tokens[j]?.kind === 'punct' && tokens[j].value === '}')) {
+      throw new Error(`Expected ',' or '}' in specifier list in ${relPath}, got '${tokens[j]?.value ?? '<eof>'}'`);
+    }
+  }
+  throw new Error(`Unterminated specifier list in ${relPath}`);
 }
 
 /**
@@ -259,84 +435,1135 @@ export function extractModuleSpecifiers(source) {
 }
 
 /**
- * Verify a generated binding file is a type-only ES module safe to emit as `.d.ts`.
- * Fails loudly if a future Codex release introduces runtime code in a kept file.
+ * Extract consumer import/re-export references including requested named exports,
+ * so `buildPrunedBindings` can catch missing exports referenced directly by consumers.
  */
-export function assertTypeOnlyModule(source, relPath) {
+function extractConsumerReferences(source, relPath) {
   const tokens = tokenize(source);
-  let braceDepth = 0;
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let atStatementStart = true;
-  let inInterface = false;
-  let hasExport = false;
-
+  const refs = [];
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
-    if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && atStatementStart) {
-      if (tok.kind === 'punct' && tok.value === ';') continue;
-      if (tok.kind === 'ident' && tok.value === 'import') {
-        if (tokens[i + 1]?.kind !== 'ident' || tokens[i + 1].value !== 'type') {
-          throw new Error(`Expected type-only import in ${relPath}`);
+    if (tok.kind !== 'ident' || (tok.value !== 'import' && tok.value !== 'export')) continue;
+    const prev = i > 0 ? tokens[i - 1] : null;
+    if (prev && prev.kind === 'punct' && prev.value === '.') continue;
+
+    const next = tokens[i + 1];
+    if (!next) continue;
+
+    // Inline `import('...').Member` or `import('...')`
+    if (tok.value === 'import' && next.kind === 'punct' && next.value === '(') {
+      const arg = tokens[i + 2];
+      const close = tokens[i + 3];
+      if (arg?.kind === 'string' && close?.kind === 'punct' && close.value === ')') {
+        const names = [];
+        if (tokens[i + 4]?.kind === 'punct' && tokens[i + 4].value === '.' && tokens[i + 5]?.kind === 'ident') {
+          names.push(tokens[i + 5].value);
         }
-        atStatementStart = false;
-      } else if (tok.kind === 'ident' && tok.value === 'export') {
-        hasExport = true;
-        const next = tokens[i + 1];
-        const allowed =
-          (next?.kind === 'ident' && (next.value === 'type' || next.value === 'interface' || next.value === 'declare')) ||
-          (next?.kind === 'punct' && next.value === '*');
-        if (!allowed) {
-          throw new Error(`Unexpected non-type export in ${relPath}: export ${next?.value ?? '<eof>'}`);
-        }
-        inInterface = next?.kind === 'ident' && next.value === 'interface';
-        atStatementStart = false;
-      } else {
-        throw new Error(`Unexpected top-level statement in ${relPath}: ${tok.value}`);
+        refs.push({ spec: arg.value, importedNames: names, needsDefault: false });
+        i += 3;
+      }
+      continue;
+    }
+
+    if (tok.value === 'import' && next.kind === 'string') {
+      refs.push({ spec: next.value, importedNames: [], needsDefault: false });
+      i += 1;
+      continue;
+    }
+
+    let j = i + 1;
+    if (tokens[j]?.kind === 'ident' && tokens[j].value === 'type') {
+      const afterType = tokens[j + 1];
+      if (tok.value === 'export' && !(afterType?.kind === 'punct' && (afterType.value === '{' || afterType.value === '*'))) {
+        continue;
+      }
+      j++;
+    } else if (tok.value === 'export') {
+      if (!(tokens[j]?.kind === 'punct' && (tokens[j].value === '{' || tokens[j].value === '*'))) {
+        continue;
       }
     }
 
-    if (tok.kind === 'punct') {
-      if (tok.value === '{') braceDepth++;
-      else if (tok.value === '}') {
-        braceDepth--;
-        if (inInterface && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-          inInterface = false;
-          atStatementStart = true;
+    const importedNames = [];
+    let needsDefault = false;
+    let validClause = true;
+    while (j < tokens.length) {
+      const cur = tokens[j];
+      if (cur.kind === 'ident' && cur.value === 'from' && tokens[j + 1]?.kind === 'string') {
+        if (validClause) {
+          refs.push({ spec: tokens[j + 1].value, importedNames, needsDefault });
         }
-      } else if (tok.value === '(') parenDepth++;
-      else if (tok.value === ')') parenDepth--;
-      else if (tok.value === '[') bracketDepth++;
-      else if (tok.value === ']') bracketDepth--;
-      else if (tok.value === ';' && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-        inInterface = false;
-        atStatementStart = true;
+        i = j + 1;
+        break;
       }
+      if (cur.kind === 'punct' && (cur.value === ';' || cur.value === '=')) {
+        break;
+      }
+      if (cur.kind === 'punct' && cur.value === '{') {
+        try {
+          const parsed = parseNamedSpecifierList(tokens, j, relPath);
+          for (const item of parsed.items) importedNames.push(item.imported);
+          j = parsed.nextIndex;
+          continue;
+        } catch {
+          validClause = false;
+        }
+      } else if (cur.kind === 'punct' && cur.value === '*') {
+        j++;
+        if (tokens[j]?.kind === 'ident' && tokens[j].value === 'as' && tokens[j + 1]?.kind === 'ident') {
+          j += 2;
+        }
+        continue;
+      } else if (cur.kind === 'ident' && tok.value === 'import' && cur.value !== 'from') {
+        needsDefault = true;
+        j++;
+        if (tokens[j]?.kind === 'punct' && tokens[j].value === ',') j++;
+        continue;
+      }
+      j++;
     }
+  }
+  return refs;
+}
+
+/**
+ * Verify a generated binding file is a type-only ES module safe to emit as `.d.ts`,
+ * and parse its imports, exports, and declarations for strict closure checking.
+ */
+export function parseTypeOnlyModule(source, relPath) {
+  const tokens = tokenize(source);
+  const imports = [];
+  const localDeclarations = new Map(); // name -> { kind, typeParams, bodyStart, bodyEnd, extendsClauses }
+  const localExportLists = []; // [{ imported, exported }]
+  const reexports = []; // { kind: 'named'|'star'|'namespace', spec, items?, alias? }
+  let hasExport = false;
+  let i = 0;
+
+  function skipSemicolons() {
+    while (i < tokens.length && tokens[i].kind === 'punct' && tokens[i].value === ';') i++;
+  }
+
+  function skipBalanced(open, close) {
+    let depth = 0;
+    while (i < tokens.length) {
+      const t = tokens[i];
+      if (t.kind === 'punct' && t.value === open) depth++;
+      else if (t.kind === 'punct' && t.value === close) {
+        depth--;
+        if (depth === 0) {
+          i++;
+          return;
+        }
+      }
+      i++;
+    }
+    throw new Error(`Unterminated '${open}...${close}' in ${relPath}`);
+  }
+
+  function parseTypeParameterList() {
+    const params = [];
+    if (!(tokens[i]?.kind === 'punct' && tokens[i].value === '<')) return params;
+    i++; // consume '<'
+    while (i < tokens.length) {
+      if (tokens[i].kind === 'punct' && tokens[i].value === '>') {
+        i++;
+        return params;
+      }
+      // Optional `const`, `in`, `out` variance modifiers
+      while (
+        tokens[i]?.kind === 'ident' &&
+        (tokens[i].value === 'const' || tokens[i].value === 'in' || tokens[i].value === 'out') &&
+        tokens[i + 1]?.kind === 'ident'
+      ) {
+        i++;
+      }
+      const nameTok = tokens[i];
+      if (!nameTok || nameTok.kind !== 'ident') {
+        throw new Error(`Expected type parameter name in ${relPath}, got '${nameTok?.value ?? '<eof>'}'`);
+      }
+      const name = nameTok.value;
+      i++;
+      let constraintRange = null;
+      let defaultRange = null;
+      if (tokens[i]?.kind === 'ident' && tokens[i].value === 'extends') {
+        i++;
+        const start = i;
+        let angle = 0;
+        let brace = 0;
+        let paren = 0;
+        let bracket = 0;
+        while (i < tokens.length) {
+          const t = tokens[i];
+          if (angle === 0 && brace === 0 && paren === 0 && bracket === 0 && t.kind === 'punct' && (t.value === '=' || t.value === ',' || t.value === '>')) {
+            break;
+          }
+          if (t.kind === 'punct') {
+            if (t.value === '<') angle++;
+            else if (t.value === '>') angle--;
+            else if (t.value === '{') brace++;
+            else if (t.value === '}') brace--;
+            else if (t.value === '(') paren++;
+            else if (t.value === ')') paren--;
+            else if (t.value === '[') bracket++;
+            else if (t.value === ']') bracket--;
+          }
+          i++;
+        }
+        constraintRange = [start, i];
+      }
+      if (tokens[i]?.kind === 'punct' && tokens[i].value === '=') {
+        i++;
+        const start = i;
+        let angle = 0;
+        let brace = 0;
+        let paren = 0;
+        let bracket = 0;
+        while (i < tokens.length) {
+          const t = tokens[i];
+          if (angle === 0 && brace === 0 && paren === 0 && bracket === 0 && t.kind === 'punct' && (t.value === ',' || t.value === '>')) {
+            break;
+          }
+          if (t.kind === 'punct') {
+            if (t.value === '<') angle++;
+            else if (t.value === '>') angle--;
+            else if (t.value === '{') brace++;
+            else if (t.value === '}') brace--;
+            else if (t.value === '(') paren++;
+            else if (t.value === ')') paren--;
+            else if (t.value === '[') bracket++;
+            else if (t.value === ']') bracket--;
+          }
+          i++;
+        }
+        defaultRange = [start, i];
+      }
+      params.push({ name, constraintRange, defaultRange });
+      if (tokens[i]?.kind === 'punct' && tokens[i].value === ',') i++;
+    }
+    throw new Error(`Unterminated type parameter list in ${relPath}`);
+  }
+
+  function scanToTopLevelSemicolon() {
+    let brace = 0;
+    let paren = 0;
+    let bracket = 0;
+    const start = i;
+    while (i < tokens.length) {
+      const t = tokens[i];
+      if (t.kind === 'punct') {
+        if (t.value === '{') brace++;
+        else if (t.value === '}') brace--;
+        else if (t.value === '(') paren++;
+        else if (t.value === ')') paren--;
+        else if (t.value === '[') bracket++;
+        else if (t.value === ']') bracket--;
+        else if (t.value === ';' && brace === 0 && paren === 0 && bracket === 0) {
+          const end = i;
+          i++;
+          return [start, end];
+        }
+      }
+      i++;
+    }
+    return [start, i];
+  }
+
+  while (i < tokens.length) {
+    skipSemicolons();
+    if (i >= tokens.length) break;
+
+    const tok = tokens[i];
+    if (tok.kind === 'ident' && tok.value === 'import') {
+      if (tokens[i + 1]?.kind !== 'ident' || tokens[i + 1].value !== 'type') {
+        throw new Error(`Expected type-only import in ${relPath}`);
+      }
+      i += 2; // consume `import type`
+      let defaultLocal = null;
+      let namespaceLocal = null;
+      let namedItems = [];
+
+      if (tokens[i]?.kind === 'punct' && tokens[i].value === '{') {
+        const parsed = parseNamedSpecifierList(tokens, i, relPath);
+        namedItems = parsed.items;
+        i = parsed.nextIndex;
+      } else if (tokens[i]?.kind === 'punct' && tokens[i].value === '*') {
+        if (tokens[i + 1]?.kind !== 'ident' || tokens[i + 1].value !== 'as' || tokens[i + 2]?.kind !== 'ident') {
+          throw new Error(`Malformed namespace import in ${relPath}`);
+        }
+        namespaceLocal = tokens[i + 2].value;
+        i += 3;
+      } else if (tokens[i]?.kind === 'ident') {
+        defaultLocal = tokens[i].value;
+        i++;
+        if (tokens[i]?.kind === 'punct' && tokens[i].value === ',') {
+          i++;
+          if (tokens[i]?.kind === 'punct' && tokens[i].value === '{') {
+            const parsed = parseNamedSpecifierList(tokens, i, relPath);
+            namedItems = parsed.items;
+            i = parsed.nextIndex;
+          } else if (tokens[i]?.kind === 'punct' && tokens[i].value === '*') {
+            if (tokens[i + 1]?.kind !== 'ident' || tokens[i + 1].value !== 'as' || tokens[i + 2]?.kind !== 'ident') {
+              throw new Error(`Malformed namespace import in ${relPath}`);
+            }
+            namespaceLocal = tokens[i + 2].value;
+            i += 3;
+          }
+        }
+      } else {
+        throw new Error(`Malformed import clause in ${relPath}`);
+      }
+
+      if (tokens[i]?.kind !== 'ident' || tokens[i].value !== 'from' || tokens[i + 1]?.kind !== 'string') {
+        throw new Error(`Expected 'from "<spec>"' in import declaration in ${relPath}`);
+      }
+      const spec = tokens[i + 1].value;
+      i += 2;
+      skipSemicolons();
+      imports.push({ spec, defaultLocal, namespaceLocal, namedItems });
+      continue;
+    }
+
+    if (tok.kind === 'ident' && tok.value === 'export') {
+      hasExport = true;
+      i++; // consume `export`
+      const next = tokens[i];
+      if (!next) throw new Error(`Unexpected EOF after 'export' in ${relPath}`);
+
+      // `export [type] * [as Ns] from '...'`
+      if (
+        (next.kind === 'punct' && next.value === '*') ||
+        (next.kind === 'ident' && next.value === 'type' && tokens[i + 1]?.kind === 'punct' && tokens[i + 1].value === '*')
+      ) {
+        if (next.kind === 'ident') i++; // consume optional `type`
+        i++; // consume `*`
+        let alias = null;
+        if (tokens[i]?.kind === 'ident' && tokens[i].value === 'as') {
+          if (tokens[i + 1]?.kind !== 'ident') throw new Error(`Malformed 'export * as' in ${relPath}`);
+          alias = tokens[i + 1].value;
+          i += 2;
+        }
+        if (tokens[i]?.kind !== 'ident' || tokens[i].value !== 'from' || tokens[i + 1]?.kind !== 'string') {
+          throw new Error(`Expected 'from "<spec>"' in star export in ${relPath}`);
+        }
+        const spec = tokens[i + 1].value;
+        i += 2;
+        skipSemicolons();
+        reexports.push(alias ? { kind: 'namespace', spec, alias } : { kind: 'star', spec });
+        continue;
+      }
+
+      // `export [type] { ... } [from '...']`
+      if (
+        (next.kind === 'punct' && next.value === '{') ||
+        (next.kind === 'ident' && next.value === 'type' && tokens[i + 1]?.kind === 'punct' && tokens[i + 1].value === '{')
+      ) {
+        if (next.kind === 'ident') i++; // consume optional `type`
+        const parsed = parseNamedSpecifierList(tokens, i, relPath);
+        i = parsed.nextIndex;
+        if (tokens[i]?.kind === 'ident' && tokens[i].value === 'from') {
+          if (tokens[i + 1]?.kind !== 'string') throw new Error(`Expected string after 'from' in ${relPath}`);
+          const spec = tokens[i + 1].value;
+          i += 2;
+          skipSemicolons();
+          reexports.push({
+            kind: 'named',
+            spec,
+            items: parsed.items.map(({ imported, local }) => ({ imported, exported: local })),
+          });
+        } else {
+          skipSemicolons();
+          for (const { imported, local } of parsed.items) {
+            localExportLists.push({ imported, exported: local });
+          }
+        }
+        continue;
+      }
+
+      // `export declare ...`
+      if (next.kind === 'ident' && next.value === 'declare') {
+        i++;
+        const declKind = tokens[i];
+        if (!declKind || declKind.kind !== 'ident') {
+          throw new Error(`Malformed 'export declare' in ${relPath}`);
+        }
+        if (declKind.value === 'type' || declKind.value === 'interface') {
+          // Fall through to type / interface parsing below
+        } else if (['const', 'let', 'var', 'function', 'class', 'enum', 'namespace', 'abstract'].includes(declKind.value)) {
+          if (declKind.value === 'abstract') i++;
+          const kw = tokens[i]?.value;
+          i++;
+          const nameTok = tokens[i];
+          if (!nameTok || nameTok.kind !== 'ident') {
+            throw new Error(`Expected identifier in 'export declare ${kw}' in ${relPath}`);
+          }
+          localDeclarations.set(nameTok.value, { kind: 'declare', typeParams: [], ranges: [] });
+          i++;
+          scanToTopLevelSemicolon();
+          continue;
+        } else {
+          throw new Error(`Unexpected 'export declare ${declKind.value}' in ${relPath}`);
+        }
+      }
+
+      // `export type Name<...> = ...;`
+      if (tokens[i]?.kind === 'ident' && tokens[i].value === 'type') {
+        i++;
+        const nameTok = tokens[i];
+        if (!nameTok || nameTok.kind !== 'ident') {
+          throw new Error(`Expected type alias name in ${relPath}`);
+        }
+        i++;
+        const typeParams = parseTypeParameterList();
+        if (tokens[i]?.kind !== 'punct' || tokens[i].value !== '=') {
+          throw new Error(`Expected '=' in type alias '${nameTok.value}' in ${relPath}`);
+        }
+        i++;
+        const [bodyStart, bodyEnd] = scanToTopLevelSemicolon();
+        localDeclarations.set(nameTok.value, {
+          kind: 'type',
+          typeParams,
+          ranges: [[bodyStart, bodyEnd]],
+        });
+        continue;
+      }
+
+      // `export interface Name<...> [extends ...] { ... }`
+      if (tokens[i]?.kind === 'ident' && tokens[i].value === 'interface') {
+        i++;
+        const nameTok = tokens[i];
+        if (!nameTok || nameTok.kind !== 'ident') {
+          throw new Error(`Expected interface name in ${relPath}`);
+        }
+        i++;
+        const typeParams = parseTypeParameterList();
+        const ranges = [];
+        if (tokens[i]?.kind === 'ident' && tokens[i].value === 'extends') {
+          i++;
+          const extStart = i;
+          while (i < tokens.length && !(tokens[i].kind === 'punct' && tokens[i].value === '{')) i++;
+          ranges.push([extStart, i]);
+        }
+        if (tokens[i]?.kind !== 'punct' || tokens[i].value !== '{') {
+          throw new Error(`Expected '{' in interface '${nameTok.value}' in ${relPath}`);
+        }
+        const bodyStart = i;
+        skipBalanced('{', '}');
+        ranges.push([bodyStart, i]);
+        localDeclarations.set(nameTok.value, { kind: 'interface', typeParams, ranges });
+        continue;
+      }
+
+      throw new Error(`Unexpected non-type export in ${relPath}: export ${next.value}`);
+    }
+
+    throw new Error(`Unexpected top-level statement in ${relPath}: ${tok.value}`);
   }
 
   if (!hasExport) {
     throw new Error(`Generated binding ${relPath} has no top-level export (would be ambient as .d.ts)`);
   }
+
+  return { tokens, imports, localDeclarations, localExportLists, reexports };
 }
 
-function listConsumerSourceFiles(rootDir, excludedDir) {
+export function assertTypeOnlyModule(source, relPath) {
+  parseTypeOnlyModule(source, relPath);
+}
+
+/**
+ * Resolve a relative specifier from an emitted `.d.ts` module path within `expectedFiles`.
+ */
+function resolveInExpected(fromRel, spec, expectedFiles) {
+  const fromDir = path.posix.dirname(fromRel);
+  const joined = path.posix.normalize(path.posix.join(fromDir, spec));
+  const stripped = joined.replace(/\.d\.ts$|\.ts$/, '');
+  for (const cand of [joined, `${stripped}.d.ts`, path.posix.join(joined, 'index.d.ts')]) {
+    if (expectedFiles.has(cand)) return cand;
+  }
+  return null;
+}
+
+/**
+ * Validate strict name resolution and type-reference semantics across the entire
+ * pruned `.d.ts` closure:
+ *   - Every `import type { X }` and `export [type] { X } from` resolves an actual export.
+ *   - Every `export [type] { X }` (local) resolves a local declaration or import.
+ *   - Every type-position identifier and qualified namespace member (`Ns.Member` or
+ *     `import('./Other').Member`) resolves in scope.
+ */
+function validateClosureSemantics(expectedFiles) {
+  const parsedModules = new Map();
+  for (const [rel, content] of expectedFiles) {
+    parsedModules.set(rel, parseTypeOnlyModule(content, rel));
+  }
+
+  // Export descriptor: { kind: 'symbol' } or { kind: 'namespace', target: rel }
+  const exportMaps = new Map();
+  const localImportMaps = new Map();
+
+  // Phase A: seed local declarations, namespace re-exports, and local import lookup tables.
+  for (const [rel, mod] of parsedModules) {
+    const exportsMap = new Map();
+    for (const name of mod.localDeclarations.keys()) {
+      exportsMap.set(name, { kind: 'symbol' });
+    }
+    for (const reexp of mod.reexports) {
+      const target = resolveInExpected(rel, reexp.spec, expectedFiles);
+      if (!target) {
+        throw new Error(`Pruned declaration ${rel} has dangling re-export '${reexp.spec}'`);
+      }
+      if (reexp.kind === 'namespace') {
+        exportsMap.set(reexp.alias, { kind: 'namespace', target });
+      }
+    }
+    exportMaps.set(rel, exportsMap);
+
+    const localImports = new Map();
+    for (const imp of mod.imports) {
+      const target = resolveInExpected(rel, imp.spec, expectedFiles);
+      if (!target) {
+        throw new Error(`Pruned declaration ${rel} has dangling import '${imp.spec}'`);
+      }
+      if (imp.defaultLocal) localImports.set(imp.defaultLocal, { target, imported: 'default' });
+      if (imp.namespaceLocal) localImports.set(imp.namespaceLocal, { target, namespace: true });
+      for (const item of imp.namedItems) {
+        localImports.set(item.local, { target, imported: item.imported });
+      }
+    }
+    localImportMaps.set(rel, localImports);
+  }
+
+  // Phase B: fixed-point propagation for star, named, and local re-exports (handles mutual cycles).
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [rel, mod] of parsedModules) {
+      const exportsMap = exportMaps.get(rel);
+      const localImports = localImportMaps.get(rel);
+
+      for (const { imported, exported } of mod.localExportLists) {
+        if (exportsMap.has(exported)) continue;
+        if (mod.localDeclarations.has(imported)) {
+          exportsMap.set(exported, { kind: 'symbol' });
+          changed = true;
+        } else if (localImports.has(imported)) {
+          const info = localImports.get(imported);
+          if (info.namespace) {
+            exportsMap.set(exported, { kind: 'namespace', target: info.target });
+            changed = true;
+          } else {
+            const targetExports = exportMaps.get(info.target);
+            if (targetExports.has(info.imported)) {
+              exportsMap.set(exported, targetExports.get(info.imported));
+              changed = true;
+            }
+          }
+        }
+      }
+
+      for (const reexp of mod.reexports) {
+        const target = resolveInExpected(rel, reexp.spec, expectedFiles);
+        const targetExports = exportMaps.get(target);
+        if (reexp.kind === 'star') {
+          for (const [name, desc] of targetExports) {
+            if (name !== 'default' && !exportsMap.has(name)) {
+              exportsMap.set(name, desc);
+              changed = true;
+            }
+          }
+        } else if (reexp.kind === 'named') {
+          for (const { imported, exported } of reexp.items) {
+            if (!exportsMap.has(exported) && targetExports.has(imported)) {
+              exportsMap.set(exported, targetExports.get(imported));
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const getModuleExports = (rel) => exportMaps.get(rel);
+
+  // Phase C: strictly verify every local export list and named re-export resolved.
+  for (const [rel, mod] of parsedModules) {
+    const localImports = localImportMaps.get(rel);
+    for (const { imported } of mod.localExportLists) {
+      if (mod.localDeclarations.has(imported)) continue;
+      if (localImports.has(imported)) {
+        const info = localImports.get(imported);
+        if (!info.namespace && !exportMaps.get(info.target).has(info.imported)) {
+          throw new Error(`Missing exported symbol '${info.imported}' from '${info.target}' re-exported in ${rel}`);
+        }
+        continue;
+      }
+      throw new Error(`Local export '${imported}' is not declared or imported in ${rel}`);
+    }
+    for (const reexp of mod.reexports) {
+      if (reexp.kind !== 'named') continue;
+      const target = resolveInExpected(rel, reexp.spec, expectedFiles);
+      const targetExports = exportMaps.get(target);
+      for (const { imported } of reexp.items) {
+        if (!targetExports.has(imported)) {
+          throw new Error(
+            `Missing re-export '${imported}' from '${reexp.spec}' (resolved to ${target}) in ${rel}`,
+          );
+        }
+      }
+    }
+  }
+
+  // Second pass: verify every import binding and every type-position reference.
+  for (const [rel, mod] of parsedModules) {
+    const scope = new Map(); // name -> { kind: 'symbol' | 'namespace', target? }
+    for (const name of mod.localDeclarations.keys()) {
+      scope.set(name, { kind: 'symbol' });
+    }
+
+    for (const imp of mod.imports) {
+      const target = resolveInExpected(rel, imp.spec, expectedFiles);
+      if (!target) {
+        throw new Error(`Pruned declaration ${rel} has dangling import '${imp.spec}'`);
+      }
+      const targetExports = getModuleExports(target);
+
+      if (imp.defaultLocal) {
+        if (!targetExports.has('default')) {
+          throw new Error(`Missing default export from '${imp.spec}' (resolved to ${target}) in ${rel}`);
+        }
+        scope.set(imp.defaultLocal, targetExports.get('default'));
+      }
+      if (imp.namespaceLocal) {
+        scope.set(imp.namespaceLocal, { kind: 'namespace', target });
+      }
+      for (const { imported, local } of imp.namedItems) {
+        if (!targetExports.has(imported)) {
+          throw new Error(
+            `Missing imported export '${imported}' from '${imp.spec}' (resolved to ${target}) in ${rel}`,
+          );
+        }
+        scope.set(local, targetExports.get(imported));
+      }
+    }
+
+    validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModuleExports });
+  }
+
+  return { getModuleExports };
+}
+
+/**
+ * Recursive-descent type-expression validator for generated `.d.ts` declarations.
+ * Catches unresolved type identifiers (`MissingType`) and unresolved namespace
+ * members (`Ns.Missing` / `import('./Bar').Missing`) that `skipLibCheck` masks.
+ */
+function validateModuleTypeReferences({ rel, mod, scope, expectedFiles, getModuleExports }) {
+  const { tokens } = mod;
+
+  function validateRange(start, end, typeParamStack) {
+    let p = start;
+
+    const isTypeParam = (name) => typeParamStack.some((frame) => frame.has(name));
+
+    function checkQualifiedRef(parts) {
+      const [head, ...rest] = parts;
+      if (PRIMITIVE_AND_KEYWORD_TYPES.has(head)) return;
+      if (isTypeParam(head)) return;
+      if (BUILTIN_GLOBAL_TYPES.has(head)) return;
+
+      const binding = scope.get(head);
+      if (!binding) {
+        throw new Error(`Unresolved type reference '${parts.join('.')}' in ${rel}`);
+      }
+      if (rest.length === 0) return;
+
+      let cur = binding;
+      for (const member of rest) {
+        if (cur.kind !== 'namespace') {
+          throw new Error(`Type '${parts.join('.')}' accesses member '${member}' on non-namespace '${head}' in ${rel}`);
+        }
+        const targetExports = getModuleExports(cur.target);
+        if (!targetExports.has(member)) {
+          throw new Error(
+            `Unresolved namespace member '${parts.join('.')}' ('${cur.target}' has no export '${member}') in ${rel}`,
+          );
+        }
+        cur = targetExports.get(member);
+      }
+    }
+
+    function parseTypeArgs() {
+      if (!(p < end && tokens[p].kind === 'punct' && tokens[p].value === '<')) return;
+      p++; // consume '<'
+      while (p < end) {
+        if (tokens[p].kind === 'punct' && tokens[p].value === '>') {
+          p++;
+          return;
+        }
+        parseType();
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') p++;
+      }
+    }
+
+    function parseLocalTypeParams() {
+      const frame = new Set();
+      if (!(p < end && tokens[p].kind === 'punct' && tokens[p].value === '<')) return frame;
+      p++; // consume '<'
+      typeParamStack.push(frame);
+      try {
+        while (p < end) {
+          if (tokens[p].kind === 'punct' && tokens[p].value === '>') {
+            p++;
+            return frame;
+          }
+          if (tokens[p].kind === 'ident') {
+            frame.add(tokens[p].value);
+            p++;
+          }
+          if (p < end && tokens[p].kind === 'ident' && tokens[p].value === 'extends') {
+            p++;
+            parseType();
+          }
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '=') {
+            p++;
+            parseType();
+          }
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') p++;
+          else if (!(p < end && tokens[p].kind === 'punct' && tokens[p].value === '>')) p++;
+        }
+      } finally {
+        typeParamStack.pop();
+      }
+      return frame;
+    }
+
+    function parseParamList() {
+      p++; // consume '('
+      while (p < end) {
+        if (tokens[p].kind === 'punct' && tokens[p].value === ')') {
+          p++;
+          return;
+        }
+        if (tokens[p].kind === 'punct' && tokens[p].value === '...') p++;
+        // Parameter name followed by `:` or `?:`
+        if (
+          p < end &&
+          tokens[p].kind === 'ident' &&
+          ((tokens[p + 1]?.kind === 'punct' && tokens[p + 1].value === ':') ||
+            (tokens[p + 1]?.kind === 'punct' && tokens[p + 1].value === '?' && tokens[p + 2]?.kind === 'punct' && tokens[p + 2].value === ':'))
+        ) {
+          p++;
+          if (tokens[p]?.kind === 'punct' && tokens[p].value === '?') p++;
+          if (tokens[p]?.kind === 'punct' && tokens[p].value === ':') p++;
+          parseType();
+        } else if (p < end && tokens[p].kind === 'ident' && (tokens[p + 1]?.kind === 'punct' && (tokens[p + 1].value === ',' || tokens[p + 1].value === ')'))) {
+          // Untyped parameter name `(x) => R`
+          p++;
+        } else {
+          parseType();
+        }
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') p++;
+      }
+    }
+
+    function lookaheadIsFunctionType() {
+      // Starting at '(' at index p, check if matching ')' is followed by '=>'.
+      let k = p;
+      let depth = 0;
+      while (k < end) {
+        if (tokens[k].kind === 'punct' && tokens[k].value === '(') depth++;
+        else if (tokens[k].kind === 'punct' && tokens[k].value === ')') {
+          depth--;
+          if (depth === 0) {
+            return tokens[k + 1]?.kind === 'punct' && tokens[k + 1].value === '=>';
+          }
+        }
+        k++;
+      }
+      return false;
+    }
+
+    function parseObjectOrMappedType() {
+      p++; // consume '{'
+      while (p < end) {
+        if (tokens[p].kind === 'punct' && tokens[p].value === '}') {
+          p++;
+          return;
+        }
+        if (tokens[p].kind === 'punct' && (tokens[p].value === ';' || tokens[p].value === ',')) {
+          p++;
+          continue;
+        }
+        // Optional +/-readonly modifier
+        if (
+          (tokens[p].kind === 'punct' && (tokens[p].value === '-' || tokens[p].value === '+')) &&
+          tokens[p + 1]?.kind === 'ident' &&
+          tokens[p + 1].value === 'readonly'
+        ) {
+          p += 2;
+        } else if (
+          (tokens[p].kind === 'ident' && tokens[p].value === 'readonly' && tokens[p + 1]?.kind !== 'punct') ||
+          (tokens[p].kind === 'ident' && tokens[p].value === 'readonly' && tokens[p + 1]?.value === '[')
+        ) {
+          p++;
+        }
+
+        // Index signature `[k: KeyType]: ValueType` OR mapped type `[K in KeyType as Remap]?: ValueType`
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '[') {
+          p++; // consume '['
+          if (tokens[p]?.kind === 'ident' && tokens[p + 1]?.kind === 'ident' && tokens[p + 1].value === 'in') {
+            const keyParam = tokens[p].value;
+            p += 2; // consume `K in`
+            parseType(); // constraint evaluated in outer scope
+            const mappedFrame = new Set([keyParam]);
+            typeParamStack.push(mappedFrame);
+            try {
+              if (p < end && tokens[p].kind === 'ident' && tokens[p].value === 'as') {
+                p++;
+                parseType();
+              }
+              if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ']') p++;
+              if (p < end && tokens[p].kind === 'punct' && (tokens[p].value === '-' || tokens[p].value === '+')) p++;
+              if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '?') p++;
+              if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
+                p++;
+                parseType();
+              }
+            } finally {
+              typeParamStack.pop();
+            }
+            continue;
+          }
+          // Index signature `[key: KeyType]: ValueType`
+          if (tokens[p]?.kind === 'ident' && tokens[p + 1]?.kind === 'punct' && tokens[p + 1].value === ':') {
+            p += 2;
+            parseType();
+          } else {
+            // Computed property `[Expr]: ValueType`
+            parseType();
+          }
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ']') p++;
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '?') p++;
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
+            p++;
+            parseType();
+          }
+          continue;
+        }
+
+        // Call or construct signature: `new? <T>? (...): ReturnType`
+        if (tokens[p].kind === 'ident' && tokens[p].value === 'new' && (tokens[p + 1]?.kind === 'punct' && (tokens[p + 1].value === '(' || tokens[p + 1].value === '<'))) {
+          p++;
+        }
+        if (p < end && tokens[p].kind === 'punct' && (tokens[p].value === '(' || tokens[p].value === '<')) {
+          const fnFrame = parseLocalTypeParams();
+          typeParamStack.push(fnFrame);
+          try {
+            if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '(') parseParamList();
+            if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
+              p++;
+              parseType();
+            }
+          } finally {
+            typeParamStack.pop();
+          }
+          continue;
+        }
+
+        // Property or method member: `(ident | string | number) '?'? (':' Type | '<'? '(' ... ')' ':' Type)`
+        if (tokens[p].kind === 'ident' || tokens[p].kind === 'string' || tokens[p].kind === 'number') {
+          p++; // consume property/method name (NOT a type reference)
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '?') p++;
+          if (p < end && tokens[p].kind === 'punct' && (tokens[p].value === '(' || tokens[p].value === '<')) {
+            const methodFrame = parseLocalTypeParams();
+            typeParamStack.push(methodFrame);
+            try {
+              if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '(') parseParamList();
+              if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
+                p++;
+                parseType();
+              }
+            } finally {
+              typeParamStack.pop();
+            }
+            continue;
+          }
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
+            p++;
+            parseType();
+            continue;
+          }
+          continue;
+        }
+
+        // Fallback advance to prevent infinite loops on unexpected punctuation
+        p++;
+      }
+    }
+
+    function parseTupleType() {
+      p++; // consume '['
+      while (p < end) {
+        if (tokens[p].kind === 'punct' && tokens[p].value === ']') {
+          p++;
+          return;
+        }
+        if (tokens[p].kind === 'punct' && tokens[p].value === '...') p++;
+        // Optional tuple element label `label: T` or `label?: T`
+        if (
+          p < end &&
+          tokens[p].kind === 'ident' &&
+          ((tokens[p + 1]?.kind === 'punct' && tokens[p + 1].value === ':') ||
+            (tokens[p + 1]?.kind === 'punct' && tokens[p + 1].value === '?' && tokens[p + 2]?.kind === 'punct' && tokens[p + 2].value === ':'))
+        ) {
+          p++;
+          if (tokens[p]?.kind === 'punct' && tokens[p].value === '?') p++;
+          if (tokens[p]?.kind === 'punct' && tokens[p].value === ':') p++;
+        }
+        parseType();
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '?') p++;
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ',') p++;
+      }
+    }
+
+    function parsePrimaryType(inferCollector) {
+      if (p >= end) return;
+      const t = tokens[p];
+
+      // Prefix operators: `keyof`, `readonly`, `unique`, `typeof`, `infer U`, `new`, `abstract`, `-`/`+` numeric literal
+      if (t.kind === 'ident' && (t.value === 'keyof' || t.value === 'readonly' || t.value === 'unique' || t.value === 'abstract')) {
+        p++;
+        parsePrimaryType(inferCollector);
+        return;
+      }
+      if (t.kind === 'ident' && t.value === 'typeof') {
+        p++;
+        // `typeof x.y` refers to a value; skip identifier chain
+        while (p < end && tokens[p].kind === 'ident') {
+          p++;
+          if (tokens[p]?.kind === 'punct' && tokens[p].value === '.') p++;
+          else break;
+        }
+        parseTypeArgs();
+        return;
+      }
+      if (t.kind === 'ident' && t.value === 'infer' && tokens[p + 1]?.kind === 'ident') {
+        if (inferCollector) inferCollector.add(tokens[p + 1].value);
+        p += 2;
+        if (p < end && tokens[p].kind === 'ident' && tokens[p].value === 'extends') {
+          p++;
+          parsePrimaryType(inferCollector);
+        }
+        return;
+      }
+      if (t.kind === 'ident' && t.value === 'new' && (tokens[p + 1]?.kind === 'punct' && (tokens[p + 1].value === '(' || tokens[p + 1].value === '<'))) {
+        p++;
+        parsePrimaryType(inferCollector);
+        return;
+      }
+      if (t.kind === 'punct' && (t.value === '-' || t.value === '+') && tokens[p + 1]?.kind === 'number') {
+        p += 2;
+        return;
+      }
+      if (t.kind === 'string' || t.kind === 'number' || t.kind === 'template') {
+        p++;
+        return;
+      }
+      if (t.kind === 'punct' && t.value === '{') {
+        parseObjectOrMappedType();
+        return;
+      }
+      if (t.kind === 'punct' && t.value === '[') {
+        parseTupleType();
+        return;
+      }
+      if (t.kind === 'punct' && t.value === '<') {
+        const fnFrame = parseLocalTypeParams();
+        typeParamStack.push(fnFrame);
+        try {
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '(') parseParamList();
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '=>') {
+            p++;
+            parseType();
+          }
+        } finally {
+          typeParamStack.pop();
+        }
+        return;
+      }
+      if (t.kind === 'punct' && t.value === '(') {
+        if (lookaheadIsFunctionType()) {
+          parseParamList();
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '=>') {
+            p++;
+            parseType();
+          }
+          return;
+        }
+        p++; // consume '('
+        parseType();
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ')') p++;
+        return;
+      }
+      // Inline `import('./Other').Member`
+      if (t.kind === 'ident' && t.value === 'import' && tokens[p + 1]?.kind === 'punct' && tokens[p + 1].value === '(') {
+        const specTok = tokens[p + 2];
+        const closeTok = tokens[p + 3];
+        if (specTok?.kind === 'string' && closeTok?.kind === 'punct' && closeTok.value === ')') {
+          const target = resolveInExpected(rel, specTok.value, expectedFiles);
+          if (!target) {
+            throw new Error(`Unresolved inline import type '${specTok.value}' in ${rel}`);
+          }
+          p += 4;
+          let curTarget = target;
+          while (p < end && tokens[p].kind === 'punct' && tokens[p].value === '.' && tokens[p + 1]?.kind === 'ident') {
+            const member = tokens[p + 1].value;
+            const targetExports = getModuleExports(curTarget);
+            if (!targetExports.has(member)) {
+              throw new Error(
+                `Unresolved inline import member '${member}' from '${specTok.value}' (resolved to ${curTarget}) in ${rel}`,
+              );
+            }
+            const desc = targetExports.get(member);
+            p += 2;
+            if (desc.kind === 'namespace') curTarget = desc.target;
+          }
+          parseTypeArgs();
+          return;
+        }
+      }
+      // Type reference `Ident` or `Ns.Member` with optional `<TypeArgs>`
+      if (t.kind === 'ident') {
+        const parts = [t.value];
+        p++;
+        while (p < end && tokens[p].kind === 'punct' && tokens[p].value === '.' && tokens[p + 1]?.kind === 'ident') {
+          parts.push(tokens[p + 1].value);
+          p += 2;
+        }
+        checkQualifiedRef(parts);
+        parseTypeArgs();
+        return;
+      }
+    }
+
+    function parsePostfixType(inferCollector) {
+      parsePrimaryType(inferCollector);
+      while (p < end && tokens[p].kind === 'punct' && tokens[p].value === '[') {
+        p++; // consume '['
+        if (p < end && !(tokens[p].kind === 'punct' && tokens[p].value === ']')) {
+          parseType();
+        }
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ']') p++;
+      }
+    }
+
+    function parseUnionOrIntersection(inferCollector) {
+      // Optional leading `|` or `&`
+      if (p < end && tokens[p].kind === 'punct' && (tokens[p].value === '|' || tokens[p].value === '&')) p++;
+      parsePostfixType(inferCollector);
+      while (p < end && tokens[p].kind === 'punct' && (tokens[p].value === '|' || tokens[p].value === '&')) {
+        p++;
+        parsePostfixType(inferCollector);
+      }
+    }
+
+    function parseType() {
+      parseUnionOrIntersection(null);
+      // Conditional type: `CheckType extends ExtendsType ? TrueType : FalseType`
+      if (p < end && tokens[p].kind === 'ident' && tokens[p].value === 'extends') {
+        p++;
+        const inferred = new Set();
+        parseUnionOrIntersection(inferred);
+        if (p < end && tokens[p].kind === 'punct' && tokens[p].value === '?') {
+          p++;
+          typeParamStack.push(inferred);
+          try {
+            parseType();
+          } finally {
+            typeParamStack.pop();
+          }
+          if (p < end && tokens[p].kind === 'punct' && tokens[p].value === ':') {
+            p++;
+            parseType();
+          }
+        }
+      }
+      // Type predicate `is T` or `asserts x is T`
+      if (p < end && tokens[p].kind === 'ident' && tokens[p].value === 'is') {
+        p++;
+        parseType();
+      }
+    }
+
+    while (p < end) {
+      const before = p;
+      parseType();
+      if (p === before) p++;
+      if (p < end && tokens[p].kind === 'punct' && (tokens[p].value === ',' || tokens[p].value === ';')) p++;
+    }
+  }
+
+  for (const decl of mod.localDeclarations.values()) {
+    const paramFrame = new Set(decl.typeParams.map((tp) => tp.name));
+    const stack = paramFrame.size > 0 ? [paramFrame] : [];
+    for (const tp of decl.typeParams) {
+      if (tp.constraintRange) validateRange(tp.constraintRange[0], tp.constraintRange[1], stack);
+      if (tp.defaultRange) validateRange(tp.defaultRange[0], tp.defaultRange[1], stack);
+    }
+    for (const [rStart, rEnd] of decl.ranges) {
+      validateRange(rStart, rEnd, stack);
+    }
+  }
+}
+
+/**
+ * Discover all non-generated source files across the repository (including
+ * `src/`, `test/`, `e2e/`, `e2e/fixtures/`, `scripts/`, etc.).
+ * Uses `git ls-files` inside a git checkout/worktree so `.gitignore` rules are
+ * respected, and falls back to a filtered filesystem walk for non-git fixtures.
+ */
+export function listConsumerSourceFiles(rootDir, excludedDir) {
+  const rootAbs = path.resolve(rootDir);
   const excludedAbs = path.resolve(excludedDir);
+  const isExcluded = (full) => full === excludedAbs || full.startsWith(excludedAbs + path.sep);
+
+  if (fs.existsSync(path.join(rootAbs, '.git'))) {
+    try {
+      const raw = execFileSync('git', ['-c', 'core.quotepath=off', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
+        cwd: rootAbs,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      const files = [];
+      for (const rel of raw.split('\0')) {
+        if (!rel || !SOURCE_FILE_RE.test(rel)) continue;
+        const full = path.resolve(rootAbs, rel);
+        if (isExcluded(full)) continue;
+        if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+          files.push(full);
+        }
+      }
+      return files.sort();
+    } catch {
+      // Fall back to directory walk if git is unavailable.
+    }
+  }
+
   const results = [];
   const walk = (dir) => {
     if (!fs.existsSync(dir)) return;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
-      if (full === excludedAbs) continue;
+      if (isExcluded(full)) continue;
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue;
+        if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
         walk(full);
-      } else if (/\.(ts|tsx|mts|cts)$/.test(entry.name)) {
+      } else if (SOURCE_FILE_RE.test(entry.name)) {
         results.push(full);
       }
     }
   };
-  for (const sub of CONSUMER_SCAN_ROOTS) walk(path.join(rootDir, sub));
+  walk(rootAbs);
   return results.sort();
 }
 
@@ -364,29 +1591,38 @@ function resolveInDir(baseDir, rawRoot, spec) {
 /**
  * Compute the pruned `.d.ts` output map (relative POSIX path -> LF-normalized content)
  * for all raw bindings in `rawOutDir` transitively reachable from non-generated
- * consumers of `generatedDir` under `rootDir`.
+ * consumers of `generatedDir` across `rootDir`.
  */
 export function buildPrunedBindings({ rawOutDir, rootDir = repoRoot, generatedDir = targetDir }) {
   const rawFiles = listFiles(rawOutDir).sort();
   const generatedAbs = path.resolve(generatedDir);
   const seeds = new Set();
+  const consumerFiles = new Set();
+  const consumerChecks = [];
 
   for (const consumerFile of listConsumerSourceFiles(rootDir, generatedAbs)) {
     const source = readLf(consumerFile);
     if (!source.includes('generated')) continue;
-    for (const spec of extractModuleSpecifiers(source)) {
-      if (!spec.startsWith('./') && !spec.startsWith('../')) continue;
-      const targetAbs = path.resolve(path.dirname(consumerFile), spec);
+    const consumerRel = toPosix(path.relative(rootDir, consumerFile));
+    for (const ref of extractConsumerReferences(source, consumerRel)) {
+      if (!ref.spec.startsWith('./') && !ref.spec.startsWith('../')) continue;
+      const targetAbs = path.resolve(path.dirname(consumerFile), ref.spec);
       if (targetAbs !== generatedAbs && !targetAbs.startsWith(generatedAbs + path.sep)) continue;
 
       const relFromTarget = path.relative(generatedAbs, targetAbs);
       const rawRel = resolveInDir(rawOutDir, rawOutDir, relFromTarget || '.');
       if (!rawRel) {
-        throw new Error(
-          `Consumer ${toPosix(path.relative(rootDir, consumerFile))} imports missing generated binding '${spec}'`,
-        );
+        throw new Error(`Consumer ${consumerRel} imports missing generated binding '${ref.spec}'`);
       }
       seeds.add(rawRel);
+      consumerFiles.add(consumerRel);
+      consumerChecks.push({
+        consumerRel,
+        spec: ref.spec,
+        targetOutRel: rawRel.endsWith('.d.ts') ? rawRel : rawRel.replace(/\.ts$/, '.d.ts'),
+        importedNames: ref.importedNames,
+        needsDefault: ref.needsDefault,
+      });
     }
   }
 
@@ -435,18 +1671,22 @@ export function buildPrunedBindings({ rawOutDir, rootDir = repoRoot, generatedDi
     expectedFiles.set(outRel, content);
   }
 
-  // Verify every emitted declaration file's relative imports stay inside the pruned set.
-  for (const [outRel, content] of expectedFiles) {
-    const outDir = path.posix.dirname(outRel);
-    for (const spec of extractModuleSpecifiers(content)) {
-      const joined = path.posix.normalize(path.posix.join(outDir, spec));
-      const stripped = joined.replace(/\.d\.ts$|\.ts$/, '');
-      const found =
-        expectedFiles.has(joined) ||
-        expectedFiles.has(`${stripped}.d.ts`) ||
-        expectedFiles.has(path.posix.join(joined, 'index.d.ts'));
-      if (!found) {
-        throw new Error(`Pruned declaration ${outRel} has dangling import '${spec}'`);
+  // Strictly validate exports, imports, re-exports, and type references across the emitted closure.
+  const { getModuleExports } = validateClosureSemantics(expectedFiles);
+
+  // Also verify consumer named imports resolve against the target module's exports.
+  for (const check of consumerChecks) {
+    const targetExports = getModuleExports(check.targetOutRel);
+    if (check.needsDefault && !targetExports.has('default')) {
+      throw new Error(
+        `Consumer ${check.consumerRel} imports missing default export from '${check.spec}' (resolved to ${check.targetOutRel})`,
+      );
+    }
+    for (const name of check.importedNames) {
+      if (!targetExports.has(name)) {
+        throw new Error(
+          `Consumer ${check.consumerRel} imports missing export '${name}' from '${check.spec}' (resolved to ${check.targetOutRel})`,
+        );
       }
     }
   }
@@ -454,6 +1694,7 @@ export function buildPrunedBindings({ rawOutDir, rootDir = repoRoot, generatedDi
   return {
     totalRawCount: rawFiles.length,
     seedCount: seeds.size,
+    consumerFiles: [...consumerFiles].sort(),
     expectedFiles,
   };
 }
