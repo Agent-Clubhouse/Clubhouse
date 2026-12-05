@@ -73,9 +73,13 @@ describe('webpack target plugins and the standalone typecheck gate', () => {
   it('keeps Monaco renderer-only and preserves the preload copy and hot-emitter plugins', () => {
     const plugin = forgeConfig.plugins?.find(candidate => candidate instanceof WebpackPlugin);
     if (!(plugin instanceof WebpackPlugin)) throw new Error('Forge webpack plugin missing');
-    const entry = plugin.config.renderer.entryPoints[0];
-    if (!('preload' in entry) || !entry.preload?.config) throw new Error('Preload webpack config missing');
-    const preload = entry.preload.config as Configuration;
+    const renderer = plugin.config.renderer;
+    if (Array.isArray(renderer)) throw new Error('Expected the single renderer webpack config');
+    expect(renderer.config).toBe(rendererConfig);
+    const entry = renderer.entryPoints.find(candidate => candidate.name === 'main_window');
+    if (!entry || !('preload' in entry) || !entry.preload?.config) throw new Error('Main window preload webpack config missing');
+    const preload = entry.preload.config;
+    if (typeof preload !== 'object' || preload === null || Array.isArray(preload)) throw new Error('Expected the inline preload webpack config');
     expect(names(mainConfig.plugins)).not.toContain('MonacoEditorWebpackPlugin');
     expect(names(rendererConfig.plugins)).toContain('MonacoEditorWebpackPlugin');
     expect(names(preload.plugins)).not.toContain('MonacoEditorWebpackPlugin');
