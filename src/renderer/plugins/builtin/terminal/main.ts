@@ -161,6 +161,12 @@ export function displayPath(path: string): string {
   return path.startsWith(`${h}/`) || path.startsWith(`${h}\\`) ? `~${path.slice(h.length)}` : path;
 }
 
+function terminalErrorDetail(error: unknown): string {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const limit = 240;
+  return message.length > limit ? message.slice(0, limit - 1) + '…' : message || 'Unknown error';
+}
+
 export function MainPanel({ api }: { api: PluginAPI }) {
   const { activeTarget } = useTerminalState();
 
@@ -211,11 +217,14 @@ export function MainPanel({ api }: { api: PluginAPI }) {
 
   const [status, setStatus] = useState<TerminalStatus>('starting');
   const [exitCode, setExitCode] = useState<number | null>(null);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [capNotice, setCapNotice] = useState('');
   const spawnedSessionsRef = useRef(new Set<string>());
 
   const spawnTerminal = useCallback(async (sid: string, dir: string, current: () => boolean = () => true) => {
     setStatus('starting');
     setExitCode(null);
+    setErrorMessage('');
     try {
       if (remote && target.agentId) await api.terminal.spawn(sid, dir, target.agentId);
       else await api.terminal.spawn(sid, dir);
@@ -223,7 +232,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     } catch (error) {
       if (current()) {
         setStatus('exited');
-        if (remote) api.ui.showError(`Could not open terminal: ${error instanceof Error ? error.message : String(error)}`);
+        if (remote) setErrorMessage(`Could not open terminal: ${terminalErrorDetail(error)}`);
       }
     }
   }, [api, remote, target.agentId]);
@@ -232,6 +241,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   // recently shown idle ones. A shell running a command is never closed for
   // the cap; if only busy ones are left, the project goes over and says so.
   useEffect(() => {
+    setCapNotice('');
     const candidates = terminalState.touchSession(projectId, sessionId);
     if (candidates.length === 0) return;
     let cancelled = false;
@@ -245,7 +255,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       }
       if (!cancelled && terminalState.sessionCount(projectId) > MAX_TERMINAL_SESSIONS && !overCapNoticeShown.has(projectId)) {
         overCapNoticeShown.add(projectId);
-        api.ui.showNotice(`${terminalState.sessionCount(projectId)} terminals are open in this project and all are running commands, so none were closed.`);
+        setCapNotice(`${terminalState.sessionCount(projectId)} terminals are open in this project and all are running commands, so none were closed.`);
       }
     })();
     return () => { cancelled = true; };
@@ -271,6 +281,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
 
   // Spawn or reconnect when target changes
   useEffect(() => {
+    setErrorMessage('');
     if (remote) {
       setStatus('starting');
       if (connectionState !== 'connected') return;
@@ -313,7 +324,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
         await api.terminal.kill(sessionId);
         if (current()) await spawnTerminal(sessionId, cwd, current);
       } catch (error) {
-        if (current()) api.ui.showError(`Could not restart terminal: ${error instanceof Error ? error.message : String(error)}`);
+        if (current()) setErrorMessage(`Could not restart terminal: ${terminalErrorDetail(error)}`);
       }
       return;
     }
@@ -385,6 +396,8 @@ export function MainPanel({ api }: { api: PluginAPI }) {
         ),
       ),
     ),
+    errorMessage && React.createElement('div', { role: 'alert', className: 'px-3 py-1 text-xs text-ctp-red break-words' }, errorMessage),
+    capNotice && React.createElement('div', { role: 'status', className: 'px-3 py-1 text-xs text-ctp-subtext1' }, capNotice),
     // Terminal body
     React.createElement('div', { className: 'flex-1 min-h-0' },
       status !== 'starting'
