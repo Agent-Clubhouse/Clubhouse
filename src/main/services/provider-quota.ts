@@ -84,6 +84,17 @@ function entryFor(providerId: string): QuotaEntry {
   return entry;
 }
 
+/** Structural plan/account fingerprint from a quota entry; changes on plan/tier/login transitions (#4706). */
+function quotaPlanSignature(entry: QuotaEntry): string {
+  const buckets = [...new Set(entry.windows.map((w) => `${w.name}|${w.group ?? ''}|${w.bucket ?? ''}|${w.window ?? ''}`))].sort();
+  return JSON.stringify({
+    failed: entry.failedAt !== undefined && entry.readAt === undefined,
+    notApplicable: Boolean(entry.notApplicable),
+    calibrationPlan: entry.calibrationPlan ?? null,
+    buckets,
+  });
+}
+
 function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> {
   if (entry.inFlight) return entry.inFlight;
   const provider = getProvider(providerId as OrchestratorId);
@@ -92,6 +103,8 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
     .then(() => provider!.readPlanQuota!())
     .then((reading: PlanQuotaReading): SettledRead => {
       const now = Date.now();
+      const hadPrior = entry.readAt !== undefined || entry.failedAt !== undefined;
+      const prevSignature = hadPrior ? quotaPlanSignature(entry) : undefined;
       entry.readAt = now;
       entry.failedAt = undefined;
       entry.source = 'cli_query';
@@ -100,6 +113,9 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       const plan = reading.kind === 'windows' ? reading.calibrationPlan : undefined;
       if (plan !== entry.calibrationPlan || !entry.calibrationGeneration) entry.calibrationGeneration = plan ? randomUUID() : undefined;
       entry.calibrationPlan = plan;
+      if (hadPrior && quotaPlanSignature(entry) !== prevSignature) {
+        provider?.invalidateModelCache?.();
+      }
       const view = viewOf(entry, now);
       helperQuotaRead(providerId, view.state, true);
       recordQuotaSample(providerId, view);

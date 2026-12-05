@@ -3,6 +3,7 @@ import type { PlanQuotaReading } from '../../shared/helper-routing';
 
 const W = vi.hoisted(() => ({
   read: null as null | ((opts?: { env?: Record<string, string> }) => Promise<unknown>),
+  invalidateModels: vi.fn(),
   chat: null as null | ((event: unknown) => void),
   telemetry: [] as unknown[][],
   cooldowns: [] as unknown[][],
@@ -13,7 +14,13 @@ const W = vi.hoisted(() => ({
 vi.mock('../orchestrators', () => ({
   getProvider: (id: string) => {
     if (id === 'copilot-cli') return { id };
-    if (id === 'claude-code' || id === 'antigravity-cli') return { id, readPlanQuota: (opts: { env?: Record<string, string> }) => W.read!(opts) };
+    if (id === 'claude-code' || id === 'antigravity-cli') {
+      return {
+        id,
+        readPlanQuota: (opts: { env?: Record<string, string> }) => W.read!(opts),
+        invalidateModelCache: () => W.invalidateModels(id),
+      };
+    }
     return undefined;
   },
 }));
@@ -39,6 +46,7 @@ const reading = (usedPercent: number, extra: object = {}): PlanQuotaReading => (
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
   W.read = null;
+  W.invalidateModels.mockReset();
   W.telemetry = [];
   W.cooldowns = [];
   W.logs = [];
@@ -449,4 +457,62 @@ describe('failures and cooldowns', () => {
 it.each(['unknown command', 'malformed JSON', 'timeout'])('Antigravity unavailable usage ends in unknown: %s', async () => {
   W.read = async () => { throw new Error('agy usage unavailable'); };
   expect(await readProviderQuota('antigravity-cli')).toMatchObject({ state: 'unknown', unknownReason: 'read_failed' });
+});
+
+describe('model cache invalidation on quota-observed plan/account changes (#4706)', () => {
+  it('invalidates the model cache when Antigravity recovers from an unreadable/empty state or changes buckets', async () => {
+    W.read = async () => { throw new Error('agy usage unavailable'); };
+    await readProviderQuota('antigravity-cli');
+    expect(W.invalidateModels).not.toHaveBeenCalled();
+
+    const reset = NOW + 86_400_000;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 4, resetsAt: reset, asOf: Date.now() },
+      ],
+    });
+    await forceProviderQuota('antigravity-cli');
+    expect(W.invalidateModels).toHaveBeenCalledTimes(1);
+    expect(W.invalidateModels).toHaveBeenLastCalledWith('antigravity-cli');
+
+    // Same bucket schema with updated utilization does not spuriously invalidate.
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 12, resetsAt: reset + 1000, asOf: Date.now() },
+      ],
+    });
+    await forceProviderQuota('antigravity-cli');
+    expect(W.invalidateModels).toHaveBeenCalledTimes(1);
+
+    // Adding a new bucket (plan/tier change) invalidates immediately.
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 1, resetsAt: reset, asOf: Date.now() },
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Five Hour Limit Remaining', window: '5h', usedPercent: 2, resetsAt: reset, asOf: Date.now() },
+      ],
+    });
+    await forceProviderQuota('antigravity-cli');
+    expect(W.invalidateModels).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the model cache when a provider changes plan class or applicability', async () => {
+    W.read = async () => ({ kind: 'not_applicable' });
+    await readProviderQuota('claude-code');
+    expect(W.invalidateModels).not.toHaveBeenCalled();
+
+    W.read = async () => ({ ...reading(10), calibrationPlan: 'pro' });
+    await forceProviderQuota('claude-code');
+    expect(W.invalidateModels).toHaveBeenCalledTimes(1);
+
+    W.read = async () => ({ ...reading(15), calibrationPlan: 'pro' });
+    await forceProviderQuota('claude-code');
+    expect(W.invalidateModels).toHaveBeenCalledTimes(1);
+
+    W.read = async () => ({ ...reading(5), calibrationPlan: 'max' });
+    await forceProviderQuota('claude-code');
+    expect(W.invalidateModels).toHaveBeenCalledTimes(2);
+  });
 });

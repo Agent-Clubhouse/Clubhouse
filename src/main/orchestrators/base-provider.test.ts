@@ -539,6 +539,30 @@ describe('BaseProvider.listModels', () => {
     expect(provider.probe).toHaveBeenCalledTimes(4);
   });
 
+  it('invalidateModelCache clears cached entries and fences off stale in-flight probes (#4706)', async () => {
+    await provider.listModels();
+    expect(provider.peekModels()).not.toBeNull();
+    provider.invalidateModelCache();
+    expect(provider.peekModels()).toBeNull();
+
+    let finishFirst!: (models: Array<{ id: string; label: string }>) => void;
+    provider.probe
+      .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValueOnce([{ id: 'new-plan-model', label: 'New Plan Model' }]);
+
+    const stale = provider.listModels();
+    await vi.waitFor(() => expect(finishFirst).toBeTypeOf('function'));
+    provider.invalidateModelCache();
+
+    const fresh = await provider.listModels();
+    expect(fresh.models.map((m) => m.id)).toEqual(['new-plan-model']);
+
+    finishFirst([{ id: 'old-plan-model', label: 'Old Plan Model' }]);
+    await stale;
+    // The stale in-flight probe must not overwrite the newer cached list.
+    expect(provider.peekModels()?.models.map((m) => m.id)).toEqual(['new-plan-model']);
+  });
+
   it('aborts a handshake that runs past the deadline and falls back', async () => {
     vi.useFakeTimers();
     let signal: AbortSignal | undefined;

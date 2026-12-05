@@ -374,5 +374,41 @@ describe('AntigravityCliProvider', () => {
       expect(provider.peekModels()).toBeNull();
       expect(execFile).not.toHaveBeenCalled();
     });
+
+    it('refreshes Antigravity model choices after a short cache lifetime or invalidation without a restart (#4706)', async () => {
+      vi.useFakeTimers();
+      try {
+        execReturns('gemini-4-hydrogen-high   Gemini 4 Hydrogen (High)\n');
+        const before = await provider.getModelOptions();
+        expect(before.map((m) => m.id)).toEqual(['default', 'gemini-4-hydrogen-high']);
+
+        execReturns([
+          'gemini-4-neon-high   Gemini 4 Neon (High)',
+          'gemini-4-carbon-high   Gemini 4 Carbon (High)',
+          'gemini-4-hydrogen-high   Gemini 4 Hydrogen (High)',
+          'gemini-pro-orchestrator-neon   Orchestrator (Neon)',
+        ].join('\n'));
+
+        // Still cached inside the short TTL, then refreshes once 60s elapse (not 10 minutes).
+        await vi.advanceTimersByTimeAsync(59_000);
+        expect((await provider.getModelOptions()).map((m) => m.id)).toEqual(['default', 'gemini-4-hydrogen-high']);
+
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect((await provider.getModelOptions()).map((m) => m.id)).toEqual([
+          'default',
+          'gemini-4-neon-high',
+          'gemini-4-carbon-high',
+          'gemini-4-hydrogen-high',
+          'gemini-pro-orchestrator-neon',
+        ]);
+
+        // Explicit invalidation refreshes immediately without waiting for TTL expiry.
+        execReturns('gemini-4-neon-xhigh   Gemini 4 Neon (XHigh)\n');
+        provider.invalidateModelCache();
+        expect((await provider.getModelOptions()).map((m) => m.id)).toEqual(['default', 'gemini-4-neon-xhigh']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

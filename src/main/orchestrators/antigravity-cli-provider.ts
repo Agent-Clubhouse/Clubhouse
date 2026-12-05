@@ -64,6 +64,8 @@ export function parseAgyVersion(stdout: string): string | null {
 
 /** Old releases without the verified session override are refused, never retried implicitly. */
 export const ANTIGRAVITY_EXPLICIT_MODE_MIN_VERSION = '1.5.25';
+/** `agy models` is a fast, token-free command; keep a short cache so plan changes surface without a restart (#4706). */
+export const ANTIGRAVITY_MODEL_LIST_TTL_MS = 60_000;
 
 function supportsExplicitDefault(version: string | null): boolean {
   if (!version) return false;
@@ -113,6 +115,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
   protected readonly quickPermissions: readonly string[] = [];
   /** No shipped slugs: Antigravity retires models on dates, and an unknown `--model` fails the run. */
   protected readonly fallbackModelOptions = [{ id: 'default', label: 'Default' }] as const;
+  protected override readonly modelListTtlMs = ANTIGRAVITY_MODEL_LIST_TTL_MS;
 
   /** `agy models`: the CLI's own list. Sends no prompt. */
   protected probeLiveModels(ctx: ModelProbeContext) {
