@@ -806,17 +806,18 @@ describe('initAppEventBridge', () => {
       expect(useAnnexStore.getState().status).toEqual(nextStatus);
 
       cleanup();
+      cleanup = () => {};
       expect(mockRemovers.onStatusChanged).toHaveBeenCalledTimes(1);
-      cleanup = initAppEventBridge();
     } finally {
       useAnnexStore.setState({ status: prevStatus });
     }
   });
 
   it('clears stale agent statuses every 10s and stops the interval on cleanup', () => {
+    cleanup();
+    cleanup = () => {};
     vi.useFakeTimers();
     try {
-      cleanup();
       const clearStaleStatuses = vi.fn();
       vi.mocked(useAgentStore.getState).mockReturnValue({
         ...useAgentStore.getState(),
@@ -841,6 +842,8 @@ describe('initAppEventBridge', () => {
       vi.advanceTimersByTime(30_000);
       expect(clearStaleStatuses).not.toHaveBeenCalled();
     } finally {
+      cleanup();
+      cleanup = () => {};
       vi.useRealTimers();
     }
   });
