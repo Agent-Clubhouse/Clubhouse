@@ -135,9 +135,10 @@ function DefaultHelperTemplateSection() {
   );
 }
 
-export function HelpersSettingsView() {
+export function HelpersSettingsView({ hideComputerSelect = false }: { hideComputerSelect?: boolean } = {}) {
   const [host, setHost] = useState(''), [dirty, setDirty] = useState(false);
   const satellites = useAnnexClientStore(s => s.satellites);
+  if (hideComputerSelect) return <LocalHelpersSettingsView onDirty={setDirty} />;
   return <><label>Computer <select aria-label="Helpers computer" value={host} disabled={dirty} onChange={event => setHost(event.target.value)}>
     <option value="">This computer</option>{satellites.filter(s => s.fingerprint).map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}{s.state !== 'connected' ? ' (offline)' : ''}</option>)}
   </select></label>{host ? <RemoteHelpersSettingsView key={host} host={host} label={satellites.find(s => s.fingerprint === host)?.alias || 'Selected computer'} onDirty={setDirty} /> : <LocalHelpersSettingsView onDirty={setDirty} />}</>;

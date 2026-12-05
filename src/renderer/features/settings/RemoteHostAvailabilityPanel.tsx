@@ -26,7 +26,7 @@ export function RemoteHostAvailabilityPanel() {
   </SettingsSection>;
 }
 
-function SelectedAvailability({ target, name, onBusy }: { target: HostAvailabilityTarget; name: string; onBusy(busy: boolean): void }) {
+export function SelectedAvailability({ target, name, onBusy = () => {} }: { target: HostAvailabilityTarget; name: string; onBusy?(busy: boolean): void }) {
   const [view, setView] = useState<HostAvailability | null>(null);
   const [busy, setBusy] = useState(false), [refresh, reload] = useState(0);
   const [message, setMessage] = useState(''), [unconfirmed, setUnconfirmed] = useState(false);
