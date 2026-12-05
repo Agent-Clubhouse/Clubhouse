@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -6,7 +7,7 @@ import { ClaudeCodeProvider } from './claude-code-provider';
 let root: string;
 const provider = new ClaudeCodeProvider();
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'provider-inspection-')); });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await removeTestTempDir(root); });
 it('reads the exact primary bytes and represents a missing file as empty', async () => {
   expect(await provider.inspectInstructions(root)).toBe('');
   await fs.writeFile(path.join(root, 'CLAUDE.md'), 'Keep @@AgentName\n');

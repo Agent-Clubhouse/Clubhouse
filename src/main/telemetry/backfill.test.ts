@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -77,7 +78,7 @@ beforeEach(() => {
   _resetBackfillForTests();
   _setBackfillLimitsForTests({ pauseMs: 0 });
 });
-afterEach(() => { fs.rmSync(state.dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(state.dir); });
 
 describe('backfill on connect (#2920)', { timeout: 30_000 }, () => {
   it('offers nothing unless the user just turned the destination on, and never for the developer destination', async () => {

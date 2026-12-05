@@ -3,6 +3,7 @@
  * CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME are found there, read-only,
  * so Clubhouse never prunes them as missing. Fixture folders only; no CLI runs.
  */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -24,7 +25,7 @@ const OTHER = '01a14b16-0000-7000-8000-000000000003';
 
 let root: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'removed-profile-store-')); });
-afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(root); });
 
 function write(...segments: string[]): void {
   const file = path.join(root, ...segments);

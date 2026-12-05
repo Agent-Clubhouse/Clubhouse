@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -33,7 +34,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(worktree, { recursive: true, force: true });
+  removeTestTempDirSync(worktree);
 });
 
 describe('managed agents MCP (#2896)', () => {

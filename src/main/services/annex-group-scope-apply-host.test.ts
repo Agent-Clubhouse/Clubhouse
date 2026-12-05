@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -41,7 +42,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks(); for (const e of engines) e.operations.close(); engines = [];
-  await reset(); await fsp.rm(fixture.home, { recursive: true, force: true });
+  await reset(); await removeTestTempDir(fixture.home);
 });
 async function seeded(unpinned = false) {
   if (unpinned) fixture.fingerprint = '';

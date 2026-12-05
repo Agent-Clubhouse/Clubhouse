@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,7 +22,7 @@ const lifetimes = (read = () => peers.getPeer('saved-human'), session = false) =
   const peer = read(); return peer ? { peer, session } : undefined;
 }, peers.trustOf);
 beforeEach(() => { fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'saved-incarnation-')); peers.resetForTests(); });
-afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); peers.resetForTests(); fs.rmSync(fixture.root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); peers.resetForTests(); removeTestTempDirSync(fixture.root); });
 it('migrates trusted legacy once through the real store and keeps the saved owner through reload', () => {
   fs.writeFileSync(filename(), JSON.stringify([row()]));
   const saved = peers.getPeer('saved-human')!, stamp = savedPairingIncarnation(saved)!, first = lifetimes().capture(saved.fingerprint);

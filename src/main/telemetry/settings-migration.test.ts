@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -30,7 +31,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await fsp.rm(userData.dir, { recursive: true, force: true });
+  await removeTestTempDir(userData.dir);
 });
 
 describe('migrateTelemetrySettings', () => {

@@ -1,3 +1,4 @@
+import { removeTestTempDir } from '../../../test/temp-dir';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -173,7 +174,7 @@ describe('pruneOfflineDir', () => {
     dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'clubhouse-offline-'));
   });
   afterEach(async () => {
-    await fsp.rm(dir, { recursive: true, force: true });
+    await removeTestTempDir(dir);
   });
 
   async function file(rel: string, bytes: number, ageMs: number, now: number): Promise<void> {

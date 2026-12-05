@@ -1,4 +1,5 @@
 /** Real services and filesystem, with call-through pauses inside their own awaits. */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -10,7 +11,7 @@ import type { Handoff } from '../../shared/handoffs';
 import { HandoffTransferSource } from './handoff-transfer-source';
 let root: string | undefined;
 let source: HandoffTransferSource | undefined;
-afterEach(async () => { vi.restoreAllMocks(); await source?.close(); source = undefined; if (root) fs.rmSync(root, { recursive: true, force: true }); root = undefined; });
+afterEach(async () => { vi.restoreAllMocks(); await source?.close(); source = undefined; if (root) removeTestTempDirSync(root); root = undefined; });
 it.each(['cancelled-handoff', 'revoked-grant'])('QA adversarial: %s during real descriptor stat prevents the next read', async (reason) => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'binary-fence-')));
   fs.mkdirSync(path.join(root, 'files'));
