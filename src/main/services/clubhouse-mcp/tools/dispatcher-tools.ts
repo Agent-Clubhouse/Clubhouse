@@ -107,7 +107,7 @@ async function describeAgent(
   project: Project,
   { agent, orchestrates, connectedToDispatcher }: ConnectedAgent,
   projects: readonly Project[],
-  callerId: string,
+  callerTargets: ReadonlySet<string>,
   branchReads: BranchReads,
 ): Promise<Record<string, unknown>> {
   const [helpers, branch, card] = await Promise.all([
@@ -127,7 +127,7 @@ async function describeAgent(
     project: { name: projectName(project), path: project.path },
     status: helperStatus(agent).status,
     orchestrates,
-    connected_to_dispatcher: connectedToDispatcher || bindingManager.getBindingsForAgent(callerId).some((binding) => binding.targetKind === 'agent' && binding.targetId === agent.id),
+    connected_to_dispatcher: connectedToDispatcher || callerTargets.has(agent.id),
     // Running and connected to the MCP bridge: it can be messaged now.
     connected: !!agentRegistry.get(agent.id) && !!getAgentConnection(agent.id),
     branch,
@@ -173,15 +173,18 @@ async function listAgents(callerId: string): Promise<McpToolResult> {
   for (const project of projects) {
     for (const connected of await connectedAgentsOrNone(project, 'list_agents', true)) durable.push({ project, connected });
   }
+  // The agents the caller is wired to, read once for every row.
+  const callerTargets = new Set(bindingManager.getBindingsForAgent(callerId)
+    .filter((binding) => binding.targetKind === 'agent').map((binding) => binding.targetId));
   const branchReads: BranchReads = new Map();
   const rows = await mapBounded(durable, LIST_AGENTS_CONCURRENCY,
-    ({ project, connected }) => describeAgent(project, connected, projects, callerId, branchReads));
+    ({ project, connected }) => describeAgent(project, connected, projects, callerTargets, branchReads));
   for (const [id, registration] of agentRegistry.getAllRegistrations()) {
     if (mcpCallerKind(id) !== 'quick' || rows.some((row) => row.id === id)) continue;
     rows.push({ id, name: id, kind: 'quick', project: { path: registration.projectPath },
       status: helperStatus({ id } as DurableAgentConfig).status,
       connected: !!getAgentConnection(id),
-      connected_to_dispatcher: bindingManager.getBindingsForAgent(callerId).some((binding) => binding.targetKind === 'agent' && binding.targetId === id),
+      connected_to_dispatcher: callerTargets.has(id),
     });
   }
   const remoteSources: Record<string, unknown>[] = [];
@@ -198,7 +201,7 @@ async function listAgents(callerId: string): Promise<McpToolResult> {
         if (typeof agent.id !== 'string' || agent.disposedAt) continue;
         rows.push({
           id: `${agent.id}@${satellite.fingerprint}`,
-          connected_to_dispatcher: bindingManager.getBindingsForAgent(callerId).some((binding) => binding.targetKind === 'agent' && binding.targetId === `${agent.id}@${satellite.fingerprint}`),
+          connected_to_dispatcher: callerTargets.has(`${agent.id}@${satellite.fingerprint}`),
           name: typeof agent.name === 'string' ? agent.name : agent.id,
           ...(typeof agent.projectId === 'string' && { project_id: agent.projectId }),
           ...(typeof agent.parentAgentId === 'string' && { parent_agent_id: agent.parentAgentId }),
