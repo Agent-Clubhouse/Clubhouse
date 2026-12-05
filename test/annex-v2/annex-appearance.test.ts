@@ -494,6 +494,40 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       }, p => p.agentIcons[phoneId] === undefined);
     }, 30_000);
 
+    it('keeps a user image when an older mirror pauses after the native update read', async () => {
+      await dispatcher._whenIdleForTesting();
+      const oldImage = dataUrl(png(23)), image = dataUrl(png(24));
+      await expectSnapshotAfter(async () => {
+        await ipc(IPC.AGENT.SAVE_ICON, dispatcherPath(), dispatcherId, oldImage);
+        await dispatcher._whenIdleForTesting();
+      }, p => p.agentIcons[phoneId] === oldImage);
+      let entered!: () => void, release!: () => void, paused = false, filename = '';
+      const reading = new Promise<void>(resolve => { entered = resolve; });
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const original = agentConfig.updateDurable;
+      const update = vi.spyOn(agentConfig, 'updateDurable').mockImplementation(async (dir, id, patch, guard) => {
+        if (!paused && dir === dispatcherPath() && patch.emoji === '🛰️' && guard) {
+          return original(dir, id, patch, { ...guard, prepare: async () => { paused = true; entered(); await pending; } });
+        }
+        return original(dir, id, patch, guard);
+      });
+      try {
+        await expectSnapshotAfter(async () => {
+          await agentConfig.updateDurable(dispatcher.getDispatcherChatPath(), phoneId, { emoji: '🛰️' });
+          await Promise.race([reading, dispatcher._whenIdleForTesting().then(() => expect(paused).toBe(true))]);
+          // The real native update has read its target, but has not accepted its stale payload.
+          filename = await ipc(IPC.AGENT.SAVE_ICON, dispatcherPath(), dispatcherId, image) as string;
+          release(); await dispatcher._whenIdleForTesting();
+        }, p => p.agentIcons[phoneId] === image && p.agentIcons[dispatcherId] === undefined);
+        for (const [dir, id] of [[dispatcherPath(), dispatcherId], [dispatcher.getDispatcherChatPath(), phoneId]]) {
+          await agentConfig.flushAgentConfig(dir);
+          const row = await agentConfig.getDurableConfig(dir, id, { forLaunch: true });
+          expect(row?.icon === filename).toBe(true); expect(!!row?.emoji).toBe(false);
+        }
+        expect(await agentConfig.readAgentIconData(filename) === image).toBe(true);
+      } finally { release(); update.mockRestore(); await dispatcher._whenIdleForTesting(); }
+    }, 30_000);
+
     it('image through the Settings crop, a replacement crop, then removed', async () => {
       let phase: 'first_crop' | 'replacement_crop' | 'remove' = 'first_crop', saved = false;
       let expected: string | undefined;

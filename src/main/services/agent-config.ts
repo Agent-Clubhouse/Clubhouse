@@ -1487,8 +1487,9 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
   return exposeAgents(entry);
 }
 
-async function writeAgents(projectPath: string, agents: DurableAgentConfig[], deferFlush = false, accepted?: () => void, persistence?: AgentPersistenceMutation, written?: { agentId: string; fields: readonly string[] }): Promise<void> {
+async function writeAgents(projectPath: string, agents: DurableAgentConfig[], deferFlush = false, accepted?: () => void, persistence?: AgentPersistenceMutation, written?: { agentId: string; fields: readonly string[] }, writePrecondition?: AgentConfigWritePrecondition): Promise<void> {
   assertHandoffControlAuthority();
+  writePrecondition?.check();
   const remote = remoteManagementPrecondition();
   let entry = configCache.get(projectPath);
   if (!entry) {
@@ -1528,14 +1529,20 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
   recordAgentFieldWriters(entry, persistence, written, remote);
   try { accepted?.(); } catch { /* telemetry-exempt: a private observer cannot reinterpret accepted native cache state. */ }
   if (!deferFlush) scheduleFlush(projectPath, entry);
-  notifyAgentConfigChanged(projectPath);
+  notifyAgentConfigChanged(projectPath, writePrecondition?.origin);
   // The remote tool must keep its bounded scope until its own accepted revision
   // reaches disk. Shared/unscoped flushes retain every original row precondition.
   if (remote) await flushEntry(projectPath, entry);
 }
 
-/** Called with the project path after a project's agent list may have changed. */
-export type AgentConfigChangeListener = (projectPath: string) => void;
+/** Main-only cache-acceptance fence. Origins are opaque and never persisted or sent over IPC. */
+export interface AgentConfigWritePrecondition {
+  prepare?(): Promise<void>;
+  check(): void;
+  origin?: symbol;
+}
+/** Called after a native acceptance or a filesystem observation; opaque origins are optional. */
+export type AgentConfigChangeListener = (projectPath: string, origin?: symbol) => void;
 const agentConfigChangeListeners = new Set<AgentConfigChangeListener>();
 
 /**
@@ -1560,11 +1567,12 @@ export function agentConfigGeneration(): number {
   return configGeneration;
 }
 
-function notifyAgentConfigChanged(projectPath: string): void {
+function notifyAgentConfigChanged(projectPath: string, origin?: symbol): void {
   configGeneration++;
   for (const listener of agentConfigChangeListeners) {
     try {
-      listener(projectPath);
+      if (origin === undefined) listener(projectPath);
+      else listener(projectPath, origin);
     } catch (err) {
       // telemetry-exempt: logged; a listener's failure must not fail the config write
       appLog('core:agent-config', 'warn', 'Agent config change listener failed', {
@@ -2395,6 +2403,7 @@ async function updateDurableConfigInner(
   orchestration?: { config: OrchestrationPolicyConfig | undefined },
   onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void,
   identity?: DurableSettingsIdentityPatch,
+  writePrecondition?: AgentConfigWritePrecondition,
 ): Promise<void> {
   // Checked before anything changes, so a bad value never half-applies.
   validateExecutionPolicy(updates);
@@ -2420,8 +2429,9 @@ async function updateDurableConfigInner(
     await currentCreationGit()?.assertCurrent();
     await precondition.prepare();
   }
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
+  const entry = await readAgentsEntry(projectPath);
+  let agents = entry.agents;
+  let agent = entry.agentsById.get(agentId);
   if (!agent) {
     if (precondition || orchestration) throw new Error('Agent not found');
     return;
@@ -2431,6 +2441,13 @@ async function updateDurableConfigInner(
     await currentCreationGit()?.assertCurrent();
   }
   precondition?.check(agent);
+  if (writePrecondition) {
+    if (writePrecondition.prepare) await writePrecondition.prepare();
+    writePrecondition.check();
+    agents = cloneAgents(agents);
+    agent = agents.find(row => row.id === agentId)!;
+    precondition?.check(agent);
+  }
   if (updates.providerTransition !== undefined) {
     const marker = updates.providerTransition;
     if (!beforeCommit || marker.version !== 2 || marker.provider !== 'codex-cli' || marker.agentId !== agentId
@@ -2633,7 +2650,7 @@ async function updateDurableConfigInner(
     else delete agent.orchestration;
   }
   try {
-    await writeCreationMutation(projectPath, agents, agent, importedBefore, false, precondition?.accepted, precondition?.persistence, persistenceBefore, [...writtenFields]);
+    await writeCreationMutation(projectPath, agents, agent, importedBefore, false, precondition?.accepted, precondition?.persistence, persistenceBefore, [...writtenFields], writePrecondition);
     // Guided Save acknowledges durable persistence, not just the debounced cache.
     if (rollbackProvider) await flushAgentConfig(projectPath);
   } catch (err) {
@@ -3006,7 +3023,7 @@ function cloneAgent(agent: DurableAgentConfig): DurableAgentConfig {
 
 async function writeCreationMutation(
   projectPath: string, agents: DurableAgentConfig[], agent: DurableAgentConfig,
-  before: DurableAgentConfig | undefined, deferFlush = false, accepted?: (snapshot: Readonly<DurableAgentConfig>) => void, persistence?: SettingsCommitPrecondition, persistenceBefore?: DurableAgentConfig, writtenFields?: readonly string[],
+  before: DurableAgentConfig | undefined, deferFlush = false, accepted?: (snapshot: Readonly<DurableAgentConfig>) => void, persistence?: SettingsCommitPrecondition, persistenceBefore?: DurableAgentConfig, writtenFields?: readonly string[], writePrecondition?: AgentConfigWritePrecondition,
 ): Promise<void> {
   const attempted = before && cloneAgent(agent);
   // Ordinary eager saves need ownership receipts too. This identity adds no authority;
@@ -3029,7 +3046,7 @@ async function writeCreationMutation(
     currentCreationGit()?.assertFilesystem();
     await writeAgents(projectPath, agents, deferFlush, before || accepted ? acceptedWrite : undefined,
       boundary && boundaryBefore ? { precondition: boundary, before: boundaryBefore, after: cloneAgent(agent) } : undefined,
-      writtenFields ? { agentId: agent.id, fields: writtenFields } : undefined);
+      writtenFields ? { agentId: agent.id, fields: writtenFields } : undefined, writePrecondition);
     if (before) await flushAgentConfig(projectPath);
   } catch (error) {
     if (before && attempted && !(error instanceof AgentConfigBackupGuardError)) {
@@ -3903,9 +3920,13 @@ async function updateDurableInner(
   projectPath: string,
   agentId: string,
   updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null },
+  writePrecondition?: AgentConfigWritePrecondition,
 ): Promise<void> {
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
+  const entry = await readAgentsEntry(projectPath);
+  if (writePrecondition?.prepare) await writePrecondition.prepare();
+  writePrecondition?.check();
+  const agents = writePrecondition ? cloneAgents(entry.agents) : entry.agents;
+  const agent = writePrecondition ? agents.find(row => row.id === agentId) : entry.agentsById.get(agentId);
   if (!agent) return;
   const iconDirectory = path.join(app.getPath('home'), app.isPackaged ? '.clubhouse' : '.clubhouse-dev', 'agent-icons');
   const cleanupIcon = updates.icon !== undefined || updates.emoji !== undefined ? captureIconCleanup(iconDirectory, agentId, [
@@ -3931,7 +3952,7 @@ async function updateDurableInner(
       delete agent.icon;
     }
   }
-  await writeAgents(projectPath, agents, false, undefined, undefined, { agentId, fields: [...Object.keys(updates), ...(updates.emoji ? ['icon'] : [])] });
+  await writeAgents(projectPath, agents, false, undefined, undefined, { agentId, fields: [...Object.keys(updates), ...(updates.emoji ? ['icon'] : [])] }, writePrecondition);
   if (cleanupIcon) { await flushAgentConfig(projectPath); await cleanupIcon(); }
   await auditChanges('agent', 'agent', agentId, auditBefore, pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG), AGENT_IDENTITY_AUDIT_CATALOG);
 }
@@ -5586,13 +5607,13 @@ export async function auditRecovery(
   return result;
 }
 
-export async function updateDurableConfig(projectPath: string, agentId: string, updates: DurableConfigUpdates, beforeCommit?: () => void | Promise<void>, precondition?: ManagedSetupCommitPrecondition, onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void, identity?: DurableSettingsIdentityPatch): Promise<void> {
-  if (!identity && Object.keys(updates).every((key) => key === 'lastSessionId' || key === 'lastSleep')) return updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted);
-  return withAgentActivity(agentId, () => updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted, identity));
+export async function updateDurableConfig(projectPath: string, agentId: string, updates: DurableConfigUpdates, beforeCommit?: () => void | Promise<void>, precondition?: ManagedSetupCommitPrecondition, onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void, identity?: DurableSettingsIdentityPatch, writePrecondition?: AgentConfigWritePrecondition): Promise<void> {
+  if (!identity && Object.keys(updates).every((key) => key === 'lastSessionId' || key === 'lastSleep')) return updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted, undefined, writePrecondition);
+  return withAgentActivity(agentId, () => updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted, identity, writePrecondition));
 }
 
-export async function updateDurable(projectPath: string, agentId: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }): Promise<void> {
-  return withAgentActivity(agentId, () => updateDurableInner(projectPath, agentId, updates));
+export async function updateDurable(projectPath: string, agentId: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }, writePrecondition?: AgentConfigWritePrecondition): Promise<void> {
+  return withAgentActivity(agentId, () => updateDurableInner(projectPath, agentId, updates, writePrecondition));
 }
 
 export async function setOrchestrationConfig(projectPath: string, agentId: string, config: OrchestrationPolicyConfig | undefined, precondition?: ManagedSetupCommitPrecondition, settingsUpdates?: DurableConfigUpdates, identity?: DurableSettingsIdentityPatch): Promise<void> {

@@ -121,6 +121,8 @@ let config: DurableAgentConfig | null = null;
 let chatConfig: DurableAgentConfig | null = null;
 /** Monotonic ordering for watcher-driven refreshes, including those already awaiting reads. */
 let refreshRevision = 0;
+const mirrorWriteOrigin = Symbol('dispatcher-mirror');
+class SupersededDispatcherRefresh extends Error {}
 
 /**
  * The name the user gave it (#3053), cleaned, or the working name: what its
@@ -851,13 +853,20 @@ async function ensureCreated(): Promise<DurableAgentConfig> {
  * Copy what the identity shares from one record onto the other (see
  * dispatcher-identity). Returns the target as it is now.
  */
-async function mirror(from: DurableAgentConfig, to: DurableAgentConfig, toDir: string): Promise<DurableAgentConfig> {
+async function mirror(from: DurableAgentConfig, to: DurableAgentConfig, toDir: string, writePrecondition?: agentConfig.AgentConfigWritePrecondition): Promise<DurableAgentConfig> {
   const updates = mirrorUpdates(from, to, { modelsByHand: modelsChosenByHand() });
   if (isEmptyMirror(updates)) return to;
   try {
-    if (Object.keys(updates.identity).length > 0) await agentConfig.updateDurable(toDir, to.id, updates.identity);
-    if (Object.keys(updates.config).length > 0) await agentConfig.updateDurableConfig(toDir, to.id, updates.config);
+    if (Object.keys(updates.identity).length > 0) {
+      if (writePrecondition) await agentConfig.updateDurable(toDir, to.id, updates.identity, writePrecondition);
+      else await agentConfig.updateDurable(toDir, to.id, updates.identity);
+    }
+    if (Object.keys(updates.config).length > 0) {
+      if (writePrecondition) await agentConfig.updateDurableConfig(toDir, to.id, updates.config, undefined, undefined, undefined, undefined, writePrecondition);
+      else await agentConfig.updateDurableConfig(toDir, to.id, updates.config);
+    }
   } catch (err) {
+    if (err instanceof SupersededDispatcherRefresh) throw err;
     // telemetry-exempt: logged; the two records differ until the next change, and the Dispatcher keeps working
     appLog(NS, 'warn', 'Could not copy a Dispatcher setting between its records', {
       meta: { agentId: to.id, fields: [...Object.keys(updates.identity), ...Object.keys(updates.config)], error: err instanceof Error ? err.message : String(err) },
@@ -1019,9 +1028,19 @@ async function refreshAfterChange(changedDir: string, expectedRevision?: number)
   let chat = await readConfig(chatDir);
   // A newer queued callback will re-read both records and own the mirror direction.
   if (expectedRevision !== undefined && expectedRevision !== refreshRevision) return;
-  if (coordinator && chat && isDispatcherEnabled()) {
-    if (isDispatcherChatPath(changedDir)) coordinator = await mirror(chat, coordinator, getDispatcherPath());
-    else chat = await mirror(coordinator, chat, chatDir);
+  const writePrecondition: agentConfig.AgentConfigWritePrecondition | undefined = expectedRevision === undefined ? undefined : {
+    origin: mirrorWriteOrigin,
+    check: () => { if (expectedRevision !== refreshRevision) throw new SupersededDispatcherRefresh(); },
+  };
+  try {
+    if (coordinator && chat && isDispatcherEnabled()) {
+      if (isDispatcherChatPath(changedDir)) coordinator = await mirror(chat, coordinator, getDispatcherPath(), writePrecondition);
+      else chat = await mirror(coordinator, chat, chatDir, writePrecondition);
+    }
+    writePrecondition?.check();
+  } catch (error) {
+    if (error instanceof SupersededDispatcherRefresh) return;
+    throw error;
   }
   config = coordinator;
   chatConfig = chat;
@@ -1035,8 +1054,10 @@ async function refreshAfterChange(changedDir: string, expectedRevision?: number)
 
 function watchChanges(): void {
   if (stopWatching) return;
-  const unsubscribers = [agentConfig.onAgentConfigChanged((projectPath) => {
+  const unsubscribers = [agentConfig.onAgentConfigChanged((projectPath, origin) => {
     if (!isDispatcherCoordinatorPath(projectPath) && !isDispatcherChatPath(projectPath)) return;
+    // Native mirror acceptance must not supersede the real change that queued it.
+    if (origin === mirrorWriteOrigin) return;
     // A CLI change gets the new provider's instructions file.
     const queuedIn = generation;
     const revision = ++refreshRevision;

@@ -2736,6 +2736,23 @@ describe('saveAgentIcon', () => {
     }
   });
 
+  it.each(['identity', 'settings'] as const)('a late %s acceptance refusal leaves the native cache unchanged', async axis => {
+    const before = structuredClone(await getDurableConfig(PROJECT_PATH, AGENT_ID));
+    const beforeWrites = vi.mocked(fsp.writeFile).mock.calls.length;
+    let checks = 0, notifications = 0;
+    const unsubscribe = onAgentConfigChanged(() => { notifications++; });
+    const guard = { check: () => { if (++checks === 2) throw new Error('fixture superseded'); } };
+    try {
+      const write = axis === 'identity'
+        ? updateDurable(PROJECT_PATH, AGENT_ID, { name: 'Changed identity' }, guard)
+        : updateDurableConfig(PROJECT_PATH, AGENT_ID, { runtimeMode: 'chat' }, undefined, undefined, undefined, undefined, guard);
+      await expect(write).rejects.toThrow('fixture superseded');
+      expect(checks).toBe(2); expect(notifications).toBe(0);
+      expect(await getDurableConfig(PROJECT_PATH, AGENT_ID)).toEqual(before);
+      expect(vi.mocked(fsp.writeFile).mock.calls.slice(beforeWrites).some(call => String(call[0]).includes('agents.json.tmp.'))).toBe(false);
+    } finally { unsubscribe(); }
+  });
+
   it('updates agent icon field in agents.json', async () => {
     const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
 
