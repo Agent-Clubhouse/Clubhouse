@@ -376,3 +376,34 @@ This review lists every component in `SwitchAgentsSettingsView.tsx`.
 
 `agents.ts` and `managed-tools.ts` are pinned. These reviews add no new
 capability.
+
+### Instruction blocks, Skills and MCP servers (`app.managed-blocks`, `app.managed-skills`, `app.managed-mcp`)
+
+All three pages are `PartLibraryView`, one per part kind. Each review lists
+every component in `PartLibraryView.tsx` and the dialogs it renders
+(`PartDialog`, `ManagedMcpEditor`, `InstructionEditor`, `ImpactDialog`,
+`StaleEditDialog`). `PartDialog` holds the fields for every kind, so each
+review classifies them all.
+
+- Search, Source and Show parts used by one agent are page state and aren't
+  saved.
+- The list and row detail are read through `managed:list-parts` and
+  `managed:get-part`. MCP servers show environment variable names, never
+  values.
+- New, Edit, Rename, Fork or Make your copy, and Delete call
+  `managed:create-part`, `managed:update-part`, `managed:fork-part` and
+  `managed:delete-part`. Built-in parts are read-only. Edits and renames carry
+  the revision, name and description they read, and a changed part is refused
+  as stale.
+- An edit that reaches more than one agent or template shows who it reaches,
+  with an optional restart for each running agent. A stale save offers Keep
+  mine, Take theirs or Save mine as a copy.
+- Delete either gives each agent its own copy or removes the part from those
+  agents at their next start. Templates that list it drop it.
+- Remote support is partial or none (#4662). Agents use the existing
+  `list_agent_parts`, `get_agent_part` (`library.read`) and
+  `create_agent_part`, `update_agent_part`, `fork_agent_part`,
+  `delete_agent_part` (`library.write`) tools. Update and delete ask for a
+  confirm token when other agents or templates are reached.
+
+`managed-agents-handlers.ts` is pinned. These reviews add no new capability.
