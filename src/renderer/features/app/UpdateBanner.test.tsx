@@ -67,6 +67,7 @@ Object.defineProperty(globalThis, 'window', {
 function resetStores() {
   useDispatcherStore.setState({ state: null });
   vi.mocked(window.clubhouse.app.getAppUpdateRequest).mockResolvedValue(null);
+  vi.mocked(window.clubhouse.app.getLiveAgentsForUpdate).mockResolvedValue([]);
   vi.mocked(window.clubhouse.app.onAppUpdateRequestChanged).mockReturnValue(vi.fn());
   useUpdateStore.setState({
     status: {
@@ -255,7 +256,7 @@ describe('UpdateBanner', () => {
     expect(useUpdateStore.getState().dismissed).toBe(true);
   });
 
-  it('restart button calls confirmUpdateRestart when no agents running', () => {
+  it('restart button calls confirmUpdateRestart when no agents running', async () => {
     useUpdateStore.setState({
       status: {
         state: 'ready',
@@ -271,7 +272,7 @@ describe('UpdateBanner', () => {
 
     render(<UpdateBanner />);
 
-    fireEvent.click(screen.getByTestId('update-restart-btn'));
+    await act(async () => { fireEvent.click(screen.getByTestId('update-restart-btn')); });
 
     // With no running agents, should call confirmUpdateRestart directly
     expect(vi.mocked(window.clubhouse.app.confirmUpdateRestart)).toHaveBeenCalledWith({ agentNames: {} });
@@ -654,6 +655,16 @@ describe('UpdateBanner card variant (new chrome)', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(screen.getByText('Update agent')).toBeInTheDocument();
     });
+
+    it('opens the gate for a working agent only the main process lists, such as the Dispatcher controller (#4703)', async () => {
+      // The controller never appears in the renderer's agent list.
+      useAgentStore.setState({ agents: {} });
+      vi.mocked(window.clubhouse.app.getLiveAgentsForUpdate).mockResolvedValue([{ ...liveAgent, agentId: 'work', dispatcherRole: 'work' }]);
+      await openGate();
+      expect(window.clubhouse.app.confirmUpdateRestart).not.toHaveBeenCalled();
+      expect(screen.getByText('Dispatcher controller')).toBeInTheDocument();
+      expect(screen.getByTestId('update-gate-restart-btn')).toBeDisabled();
+    });
   });
 
   it('renders the update-ready card with Restart, Download manually and Later', () => {
@@ -678,10 +689,10 @@ describe('UpdateBanner card variant (new chrome)', () => {
     expect(screen.queryByTestId('update-manual-download-btn')).toBeNull();
   });
 
-  it('restarts straight away when no agents are running', () => {
+  it('restarts straight away when no agents are running', async () => {
     ready();
     render(<UpdateBanner variant="card" />);
-    fireEvent.click(screen.getByTestId('update-restart-btn'));
+    await act(async () => { fireEvent.click(screen.getByTestId('update-restart-btn')); });
     expect(window.clubhouse.app.confirmUpdateRestart).toHaveBeenCalled();
   });
 

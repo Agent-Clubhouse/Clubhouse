@@ -782,8 +782,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     return withLocalCausalInput(this.agentId, opts.taskId, content, () => runAgentWork(this.agentId, () => this.deliverMessage(content, opts)));
   }
 
-  hasPendingWork(): boolean {
-    return this.turnId !== undefined || this.draining || this.queued.length > 0 || this.pendingTurns.size > 0;
+  hasPendingWork(options: { heldQueue?: boolean } = {}): boolean {
+    return this.turnId !== undefined || this.draining || (options.heldQueue !== false && this.queued.length > 0) || this.pendingTurns.size > 0;
   }
 
   hasReceivedInput(): boolean {
