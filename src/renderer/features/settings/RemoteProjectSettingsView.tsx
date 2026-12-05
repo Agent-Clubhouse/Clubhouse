@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import {
   REMOTE_PROJECT_ICON_MAX_BYTES,
@@ -124,45 +124,56 @@ function RemoteProjectGeneralView({
   const [orchestrator, setOrchestrator] = useState('');
   const [icon, setIcon] = useState<string | null | undefined>();
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
-  const [submitted, setSubmitted] = useState<{ operation: ProjectManagementOperation; input: Record<string, unknown> } | null>(null);
+  const [pendingCommand, setPendingCommand] = useState<{ operation: ProjectManagementOperation; input: Record<string, unknown> } | null>(null);
+  const [savedComputer, setSavedComputer] = useState<string | null>(null);
+  const epochRef = useRef(0);
+
+  const syncFromProject = (project: RemoteProjectSettings) => {
+    setSettings(project);
+    setName(project.displayName || project.name);
+    setColor(project.color || 'indigo');
+    setOrchestrator(project.orchestrator || '');
+    setIcon(undefined);
+  };
 
   useEffect(() => {
+    const epoch = ++epochRef.current;
     let current = true;
     setResult(null);
-    setSubmitted(null);
+    setPendingCommand(null);
+    setSavedComputer(null);
     setLoaded(false);
     setSettings(null);
+    setIcon(undefined);
     setOperationId(crypto.randomUUID());
     if (!connected) return () => { current = false; };
     setBusy(true);
     window.clubhouse.annexClient.projectManagement(machine, 'settings', { projectId: rawProjectId })
       .then((value) => {
-        if (!current) return;
+        if (!current || epochRef.current !== epoch) return;
         setResult(value);
         setLoaded(value.status === 'completed');
-        setSettings(value.project ?? null);
         setOrchestrators(value.orchestrators ?? []);
         if (value.project) {
-          setName(value.project.displayName || value.project.name);
-          setColor(value.project.color || 'indigo');
-          setOrchestrator(value.project.orchestrator || '');
+          syncFromProject(value.project);
+        } else {
+          setSettings(null);
         }
       })
       .catch(() => {
-        if (current) {
+        if (current && epochRef.current === epoch) {
           setResult({ status: 'indeterminate', computer: hostName, message: `Could not read projects on ${hostName}. Reconnect and try again.` });
         }
       })
-      .finally(() => { if (current) setBusy(false); });
+      .finally(() => { if (current && epochRef.current === epoch) setBusy(false); });
     return () => { current = false; };
   }, [machine, rawProjectId, hostName, connected, refresh]);
 
-  const pending = result?.status === 'needs_approval' || result?.status === 'queued';
-  const completed = result?.status === 'completed' && !!submitted;
+  const pending = pendingCommand !== null;
   const locked = !connected || busy || pending;
 
   const save = async (retry = false) => {
-    const command = retry && submitted ? submitted : {
+    const command = retry && pendingCommand ? pendingCommand : {
       operation: 'update' as ProjectManagementOperation,
       input: {
         operationId,
@@ -173,16 +184,38 @@ function RemoteProjectGeneralView({
         ...(icon !== undefined && icon !== settings?.icon && !(icon === null && !settings?.icon) && { icon }),
       },
     };
-    setSubmitted(command);
+    const epoch = epochRef.current;
+    setSavedComputer(null);
     setBusy(true);
     try {
       const value = await window.clubhouse.annexClient.projectManagement(machine, command.operation, command.input);
+      if (epochRef.current !== epoch) return;
       setResult(value);
-      if (value.status === 'refused') setOperationId(crypto.randomUUID());
+      if (value.status === 'needs_approval' || value.status === 'queued') {
+        setPendingCommand(command);
+        return;
+      }
+      setPendingCommand(null);
+      if (value.status === 'completed') {
+        setSavedComputer(value.computer);
+        setOperationId(crypto.randomUUID());
+        if (value.project) {
+          syncFromProject(value.project);
+        } else {
+          // Readback missing on completion: lock and refresh from host before accepting further edits.
+          setLoaded(false);
+          setSettings(null);
+          setRefresh((v) => v + 1);
+        }
+      } else if (value.status === 'refused') {
+        setOperationId(crypto.randomUUID());
+      }
     } catch {
+      if (epochRef.current !== epoch) return;
+      setPendingCommand(null);
       setResult({ status: 'indeterminate', computer: hostName, message: `No confirmed result from ${hostName}. Refresh its projects before retrying.` });
     } finally {
-      setBusy(false);
+      if (epochRef.current === epoch) setBusy(false);
     }
   };
 
@@ -197,7 +230,7 @@ function RemoteProjectGeneralView({
           <div className="flex-shrink-0 flex items-center gap-1.5">
             <Button kind="ghost" disabled={!connected || busy} onClick={() => setRefresh((v) => v + 1)}>Refresh</Button>
             {loaded && (
-              <Button disabled={locked} onClick={() => void save(pending)}>
+              <Button disabled={pending ? (!connected || busy) : locked} onClick={() => void save(pending)}>
                 {pending ? 'Retry after approval' : 'Save settings'}
               </Button>
             )}
@@ -210,7 +243,7 @@ function RemoteProjectGeneralView({
         {result?.status === 'needs_approval' && (
           <p className={`${settingsHelp} mt-1`}>Waiting for a human answer in Needs you. After approval, retry the same request.</p>
         )}
-        {completed && <p role="status" className={`${settingsHelp} mt-3`}>Saved on {result.computer}.</p>}
+        {savedComputer && <p role="status" className={`${settingsHelp} mt-3`}>Saved on {savedComputer}.</p>}
 
         {settings && (
           <>

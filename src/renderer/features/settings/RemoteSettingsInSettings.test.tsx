@@ -554,7 +554,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       'app.whats-new.version-history',
     ];
     const channels = ['managed:delete-template', 'managed:update-part', 'managed:delete-part'];
-    const surfaces = ['app.annex', 'app.notifications', 'app.plugins', 'app.feedback', 'project.orchestrators', 'project.notifications', 'project.plugins'];
+    const surfaces = ['app.annex', 'app.group-projects', 'app.notifications', 'app.plugins', 'app.feedback', 'project.orchestrators', 'project.notifications', 'project.plugins'];
 
     const allReasons = [
       ...controlIds.map((id) => remoteControlReason(id, 'Mac Mini')),
@@ -568,5 +568,144 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       expect(reason).not.toContain('–');
       expect(reason).not.toMatch(/[A-Za-z]:\s/);
     }
+  });
+
+  it('renders Group Projects as an inventory-backed read-only page remotely with no local create or surviving draft across host switches', async () => {
+    const createSpy = vi.fn(async () => ({ id: 'gp-local', name: 'Draft group' }));
+    window.clubhouse.groupProject = {
+      ...window.clubhouse.groupProject,
+      list: vi.fn(async () => []),
+      create: createSpy,
+      scopeOptions: vi.fn(async () => ({ network: { available: true } })),
+      previewAutoJoin: vi.fn(async () => ({ wouldJoin: [], unreadableProjects: [] })),
+      createHosts: vi.fn(async () => []),
+      onChanged: vi.fn(() => () => {}),
+    } as unknown as typeof window.clubhouse.groupProject;
+
+    useSettingsHostStore.setState({ hostId: null });
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'group-projects' });
+    render(<MainContentView />);
+
+    const newBtn = await screen.findByRole('button', { name: 'New group project' });
+    await waitFor(() => expect(newBtn).toBeEnabled());
+    fireEvent.click(newBtn);
+    const nameInput = await screen.findByLabelText('New group project name');
+    fireEvent.change(nameInput, { target: { value: 'Draft group' } });
+    expect((nameInput as HTMLInputElement).value).toBe('Draft group');
+
+    // Switch to remote Mac Mini: must show read-only inventory page, never mount local create form.
+    fireEvent.change(screen.getByTestId('settings-computer-select'), { target: { value: 'mini' } });
+    expect(await screen.findByTestId('remote-group-projects-settings')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Mini');
+    expect(screen.getByText(/Change group projects settings directly on Mac Mini/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New group project' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('New group project name')).not.toBeInTheDocument();
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // Switch back to this computer: the earlier draft must not survive the host switch.
+    fireEvent.change(screen.getByTestId('settings-computer-select'), { target: { value: '' } });
+    await screen.findByRole('button', { name: 'New group project' });
+    expect(screen.queryByLabelText('New group project name')).not.toBeInTheDocument();
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('updates the remote project baseline after saves so A->B->A sends displayName and a second edit sends no stale fields', async () => {
+    const projectId = namespacedProjectId('mini', 'proj-1');
+    let currentProject = { id: 'proj-1', name: 'Alpha', displayName: 'Alpha', path: '/mini/alpha', color: 'indigo', orchestrator: '' };
+    const projectManagement = vi.fn(async (_machine: string, op: string, input: Record<string, unknown>) => {
+      if (op === 'settings') {
+        return { status: 'completed' as const, computer: 'Mac Mini', project: { ...currentProject }, orchestrators: [{ id: 'claude-code', name: 'Claude Code' }] };
+      }
+      if (op === 'defaults') {
+        return { status: 'completed' as const, computer: 'Mac Mini', defaults: { agentDefaults: {}, wrapper: null, catalog: [], defaultMcps: [], catalogSnapshot: null } };
+      }
+      if (op === 'update') {
+        currentProject = {
+          ...currentProject,
+          ...(typeof input.displayName === 'string' && { displayName: input.displayName }),
+          ...(typeof input.color === 'string' && { color: input.color }),
+          ...(input.orchestrator !== undefined && { orchestrator: input.orchestrator === null ? '' : String(input.orchestrator) }),
+        };
+        return { status: 'completed' as const, computer: 'Mac Mini', project: { ...currentProject }, message: 'Project settings saved.' };
+      }
+      return { status: 'completed' as const, computer: 'Mac Mini' };
+    });
+    window.clubhouse.annexClient.projectManagement = projectManagement as typeof window.clubhouse.annexClient.projectManagement;
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: projectId, settingsSubPage: 'project' });
+    render(<MainContentView />);
+
+    const nameInput = await screen.findByLabelText('Project name');
+    expect((nameInput as HTMLInputElement).value).toBe('Alpha');
+
+    // Save 1: A -> B
+    fireEvent.change(nameInput, { target: { value: 'Beta' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await screen.findByText('Saved on Mac Mini.');
+
+    // Save 2: B -> A must include displayName: 'Alpha' with a fresh operationId.
+    fireEvent.change(nameInput, { target: { value: 'Alpha' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(projectManagement.mock.calls.filter(([, op]) => op === 'update')).toHaveLength(2));
+
+    // Save 3: change only color -> must NOT resend displayName, and uses a fresh operationId.
+    fireEvent.click(screen.getByRole('button', { name: 'Rose' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(projectManagement.mock.calls.filter(([, op]) => op === 'update')).toHaveLength(3));
+
+    const updates = projectManagement.mock.calls.filter(([, op]) => op === 'update').map(([, , input]) => input as Record<string, unknown>);
+    expect(updates[0]).toMatchObject({ projectId: 'proj-1', displayName: 'Beta' });
+    expect(updates[1]).toMatchObject({ projectId: 'proj-1', displayName: 'Alpha' });
+    expect(updates[1].operationId).not.toBe(updates[0].operationId);
+    expect(updates[2]).toMatchObject({ projectId: 'proj-1', color: 'rose' });
+    expect('displayName' in updates[2]).toBe(false);
+    expect(updates[2].operationId).not.toBe(updates[1].operationId);
+  });
+
+  it('keeps remote project fields locked after needs_approval while allowing explicit retry of the exact captured command', async () => {
+    const projectId = namespacedProjectId('mini', 'proj-1');
+    const baseProject = { id: 'proj-1', name: 'Alpha', displayName: 'Alpha', path: '/mini/alpha', color: 'indigo', orchestrator: '' };
+    let updateAttempt = 0;
+    const projectManagement = vi.fn(async (_machine: string, op: string, input: Record<string, unknown>) => {
+      if (op === 'settings') {
+        return { status: 'completed' as const, computer: 'Mac Mini', project: baseProject, orchestrators: [{ id: 'claude-code', name: 'Claude Code' }] };
+      }
+      if (op === 'defaults') {
+        return { status: 'completed' as const, computer: 'Mac Mini', defaults: { agentDefaults: {}, wrapper: null, catalog: [], defaultMcps: [], catalogSnapshot: null } };
+      }
+      if (op === 'update') {
+        updateAttempt += 1;
+        if (updateAttempt === 1) {
+          return { status: 'needs_approval' as const, computer: 'Mac Mini', requestId: 'req-1', message: 'Review in Needs you on Mac Mini.' };
+        }
+        return { status: 'completed' as const, computer: 'Mac Mini', project: { ...baseProject, displayName: String(input.displayName ?? 'Beta') }, message: 'Project settings saved.' };
+      }
+      return { status: 'completed' as const, computer: 'Mac Mini' };
+    });
+    window.clubhouse.annexClient.projectManagement = projectManagement as typeof window.clubhouse.annexClient.projectManagement;
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: projectId, settingsSubPage: 'project' });
+    render(<MainContentView />);
+
+    const nameInput = await screen.findByLabelText('Project name');
+    fireEvent.change(nameInput, { target: { value: 'Beta' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    const retryBtn = await screen.findByRole('button', { name: 'Retry after approval' });
+    expect(retryBtn).toBeEnabled();
+    expect(nameInput).toBeDisabled();
+    expect(screen.getByLabelText('Project CLI')).toBeDisabled();
+    expect(vi.mocked(remoteCommand).mock.calls.some(([, cmd]) => cmd.type === 'grant.answer')).toBe(false);
+
+    fireEvent.click(retryBtn);
+    await screen.findByText('Saved on Mac Mini.');
+
+    const updates = projectManagement.mock.calls.filter(([, op]) => op === 'update').map(([, , input]) => input as Record<string, unknown>);
+    expect(updates).toHaveLength(2);
+    expect(updates[1]).toEqual(updates[0]);
+    expect(updates[1]).toMatchObject({ projectId: 'proj-1', displayName: 'Beta', operationId: expect.any(String) });
+    expect(nameInput).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled();
+    expect(vi.mocked(remoteCommand).mock.calls.some(([, cmd]) => cmd.type === 'grant.answer')).toBe(false);
   });
 });

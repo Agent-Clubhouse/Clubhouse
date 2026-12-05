@@ -121,7 +121,18 @@ function RemoteSettingsContent({
     );
   }
   if (settingsSubPage === 'usage') return <RemoteUsageSettingsView key={key} {...props} />;
-  if (settingsSubPage === 'group-projects') return <GroupProjectsSettingsView />;
+  if (settingsSubPage === 'group-projects') {
+    return (
+      <RemoteReadOnlySettingsPage
+        key={`${key}:group-projects`}
+        title="Group Projects"
+        description="Manage Group Projects and their members."
+        fieldLabel="Group Projects"
+        reason={remoteSurfaceReason('app.group-projects', props.hostName)}
+        testId="remote-group-projects-settings"
+      />
+    );
+  }
   if (settingsSubPage === 'editor') return <RemoteEditorSettingsView key={key} {...props} />;
   if (settingsSubPage === 'keyboard-shortcuts') return <RemoteKeyboardShortcutsSettingsView key={key} {...props} />;
   if (settingsSubPage === 'notifications') return <RemoteNotificationsSettingsView key={key} {...props} />;

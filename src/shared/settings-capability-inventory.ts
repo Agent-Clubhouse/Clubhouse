@@ -274,7 +274,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/RemoteHostAvailabilityPanel.tsx","sha256":"073154deb1f24dcbe6cdbe31c1e66fc7ea43c9fb03b7189756e5a5afdb576719"},
     {"file":"src/renderer/features/settings/RemotePairingRecoveryPanel.tsx","sha256":"2b773d3ff7c1d937228f5a586a1cd71dd0afbde30fb948a75611532ddd0d58ff"},
     {"file":"src/renderer/features/settings/RemotePluginMarketplaceDialog.tsx","sha256":"1b3bd87d4cfa42a9e014b1512f16f806912a0440921c2e249c2aa29940b341af"},
-    {"file":"src/renderer/features/settings/RemoteProjectSettingsView.tsx","sha256":"2a514416a4892ad5407e079fb23bc9ba7fc50e9bb762a15da553571c93253609"},
+    {"file":"src/renderer/features/settings/RemoteProjectSettingsView.tsx","sha256":"0d7922592468584ea9ed9566ca330bd312d953d6431bf17a281e8c5bfc2c35a2"},
     {"file":"src/renderer/features/settings/RemoteSettingsPages.tsx","sha256":"98065d386ac65f7a96a1c1f6b485f0f1679b4642ae20b745daef5b460bd02bf1"},
     {"file":"src/renderer/features/settings/RemoteSmartRoutingSettingsView.tsx","sha256":"0074245d110ac699bd320971a37fef1bc6629b2e2404c78b7892d7275524d10f"},
     {"file":"src/renderer/features/settings/RemoteSoundPackImport.tsx","sha256":"a600ab9366ead613f3f885b7ee18f1a69d87872b1eebfb75f7cc940fa45711b7"},
