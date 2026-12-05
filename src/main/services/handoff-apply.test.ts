@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'crypto';
 import { afterAll, afterEach, beforeEach as rawBeforeEach, expect, it as rawIt, vi } from 'vitest';
 import { CheckpointFixtureLifetime } from '../../../test/checkpoint-fixture-lifetime';
 import { ownedRegistration } from '../../../test/dispatcher-work-owner';
+import { copyGitFixture } from '../../../test/git-fixture';
 import { HANDOFF_TRANSFER_DEFAULTS, canonicalHandoffManifest } from '../../shared/handoff-manifest';
 import { prepareHandoffTransfer } from './handoff-transfer-preparation';
 import { receiveHandoffCommit } from './handoff-git-receive';
@@ -27,12 +28,14 @@ const it = ownedRegistration(rawIt, 1, (promise) => { owner().observeRaw(promise
 const beforeEach = ownedRegistration(rawBeforeEach, 0, (promise) => { owner().observeRaw(promise); });
 const exec = promisify(execFile);
 let root: string; let sender: string; let receiver: string; let staging: string;
-const git = (cwd: string, ...args: string[]) => exec('git', args, { cwd });
-const commit = async (cwd: string, title: string) => { await git(cwd, 'add', '-A'); await git(cwd, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'commit', '-qm', title); };
+const git = (cwd: string, ...args: string[]) => exec('git', args, { cwd, env: { ...process.env, GIT_ATTR_NOSYSTEM: '1' } });
 async function initialize(repo: string, title: string) {
-  fs.mkdirSync(repo); await git(repo, 'init', '-b', 'main'); await git(repo, 'config', 'user.name', 'Fixture'); await git(repo, 'config', 'user.email', 'test@example.invalid');
-  fs.writeFileSync(path.join(repo, 'public.txt'), title); fs.writeFileSync(path.join(repo, 'removed.txt'), 'remove on receiver'); fs.writeFileSync(path.join(repo, '.gitignore'), 'fixtures/\n.clubhouse/\n'); await commit(repo, title);
-  await git(repo, 'config', 'remote.origin.url', 'https://example.invalid/project.git');
+  // Keep first preparation and every private copy inside the existing owned
+  // beforeEach. These fixtures start committed; no unborn control uses a seed.
+  await copyGitFixture(repo, {
+    files: { 'public.txt': title, 'removed.txt': 'remove on receiver', '.gitignore': 'fixtures/\n.clubhouse/\n' },
+    message: title, origin: 'https://example.invalid/project.git',
+  });
 }
 beforeEach(async () => {
   lifetime.current?.assertRetired(); lifetime.current = new CheckpointFixtureLifetime();
