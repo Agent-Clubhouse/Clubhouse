@@ -73,6 +73,8 @@ describe('resolveBehaviorModels: the level per provider', () => {
         standard: { chat: 'claude-sonnet-5.5', work: 'claude-sonnet-5.5' },
         thorough: { chat: 'claude-sonnet-5.5', work: 'claude-opus-5.5' },
       },
+      // Shared mappings do not grant Dispatcher eligibility; canRunDispatcher still excludes this provider.
+      'antigravity-cli': { light: { chat: 'default', work: 'default' }, standard: { chat: 'default', work: 'default' }, thorough: { chat: 'default', work: 'default' } },
     };
     expect(Object.keys(expected).sort()).toEqual([...PRESET_PROVIDERS].sort());
     for (const provider of PRESET_PROVIDERS) {

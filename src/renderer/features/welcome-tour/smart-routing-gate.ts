@@ -7,10 +7,10 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
  *
  * It shows when two or more of the CLIs Smart routing can choose are ready,
  * and at least one of them is a CLI whose plan Clubhouse can read (Claude Code
- * or Codex). Without one of those, Smart routing has nothing to balance on.
+ * Codex or Antigravity). Without one of those, Smart routing has nothing to balance on.
  * So Claude Code with Copilot gets the scene, and Copilot alone doesn't.
- * Antigravity isn't a choice while it's opt-in with no presets, so it never
- * counts. With one CLI, Smart routing stays a card in Also new.
+ * With one CLI, Smart routing stays a card in Also new. Antigravity's runtime
+ * eligibility still requires readable weekly usage; this introduction makes no quota probe.
  *
  * Clubhouse has no sign-in check of its own, and the tour must not make one:
  * no undocumented quota reads, no scraping /usage, no prompt. So "ready" is
