@@ -5,7 +5,7 @@ import { Modal } from '../../components/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { openDispatcher } from '../dispatcher/dispatcherNav';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
-import { useUIStore } from '../../stores/uiStore';
+import { useDisplayedHost } from '../../chrome/useDisplayedHost';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { namespacedProjectId } from '../../stores/remoteProjectStore';
 import type { ProjectManagementResult } from '../../../shared/remote-project-management';
@@ -14,7 +14,7 @@ import { rendererLog } from '../../plugins/renderer-logger';
 const ACTIVE = new Set(['reserved', 'initializing', 'fetching', 'checking_out', 'cloned', 'registering']);
 
 export function RepositoryImports() {
-  const machine = useUIStore(s => s.activeHostId);
+  const machine = useDisplayedHost();
   const currentMachine = useRef(machine);
   currentMachine.current = machine;
   const computer = useAnnexClientStore(s => s.satellites.find(host => host.id === machine)?.alias) ?? machine;
