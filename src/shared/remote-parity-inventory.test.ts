@@ -292,3 +292,24 @@ it('backs all 6 #4667 legacy-defaults channels with registered routes and teleme
     .map(([id]) => id);
   expect(remainingLegacy).toEqual([]);
 });
+
+it('backs the #4664 read-only connection inventory and canvas navigation channels with registered routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.MCP_BINDING.GET_BINDINGS, 'GET', '/api/v1/connections/bindings', 'GET /api/v1/connections/bindings'],
+    [IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, 'GET', '/api/v1/connections/tool-connections', 'GET /api/v1/connections/tool-connections'],
+    [IPC.MCP_BINDING.GET_DISPATCHER_LINKS, 'GET', '/api/v1/connections/dispatcher-links', 'GET /api/v1/connections/dispatcher-links'],
+    [IPC.MCP_BINDING.GET_CONNECTION_SOURCES, 'GET', '/api/v1/connections/sources', 'GET /api/v1/connections/sources'],
+    [IPC.MCP_BINDING.LIST_CARD_TARGETS, 'GET', '/api/v1/connections/card-targets', 'GET /api/v1/connections/card-targets'],
+    [IPC.CANVAS_CMD.GET_TARGET_CANVASES, 'GET', '/api/v1/connections/canvas-targets', 'GET /api/v1/connections/canvas-targets'],
+    [IPC.CANVAS_CMD.READ_FOR_NAVIGATION, 'GET', '/api/v1/connections/canvas-navigation', 'GET /api/v1/connections/canvas-navigation'],
+    [IPC.CANVAS_CMD.RESOLVE_AGENT_TARGET, 'GET', '/api/v1/connections/agent-target', 'GET /api/v1/connections/agent-target'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingCanvas = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('canvas-cmd:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingCanvas).toEqual([]);
+});

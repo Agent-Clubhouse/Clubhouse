@@ -124,6 +124,26 @@ import {
   previewRemoteLegacyDefaultsCopyNew,
   previewRemoteLegacyDefaultsImport,
 } from './annex-legacy-defaults-client';
+import {
+  CONNECTIONS_PARITY_LIMITS,
+  isNavigableCanvasTargetKind,
+  isValidConnectionId,
+  isValidSafeProjectId,
+  remoteAgentTargetPath,
+  remoteBindingsPath,
+  remoteCanvasNavigationPath,
+  remoteCanvasTargetsPath,
+  remoteCardTargetsPath,
+  remoteConnectionSourcesPath,
+  remoteDispatcherLinksPath,
+  remoteToolConnectionsPath,
+} from '../../shared/remote-connections-parity';
+import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
+import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
+import type { ConnectionPickerDirectory } from '../../shared/connection-picker';
+import type { AgentConnectionSources } from '../../shared/connection-sources';
+import type { DispatcherLink } from '../../shared/types';
+import type { McpBinding } from './clubhouse-mcp';
 import type { PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
 import type { PluginManagedPartsUpdate } from './plugin-parts';
 import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
@@ -4030,6 +4050,86 @@ export const remoteLegacyDefaults = {
       ? previewRemoteLegacyDefaultsCopyNew(requestSatelliteRaw, machine, projectId, name)
       : previewRemoteLegacyDefaultsCopyNew(requestSatelliteRaw, machine, projectId, name, orchestrator)
   ),
+};
+
+async function requestRemoteConnectionGet<T>(machine: string, urlPath: string, label: string): Promise<T> {
+  if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
+  const maxResponseBytes = CONNECTIONS_PARITY_LIMITS.maxResponseBytes + 1024;
+  const response = await requestSatelliteRaw(machine, {
+    method: 'GET',
+    path: urlPath,
+    timeoutMs: 15_000,
+    maxResponseBytes,
+  });
+  if (response.status !== 200 || response.body.byteLength > maxResponseBytes) {
+    if (response.status === 409 && response.body.byteLength <= maxResponseBytes) {
+      try {
+        const parsed = JSON.parse(response.body.toString('utf8')) as { message?: unknown } | null;
+        if (typeof parsed?.message === 'string' && parsed.message.length > 0 && parsed.message.length <= 500) {
+          throw new Error(parsed.message);
+        }
+      } catch (err) {
+        // telemetry-exempt: non-JSON refusal body falls back to bounded HTTP status error.
+        if (err instanceof Error && !err.message.includes('JSON')) throw err;
+      }
+    }
+    throw new Error(`The other computer refused reading ${label} (HTTP ${response.status})`);
+  }
+  try {
+    return JSON.parse(response.body.toString('utf8')) as T;
+  } catch {
+    throw new Error(`Invalid ${label} response from the other computer`);
+  }
+}
+
+/** Connection inventory and canvas navigation remote operations over Annex (#4664). */
+export const remoteConnections = {
+  getBindings: async (machine: string): Promise<McpBinding[]> => {
+    const res = await requestRemoteConnectionGet<{ bindings?: unknown }>(machine, remoteBindingsPath(), 'bindings');
+    if (!res || !Array.isArray(res.bindings)) throw new Error('Invalid bindings response from the other computer');
+    return res.bindings as McpBinding[];
+  },
+  getToolConnections: async (machine: string): Promise<Array<{ agentId: string; targetId: string }>> => {
+    const res = await requestRemoteConnectionGet<{ pairs?: unknown }>(machine, remoteToolConnectionsPath(), 'tool connections');
+    if (!res || !Array.isArray(res.pairs)) throw new Error('Invalid tool connections response from the other computer');
+    return res.pairs as Array<{ agentId: string; targetId: string }>;
+  },
+  getDispatcherLinks: async (machine: string): Promise<DispatcherLink[]> => {
+    const res = await requestRemoteConnectionGet<{ links?: unknown }>(machine, remoteDispatcherLinksPath(), 'Dispatcher links');
+    if (!res || !Array.isArray(res.links)) throw new Error('Invalid Dispatcher links response from the other computer');
+    return res.links as DispatcherLink[];
+  },
+  getConnectionSources: async (machine: string, agentId: string): Promise<AgentConnectionSources> => {
+    if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
+    return requestRemoteConnectionGet<AgentConnectionSources>(machine, remoteConnectionSourcesPath(agentId), 'connection sources');
+  },
+  listCardTargets: async (machine: string, agentId: string): Promise<ConnectionPickerDirectory> => {
+    if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
+    return requestRemoteConnectionGet<ConnectionPickerDirectory>(machine, remoteCardTargetsPath(agentId), 'connection targets');
+  },
+  getTargetCanvases: async (machine: string, kind: NavigableCanvasTargetKind, targetId: string): Promise<GroupProjectNavigationIndex> => {
+    if (!isNavigableCanvasTargetKind(kind)) throw new Error('Unsupported Canvas target kind.');
+    if (!isValidConnectionId(targetId)) throw new Error('Invalid target id');
+    return requestRemoteConnectionGet<GroupProjectNavigationIndex>(machine, remoteCanvasTargetsPath(kind, targetId), 'target canvases');
+  },
+  readForNavigation: async (
+    machine: string,
+    kind: NavigableCanvasTargetKind,
+    targetId: string,
+    projectId?: string,
+  ): Promise<CanvasNavigationSnapshot> => {
+    if (!isNavigableCanvasTargetKind(kind)) throw new Error('Unsupported Canvas target kind.');
+    if (!isValidConnectionId(targetId)) throw new Error('Invalid target id');
+    if (projectId !== undefined && !isValidSafeProjectId(projectId)) throw new Error('Invalid project id');
+    const urlPath = projectId === undefined
+      ? remoteCanvasNavigationPath(kind, targetId)
+      : remoteCanvasNavigationPath(kind, targetId, projectId);
+    return requestRemoteConnectionGet<CanvasNavigationSnapshot>(machine, urlPath, 'canvas navigation');
+  },
+  resolveAgentTarget: async (machine: string, agentId: string): Promise<AgentNavigationTarget> => {
+    if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
+    return requestRemoteConnectionGet<AgentNavigationTarget>(machine, remoteAgentTargetPath(agentId), 'agent target');
+  },
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {

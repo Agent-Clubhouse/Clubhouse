@@ -1,0 +1,142 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createAnnexConnectionsParityHost,
+  type AnnexConnectionsParityDeps,
+} from './annex-connections-parity';
+
+function makeDeps(overrides: Partial<AnnexConnectionsParityDeps> = {}): AnnexConnectionsParityDeps {
+  return {
+    getAllBindings: vi.fn(() => [
+      { agentId: 'a1', targetId: 'a2', targetKind: 'agent' as const, label: 'Agent 2' },
+    ]),
+    listToolConnections: vi.fn(() => [{ agentId: 'a1', targetId: 'a2' }]),
+    listDispatcherLinks: vi.fn(async () => [
+      { agentId: 'a1', targetId: 'a2', agentName: 'A1', targetName: 'A2', status: 'active' as const },
+    ]),
+    listConnectionSources: vi.fn(async () => ({
+      pairs: [{ agentId: 'a1', targetId: 'a2@peer', bound: true, sources: [{ kind: 'card_link' as const, sourceId: 'connections-card' }] }],
+      unreadable: [],
+    })),
+    listConnectionPickerTargets: vi.fn(async () => ({
+      targets: [{ id: 'gp-1', name: 'Group One', kind: 'group-project' as const }],
+      machines: [{ id: 'aa:bb', name: 'Peer', network: true }],
+    })),
+    resolveTargetCanvasIndex: vi.fn(async () => ({
+      stores: [{ scope: 'app' as const, hits: [{ canvasId: 'c1', name: 'Home', viewId: 'v1', nodeName: 'Group One' }] }],
+      groupProjects: [],
+    })),
+    readTargetCanvasForNavigation: vi.fn(async () => ({
+      canvases: [{ id: 'c1', name: 'Home', views: [] }],
+      wires: [],
+      zoneWires: [],
+      groupProjects: [],
+    })),
+    resolveAgentNavigationTarget: vi.fn(async () => ({
+      project: { id: 'p1', name: 'Proj', path: '/proj' },
+      config: {
+        id: 'a1',
+        name: 'A1',
+        color: 'indigo',
+        orchestrator: 'claude-code',
+        mcpConfigs: { gh: { '--token': 'ghp_1234567890abcdefghij123456', '--mode': 'safe' } },
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    })),
+    ...overrides,
+  };
+}
+
+describe('annex-connections-parity host read handlers (#4664)', () => {
+  it('delegates all 8 read handlers and redacts agent target secrets', async () => {
+    const deps = makeDeps();
+    const host = createAnnexConnectionsParityHost(deps);
+
+    expect(await host.readBindings(() => true)).toEqual({
+      status: 200,
+      body: { bindings: [{ agentId: 'a1', targetId: 'a2', targetKind: 'agent', label: 'Agent 2' }] },
+    });
+    expect(await host.readToolConnections(() => true)).toEqual({
+      status: 200,
+      body: { pairs: [{ agentId: 'a1', targetId: 'a2' }] },
+    });
+    expect(await host.readDispatcherLinks(() => true)).toEqual({
+      status: 200,
+      body: { links: [{ agentId: 'a1', targetId: 'a2', agentName: 'A1', targetName: 'A2', status: 'active' }] },
+    });
+    expect((await host.readConnectionSources('a1', () => true)).status).toBe(200);
+    expect((await host.readCardTargets('a1', () => true)).status).toBe(200);
+    expect((await host.readTargetCanvases('group-project', 'gp-1', () => true)).status).toBe(200);
+
+    const navNoProject = await host.readCanvasNavigation('browser', 'v1', undefined, () => true);
+    expect(navNoProject.status).toBe(200);
+    expect(deps.readTargetCanvasForNavigation).toHaveBeenCalledWith('browser', 'v1');
+
+    const navWithProject = await host.readCanvasNavigation('browser', 'v1', 'p1', () => true);
+    expect(navWithProject.status).toBe(200);
+    expect(deps.readTargetCanvasForNavigation).toHaveBeenLastCalledWith('browser', 'v1', 'p1');
+
+    const agentRes = await host.readAgentTarget('a1', () => true);
+    expect(agentRes.status).toBe(200);
+    expect(JSON.stringify(agentRes.body)).not.toContain('ghp_1234567890abcdefghij123456');
+    expect(JSON.stringify(agentRes.body)).toContain('safe');
+  });
+
+  it('rejects invalid ids, kinds, and path traversal project ids', async () => {
+    const deps = makeDeps();
+    const host = createAnnexConnectionsParityHost(deps);
+
+    expect(await host.readConnectionSources('', () => true)).toEqual({ status: 400, body: { error: 'invalid_agent_id' } });
+    expect(await host.readCardTargets('bad\nid', () => true)).toEqual({ status: 400, body: { error: 'invalid_agent_id' } });
+    expect(await host.readTargetCanvases('plugin', 't1', () => true)).toEqual({ status: 400, body: { error: 'invalid_target_kind' } });
+    expect(await host.readTargetCanvases('terminal', '', () => true)).toEqual({ status: 400, body: { error: 'invalid_target_id' } });
+    expect(await host.readCanvasNavigation('browser', 'v1', '../escape', () => true)).toEqual({ status: 400, body: { error: 'invalid_project_id' } });
+    expect(await host.readAgentTarget('x'.repeat(201), () => true)).toEqual({ status: 400, body: { error: 'invalid_agent_id' } });
+  });
+
+  it('returns 403 immediately and mid-request when authorization is revoked', async () => {
+    let ok = true;
+    const deps = makeDeps({
+      listDispatcherLinks: vi.fn(async () => { ok = false; return []; }),
+      listConnectionSources: vi.fn(async () => { ok = false; return { pairs: [], unreadable: [] }; }),
+      listConnectionPickerTargets: vi.fn(async () => { ok = false; return { targets: [], machines: [] }; }),
+      resolveTargetCanvasIndex: vi.fn(async () => { ok = false; return { stores: [] }; }),
+      readTargetCanvasForNavigation: vi.fn(async () => { ok = false; return { canvases: [], wires: [], zoneWires: [] }; }),
+      resolveAgentNavigationTarget: vi.fn(async () => { ok = false; return { error: 'missing' }; }),
+    });
+    const host = createAnnexConnectionsParityHost(deps);
+
+    expect(await host.readBindings(() => false)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.getAllBindings).not.toHaveBeenCalled();
+
+    ok = true;
+    expect(await host.readDispatcherLinks(() => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    ok = true;
+    expect(await host.readConnectionSources('a1', () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    ok = true;
+    expect(await host.readCardTargets('a1', () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    ok = true;
+    expect(await host.readTargetCanvases('browser', 'v1', () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    ok = true;
+    expect(await host.readCanvasNavigation('browser', 'v1', undefined, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    ok = true;
+    expect(await host.readAgentTarget('a1', () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+  });
+
+  it('maps strict store and canvas navigation failures to 409 without leaking secrets', async () => {
+    const deps = makeDeps({
+      listDispatcherLinks: vi.fn(async () => { throw new Error('Corrupt store token=sk-secret1234567890123456'); }),
+      readTargetCanvasForNavigation: vi.fn(async () => { throw new Error('The saved Canvas is missing or unreadable.'); }),
+    });
+    const host = createAnnexConnectionsParityHost(deps);
+
+    const linksRes = await host.readDispatcherLinks(() => true);
+    expect(linksRes.status).toBe(409);
+    expect(JSON.stringify(linksRes.body)).not.toContain('sk-secret1234567890123456');
+
+    const navRes = await host.readCanvasNavigation('group-project', 'gp-1', undefined, () => true);
+    expect(navRes).toEqual({
+      status: 409,
+      body: { error: 'canvas_navigation_unavailable', message: 'The saved Canvas is missing or unreadable.' },
+    });
+  });
+});

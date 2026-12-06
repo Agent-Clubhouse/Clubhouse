@@ -449,6 +449,7 @@ vi.mock('./annex-event-bus', () => ({
 vi.mock('./group-project-registry', () => ({
   groupProjectRegistry: {
     list: vi.fn().mockResolvedValue([]),
+    peek: vi.fn().mockResolvedValue([]),
     get: vi.fn().mockResolvedValue(null),
     update: vi.fn().mockResolvedValue(null),
     onChange: vi.fn().mockReturnValue(() => {}),
@@ -506,7 +507,8 @@ vi.mock('./plugin-manifest-registry', () => ({
 }));
 
 // Mock plugin-storage
-vi.mock('./plugin-storage', () => ({
+vi.mock('./plugin-storage', async (original) => ({
+  ...await original<typeof import('./plugin-storage')>(),
   readKey: vi.fn().mockResolvedValue(null),
   writeKey: vi.fn().mockResolvedValue(undefined),
 }));
@@ -15873,6 +15875,139 @@ describe('annex-server', () => {
         const savedAfter = JSON.parse(await fs.promises.readFile(path.join(root, '.clubhouse', 'settings.json'), 'utf8'));
         expect(savedAfter.agentDefaults.buildCommand).toBe('npm run build');
         expect(savedAfter.agentDefaults.instructions).toContain('Project legacy rule');
+      } finally {
+        await fs.promises.rm(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('remote connections read parity routes (#4664)', () => {
+    it('serves all 8 connection inventory and canvas navigation read routes with pairing, controller-role, validation, and secret redaction', async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-conn-reads-'));
+      try {
+        const kvDir = path.join(root, '.clubhouse', 'plugin-data-local', 'canvas', 'kv');
+        await fs.promises.mkdir(kvDir, { recursive: true });
+        await fs.promises.writeFile(
+          path.join(kvDir, 'canvas-instances.json'),
+          JSON.stringify([{
+            id: 'c1',
+            name: 'Board One',
+            views: [{ id: 'v1', type: 'plugin', pluginWidgetType: 'plugin:browser:webview', metadata: {} }],
+          }]),
+          'utf8',
+        );
+        await fs.promises.writeFile(path.join(kvDir, 'canvas-wires.json'), JSON.stringify([]), 'utf8');
+        await fs.promises.writeFile(path.join(kvDir, 'canvas-zone-wires.json'), JSON.stringify([]), 'utf8');
+
+        const agent = {
+          id: 'agent-nav',
+          name: 'Nav Agent',
+          color: 'indigo',
+          orchestrator: 'claude-code',
+          mcpConfigs: { gh: { '--token': 'ghp_1234567890abcdefghij123456', '--mode': 'safe' } },
+          createdAt: '2026-01-01T00:00:00.000Z',
+        };
+        vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-nav', name: 'Nav Proj', path: root }] as never);
+        vi.spyOn(projectStore, 'peekProjectsChecked').mockResolvedValue({
+          readable: true,
+          projects: [{ id: 'proj-nav', name: 'Nav Proj', path: root }] as never,
+        });
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([agent] as never);
+        vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockResolvedValue({ readable: true, agents: [agent] as never });
+        const { groupProjectRegistry } = await import('./group-project-registry');
+        vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+        vi.mocked(groupProjectRegistry.peek).mockResolvedValue([]);
+        vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([
+          { agentId: 'agent-nav', targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+        ] as never);
+
+        const { port } = await startAndPair();
+
+        const routes: string[] = [
+          '/api/v1/connections/bindings',
+          '/api/v1/connections/tool-connections',
+          '/api/v1/connections/dispatcher-links',
+          '/api/v1/connections/sources?agentId=agent-nav',
+          '/api/v1/connections/card-targets?agentId=agent-nav',
+          '/api/v1/connections/canvas-targets?kind=browser&targetId=v1',
+          '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=proj-nav',
+          '/api/v1/connections/agent-target?agentId=agent-nav',
+        ];
+
+        for (const route of routes) {
+          asUnpaired();
+          expect((await request(port, 'GET', route)).status, `unpaired GET ${route}`).toBe(401);
+        }
+
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const route of routes) {
+          expect((await request(port, 'GET', route)).status, `satellite GET ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        expect((await request(port, 'GET', '/api/v1/connections/bindings?extra=1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/sources')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/canvas-targets?kind=plugin&targetId=v1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=..%2Fbad')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/agent-target')).status).toBe(400);
+
+        const bindingsRes = await request(port, 'GET', '/api/v1/connections/bindings');
+        expect(bindingsRes.status).toBe(200);
+        expect(JSON.parse(bindingsRes.body)).toEqual({
+          bindings: [{ agentId: 'agent-nav', targetId: 'v1', targetKind: 'browser', label: 'Browser' }],
+        });
+
+        const toolConnRes = await request(port, 'GET', '/api/v1/connections/tool-connections');
+        expect(toolConnRes.status).toBe(200);
+        expect(JSON.parse(toolConnRes.body)).toMatchObject({ pairs: expect.any(Array) });
+
+        const dispLinksRes = await request(port, 'GET', '/api/v1/connections/dispatcher-links');
+        expect(dispLinksRes.status).toBe(200);
+        expect(JSON.parse(dispLinksRes.body)).toMatchObject({ links: expect.any(Array) });
+
+        const sourcesRes = await request(port, 'GET', '/api/v1/connections/sources?agentId=agent-nav');
+        expect(sourcesRes.status).toBe(200);
+        expect(JSON.parse(sourcesRes.body)).toMatchObject({ pairs: expect.any(Array), unreadable: expect.any(Array) });
+
+        const targetsRes = await request(port, 'GET', '/api/v1/connections/card-targets?agentId=agent-nav');
+        expect(targetsRes.status).toBe(200);
+        expect(JSON.parse(targetsRes.body)).toMatchObject({ targets: expect.any(Array), machines: expect.any(Array) });
+
+        const canvasTargetsRes = await request(port, 'GET', '/api/v1/connections/canvas-targets?kind=browser&targetId=v1');
+        expect(canvasTargetsRes.status).toBe(200);
+        expect(JSON.parse(canvasTargetsRes.body)).toMatchObject({
+          stores: expect.arrayContaining([expect.objectContaining({ scope: 'project', projectId: 'proj-nav' })]),
+        });
+
+        const canvasNavRes = await request(port, 'GET', '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=proj-nav');
+        expect(canvasNavRes.status).toBe(200);
+        expect(JSON.parse(canvasNavRes.body)).toMatchObject({
+          canvases: [expect.objectContaining({ id: 'c1' })],
+          wires: [],
+          zoneWires: [],
+        });
+
+        const agentTargetRes = await request(port, 'GET', '/api/v1/connections/agent-target?agentId=agent-nav');
+        expect(agentTargetRes.status).toBe(200);
+        expect(agentTargetRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+        expect(JSON.parse(agentTargetRes.body)).toMatchObject({
+          project: expect.objectContaining({ id: 'proj-nav' }),
+          config: expect.objectContaining({ id: 'agent-nav' }),
+        });
+
+        // Mid-request revocation: revoking controller role during an awaited read withholds private bytes with 403
+        let finishPeek!: (value: { readable: true; projects: never[] }) => void;
+        vi.spyOn(projectStore, 'peekProjectsChecked').mockImplementationOnce(
+          () => new Promise((resolve) => { finishPeek = resolve; }),
+        );
+        const pendingRevoked = request(port, 'GET', '/api/v1/connections/agent-target?agentId=agent-nav');
+        await vi.waitFor(() => expect(finishPeek).toBeTypeOf('function'));
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        finishPeek({ readable: true, projects: [] });
+        const revokedRes = await pendingRevoked;
+        expect(revokedRes.status).toBe(403);
+        expect(revokedRes.body).not.toContain('agent-nav');
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
       } finally {
         await fs.promises.rm(root, { recursive: true, force: true });
       }

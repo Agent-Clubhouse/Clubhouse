@@ -8483,6 +8483,45 @@ describe('annex-client', () => {
       expect(await pending).toEqual({ status: 'offline' });
     });
 
+    it('reads remote connection inventory and canvas navigation over Annex (#4664)', async () => {
+      answers.push(
+        { status: 200, body: { bindings: [{ agentId: 'a1', targetId: 'a2', targetKind: 'agent', label: 'A2' }] } },
+        { status: 200, body: { pairs: [{ agentId: 'a1', targetId: 'a2' }] } },
+        { status: 200, body: { links: [{ agentId: 'a1', targetId: 'a2', agentName: 'A1', targetName: 'A2', status: 'active' }] } },
+        { status: 200, body: { pairs: [], unreadable: [] } },
+        { status: 200, body: { targets: [], machines: [] } },
+        { status: 200, body: { stores: [], groupProjects: [] } },
+        { status: 200, body: { canvases: [], wires: [], zoneWires: [] } },
+        { status: 200, body: { canvases: [], wires: [], zoneWires: [] } },
+        { status: 200, body: { error: 'missing' } },
+      );
+      expect(await annexClient.remoteConnections.getBindings(FP)).toHaveLength(1);
+      expect(await annexClient.remoteConnections.getToolConnections(FP)).toEqual([{ agentId: 'a1', targetId: 'a2' }]);
+      expect(await annexClient.remoteConnections.getDispatcherLinks(FP)).toHaveLength(1);
+      expect(await annexClient.remoteConnections.getConnectionSources(FP, 'a1')).toEqual({ pairs: [], unreadable: [] });
+      expect(await annexClient.remoteConnections.listCardTargets(FP, 'a1')).toEqual({ targets: [], machines: [] });
+      expect(await annexClient.remoteConnections.getTargetCanvases(FP, 'browser', 'v1')).toEqual({ stores: [], groupProjects: [] });
+      expect(await annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1')).toEqual({ canvases: [], wires: [], zoneWires: [] });
+      expect(await annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1', 'p1')).toEqual({ canvases: [], wires: [], zoneWires: [] });
+      expect(await annexClient.remoteConnections.resolveAgentTarget(FP, 'a1')).toEqual({ error: 'missing' });
+
+      expect(requests.map((r) => new URL(r.url).pathname + new URL(r.url).search)).toEqual([
+        '/api/v1/connections/bindings',
+        '/api/v1/connections/tool-connections',
+        '/api/v1/connections/dispatcher-links',
+        '/api/v1/connections/sources?agentId=a1',
+        '/api/v1/connections/card-targets?agentId=a1',
+        '/api/v1/connections/canvas-targets?kind=browser&targetId=v1',
+        '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1',
+        '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=p1',
+        '/api/v1/connections/agent-target?agentId=a1',
+      ]);
+
+      await expect(annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1', '../bad')).rejects.toThrow('Invalid project id');
+      answers.push({ status: 409, body: { error: 'canvas_navigation_unavailable', message: 'The saved Canvas is missing or unreadable.' } });
+      await expect(annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1')).rejects.toThrow('The saved Canvas is missing or unreadable.');
+    });
+
     it('reads bounded exact-agent Details and treats old/refused/malformed contracts explicitly', async () => {
       const { REMOTE_DETAILS_CARD_IDS } = await import('../../shared/remote-agent-details');
       const value: RemoteAgentDetails = { version: 1, agentId: 'a?/#', readOnly: true, readAt: 1, providerId: 'codex-cli', running: false, status: 'sleeping', spawnedAt: null, sessionId: null, nativeSessionId: null, settings: null,
