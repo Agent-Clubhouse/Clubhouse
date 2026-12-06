@@ -8,12 +8,12 @@ const FAKE_TOKEN = 'sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890'
 function makeProject(overrides: Partial<GroupProject> = {}): GroupProject {
   return {
     id: 'gp_1',
-    name: 'Squad',
-    description: `Coord ${FAKE_TOKEN} in /Users/alice/private/repo`,
-    instructions: `Rules ${FAKE_TOKEN}`,
+    name: 'Squad /opt/team',
+    description: 'Coord in /Users/alice/private/repo',
+    instructions: `Keep /usr/local/bin/tool and ${FAKE_TOKEN} verbatim`,
     createdAt: '2026-12-06T00:00:00.000Z',
     host: { machine: 'fp_host' },
-    hostName: 'Studio',
+    hostName: `Studio /Users/alice/host ${FAKE_TOKEN}`,
     seq: 7,
     network: {
       role: 'host',
@@ -88,31 +88,45 @@ describe('annex-group-parity (PR 1: read-only group-project routes)', () => {
     }
   });
 
-  it('lists and gets full host views with hostName, seq, network refusals, pagination, and redacted paths/secrets', async () => {
+  it('preserves user-authored fields verbatim while sanitizing host-derived hostName and refusal reasons', async () => {
     const { host } = makeDeps();
     const listed = await host.listGroups(new URLSearchParams('offset=0&limit=1'), () => true);
     expect(listed.status).toBe(200);
     const listBody = listed.body as { projects: GroupProject[]; total: number; offset: number; next: number | null };
     expect(listBody).toMatchObject({ total: 2, offset: 0, next: 1 });
-    expect(listBody.projects[0]).toMatchObject({ id: 'gp_1', hostName: 'Studio', seq: 7 });
+    expect(listBody.projects[0]).toMatchObject({
+      id: 'gp_1',
+      name: 'Squad /opt/team',
+      description: 'Coord in /Users/alice/private/repo',
+      instructions: `Keep /usr/local/bin/tool and ${FAKE_TOKEN} verbatim`,
+      seq: 7,
+    });
     expect(listBody.projects[0].metadata).toEqual({ maxPerTopic: 2_500_000, maxTotal: 5_000_000, legacyCustom: 'keep-me' });
-    const listStr = JSON.stringify(listBody);
-    expect(listStr).not.toContain(FAKE_TOKEN);
-    expect(listStr).not.toContain('/Users/alice/private');
-    expect(listStr).not.toContain('/opt/secret');
+    expect(listBody.projects[0].hostName).not.toContain('/Users/alice/host');
+    expect(listBody.projects[0].hostName).not.toContain(FAKE_TOKEN);
+    expect(listBody.projects[0].network?.refusals[0].reason).not.toContain('/opt/secret');
+    expect(listBody.projects[0].network?.refusals[0].reason).not.toContain(FAKE_TOKEN);
 
     const one = await host.getGroup('gp_1', () => true);
     expect(one.status).toBe(200);
-    expect((one.body as { project: GroupProject }).project.seq).toBe(7);
+    expect((one.body as { project: GroupProject }).project.instructions).toBe(`Keep /usr/local/bin/tool and ${FAKE_TOKEN} verbatim`);
     expect((await host.getGroup('missing', () => true)).status).toBe(404);
     expect((await host.getGroup('__proto__', () => true)).status).toBe(400);
+
+    // Offset accepts safe integers beyond 8 digits (matching annex-client).
+    const bigOffset = await host.listGroups(new URLSearchParams('offset=100000000&limit=10'), () => true);
+    expect(bigOffset).toEqual({ status: 200, body: { projects: [], total: 2, offset: 100_000_000, next: null } });
   });
 
-  it('returns unclamped saved retention limits and estimates trim for arbitrary positive limits without rewriting data', async () => {
+  it('returns unclamped saved retention limits, local defaults for missing projects, and estimates trim for arbitrary positive limits', async () => {
     const { host, deps } = makeDeps();
     expect(await host.getRetention('gp_1', () => true)).toEqual({
       status: 200,
       body: { maxPerTopic: 2_500_000, maxTotal: 5_000_000 },
+    });
+    expect(await host.getRetention('missing', () => true)).toEqual({
+      status: 200,
+      body: { maxPerTopic: 500, maxTotal: 2500 },
     });
     expect(await host.estimateTrim('gp_1', new URLSearchParams('maxPerTopic=2500000&maxTotal=5000000'), () => true)).toEqual({
       status: 200,
@@ -120,6 +134,14 @@ describe('annex-group-parity (PR 1: read-only group-project routes)', () => {
     });
     expect(deps.estimateTrim).toHaveBeenCalledWith('gp_1', 2_500_000, 5_000_000);
     expect((await host.estimateTrim('gp_1', new URLSearchParams('maxPerTopic=0&maxTotal=10'), () => true)).status).toBe(400);
+
+    // Maps domain errors by err.name (not constructor name).
+    const hostErr = Object.assign(new Error('not found'), { name: 'GroupProjectHostError', code: 'not_found' });
+    vi.mocked(deps.estimateTrim).mockRejectedValueOnce(hostErr);
+    expect(await host.estimateTrim('gp_1', new URLSearchParams('maxPerTopic=10&maxTotal=20'), () => true)).toEqual({
+      status: 404,
+      body: { error: 'not_found' },
+    });
   });
 
   it('reads scope-options, operations, members, preview-auto-join, coverage and roster with sanitization and size caps', async () => {

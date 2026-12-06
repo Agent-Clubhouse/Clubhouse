@@ -80,9 +80,9 @@ function decodeSegment(raw: string): string | null {
 }
 
 function parseNonNegInt(raw: string | null): number | null {
-  if (raw === null || !/^(0|[1-9][0-9]{0,7})$/.test(raw)) return null;
+  if (raw === null || !/^(0|[1-9][0-9]{0,15})$/.test(raw)) return null;
   const n = Number(raw);
-  return Number.isSafeInteger(n) ? n : null;
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
 function parsePositiveInt(raw: string | null): number | null {
@@ -107,11 +107,10 @@ function sanitizeText(text: string): string {
 }
 
 function sanitizeGroupProject(gp: GroupProject): GroupProject {
+  // Preserve user-authored name, description and instructions verbatim so remote read -> edit -> save
+  // never corrupts instructions; sanitize only host-derived fields (hostName and refusal reasons).
   return {
     ...gp,
-    name: sanitizeText(gp.name),
-    description: sanitizeText(gp.description),
-    instructions: sanitizeText(gp.instructions),
     ...(gp.hostName !== undefined && { hostName: sanitizeText(gp.hostName) }),
     ...(gp.network && {
       network: {
@@ -170,15 +169,15 @@ function sanitizeAutoJoinPreview(preview: AutoJoinPreview): AutoJoinPreview {
 
 function mapGroupError(err: unknown): GroupParityReply | null {
   if (!(err instanceof Error)) return null;
-  const ctor = err.constructor?.name;
+  const name = err.name;
   const code = (err as { code?: unknown }).code;
-  if (ctor === 'GroupProjectHostError' && typeof code === 'string') {
+  if (name === 'GroupProjectHostError' && typeof code === 'string') {
     const status = code === 'not_found' ? 404
       : code === 'refused' ? 403
         : code === 'not_host' || code === 'network_unavailable' ? 409 : 400;
     return refuse(status, code);
   }
-  if (ctor === 'GroupProjectScopeError' && typeof code === 'string') {
+  if (name === 'GroupProjectScopeError' && typeof code === 'string') {
     return refuse(code === 'network_unavailable' ? 409 : 400, code);
   }
   if (/does not exist\.$/i.test(err.message)) return refuse(404, 'group_project_not_found');
@@ -255,11 +254,10 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
     const project = await deps.getRegistryGroup(id);
     if (!authorized()) return revoked();
-    if (!project) return refuse(404, 'group_project_not_found');
-    // Match local IPC exactly: return the actual saved limits without clamping or rewriting metadata.
+    // Match local IPC exactly: return saved limits or {500, 2500} defaults without clamping or rewriting metadata.
     return cappedOk({
-      maxPerTopic: (project.metadata?.maxPerTopic as number) ?? 500,
-      maxTotal: (project.metadata?.maxTotal as number) ?? 2500,
+      maxPerTopic: (project?.metadata?.maxPerTopic as number) ?? 500,
+      maxTotal: (project?.metadata?.maxTotal as number) ?? 2500,
     });
   }
 
