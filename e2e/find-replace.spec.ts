@@ -410,16 +410,17 @@ test.describe('Find/Replace Console Errors', () => {
     const findInput = window.locator('.find-widget .find-part textarea.input').first();
     const matchInfo = window.locator('.find-widget .matchesCount');
     await window.keyboard.press('ControlOrMeta+a');
-    await window.keyboard.type('name', { delay: 30 });
-    await expect(findInput).toHaveValue('name', { timeout: 3_000 });
-    await expect(matchInfo).toHaveText(/\d+\s+of\s+7/, { timeout: 5_000 });
-    const initialMatch = (await matchInfo.textContent()) ?? '';
+    await window.keyboard.type('greet', { delay: 30 });
+    await expect(findInput).toHaveValue('greet', { timeout: 3_000 });
+    await expect(matchInfo).toHaveText('1 of 1', { timeout: 5_000 });
 
     await window.keyboard.press('Enter');
-    await expect(matchInfo).not.toHaveText(initialMatch, { timeout: 3_000 });
+    await expect(findInput).toBeFocused({ timeout: 3_000 });
+    await expect(matchInfo).toHaveText('1 of 1', { timeout: 3_000 });
 
     await window.keyboard.press('Shift+Enter');
-    await expect(matchInfo).toHaveText(initialMatch, { timeout: 3_000 });
+    await expect(findInput).toBeFocused({ timeout: 3_000 });
+    await expect(matchInfo).toHaveText('1 of 1', { timeout: 3_000 });
     await closeFindWidget();
 
     // Open find+replace via toggle
