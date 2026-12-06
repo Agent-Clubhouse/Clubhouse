@@ -296,7 +296,14 @@ vi.mock('./agent-config', () => {
   getDisposeChecks: vi.fn().mockResolvedValue({ dirty: 0, unpushed: 0, unmerged: 0 }),
   resolveHelpersForDelete: vi.fn().mockResolvedValue({ ok: true, message: 'No helpers', helperIds: [] }),
   getBackupInfo: vi.fn().mockResolvedValue(null),
+  restoreFromBackup: vi.fn().mockResolvedValue({ restoredCount: 0, agents: [] }),
+  updateSessionName: vi.fn().mockResolvedValue(undefined),
 };
+});
+
+vi.mock('./disposed-helper-cleanup', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./disposed-helper-cleanup')>();
+  return { ...actual, removeDisposedHelpersOf: vi.fn(async () => 0) };
 });
 
 vi.mock('./helper-index', async (importOriginal) => {
@@ -316,6 +323,7 @@ vi.mock('./orchestration-policy', async (importOriginal) => {
       ceilingAccess: 'ask' as const,
       clamped: false,
     })),
+    turnOffOrchestration: vi.fn(async () => ({ ok: true, message: 'Orchestration turned off', helperIds: [] })),
   };
 });
 vi.mock('./agent-grants-service', async (importOriginal) => {
@@ -16389,6 +16397,177 @@ describe('annex-server', () => {
       }
       expect(JSON.parse(backupRes.body).backupAgents[0].mcpConfigs.srv['--token']).toBe('<redacted>');
       expect(JSON.parse(backupRes.body).backupAgents[0].mcpConfigs.srv['--mode']).toBe('read');
+    });
+  });
+
+  describe('agent parity write routes (#4666)', () => {
+    it('executes all seven write routes through the same host services with person audit surface', async () => {
+      const orchPolicy = await import('./orchestration-policy');
+      const grantsSvc = await import('./agent-grants-service');
+      const cleanup = await import('./disposed-helper-cleanup');
+
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj_a', name: 'A', path: '/test/a' }] as never);
+      vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue({
+        id: 'h_disp',
+        name: 'old-helper',
+        color: 'indigo',
+        createdAt: '2026-01-01',
+        disposedAt: '2026-01-02',
+      } as never);
+      vi.mocked(agentConfigModule.deleteUnregister).mockResolvedValue({ ok: true, message: 'Removed from agents list' });
+      vi.mocked(cleanup.removeDisposedHelpersOf).mockResolvedValue(1);
+      vi.mocked(orchPolicy.turnOffOrchestration).mockResolvedValueOnce({ ok: true, message: 'Orchestration turned off', helperIds: ['h1'] });
+      vi.mocked(agentConfigModule.updateSessionName).mockResolvedValueOnce(undefined);
+
+      const grantSurfaces: string[] = [];
+      vi.mocked(grantsSvc.setAgentGrant).mockImplementationOnce(async () => {
+        grantSurfaces.push(currentSettingsOrigin().surface);
+        return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true };
+      });
+      vi.mocked(grantsSvc.resetAgentGrants).mockImplementationOnce(async () => {
+        grantSurfaces.push(currentSettingsOrigin().surface);
+        return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true };
+      });
+      vi.mocked(agentConfigModule.restoreFromBackup).mockResolvedValueOnce({
+        restoredCount: 1,
+        agents: [{
+          id: 'a1',
+          name: 'a1',
+          color: 'indigo',
+          createdAt: '2026-01-01',
+          mcpConfigs: { srv: { '--token': 'restore_route_secret', '--mode': 'read' } },
+          buildCommand: 'deploy --api-key restore_cmd_secret',
+        } as never],
+      });
+
+      const { port } = await startAndPair();
+
+      const rmOne = await request(port, 'POST', '/api/v1/projects/proj_a/agents/h_disp/remove-disposed', {});
+      expect(rmOne.status).toBe(200);
+      expect(JSON.parse(rmOne.body)).toEqual({ ok: true, message: 'Removed from agents list' });
+
+      const rmMany = await request(port, 'POST', '/api/v1/agents/remove-disposed', {
+        entries: [{ projectId: 'proj_a', agentId: 'h_disp' }],
+      });
+      expect(rmMany.status).toBe(200);
+      expect(JSON.parse(rmMany.body)).toEqual({ removed: 1, failed: [] });
+
+      const turnOff = await request(port, 'POST', '/api/v1/projects/proj_a/agents/orch_1/turn-off-orchestration', { choice: 'dispose', force: true });
+      expect(turnOff.status).toBe(200);
+      expect(orchPolicy.turnOffOrchestration).toHaveBeenCalledWith('/test/a', 'orch_1', 'dispose', { force: true });
+
+      const renameSession = await request(port, 'POST', '/api/v1/agents/orch_1/sessions/sess-1/name', {
+        projectId: 'proj_a',
+        friendlyName: 'Parity work',
+      });
+      expect(renameSession.status).toBe(200);
+      expect(agentConfigModule.updateSessionName).toHaveBeenCalledWith('/test/a', 'orch_1', 'sess-1', 'Parity work');
+
+      const setGrant = await request(port, 'POST', '/api/v1/projects/proj_a/agents/orch_1/grants', {
+        action: 'agent.read',
+        target: { kind: 'any' },
+        mode: 'allow',
+      });
+      expect(setGrant.status).toBe(200);
+      expect(grantsSvc.setAgentGrant).toHaveBeenCalledWith('/test/a', 'orch_1', {
+        action: 'agent.read',
+        target: { kind: 'any' },
+        mode: 'allow',
+      });
+
+      const resetGrants = await request(port, 'POST', '/api/v1/projects/proj_a/agents/orch_1/grants/reset', {});
+      expect(resetGrants.status).toBe(200);
+      expect(grantsSvc.resetAgentGrants).toHaveBeenCalledWith('/test/a', 'orch_1');
+
+      // Both grant writes must carry a person settings surface, never an agent or default surface.
+      expect(grantSurfaces).toEqual(['annex_desktop', 'annex_desktop']);
+
+      const restore = await request(port, 'POST', '/api/v1/projects/proj_a/agent-backup/restore', {});
+      expect(restore.status).toBe(200);
+      expect(JSON.parse(restore.body).restoredCount).toBe(1);
+      expect(restore.body).not.toContain('restore_route_secret');
+      expect(restore.body).not.toContain('restore_cmd_secret');
+      expect(JSON.parse(restore.body).agents[0].mcpConfigs.srv['--token']).toBe('<redacted>');
+      expect(JSON.parse(restore.body).agents[0].mcpConfigs.srv['--mode']).toBe('read');
+    });
+
+    it('refuses unpaired callers and satellite-only peers on all seven write routes', async () => {
+      const { port } = await startAndPair();
+      const routes: Array<[string, unknown]> = [
+        ['/api/v1/projects/proj_a/agents/h1/remove-disposed', {}],
+        ['/api/v1/agents/remove-disposed', { entries: [] }],
+        ['/api/v1/projects/proj_a/agents/orch_1/turn-off-orchestration', { choice: 'keep' }],
+        ['/api/v1/agents/orch_1/sessions/sess-1/name', { projectId: 'proj_a', friendlyName: 'x' }],
+        ['/api/v1/projects/proj_a/agents/orch_1/grants', { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' }],
+        ['/api/v1/projects/proj_a/agents/orch_1/grants/reset', {}],
+        ['/api/v1/projects/proj_a/agent-backup/restore', {}],
+      ];
+      for (const [route, body] of routes) {
+        asUnpaired();
+        const res = await request(port, 'POST', route, body);
+        expect(res.status, `unpaired ${route}`).toBe(401);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [route, body] of routes) {
+        const res = await request(port, 'POST', route, body);
+        expect(res.status, `satellite ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+      }
+    });
+
+    it('refuses malformed ids and forged grant metadata on write routes without mutating', async () => {
+      const grantsSvc = await import('./agent-grants-service');
+      vi.mocked(grantsSvc.setAgentGrant).mockClear();
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj_a', name: 'A', path: '/test/a' }] as never);
+      const { port } = await startAndPair();
+
+      for (const [route, body] of [
+        ['/api/v1/projects/..%2Fetc/agents/h1/remove-disposed', {}],
+        ['/api/v1/agents/remove-disposed', { entries: [{ projectId: '../etc', agentId: 'h1' }] }],
+        ['/api/v1/projects/proj_a/agents/bad%2Fid/turn-off-orchestration', { choice: 'keep' }],
+        ['/api/v1/agents/orch_1/sessions/..%2Fevil/name', { projectId: 'proj_a', friendlyName: 'x' }],
+        ['/api/v1/projects/proj_a/agents/agent@host/grants', { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' }],
+        ['/api/v1/projects/proj_a/agents/%E0%A4%A/grants/reset', {}],
+        ['/api/v1/projects/..%2Fetc/agent-backup/restore', {}],
+      ] as Array<[string, unknown]>) {
+        const res = await request(port, 'POST', route, body);
+        expect(res.status, route).toBe(400);
+        expect(JSON.parse(res.body).error).toBe('invalid_id');
+      }
+
+      const forgedGrant = await request(port, 'POST', '/api/v1/projects/proj_a/agents/orch_1/grants', {
+        action: 'agent.read',
+        target: { kind: 'any' },
+        mode: 'allow',
+        by: 'agent',
+      });
+      expect(forgedGrant.status).toBe(400);
+      expect(JSON.parse(forgedGrant.body).error).toBe('invalid_body');
+      expect(grantsSvc.setAgentGrant).not.toHaveBeenCalled();
+    });
+
+    it('exposes no MCP tool or federation call that can write grants', async () => {
+      const toolReg = await import('./clubhouse-mcp/tool-registry');
+      const grantsSvc = await import('./agent-grants-service');
+      vi.mocked(grantsSvc.setAgentGrant).mockClear();
+      vi.mocked(grantsSvc.resetAgentGrants).mockClear();
+
+      const toolNames = toolReg.listToolGrants().map((t) => t.name);
+      expect(toolNames.some((name) => /set_grant|reset_grant|write_grant/i.test(name))).toBe(false);
+
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'member', kind: 'desktop' } as never);
+      for (const tool of ['set_grant', 'reset_grants', 'agent:set-grant', 'agent:reset-grants']) {
+        const callRes = await request(port, 'POST', '/api/v1/network/agent-call', {
+          callerId: 'agent_remote',
+          targetId: 'orch_1',
+          tool,
+          args: { action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' },
+        });
+        expect(callRes.status).toBeGreaterThanOrEqual(400);
+      }
+      expect(grantsSvc.setAgentGrant).not.toHaveBeenCalled();
+      expect(grantsSvc.resetAgentGrants).not.toHaveBeenCalled();
     });
   });
 });

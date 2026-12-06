@@ -494,6 +494,39 @@ describe('annex-client', () => {
         expect(asked).toHaveLength(7);
       });
     });
+
+    it('posts agent parity write routes and refuses malformed ids before dialling (#4666)', async () => {
+      await host((route) => {
+        if (route.includes('/remove-disposed') && route.includes('/projects/')) return { ok: true, message: 'Removed from agents list' };
+        if (route === '/api/v1/agents/remove-disposed') return { removed: 1, failed: [] };
+        if (route.includes('/turn-off-orchestration')) return { ok: true, message: 'Orchestration turned off', helperIds: [] };
+        if (route.includes('/sessions/') && route.endsWith('/name')) return { ok: true };
+        if (route.endsWith('/grants/reset')) return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false };
+        if (route.endsWith('/grants')) return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true };
+        if (route.endsWith('/agent-backup/restore')) return { restoredCount: 1, agents: [] };
+        return {};
+      }, async (asked) => {
+        await expect(annexClient.requestRemoveDisposed(fingerprint, 'p1', 'h1')).resolves.toEqual({ ok: true, message: 'Removed from agents list' });
+        await expect(annexClient.requestRemoveDisposedMany(fingerprint, [{ projectId: 'p1', agentId: 'h1' }])).resolves.toEqual({ removed: 1, failed: [] });
+        await expect(annexClient.requestTurnOffOrchestration(fingerprint, 'p1', 'a1', 'keep', false)).resolves.toEqual({ ok: true, message: 'Orchestration turned off', helperIds: [] });
+        await expect(annexClient.requestUpdateSessionName(fingerprint, 'p1', 'a1', 'sess-1', 'My session')).resolves.toBeUndefined();
+        await expect(annexClient.requestSetAgentGrant(fingerprint, 'p1', 'a1', { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' })).resolves.toEqual({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true });
+        await expect(annexClient.requestResetAgentGrants(fingerprint, 'p1', 'a1')).resolves.toEqual({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false });
+        await expect(annexClient.requestRestoreFromBackup(fingerprint, 'p1')).resolves.toEqual({ restoredCount: 1, agents: [] });
+        expect(asked).toEqual([
+          '/api/v1/projects/p1/agents/h1/remove-disposed',
+          '/api/v1/agents/remove-disposed',
+          '/api/v1/projects/p1/agents/a1/turn-off-orchestration',
+          '/api/v1/agents/a1/sessions/sess-1/name',
+          '/api/v1/projects/p1/agents/a1/grants',
+          '/api/v1/projects/p1/agents/a1/grants/reset',
+          '/api/v1/projects/p1/agent-backup/restore',
+        ]);
+        await expect(annexClient.requestSetAgentGrant(fingerprint, '../bad', 'a1', { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' })).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestUpdateSessionName(fingerprint, 'p1', 'a1', '../bad', 'x')).rejects.toThrow(/invalid/i);
+        expect(asked).toHaveLength(7);
+      });
+    });
   });
 
   describe('remaining reverse consumers', () => {

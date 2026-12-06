@@ -1,17 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { DurableAgentConfig, HelperCascadeResult, HelperDisposeChecks, Project } from '../../shared/types';
-import type { HelperAccessResolution } from '../../shared/orchestration-policy';
-import type { AgentGrantsView, GrantToolMap } from '../../shared/agent-grant-changes';
+import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDisposeChecks, Project, RemoveDisposedManyResult } from '../../shared/types';
+import type { HelperAccessResolution, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
+import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
 import {
   isValidHelperProvider,
   isValidParityId,
   agentBackupPath,
+  agentBackupRestorePath,
   agentDeleteHelpersPreviewPath,
   agentDisposeChecksPath,
   agentGrantsPath,
+  agentGrantsResetPath,
   agentHelperAccessPath,
   agentHelpersPath,
+  agentRemoveDisposedPath,
+  agentSessionNamePath,
+  agentTurnOffOrchestrationPath,
   GRANT_TOOLS_PATH,
+  REMOVE_DISPOSED_MANY_PATH,
 } from '../../shared/remote-agent-parity';
 import {
   createAnnexAgentParityHost,
@@ -61,6 +67,37 @@ function makeDeps(overrides: Partial<AnnexAgentParityDeps> = {}): AnnexAgentPari
     })),
     grantToolMap: vi.fn((): GrantToolMap => ({ 'agent.read': ['read_output'] })),
     getBackupInfo: vi.fn(async () => ({ backupAgents: [makeConfig({ id: 'recovered_1' })], currentCount: 0, recoveryRequired: true })),
+    getDurableConfig: vi.fn(async (_projectPath: string, agentId: string) =>
+      agentId === 'h_disposed'
+        ? makeConfig({ id: 'h_disposed', name: 'old-helper', disposedAt: '2026-01-02T00:00:00.000Z' })
+        : agentId === 'h_live'
+          ? makeConfig({ id: 'h_live', name: 'live-helper' })
+          : null),
+    deleteUnregister: vi.fn(async (): Promise<DeleteResult> => ({ ok: true, message: 'Removed from agents list' })),
+    removeDisposedHelpersOf: vi.fn(async () => 0),
+    isDispatcherAgent: vi.fn((projectPath: string, agentId: string) => projectPath === DISPATCHER_PROJECT.path || agentId === 'dispatcher'),
+    turnOffOrchestration: vi.fn(async (): Promise<TurnOffOrchestrationResult> => ({
+      ok: true,
+      message: 'Orchestration turned off',
+      helperIds: ['h1'],
+    })),
+    updateSessionName: vi.fn(async () => undefined),
+    setAgentGrant: vi.fn(async (_projectPath: string, _agentId: string, _change: Omit<GrantChange, 'by' | 'at'>): Promise<AgentGrantsView> => ({
+      rows: [],
+      carried: [],
+      helper: false,
+      dispatcher: false,
+      orchestrates: true,
+    })),
+    resetAgentGrants: vi.fn(async (): Promise<AgentGrantsView> => ({
+      rows: [],
+      carried: [],
+      helper: false,
+      dispatcher: false,
+      orchestrates: true,
+    })),
+    restoreFromBackup: vi.fn(async () => ({ restoredCount: 2, agents: [makeConfig({ id: 'a1' }), makeConfig({ id: 'a2' })] })),
+    broadcastSnapshotRefresh: vi.fn(),
     ...overrides,
   };
 }
@@ -94,6 +131,12 @@ describe('remote-agent-parity shared validators and paths (#4666)', () => {
     expect(agentGrantsPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants');
     expect(GRANT_TOOLS_PATH).toBe('/api/v1/app/grant-tools');
     expect(agentBackupPath('proj_a')).toBe('/api/v1/projects/proj_a/agent-backup');
+    expect(agentRemoveDisposedPath('proj_a', 'h1')).toBe('/api/v1/projects/proj_a/agents/h1/remove-disposed');
+    expect(REMOVE_DISPOSED_MANY_PATH).toBe('/api/v1/agents/remove-disposed');
+    expect(agentTurnOffOrchestrationPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/turn-off-orchestration');
+    expect(agentSessionNamePath('orch_1', 'sess_1')).toBe('/api/v1/agents/orch_1/sessions/sess_1/name');
+    expect(agentGrantsResetPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants/reset');
+    expect(agentBackupRestorePath('proj_a')).toBe('/api/v1/projects/proj_a/agent-backup/restore');
   });
 });
 
@@ -242,5 +285,155 @@ describe('annex-agent-parity host read handlers (#4666)', () => {
     expect(backupCfg.mcpConfigs?.github['--org']).toBe('clubhouse');
     // Original record in memory must not be mutated.
     expect(secretRecord.mcpConfigs?.github['--token']).toBe('super-secret-value');
+  });
+});
+
+describe('annex-agent-parity host write handlers (#4666)', () => {
+  it('removes a disposed helper and cleans up its disposed children, refusing a live agent', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+
+    const okRes = await host.removeDisposed('proj_a', 'h_disposed', {}, () => true);
+    expect(okRes).toEqual({ status: 200, body: { ok: true, message: 'Removed from agents list' } });
+    expect(deps.deleteUnregister).toHaveBeenCalledWith(PROJECT_A.path, 'h_disposed');
+    expect(deps.removeDisposedHelpersOf).toHaveBeenCalledWith(PROJECT_A.path, 'h_disposed');
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+
+    const liveRes = await host.removeDisposed('proj_a', 'h_live', {}, () => true);
+    expect(liveRes).toEqual({ status: 200, body: { ok: false, message: "live-helper isn't deleted" } });
+
+    const missingRes = await host.removeDisposed('proj_a', 'h_missing', {}, () => true);
+    expect(missingRes).toEqual({ status: 200, body: { ok: true, message: 'Already removed' } });
+
+    expect(await host.removeDisposed('proj_a', 'h_disposed', { extra: true }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+  });
+
+  it('removes many disposed helpers by registered projectId only and rejects malformed entries or raw projectPath', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+
+    const res = await host.removeDisposedMany({
+      entries: [
+        { projectId: 'proj_a', agentId: 'h_disposed' },
+        { projectId: 'proj_a', agentId: 'h_live' },
+        { projectId: 'proj_unknown', agentId: 'h_disposed' },
+      ],
+    }, () => true);
+    expect(res.status).toBe(200);
+    expect(res.body as RemoveDisposedManyResult).toEqual({
+      removed: 1,
+      failed: [
+        { agentId: 'h_live', message: "live-helper isn't deleted" },
+        { agentId: 'h_disposed', message: 'Project not found' },
+      ],
+    });
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+
+    expect(await host.removeDisposedMany({ entries: [{ projectPath: '/etc', agentId: 'h1' }] }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.removeDisposedMany({ entries: [{ projectId: '../bad', agentId: 'h1' }] }, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+  });
+
+  it('turns off orchestration with keep/dispose/cancel choice and refuses Dispatcher targets', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+
+    const res = await host.turnOffOrchestration('proj_a', 'orch_1', { choice: 'keep', force: false }, () => true);
+    expect(res.status).toBe(200);
+    expect(deps.turnOffOrchestration).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', 'keep', { force: false });
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+
+    const dispRes = await host.turnOffOrchestration('__dispatcher__', 'dispatcher', { choice: 'dispose' }, () => true);
+    expect(dispRes.status).toBe(400);
+    expect((dispRes.body as { error: string }).error).toBe('dispatcher_not_allowed');
+
+    expect(await host.turnOffOrchestration('proj_a', 'orch_1', { choice: 'invalid' }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+  });
+
+  it('updates or clears a session friendly name and refuses invalid ids/names', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+
+    expect(await host.updateSessionName('orch_1', 'sess-123', { projectId: 'proj_a', friendlyName: 'Fix tests' }, () => true))
+      .toEqual({ status: 200, body: { ok: true } });
+    expect(deps.updateSessionName).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', 'sess-123', 'Fix tests');
+
+    expect(await host.updateSessionName('orch_1', 'sess-123', { projectId: 'proj_a', friendlyName: null }, () => true))
+      .toEqual({ status: 200, body: { ok: true } });
+    expect(deps.updateSessionName).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', 'sess-123', null);
+
+    expect(await host.updateSessionName('orch_1', '../evil', { projectId: 'proj_a', friendlyName: 'x' }, () => true))
+      .toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(await host.updateSessionName('orch_1', 'sess-123', { projectId: '../bad', friendlyName: 'x' }, () => true))
+      .toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(await host.updateSessionName('orch_1', 'sess-123', { projectId: 'proj_a', friendlyName: 'a'.repeat(201) }, () => true))
+      .toEqual({ status: 400, body: { error: 'invalid_body' } });
+  });
+
+  it('sets and resets grants through agent-grants-service, rejecting extra fields like by/at and mapping host refusals', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+
+    const setRes = await host.setAgentGrant(
+      'proj_a',
+      'orch_1',
+      { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' },
+      () => true,
+    );
+    expect(setRes.status).toBe(200);
+    expect(deps.setAgentGrant).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', {
+      action: 'agent.read',
+      target: { kind: 'any' },
+      mode: 'allow',
+    });
+
+    // Reject forged metadata keys (by/at/template).
+    expect(await host.setAgentGrant(
+      'proj_a',
+      'orch_1',
+      { action: 'agent.read', target: { kind: 'any' }, mode: 'allow', by: 'agent' },
+      () => true,
+    )).toEqual({ status: 400, body: { error: 'invalid_body' } });
+
+    vi.mocked(deps.setAgentGrant).mockRejectedValueOnce(new Error('This permission is always on.'));
+    expect(await host.setAgentGrant(
+      'proj_a',
+      'orch_1',
+      { action: 'agent.read', target: { kind: 'self' }, mode: 'off' },
+      () => true,
+    )).toEqual({ status: 400, body: { error: 'grant_refused', message: 'This permission is always on.' } });
+
+    const resetRes = await host.resetAgentGrants('proj_a', 'orch_1', {}, () => true);
+    expect(resetRes.status).toBe(200);
+    expect(deps.resetAgentGrants).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1');
+
+    vi.mocked(deps.resetAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    expect(await host.resetAgentGrants('proj_a', 'missing', {}, () => true)).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+  });
+
+  it('restores agent settings from backup, redacts returned DurableAgentConfig records, and maps unsaved/no-backup errors to 409', async () => {
+    const secretAgent = makeConfig({
+      id: 'a1',
+      mcpConfigs: { github: { '--token': 'restore_secret_tok', '--org': 'clubhouse' } },
+      buildCommand: 'build --api-key restore_secret_key',
+    });
+    const deps = makeDeps({
+      restoreFromBackup: vi.fn(async () => ({ restoredCount: 1, agents: [secretAgent] })),
+    });
+    const host = createAnnexAgentParityHost(deps);
+
+    const okRes = await host.restoreFromBackup('proj_a', {}, () => true);
+    expect(okRes.status).toBe(200);
+    expect(deps.restoreFromBackup).toHaveBeenCalledWith(PROJECT_A.path);
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+    const json = JSON.stringify(okRes.body);
+    expect(json).not.toContain('restore_secret_tok');
+    expect(json).not.toContain('restore_secret_key');
+    expect((okRes.body as { agents: DurableAgentConfig[] }).agents[0].mcpConfigs?.github['--token']).toBe('<redacted>');
+    expect((okRes.body as { agents: DurableAgentConfig[] }).agents[0].mcpConfigs?.github['--org']).toBe('clubhouse');
+
+    vi.mocked(deps.restoreFromBackup).mockRejectedValueOnce(new Error('No valid backup is available. Repair .clubhouse/agents.json before starting an agent.'));
+    const failRes = await host.restoreFromBackup('proj_a', {}, () => true);
+    expect(failRes.status).toBe(409);
+    expect((failRes.body as { error: string }).error).toBe('restore_refused');
   });
 });

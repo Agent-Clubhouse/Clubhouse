@@ -33,6 +33,13 @@ vi.mock('../services/annex-client', () => ({
   requestAgentGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
   requestAgentGrantTools: vi.fn(async () => ({})),
   requestAgentBackupInfo: vi.fn(async () => null),
+  requestRemoveDisposed: vi.fn(async () => ({ ok: true, message: 'Removed' })),
+  requestRemoveDisposedMany: vi.fn(async () => ({ removed: 1, failed: [] })),
+  requestTurnOffOrchestration: vi.fn(async () => ({ ok: true, message: 'Off' })),
+  requestUpdateSessionName: vi.fn(async () => undefined),
+  requestSetAgentGrant: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
+  requestResetAgentGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
+  requestRestoreFromBackup: vi.fn(async () => ({ restoredCount: 1, agents: [] })),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -1418,6 +1425,41 @@ describe('annex-client-handlers', () => {
 
     await handlers.get(IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO)!(event, 'host', 'p1');
     expect(annexClient.requestAgentBackupInfo).toHaveBeenCalledWith('host', 'p1');
+  });
+
+  it('registers and forwards the #4666 agent parity write IPC handlers behind the local main-frame human window gate', async () => {
+    const frame = {};
+    const event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const badEvent = { sender: { mainFrame: frame }, senderFrame: {} };
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED)!(event, 'host', 'p1', 'h1');
+    expect(annexClient.requestRemoveDisposed).toHaveBeenCalledWith('host', 'p1', 'h1');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED)!(badEvent, 'host', 'p1', 'h1')).rejects.toThrow('human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY)!(event, 'host', [{ projectId: 'p1', agentId: 'h1' }]);
+    expect(annexClient.requestRemoveDisposedMany).toHaveBeenCalledWith('host', [{ projectId: 'p1', agentId: 'h1' }]);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY)!(badEvent, 'host', [])).rejects.toThrow('human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION)!(event, 'host', 'p1', 'a1', 'dispose', true);
+    expect(annexClient.requestTurnOffOrchestration).toHaveBeenCalledWith('host', 'p1', 'a1', 'dispose', true);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION)!(badEvent, 'host', 'p1', 'a1', 'keep')).rejects.toThrow('human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME)!(event, 'host', 'p1', 'a1', 'sess-1', 'Name');
+    expect(annexClient.requestUpdateSessionName).toHaveBeenCalledWith('host', 'p1', 'a1', 'sess-1', 'Name');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME)!(badEvent, 'host', 'p1', 'a1', 'sess-1', 'Name')).rejects.toThrow('human_window_required');
+
+    const grantChange = { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' };
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_SET_GRANT)!(event, 'host', 'p1', 'a1', grantChange);
+    expect(annexClient.requestSetAgentGrant).toHaveBeenCalledWith('host', 'p1', 'a1', grantChange);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.AGENT_SET_GRANT)!(badEvent, 'host', 'p1', 'a1', grantChange)).rejects.toThrow('agent_grants_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS)!(event, 'host', 'p1', 'a1');
+    expect(annexClient.requestResetAgentGrants).toHaveBeenCalledWith('host', 'p1', 'a1');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS)!(badEvent, 'host', 'p1', 'a1')).rejects.toThrow('agent_grants_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP)!(event, 'host', 'p1');
+    expect(annexClient.requestRestoreFromBackup).toHaveBeenCalledWith('host', 'p1');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP)!(badEvent, 'host', 'p1')).rejects.toThrow('human_window_required');
   });
 
 });

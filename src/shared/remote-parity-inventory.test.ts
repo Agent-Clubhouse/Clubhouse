@@ -197,3 +197,19 @@ it('backs the #4666 read channels with registered host routes and telemetry temp
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
 });
+
+it('backs the #4666 write channels with registered host routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string]> = [
+    [IPC.AGENT.REMOVE_DISPOSED, '/api/v1/projects/project/agents/agent/remove-disposed', 'POST /api/v1/projects/:id/agents/:id/remove-disposed'],
+    [IPC.AGENT.REMOVE_DISPOSED_MANY, '/api/v1/agents/remove-disposed', 'POST /api/v1/agents/remove-disposed'],
+    [IPC.AGENT.TURN_OFF_ORCHESTRATION, '/api/v1/projects/project/agents/agent/turn-off-orchestration', 'POST /api/v1/projects/:id/agents/:id/turn-off-orchestration'],
+    [IPC.AGENT.UPDATE_SESSION_NAME, '/api/v1/agents/agent/sessions/session/name', 'POST /api/v1/agents/:id/sessions/:id/name'],
+    [IPC.AGENT.SET_GRANT, '/api/v1/projects/project/agents/agent/grants', 'POST /api/v1/projects/:id/agents/:id/grants'],
+    [IPC.AGENT.RESET_GRANTS, '/api/v1/projects/project/agents/agent/grants/reset', 'POST /api/v1/projects/:id/agents/:id/grants/reset'],
+    [IPC.AGENT.RESTORE_FROM_BACKUP, '/api/v1/projects/project/agent-backup/restore', 'POST /api/v1/projects/:id/agent-backup/restore'],
+  ];
+  for (const [channel, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method: 'POST', path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});
