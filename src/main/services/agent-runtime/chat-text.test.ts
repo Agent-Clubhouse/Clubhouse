@@ -36,4 +36,168 @@ describe('chatEventsToText', () => {
     const text = chatEventsToText([ev('agent_message', { messageId: 'm', text: 'a\nb\nc\nd' })], 2);
     expect(text).toBe('c\nd');
   });
+
+  it('renders pending question events across Claude, Codex, and Copilot shapes (#4751)', () => {
+    const text = chatEventsToText([
+      ev('tool_call', { toolCallId: 'tc1', kind: 'other', title: 'AskUserQuestion', status: 'pending' }),
+      ev('question', {
+        requestId: 'q-claude',
+        toolCallId: 'tc1',
+        questions: [{
+          id: 'Which branch?',
+          header: 'Branch',
+          prompt: 'Which branch?',
+          options: [
+            { id: 'main', label: 'main', description: 'Default branch' },
+            { id: 'dev', label: 'dev' },
+          ],
+          multiSelect: false,
+          allowFreeText: true,
+        }],
+      }),
+      ev('question', {
+        requestId: 'q-codex',
+        routedTo: { agentId: 'orch', name: 'Lead' },
+        questions: [{
+          id: 'areas',
+          header: 'Auth',
+          prompt: 'Auth: Choose authentication areas',
+          options: [
+            { id: 'oauth', label: 'OAuth', description: 'Token: standard OAuth flow' },
+            { id: 'saml', label: 'SAML' },
+          ],
+          multiSelect: true,
+          allowFreeText: false,
+        }],
+      }),
+      ev('question', {
+        requestId: 'q-copilot',
+        questions: [{
+          id: 'tag',
+          prompt: 'Enter the release tag',
+          allowFreeText: true,
+        }],
+      }),
+    ], 100);
+
+    expect(text).toContain('[question]');
+    expect(text).toContain('1. Branch. Which branch?');
+    expect(text).toContain('Options: "main" (Default branch); "dev"');
+    expect(text).toContain('Pick one. Your own text is fine too.');
+    expect(text).toContain('[question] (routed to Lead)');
+    // Agent-authored prose stays as the user would see it.
+    expect(text).toContain('1. Auth. Auth: Choose authentication areas');
+    expect(text).toContain('Options: "OAuth" (Token: standard OAuth flow); "SAML"');
+    expect(text).toContain('Pick one or more.');
+    expect(text).toContain('1. Enter the release tag');
+    expect(text).toContain('Free-text answer allowed.');
+  });
+
+  it('renders question_resolved outcomes for answered and cancelled questions (#4751)', () => {
+    const text = chatEventsToText([
+      ev('question', {
+        requestId: 'q1',
+        questions: [
+          {
+            id: 'q-branch',
+            header: 'Branch',
+            prompt: 'Which branch?',
+            options: [{ id: 'opt_main', label: 'main' }, { id: 'opt_dev', label: 'dev' }],
+            multiSelect: false,
+            allowFreeText: true,
+          },
+          {
+            id: 'q-areas',
+            header: 'Areas',
+            prompt: 'Which areas?',
+            options: [{ id: 'opt_ui', label: 'UI' }, { id: 'opt_api', label: 'API' }],
+            multiSelect: true,
+            allowFreeText: false,
+          },
+        ],
+      }),
+      ev('question_resolved', {
+        requestId: 'q1',
+        answers: { 'q-branch': 'opt_main', 'q-areas': ['opt_ui', 'opt_api'] },
+      }),
+      ev('question', {
+        requestId: 'q2',
+        questions: [{ id: 'q-cancel', prompt: 'Continue?', allowFreeText: true }],
+      }),
+      ev('question_resolved', { requestId: 'q2', answers: {}, cancelled: true }),
+    ], 100);
+
+    expect(text).toContain('[question resolved]');
+    expect(text).toContain('Branch: "main"');
+    expect(text).toContain('Areas: "UI", "API"');
+    expect(text).toContain('[question resolved] cancelled');
+  });
+
+  it('renders bounded, secret-scrubbed permission_request details without approval handles (#4751)', () => {
+    const ghToken = 'ghp_1234567890abcdefghijklmnop';
+    const apiKey = 'sk-proj-1234567890abcdefghijklmnop';
+    const text = chatEventsToText([
+      ev('permission_request', {
+        requestId: 'perm-1',
+        title: 'Run shell command',
+        toolName: 'Bash',
+        description: `curl -H "Authorization: Bearer supersecretbearer123" https://alice:hunter2@api.example.com?token=${ghToken}`,
+        reason: { summary: 'Needs approval to run external command' },
+        rawInput: {
+          command: `export API_KEY=${apiKey} && ./deploy.sh ${'x'.repeat(2000)}`,
+          apiKey: 'top-secret-field-value',
+        },
+        options: [
+          { optionId: 'allow_secret_handle', kind: 'allow_once', label: 'Allow once' },
+          { optionId: 'deny_handle', kind: 'reject_once', label: 'Deny' },
+        ],
+      }),
+      ev('permission_resolved', {
+        requestId: 'perm-1',
+        optionId: 'allow_secret_handle',
+        decision: 'allow',
+        by: 'user',
+      }),
+    ], 100);
+
+    expect(text).toContain('[needs permission] Run shell command');
+    expect(text).toContain('Needs approval to run external command');
+    expect(text).toContain('[permission resolved] allow');
+    // Secrets are scrubbed.
+    expect(text).not.toContain(ghToken);
+    expect(text).not.toContain(apiKey);
+    expect(text).not.toContain('supersecretbearer123');
+    expect(text).not.toContain('hunter2');
+    expect(text).not.toContain('top-secret-field-value');
+    // Strictly read-only: no approval option handles exposed.
+    expect(text).not.toContain('allow_secret_handle');
+    expect(text).not.toContain('deny_handle');
+    // Bounded output even with large rawInput.
+    expect(text.length).toBeLessThan(2000);
+  });
+
+  it('scrubs secret tokens inside question prompts and answers without mangling normal prose (#4751)', () => {
+    const secret = 'sk-ant-api03-1234567890abcdefghijklmnop';
+    const text = chatEventsToText([
+      ev('question', {
+        requestId: 'q-sec',
+        questions: [{
+          id: 'q1',
+          header: 'Auth',
+          prompt: `Auth: Should we rotate ${secret} or keep existing config?`,
+          options: [{ id: 'a', label: 'Rotate', description: 'Token: rotate credentials safely' }],
+          allowFreeText: true,
+        }],
+      }),
+      ev('question_resolved', {
+        requestId: 'q-sec',
+        answers: { q1: `Use https://admin:s3cr3tPass@vault.internal with ${secret}` },
+      }),
+    ], 100);
+
+    expect(text).toContain('Auth: Should we rotate');
+    expect(text).toContain('Token: rotate credentials safely');
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain('s3cr3tPass');
+  });
 });

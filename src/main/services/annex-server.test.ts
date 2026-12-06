@@ -1243,6 +1243,20 @@ describe('annex-server', () => {
         expect(f.ledger()).toEqual({ version: 1, inbox: [], outbox: [], deliveries: [] });
       } finally { f.stop(); }
     });
+    it('forwards inspect_helper over the authenticated read route and rejects invalid inspect_helper args (#4751)', async () => {
+      const f = await fixture();
+      try {
+        const okReply = await request(f.port, 'GET', f.query({ tool: 'inspect_helper', args: JSON.stringify({ helper: 'helper-1', lines: 50 }) }));
+        expect(okReply.status).toBe(200);
+        expect(f.reader).toHaveBeenCalledWith({ machine, callerId: 'controller', targetId: 'dispatcher', tool: 'inspect_helper', args: { helper: 'helper-1', lines: 50 } }, expect.any(Function));
+        expect(f.ledger()).toEqual({ version: 1, inbox: [], outbox: [], deliveries: [] });
+        for (const bad of [{}, { helper: 'helper-1@other' }, { helper: 'helper-1', lines: 999 }, { helper: 'helper-1', reason: 'approved' }]) {
+          const badReply = await request(f.port, 'GET', f.query({ tool: 'inspect_helper', args: JSON.stringify(bad) }));
+          expect(badReply.status).toBe(400);
+        }
+        expect(f.reader).toHaveBeenCalledTimes(1);
+      } finally { f.stop(); }
+    });
     it.each([
       ['malformed arguments', { args: '{' }],
       ['arguments over 4 KiB', { args: JSON.stringify({ state: 'x'.repeat(4100) }) }],

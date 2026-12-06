@@ -749,11 +749,157 @@ describe('AgentTools', () => {
       expect(status.running).toBe(false);
       expect(status).not.toHaveProperty('turnState');
     });
+
+    it('includes bounded, scrubbed pendingQuestions when waiting_input and clears them once resolved (#4751)', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
+      const secret = 'ghp_1234567890abcdefghijklmnop';
+      const questionEvent = {
+        v: 2, agentId: 'agent-2', sessionId: 's1', seq: 1, ts: 1000, type: 'question',
+        data: {
+          requestId: 'req-1',
+          routedTo: { agentId: 'orch', name: 'Lead' },
+          questions: [{
+            id: 'Which target?',
+            header: 'Auth',
+            prompt: `Auth: Which target for ${secret}?`,
+            options: [
+              { id: 'staging', label: 'Staging', description: 'Safe environment' },
+              { id: 'prod', label: 'Production', description: 'Live environment' },
+            ],
+            multiSelect: false,
+            allowFreeText: true,
+          }],
+        },
+      };
+      let state: 'waiting_input' | 'running' = 'waiting_input';
+      let events: unknown[] = [questionEvent];
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue({
+        kind: 'chat',
+        getState: () => state,
+        readTranscript: vi.fn(async () => ({ kind: 'chat', events })),
+      } as unknown as AgentRuntime);
+      try {
+        const waitingResult = await callTool('agent-1', agentToolName(sourceBinding, 'get_status'), {});
+        const waiting = JSON.parse(waitingResult.content[0].text!);
+        expect(waiting.turnState).toBe('waiting_input');
+        expect(waiting.pendingPermissions).toEqual([]);
+        expect(waiting.pendingQuestions).toHaveLength(1);
+        expect(waiting.pendingQuestions[0]).toMatchObject({
+          routedTo: 'Lead',
+          questions: [{
+            header: 'Auth',
+            options: [
+              { label: 'Staging', description: 'Safe environment' },
+              { label: 'Production', description: 'Live environment' },
+            ],
+            multiSelect: false,
+            allowFreeText: true,
+          }],
+        });
+        expect(waiting.pendingQuestions[0].questions[0].prompt).toContain('Auth: Which target for');
+        expect(JSON.stringify(waiting)).not.toContain(secret);
+        expect(JSON.stringify(waiting)).not.toContain('req-1');
+
+        // Resolved in transcript while still transitioning clears pendingQuestions.
+        events = [
+          questionEvent,
+          { v: 2, agentId: 'agent-2', sessionId: 's1', seq: 2, ts: 2000, type: 'question_resolved', data: { requestId: 'req-1', answers: { 'Which target?': 'staging' } } },
+        ];
+        const clearing = JSON.parse((await callTool('agent-1', agentToolName(sourceBinding, 'get_status'), {})).content[0].text!);
+        expect(clearing.pendingQuestions).toEqual([]);
+
+        // Once running again, pending arrays are omitted.
+        state = 'running';
+        const running = JSON.parse((await callTool('agent-1', agentToolName(sourceBinding, 'get_status'), {})).content[0].text!);
+        expect(running.turnState).toBe('running');
+        expect(running).not.toHaveProperty('pendingQuestions');
+        expect(running).not.toHaveProperty('pendingPermissions');
+      } finally { lookup.mockRestore(); }
+    });
+
+    it('includes bounded, scrubbed pendingPermissions without optionIds when waiting_permission (#4751)', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
+      const apiKey = 'sk-proj-1234567890abcdefghijklmnop';
+      const permEvent = {
+        v: 2, agentId: 'agent-2', sessionId: 's1', seq: 1, ts: 1000, type: 'permission_request',
+        data: {
+          requestId: 'perm-1',
+          title: 'Run Bash',
+          toolName: 'Bash',
+          description: `curl -H "Authorization: Bearer hiddenbearertoken99" https://api.example.com`,
+          reason: { summary: 'Needs shell approval' },
+          rawInput: { command: `API_KEY=${apiKey} echo ${'y'.repeat(3000)}`, token: 'secret-token-val' },
+          options: [
+            { optionId: 'opt_allow_once', kind: 'allow_once', label: 'Allow once' },
+            { optionId: 'opt_deny', kind: 'reject_once', label: 'Deny' },
+          ],
+        },
+      };
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue({
+        kind: 'chat',
+        getState: () => 'waiting_permission',
+        readTranscript: vi.fn(async () => ({ kind: 'chat', events: [permEvent] })),
+      } as unknown as AgentRuntime);
+      try {
+        const result = await callTool('agent-1', agentToolName(sourceBinding, 'get_status'), {});
+        const text = result.content[0].text!;
+        const status = JSON.parse(text);
+        expect(status.turnState).toBe('waiting_permission');
+        expect(status.pendingQuestions).toEqual([]);
+        expect(status.pendingPermissions).toHaveLength(1);
+        expect(status.pendingPermissions[0]).toMatchObject({
+          title: 'Run Bash',
+          toolName: 'Bash',
+          reason: 'Needs shell approval',
+        });
+        expect(text).not.toContain(apiKey);
+        expect(text).not.toContain('hiddenbearertoken99');
+        expect(text).not.toContain('secret-token-val');
+        expect(text).not.toContain('opt_allow_once');
+        expect(text).not.toContain('opt_deny');
+        expect(text.length).toBeLessThan(3000);
+      } finally { lookup.mockRestore(); }
+    });
   });
 
   describe('read_output', () => {
     let readToolName: string;
     beforeEach(() => { readToolName = agentToolName(sourceBinding, 'read_output'); });
+
+    it('renders full pending question text, options, and resolved outcome for chat agents (#4751)', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
+      const events = [
+        { v: 2, agentId: 'agent-2', sessionId: 's1', seq: 1, ts: 1000, type: 'tool_call', data: { toolCallId: 'tc1', kind: 'other', title: 'AskUserQuestion', status: 'pending' } },
+        {
+          v: 2, agentId: 'agent-2', sessionId: 's1', seq: 2, ts: 1001, type: 'question',
+          data: {
+            requestId: 'q1',
+            toolCallId: 'tc1',
+            questions: [{
+              id: 'Ship now?',
+              header: 'Release',
+              prompt: 'Ship now?',
+              options: [{ id: 'yes', label: 'Yes', description: 'Tag immediately' }, { id: 'no', label: 'No' }],
+              multiSelect: false,
+              allowFreeText: true,
+            }],
+          },
+        },
+      ];
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue({
+        kind: 'chat',
+        isRunning: () => true,
+        readTranscript: vi.fn(async () => ({ kind: 'chat', events })),
+      } as unknown as AgentRuntime);
+      try {
+        const result = await callTool('agent-1', readToolName, {});
+        expect(result.isError).toBeFalsy();
+        const text = result.content[0].text!;
+        expect(text).toContain('1. Release. Ship now?');
+        expect(text).toContain('Options: "Yes" (Tag immediately); "No"');
+        expect(text).toContain('Pick one. Your own text is fine too.');
+      } finally { lookup.mockRestore(); }
+    });
 
     it('reads last N lines from PTY buffer', async () => {
       mockAgentRegistryGet.mockReturnValue({ runtime: 'pty', orchestrator: 'claude-code' });

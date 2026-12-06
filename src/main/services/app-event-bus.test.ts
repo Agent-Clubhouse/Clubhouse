@@ -86,6 +86,57 @@ describe('from chat events', () => {
     expect(turnOutcomeFromStopReason('error')).toBe('failed');
     expect(turnOutcomeFromStopReason('cancelled')).toBe('interrupted');
   });
+
+  it('attaches bounded, secret-scrubbed pendingQuestion and pendingPermission summaries to agent.waiting (#4751)', () => {
+    const events = collect();
+    const token = 'ghp_1234567890abcdefghijklmnop';
+    publishFromChatEvent(chat('question', {
+      requestId: 'q-1',
+      routedTo: { agentId: 'orch', name: 'Lead' },
+      questions: [{
+        id: 'q1',
+        header: 'Auth',
+        prompt: `Auth: Should we use ${token}?`,
+        options: [{ id: 'a', label: 'Option A', description: 'Token: fresh token' }],
+        multiSelect: true,
+        allowFreeText: false,
+      }],
+    }));
+    publishFromChatEvent(chat('permission_request', {
+      requestId: 'p-1',
+      title: 'Run Bash',
+      toolName: 'Bash',
+      description: `curl -H "Authorization: Bearer verysecrettoken123" https://example.com`,
+      reason: { summary: 'Needs permission' },
+      options: [{ optionId: 'allow_1', kind: 'allow_once', label: 'Allow' }],
+    }));
+
+    expect(events).toHaveLength(2);
+    const qWait = events[0] as Extract<AppEvent, { type: 'agent.waiting' }> & { pendingQuestion?: Record<string, unknown> };
+    expect(qWait.reason).toBe('question');
+    expect(qWait.pendingQuestion).toMatchObject({
+      routedTo: 'Lead',
+      questions: [{
+        header: 'Auth',
+        options: [{ label: 'Option A', description: 'Token: fresh token' }],
+        multiSelect: true,
+        allowFreeText: false,
+      }],
+    });
+    expect(JSON.stringify(qWait.pendingQuestion)).toContain('Auth: Should we use');
+    expect(JSON.stringify(qWait.pendingQuestion)).not.toContain(token);
+    expect(JSON.stringify(qWait.pendingQuestion)).not.toContain('q-1');
+
+    const pWait = events[1] as Extract<AppEvent, { type: 'agent.waiting' }> & { pendingPermission?: Record<string, unknown> };
+    expect(pWait.reason).toBe('permission');
+    expect(pWait.pendingPermission).toMatchObject({
+      title: 'Run Bash',
+      toolName: 'Bash',
+      reason: 'Needs permission',
+    });
+    expect(JSON.stringify(pWait.pendingPermission)).not.toContain('verysecrettoken123');
+    expect(JSON.stringify(pWait.pendingPermission)).not.toContain('allow_1');
+  });
 });
 
 describe('terminal turn state (#4647)', () => {

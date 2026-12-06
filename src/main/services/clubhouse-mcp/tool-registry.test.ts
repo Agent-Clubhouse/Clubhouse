@@ -1568,17 +1568,18 @@ describe('ToolRegistry', () => {
   describe('controller reads on another computer (#4011)', () => {
     const machine = Array(16).fill('cd').join(':');
     afterEach(() => { agentRegistry.untrack('agent-1'); });
-    it.each(['list_agents', 'list_handoffs', 'list_pending_approvals'])('forwards %s with machine before any local handler or grant check', async (tool) => {
+    it.each(['list_agents', 'list_handoffs', 'list_pending_approvals', 'inspect_helper'])('forwards %s with machine before any local handler or grant check', async (tool) => {
       const local = vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'LOCAL' }] });
-      registerGlobalTool(tool, { description: tool, inputSchema: { type: 'object', properties: { machine: { type: 'string' } } } }, local,
+      registerGlobalTool(tool, { description: tool, inputSchema: { type: 'object', properties: { machine: { type: 'string' }, helper: { type: 'string' } } } }, local,
         { grant: { actions: ['agent.read'], target: 'agent_arg' } });
       agentRegistry.register('agent-1', { runtime: 'pty', projectPath: '/test', orchestrator: 'claude-code' });
       presence.remotes = [{ machineId: machine, machineName: 'Studio', address: `their-dispatcher@${machine}`, label: 'Dispatcher on Studio', state: 'on' }];
-      const result = await callTool('agent-1', tool, { machine: 'Studio', state: 'offered', agent: 'helper-with-a-local-twin' });
+      const args = tool === 'inspect_helper' ? { machine: 'Studio', helper: 'helper-with-a-local-twin' } : { machine: 'Studio', state: 'offered', agent: 'helper-with-a-local-twin' };
+      const result = await callTool('agent-1', tool, args);
       expect((result.content[0] as { text: string }).text).toBe('read there');
       expect(local).not.toHaveBeenCalled();
       expect(forwarded.reads).toHaveLength(1);
-      expect(forwarded.reads[0].slice(0, 4)).toEqual(['agent-1', `their-dispatcher@${machine}`, tool, { machine: 'Studio', state: 'offered', agent: 'helper-with-a-local-twin' }]);
+      expect(forwarded.reads[0].slice(0, 4)).toEqual(['agent-1', `their-dispatcher@${machine}`, tool, args]);
       const authorize = forwarded.reads[0][4] as () => boolean;
       expect(authorize()).toBe(true);
       agentRegistry.untrack('agent-1');
@@ -1630,12 +1631,15 @@ describe('ToolRegistry', () => {
     });
     it('offers machine on the read tools only to the Dispatcher, but keeps it on list_projects', () => {
       registerGlobalTool('list_handoffs', { description: 'h', inputSchema: { type: 'object', properties: { state: { type: 'string' }, machine: { type: 'string' } } } }, vi.fn());
+      registerGlobalTool('inspect_helper', { description: 'ih', inputSchema: { type: 'object', properties: { helper: { type: 'string' }, lines: { type: 'number' }, machine: { type: 'string' } } } }, vi.fn());
       register();
       const props = (id: string, name: string) => Object.keys(getScopedToolList(id).find((t) => t.name === name)!.inputSchema.properties as object);
       expect(props('agent-2', 'list_handoffs')).toEqual(['state']);
+      expect(props('agent-2', 'inspect_helper')).toEqual(['helper', 'lines']);
       expect(props('agent-2', 'list_projects')).toContain('machine');
       setDispatcherAgent('agent-3', true);
       expect(props('agent-3', 'list_handoffs')).toEqual(['state', 'machine']);
+      expect(props('agent-3', 'inspect_helper')).toEqual(['helper', 'lines', 'machine']);
     });
   });
 
