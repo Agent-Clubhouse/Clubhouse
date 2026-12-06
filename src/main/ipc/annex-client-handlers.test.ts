@@ -62,7 +62,7 @@ vi.mock('../services/annex-client', () => ({
   requestSaveAppSessionSettings: vi.fn(async () => ({ promptForName: true, projectOverridesById: {}, revision: 'b'.repeat(64) })),
   requestDeleteAppSoundPack: vi.fn(async () => ({ deleted: true, packId: 'retro' })),
   requestAnnexSettings: vi.fn(async () => ({ enableServer: true, enableClient: true, deviceName: 'Mac', alias: 'Mac', icon: 'computer', color: 'indigo', autoReconnect: true })),
-  requestAnnexNetworkMembers: vi.fn(async () => []),
+  requestAnnexNetworkMembers: vi.fn(async () => ({ members: [], truncated: false })),
   requestRenameAnnexDevice: vi.fn(async () => true),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),

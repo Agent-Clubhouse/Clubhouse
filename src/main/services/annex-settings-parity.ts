@@ -9,6 +9,11 @@
  * SatelliteLockOverlay controls remain host-only in remote-parity-inventory.ts.
  */
 import type { AnnexNetworkMemberListing, AnnexSettings } from '../../shared/types';
+import {
+  hasForbiddenAnnexDeviceNameChars,
+  MAX_ANNEX_DEVICE_NAME_LENGTH,
+  sanitizeAnnexDeviceName,
+} from '../../shared/annex-device-name';
 import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as networkChannel from './annex-network-channel';
@@ -17,7 +22,7 @@ import type { AppParityReply } from './annex-app-parity';
 
 export const MAX_NETWORK_MEMBERS_PARITY = 256;
 export const MAX_RENAME_FINGERPRINT_LENGTH = 256;
-export const MAX_RENAME_DEVICE_NAME_LENGTH = 200;
+export const MAX_RENAME_DEVICE_NAME_LENGTH = MAX_ANNEX_DEVICE_NAME_LENGTH;
 
 export interface AnnexSettingsParityDeps {
   getSettings: () => AnnexSettings;
@@ -41,27 +46,6 @@ function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<str
   return Object.keys(body).every((k) => allowed.has(k) && !FORBIDDEN_KEYS.has(k));
 }
 
-function hasControlCharacter(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 32 || code === 127) return true;
-  }
-  return false;
-}
-
-function hasLoneSurrogate(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = value.charCodeAt(++i);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function projectAnnexSettings(raw: AnnexSettings): AnnexSettings {
   const settings: AnnexSettings = {
     enableServer: raw.enableServer === true,
@@ -83,7 +67,7 @@ function projectAnnexSettings(raw: AnnexSettings): AnnexSettings {
 function projectNetworkMember(raw: AnnexNetworkMemberListing): AnnexNetworkMemberListing {
   return {
     fingerprint: typeof raw.fingerprint === 'string' ? raw.fingerprint.slice(0, MAX_RENAME_FINGERPRINT_LENGTH) : '',
-    name: typeof raw.name === 'string' ? raw.name.slice(0, MAX_RENAME_DEVICE_NAME_LENGTH) : '',
+    name: sanitizeAnnexDeviceName(raw.name),
     kind: raw.kind === 'phone' ? 'phone' : 'desktop',
     connected: raw.connected === true,
     memberCount: Number.isSafeInteger(raw.memberCount) && raw.memberCount >= 0 ? raw.memberCount : 0,
@@ -121,8 +105,7 @@ export function createAnnexSettingsParityHost(deps: AnnexSettingsParityDeps) {
       typeof fingerprint !== 'string'
       || fingerprint.length === 0
       || fingerprint.length > MAX_RENAME_FINGERPRINT_LENGTH
-      || hasControlCharacter(fingerprint)
-      || hasLoneSurrogate(fingerprint)
+      || hasForbiddenAnnexDeviceNameChars(fingerprint)
     ) {
       return refuse(400, 'invalid_body');
     }
@@ -130,8 +113,7 @@ export function createAnnexSettingsParityHost(deps: AnnexSettingsParityDeps) {
       typeof name !== 'string'
       || name.length === 0
       || name.length > MAX_RENAME_DEVICE_NAME_LENGTH
-      || hasControlCharacter(name)
-      || hasLoneSurrogate(name)
+      || hasForbiddenAnnexDeviceNameChars(name)
     ) {
       return refuse(400, 'invalid_body');
     }
