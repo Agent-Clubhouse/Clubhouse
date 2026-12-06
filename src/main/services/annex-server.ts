@@ -8,6 +8,7 @@ import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedErr
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
 import { createDefaultAnnexProjectParityHost } from './annex-project-parity';
 import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
+import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
 import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
 import { createDefaultAnnexConnectionsParityHost, type ConnectionsParityReply } from './annex-connections-parity';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
@@ -6173,6 +6174,24 @@ const handleAppUpdateStatusGetRoute = appParityReadRoute(
   'update_status_read_failed',
 );
 
+let annexSettingsParityHost: ReturnType<typeof createDefaultAnnexSettingsParityHost> | null = null;
+function getAnnexSettingsParity() {
+  return (annexSettingsParityHost ??= createDefaultAnnexSettingsParityHost());
+}
+
+const handleAnnexSettingsGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexSettingsParity().readAnnexSettings(authorized),
+  'annex_settings_read_failed',
+);
+const handleAnnexNetworkMembersGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexSettingsParity().listNetworkMembers(authorized),
+  'annex_network_members_read_failed',
+);
+const handleAnnexDeviceRenameRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexSettingsParity().renameDevice(body, authorized),
+  'annex_device_rename_failed',
+);
+
 const MANAGED_READ_BODY_MAX_BYTES = 128 * 1024;
 let annexManagedReadsHost: ReturnType<typeof import('./annex-managed-reads').createDefaultAnnexManagedReadsHost> | null = null;
 async function getAnnexManagedReads() {
@@ -9093,6 +9112,9 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/marketplace\/operations$/, handler: handleMarketplaceRoute },
   { method: 'GET', pattern: /^\/api\/v1\/identity$/, handler: handleIdentityRoute },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/status(\?.*)?$/, handler: handleAnnexStatusRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/annex\/settings$/, handler: handleAnnexSettingsGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/annex\/network-members$/, handler: handleAnnexNetworkMembersGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/annex\/devices\/rename$/, handler: handleAnnexDeviceRenameRoute },
   { method: 'GET', pattern: /^\/api\/v1\/status$/, handler: handleStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects$/, handler: handleProjectsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents$/, handler: handleProjectAgentsRoute },

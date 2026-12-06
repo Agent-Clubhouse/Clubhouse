@@ -435,6 +435,8 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   targetProjectPath?: string;
   /** Scribe helper (#4750): observe-only helper owned by the Dispatcher controller. */
   scribe?: boolean;
+  /** Scribe Tier 2 judge/shadow helper (#4758): read-only judge with zero Scribe tool surface. */
+  scribeJudge?: boolean;
   /** Optional target scopes for a Scribe helper's `agent.observe` and `agent.read` grants (#4750). */
   scribeTargets?: import('./agent-grants').GrantTarget[];
   /**
@@ -757,6 +759,10 @@ export interface StartDurableCreationParams extends DurableWorktreeOptions {
   freeAgentMode?: boolean;
   /** Access (#2761); `freeAgentMode` is the legacy field derived from it. */
   access?: import('./agent-access').AccessLevel;
+  /** Explicit independent sandbox policy saved on the durable record (#4758). */
+  sandbox?: import('./execution-policy').AgentSandbox;
+  /** Explicit independent approval policy saved on the durable record (#4758). */
+  approvalPolicy?: import('./execution-policy').AgentApprovalPolicy;
   mcpIds?: string[];
   mcpConfigs?: Record<string, Record<string, string>>;
   /** Helpers (#2224): make the new agent a helper of this durable agent. */
@@ -774,6 +780,8 @@ export interface StartDurableCreationParams extends DurableWorktreeOptions {
   targetProjectPath?: string;
   /** Observe-only Scribe helper (#4750, #4755): enforces `facts.scribe` minimal grant profile. */
   scribe?: true;
+  /** Scribe Tier 2 judge/shadow helper (#4758): read-only judge with zero Scribe tool surface. */
+  scribeJudge?: true;
   /** Scoped target grants for an observe-only Scribe helper (#4750, #4755). */
   scribeTargets?: import('./agent-grants').GrantTarget[];
 }

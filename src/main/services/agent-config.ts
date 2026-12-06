@@ -3516,6 +3516,9 @@ export async function beginDurableCreation(
 
   // Access (#2761): the caller's level, else the app's Default access.
   const access = accessForNewAgent(params, projectPath);
+  if (params.sandbox !== undefined || params.approvalPolicy !== undefined) {
+    validateStoredExecutionPolicy({ sandbox: params.sandbox, approvalPolicy: params.approvalPolicy });
+  }
   const folderOnDisk = plan ? await pathExists(plan.wtPath) : false;
   const agents = await readAgents(projectPath);
   await currentCreationGit()?.assertCurrent();
@@ -3559,6 +3562,8 @@ export async function beginDurableCreation(
     ...(orchestrator ? { orchestrator } : {}),
     access,
     ...(legacyFreeAgentMode(access) ? { freeAgentMode: true } : {}),
+    ...(params.sandbox ? { sandbox: params.sandbox } : {}),
+    ...(params.approvalPolicy ? { approvalPolicy: params.approvalPolicy } : {}),
     ...(mcpIds && mcpIds.length > 0 ? { mcpIds } : {}),
     ...(mcpConfigs && Object.keys(mcpConfigs).length > 0 ? { mcpConfigs } : {}),
     // Helpers (#2224): a new agent can start life as a helper of another.
@@ -3568,6 +3573,7 @@ export async function beginDurableCreation(
     ...(isControllerHelper ? { controllerHelper: true as const } : {}),
     ...(isControllerHelper && params.targetProjectPath ? { targetProjectPath: params.targetProjectPath } : {}),
     ...(params.scribe ? { scribe: true as const } : {}),
+    ...(params.scribeJudge ? { scribeJudge: true as const } : {}),
     ...(params.scribe && params.scribeTargets ? { scribeTargets: [...params.scribeTargets] } : {}),
     // Clubhouse Mode was retired (#2901). A new agent never used it, so the switch to managed
     // must not take it for one that did where the old setting is still on for the project (D59).

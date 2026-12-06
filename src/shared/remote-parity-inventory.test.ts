@@ -293,6 +293,40 @@ it('backs all 6 #4667 legacy-defaults channels with registered routes and teleme
   expect(remainingLegacy).toEqual([]);
 });
 
+it('classifies all 13 #4676 annex:* channels (3 remote, 10 host-only) with registered routes and telemetry templates', () => {
+  const remoteExpected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.ANNEX.GET_SETTINGS, 'GET', '/api/v1/annex/settings', 'GET /api/v1/annex/settings'],
+    [IPC.ANNEX.LIST_NETWORK_MEMBERS, 'GET', '/api/v1/annex/network-members', 'GET /api/v1/annex/network-members'],
+    [IPC.ANNEX.RENAME_DEVICE, 'POST', '/api/v1/annex/devices/rename', 'POST /api/v1/annex/devices/rename'],
+    [IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, 'GET', '/api/v1/annex/settings', 'GET /api/v1/annex/settings'],
+    [IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS, 'GET', '/api/v1/annex/network-members', 'GET /api/v1/annex/network-members'],
+    [IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE, 'POST', '/api/v1/annex/devices/rename', 'POST /api/v1/annex/devices/rename'],
+  ];
+  for (const [channel, method, routePath, template] of remoteExpected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const hostOnlyExpected = [
+    IPC.ANNEX.SAVE_SETTINGS,
+    IPC.ANNEX.GET_STATUS,
+    IPC.ANNEX.LIST_PEERS,
+    IPC.ANNEX.REMOVE_PEER,
+    IPC.ANNEX.REMOVE_ALL_PEERS,
+    IPC.ANNEX.LIST_DEVICES,
+    IPC.ANNEX.REMOVE_DEVICE,
+    IPC.ANNEX.NOTIFY_PAUSE,
+    IPC.ANNEX.DISCONNECT_CONTROLLER,
+    IPC.ANNEX.DISABLE_AND_DISCONNECT,
+  ];
+  for (const channel of hostOnlyExpected) {
+    expect(REMOTE_PARITY_INVENTORY[channel].kind, channel).toBe('host-only');
+  }
+  const remainingAnnex = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('annex:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingAnnex).toEqual([]);
+});
+
 it('backs the #4662 read-only managed-library and project inventory channels with registered host routes and telemetry templates', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
     [IPC.MANAGED.LIST_PARTS, 'GET', '/api/v1/app/managed-library/parts', 'GET /api/v1/app/managed-library/parts'],
