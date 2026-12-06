@@ -16,7 +16,7 @@ import * as annexEventBus from './annex-event-bus';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { HeadlessOutputKind } from '../orchestrators/types';
 import { StaleSweeper } from './stale-sweeper';
-import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn, structuredTreeCleanupError, treeCleanupDiagnostics } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, claimTreeCleanupFailureLog, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn, structuredTreeCleanupError, treeCleanupDiagnostics } from '../orchestrators/adapters/structured-spawn';
 import { validateSpawnCwd } from './pty-manager';
 import { readTranscriptChunk, type TranscriptChunk, type TranscriptOpener } from './transcript-cursor';
 import { agentKillRequested, agentKillStage, agentOutput, agentRunStarted, agentSwept } from '../telemetry/agent-telemetry';
@@ -772,7 +772,9 @@ function setupExitHandlers(
   // Keep the error listener after finalization: late errors must be harmless.
   proc.on('error', (err) => {
     const details = treeCleanupDiagnostics(err);
-    if (Object.keys(details).length) appLog('core:headless', 'error', 'Process tree cleanup failed', { meta: { agentId, ...details } });
+    if (Object.keys(details).length && claimTreeCleanupFailureLog(err)) {
+      appLog('core:headless', 'error', 'Process tree cleanup failed', { meta: { agentId, ...details } });
+    }
     session.finalize!(1, null, err);
   });
 }

@@ -67,24 +67,49 @@ function hasExited(child: ChildProcess): boolean {
 
 /** How long killStructuredChild waits for `taskkill` before falling back. */
 export const TASKKILL_TIMEOUT_MS = 5_000;
-/** CIM discovery includes a cold PowerShell startup; kills retain their existing five seconds. */
+/** Per-query discovery budget including cold PowerShell startup; kills retain five seconds. */
 export const WINDOWS_TREE_DISCOVERY_TIMEOUT_MS = 10_000;
 /** Overall cap for the walk, kills and failed-target verification; no periodic polling. */
 export const WINDOWS_TREE_CLEANUP_TIMEOUT_MS = 30_000;
 type CleanupStep = 'discovery' | 'taskkill';
 type CleanupOutcome = 'timeout' | 'exit' | 'spawn' | 'error' | 'invalid_metadata' | 'limit' | 'invalid_lifetime';
 
+export interface WindowsTreeCleanupDetails {
+  /** Elapsed milliseconds for the failing step (rounded non-negative integer). */
+  elapsedMs?: number;
+  /** 1-based attempt number for the failing step (1 = initial call, 2 = bounded timeout retry). */
+  attempt?: number;
+  /** 0-based walk node index (0 = root query, >= 1 = descendant query, kill or verification). */
+  nodeIndex?: number;
+}
+
+function finiteNonNegativeInt(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : undefined;
+}
+
 /** Fixed diagnostics only: never retain execFile's error, command, stdout or stderr. */
 export class WindowsTreeCleanupError extends Error {
-  constructor(readonly cleanupStep: CleanupStep, readonly cleanupOutcome: CleanupOutcome, readonly cleanupExitCode?: number) {
+  readonly cleanupElapsedMs?: number;
+  readonly cleanupAttempt?: number;
+  readonly cleanupNodeIndex?: number;
+
+  constructor(
+    readonly cleanupStep: CleanupStep,
+    readonly cleanupOutcome: CleanupOutcome,
+    readonly cleanupExitCode?: number,
+    details?: WindowsTreeCleanupDetails,
+  ) {
     super(`Windows process tree cleanup is incomplete: ${cleanupStep === 'discovery' ? 'metadata query' : 'taskkill'} failed or timed out.`);
+    this.cleanupElapsedMs = finiteNonNegativeInt(details?.elapsedMs);
+    this.cleanupAttempt = finiteNonNegativeInt(details?.attempt);
+    this.cleanupNodeIndex = finiteNonNegativeInt(details?.nodeIndex);
   }
 }
 
-function windowsCleanupError(step: CleanupStep, error: unknown): WindowsTreeCleanupError {
-  const details = error as { killed?: boolean; code?: unknown } | undefined;
-  const outcome = details?.killed || details?.code === 'ETIMEDOUT' ? 'timeout' : typeof details?.code === 'number' ? 'exit' : details?.code === 'ENOENT' ? 'spawn' : 'error';
-  return new WindowsTreeCleanupError(step, outcome, typeof details?.code === 'number' ? details.code : undefined);
+function windowsCleanupError(step: CleanupStep, error: unknown, details?: WindowsTreeCleanupDetails): WindowsTreeCleanupError {
+  const err = error as { killed?: boolean; code?: unknown } | undefined;
+  const outcome = err?.killed || err?.code === 'ETIMEDOUT' ? 'timeout' : typeof err?.code === 'number' ? 'exit' : err?.code === 'ENOENT' ? 'spawn' : 'error';
+  return new WindowsTreeCleanupError(step, outcome, typeof err?.code === 'number' ? err.code : undefined, details);
 }
 
 /** Preserve the safe cause through public error wording used by both headless callers. */
@@ -97,10 +122,45 @@ export function structuredTreeCleanupError(error: unknown): Error {
 /** Allowlisted log fields; callers must not serialize the child-process error itself. */
 export function treeCleanupDiagnostics(error: unknown): Record<string, string | number> {
   for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = (error as Error & { cause?: unknown }).cause) {
-    if (error instanceof WindowsTreeCleanupError) return { cleanupStep: error.cleanupStep, cleanupOutcome: error.cleanupOutcome, ...(error.cleanupExitCode !== undefined && { cleanupExitCode: error.cleanupExitCode }) };
+    if (error instanceof WindowsTreeCleanupError) {
+      return {
+        cleanupStep: error.cleanupStep,
+        cleanupOutcome: error.cleanupOutcome,
+        ...(error.cleanupExitCode !== undefined && { cleanupExitCode: error.cleanupExitCode }),
+        ...(error.cleanupElapsedMs !== undefined && { cleanupElapsedMs: error.cleanupElapsedMs }),
+        ...(error.cleanupAttempt !== undefined && { cleanupAttempt: error.cleanupAttempt }),
+        ...(error.cleanupNodeIndex !== undefined && { cleanupNodeIndex: error.cleanupNodeIndex }),
+      };
+    }
     if (error.message === BACKGROUND_TREE_CLEANUP_ERROR) return { cleanupStep: 'pipes', cleanupOutcome: 'open' };
   }
   return {};
+}
+
+const loggedTreeCleanupFailures = new WeakSet<object>();
+
+function treeCleanupFailureKey(error: unknown): object | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
+    if (current instanceof WindowsTreeCleanupError) return current;
+    if (current.message === BACKGROUND_TREE_CLEANUP_ERROR) return current;
+    const cause = (current as Error & { cause?: unknown }).cause;
+    if (cause instanceof Error) { current = cause; continue; }
+    return current;
+  }
+  return current && typeof current === 'object' ? current : null;
+}
+
+/**
+ * Claim logging for a tree cleanup failure so multiple observers of the same
+ * shared rejection log "Process tree cleanup failed" once while remaining fail-closed.
+ */
+export function claimTreeCleanupFailureLog(error: unknown): boolean {
+  const key = treeCleanupFailureKey(error);
+  if (!key) return true;
+  if (loggedTreeCleanupFailures.has(key)) return false;
+  loggedTreeCleanupFailures.add(key);
+  return true;
 }
 export const BACKGROUND_TREE_CLEANUP_ERROR = 'Antigravity may have left a background process running';
 const TREE_PIPE_GRACE_MS = 500;
@@ -110,6 +170,7 @@ interface OwnedTree {
   startedAt: number;
   exitedAt?: number;
   cleanedAfterExit?: boolean;
+  afterExitFailure?: unknown;
   pending?: Promise<void>;
 }
 const ownedTrees = new WeakMap<ChildProcess, OwnedTree>();
@@ -129,35 +190,65 @@ export function ownStructuredChildTree(child: ChildProcess, startedAt: number): 
   });
 }
 
-function taskkillTree(pid: number, timeout = TASKKILL_TIMEOUT_MS): Promise<void> {
+function taskkillTree(pid: number, timeout = TASKKILL_TIMEOUT_MS, context?: { attempt?: number; nodeIndex?: number }): Promise<void> {
+  const startedAt = performance.now();
+  const details = (): WindowsTreeCleanupDetails => ({
+    elapsedMs: performance.now() - startedAt,
+    attempt: context?.attempt ?? 1,
+    nodeIndex: context?.nodeIndex ?? 0,
+  });
   return new Promise((resolve, reject) => {
     try {
       childProcess.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout },
-        (error) => error ? reject(windowsCleanupError('taskkill', error)) : resolve());
-    } catch (error) { reject(windowsCleanupError('taskkill', error)); }
+        (error) => error ? reject(windowsCleanupError('taskkill', error, details())) : resolve());
+    } catch (error) { reject(windowsCleanupError('taskkill', error, details())); }
   });
 }
 
-/** No command lines, environment, credentials or process-list logging. */
-async function windowsTreeMetadata(pid: number, timeout: number): Promise<Array<{ pid: number; parent: number; created: number }>> {
-  const script = `$ErrorActionPreference='Stop'; @((Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid} OR ParentProcessId = ${pid}' -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop) | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}}) | ConvertTo-Json -Compress`;
+/**
+ * Query only ProcessId, ParentProcessId and CreationDate for `pid` and its direct
+ * children via .NET System.Management (`[wmisearcher]`), avoiding CimCmdlets and
+ * Microsoft.PowerShell.Utility module autoloads on cold Windows PowerShell startup.
+ * No command lines, environment, credentials or process-list logging.
+ */
+async function windowsTreeMetadata(
+  pid: number,
+  timeout: number,
+  context: { attempt: number; nodeIndex: number },
+): Promise<Array<{ pid: number; parent: number; created: number }>> {
+  const startedAt = performance.now();
+  const details = (): WindowsTreeCleanupDetails => ({
+    elapsedMs: performance.now() - startedAt,
+    attempt: context.attempt,
+    nodeIndex: context.nodeIndex,
+  });
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new WindowsTreeCleanupError('discovery', 'invalid_metadata', undefined, details());
+  }
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    '$q=[char]34',
+    `$s=[wmisearcher]'SELECT ProcessId,ParentProcessId,CreationDate FROM Win32_Process WHERE ProcessId = ${pid} OR ParentProcessId = ${pid}'`,
+    '$s.Options.Rewindable=$false',
+    "try{$m=$s.Get();try{$r=@(foreach($p in $m){try{$id=$p.GetPropertyValue('ProcessId');$pp=$p.GetPropertyValue('ParentProcessId');$cd=$p.GetPropertyValue('CreationDate');if($null -eq $id -or $null -eq $pp -or [string]::IsNullOrEmpty([string]$cd)){throw 'invalid'};$c=[System.Management.ManagementDateTimeConverter]::ToDateTime([string]$cd).ToUniversalTime().ToString('o',[cultureinfo]::InvariantCulture);'{'+$q+'ProcessId'+$q+':'+[uint32]$id+','+$q+'ParentProcessId'+$q+':'+[uint32]$pp+','+$q+'CreationDate'+$q+':'+$q+$c+$q+'}'}finally{$p.Dispose()}});'['+($r -join ',')+']'}finally{$m.Dispose()}}finally{$s.Dispose()}",
+  ].join('; ');
   const stdout = await new Promise<string>((resolve, reject) => {
     try {
       childProcess.execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
         { windowsHide: true, timeout, maxBuffer: 1024 * 1024 },
-        (error, output) => error ? reject(windowsCleanupError('discovery', error)) : resolve(String(output)));
-    } catch (error) { reject(windowsCleanupError('discovery', error)); }
+        (error, output) => error ? reject(windowsCleanupError('discovery', error, details())) : resolve(String(output)));
+    } catch (error) { reject(windowsCleanupError('discovery', error, details())); }
   });
   let rows: unknown;
-  try { rows = JSON.parse(stdout || '[]'); } catch { throw new WindowsTreeCleanupError('discovery', 'invalid_metadata'); }
+  try { rows = JSON.parse(stdout || '[]'); } catch { throw new WindowsTreeCleanupError('discovery', 'invalid_metadata', undefined, details()); }
   const candidates = Array.isArray(rows) ? rows : [rows];
   const metadata: Array<{ pid: number; parent: number; created: number }> = [];
   for (const row of candidates) {
-    if (!row || typeof row !== 'object') throw new WindowsTreeCleanupError('discovery', 'invalid_metadata');
+    if (!row || typeof row !== 'object') throw new WindowsTreeCleanupError('discovery', 'invalid_metadata', undefined, details());
     const value = row as Record<string, unknown>;
     const created = typeof value.CreationDate === 'string' ? Date.parse(value.CreationDate) : NaN;
     if (!Number.isInteger(value.ProcessId) || !Number.isInteger(value.ParentProcessId) || !Number.isFinite(created)) {
-      throw new WindowsTreeCleanupError('discovery', 'invalid_metadata');
+      throw new WindowsTreeCleanupError('discovery', 'invalid_metadata', undefined, details());
     }
     metadata.push({ pid: value.ProcessId as number, parent: value.ParentProcessId as number, created });
   }
@@ -165,21 +256,54 @@ async function windowsTreeMetadata(pid: number, timeout: number): Promise<Array<
 }
 
 async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
-  if (tree.exitedAt === undefined || tree.exitedAt < tree.startedAt) throw new WindowsTreeCleanupError('discovery', 'invalid_lifetime');
-  const deadline = performance.now() + WINDOWS_TREE_CLEANUP_TIMEOUT_MS;
-  const remaining = (step: CleanupStep) => {
+  if (tree.exitedAt === undefined || tree.exitedAt < tree.startedAt) {
+    throw new WindowsTreeCleanupError('discovery', 'invalid_lifetime', undefined, { elapsedMs: 0, attempt: 1, nodeIndex: 0 });
+  }
+  const cleanupStartedAt = performance.now();
+  const deadline = cleanupStartedAt + WINDOWS_TREE_CLEANUP_TIMEOUT_MS;
+  const remaining = (step: CleanupStep, context: { attempt: number; nodeIndex: number }) => {
     const timeout = Math.ceil(deadline - performance.now());
-    if (timeout <= 0) throw new WindowsTreeCleanupError(step, 'timeout');
+    if (timeout <= 0) {
+      throw new WindowsTreeCleanupError(step, 'timeout', undefined, {
+        elapsedMs: performance.now() - cleanupStartedAt,
+        attempt: context.attempt,
+        nodeIndex: context.nodeIndex,
+      });
+    }
     return Math.min(timeout, step === 'discovery' ? WINDOWS_TREE_DISCOVERY_TIMEOUT_MS : TASKKILL_TIMEOUT_MS);
   };
-  const queue = [{ pid: tree.pid, created: tree.startedAt }];
+  const queue: Array<{ pid: number; created: number; nodeIndex: number }> = [{ pid: tree.pid, created: tree.startedAt, nodeIndex: 0 }];
   const seen = new Set([tree.pid]);
-  const live: Array<{ pid: number; created: number }> = [];
+  const live: Array<{ pid: number; created: number; nodeIndex: number }> = [];
+  let discoveryTimeoutRetried = false;
   // A single bounded walk, never periodic process polling or a wider search.
+  // Allow at most one retry of a timed-out discovery query within the existing 30 s overall cap.
   for (let cursor = 0; cursor < queue.length; cursor++) {
-    if (queue.length > 128) throw new WindowsTreeCleanupError('discovery', 'limit');
+    if (queue.length > 128) {
+      throw new WindowsTreeCleanupError('discovery', 'limit', undefined, {
+        elapsedMs: performance.now() - cleanupStartedAt,
+        attempt: 1,
+        nodeIndex: cursor,
+      });
+    }
     const node = queue[cursor];
-    const rows = await windowsTreeMetadata(node.pid, remaining('discovery'));
+    let rows: Array<{ pid: number; parent: number; created: number }>;
+    try {
+      rows = await windowsTreeMetadata(node.pid, remaining('discovery', { attempt: 1, nodeIndex: node.nodeIndex }), { attempt: 1, nodeIndex: node.nodeIndex });
+    } catch (error) {
+      if (
+        !discoveryTimeoutRetried
+        && error instanceof WindowsTreeCleanupError
+        && error.cleanupStep === 'discovery'
+        && error.cleanupOutcome === 'timeout'
+        && deadline - performance.now() > 0
+      ) {
+        discoveryTimeoutRetried = true;
+        rows = await windowsTreeMetadata(node.pid, remaining('discovery', { attempt: 2, nodeIndex: node.nodeIndex }), { attempt: 2, nodeIndex: node.nodeIndex });
+      } else {
+        throw error;
+      }
+    }
     const current = rows.find((row) => row.pid === node.pid);
     const root = node.pid === tree.pid;
     const reused = root || current?.created !== node.created;
@@ -188,14 +312,14 @@ async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
     for (const row of rows) if (!seen.has(row.pid) && row.pid > 0 && row.parent === node.pid
       && row.created >= Math.max(tree.startedAt, node.created) && row.created < before) {
       seen.add(row.pid);
-      queue.push({ pid: row.pid, created: row.created });
+      queue.push({ pid: row.pid, created: row.created, nodeIndex: queue.length });
     }
   }
   // Children first avoids mistaking the parent's successful /T kill for a
   // failure to kill an already-terminated child. Every PID was verified above.
   const failed: Array<{ node: typeof live[number]; error: unknown }> = [];
   for (const node of live.reverse()) {
-    try { await taskkillTree(node.pid, remaining('taskkill')); }
+    try { await taskkillTree(node.pid, remaining('taskkill', { attempt: 1, nodeIndex: node.nodeIndex }), { attempt: 1, nodeIndex: node.nodeIndex }); }
     catch (error) { failed.push({ node, error }); }
   }
   // A leaf can exit before taskkill, or an ancestor's /T can finish it. Always
@@ -204,7 +328,7 @@ async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
   let failure: unknown;
   for (const { node, error } of failed) {
     try {
-      const rows = await windowsTreeMetadata(node.pid, remaining('discovery'));
+      const rows = await windowsTreeMetadata(node.pid, remaining('discovery', { attempt: 1, nodeIndex: node.nodeIndex }), { attempt: 1, nodeIndex: node.nodeIndex });
       if (rows.some((row) => row.pid === node.pid && row.created === node.created)) failure ??= error;
     } catch (verificationError) { failure ??= verificationError; }
   }
@@ -233,11 +357,17 @@ async function verifyTreePipesClosed(child: ChildProcess): Promise<void> {
 
 function killOwnedWindowsTree(child: ChildProcess, tree: OwnedTree): Promise<void> {
   if (tree.cleanedAfterExit) return Promise.resolve();
+  if (tree.afterExitFailure !== undefined) return Promise.reject(tree.afterExitFailure);
   if (tree.pending) return tree.pending;
   const afterExit = async () => {
-    await killExitedWindowsTree(tree);
-    await verifyTreePipesClosed(child);
-    tree.cleanedAfterExit = true;
+    try {
+      await killExitedWindowsTree(tree);
+      await verifyTreePipesClosed(child);
+      tree.cleanedAfterExit = true;
+    } catch (error) {
+      tree.afterExitFailure = error;
+      throw error;
+    }
   };
   const cleanup = async () => {
     if (hasExited(child) || tree.exitedAt !== undefined) return afterExit();

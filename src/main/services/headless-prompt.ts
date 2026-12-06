@@ -15,7 +15,7 @@ import * as path from 'path';
 import { appLog } from './log-service';
 import { getProvider } from '../orchestrators/registry';
 import { isHeadlessCapable, type HeadlessCommandResult, type OrchestratorProvider } from '../orchestrators/types';
-import { killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn, structuredTreeCleanupError, treeCleanupDiagnostics } from '../orchestrators/adapters/structured-spawn';
+import { claimTreeCleanupFailureLog, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn, structuredTreeCleanupError, treeCleanupDiagnostics } from '../orchestrators/adapters/structured-spawn';
 import { cleanSpawnEnv, getShellEnvironment } from '../util/shell';
 import type { StreamJsonEvent } from './jsonl-parser';
 import type { PermissionLevel } from '../../shared/chat/capabilities';
@@ -172,7 +172,9 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
       // It does nothing for a child that has already exited.
       if (built.processGroup) {
         void Promise.resolve().then(() => killStructuredChild(proc, { processGroup: true })).then(() => resolve(result), (error) => {
-          appLog('core:headless', 'error', 'Process tree cleanup failed', { meta: treeCleanupDiagnostics(error) });
+          if (claimTreeCleanupFailureLog(error)) {
+            appLog('core:headless', 'error', 'Process tree cleanup failed', { meta: treeCleanupDiagnostics(error) });
+          }
           resolve({ ok: false, error: structuredTreeCleanupError(error).message });
         });
       } else {
@@ -190,7 +192,9 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
     // Drained so a chatty CLI can't block on a full pipe.
     proc.stderr?.resume();
     proc.on('error', (err) => {
-      if (built.processGroup) appLog('core:headless', 'error', 'Process tree cleanup failed', { meta: treeCleanupDiagnostics(err) });
+      if (built.processGroup && claimTreeCleanupFailureLog(err)) {
+        appLog('core:headless', 'error', 'Process tree cleanup failed', { meta: treeCleanupDiagnostics(err) });
+      }
       finish({ ok: false, error: err.message });
     });
     proc.on('close', (code) => {
