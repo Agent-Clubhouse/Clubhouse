@@ -88,7 +88,7 @@ export function registerPluginHandlers(): void {
   // ── Discovery ────────────────────────────────────────────────────────
   ipcMain.handle(IPC.PLUGIN.DISCOVER_COMMUNITY, withHostSender(async () => {
     return pluginDiscovery.discoverCommunityPlugins();
-  }));
+  }, IPC.PLUGIN.DISCOVER_COMMUNITY));
 
   // ── KV Storage ───────────────────────────────────────────────────────
   ipcMain.handle(IPC.PLUGIN.STORAGE_READ, withHostValidatedArgs([objectArg<PluginStorageReadRequest>({
@@ -102,7 +102,7 @@ export function registerPluginHandlers(): void {
     await manifestsReady;
     assertPluginDataAccess(req, 'storage', 'read');
     return pluginStorage.readKey(req);
-  }));
+  }, IPC.PLUGIN.STORAGE_READ));
 
   ipcMain.handle(IPC.PLUGIN.STORAGE_WRITE, withHostValidatedArgs([objectArg<PluginStorageWriteRequest>({
     validate: (req, argName) => {
@@ -115,7 +115,7 @@ export function registerPluginHandlers(): void {
     await manifestsReady;
     assertPluginDataAccess(req, 'storage', 'write');
     await pluginStorage.writeKey(req);
-  }));
+  }, IPC.PLUGIN.STORAGE_WRITE));
 
   ipcMain.handle(IPC.PLUGIN.STORAGE_DELETE, withHostValidatedArgs([objectArg<PluginStorageDeleteRequest>({
     validate: (req, argName) => {
@@ -128,7 +128,7 @@ export function registerPluginHandlers(): void {
     await manifestsReady;
     assertPluginDataAccess(req, 'storage', 'delete');
     await pluginStorage.deleteKey(req);
-  }));
+  }, IPC.PLUGIN.STORAGE_DELETE));
 
   ipcMain.handle(IPC.PLUGIN.STORAGE_LIST, withHostValidatedArgs([objectArg<PluginStorageListRequest>({
     validate: (req, argName) => {
@@ -140,43 +140,43 @@ export function registerPluginHandlers(): void {
     await manifestsReady;
     assertPluginDataAccess(req, 'storage', 'list');
     return pluginStorage.listKeys(req);
-  }));
+  }, IPC.PLUGIN.STORAGE_LIST));
 
   ipcMain.handle(IPC.PLUGIN.STARTUP_MARKER_WRITE, withHostValidatedArgs([arrayArg(stringArg())], (_event, enabledPlugins: string[]) => {
     safeMode.writeMarker(enabledPlugins);
-  }));
+  }, IPC.PLUGIN.STARTUP_MARKER_WRITE));
 
   ipcMain.handle(IPC.PLUGIN.STARTUP_MARKER_CLEAR, withHostSender(() => {
     safeMode.clearMarker();
-  }));
+  }, IPC.PLUGIN.STARTUP_MARKER_CLEAR));
 
   ipcMain.handle(IPC.PLUGIN.SAFE_MODE_ACTIVE, withHostSender(() => {
     return safeMode.isSafeModeActive();
-  }));
+  }, IPC.PLUGIN.SAFE_MODE_ACTIVE));
 
   // ── Misc ─────────────────────────────────────────────────────────────
   ipcMain.handle(IPC.PLUGIN.MKDIR, withHostValidatedArgs([stringArg(), stringArg(), stringArg(), stringArg({ optional: true })], async (_event, pluginId: string, scope: string, relativePath: string, projectPath?: string) => {
     await manifestsReady;
     assertPluginDataAccess({ pluginId, scope: pluginScopeArg(scope, 'arg2') }, 'files', 'mkdir');
     await pluginStorage.mkdirPlugin(pluginId, scope as 'project' | 'global', relativePath, projectPath);
-  }));
+  }, IPC.PLUGIN.MKDIR));
 
   ipcMain.handle(IPC.PLUGIN.UNINSTALL, withHostValidatedArgs([stringArg()], async (_event, pluginId: string) => {
     await pluginDiscovery.uninstallPlugin(pluginId);
     pluginManifestRegistry.unregisterManifest(pluginId);
-  }));
+  }, IPC.PLUGIN.UNINSTALL));
 
   ipcMain.handle(IPC.PLUGIN.LIST_PROJECT_INJECTIONS, withHostValidatedArgs([stringArg(), stringArg()], async (_event, pluginId: string, projectPath: string) => {
     return pluginDiscovery.listProjectPluginInjections(pluginId, projectPath);
-  }));
+  }, IPC.PLUGIN.LIST_PROJECT_INJECTIONS));
 
   ipcMain.handle(IPC.PLUGIN.CLEANUP_PROJECT_INJECTIONS, withHostValidatedArgs([stringArg(), stringArg()], async (_event, pluginId: string, projectPath: string) => {
     await pluginDiscovery.cleanupProjectPluginInjections(pluginId, projectPath);
-  }));
+  }, IPC.PLUGIN.CLEANUP_PROJECT_INJECTIONS));
 
   ipcMain.handle(IPC.PLUGIN.LIST_ORPHANED_PLUGIN_IDS, withHostValidatedArgs([stringArg(), arrayArg(stringArg())], async (_event, projectPath: string, knownPluginIds: string[]) => {
     return pluginDiscovery.listOrphanedPluginIds(projectPath, knownPluginIds);
-  }));
+  }, IPC.PLUGIN.LIST_ORPHANED_PLUGIN_IDS));
 
   // ── Module source loader (dev mode) ──────────────────────────────────
   // In dev mode the renderer can't import() file:// URLs cross-origin.
@@ -188,7 +188,7 @@ export function registerPluginHandlers(): void {
       throw new Error(`Access denied: path "${filePath}" is outside the plugins directory`);
     }
     return fsp.readFile(realPath, 'utf-8');
-  }));
+  }, IPC.PLUGIN.LOAD_MODULE_SOURCE));
 
   // ── Manifest Registry ─────────────────────────────────────────────────
   // Re-read a plugin's manifest from disk and register it as trusted.
@@ -198,5 +198,5 @@ export function registerPluginHandlers(): void {
     await manifestsReady;
     await pluginManifestRegistry.refreshManifest(pluginId);
     return pluginManifestRegistry.getManifest(pluginId) ?? null;
-  }));
+  }, IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK));
 }

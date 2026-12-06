@@ -173,5 +173,5 @@ export function registerProcessHandlers(): void {
         event.sender.once('destroyed', onSenderDestroyed);
       }
     });
-  }));
+  }, IPC.PROCESS.EXEC));
 }

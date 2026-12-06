@@ -1864,7 +1864,7 @@ describe('plugin-loader', () => {
       const mod: PluginModule = { activate: vi.fn() };
       mockDynamicImport.mockResolvedValue(mod);
 
-      // Original plugin with only safe permissions
+      // Original plugin with baseline permissions before escalation
       const manifest = makeManifest({ id: 'perm-escalate', scope: 'app', permissions: ['storage', 'commands'] });
       usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/perm-escalate', 'registered');
       usePluginStore.getState().enableApp('perm-escalate');
@@ -1890,6 +1890,34 @@ describe('plugin-loader', () => {
       expect(entry.status).toBe('pending-approval');
       expect(entry.pendingPermissions).toEqual(['process', 'terminal']);
       expect(getActiveContext('perm-escalate')).toBeUndefined();
+    });
+
+    it('re-activates without pending-approval when update only adds storage permission (#1682)', async () => {
+      const mod: PluginModule = { activate: vi.fn() };
+      mockDynamicImport.mockResolvedValue(mod);
+
+      const manifest = makeManifest({ id: 'storage-add', scope: 'app', permissions: ['commands'] });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/storage-add', 'registered');
+      usePluginStore.getState().enableApp('storage-add');
+      await activatePlugin('storage-add');
+
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        {
+          manifest: makeManifest({
+            id: 'storage-add', scope: 'app', version: '2.0.0',
+            permissions: ['commands', 'storage'],
+          }),
+          pluginPath: '/plugins/storage-add',
+          fromMarketplace: false,
+        },
+      ]);
+
+      await hotReloadPlugin('storage-add');
+
+      const entry = usePluginStore.getState().plugins['storage-add'];
+      expect(entry.status).toBe('activated');
+      expect(entry.pendingPermissions).toBeUndefined();
+      expect(getActiveContext('storage-add')).toBeDefined();
     });
 
     it('blocks activation when update adds annex permission', async () => {

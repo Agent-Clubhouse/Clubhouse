@@ -44,28 +44,14 @@ export function getHostEntryUrl(): string | null {
   return typeof MAIN_WINDOW_WEBPACK_ENTRY === 'string' ? MAIN_WINDOW_WEBPACK_ENTRY : null;
 }
 
-/**
- * Assert that an IPC event came from a trusted app `BrowserWindow` main frame
- * (main window or popout window) loaded on the app entry URL.
- *
- * Fails closed if any check cannot be satisfied.
- */
-export function assertHostSender(event: IpcEvent, channel?: string): void {
-  const reject = (reason: string): never => {
-    // Log only channel + structural reason; never log URLs, paths, or payloads.
-    appLog('core:security', 'warn', 'Blocked IPC request from non-host sender', {
-      meta: { ...(channel ? { channel } : {}), reason },
-    });
-    throw new Error(HOST_SENDER_REFUSED_ERROR);
-  };
-
+function checkHostSenderRejectionReason(event: IpcEvent): string | null {
   const sender = event?.sender;
   if (!sender || typeof sender.isDestroyed !== 'function' || sender.isDestroyed()) {
-    return reject('destroyed_or_missing_sender');
+    return 'destroyed_or_missing_sender';
   }
 
   if (typeof sender.getType !== 'function' || sender.getType() !== 'window') {
-    return reject('non_window_sender');
+    return 'non_window_sender';
   }
 
   const win =
@@ -73,36 +59,94 @@ export function assertHostSender(event: IpcEvent, channel?: string): void {
       ? BrowserWindow.fromWebContents(sender)
       : null;
   if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) {
-    return reject('no_browser_window');
+    return 'no_browser_window';
   }
 
   const frame = event.senderFrame;
   if (!frame || frame !== sender.mainFrame) {
-    return reject(frame ? 'subframe_sender' : 'null_sender_frame');
+    return frame ? 'subframe_sender' : 'null_sender_frame';
   }
 
   const entryUrl = getHostEntryUrl();
   if (!entryUrl || typeof frame.url !== 'string' || !isAllowedNavigation(frame.url, entryUrl)) {
-    return reject('disallowed_entry_url');
+    return 'disallowed_entry_url';
+  }
+
+  return null;
+}
+
+function logHostSenderBlocked(reason: string, channel?: string): void {
+  // Log only channel + structural reason; never log URLs, paths, or payloads.
+  appLog('core:security', 'warn', 'Blocked IPC request from non-host sender', {
+    meta: { ...(channel ? { channel } : {}), reason },
+  });
+}
+
+/**
+ * Check whether an IPC event came from a trusted app `BrowserWindow` main frame
+ * loaded on the app entry URL. Logs a `core:security` warning and returns
+ * `false` without throwing when refused — suitable for fire-and-forget
+ * `ipcMain.on` listeners where throwing would become an `uncaughtException`.
+ */
+export function isHostSender(event: IpcEvent, channel?: string): boolean {
+  const reason = checkHostSenderRejectionReason(event);
+  if (reason !== null) {
+    logHostSenderBlocked(reason, channel);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Assert that an IPC event came from a trusted app `BrowserWindow` main frame
+ * (main window or popout window) loaded on the app entry URL.
+ *
+ * Fails closed and throws if any check cannot be satisfied (suitable for
+ * `ipcMain.handle` handlers so Electron rejects the invoke promise).
+ */
+export function assertHostSender(event: IpcEvent, channel?: string): void {
+  const reason = checkHostSenderRejectionReason(event);
+  if (reason !== null) {
+    logHostSenderBlocked(reason, channel);
+    throw new Error(HOST_SENDER_REFUSED_ERROR);
   }
 }
 
-/** True iff `fn` was constructed via `withHostSender` or `withHostValidatedArgs`. */
+/** True iff `fn` was constructed via `withHostSender`, `withHostListener`, `withHostValidatedArgs`, or `withHostValidatedListener`. */
 export function isHostGuardedHandler(fn: unknown): boolean {
   return typeof fn === 'function' && (fn as unknown as Record<symbol, unknown>)[HOST_SENDER_GUARDED] === true;
 }
 
 /**
- * Structural IPC wrapper enforcing `assertHostSender(event)` before running
- * `handler`. Use for 0-arg or custom-validated handlers; use
+ * Structural IPC `ipcMain.handle` wrapper enforcing `assertHostSender(event, channel)`
+ * before running `handler`. Use for 0-arg or custom-validated handlers; use
  * `withHostValidatedArgs` when argument validators apply.
  */
 export function withHostSender<Args extends unknown[], Result>(
   handler: (event: IpcEvent, ...args: Args) => Result,
+  channel?: string,
 ): (event: IpcEvent, ...args: Args) => Result {
   const wrapped = (event: IpcEvent, ...args: Args): Result => {
-    assertHostSender(event);
+    assertHostSender(event, channel);
     return handler(event, ...args);
+  };
+  Object.defineProperty(wrapped, HOST_SENDER_GUARDED, { value: true, enumerable: false });
+  return wrapped;
+}
+
+/**
+ * Structural IPC `ipcMain.on` wrapper enforcing `isHostSender(event, channel)`
+ * before running `listener`. On a refused sender, logs a `core:security` warning
+ * and returns without throwing so fire-and-forget sends cannot trigger main-process
+ * `uncaughtException` or crash telemetry.
+ */
+export function withHostListener<Args extends unknown[]>(
+  listener: (event: IpcEvent, ...args: Args) => void,
+  channel?: string,
+): (event: IpcEvent, ...args: Args) => void {
+  const wrapped = (event: IpcEvent, ...args: Args): void => {
+    if (!isHostSender(event, channel)) return;
+    listener(event, ...args);
   };
   Object.defineProperty(wrapped, HOST_SENDER_GUARDED, { value: true, enumerable: false });
   return wrapped;

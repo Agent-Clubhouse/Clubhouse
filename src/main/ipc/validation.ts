@@ -2,7 +2,7 @@ import { withSettingsSurface } from '../services/settings-audit';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import type { DigestSince } from '../../shared/group-project-types';
 import { parseDigestSince } from '../../shared/digest-since';
-import { withHostSender } from './host-sender';
+import { withHostListener, withHostSender } from './host-sender';
 
 export {
   assertHostSender,
@@ -10,7 +10,9 @@ export {
   HOST_SENDER_GUARDED,
   HOST_SENDER_REFUSED_ERROR,
   isHostGuardedHandler,
+  isHostSender,
   setHostEntryUrl,
+  withHostListener,
   withHostSender,
 } from './host-sender';
 
@@ -173,15 +175,30 @@ export function withValidatedArgs<Args extends unknown[], Result>(
 
 /**
  * Combines structural host-sender enforcement (`assertHostSender`) with
- * argument validation (`withValidatedArgs`). The sender check runs first so
- * untrusted subframe/guest senders are refused before validation or settings
- * audit surfaces are entered.
+ * argument validation (`withValidatedArgs`) for `ipcMain.handle` handlers.
+ * The sender check runs first so untrusted subframe/guest senders are refused
+ * before validation or settings audit surfaces are entered.
  */
 export function withHostValidatedArgs<Args extends unknown[], Result>(
   validators: { [K in keyof Args]: ArgValidator<Args[K]> },
   handler: IpcHandler<Args, Result>,
+  channel?: string,
 ): IpcHandler<Args, Result> {
-  return withHostSender(withValidatedArgs(validators, handler)) as IpcHandler<Args, Result>;
+  return withHostSender(withValidatedArgs(validators, handler), channel) as IpcHandler<Args, Result>;
+}
+
+/**
+ * Combines non-throwing structural host-sender enforcement (`isHostSender`)
+ * with argument validation (`withValidatedArgs`) for fire-and-forget
+ * `ipcMain.on` listeners. Refused senders log a `core:security` warning and
+ * return without throwing.
+ */
+export function withHostValidatedListener<Args extends unknown[]>(
+  validators: { [K in keyof Args]: ArgValidator<Args[K]> },
+  handler: IpcHandler<Args, void>,
+  channel?: string,
+): IpcHandler<Args, void> {
+  return withHostListener(withValidatedArgs(validators, handler), channel) as IpcHandler<Args, void>;
 }
 
 /**

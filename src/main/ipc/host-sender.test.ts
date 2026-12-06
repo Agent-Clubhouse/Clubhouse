@@ -19,9 +19,12 @@ import {
   getHostEntryUrl,
   HOST_SENDER_REFUSED_ERROR,
   isHostGuardedHandler,
+  isHostSender,
   setHostEntryUrl,
+  withHostListener,
   withHostSender,
   withHostValidatedArgs,
+  withHostValidatedListener,
   stringArg,
 } from './validation';
 import {
@@ -144,24 +147,81 @@ describe('assertHostSender (#4939)', () => {
     expect(() => assertHostSender(event)).toThrow(HOST_SENDER_REFUSED_ERROR);
   });
 
-  it('withHostSender and withHostValidatedArgs stamp HOST_SENDER_GUARDED and enforce sender before arg validation', () => {
+  it('withHostSender and withHostValidatedArgs stamp HOST_SENDER_GUARDED, log meta.channel, and enforce sender before arg validation', () => {
     const inner = vi.fn((_e, x: string) => x.toUpperCase());
-    const wrapped = withHostValidatedArgs([stringArg()], inner);
-    const rawWrapped = withHostSender(() => 'ok');
+    const wrapped = withHostValidatedArgs([stringArg()], inner, 'plugin:storage-read');
+    const rawWrapped = withHostSender(() => 'ok', 'plugin:safe-mode-active');
 
     expect(isHostGuardedHandler(wrapped)).toBe(true);
     expect(isHostGuardedHandler(rawWrapped)).toBe(true);
     expect(isHostGuardedHandler(() => {})).toBe(false);
 
-    // Invalid arg + subframe sender must fail on sender guard BEFORE arg validation.
+    // Invalid arg + subframe sender must fail on sender guard BEFORE arg validation and log meta.channel.
     const subframe = createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://p/runtime.html' });
     expect(() => wrapped(subframe, 123 as unknown as string)).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(inner).not.toHaveBeenCalled();
+    expect(appLog).toHaveBeenCalledWith(
+      'core:security',
+      'warn',
+      'Blocked IPC request from non-host sender',
+      expect.objectContaining({ meta: { channel: 'plugin:storage-read', reason: 'subframe_sender' } }),
+    );
+
+    vi.mocked(appLog).mockClear();
+    expect(() => rawWrapped(subframe)).toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(appLog).toHaveBeenCalledWith(
+      'core:security',
+      'warn',
+      'Blocked IPC request from non-host sender',
+      expect.objectContaining({ meta: { channel: 'plugin:safe-mode-active', reason: 'subframe_sender' } }),
+    );
 
     // Valid host sender passes through to arg validation and handler.
     const hostEvent = createMockHostEvent();
     expect(wrapped(hostEvent, 'hello')).toBe('HELLO');
     expect(() => wrapped(hostEvent, 123 as unknown as string)).toThrow('must be a string');
+  });
+
+  it('withHostListener and withHostValidatedListener log core:security with meta.channel and return without throwing on refused senders', () => {
+    const inner = vi.fn((_e, data: string) => { void data; });
+    const wrapped = withHostValidatedListener([stringArg()], inner, 'pty:write');
+    const rawWrapped = withHostListener(inner, 'pty:resize');
+
+    expect(isHostGuardedHandler(wrapped)).toBe(true);
+    expect(isHostGuardedHandler(rawWrapped)).toBe(true);
+
+    const subframe = createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://p/runtime.html' });
+    expect(isHostSender(subframe, 'pty:write')).toBe(false);
+    expect(appLog).toHaveBeenCalledWith(
+      'core:security',
+      'warn',
+      'Blocked IPC request from non-host sender',
+      expect.objectContaining({ meta: { channel: 'pty:write', reason: 'subframe_sender' } }),
+    );
+
+    vi.mocked(appLog).mockClear();
+    expect(() => wrapped(subframe, 'rm -rf /')).not.toThrow();
+    expect(inner).not.toHaveBeenCalled();
+    expect(appLog).toHaveBeenCalledWith(
+      'core:security',
+      'warn',
+      'Blocked IPC request from non-host sender',
+      expect.objectContaining({ meta: { channel: 'pty:write', reason: 'subframe_sender' } }),
+    );
+
+    vi.mocked(appLog).mockClear();
+    expect(() => rawWrapped(subframe, 'x')).not.toThrow();
+    expect(inner).not.toHaveBeenCalled();
+    expect(appLog).toHaveBeenCalledWith(
+      'core:security',
+      'warn',
+      'Blocked IPC request from non-host sender',
+      expect.objectContaining({ meta: { channel: 'pty:resize', reason: 'subframe_sender' } }),
+    );
+
+    const hostEvent = createMockHostEvent();
+    wrapped(hostEvent, 'ok');
+    expect(inner).toHaveBeenCalledWith(hostEvent, 'ok');
   });
 });
 

@@ -53,7 +53,7 @@ export function registerFileHandlers(): void {
     // No agent base: relative paths cannot silently resolve against main's cwd.
     const real = await resolveChatFile('', candidate);
     return { path: real, preview: await readChatFilePreview('', real) };
-  }));
+  }, IPC.FILE.PREVIEW));
 
   ipcMain.handle(IPC.FILE.READ_TREE, withHostValidatedArgs(
     [
@@ -80,6 +80,7 @@ export function registerFileHandlers(): void {
       try { event.sender.off('destroyed', abort); } catch { /* sender already destroyed */ }
     }
     })),
+    IPC.FILE.READ_TREE,
   ));
 
   ipcMain.handle(IPC.FILE.READ, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('read', async () => {
@@ -94,7 +95,7 @@ export function registerFileHandlers(): void {
       });
       throw withErrno(new Error(`Failed to read file "${filePath}": ${code} - ${message}`), code);
     }
-  })));
+  }), IPC.FILE.READ));
 
   ipcMain.handle(IPC.FILE.WRITE, withHostValidatedArgs([stringArg(), stringArg({ minLength: 0 })], (_event, filePath: string, content: string) => fileOp('write', async () => {
     await assertAllowedPath(filePath);
@@ -108,7 +109,7 @@ export function registerFileHandlers(): void {
       });
       throw withErrno(new Error(`Failed to write file "${filePath}": ${code} - ${message}`), code);
     }
-  })));
+  }), IPC.FILE.WRITE));
 
   ipcMain.handle(IPC.FILE.READ_BINARY, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('read_binary', async () => {
     await assertAllowedPath(filePath);
@@ -122,12 +123,12 @@ export function registerFileHandlers(): void {
       });
       throw withErrno(new Error(`Failed to read binary file "${filePath}": ${code} - ${message}`), code);
     }
-  })));
+  }), IPC.FILE.READ_BINARY));
 
   ipcMain.handle(IPC.FILE.SHOW_IN_FOLDER, withHostValidatedArgs([stringArg()], async (_event, filePath: string) => {
     await assertAllowedPath(filePath);
     shell.showItemInFolder(filePath);
-  }));
+  }, IPC.FILE.SHOW_IN_FOLDER));
 
   ipcMain.handle(IPC.FILE.MKDIR, withHostValidatedArgs([stringArg()], (_event, dirPath: string) => fileOp('mkdir', async () => {
     await assertAllowedPath(dirPath);
@@ -141,7 +142,7 @@ export function registerFileHandlers(): void {
       });
       throw withErrno(new Error(`Failed to create directory "${dirPath}": ${code} - ${message}`), code);
     }
-  })));
+  }), IPC.FILE.MKDIR));
 
   ipcMain.handle(IPC.FILE.DELETE, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('delete', async () => {
     // A delete removes a link itself, not what it points at (#3177).
@@ -156,7 +157,7 @@ export function registerFileHandlers(): void {
       });
       throw withErrno(new Error(`Failed to delete file "${filePath}": ${code} - ${message}`), code);
     }
-  })));
+  }), IPC.FILE.DELETE));
 
   // The same path checks as a delete: a link goes to the Trash itself, not what it points at.
   ipcMain.handle(IPC.FILE.TRASH, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('trash', async () => {
@@ -171,7 +172,7 @@ export function registerFileHandlers(): void {
       });
       throw withErrno(new Error(`Failed to move "${filePath}" to the Trash: ${code} - ${message}`), code);
     }
-  })));
+  }), IPC.FILE.TRASH));
 
   ipcMain.handle(IPC.FILE.RENAME, withHostValidatedArgs([stringArg(), stringArg()], (_event, oldPath: string, newPath: string) => fileOp('rename', async () => {
     // A rename moves a link itself, and replaces one at the destination (#3177).
@@ -187,7 +188,7 @@ export function registerFileHandlers(): void {
       });
       throw withErrno(new Error(`Failed to rename "${oldPath}" to "${newPath}": ${code} - ${message}`), code);
     }
-  })));
+  }), IPC.FILE.RENAME));
 
   ipcMain.handle(IPC.FILE.COPY, withHostValidatedArgs([stringArg(), stringArg()], (_event, src: string, dest: string) => fileOp('copy', async () => {
     await assertAllowedPath(src);
@@ -202,7 +203,7 @@ export function registerFileHandlers(): void {
       });
       throw withErrno(new Error(`Failed to copy "${src}" to "${dest}": ${code} - ${message}`), code);
     }
-  })));
+  }), IPC.FILE.COPY));
 
   ipcMain.handle(IPC.FILE.STAT, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('stat', async () => {
     await assertAllowedPath(filePath);
@@ -216,15 +217,15 @@ export function registerFileHandlers(): void {
       });
       throw withErrno(new Error(`Failed to stat "${filePath}": ${code} - ${message}`), code);
     }
-  })));
+  }), IPC.FILE.STAT));
 
   ipcMain.handle(IPC.FILE.WATCH_START, withHostValidatedArgs([stringArg(), stringArg()], (event, watchId: string, glob: string) => {
     startWatch(watchId, glob, event.sender);
-  }));
+  }, IPC.FILE.WATCH_START));
 
   ipcMain.handle(IPC.FILE.WATCH_STOP, withHostValidatedArgs([stringArg()], (event, watchId: string) => {
     stopWatch(watchId, event.sender.id);
-  }));
+  }, IPC.FILE.WATCH_STOP));
 
   ipcMain.handle(IPC.FILE.SEARCH, withHostValidatedArgs([
     stringArg(),
@@ -244,14 +245,14 @@ export function registerFileHandlers(): void {
       span.set(ATTR.searchTruncated(result.truncated), ATTR.searchMatchCount(countBucket(result.totalMatches)));
       return result;
     }, classifySearchError);
-  }));
+  }, IPC.FILE.SEARCH));
 
   ipcMain.handle(IPC.FILE.OPEN_IN_EDITOR, withHostValidatedArgs([stringArg()], async (_event, filePath: string) => {
     await assertAllowedPath(filePath);
     const { editorCommand } = editorSettings.getSettings();
     return tel.flow('clubhouse.editor.open_external', { attrs: [ATTR.editorBucket(editorBucket(editorCommand))] }, () =>
       openInEditor(editorCommand, filePath));
-  }));
+  }, IPC.FILE.OPEN_IN_EDITOR));
 }
 
 function openInEditor(editorCommand: string, filePath: string): Promise<void> {

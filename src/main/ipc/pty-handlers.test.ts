@@ -15,10 +15,15 @@ vi.mock('../services/pty-manager', () => ({
   writeBinary: vi.fn(),
 }));
 
+vi.mock('../services/log-service', () => ({
+  appLog: vi.fn(),
+}));
+
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerPtyHandlers } from './pty-handlers';
-import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
+import { createMockHostEvent, installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
+import { appLog } from '../services/log-service';
 import * as ptyManager from '../services/pty-manager';
 
 describe('pty-handlers', () => {
@@ -120,5 +125,38 @@ describe('pty-handlers', () => {
     const handler = onHandlers.get(IPC.PTY.WRITE)!;
     handler({}, 'agent-1', '');
     expect(ptyManager.write).toHaveBeenCalledWith('agent-1', '');
+  });
+
+  it('refuses non-host senders on ipcMain.on channels without throwing and logs meta.channel', () => {
+    const subframe = createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html' });
+    const webview = createMockHostEvent({ type: 'webview', url: 'https://example.com/' });
+    const destroyed = createMockHostEvent({ destroyed: true });
+    const nullFrame = createMockHostEvent({ nullSenderFrame: true });
+
+    const cases: Array<[string, unknown[], ReturnType<typeof vi.fn>]> = [
+      [IPC.PTY.WRITE, ['agent-1', 'echo hi\n'], vi.mocked(ptyManager.write)],
+      [IPC.PTY.WRITE_BINARY, ['agent-1', '\x1b[M !!'], vi.mocked(ptyManager.writeBinary)],
+      [IPC.PTY.RESIZE, ['agent-1', 120, 40], vi.mocked(ptyManager.resize)],
+    ];
+
+    for (const [channel, args, serviceFn] of cases) {
+      const listener = onHandlers.get(channel)!;
+      for (const [event, expectedReason] of [
+        [subframe, 'subframe_sender'],
+        [webview, 'non_window_sender'],
+        [destroyed, 'destroyed_or_missing_sender'],
+        [nullFrame, 'null_sender_frame'],
+      ] as const) {
+        vi.mocked(appLog).mockClear();
+        expect(() => listener(event, ...args)).not.toThrow();
+        expect(serviceFn).not.toHaveBeenCalled();
+        expect(appLog).toHaveBeenCalledWith(
+          'core:security',
+          'warn',
+          'Blocked IPC request from non-host sender',
+          expect.objectContaining({ meta: { channel, reason: expectedReason } }),
+        );
+      }
+    }
   });
 });

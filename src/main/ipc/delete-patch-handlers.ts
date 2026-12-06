@@ -47,7 +47,7 @@ export function registerDeletePatchHandlers(): void {
     try { const result = await hostDeletePatchArtifacts().listForLocalHuman(human.current); human.current(); return result; }
     catch (error) { throw new Error(safeReason(error)); }
     finally { human.release(); }
-  }));
+  }, IPC.AGENT.LIST_RECOVERED_PATCHES));
   ipcMain.handle(IPC.AGENT.READ_RECOVERED_PATCH, withHostSender(async (event, id: string, offset: number, length: number) => {
     const human = capture(event as IpcMainInvokeEvent);
     try {
@@ -56,7 +56,7 @@ export function registerDeletePatchHandlers(): void {
       return { ...part, data: part.data.toString('base64') };
     } catch (error) { throw new Error(safeReason(error)); }
     finally { human.release(); }
-  }));
+  }, IPC.AGENT.READ_RECOVERED_PATCH));
   ipcMain.handle(IPC.AGENT.SAVE_RECOVERED_PATCH, withHostSender(async (event, raw: unknown): Promise<LocalDeletePatchSaveResult> => {
     const human = capture(event as IpcMainInvokeEvent); let releaseSave: (() => void) | undefined, dispatched = false;
     try {
@@ -85,5 +85,5 @@ export function registerDeletePatchHandlers(): void {
       human.current(); return { state: 'saved' };
     } catch (error) { return { state: dispatched ? 'unknown' : 'failed', reason: safeReason(error) }; }
     finally { releaseSave?.(); human.release(); }
-  }));
+  }, IPC.AGENT.SAVE_RECOVERED_PATCH));
 }

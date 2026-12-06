@@ -79,5 +79,6 @@ export function registerCliConfigScopesHandlers(): void {
         event.sender.removeListener('did-start-navigation', retire); event.sender.removeListener('destroyed', retire);
       }
     },
+    IPC.AGENT.READ_CLI_CONFIG_SCOPES,
   ));
 }

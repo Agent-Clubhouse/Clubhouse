@@ -246,6 +246,7 @@ export function registerAgentSettingsHandlers(): void {
         ? { ...value, value: '', replaceOnly: true } : value) };
       return visible;
     },
+    IPC.AGENT.READ_CODEX_MCP_VALUES,
   ));
   ipcMain.handle(IPC.AGENT.SAVE_CODEX_MCP_VALUES, withHostValidatedArgs(
     [stringArg(), arrayArg(objectArg(), { maxLength: 128 })], async (event, token: string, changes: unknown) => {
@@ -264,6 +265,7 @@ export function registerAgentSettingsHandlers(): void {
         return { status: 'stale' };
       }
     },
+    IPC.AGENT.SAVE_CODEX_MCP_VALUES,
   ));
   ipcMain.handle(IPC.AGENT.READ_INSTRUCTIONS, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
@@ -282,10 +284,12 @@ export function registerAgentSettingsHandlers(): void {
         run => agentId ? withAgentTransition(agentId, run) : run(),
         () => auditChanged('agent', 'agent.instructions', projectAuditTarget(worktreePath)));
     },
+    IPC.AGENT.READ_INSTRUCTIONS,
   ));
   ipcMain.handle(IPC.AGENT.SAVE_INSTRUCTIONS, withHostValidatedArgs(
     [stringArg(), stringArg({ minLength: 0 })],
     async (event, token, content) => instructions.save(documentOwner(event), token, content),
+    IPC.AGENT.SAVE_INSTRUCTIONS,
   ));
 
   ipcMain.handle(IPC.AGENT.READ_MCP_CONFIG, withHostValidatedArgs(
@@ -297,6 +301,7 @@ export function registerAgentSettingsHandlers(): void {
       }
       return agentSettings.readMcpConfig(worktreePath, (await getMcpContext(worktreePath, projectPath, agentId)).conventions);
     },
+    IPC.AGENT.READ_MCP_CONFIG,
   ));
 
   ipcMain.handle(IPC.AGENT.LIST_SKILLS, withHostValidatedArgs(
@@ -304,6 +309,7 @@ export function registerAgentSettingsHandlers(): void {
     async (_event, worktreePath, projectPath, agentId) => {
       return withSkillTarget(worktreePath, projectPath, agentId, false, (conventions) => agentSettings.listSkills(worktreePath, conventions));
     },
+    IPC.AGENT.LIST_SKILLS,
   ));
 
   ipcMain.handle(IPC.AGENT.READ_PERMISSIONS, withHostValidatedArgs(
@@ -311,6 +317,7 @@ export function registerAgentSettingsHandlers(): void {
     async (_event, worktreePath, projectPath) => {
       return agentSettings.readPermissions(worktreePath, await getConventions(projectPath));
     },
+    IPC.AGENT.READ_PERMISSIONS,
   ));
 
   ipcMain.handle(IPC.AGENT.SAVE_PERMISSIONS, withHostValidatedArgs(
@@ -319,6 +326,7 @@ export function registerAgentSettingsHandlers(): void {
       await auditChanged('agent', 'agent.permissions', projectAuditTarget(worktreePath));
       await agentSettings.writePermissions(worktreePath, permissions, await getConventions(projectPath));
     },
+    IPC.AGENT.SAVE_PERMISSIONS,
   ));
 
   // --- Skill content CRUD ---
@@ -328,6 +336,7 @@ export function registerAgentSettingsHandlers(): void {
     async (_event, worktreePath, skillName, projectPath, agentId) => {
       return withSkillTarget(worktreePath, projectPath, agentId, false, (conventions) => agentSettings.readSkillContent(worktreePath, skillName, conventions));
     },
+    IPC.AGENT.READ_SKILL_CONTENT,
   ));
 
   ipcMain.handle(IPC.AGENT.WRITE_SKILL_CONTENT, withHostValidatedArgs(
@@ -335,6 +344,7 @@ export function registerAgentSettingsHandlers(): void {
     async (_event, worktreePath, skillName, content, projectPath, agentId) => {
       return withSkillTarget(worktreePath, projectPath, agentId, true, (conventions) => agentSettings.writeSkillContent(worktreePath, skillName, content, conventions));
     },
+    IPC.AGENT.WRITE_SKILL_CONTENT,
   ));
 
   ipcMain.handle(IPC.AGENT.DELETE_SKILL, withHostValidatedArgs(
@@ -347,6 +357,7 @@ export function registerAgentSettingsHandlers(): void {
       }
       return withSkillTarget(worktreePath, projectPath, agentId, true, (conventions) => agentSettings.deleteSkill(worktreePath, skillName, conventions));
     },
+    IPC.AGENT.DELETE_SKILL,
   ));
 
   // --- MCP raw JSON ---
@@ -356,6 +367,7 @@ export function registerAgentSettingsHandlers(): void {
     async (_event, worktreePath, projectPath, agentId) => {
       return agentSettings.readMcpRawJson(worktreePath, (await getMcpContext(worktreePath, projectPath, agentId)).conventions);
     },
+    IPC.AGENT.READ_MCP_RAW_JSON,
   ));
 
   ipcMain.handle(IPC.AGENT.GET_MCP_SHADOW_WARNING, withHostValidatedArgs(
@@ -363,6 +375,7 @@ export function registerAgentSettingsHandlers(): void {
     async (_event, worktreePath, projectPath, agentId) => {
       return agentSettings.getMcpShadowWarning(worktreePath, (await getMcpContext(worktreePath, projectPath, agentId)).conventions);
     },
+    IPC.AGENT.GET_MCP_SHADOW_WARNING,
   ));
 
   ipcMain.handle(IPC.AGENT.WRITE_MCP_RAW_JSON, withHostValidatedArgs(
@@ -370,6 +383,7 @@ export function registerAgentSettingsHandlers(): void {
     async (_event, worktreePath, content, projectPath, agentId) => {
       return saveAgentMcp(worktreePath, content, projectPath, agentId);
     },
+    IPC.AGENT.WRITE_MCP_RAW_JSON,
   ));
 
   // --- Project-level agent defaults ---
@@ -379,6 +393,7 @@ export function registerAgentSettingsHandlers(): void {
     async (_event, projectPath) => {
       return agentSettings.readProjectAgentDefaults(projectPath);
     },
+    IPC.AGENT.READ_PROJECT_AGENT_DEFAULTS,
   ));
 
   // No whole-object write (#3262): the page saves changed fields, plugins their own parts.
@@ -388,6 +403,7 @@ export function registerAgentSettingsHandlers(): void {
     async (_event, projectPath, patch) => {
       await saveProjectUserDefaults(projectPath, patch);
     },
+    IPC.AGENT.SAVE_PROJECT_USER_DEFAULTS,
   ));
 
   // The plugin agentConfig API's writes (#3262): only that plugin's parts, in the defaults queue.
@@ -403,6 +419,7 @@ export function registerAgentSettingsHandlers(): void {
       }
       await agentSettings.updateProjectAgentDefaults(projectPath, (current) => withPluginParts(current, pluginId, parts));
     },
+    IPC.AGENT.UPDATE_PLUGIN_AGENT_DEFAULTS,
   ));
 
   // The plugin agentConfig API's instructions and MCP servers, as attributed parts (#3245).
@@ -419,6 +436,7 @@ export function registerAgentSettingsHandlers(): void {
       const { setPluginManagedParts } = await import('../services/plugin-parts');
       return setPluginManagedParts(projectPath, pluginId, update);
     },
+    IPC.AGENT.SET_PLUGIN_MANAGED_PARTS,
   ));
 
   ipcMain.handle(IPC.AGENT.READ_PLUGIN_MANAGED_PARTS, withHostValidatedArgs(
@@ -432,6 +450,7 @@ export function registerAgentSettingsHandlers(): void {
       const { readPluginManagedParts } = await import('../services/plugin-parts');
       return readPluginManagedParts(projectPath, pluginId);
     },
+    IPC.AGENT.READ_PLUGIN_MANAGED_PARTS,
   ));
 
   // --- Project source skills and agent templates: the plugin agentConfig API's inject and remove (#2901) ---
@@ -446,6 +465,7 @@ export function registerAgentSettingsHandlers(): void {
       }
       await agentSettings.writeSourceSkillContent(projectPath, skillName, content);
     },
+    IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT,
   ));
 
   ipcMain.handle(IPC.AGENT.DELETE_SOURCE_SKILL, withHostValidatedArgs(
@@ -458,6 +478,7 @@ export function registerAgentSettingsHandlers(): void {
       }
       await agentSettings.deleteSourceSkill(projectPath, skillName);
     },
+    IPC.AGENT.DELETE_SOURCE_SKILL,
   ));
 
   ipcMain.handle(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT, withHostValidatedArgs(
@@ -470,6 +491,7 @@ export function registerAgentSettingsHandlers(): void {
       }
       await agentSettings.writeSourceAgentTemplateContent(projectPath, agentName, content);
     },
+    IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT,
   ));
 
   ipcMain.handle(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE, withHostValidatedArgs(
@@ -482,6 +504,7 @@ export function registerAgentSettingsHandlers(): void {
       }
       await agentSettings.deleteSourceAgentTemplate(projectPath, agentName);
     },
+    IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE,
   ));
 
   // --- Project config breakdown with provenance ---
@@ -495,6 +518,7 @@ export function registerAgentSettingsHandlers(): void {
       }
       return getProjectConfigBreakdown(projectPath, knownPluginIds);
     },
+    IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN,
   ));
 
   ipcMain.handle(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM, withHostValidatedArgs(
@@ -513,5 +537,6 @@ export function registerAgentSettingsHandlers(): void {
       }
       return removePluginInjectionItem(projectPath, itemId, expectedValue !== undefined ? { expectedValue } : undefined);
     },
+    IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM,
   ));
 }

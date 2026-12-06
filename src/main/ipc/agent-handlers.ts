@@ -253,6 +253,7 @@ export function registerAgentHandlers(): void {
         .filter((c) => !c.controllerHelper)
         .map((c) => withSavedAccess(c, projectPath));
     },
+    IPC.AGENT.LIST_DURABLE,
   ));
 
   // Returns the subset of the given agent IDs that currently have a live
@@ -265,6 +266,7 @@ export function registerAgentHandlers(): void {
     async (_event, agentIds) => {
       return agentSystem.getRunningAgentIds(agentIds);
     },
+    IPC.AGENT.GET_RUNNING_STATUSES,
   ));
 
   ipcMain.handle(
@@ -288,6 +290,7 @@ export function registerAgentHandlers(): void {
           );
         },
       ),
+      IPC.AGENT.CREATE_DURABLE,
     ),
   );
 
@@ -306,6 +309,7 @@ export function registerAgentHandlers(): void {
       broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.DELETE_DURABLE,
   ));
 
   ipcMain.handle(IPC.AGENT.RENAME_DURABLE, withHostValidatedArgs(
@@ -313,6 +317,7 @@ export function registerAgentHandlers(): void {
     async (_event, projectPath, agentId, newName) => {
       return agentConfig.renameDurable(projectPath, agentId, newName);
     },
+    IPC.AGENT.RENAME_DURABLE,
   ));
 
   ipcMain.handle(
@@ -322,6 +327,7 @@ export function registerAgentHandlers(): void {
       async (_event, projectPath, agentId, updates) => {
         return agentConfig.updateDurable(projectPath, agentId, updates);
       },
+      IPC.AGENT.UPDATE_DURABLE,
     ),
   );
 
@@ -344,7 +350,7 @@ export function registerAgentHandlers(): void {
     const mime = mimeMap[ext] || 'image/png';
     const data = await fsp.readFile(filePath);
     return `data:${mime};base64,${data.toString('base64')}`;
-  }));
+  }, IPC.AGENT.PICK_ICON));
 
   ipcMain.handle(IPC.AGENT.SAVE_ICON, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })],
@@ -354,6 +360,7 @@ export function registerAgentHandlers(): void {
       broadcastSnapshotRefresh();
       return filename;
     },
+    IPC.AGENT.SAVE_ICON,
   ));
 
   ipcMain.handle(IPC.AGENT.READ_ICON, withHostValidatedArgs(
@@ -361,6 +368,7 @@ export function registerAgentHandlers(): void {
     async (_event, filename) => {
       return agentConfig.readAgentIconData(filename);
     },
+    IPC.AGENT.READ_ICON,
   ));
 
   ipcMain.handle(IPC.AGENT.REMOVE_ICON, withHostValidatedArgs(
@@ -368,23 +376,24 @@ export function registerAgentHandlers(): void {
     async (_event, projectPath, agentId) => {
       return agentConfig.removeAgentIcon(projectPath, agentId);
     },
+    IPC.AGENT.REMOVE_ICON,
   ));
 
   // Clubhouse permissions (#2971): the user's own surface, so no grant check applies.
-  ipcMain.handle(IPC.AGENT.GET_GRANT_TOOLS, withHostSender(() => grantToolMap()));
+  ipcMain.handle(IPC.AGENT.GET_GRANT_TOOLS, withHostSender(() => grantToolMap(), IPC.AGENT.GET_GRANT_TOOLS));
   ipcMain.handle(IPC.AGENT.GET_GRANTS, withHostValidatedArgs([stringArg(), stringArg()],
-    async (_event, projectPath, agentId) => readAgentGrants(projectPath, agentId)));
+    async (_event, projectPath, agentId) => readAgentGrants(projectPath, agentId), IPC.AGENT.GET_GRANTS));
   ipcMain.handle(IPC.AGENT.SET_GRANT, withHostValidatedArgs([stringArg(), stringArg(), objectArg<Omit<GrantChange, 'by' | 'at'>>()],
-    async (_event, projectPath, agentId, change) => setAgentGrant(projectPath, agentId, change)));
+    async (_event, projectPath, agentId, change) => setAgentGrant(projectPath, agentId, change), IPC.AGENT.SET_GRANT));
   ipcMain.handle(IPC.AGENT.RESET_GRANTS, withHostValidatedArgs([stringArg(), stringArg()],
-    async (_event, projectPath, agentId) => resetAgentGrants(projectPath, agentId)));
+    async (_event, projectPath, agentId) => resetAgentGrants(projectPath, agentId), IPC.AGENT.RESET_GRANTS));
   // Permission requests in Needs you (#2970).
-  ipcMain.handle(IPC.AGENT.LIST_GRANT_REQUESTS, withHostSender(() => listGrantRequests()));
+  ipcMain.handle(IPC.AGENT.LIST_GRANT_REQUESTS, withHostSender(() => listGrantRequests(), IPC.AGENT.LIST_GRANT_REQUESTS));
   ipcMain.handle(IPC.AGENT.ANSWER_GRANT_REQUEST, withHostValidatedArgs([stringArg({ maxLength: 200 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true, maxLength: 64 })],
     async (_event, requestId, allow, updateMode, reviewedDigest) => {
       if (updateMode !== undefined && updateMode !== 'now' && updateMode !== 'when_idle') throw new Error('Invalid update restart choice');
       return answerGrantRequest(requestId, allow, updateMode === 'now' ? 'now' : updateMode === 'when_idle' ? 'when_idle' : undefined, undefined, reviewedDigest);
-    }));
+    }, IPC.AGENT.ANSWER_GRANT_REQUEST));
 
   ipcMain.handle(IPC.AGENT.GET_DURABLE_CONFIG, withHostValidatedArgs(
     [stringArg(), stringArg(), booleanArg({ optional: true })],
@@ -396,6 +405,7 @@ export function registerAgentHandlers(): void {
       const config = await agentConfig.getDurableConfig(projectPath, agentId, ...(forLaunch ? [{ forLaunch: true }] : []));
       return config ? withSavedAccess(config, projectPath) : config;
     },
+    IPC.AGENT.GET_DURABLE_CONFIG,
   ));
 
   ipcMain.handle(IPC.AGENT.UPDATE_DURABLE_CONFIG, withHostValidatedArgs(
@@ -408,6 +418,7 @@ export function registerAgentHandlers(): void {
       }
       return agentConfig.updateDurableConfig(projectPath, agentId, updates);
     },
+    IPC.AGENT.UPDATE_DURABLE_CONFIG,
   ));
 
   ipcMain.handle(IPC.AGENT.REORDER_DURABLE, withHostValidatedArgs(
@@ -417,6 +428,7 @@ export function registerAgentHandlers(): void {
       broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.REORDER_DURABLE,
   ));
 
   ipcMain.handle(IPC.AGENT.GET_WORKTREE_STATUS, withHostValidatedArgs(
@@ -424,6 +436,7 @@ export function registerAgentHandlers(): void {
     async (_event, projectPath, agentId) => {
       return agentConfig.getWorktreeStatus(projectPath, agentId);
     },
+    IPC.AGENT.GET_WORKTREE_STATUS,
   ));
 
   // One delete for every mode (#3182): main settles the helpers, stops the
@@ -453,6 +466,7 @@ export function registerAgentHandlers(): void {
       if (result.ok || (result.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.DELETE_AGENT,
   ));
 
   // --- Helpers (#2224) ---
@@ -470,6 +484,7 @@ export function registerAgentHandlers(): void {
       const ids = new Map(projects.map((p) => [key(p.path), p.id] as const));
       return entries.map((e) => ({ projectId: ids.get(key(e.projectPath)), projectPath: e.projectPath, config: e.config }));
     },
+    IPC.AGENT.LIST_HELPERS,
   ));
 
   ipcMain.handle(IPC.AGENT.RESOLVE_HELPERS_FOR_DELETE, withHostValidatedArgs(
@@ -482,6 +497,7 @@ export function registerAgentHandlers(): void {
       if (!dryRun && result.ok && (result.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.RESOLVE_HELPERS_FOR_DELETE,
   ));
 
   // --- Disposing helpers from the UI (#2232) ---
@@ -489,6 +505,7 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(IPC.AGENT.GET_DISPOSE_CHECKS, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => agentConfig.getDisposeChecks(projectPath, agentId),
+    IPC.AGENT.GET_DISPOSE_CHECKS,
   ));
 
   ipcMain.handle(IPC.AGENT.DISPOSE_HELPER, withHostValidatedArgs(
@@ -503,6 +520,7 @@ export function registerAgentHandlers(): void {
       if (result.ok) broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.DISPOSE_HELPER,
   ));
 
   ipcMain.handle(IPC.AGENT.REPORT_DISPOSE_DECISION, withHostValidatedArgs(
@@ -511,11 +529,12 @@ export function registerAgentHandlers(): void {
       if (decision !== 'disposed' && decision !== 'declined') throw new Error(`Unknown decision: ${decision}`);
       return reportDisposeDecision(projectPath, helperId, decision);
     },
+    IPC.AGENT.REPORT_DISPOSE_DECISION,
   ));
 
   // --- Helper starts waiting on the user (#2234) ---
 
-  ipcMain.handle(IPC.AGENT.LIST_HELPER_START_REQUESTS, withHostSender(() => listStartRequests()));
+  ipcMain.handle(IPC.AGENT.LIST_HELPER_START_REQUESTS, withHostSender(() => listStartRequests(), IPC.AGENT.LIST_HELPER_START_REQUESTS));
 
   // Main looks the request up by id within the project and uses it up once;
   // nothing but the two ids comes from the renderer.
@@ -526,11 +545,13 @@ export function registerAgentHandlers(): void {
       if (result.ok) broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.APPROVE_HELPER_START,
   ));
 
   ipcMain.handle(IPC.AGENT.DECLINE_HELPER_START, withHostValidatedArgs(
     [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 200 })],
     async (_event, projectPath, requestId) => declineHelperStart(projectPath, requestId),
+    IPC.AGENT.DECLINE_HELPER_START,
   ));
 
 
@@ -546,6 +567,7 @@ export function registerAgentHandlers(): void {
       if (result.ok) broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.REMOVE_DISPOSED,
   ));
 
   ipcMain.handle(IPC.AGENT.REMOVE_DISPOSED_MANY, withHostValidatedArgs(
@@ -571,6 +593,7 @@ export function registerAgentHandlers(): void {
       if (removed > 0) broadcastSnapshotRefresh();
       return { removed, failed };
     },
+    IPC.AGENT.REMOVE_DISPOSED_MANY,
   ));
 
   // --- Orchestration policy (#2228) ---
@@ -578,6 +601,7 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(IPC.AGENT.GET_ORCHESTRATION_POLICY, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => orchestrationPolicy.getOrchestrationPolicy(projectPath, agentId),
+    IPC.AGENT.GET_ORCHESTRATION_POLICY,
   ));
 
   ipcMain.handle(IPC.AGENT.SET_ORCHESTRATION_POLICY, withHostValidatedArgs(
@@ -588,6 +612,7 @@ export function registerAgentHandlers(): void {
       if (result.ok) broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.SET_ORCHESTRATION_POLICY,
   ));
 
   ipcMain.handle(IPC.AGENT.TURN_OFF_ORCHESTRATION, withHostValidatedArgs(
@@ -601,12 +626,14 @@ export function registerAgentHandlers(): void {
       if (result.ok && !result.cancelled) broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.TURN_OFF_ORCHESTRATION,
   ));
 
   ipcMain.handle(IPC.AGENT.RESOLVE_HELPER_ACCESS, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true })],
     async (_event, projectPath, agentId, helperProvider) =>
       orchestrationPolicy.resolveHelperLaunchSettings(projectPath, agentId, { helperProvider }),
+    IPC.AGENT.RESOLVE_HELPER_ACCESS,
   ));
 
   // --- Orchestrator-based handlers ---
@@ -658,6 +685,7 @@ export function registerAgentHandlers(): void {
         throw err;
       }
     },
+    IPC.AGENT.SPAWN_AGENT,
   ));
 
   ipcMain.handle(IPC.AGENT.SWITCH_RUNTIME, withHostValidatedArgs(
@@ -679,6 +707,7 @@ export function registerAgentHandlers(): void {
       broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.SWITCH_RUNTIME,
   ));
 
   ipcMain.handle(IPC.AGENT.KILL_AGENT, withHostValidatedArgs(
@@ -686,6 +715,7 @@ export function registerAgentHandlers(): void {
     async (_event, agentId, projectPath, waitForExit) => {
       await agentSystem.killAgent(agentId, projectPath, undefined, 'user', { waitForExit });
     },
+    IPC.AGENT.KILL_AGENT,
   ));
 
   ipcMain.handle(IPC.AGENT.READ_QUICK_SUMMARY, withHostValidatedArgs(
@@ -693,6 +723,7 @@ export function registerAgentHandlers(): void {
     async (_event, agentId) => {
       return readQuickSummary(agentId);
     },
+    IPC.AGENT.READ_QUICK_SUMMARY,
   ));
 
   // Finished quick agents (#2467). Every window, and Annex, hears each change.
@@ -700,6 +731,7 @@ export function registerAgentHandlers(): void {
 
   ipcMain.handle(IPC.AGENT.FINISHED_QUICK_HYDRATE, withHostValidatedArgs([objectArg()], (_event, legacy: unknown) =>
     hydrateFinishedQuickAgents(legacy),
+  IPC.AGENT.FINISHED_QUICK_HYDRATE,
   ));
 
   ipcMain.handle(IPC.AGENT.FINISHED_QUICK_APPLY, withHostValidatedArgs(
@@ -709,6 +741,7 @@ export function registerAgentHandlers(): void {
       if (!op) throw new Error('Invalid finished quick agent op');
       applyFinishedQuickAgentChange(op, { clientId, seq });
     },
+    IPC.AGENT.FINISHED_QUICK_APPLY,
   ));
 
   ipcMain.handle(IPC.AGENT.GET_MODEL_OPTIONS, withHostValidatedArgs(
@@ -717,11 +750,13 @@ export function registerAgentHandlers(): void {
       const provider = await agentSystem.resolveOrchestrator(projectPath, orchestrator);
       return provider.getModelOptions();
     },
+    IPC.AGENT.GET_MODEL_OPTIONS,
   ));
 
   ipcMain.handle(IPC.AGENT.GET_CONTEXT_WINDOW_OPTIONS, withHostValidatedArgs(
     [stringArg({ minLength: 0 }), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, projectPath, orchestrator, model) => contextWindowOptionsFor(projectPath, orchestrator, model),
+    IPC.AGENT.GET_CONTEXT_WINDOW_OPTIONS,
   ));
 
   ipcMain.handle(IPC.AGENT.CHECK_ORCHESTRATOR, withHostValidatedArgs(
@@ -729,17 +764,19 @@ export function registerAgentHandlers(): void {
     async (_event, projectPath, orchestrator) => {
       return agentSystem.checkAvailability(projectPath, orchestrator);
     },
+    IPC.AGENT.CHECK_ORCHESTRATOR,
   ));
 
   ipcMain.handle(IPC.AGENT.GET_ORCHESTRATORS, withHostSender(async () => {
     return agentSystem.getAvailableOrchestrators();
-  }));
+  }, IPC.AGENT.GET_ORCHESTRATORS));
 
   ipcMain.handle(IPC.AGENT.GET_SUMMARY_INSTRUCTION, withHostValidatedArgs(
     [stringArg()],
     async (_event, agentId) => {
       return buildSummaryInstruction(agentId);
     },
+    IPC.AGENT.GET_SUMMARY_INSTRUCTION,
   ));
 
   // A remote run (#4668) is read from the host's run records over the pinned connection.
@@ -750,6 +787,7 @@ export function registerAgentHandlers(): void {
       if (remote) return (await import('../services/annex-client')).remoteRunTranscript.full(remote.machine, remote.agentId);
       return headlessManager.readTranscript(agentId);
     },
+    IPC.AGENT.READ_TRANSCRIPT,
   ));
 
   ipcMain.handle(IPC.AGENT.GET_TRANSCRIPT_INFO, withHostValidatedArgs(
@@ -759,6 +797,7 @@ export function registerAgentHandlers(): void {
       if (remote) return (await import('../services/annex-client')).remoteRunTranscript.info(remote.machine, remote.agentId);
       return headlessManager.getTranscriptInfo(agentId);
     },
+    IPC.AGENT.GET_TRANSCRIPT_INFO,
   ));
 
   ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT_PAGE, withHostValidatedArgs(
@@ -768,6 +807,7 @@ export function registerAgentHandlers(): void {
       if (remote) return (await import('../services/annex-client')).remoteRunTranscript.page(remote.machine, remote.agentId, offset, limit);
       return headlessManager.readTranscriptPage(agentId, offset, limit);
     },
+    IPC.AGENT.READ_TRANSCRIPT_PAGE,
   ));
 
   ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT_FROM, withHostValidatedArgs(
@@ -777,6 +817,7 @@ export function registerAgentHandlers(): void {
       if (remote) return (await import('../services/annex-client')).remoteRunTranscript.from(remote.machine, remote.agentId, cursor);
       return headlessManager.readTranscriptFrom(agentId, cursor);
     },
+    IPC.AGENT.READ_TRANSCRIPT_FROM,
   ));
 
   // --- Session management handlers ---
@@ -788,6 +829,7 @@ export function registerAgentHandlers(): void {
       async (_event, projectPath, agentId, orchestrator) => {
         return agentSystem.listSessions(projectPath, agentId, orchestrator);
       },
+      IPC.AGENT.LIST_SESSIONS,
     ),
   );
 
@@ -798,6 +840,7 @@ export function registerAgentHandlers(): void {
       async (_event, projectPath, agentId, sessionId, friendlyName) => {
         return agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName ?? null);
       },
+      IPC.AGENT.UPDATE_SESSION_NAME,
     ),
   );
 
@@ -824,6 +867,7 @@ export function registerAgentHandlers(): void {
           return null;
         }
       },
+      IPC.AGENT.READ_SESSION_TRANSCRIPT,
     ),
   );
 
@@ -865,6 +909,7 @@ export function registerAgentHandlers(): void {
           appLog('core:ipc', 'debug', 'Session summary timing', { meta: timing });
         }
       },
+      IPC.AGENT.GET_SESSION_SUMMARY,
     ),
   );
 
@@ -881,6 +926,7 @@ export function registerAgentHandlers(): void {
         ? permissionQueue.listPending()
         : permissionQueue.listPendingForAgent(agentId)
     ),
+    IPC.AGENT.LIST_PENDING_PERMISSIONS,
   ));
 
   ipcMain.handle(IPC.AGENT.RESOLVE_PENDING_PERMISSION, withHostValidatedArgs(
@@ -911,6 +957,7 @@ export function registerAgentHandlers(): void {
         source: 'desktop',
       });
     },
+    IPC.AGENT.RESOLVE_PENDING_PERMISSION,
   ));
 
   // ── Backup & recovery ──────────────────────────────────────────────
@@ -920,6 +967,7 @@ export function registerAgentHandlers(): void {
     async (_event, projectPath) => {
       return agentConfig.getBackupInfo(projectPath);
     },
+    IPC.AGENT.GET_BACKUP_INFO,
   ));
 
   ipcMain.handle(IPC.AGENT.RESTORE_FROM_BACKUP, withHostValidatedArgs(
@@ -929,5 +977,6 @@ export function registerAgentHandlers(): void {
       if (result.restoredCount > 0) broadcastSnapshotRefresh();
       return result;
     },
+    IPC.AGENT.RESTORE_FROM_BACKUP,
   ));
 }

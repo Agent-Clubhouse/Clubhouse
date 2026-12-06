@@ -754,20 +754,32 @@ describe('host-sender guard coverage across target IPC namespaces (#4939)', () =
     expect(unguarded, 'Every handler in guarded namespaces must use withHostSender or withHostValidatedArgs').toEqual([]);
   });
 
-  it('refuses subframe, webview guest, destroyed, and null-senderFrame senders on every guarded channel', () => {
+  it('refuses subframe, webview guest, destroyed, and null-senderFrame senders on every guarded channel and logs meta.channel', () => {
     const entries = collectGuardedRegistrations();
     expect(entries.length).toBeGreaterThan(100);
 
-    const subframeEvent = createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html' });
-    const webviewEvent = createMockHostEvent({ type: 'webview', url: 'https://example.com/' });
-    const destroyedEvent = createMockHostEvent({ destroyed: true });
-    const nullFrameEvent = createMockHostEvent({ nullSenderFrame: true });
+    const badEvents = [
+      ['subframe_sender', createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html' })],
+      ['non_window_sender', createMockHostEvent({ type: 'webview', url: 'https://example.com/' })],
+      ['destroyed_or_missing_sender', createMockHostEvent({ destroyed: true })],
+      ['null_sender_frame', createMockHostEvent({ nullSenderFrame: true })],
+    ] as const;
 
     for (const { kind, channel, handler } of entries) {
-      expect(() => handler(subframeEvent), `${kind}:${channel} must refuse subframe`).toThrow(HOST_SENDER_REFUSED_ERROR);
-      expect(() => handler(webviewEvent), `${kind}:${channel} must refuse webview guest`).toThrow(HOST_SENDER_REFUSED_ERROR);
-      expect(() => handler(destroyedEvent), `${kind}:${channel} must refuse destroyed sender`).toThrow(HOST_SENDER_REFUSED_ERROR);
-      expect(() => handler(nullFrameEvent), `${kind}:${channel} must refuse null senderFrame`).toThrow(HOST_SENDER_REFUSED_ERROR);
+      for (const [expectedReason, badEvent] of badEvents) {
+        vi.mocked(logService.appLog).mockClear();
+        if (kind === 'on') {
+          expect(() => handler(badEvent), `${kind}:${channel} must refuse ${expectedReason} without throwing`).not.toThrow();
+        } else {
+          expect(() => handler(badEvent), `${kind}:${channel} must refuse ${expectedReason}`).toThrow(HOST_SENDER_REFUSED_ERROR);
+        }
+        expect(logService.appLog, `${kind}:${channel} must log core:security with meta.channel`).toHaveBeenCalledWith(
+          'core:security',
+          'warn',
+          'Blocked IPC request from non-host sender',
+          expect.objectContaining({ meta: { channel, reason: expectedReason } }),
+        );
+      }
     }
   });
 });

@@ -17,7 +17,7 @@ export function registerLegacyPatchPreviewHandlers() {
     const window = captureDeletePatchControllerWindow(event);
     try { return await previews.preview(window, project, agent); }
     catch (error) { throw new Error(legacyPlainPatchRefusal(error).message); }
-  }));
+  }, IPC.AGENT.PREVIEW_DELETE_PATCH_EXPORT));
 }
 export async function saveLegacyPatchFromPreview<T>(event: IpcMainInvokeEvent, project: string, agent: string, reference: string, save: (path: string) => Promise<T>) {
   const original = captureDeletePatchControllerWindow(event);
