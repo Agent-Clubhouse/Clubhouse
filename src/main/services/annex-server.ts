@@ -439,6 +439,20 @@ let tlsServer: https.Server | null = null;
 let httpServer: http.Server | null = null;
 /** Includes sockets still waiting for a TLS handshake, HTTP headers, or a WebSocket upgrade. */
 const incomingSockets = new Set<import('stream').Duplex>();
+/**
+ * Underlying sockets executing a PATCH /api/v1/app/settings request (e.g., annex.on=false
+ * or annex.reset) that may call stop() before the 409 committed reply is written.
+ */
+const appSettingsShutdownGraceSockets = new Map<import('stream').Duplex, { count: number; deferred: boolean }>();
+const APP_SETTINGS_SHUTDOWN_GRACE_MS = 2_000;
+
+function resolveTrackedSocket(socket: import('stream').Duplex | null | undefined): import('stream').Duplex | null {
+  if (!socket) return null;
+  if (incomingSockets.has(socket)) return socket;
+  const parent = (socket as { _parent?: import('stream').Duplex })._parent;
+  if (parent && incomingSockets.has(parent)) return parent;
+  return null;
+}
 let wss: WebSocketServer | null = null;
 // Existing lifecycle observations, forwarded on the existing status transport. No starts or writes.
 onProviderRecoveryChanged(() => { if (wss) broadcastSnapshotRefresh(); });
@@ -3770,19 +3784,49 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const server = tlsServer, generation = serverGeneration;
   const trust = () => { const peer = findPairedPeer(ctx.principal.fingerprint); return peer ? JSON.stringify(annexPeers.trustOf(peer)) : null; };
-  const check = remoteAppSettingsFence(trust, () => tlsServer === server && serverGeneration === generation && !ctx.res.destroyed
+  const check = remoteAppSettingsFence(trust, () => !!server && tlsServer === server && serverGeneration === generation && !ctx.res.destroyed
     && !ctx.req.socket?.destroyed && reverseRequestLive(ctx.req) && ctx.reauthorize().ok);
   if (ctx.method === 'GET') { check(); sendJson(ctx.res, 200, readRemoteAppSettings()); return; }
   readJsonBody(ctx, async (body) => {
+    const reqSocket = ctx.req.socket;
+    const trackedSocket = resolveTrackedSocket(reqSocket);
+    if (trackedSocket) {
+      const existing = appSettingsShutdownGraceSockets.get(trackedSocket);
+      if (existing) existing.count++;
+      else appSettingsShutdownGraceSockets.set(trackedSocket, { count: 1, deferred: false });
+    }
     try {
       const peer = findPairedPeer(ctx.principal.fingerprint);
       const result = await withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', ctx.principal.fingerprint,
         () => patchRemoteAppSettings(body, check));
       const reply = remoteAppSettingsReply(result, check);
-      sendJson(ctx.res, reply.status, reply.body);
+      const grace = trackedSocket ? appSettingsShutdownGraceSockets.get(trackedSocket) : undefined;
+      if (grace?.deferred && !ctx.res.headersSent && !ctx.res.destroyed) ctx.res.setHeader('Connection', 'close');
+      if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJson(ctx.res, reply.status, reply.body);
     } catch (error) {
       const code = error instanceof RemoteAppSettingsError ? error.code : 'settings_write_failed';
-      sendJson(ctx.res, code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
+      const grace = trackedSocket ? appSettingsShutdownGraceSockets.get(trackedSocket) : undefined;
+      if (grace?.deferred && !ctx.res.headersSent && !ctx.res.destroyed) ctx.res.setHeader('Connection', 'close');
+      if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) {
+        sendJson(ctx.res, code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
+      }
+    } finally {
+      if (trackedSocket) {
+        const grace = appSettingsShutdownGraceSockets.get(trackedSocket);
+        if (grace) {
+          grace.count--;
+          const last = grace.count <= 0;
+          if (last) appSettingsShutdownGraceSockets.delete(trackedSocket);
+          if (grace.deferred && last) {
+            const finishClose = () => {
+              if (reqSocket && !reqSocket.destroyed) reqSocket.end();
+              else if (!trackedSocket.destroyed) trackedSocket.end();
+            };
+            if (ctx.res.destroyed || ctx.res.writableFinished) finishClose();
+            else ctx.res.once('finish', finishClose);
+          }
+        }
+      }
     }
   });
 }
@@ -6819,6 +6863,14 @@ const handleAppUpdateStatusGetRoute = appParityReadRoute(
 const handleAppFeedbackStatusGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => getAnnexAppParity().readFeedbackStatus(authorized),
   'feedback_status_read_failed',
+);
+const handleAppFeedbackConnectRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().connectFeedback(body, authorized),
+  'feedback_connect_failed',
+);
+const handleAppFeedbackDisconnectRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().disconnectFeedback(body, authorized),
+  'feedback_disconnect_failed',
 );
 const handleAppFeedbackHeldReleaseRoute = appParityWriteRoute(
   (_ctx, _match, body, authorized) => getAnnexAppParity().releaseHeldFeedback(body, authorized),
@@ -10682,6 +10734,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/feedback\/status$/, handler: handleAppFeedbackStatusGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/connect$/, handler: handleAppFeedbackConnectRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/disconnect$/, handler: handleAppFeedbackDisconnectRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/release$/, handler: handleAppFeedbackHeldReleaseRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/clear$/, handler: handleAppFeedbackHeldClearRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/status$/, handler: handleAppTelemetryStatusGetRoute },
@@ -11837,7 +11891,14 @@ function startServer(strict = false): Promise<void> {
   let tlsOptions: tls.TlsOptions;
   try {
     tlsOptions = annexTls.createTlsServerOptions(identity);
-    tlsServer = https.createServer(tlsOptions, handleRequest);
+    const createdTlsServer = https.createServer(tlsOptions, (req, res) => {
+      if (!isCurrentServer(createdTlsServer)) {
+        req.socket.destroy();
+        return;
+      }
+      return handleRequest(req, res);
+    });
+    tlsServer = createdTlsServer;
     // Bound how long a request may take to arrive, so none can be held open indefinitely.
     tlsServer.headersTimeout = ANNEX_HEADERS_TIMEOUT_MS;
     tlsServer.requestTimeout = ANNEX_REQUEST_TIMEOUT_MS;
@@ -12590,7 +12651,19 @@ export function stop(): void {
     pairingServer = null;
   }
   // server.close() leaves active and incomplete requests alive, including TLS handshakes.
-  for (const socket of incomingSockets) socket.destroy();
+  for (const socket of incomingSockets) {
+    const grace = appSettingsShutdownGraceSockets.get(socket);
+    if (grace && !socket.destroyed) {
+      grace.deferred = true;
+      const timer = setTimeout(() => {
+        if (!socket.destroyed) socket.destroy();
+      }, APP_SETTINGS_SHUTDOWN_GRACE_MS);
+      timer.unref?.();
+      socket.once('close', () => clearTimeout(timer));
+    } else {
+      socket.destroy();
+    }
+  }
   incomingSockets.clear();
 
   serverPort = 0;

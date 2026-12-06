@@ -64,7 +64,7 @@ import {
   recordFeedbackSubmitted,
   type FeedbackErrorClass,
 } from '../../telemetry/feedback-telemetry';
-import { FEEDBACK_MAX_PNG_BYTES, type FeedbackCaptureResult, type FeedbackCorrelationSummary, type FeedbackDiagnosticLine, type FeedbackDiagnostics, type FeedbackDiagnosticsOutcome, type FeedbackHeldClearResult, type FeedbackHeldReleaseResult, type FeedbackSendInput, type FeedbackSendResult, type FeedbackStatus } from '../../../shared/feedback-types';
+import { FEEDBACK_MAX_PNG_BYTES, type FeedbackCaptureResult, type FeedbackConnectResult, type FeedbackCorrelationSummary, type FeedbackDiagnosticLine, type FeedbackDiagnostics, type FeedbackDiagnosticsOutcome, type FeedbackDisconnectResult, type FeedbackHeldClearResult, type FeedbackHeldReleaseResult, type FeedbackSendInput, type FeedbackSendResult, type FeedbackStatus } from '../../../shared/feedback-types';
 
 export const FRAMEBRIAR_APP_ID = 'clubhouse';
 /** Reviewed drafts are dropped if the review isn't finished in time. */
@@ -414,9 +414,10 @@ export class FeedbackService {
   }
 
   /** Explicit enrollment; the SDK retries transient failures twice with the same attempt id. */
-  async connect(invitation: string): Promise<{ connected: boolean; status: FeedbackStatus }> {
+  async connect(invitation: string, assertAuthorized?: () => void): Promise<FeedbackConnectResult> {
     await this.start();
     await this.recheckStorage();
+    assertAuthorized?.();
     const access = this.sdk().access;
     const trimmed = invitation.trim();
     const before = access.status().state;
@@ -447,9 +448,10 @@ export class FeedbackService {
   }
 
   /** Forget locally (queued feedback stays and is delivered after a later enrollment) and revoke. */
-  async disconnect(): Promise<{ forgotten: boolean; revoked: boolean | null; status: FeedbackStatus }> {
+  async disconnect(assertAuthorized?: () => void): Promise<FeedbackDisconnectResult> {
     await this.start();
     await this.recheckStorage();
+    assertAuthorized?.();
     const result = await this.sdk().access.disconnect();
     this.log(result.forgotten ? 'info' : 'warn', 'Feedback disconnect', { forgotten: result.forgotten, revoked: result.revoked });
     return { ...result, status: this.status() };

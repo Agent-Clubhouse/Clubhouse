@@ -62,6 +62,8 @@ vi.mock('../services/annex-client', () => ({
   requestSaveAppSessionSettings: vi.fn(async () => ({ promptForName: true, projectOverridesById: {}, revision: 'b'.repeat(64) })),
   requestDeleteAppSoundPack: vi.fn(async () => ({ deleted: true, packId: 'retro' })),
   requestAppFeedbackStatus: vi.fn(async () => ({ started: true, state: 'disconnected', connected: false, enrolled: false, canCapture: false, notice: null, expiresAt: null, storage: { available: true }, outbox: { state: 'idle', pending: 0, blocked: 0, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, bytes: 0, maxItems: 10, maxBytes: 32 * 1024 * 1024 }, received: [] })),
+  requestConnectAppFeedback: vi.fn(async () => ({ connected: true, status: { started: true } })),
+  requestDisconnectAppFeedback: vi.fn(async () => ({ forgotten: true, revoked: true, status: { started: true } })),
   requestReleaseHeldAppFeedback: vi.fn(async () => ({ released: 1, remaining: 0, failed: 0, status: { started: true } })),
   requestClearHeldAppFeedback: vi.fn(async () => ({ cleared: 1, remaining: 0, failed: 0, status: { started: true } })),
   requestAnnexSettings: vi.fn(async () => ({ enableServer: true, enableClient: true, deviceName: 'Mac', alias: 'Mac', icon: 'computer', color: 'indigo', autoReconnect: true })),
@@ -1644,6 +1646,16 @@ describe('annex-client-handlers', () => {
 
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS)!(event, 'host');
     expect(annexClient.requestAppFeedbackStatus).toHaveBeenCalledWith('host');
+
+    const placeholderInvite = 'A'.repeat(43);
+    await handlers.get(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK)!(event, 'host', placeholderInvite);
+    expect(annexClient.requestConnectAppFeedback).toHaveBeenCalledWith('host', placeholderInvite);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK)!(badEvent, 'host', placeholderInvite)).rejects.toThrow('app_parity_human_window_required');
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK)!(event, 'host', 'x'.repeat(257))).toThrow();
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK)!(event, 'host');
+    expect(annexClient.requestDisconnectAppFeedback).toHaveBeenCalledWith('host');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK)!(badEvent, 'host')).rejects.toThrow('app_parity_human_window_required');
 
     const tok = 'r'.repeat(64);
     await handlers.get(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK)!(event, 'host', tok);

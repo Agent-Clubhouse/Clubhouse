@@ -64,6 +64,8 @@ import { hasForbiddenAnnexDeviceNameChars, MAX_ANNEX_DEVICE_NAME_LENGTH } from '
 import {
   APP_DEFAULT_ACCESS_PATH,
   APP_EXPERIMENTAL_SETTINGS_PATH,
+  APP_FEEDBACK_CONNECT_PATH,
+  APP_FEEDBACK_DISCONNECT_PATH,
   APP_FEEDBACK_HELD_CLEAR_PATH,
   APP_FEEDBACK_HELD_RELEASE_PATH,
   APP_FEEDBACK_STATUS_PATH,
@@ -81,6 +83,7 @@ import {
   appUsageSummaryPath,
   isValidAppParityRevision,
   isValidFeedbackHeldToken,
+  isValidFeedbackInvitation,
   isValidSoundPackId,
   type RemoteDefaultAccessRequest,
   type RemoteDefaultAccessResponse,
@@ -104,6 +107,8 @@ import {
   type RemoteUpdateStatusResponse,
 } from '../../shared/remote-app-parity';
 import type {
+  FeedbackConnectResult,
+  FeedbackDisconnectResult,
   FeedbackHeldClearResult,
   FeedbackHeldReleaseResult,
   FeedbackStatus,
@@ -5839,6 +5844,42 @@ export async function requestAppFeedbackStatus(fingerprint: string): Promise<Fee
     throw new Error('Invalid feedback status response');
   }
   return res;
+}
+
+export async function requestConnectAppFeedback(
+  fingerprint: string,
+  invitation: string,
+): Promise<FeedbackConnectResult> {
+  if (!isValidFeedbackInvitation(invitation)) throw new Error('Invalid invitation');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_CONNECT_PATH, { invitation });
+  if (
+    !isPlainRecordValue(res)
+    || typeof res.connected !== 'boolean'
+    || !isValidFeedbackStatusShape(res.status)
+  ) {
+    throw new Error('Invalid feedback connect response');
+  }
+  return {
+    connected: res.connected,
+    status: res.status,
+  };
+}
+
+export async function requestDisconnectAppFeedback(fingerprint: string): Promise<FeedbackDisconnectResult> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_DISCONNECT_PATH, {});
+  if (
+    !isPlainRecordValue(res)
+    || typeof res.forgotten !== 'boolean'
+    || (res.revoked !== null && typeof res.revoked !== 'boolean')
+    || !isValidFeedbackStatusShape(res.status)
+  ) {
+    throw new Error('Invalid feedback disconnect response');
+  }
+  return {
+    forgotten: res.forgotten,
+    revoked: typeof res.revoked === 'boolean' ? res.revoked : null,
+    status: res.status,
+  };
 }
 
 export async function requestReleaseHeldAppFeedback(
