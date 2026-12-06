@@ -1389,4 +1389,266 @@ describe('members on another computer added under a pairing that has since ended
     expect((await getMembership('gp_linked')).explicit).toEqual(saved);
     expect(await memberIds()).not.toContain(remoteAddress('remote'));
   });
+
+  it('refuses remote bindWireForRemote for a removed/re-paired member while local bind succeeds, and fences mid-read revocation on disk (#4664)', async () => {
+    const { bindToGroupProject } = await import('./group-project-bind');
+    const { isMembershipManaged } = await import('./group-project-membership');
+    const { createAnnexConnectionsParityHost } = await import('./annex-connections-parity');
+    await linkedGroup(); linkCopy(); await reconcileMembership();
+    expect(await memberIds()).toContain(remoteAddress('remote'));
+    pairAgain();
+    expect(await memberIds()).not.toContain(remoteAddress('remote'));
+
+    const host = createAnnexConnectionsParityHost({
+      getAllBindings: () => [],
+      getBindingsForAgent: () => [{ agentId: remoteAddress('remote'), targetId: 'gp_linked', targetKind: 'group-project', label: 'Linked' }],
+      restoreInstructions: vi.fn(),
+      listToolConnections: () => [],
+      listDispatcherLinks: async () => [],
+      listConnectionSources: async () => ({ pairs: [], unreadable: [] }),
+      listConnectionPickerTargets: async () => ({ targets: [], machines: [] }),
+      resolveTargetCanvasIndex: async () => ({ stores: [] }),
+      readTargetCanvasForNavigation: async () => ({ canvases: [], wires: [], zoneWires: [] }),
+      resolveAgentNavigationTarget: async () => ({ error: 'missing' }),
+      getConnectionGuidance: async () => { throw new Error('unused'); },
+      getConnectionGuidanceCatalog: () => { throw new Error('unused'); },
+      previewConnectionGuidance: () => ({}),
+      saveConnectionGuidance: async () => { throw new Error('unused'); },
+      addCardConnection: async () => undefined,
+      makeTwoWay: async () => undefined,
+      applyConnectionTools: async (_a, _t, tools) => tools,
+      setLocalWake: async () => undefined,
+      removeConnectionSource: async () => ({ ok: false, error: 'unused' }),
+      setToolsAcrossMachines: async () => undefined,
+      removeSourceAcrossMachines: async () => undefined,
+      bindWire: () => true,
+      unbindWire: vi.fn(),
+      clearBindingRemovedByUser: vi.fn(),
+      markBindingRemovedByUser: vi.fn(),
+      keepHeldBinding: () => false,
+      isFederationDirection: () => false,
+      bindToGroupProject: (gpId, agentId, cause, hooks) => bindToGroupProject(gpId, agentId, cause, hooks),
+      isMembershipManaged: (gpId) => isMembershipManaged(gpId),
+      excludeMember: async (gpId, agentId, options) => {
+        if (options?.precondition) await excludeMember(gpId, agentId, { precondition: options.precondition });
+        else await excludeMember(gpId, agentId);
+      },
+      isRemovalUnsaved: async () => false,
+      broadcastBindingsChanged: vi.fn(),
+      auditChanged: vi.fn(),
+    });
+
+    // Fix 4: Remote bind (desktop and mobile controller surfaces) is refused for a re-paired member.
+    for (const [surface, actor] of [['annex_desktop', REMOTE], ['mobile', 'phone-fp']] as const) {
+      const remoteRes = await withSettingsSurface(surface, actor, () => host.bindWireForRemote({
+        agentId: remoteAddress('remote'),
+        target: { targetId: 'gp_linked', targetKind: 'group-project', label: 'Linked' },
+      }, () => true));
+      expect(remoteRes.status).toBe(409);
+      expect(JSON.stringify(remoteRes.body)).toContain('Only the person');
+      expect(await memberIds()).not.toContain(remoteAddress('remote'));
+    }
+
+    // Local window bind succeeds and brings the re-paired member back.
+    await withSettingsSurface('ui', undefined, () => bindToGroupProject('gp_linked', remoteAddress('remote'), undefined, {
+      bindNow: vi.fn(),
+      joined: vi.fn(),
+    }));
+    expect(await memberIds()).toContain(remoteAddress('remote'));
+
+    // Fix 1: Revocation firing inside excludeMember's own async read prevents writing exclusion to the membership file.
+    let authorized = true;
+    const beforeExclude = await getMembership('gp_linked');
+    const origGet = groupProjectHost.get.bind(groupProjectHost);
+    const excludeReadSpy = vi.spyOn(groupProjectHost, 'get').mockImplementationOnce(async (id) => {
+      authorized = false;
+      return origGet(id);
+    });
+    const unbindRes = await withSettingsSurface('annex_desktop', REMOTE, () => host.unbindWireForRemote({
+      agentId: remoteAddress('remote'),
+      targetId: 'gp_linked',
+    }, () => authorized));
+    expect(excludeReadSpy).toHaveBeenCalled();
+    expect(unbindRes).toEqual({
+      status: 409,
+      body: { error: 'connections_committed_connection_changed', committed: true },
+    });
+    expect(await getMembership('gp_linked')).toEqual(beforeExclude);
+
+    // Fix 1: Revocation firing inside bindToGroupProject/addMember's own async read prevents writing to the membership file.
+    authorized = true;
+    const beforeBind = await getMembership('gp_linked');
+    const origGetMembership = groupProjectHost.getMembership.bind(groupProjectHost);
+    const bindReadSpy = vi.spyOn(groupProjectHost, 'getMembership').mockImplementationOnce(async (id) => {
+      authorized = false;
+      return origGetMembership(id);
+    });
+    const bindRevokedRes = await withSettingsSurface('annex_desktop', REMOTE, () => host.bindWireForRemote({
+      agentId: remoteAddress('remote-helper'),
+      target: { targetId: 'gp_linked', targetKind: 'group-project', label: 'Linked' },
+    }, () => authorized));
+    expect(bindReadSpy).toHaveBeenCalled();
+    expect(bindRevokedRes).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(await getMembership('gp_linked')).toEqual(beforeBind);
+
+    // S2: Revocation firing after reserve/tmp-write/fsync and right before rename aborts writeMembershipFile before replacing disk state.
+    const nodeFs = await import('node:fs');
+    authorized = true;
+    const beforeRename = await getMembership('gp_linked');
+    const origOpen = nodeFs.promises.open.bind(nodeFs.promises);
+    let flippedAtSync = false;
+    const openSpy = vi.spyOn(nodeFs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await origOpen(...args);
+      const origSync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => {
+        await origSync();
+        authorized = false;
+        flippedAtSync = true;
+      });
+      return handle;
+    });
+    const renameRevokedRes = await withSettingsSurface('annex_desktop', REMOTE, () => host.bindWireForRemote({
+      agentId: remoteAddress('remote-helper'),
+      target: { targetId: 'gp_linked', targetKind: 'group-project', label: 'Linked' },
+    }, () => authorized));
+    openSpy.mockRestore();
+    expect(flippedAtSync).toBe(true);
+    expect(renameRevokedRes).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(await getMembership('gp_linked')).toEqual(beforeRename);
+  });
+});
+
+describe('annex-group-parity host concurrency, multi-group reconcile and partial-commit revocation (#4677)', () => {
+  it('serializes saveRetention, setOwnGrant and answerAutoJoinOffer against interleaved local commits with unique seqs and no lost updates', async () => {
+    const { createDefaultAnnexGroupParityHost } = await import('./annex-group-parity');
+    const parity = createDefaultAnnexGroupParityHost();
+
+    // 1. saveRetention interleaved with local update
+    const rGroup = await createManagedGroupProject('Retain', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    const rSeqs: number[] = [];
+    const offR = groupProjectHost.onChange((ev) => { if (ev.groupProjectId === rGroup.id) rSeqs.push(ev.seq); });
+    try {
+      const [localRes, remoteRes] = await Promise.all([
+        groupProjectHost.update(rGroup.id, { description: 'local-desc' }),
+        parity.saveRetention(rGroup.id, { maxPerTopic: 1234, maxTotal: 5678 }, () => true),
+      ]);
+      expect(localRes).toBeTruthy();
+      expect(remoteRes).toMatchObject({ status: 200, body: { saved: true } });
+      expect(new Set(rSeqs).size).toBe(rSeqs.length);
+      expect(rSeqs.length).toBe(2);
+      const after = await groupProjectHost.get(rGroup.id);
+      expect(after?.description).toBe('local-desc');
+      expect(after?.metadata.maxPerTopic).toBe(1234);
+      expect(after?.metadata.maxTotal).toBe(5678);
+    } finally { offR(); }
+
+    // 2. setOwnGrant interleaved with local update
+    const gGroup = await createManagedGroupProject('Grants', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    const gSeqs: number[] = [];
+    const offG = groupProjectHost.onChange((ev) => { if (ev.groupProjectId === gGroup.id) gSeqs.push(ev.seq); });
+    try {
+      const [localRes, remoteRes] = await Promise.all([
+        groupProjectHost.update(gGroup.id, { instructions: 'local-rules' }),
+        parity.setOwnGrant(gGroup.id, { grant: 'deliver', mode: 'allow' }, { label: 'user' }, () => true),
+      ]);
+      expect(localRes).toBeTruthy();
+      expect(remoteRes).toMatchObject({ status: 200 });
+      expect(new Set(gSeqs).size).toBe(gSeqs.length);
+      expect(gSeqs.length).toBe(2);
+      const after = await groupProjectHost.get(gGroup.id);
+      expect(after?.instructions).toBe('local-rules');
+      expect((after?.metadata.grants as Record<string, string>)?.deliver).toBe('allow');
+    } finally { offG(); }
+
+    // 3. answerAutoJoinOffer interleaved with local updateMembership
+    const mGroup = await createManagedGroupProject('Offer', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    await groupProjectHost.updateMembership(mGroup.id, (draft) => {
+      draft.autoJoin = false;
+      draft.autoJoinOffer = 'pending';
+    });
+    const mSeqs: number[] = [];
+    const offM = groupProjectHost.onChange((ev) => { if (ev.groupProjectId === mGroup.id) mSeqs.push(ev.seq); });
+    try {
+      const [localRes, remoteRes] = await Promise.all([
+        groupProjectHost.updateMembership(mGroup.id, (draft) => {
+          draft.excluded = [{ address: 'dev', excludedAt: '2026-12-06T00:00:00.000Z', name: 'dev' }];
+        }),
+        parity.answerAutoJoinOffer(mGroup.id, { accept: true }, () => true),
+      ]);
+      expect(localRes.seq).toBeGreaterThan(0);
+      expect(remoteRes).toMatchObject({ status: 200 });
+      expect(new Set(mSeqs).size).toBe(mSeqs.length);
+      expect(mSeqs.length).toBe(2);
+      const after = await getMembership(mGroup.id);
+      expect(after.autoJoin).toBe(true);
+      expect(after.autoJoinOffer).toBe('accepted');
+      expect(after.excluded.map((e) => e.address)).toContain('dev');
+    } finally { offM(); }
+  });
+
+  it('reconciles a second group cleanly outside exclusive+scope during remote answerAutoJoinOffer', async () => {
+    const { createDefaultAnnexGroupParityHost } = await import('./annex-group-parity');
+    const parity = createDefaultAnnexGroupParityHost();
+
+    await start();
+    const gpOne = await createManagedGroupProject('Group One', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    await groupProjectHost.updateMembership(gpOne.id, (draft) => {
+      draft.autoJoin = false;
+      draft.autoJoinOffer = 'pending';
+    });
+    const gpTwo = await createManagedGroupProject('Group Two', { scope: { level: 'project', projectId: PROJ_B.id, reach: 'local' } });
+    // Add a new agent to PROJ_B that needs binding during the global reconcile pass.
+    fx.configs.set(PROJ_B.path, [agent('other'), agent('new_b')]);
+    vi.mocked(appLog).mockClear();
+
+    const reply = await parity.answerAutoJoinOffer(gpOne.id, { accept: true }, () => true);
+    expect(reply.status).toBe(200);
+    expect(membersOf(gpOne.id)).toEqual(['dev', 'lead']);
+    expect(membersOf(gpTwo.id)).toEqual(['new_b', 'other']);
+    const errorLogs = vi.mocked(appLog).mock.calls.filter(([, level]) => level === 'error');
+    expect(errorLogs).toEqual([]);
+  });
+
+  it('returns 409 group_write_outcome_unknown when setRetention is revoked at trim or dismissRefusals is revoked after file write', async () => {
+    const { createDefaultAnnexGroupParityHost } = await import('./annex-group-parity');
+    const { getBulletinBoard } = await import('./group-project-bulletin');
+    const parity = createDefaultAnnexGroupParityHost();
+
+    // 1. setRetention revoked right when trimToLimits runs (after reserveSeq + registry update committed)
+    const gp1 = await createManagedGroupProject('TrimRevoke', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    const board = getBulletinBoard(gp1.id);
+    await board.postMessage('lead', 'general', 'm1');
+    await board.postMessage('lead', 'general', 'm2');
+    await board.postMessage('lead', 'general', 'm3');
+    let ok = true;
+    const origTrim = board.trimToLimits.bind(board);
+    const trimSpy = vi.spyOn(board, 'trimToLimits').mockImplementation(async () => {
+      ok = false;
+      return origTrim();
+    });
+    try {
+      const reply = await parity.saveRetention(gp1.id, { maxPerTopic: 1, maxTotal: 2 }, () => ok);
+      expect(reply).toEqual({
+        status: 409,
+        body: { error: 'group_write_outcome_unknown', committed: true },
+        committed: true,
+      });
+      // Metadata was already committed before trim revocation.
+      expect((await groupProjectHost.get(gp1.id))?.metadata).toMatchObject({ maxPerTopic: 1, maxTotal: 2 });
+    } finally { trimSpy.mockRestore(); }
+
+    // 2. dismissRefusals revoked right after the refusals file write completes
+    let dismissOk = true;
+    const touchSpy = vi.spyOn(groupProjectRegistry, 'touch').mockImplementation(() => {
+      dismissOk = false;
+    });
+    try {
+      const reply = await parity.dismissRefusals(gp1.id, {}, () => dismissOk);
+      expect(reply).toEqual({
+        status: 409,
+        body: { error: 'group_write_outcome_unknown', committed: true },
+        committed: true,
+      });
+    } finally { touchSpy.mockRestore(); }
+  });
 });

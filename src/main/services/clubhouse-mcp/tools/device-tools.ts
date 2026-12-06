@@ -13,6 +13,7 @@ import { hostWindowLocation } from './host-window-location';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import type { AnnexDevice } from '../../../../shared/types';
+import { hasForbiddenAnnexDeviceNameChars, MAX_ANNEX_DEVICE_NAME_LENGTH } from '../../../../shared/annex-device-name';
 import { appLog } from '../../log-service';
 import { requireString } from './validation';
 import { describeCallsForAsk } from '../ask-first';
@@ -115,8 +116,11 @@ export function registerDeviceTools(): void {
     },
     async (agentId, args) => {
       const id = requireString(args, 'id');
-      const name = requireString(args, 'name')?.trim();
-      if (!id || !name || name.length > 200) return text('Give the device id and a name of 1 to 200 characters.', true);
+      const rawName = requireString(args, 'name');
+      if (!id || !rawName) return text('Give the device id and a name of 1 to 200 characters.', true);
+      if (hasForbiddenAnnexDeviceNameChars(rawName)) return text("That name has characters that can't be used.", true);
+      const name = rawName.trim();
+      if (!name || name.length > MAX_ANNEX_DEVICE_NAME_LENGTH) return text('Give the device id and a name of 1 to 200 characters.', true);
       const device = find(id);
       if (!host || !device) return text(NOT_FOUND, true);
       if (device.role !== 'member') return text('Only a device in the network can be renamed; one paired one-to-one keeps its own name.', true);

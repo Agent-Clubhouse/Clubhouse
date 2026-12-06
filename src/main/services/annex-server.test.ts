@@ -452,8 +452,10 @@ vi.mock('./annex-event-bus', () => ({
 vi.mock('./group-project-registry', () => ({
   groupProjectRegistry: {
     list: vi.fn().mockResolvedValue([]),
+    peek: vi.fn().mockResolvedValue([]),
     get: vi.fn().mockResolvedValue(null),
     update: vi.fn().mockResolvedValue(null),
+    touch: vi.fn(),
     onChange: vi.fn().mockReturnValue(() => {}),
   },
 }));
@@ -480,6 +482,11 @@ vi.mock('./clubhouse-mcp/binding-manager', () => ({
     getAllBindings: vi.fn().mockReturnValue([]),
     getBindingsForAgent: vi.fn(() => []),
     getVersion: vi.fn(() => 0),
+    restoreInstructions: vi.fn(),
+    setInstructions: vi.fn(),
+    bind: vi.fn(() => true),
+    unbind: vi.fn(),
+    setDisabledTools: vi.fn(),
   },
 }));
 
@@ -509,7 +516,8 @@ vi.mock('./plugin-manifest-registry', () => ({
 }));
 
 // Mock plugin-storage
-vi.mock('./plugin-storage', () => ({
+vi.mock('./plugin-storage', async (original) => ({
+  ...await original<typeof import('./plugin-storage')>(),
   readKey: vi.fn().mockResolvedValue(null),
   writeKey: vi.fn().mockResolvedValue(undefined),
 }));
@@ -15399,6 +15407,7 @@ describe('annex-server', () => {
       for (const [method, route, body] of routes) {
         const res = await request(port, method, route, body);
         expect(res.status, `satellite ${method} ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
       }
 
       // Non-controller peer role is also refused on all routes.
@@ -15406,6 +15415,7 @@ describe('annex-server', () => {
       for (const [method, route, body] of routes) {
         const res = await request(port, method, route, body);
         expect(res.status, `non-controller ${method} ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
       }
 
       vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
@@ -15419,30 +15429,113 @@ describe('annex-server', () => {
         expect(res.status, `bad id ${route}`).toBe(400);
         expect(JSON.parse(res.body).error).toBe('invalid_id');
       }
+
+      // Remote-supplied identity fields and extra op keys are rejected on /api/v1/projects/state.
+      const identityRes = await request(port, 'POST', '/api/v1/projects/state', {
+        clientId: 'local-window',
+        seq: 1,
+        op: { type: 'setIdleDays', days: 7 },
+      });
+      expect(identityRes.status).toBe(400);
+      expect(JSON.parse(identityRes.body).error).toBe('invalid_body');
+
+      // Sandbox denial maps to a closed 403 without leaking host filesystem paths.
+      const pathSandbox = await import('./path-sandbox');
+      vi.mocked(projectStore.list).mockResolvedValue([
+        { id: 'proj_a', name: 'Alpha', path: '/Users/secret/private/alpha' },
+      ] as never);
+      vi.spyOn(pathSandbox, 'assertAllowedPath').mockRejectedValueOnce(new Error('Denied: /Users/secret/private/alpha'));
+      const deniedRes = await request(port, 'POST', '/api/v1/projects/proj_a/git-init', {});
+      expect(deniedRes.status).toBe(403);
+      expect(JSON.parse(deniedRes.body)).toEqual({ error: 'path_not_allowed' });
+      expect(deniedRes.body).not.toContain('/Users/secret');
     });
 
-    it('returns 403 authorization_revoked when peer authorization is revoked mid-request on project writes', async () => {
+    it('enforces commit-time precondition (403) and post-commit revocation (409 committed) on project writes and runs inside withSettingsSurface', async () => {
       const pathSandbox = await import('./path-sandbox');
+      const settingsAudit = await import('./settings-audit');
+      const repoKeysSvc = await import('./project-repo-keys');
       const { port } = await startAndPair();
       vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_a', name: 'Alpha', path: '/test/alpha' },
       ] as never);
+
+      // Verify both read and write routes execute inside withSettingsSurface.
+      let readSurface: unknown;
+      vi.spyOn(repoKeysSvc, 'repoKeysFor').mockImplementationOnce(async () => {
+        readSurface = settingsAudit.currentSettingsOrigin().surface;
+        return {};
+      });
+      const readRes = await request(port, 'GET', '/api/v1/projects/repo-keys');
+      expect(readRes.status).toBe(200);
+      expect(readSurface).toBe('annex_desktop');
+
       vi.spyOn(pathSandbox, 'assertAllowedPath').mockImplementationOnce(async () => {
         asUnpaired();
       });
-
       const gitInitRes = await request(port, 'POST', '/api/v1/projects/proj_a/git-init', {});
       expect(gitInitRes.status).toBe(403);
       expect(JSON.parse(gitInitRes.body).error).toBe('authorization_revoked');
 
+      // Mid-await revocation caught by reorder commit precondition aborts before commit -> 403.
       vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-      vi.mocked(projectStore.reorder).mockImplementationOnce(async () => {
+      vi.mocked(projectStore.reorder).mockImplementationOnce(async (_orderedIds, precondition) => {
+        await Promise.resolve();
+        asUnpaired();
+        precondition?.();
+        return [{ id: 'proj_a', name: 'Alpha', path: '/test/alpha' }] as never;
+      });
+      const preCommitRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] });
+      expect(preCommitRes.status).toBe(403);
+      expect(JSON.parse(preCommitRes.body).error).toBe('authorization_revoked');
+
+      // Post-commit revocation after reorder commits -> 409 { committed: true }, never 403.
+      let writeSurface: unknown;
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.mocked(projectStore.reorder).mockImplementationOnce(async (_orderedIds, precondition) => {
+        writeSurface = settingsAudit.currentSettingsOrigin().surface;
+        precondition?.();
         asUnpaired();
         return [{ id: 'proj_a', name: 'Alpha', path: '/test/alpha' }] as never;
       });
-      const reorderRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] });
-      expect(reorderRes.status).toBe(403);
-      expect(JSON.parse(reorderRes.body).error).toBe('authorization_revoked');
+      const postCommitRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] });
+      expect(writeSurface).toBe('annex_desktop');
+      expect(postCommitRes.status).toBe(409);
+      expect(JSON.parse(postCommitRes.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+
+      // S2: when revocation lands after the handler commits and returns a committed 200,
+      // the route wrapper maps it to 409 committed rather than 403.
+      const stateStore = await import('./project-state-store');
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.mocked(stateStore.isProjectStateReady).mockReturnValue(true);
+      vi.mocked(stateStore.applyProjectStateChange).mockReturnValueOnce(true);
+      vi.spyOn(stateStore, 'getProjectState').mockImplementationOnce(() => {
+        asUnpaired();
+        return { pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays: 21 };
+      });
+      const wrapperCommittedRes = await request(port, 'POST', '/api/v1/projects/state', {
+        op: { type: 'setIdleDays', days: 21 },
+      });
+      expect(wrapperCommittedRes.status).toBe(409);
+      expect(JSON.parse(wrapperCommittedRes.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+
+      // S1: oversized POST bodies return 413 payload_too_large on project parity and app parity routes.
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      const oversizedProjectBody = { orderedIds: ['a'.repeat(1700 * 1024)] };
+      const project413 = await request(port, 'POST', '/api/v1/projects/reorder', oversizedProjectBody);
+      expect(project413.status).toBe(413);
+      expect(JSON.parse(project413.body)).toEqual({ error: 'payload_too_large' });
+
+      const oversizedAppBody = { fingerprint: 'aa:bb', name: 'x'.repeat(140 * 1024) };
+      const app413 = await request(port, 'POST', '/api/v1/annex/devices/rename', oversizedAppBody);
+      expect(app413.status).toBe(413);
+      expect(JSON.parse(app413.body)).toEqual({ error: 'payload_too_large' });
     });
   });
 
@@ -16155,6 +16248,142 @@ describe('annex-server', () => {
     });
   });
 
+  describe('remote group-project read parity routes (#4677)', () => {
+    it('serves all 10 read-only group-project parity routes for paired controllers and refuses unpaired callers', async () => {
+      const hostMod = await import('./group-project-host');
+      const registryMod = await import('./group-project-registry');
+      const membershipMod = await import('./group-project-membership');
+      const coverageMod = await import('./group-project-coverage');
+      const rosterMod = await import('./group-project-roster');
+      const gp = {
+        id: 'gp_parity_1', name: 'Squad', description: 'Desc', instructions: 'Rules',
+        createdAt: '2026-12-06T00:00:00.000Z', host: { machine: null }, hostName: 'This computer', seq: 3,
+        metadata: { maxPerTopic: 2_000_000, maxTotal: 4_000_000 },
+      };
+      const regGetSpy = vi.spyOn(registryMod.groupProjectRegistry, 'get').mockResolvedValue(gp as never);
+      const listSpy = vi.spyOn(hostMod.groupProjectHost, 'list').mockResolvedValue([gp] as never);
+      const getSpy = vi.spyOn(hostMod.groupProjectHost, 'get').mockResolvedValue(gp as never);
+      const scopeSpy = vi.spyOn(hostMod.groupProjectHost, 'scopeOptions').mockReturnValue({ network: { available: true } });
+      const opsSpy = vi.spyOn(hostMod.groupProjectHost, 'operations').mockResolvedValue({ operations: [], omittedQueued: 0 });
+      const trimSpy = vi.spyOn(hostMod.groupProjectHost, 'estimateTrim').mockResolvedValue(5);
+      const memSpy = vi.spyOn(membershipMod, 'describeMembership').mockResolvedValue({
+        groupProjectId: gp.id, managed: true, autoJoin: true, includeLinkedComputers: false, members: [], excluded: [],
+      });
+      const previewSpy = vi.spyOn(membershipMod, 'previewAutoJoin').mockResolvedValue({
+        coverage: { groupProjectId: 'preview', scoped: false, copies: [], localUnknown: false, complete: true, repositoryMatches: [] },
+        lastSeen: [], wouldJoin: [], unreadableProjects: [],
+      });
+      const covSpy = vi.spyOn(coverageMod, 'listCoverage').mockResolvedValue([]);
+      const rosterSpy = vi.spyOn(rosterMod.groupProjectRoster, 'describe').mockResolvedValue({
+        groupProjectId: gp.id, status: 'unavailable', reason: 'not_found', hostName: 'This computer',
+      });
+      try {
+        const { port } = await startAndPair();
+        const cases: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/group-projects/host-views', undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/host-view`, undefined],
+          ['GET', '/api/v1/group-projects/scope-options', undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/operations`, undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/retention`, undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/estimate-trim?maxPerTopic=2000000&maxTotal=4000000`, undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/membership`, undefined],
+          ['POST', '/api/v1/group-projects/preview-auto-join', { scope: { level: 'app', reach: 'local' } }],
+          ['GET', '/api/v1/group-projects/coverage', undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/roster`, undefined],
+        ];
+        for (const [method, route, body] of cases) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `paired ${method} ${route}`).toBe(200);
+        }
+        expect((await request(port, 'GET', `/api/v1/group-projects/${gp.id}/estimate-trim?maxPerTopic=0&maxTotal=10`)).status).toBe(400);
+        for (const [method, route, body] of cases) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+      } finally {
+        regGetSpy.mockRestore(); listSpy.mockRestore(); getSpy.mockRestore(); scopeSpy.mockRestore(); opsSpy.mockRestore();
+        trimSpy.mockRestore(); memSpy.mockRestore(); previewSpy.mockRestore(); covSpy.mockRestore(); rosterSpy.mockRestore();
+      }
+    });
+
+    it('serves all 5 guarded group-project write parity routes for paired controllers and refuses unpaired or satellite-only callers', async () => {
+      const hostMod = await import('./group-project-host');
+      const membershipMod = await import('./group-project-membership');
+      const rolesMod = await import('./group-project-roles');
+      const agentRegMod = await import('./agent-registry');
+      const runtimeMod = await import('./agent-runtime');
+      const sendMessage = vi.fn(async () => undefined);
+      const dismissSpy = vi.spyOn(hostMod.groupProjectHost, 'dismissRefusals').mockResolvedValue(undefined);
+      const exclusiveSpy = vi.spyOn(hostMod.groupProjectHost, 'exclusive').mockImplementation(async (_id, fn) => fn({ project: {} as never, seq: 1 }));
+      const retentionSpy = vi.spyOn(hostMod.groupProjectHost, 'setRetention').mockResolvedValue(3);
+      const offerSpy = vi.spyOn(membershipMod, 'answerAutoJoinOffer').mockResolvedValue({
+        groupProjectId: 'gp_w1', managed: true, autoJoin: true, includeLinkedComputers: false, autoJoinOffer: { state: 'accepted', wouldJoin: [] }, members: [], excluded: [],
+      });
+      const reconcileSpy = vi.spyOn(membershipMod, 'reconcileAutoJoinMembership').mockResolvedValue(undefined);
+      const descMemSpy = vi.spyOn(membershipMod, 'describeMembership').mockResolvedValue({
+        groupProjectId: 'gp_w1', managed: true, autoJoin: true, includeLinkedComputers: false, autoJoinOffer: { state: 'accepted', wouldJoin: [] }, members: [], excluded: [],
+      });
+      const grantSpy = vi.spyOn(rolesMod, 'setOwnGrant').mockResolvedValue({ deliver: 'allow', wake: 'off', actions: 'off' });
+      const rolesSpy = vi.spyOn(rolesMod, 'describeGroupProjectRoles').mockResolvedValue({
+        groupProjectId: 'gp_w1', own: { deliver: 'allow', wake: 'off', actions: 'off' }, holders: [],
+      });
+      const regSpy = vi.spyOn(agentRegMod.agentRegistry, 'get').mockReturnValue({
+        orchestrator: 'claude-code', runtime: 'structured',
+      } as never);
+      const rtSpy = vi.spyOn(runtimeMod, 'getAgentRuntime').mockReturnValue({
+        kind: 'structured', sendMessage,
+      } as never);
+      try {
+        const { port } = await startAndPair();
+        const writes: Array<[string, Record<string, unknown>]> = [
+          ['/api/v1/group-projects/gp_w1/dismiss-refusals', {}],
+          ['/api/v1/group-projects/gp_w1/retention', { maxPerTopic: 2_500_000, maxTotal: 5_000_000 }],
+          ['/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'ping' }],
+          ['/api/v1/group-projects/gp_w1/auto-join-offer', { accept: true }],
+          ['/api/v1/group-projects/gp_w1/own-grants', { grant: 'deliver', mode: 'allow' }],
+        ];
+        for (const [route, body] of writes) {
+          const res = await request(port, 'POST', route, body);
+          expect(res.status, `paired POST ${route}`).toBe(200);
+        }
+        expect(sendMessage).toHaveBeenCalledWith('ping', { source: 'group_project', beforeInput: expect.any(Function) });
+        expect(grantSpy).toHaveBeenCalledWith('gp_w1', 'deliver', 'allow', { author: { label: 'user' }, withinExclusive: true });
+        expect(exclusiveSpy).toHaveBeenCalledTimes(3);
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: '' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: '\n'.repeat(128 * 1024) })).status).toBe(200);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'x'.repeat(128 * 1024 + 1) })).status).toBe(413);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'x', source: 'user' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/group-projects/gp_w1/own-grants', { grant: 'admin', mode: 'allow' })).status).toBe(400);
+
+        // Post-commit revocation returns 409 group_write_outcome_unknown rather than 403 authorization_revoked.
+        const { beforeGroupWriteEffect } = await import('./group-project-write-authority');
+        dismissSpy.mockImplementationOnce(async (id) => {
+          beforeGroupWriteEffect(id, 'refusals');
+          asUnpaired();
+        });
+        const postCommitRes = await request(port, 'POST', '/api/v1/group-projects/gp_w1/dismiss-refusals', {});
+        expect(postCommitRes.status).toBe(409);
+        expect(JSON.parse(postCommitRes.body)).toEqual({ error: 'group_write_outcome_unknown', committed: true });
+
+        for (const [route, body] of writes) {
+          asUnpaired();
+          expect((await request(port, 'POST', route, body)).status, `unpaired POST ${route}`).toBe(401);
+        }
+
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [route, body] of writes) {
+          const res = await request(port, 'POST', route, body);
+          expect(res.status, `satellite POST ${route}`).toBe(403);
+          expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+        }
+      } finally {
+        dismissSpy.mockRestore(); exclusiveSpy.mockRestore(); retentionSpy.mockRestore(); offerSpy.mockRestore(); reconcileSpy.mockRestore(); descMemSpy.mockRestore();
+        grantSpy.mockRestore(); rolesSpy.mockRestore(); regSpy.mockRestore(); rtSpy.mockRestore();
+      }
+    });
+  });
+
   describe('remote durable config routes (#4667)', () => {
     it('reads full saved config with redacted MCP secrets and merges partial writes without dropping legacy fields', async () => {
       const saved = {
@@ -16598,6 +16827,903 @@ describe('annex-server', () => {
         expect(savedAfter.agentDefaults.instructions).toContain('Project legacy rule');
       } finally {
         await fs.promises.rm(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('remote connections read parity routes (#4664)', () => {
+    it('serves all 8 connection inventory and canvas navigation read routes with pairing, controller-role, validation, and secret redaction', async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-conn-reads-'));
+      try {
+        const kvDir = path.join(root, '.clubhouse', 'plugin-data-local', 'canvas', 'kv');
+        await fs.promises.mkdir(kvDir, { recursive: true });
+        await fs.promises.writeFile(
+          path.join(kvDir, 'canvas-instances.json'),
+          JSON.stringify([{
+            id: 'c1',
+            name: 'Board One',
+            views: [{ id: 'v1', type: 'plugin', pluginWidgetType: 'plugin:browser:webview', metadata: {} }],
+          }]),
+          'utf8',
+        );
+        await fs.promises.writeFile(path.join(kvDir, 'canvas-wires.json'), JSON.stringify([]), 'utf8');
+        await fs.promises.writeFile(path.join(kvDir, 'canvas-zone-wires.json'), JSON.stringify([]), 'utf8');
+
+        const agent = {
+          id: 'agent-nav',
+          name: 'Nav Agent',
+          color: 'indigo',
+          orchestrator: 'claude-code',
+          worktreePath: path.join(root, 'wt'),
+          parentProjectPath: path.join(root, 'parent'),
+          targetProjectPath: path.join(root, 'target'),
+          sessionHistory: [{ sessionId: 'sess-1', startedAt: '2026-01-01T00:00:00.000Z' }],
+          lastSessionId: 'sess-1',
+          quarantinedSessionIds: ['q-1'],
+          managed: { source: 'template' },
+          mcpConfigs: { gh: { '--token': 'ghp_1234567890abcdefghij123456', '--mode': 'safe' } },
+          createdAt: '2026-01-01T00:00:00.000Z',
+        };
+        vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-nav', name: 'Nav Proj', path: root }] as never);
+        vi.spyOn(projectStore, 'peekProjectsChecked').mockResolvedValue({
+          readable: true,
+          projects: [{ id: 'proj-nav', name: 'Nav Proj', path: root }] as never,
+        });
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([agent] as never);
+        vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockResolvedValue({ readable: true, agents: [agent] as never });
+        const { groupProjectRegistry } = await import('./group-project-registry');
+        vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+        vi.mocked(groupProjectRegistry.peek).mockResolvedValue([]);
+        vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([
+          { agentId: 'agent-nav', targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+        ] as never);
+
+        const { port } = await startAndPair();
+
+        const routes: string[] = [
+          '/api/v1/connections/bindings',
+          '/api/v1/connections/tool-connections',
+          '/api/v1/connections/dispatcher-links',
+          '/api/v1/connections/sources?agentId=agent-nav',
+          '/api/v1/connections/card-targets?agentId=agent-nav',
+          '/api/v1/connections/canvas-targets?kind=browser&targetId=v1',
+          '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=proj-nav',
+          '/api/v1/connections/agent-target?agentId=agent-nav',
+        ];
+
+        for (const route of routes) {
+          asUnpaired();
+          expect((await request(port, 'GET', route)).status, `unpaired GET ${route}`).toBe(401);
+        }
+
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const route of routes) {
+          expect((await request(port, 'GET', route)).status, `satellite GET ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        expect((await request(port, 'GET', '/api/v1/connections/bindings?extra=1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/sources')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/canvas-targets?kind=plugin&targetId=v1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=..%2Fbad')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/agent-target')).status).toBe(400);
+
+        const bindingsRes = await request(port, 'GET', '/api/v1/connections/bindings');
+        expect(bindingsRes.status).toBe(200);
+        expect(JSON.parse(bindingsRes.body)).toEqual({
+          bindings: [{ agentId: 'agent-nav', targetId: 'v1', targetKind: 'browser', label: 'Browser' }],
+        });
+
+        const toolConnRes = await request(port, 'GET', '/api/v1/connections/tool-connections');
+        expect(toolConnRes.status).toBe(200);
+        expect(JSON.parse(toolConnRes.body)).toMatchObject({ pairs: expect.any(Array) });
+
+        const dispLinksRes = await request(port, 'GET', '/api/v1/connections/dispatcher-links');
+        expect(dispLinksRes.status).toBe(200);
+        expect(JSON.parse(dispLinksRes.body)).toMatchObject({ links: expect.any(Array) });
+
+        const sourcesRes = await request(port, 'GET', '/api/v1/connections/sources?agentId=agent-nav');
+        expect(sourcesRes.status).toBe(200);
+        expect(JSON.parse(sourcesRes.body)).toMatchObject({ pairs: expect.any(Array), unreadable: expect.any(Array) });
+
+        const targetsRes = await request(port, 'GET', '/api/v1/connections/card-targets?agentId=agent-nav');
+        expect(targetsRes.status).toBe(200);
+        expect(JSON.parse(targetsRes.body)).toMatchObject({ targets: expect.any(Array), machines: expect.any(Array) });
+
+        const canvasTargetsRes = await request(port, 'GET', '/api/v1/connections/canvas-targets?kind=browser&targetId=v1');
+        expect(canvasTargetsRes.status).toBe(200);
+        expect(JSON.parse(canvasTargetsRes.body)).toMatchObject({
+          stores: expect.arrayContaining([expect.objectContaining({ scope: 'project', projectId: 'proj-nav' })]),
+        });
+
+        const canvasNavRes = await request(port, 'GET', '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=proj-nav');
+        expect(canvasNavRes.status).toBe(200);
+        expect(JSON.parse(canvasNavRes.body)).toMatchObject({
+          canvases: [expect.objectContaining({ id: 'c1' })],
+          wires: [],
+          zoneWires: [],
+        });
+
+        const agentTargetRes = await request(port, 'GET', '/api/v1/connections/agent-target?agentId=agent-nav');
+        expect(agentTargetRes.status).toBe(200);
+        expect(agentTargetRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+        expect(agentTargetRes.body).not.toContain(root);
+        const parsedTarget = JSON.parse(agentTargetRes.body) as { project: Record<string, unknown>; config: Record<string, unknown> };
+        expect(parsedTarget).toEqual({
+          project: { id: 'proj-nav', name: 'Nav Proj' },
+          config: { id: 'agent-nav', name: 'Nav Agent', color: 'indigo', orchestrator: 'claude-code' },
+        });
+        expect(parsedTarget.project).not.toHaveProperty('path');
+        for (const forbidden of [
+          'worktreePath', 'parentProjectPath', 'targetProjectPath',
+          'sessionHistory', 'lastSessionId', 'quarantinedSessionIds',
+          'managed', 'mcpConfigs', 'createdAt',
+        ]) {
+          expect(parsedTarget.config).not.toHaveProperty(forbidden);
+        }
+
+        // Mid-request revocation: revoking controller role during an awaited read withholds private bytes with 403
+        let finishPeek!: (value: { readable: true; projects: never[] }) => void;
+        vi.spyOn(projectStore, 'peekProjectsChecked').mockImplementationOnce(
+          () => new Promise((resolve) => { finishPeek = resolve; }),
+        );
+        const pendingRevoked = request(port, 'GET', '/api/v1/connections/agent-target?agentId=agent-nav');
+        await vi.waitFor(() => expect(finishPeek).toBeTypeOf('function'));
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        finishPeek({ readable: true, projects: [] });
+        const revokedRes = await pendingRevoked;
+        expect(revokedRes.status).toBe(403);
+        expect(revokedRes.body).not.toContain('agent-nav');
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      } finally {
+        await fs.promises.rm(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('remote dispatcher cards, connectable agents and teaching parity routes (#4663)', () => {
+    it('serves connectable-agents, agent-cards read/save, and teaching with role checks, validation, secret redaction and mid-request revocation', async () => {
+      const connectedAgentsMod = await import('./dispatcher/dispatcher-connected-agents');
+      const teachingMod = await import('./dispatcher/dispatcher-teaching');
+      const cardSourceMod = await import('./dispatcher/dispatcher-agent-card-source');
+
+      const listSpy = vi.spyOn(connectedAgentsMod, 'listConnectableAgents').mockResolvedValue([
+        {
+          projectId: 'proj-1',
+          projectPath: '/host/secret/path',
+          projectName: 'Alpha',
+          agentId: 'durable-1',
+          name: 'Lead',
+          color: 'indigo',
+          connected: true,
+          purpose: 'Owns API token=sk-secret1234567890123456',
+        },
+      ]);
+      const teachingSpy = vi.spyOn(teachingMod, 'readDispatcherTeaching').mockResolvedValue({
+        agents: [
+          { id: 'durable-1', name: 'Lead', running: true, purpose: 'Handles ghp_1234567890abcdefghij123456' },
+        ],
+      });
+      const statusFn = vi.fn(async (id: string) => (
+        id === 'durable-1'
+          ? { state: 'ready' as const, card: { purpose: 'Main purpose', contactWhen: 'Ask when token=sk-secret1234567890123456', owns: 'api/' } }
+          : null
+      ));
+      const saveUserCardFn = vi.fn(async (_id: string, fields: Record<string, string>) => ({
+        state: 'ready' as const,
+        card: { purpose: 'Main purpose', ...fields },
+      }));
+      cardSourceMod.setAgentCardSource({ status: statusFn, saveUserCard: saveUserCardFn });
+
+      try {
+        const { port } = await startAndPair();
+        const routes: Array<['GET' | 'PATCH', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/dispatcher/connectable-agents', undefined],
+          ['GET', '/api/v1/dispatcher/agent-cards/durable-1', undefined],
+          ['PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { contactWhen: 'Releases', owns: 'web/' }],
+          ['GET', '/api/v1/dispatcher/teaching', undefined],
+        ];
+
+        // Unpaired callers refused with 401 on all 4 routes
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite / non-controller peers refused with 403 on all 4 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Invalid IDs / query / body / oversized body refused
+        expect((await request(port, 'GET', '/api/v1/dispatcher/connectable-agents?extra=1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/teaching?extra=1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/agent-cards/..%2Fetc')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/agent-cards/__proto__')).status).toBe(400);
+        expect((await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { extra: 'bad' })).status).toBe(400);
+        expect((await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { owns: 'x'.repeat(20_000) })).status).toBe(413);
+
+        // 1. Connectable agents: redacts secrets and omits raw host projectPath
+        const connRes = await request(port, 'GET', '/api/v1/dispatcher/connectable-agents');
+        expect(connRes.status).toBe(200);
+        expect(connRes.body).not.toContain('/host/secret/path');
+        expect(connRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(connRes.body)).toMatchObject({
+          agents: [expect.objectContaining({ projectId: 'proj-1', projectName: 'Alpha', agentId: 'durable-1', connected: true })],
+        });
+
+        // 2. Get agent card: returns full card view with secrets redacted, null for unknown
+        const cardRes = await request(port, 'GET', '/api/v1/dispatcher/agent-cards/durable-1');
+        expect(cardRes.status).toBe(200);
+        expect(cardRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(cardRes.body)).toMatchObject({
+          agentId: 'durable-1',
+          view: expect.objectContaining({ state: 'ready', card: expect.objectContaining({ owns: 'api/' }) }),
+        });
+        const missingCardRes = await request(port, 'GET', '/api/v1/dispatcher/agent-cards/unknown-agent');
+        expect(missingCardRes.status).toBe(200);
+        expect(JSON.parse(missingCardRes.body)).toEqual({ agentId: 'unknown-agent', view: null });
+
+        // 3. Save agent card: delegates to saveAgentCardEdit with cleaned fields and refuses redaction placeholder
+        const redactedSave = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', {
+          contactWhen: 'Uses <redacted> key',
+        });
+        expect(redactedSave.status).toBe(400);
+        expect(JSON.parse(redactedSave.body)).toEqual({ error: 'card_contains_redacted_placeholder' });
+        expect(saveUserCardFn).not.toHaveBeenCalled();
+
+        const saveRes = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', {
+          contactWhen: 'Releases\nand deploys',
+          owns: '  web/  ',
+        });
+        expect(saveRes.status).toBe(200);
+        expect(saveUserCardFn).toHaveBeenCalledWith('durable-1', { contactWhen: 'Releases and deploys', owns: 'web/' });
+        expect(JSON.parse(saveRes.body)).toMatchObject({
+          agentId: 'durable-1',
+          view: expect.objectContaining({ state: 'ready', card: expect.objectContaining({ owns: 'web/' }) }),
+        });
+
+        // 4. Teaching: returns teaching agents with secrets redacted
+        const teachRes = await request(port, 'GET', '/api/v1/dispatcher/teaching');
+        expect(teachRes.status).toBe(200);
+        expect(teachRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+        expect(JSON.parse(teachRes.body)).toMatchObject({
+          teaching: { agents: [expect.objectContaining({ id: 'durable-1', name: 'Lead', running: true })] },
+        });
+
+        // 5. Mid-request revocation on read -> 403 authorization_revoked
+        listSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return [];
+        });
+        const revokedRead = await request(port, 'GET', '/api/v1/dispatcher/connectable-agents');
+        expect(revokedRead.status).toBe(403);
+        expect(JSON.parse(revokedRead.body)).toEqual({ error: 'authorization_revoked' });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 6. Mid-request revocation after write commit -> 409 committed
+        saveUserCardFn.mockImplementationOnce(async (_id, fields) => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { state: 'ready' as const, card: fields };
+        });
+        const revokedWrite = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { owns: 'api/' });
+        expect(revokedWrite.status).toBe(409);
+        expect(JSON.parse(revokedWrite.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      } finally {
+        cardSourceMod.setAgentCardSource(null);
+        listSpy.mockRestore();
+        teachingSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('remote connections guidance & instructions parity routes (#4664)', () => {
+    it('serves all 5 guidance, tool-catalog, preview, save and restore-instructions routes with pairing, controller-role, plugin-refusal and validation', async () => {
+      const binding = { agentId: 'a1', targetId: 'a2', targetKind: 'agent', label: 'Agent 2' };
+      vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([binding] as never);
+      vi.mocked(relationshipBindings.getBindingsForAgent).mockImplementation((id: string) => (
+        id === 'a1' ? [binding] as never : id === 'plug-agent' ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin', label: 'Plugin' }] as never : []
+      ));
+
+      const { port } = await startAndPair();
+
+      const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+        ['GET', '/api/v1/connections/guidance?agentId=a1&targetId=a2', undefined],
+        ['GET', '/api/v1/connections/guidance/tool-catalog?agentId=a1&targetId=a2', undefined],
+        ['POST', '/api/v1/connections/guidance/preview', { agentId: 'a1', targetId: 'a2', instructions: { '*': 'Be brief' } }],
+        ['POST', '/api/v1/connections/guidance', { agentId: 'a1', targetId: 'a2', request: { instructions: { '*': 'Be brief' }, revision: 'rev-1' } }],
+        ['POST', '/api/v1/connections/instructions', { agentId: 'a1', targetId: 'a2', instructions: { '*': 'Restored' } }],
+      ];
+
+      for (const [method, route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of routes) {
+        expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Invalid query / body / oversized body / plugin binding refused
+      expect((await request(port, 'GET', '/api/v1/connections/guidance?agentId=a1')).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/guidance/preview', { agentId: 'a1', targetId: 'a2', instructions: { '*': 'x' }, extra: true })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/instructions', { agentId: 'plug-agent', targetId: 'plug-1', instructions: { '*': 'no' } })).status).toBe(403);
+      expect((await request(port, 'POST', '/api/v1/connections/guidance', { agentId: 'plug-agent', targetId: 'plug-1', request: { instructions: { '*': 'no' }, revision: 'r1' } })).status).toBe(403);
+
+      // Guidance read, tool catalog, preview, save, and restore instructions
+      const guidanceRes = await request(port, 'GET', '/api/v1/connections/guidance?agentId=a1&targetId=a2');
+      expect(guidanceRes.status).toBe(200);
+      const snapshot = JSON.parse(guidanceRes.body) as { revision: string; agentId: string; targetId: string };
+      expect(snapshot).toMatchObject({ agentId: 'a1', targetId: 'a2', revision: expect.any(String) });
+
+      const catalogRes = await request(port, 'GET', '/api/v1/connections/guidance/tool-catalog?agentId=a1&targetId=a2');
+      expect(catalogRes.status).toBe(200);
+      expect(JSON.parse(catalogRes.body)).toMatchObject({ state: expect.any(String), tools: expect.any(Array) });
+
+      const previewRes = await request(port, 'POST', '/api/v1/connections/guidance/preview', {
+        agentId: 'a1',
+        targetId: 'a2',
+        instructions: { '*': 'Be brief' },
+      });
+      expect(previewRes.status).toBe(200);
+      expect(JSON.parse(previewRes.body)).toMatchObject({ descriptions: expect.any(Object) });
+
+      const saveRes = await request(port, 'POST', '/api/v1/connections/guidance', {
+        agentId: 'a1',
+        targetId: 'a2',
+        request: { instructions: { '*': 'Be brief' }, revision: snapshot.revision },
+      });
+      expect(saveRes.status).toBe(200);
+      const savedSnap = JSON.parse(saveRes.body) as { revision: string; agentId: string; targetId: string };
+      expect(savedSnap).toMatchObject({ agentId: 'a1', targetId: 'a2', instructions: { '*': 'Be brief' } });
+
+      // Fix 7: control characters in instruction keys are rejected with 400, while valid >512 KiB guidance payloads succeed.
+      expect((await request(port, 'POST', '/api/v1/connections/guidance', {
+        agentId: 'a1',
+        targetId: 'a2',
+        request: { instructions: { 'bad\nkey': 'x' }, revision: savedSnap.revision },
+      })).status).toBe(400);
+      const largeInstructions: Record<string, string> = {};
+      for (let i = 0; i < 10; i++) largeInstructions[`tool_${i}`] = 'a'.repeat(60_000);
+      const largeSaveRes = await request(port, 'POST', '/api/v1/connections/guidance', {
+        agentId: 'a1',
+        targetId: 'a2',
+        request: { instructions: largeInstructions, revision: savedSnap.revision },
+      });
+      expect(largeSaveRes.status).toBe(200);
+
+      const instrRes = await request(port, 'POST', '/api/v1/connections/instructions', {
+        agentId: 'a1',
+        targetId: 'a2',
+        instructions: { '*': 'Restored' },
+      });
+      expect(instrRes.status).toBe(200);
+      expect(relationshipBindings.restoreInstructions).toHaveBeenCalledWith('a1', 'a2', { '*': 'Restored' });
+    });
+  });
+
+  describe('remote connections card, two-way, tools, wake and source-removal parity routes (#4664)', () => {
+    it('enforces pairing, controller-role, plugin refusal and validation on all 5 connection mutation routes', async () => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([
+        { agentId: 'a1', targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+      ] as never);
+      vi.mocked(relationshipBindings.getBindingsForAgent).mockImplementation((id: string) => (
+        id === 'a1'
+          ? [{ agentId: 'a1', targetId: 'v1', targetKind: 'browser', label: 'Browser' }] as never
+          : id === 'plug-agent'
+            ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin', label: 'Plugin' }] as never
+            : []
+      ));
+
+      const { port } = await startAndPair();
+
+      const routes: Array<[string, Record<string, unknown>]> = [
+        ['/api/v1/connections/card', { agentId: 'a1', targetId: 'a2', targetKind: 'agent', twoWay: false, allow: [], allowBack: [] }],
+        ['/api/v1/connections/make-two-way', { fromAgentId: 'a1', toAgentId: 'a2' }],
+        ['/api/v1/connections/disabled-tools', { agentId: 'a1', targetId: 'v1', disabledTools: ['navigate'] }],
+        ['/api/v1/connections/local-wake', { fromAgentId: 'a1', toAgentId: 'a2', on: true }],
+        ['/api/v1/connections/sources/remove', { agentId: 'a1', targetId: 'a2', kind: 'canvas' }],
+      ];
+
+      for (const [route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, 'POST', route, body)).status, `unpaired POST ${route}`).toBe(401);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [route, body] of routes) {
+        expect((await request(port, 'POST', route, body)).status, `satellite POST ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Invalid payloads and plugin binding refused
+      expect((await request(port, 'POST', '/api/v1/connections/card', { agentId: 'a1', extra: 1 })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/make-two-way', { fromAgentId: 'a1' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/local-wake', { fromAgentId: 'a1', toAgentId: 'a2', on: 'yes' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/disabled-tools', { agentId: 'plug-agent', targetId: 'plug-1', disabledTools: [] })).status).toBe(403);
+
+      // Non-agent binding disabled tools succeeds through applyConnectionTools -> bindingManager.setDisabledTools
+      // Fix 4: assert currentSettingsOrigin() carries the paired controller's exact surface and actorId fingerprint.
+      const observedOrigins: Array<ReturnType<typeof currentSettingsOrigin>> = [];
+      vi.mocked(relationshipBindings.setDisabledTools).mockImplementation(() => {
+        observedOrigins.push(currentSettingsOrigin());
+      });
+      const toolsRes = await request(port, 'POST', '/api/v1/connections/disabled-tools', {
+        agentId: 'a1',
+        targetId: 'v1',
+        disabledTools: ['navigate'],
+      });
+      expect(toolsRes.status).toBe(200);
+      expect(relationshipBindings.setDisabledTools).toHaveBeenCalledWith('a1', 'v1', ['navigate']);
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' } as never);
+      const mobileToolsRes = await request(port, 'POST', '/api/v1/connections/disabled-tools', {
+        agentId: 'a1',
+        targetId: 'v1',
+        disabledTools: ['navigate'],
+      });
+      expect(mobileToolsRes.status).toBe(200);
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      expect(observedOrigins).toEqual([
+        { surface: 'annex_desktop', actorId: TEST_CONTROLLER.fingerprint },
+        { surface: 'mobile', actorId: TEST_CONTROLLER.fingerprint },
+      ]);
+
+      // Removing a canvas source returns the exact local structured refusal result
+      const removeCanvasRes = await request(port, 'POST', '/api/v1/connections/sources/remove', {
+        agentId: 'a1',
+        targetId: 'a2',
+        kind: 'canvas',
+      });
+      expect(removeCanvasRes.status).toBe(200);
+      expect(JSON.parse(removeCanvasRes.body)).toEqual({ ok: false, error: 'Remove a canvas connection on its canvas.' });
+
+      // Oversized body refused with 413
+      expect((await request(port, 'POST', '/api/v1/connections/make-two-way', { fromAgentId: 'a1', toAgentId: 'x'.repeat(70_000) })).status).toBe(413);
+    });
+  });
+
+  describe('remote connections cross-machine tools/sources and canvas wire bind/unbind parity routes (#4664)', () => {
+    it('serves remote-tools, remove-remote-source, bind and unbind with pairing, controller-role, plugin-refusal and validation', async () => {
+      vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([]);
+      vi.mocked(relationshipBindings.getBindingsForAgent).mockImplementation((id: string) => (
+        id === 'plug-agent'
+          ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin', label: 'Plugin' }] as never
+          : []
+      ));
+      vi.mocked(relationshipBindings.bind).mockReturnValue(true as never);
+
+      const { port } = await startAndPair();
+      const peerFp = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+
+      const routes: Array<[string, Record<string, unknown>]> = [
+        ['/api/v1/connections/remote-tools', { agentId: 'a1', address: `a2@${peerFp}`, outgoing: true, disabledTools: ['read_output'] }],
+        ['/api/v1/connections/remote-sources/remove', { agentId: 'a1', address: `a2@${peerFp}`, kind: 'card_link' }],
+        ['/api/v1/connections/bind', { agentId: 'a1', target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' } }],
+        ['/api/v1/connections/unbind', { agentId: 'a1', targetId: 'v1' }],
+      ];
+
+      for (const [route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, 'POST', route, body)).status, `unpaired POST ${route}`).toBe(401);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [route, body] of routes) {
+        expect((await request(port, 'POST', route, body)).status, `satellite POST ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Invalid payloads and plugin bindings refused
+      expect((await request(port, 'POST', '/api/v1/connections/remote-sources/remove', { agentId: 'a1', address: `a2@${peerFp}`, kind: 'canvas' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/bind', { agentId: 'a1', target: { targetId: 'p1', targetKind: 'plugin', label: 'P' } })).status).toBe(403);
+      expect((await request(port, 'POST', '/api/v1/connections/unbind', { agentId: 'plug-agent', targetId: 'plug-1' })).status).toBe(403);
+      expect((await request(port, 'POST', '/api/v1/connections/bind', { agentId: 'a1', target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' }, cause: 'bogus' })).status).toBe(400);
+
+      // Bind and unbind a browser canvas wire succeed
+      const bindRes = await request(port, 'POST', '/api/v1/connections/bind', {
+        agentId: 'a1',
+        target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+      });
+      expect(bindRes.status).toBe(200);
+      expect(relationshipBindings.bind).toHaveBeenCalledWith('a1', { targetId: 'v1', targetKind: 'browser', label: 'Browser' });
+
+      const unbindRes = await request(port, 'POST', '/api/v1/connections/unbind', {
+        agentId: 'a1',
+        targetId: 'v1',
+      });
+      expect(unbindRes.status).toBe(200);
+      expect(JSON.parse(unbindRes.body)).toEqual({ kept: false });
+      expect(relationshipBindings.unbind).toHaveBeenCalledWith('a1', 'v1');
+
+      // Remote-tools on unconnected cross-machine direction returns structured 409 refusal
+      const remoteToolsRes = await request(port, 'POST', '/api/v1/connections/remote-tools', {
+        agentId: 'a1',
+        address: `a2@${peerFp}`,
+        outgoing: true,
+        disabledTools: ['read_output'],
+      });
+      expect(remoteToolsRes.status).toBe(409);
+      expect(JSON.parse(remoteToolsRes.body)).toMatchObject({ error: 'set_remote_tools_refused' });
+    });
+  });
+
+  describe('remote dispatcher first-run setup parity routes (#4663)', () => {
+    it('serves check-behavior, setup status, complete setup and try-personality with role checks, validation, secret redaction and mid-request revocation', async () => {
+      const setupMod = await import('./dispatcher/dispatcher-setup');
+      const setupState = {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        savedOn: true,
+        offReason: null,
+        agentId: 'disp-work',
+        chatAgentId: 'disp-chat',
+        path: '/host/secret/dispatcher',
+        chatPath: '/host/secret/dispatcher-chat',
+        config: {
+          id: 'disp-work',
+          name: 'Helper',
+          color: 'indigo',
+          orchestrator: 'claude-code' as const,
+          worktreePath: '/host/secret/worktree',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        setup: { status: 'done' as const, upgrade: false },
+      };
+
+      const checkSpy = vi.spyOn(setupMod, 'checkDispatcherBehavior').mockResolvedValue({ ready: true });
+      const trySpy = vi.spyOn(setupMod, 'tryDispatcherPersonality').mockResolvedValue({
+        ok: true,
+        text: 'Reply without sk-secret1234567890123456',
+      });
+      const statusSpy = vi.spyOn(dispatcherMetadataService, 'setDispatcherSetupStatus').mockResolvedValue({
+        ...setupState,
+        setup: { status: 'later', upgrade: false },
+      });
+      const completeSpy = vi.spyOn(dispatcherMetadataService, 'completeDispatcherSetup').mockResolvedValue(setupState);
+
+      try {
+        const { port } = await startAndPair();
+        const validComplete = {
+          name: 'Helper',
+          color: 'indigo',
+          provider: 'claude-code',
+          behavior: 'standard',
+          personality: { preset: 'concise', text: 'Keep it brief.' },
+        };
+        const validTry = {
+          name: 'Helper',
+          provider: 'claude-code',
+          behavior: 'standard',
+          personality: { preset: 'concise', text: 'Keep it brief.' },
+        };
+        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=standard', undefined],
+          ['POST', '/api/v1/dispatcher/setup/status', { status: 'later' }],
+          ['POST', '/api/v1/dispatcher/setup/complete', validComplete],
+          ['POST', '/api/v1/dispatcher/setup/try-personality', validTry],
+        ];
+
+        // Unpaired -> 401 on all 4 routes
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite / non-controller -> 403 on all 4 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Validation errors -> 400 / 413
+        expect((await request(port, 'GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=bogus')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=standard&extra=1')).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/status', { status: 'pending' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/status', { status: 'done', extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/complete', { ...validComplete, name: '   ' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/complete', { ...validComplete, extra: true })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', { ...validTry, behavior: 'invalid' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', { ...validTry, pad: 'x'.repeat(20_000) })).status).toBe(413);
+
+        // 1. Check behavior
+        const checkRes = await request(port, 'GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=standard');
+        expect(checkRes.status).toBe(200);
+        expect(checkSpy).toHaveBeenCalledWith('claude-code', 'standard');
+        expect(JSON.parse(checkRes.body)).toEqual({ provider: 'claude-code', level: 'standard', auto: { ready: true } });
+
+        // 2. Set setup status: omits raw host paths
+        const statusRes = await request(port, 'POST', '/api/v1/dispatcher/setup/status', { status: 'later' });
+        expect(statusRes.status).toBe(200);
+        expect(statusRes.body).not.toContain('/host/secret/');
+        expect(statusSpy).toHaveBeenCalledWith('later');
+        expect(JSON.parse(statusRes.body)).toMatchObject({
+          state: expect.objectContaining({ enabled: true, setup: { status: 'later', upgrade: false } }),
+        });
+
+        // 3. Complete setup: omits raw host paths and delegates cleaned input
+        const completeRes = await request(port, 'POST', '/api/v1/dispatcher/setup/complete', validComplete);
+        expect(completeRes.status).toBe(200);
+        expect(completeRes.body).not.toContain('/host/secret/');
+        expect(completeSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ name: 'Helper', color: 'indigo', provider: 'claude-code', behavior: 'standard' }),
+          { assertCurrent: expect.any(Function) },
+        );
+        expect(JSON.parse(completeRes.body)).toMatchObject({
+          state: expect.objectContaining({
+            enabled: true,
+            setup: { status: 'done', upgrade: false },
+            identity: { name: 'Helper', color: 'indigo', emoji: null, hasImageIcon: false },
+          }),
+        });
+
+        // 4. Try personality: redacts secrets in model reply and enforces 1 concurrent run per peer (429)
+        const tryRes = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        expect(tryRes.status).toBe(200);
+        expect(tryRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(tryRes.body)).toMatchObject({ result: { ok: true, text: expect.any(String) } });
+
+        let releaseTry!: (value: { ok: true; text: string }) => void;
+        let enteredTry!: () => void;
+        const tryStarted = new Promise<void>((resolve) => { enteredTry = resolve; });
+        trySpy.mockImplementationOnce(() => {
+          enteredTry();
+          return new Promise((resolve) => { releaseTry = resolve; });
+        });
+        const firstTryReq = request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        await tryStarted;
+        const secondTryReq = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        expect(secondTryReq.status).toBe(429);
+        expect(JSON.parse(secondTryReq.body)).toEqual({ error: 'try_in_progress' });
+        releaseTry({ ok: true, text: 'done' });
+        expect((await firstTryReq).status).toBe(200);
+
+        // 5. Mid-request revocation on try-personality -> 403
+        trySpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { ok: true, text: 'late output' };
+        });
+        const revokedTry = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        expect(revokedTry.status).toBe(403);
+        expect(revokedTry.body).not.toContain('late output');
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 6. Mid-request revocation after complete-setup commit -> 409 committed
+        completeSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return setupState;
+        });
+        const revokedComplete = await request(port, 'POST', '/api/v1/dispatcher/setup/complete', validComplete);
+        expect(revokedComplete.status).toBe(409);
+        expect(JSON.parse(revokedComplete.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      } finally {
+        checkSpy.mockRestore();
+        trySpy.mockRestore();
+        statusSpy.mockRestore();
+        completeSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('remote dispatcher lead and follower parity routes (#4663)', () => {
+    it('serves get-lead, set-lead, take-back, follow-again and queue-for-lead with role checks, validation, secret redaction and mid-request revocation', async () => {
+      const leadMod = await import('./dispatcher-federation-lead');
+      const outboxMod = await import('./dispatcher-lead-outbox');
+      const newsMod = await import('./dispatcher-follower-news');
+
+      const followingState = {
+        available: true,
+        canChoose: true,
+        role: 'follower' as const,
+        lead: { machine: 'fp-lead', name: 'Studio', self: false, online: false, dispatcherOn: true },
+        choices: [
+          { machine: 'fp-self', name: 'Laptop', self: true, online: true, dispatcherOn: true },
+          { machine: 'fp-lead', name: 'Studio', self: false, online: false, dispatcherOn: true },
+        ],
+        confirmedBy: ['Studio'],
+        waitingOn: [],
+        clearedFor: null,
+        changedByName: 'Laptop',
+        changedAt: '2026-12-06T00:00:00.000Z',
+        following: true,
+        tookBack: false,
+        leadLastSeen: '2026-12-06T00:00:00.000Z',
+        outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null },
+        localNews: { count: 0, needsUser: false },
+      };
+
+      let currentLead = { ...followingState };
+      const getLeadSpy = vi.spyOn(leadMod, 'getLeadState').mockImplementation(() => currentLead);
+      const outboxStateSpy = vi.spyOn(outboxMod, 'leadOutboxState').mockReturnValue({
+        waiting: 1,
+        oldestAt: '2026-12-06T00:00:00.000Z',
+        expired: 0,
+        failed: null,
+        held: [{ id: 'h1', machine: 'fp-old', text: 'Held sk-secret1234567890123456', queuedAt: '2026-12-06T00:00:00.000Z' }],
+      });
+      const newsSpy = vi.spyOn(newsMod, 'localNewsState').mockReturnValue({ count: 1, needsUser: true });
+      const chooseSpy = vi.spyOn(leadMod, 'chooseLead').mockResolvedValue({
+        v: 1, lead: 'fp-lead', rev: 2, changedAt: '2026-12-06T00:00:00.000Z', by: 'fp-self',
+      });
+      const takeBackSpy = vi.spyOn(leadMod, 'takeBackFromLead').mockImplementation(async () => {
+        currentLead = { ...currentLead, following: false, tookBack: true };
+      });
+      const followAgainSpy = vi.spyOn(leadMod, 'followLeadAgain').mockImplementation(async () => {
+        currentLead = { ...currentLead, following: true, tookBack: false };
+      });
+      const queueSpy = vi.spyOn(outboxMod, 'queueForLead').mockResolvedValue({ id: 'msg-1' });
+
+      try {
+        const { port } = await startAndPair();
+        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/dispatcher/lead', undefined],
+          ['POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' }],
+          ['POST', '/api/v1/dispatcher/lead/take-back', {}],
+          ['POST', '/api/v1/dispatcher/lead/follow-again', {}],
+          ['POST', '/api/v1/dispatcher/lead/outbox', { text: 'Please check builds' }],
+        ];
+
+        // Unpaired -> 401 on all 5 routes
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite / non-controller -> 403 on all 5 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Validation errors -> 400 / 413
+        expect((await request(port, 'GET', '/api/v1/dispatcher/lead?extra=1')).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: '' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'a@b' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: null, extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', { extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', { extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 123 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'a'.repeat(64_001) })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'x'.repeat(400_000) })).status).toBe(413);
+
+        // 1. Get lead: includes outbox & localNews and redacts secrets in held text
+        const getRes = await request(port, 'GET', '/api/v1/dispatcher/lead');
+        expect(getRes.status).toBe(200);
+        expect(getRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(getRes.body)).toMatchObject({
+          lead: expect.objectContaining({ role: 'follower', following: true, localNews: { count: 1, needsUser: true } }),
+        });
+
+        // 2. Set lead (machine or null)
+        const setRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' });
+        expect(setRes.status).toBe(200);
+        expect(chooseSpy).toHaveBeenCalledWith('fp-lead');
+        const clearRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: null });
+        expect(clearRes.status).toBe(200);
+        expect(chooseSpy).toHaveBeenCalledWith(null);
+
+        // 3. Take back
+        const takeRes = await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', {});
+        expect(takeRes.status).toBe(200);
+        expect(takeBackSpy).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(takeRes.body)).toMatchObject({ lead: { following: false, tookBack: true } });
+
+        // Queue while not following -> 409 not_following_lead
+        const notFollowingRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'hello' });
+        expect(notFollowingRes.status).toBe(409);
+        expect(queueSpy).not.toHaveBeenCalled();
+
+        // 4. Follow again
+        const followRes = await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', {});
+        expect(followRes.status).toBe(200);
+        expect(followAgainSpy).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(followRes.body)).toMatchObject({ lead: { following: true, tookBack: false } });
+
+        // 5. Queue for lead (including 64,000 CJK chars ~192 KiB UTF-8, matching local IPC cap)
+        const queueRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'Please check builds' });
+        expect(queueRes.status).toBe(200);
+        expect(queueSpy).toHaveBeenCalledWith('fp-lead', 'Please check builds');
+        expect(JSON.parse(queueRes.body)).toEqual({ id: 'msg-1' });
+
+        const cjkText = '漢'.repeat(64_000);
+        const cjkRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: cjkText });
+        expect(cjkRes.status).toBe(200);
+        expect(queueSpy).toHaveBeenCalledWith('fp-lead', cjkText);
+
+        // 6x JSON-escaped control chars (~384 KiB JSON) also admitted cleanly
+        const escapedText = '\u0001'.repeat(64_000);
+        const escapedRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: escapedText });
+        expect(escapedRes.status).toBe(200);
+        expect(queueSpy).toHaveBeenCalledWith('fp-lead', escapedText);
+
+        // 6. Mid-request revocation after set-lead, take-back and follow-again commits -> 409 committed
+        chooseSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { v: 1, lead: 'fp-lead', rev: 3, changedAt: '2026-12-06T00:00:00.000Z', by: 'fp-self' };
+        });
+        const revokedSet = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' });
+        expect(revokedSet.status).toBe(409);
+        expect(JSON.parse(revokedSet.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        takeBackSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        });
+        const revokedTakeBack = await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', {});
+        expect(revokedTakeBack.status).toBe(409);
+        expect(JSON.parse(revokedTakeBack.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        followAgainSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        });
+        const revokedFollowAgain = await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', {});
+        expect(revokedFollowAgain.status).toBe(409);
+        expect(JSON.parse(revokedFollowAgain.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 7. Real chooseLead non-member refusal maps through to 409 lead_choice_refused and writes nothing
+        chooseSpy.mockRestore();
+        const recordBefore = leadMod.leadRecord();
+        vi.mocked(annexIdentity.getIdentity).mockReturnValue({
+          publicKey: 'fixture',
+          privateKey: 'fixture',
+          fingerprint: '11:22:33:44:55:66',
+          createdAt: '2026-01-01',
+        });
+        vi.mocked(annexPeers.listPeers).mockReturnValue([
+          TEST_CONTROLLER as never,
+          {
+            fingerprint: 'aa:bb:cc:dd:ee:ff',
+            alias: 'Studio',
+            role: 'member',
+            kind: 'desktop',
+            tlsCertificateFingerprint: 'aa:bb:cc:dd:ee:ff',
+            tlsCertificatePem: '-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----',
+            pairedAt: '2026-01-01T00:00:00.000Z',
+            lastSeen: '2026-01-01T00:00:00.000Z',
+          } as never,
+        ]);
+        const nonMemberRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'not-in-network-fp' });
+        expect(nonMemberRes.status).toBe(409);
+        expect(JSON.parse(nonMemberRes.body)).toEqual({
+          error: 'lead_choice_refused',
+          message: 'That computer isn’t in this Annex Network.',
+        });
+        expect(leadMod.leadRecord()).toEqual(recordBefore);
+      } finally {
+        getLeadSpy.mockRestore();
+        outboxStateSpy.mockRestore();
+        newsSpy.mockRestore();
+        chooseSpy.mockRestore();
+        takeBackSpy.mockRestore();
+        followAgainSpy.mockRestore();
+        queueSpy.mockRestore();
       }
     });
   });

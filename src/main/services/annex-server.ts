@@ -6,10 +6,12 @@ import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
-import { createDefaultAnnexProjectParityHost } from './annex-project-parity';
+import { createDefaultAnnexProjectParityHost, PROJECT_PARITY_WRITE_MAX_BYTES } from './annex-project-parity';
 import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
 import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
+import { createDefaultAnnexDispatcherParityHost, type DispatcherParityReply } from './annex-dispatcher-parity';
 import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
+import { createDefaultAnnexConnectionsParityHost, type ConnectionsParityReply } from './annex-connections-parity';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import {
   DurableConfigRouteError,
@@ -36,6 +38,8 @@ import {
 import { AGENT_CONFIG_PARITY_LIMITS } from '../../shared/remote-agent-config-parity';
 import { PLUGIN_AGENT_CONFIG_LIMITS } from '../../shared/remote-plugin-agent-config';
 import { LEGACY_DEFAULTS_PARITY_LIMITS } from '../../shared/remote-legacy-defaults';
+import { CONNECTIONS_PARITY_LIMITS } from '../../shared/remote-connections-parity';
+import { DISPATCHER_PARITY_LIMITS, isSafeRemoteDispatcherId } from '../../shared/remote-dispatcher-parity';
 import { DURABLE_CONFIG_LIMITS, isSafeRemoteConfigId } from '../../shared/remote-durable-config';
 import { withSavedAccess } from './free-agent-settings';
 import * as agentSettingsService from './agent-settings-service';
@@ -344,6 +348,8 @@ import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import type { ManagedReadsReply } from './annex-managed-reads';
 import type { ManagedWritesReply } from './annex-managed-writes';
 import { MANAGED_WRITES_LIMITS } from '../../shared/remote-managed-writes';
+import type { GroupParityReply } from './annex-group-parity';
+import { GROUP_PARITY_INJECT_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -5418,30 +5424,148 @@ function agentParityReadRoute(
 }
 
 const annexAgentParity = createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
-const annexProjectParity = createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh());
 
-const handleProjectRepoKeysRoute = agentParityReadRoute(
-  (_ctx, _match, authorized) => annexProjectParity.readRepoKeys(authorized),
+let annexProjectParityHost: ReturnType<typeof createDefaultAnnexProjectParityHost> | null = null;
+function getAnnexProjectParity() {
+  return (annexProjectParityHost ??= createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh()));
+}
+
+function projectParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<AppParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('project_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, authorized),
+      );
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or project settings content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex project parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function projectParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<AppParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('project_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown = {};
+    try {
+      const raw = (await readCappedBody(ctx.req, PROJECT_PARITY_WRITE_MAX_BYTES)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (err) {
+      // telemetry-exempt: never log raw write payload.
+      if (isBodyTooLarge(err)) {
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
+        return;
+      }
+      sendJson(ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      committed = reply.committed === true;
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or project settings content.
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      appLog('core:annex', 'warn', 'Annex project parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleProjectRepoKeysRoute = projectParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexProjectParity().readRepoKeys(authorized),
   'project_repo_keys_failed',
 );
-const handleProjectCheckGitRoute = agentParityReadRoute(
-  (_ctx, match, authorized) => annexProjectParity.checkGit(match[1], authorized),
+const handleProjectCheckGitRoute = projectParityReadRoute(
+  (_ctx, match, authorized) => getAnnexProjectParity().checkGit(match[1], authorized),
   'project_check_git_failed',
 );
-const handleProjectGitInitRoute = agentParityWriteRoute(
-  (_ctx, match, body, authorized) => annexProjectParity.gitInit(match[1], body, authorized),
+const handleProjectGitInitRoute = projectParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexProjectParity().gitInit(match[1], body, authorized),
   'project_git_init_failed',
 );
-const handleProjectReorderRoute = agentParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexProjectParity.reorderProjects(body, authorized),
+const handleProjectReorderRoute = projectParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexProjectParity().reorderProjects(body, authorized),
   'project_reorder_failed',
 );
-const handleProjectClubhouseFilesRoute = agentParityReadRoute(
-  (_ctx, match, authorized) => annexProjectParity.listClubhouseFiles(match[1], authorized),
+const handleProjectClubhouseFilesRoute = projectParityReadRoute(
+  (_ctx, match, authorized) => getAnnexProjectParity().listClubhouseFiles(match[1], authorized),
   'project_clubhouse_files_failed',
 );
-const handleProjectStateApplyRoute = agentParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexProjectParity.applyProjectState(body, authorized),
+const handleProjectStateApplyRoute = projectParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexProjectParity().applyProjectState(body, authorized),
   'project_state_apply_failed',
 );
 
@@ -5502,8 +5626,8 @@ function agentParityWriteRoute(
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw write payload.
-      if (err instanceof Error && err.message === 'body_too_large') {
-        sendJson(ctx.res, 413, { error: 'payload_too_large' });
+      if (isBodyTooLarge(err)) {
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
         return;
       }
       sendJson(ctx.res, 400, { error: 'invalid_body' });
@@ -5616,7 +5740,7 @@ function appParityWriteRoute(
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw write payload.
-      if (err instanceof Error && err.message === 'body_too_large') {
+      if (isBodyTooLarge(err)) {
         sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
         return;
       }
@@ -5629,19 +5753,35 @@ function appParityWriteRoute(
       sendJson(ctx.res, 403, { error: 'authorization_revoked' });
       return;
     }
+    let committed = false;
     try {
       const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
         run(ctx, match, body, authorized),
       );
+      committed = reply.committed === true;
       if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
         sendJson(ctx.res, 409, reply.body);
         return;
       }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       sendPrivateJson(ctx.res, reply.status, reply.body, current);
     } catch (err) {
       // telemetry-exempt: never log raw host paths or settings content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       appLog('core:annex', 'warn', 'Annex app parity write failed', { meta: boundedErrorMeta(err) });
       sendJson(ctx.res, 500, { error: errorCode });
     }
@@ -5838,6 +5978,441 @@ const handleLegacyDefaultsPreviewCopyNewRoute = legacyDefaultsReadRoute(async (c
   );
 }, 'legacy_defaults_preview_copy_new_failed');
 
+let annexConnectionsParityHost: ReturnType<typeof createDefaultAnnexConnectionsParityHost> | null = null;
+function getAnnexConnectionsParity() {
+  return (annexConnectionsParityHost ??= createDefaultAnnexConnectionsParityHost());
+}
+
+function connectionsParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<ConnectionsParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('connections_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or connection content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex connections parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function parseStrictQuery(url: string, required: readonly string[], optional: readonly string[] = []): Record<string, string> | null {
+  const query = new URL(url, 'http://localhost').searchParams;
+  const allowed = new Set([...required, ...optional]);
+  for (const key of query.keys()) {
+    if (!allowed.has(key)) return null;
+  }
+  const out: Record<string, string> = {};
+  for (const key of required) {
+    const vals = query.getAll(key);
+    if (vals.length !== 1) return null;
+    out[key] = vals[0];
+  }
+  for (const key of optional) {
+    const vals = query.getAll(key);
+    if (vals.length > 1) return null;
+    if (vals.length === 1) out[key] = vals[0];
+  }
+  return out;
+}
+
+const handleConnectionsBindingsRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  if (!parseStrictQuery(ctx.url, [])) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readBindings(authorized);
+}, 'connections_bindings_read_failed');
+
+const handleConnectionsToolConnectionsRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  if (!parseStrictQuery(ctx.url, [])) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readToolConnections(authorized);
+}, 'connections_tool_connections_read_failed');
+
+const handleConnectionsDispatcherLinksRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  if (!parseStrictQuery(ctx.url, [])) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readDispatcherLinks(authorized);
+}, 'connections_dispatcher_links_read_failed');
+
+const handleConnectionsSourcesRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readConnectionSources(q.agentId, authorized);
+}, 'connections_sources_read_failed');
+
+const handleConnectionsCardTargetsRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readCardTargets(q.agentId, authorized);
+}, 'connections_card_targets_read_failed');
+
+const handleConnectionsCanvasTargetsRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['kind', 'targetId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readTargetCanvases(q.kind, q.targetId, authorized);
+}, 'connections_canvas_targets_read_failed');
+
+const handleConnectionsCanvasNavigationRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['kind', 'targetId'], ['projectId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readCanvasNavigation(q.kind, q.targetId, q.projectId, authorized);
+}, 'connections_canvas_navigation_read_failed');
+
+const handleConnectionsAgentTargetRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readAgentTarget(q.agentId, authorized);
+}, 'connections_agent_target_read_failed');
+
+function connectionsParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<ConnectionsParityReply>,
+  errorCode: string,
+  options: { maxBytes?: number; readOnly?: boolean } = {},
+) {
+  const maxBytes = options.maxBytes ?? CONNECTIONS_PARITY_LIMITS.maxBodyBytes;
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('connections_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    try {
+      const rawText = (await readCappedBody(ctx.req, maxBytes)).toString('utf8').trim();
+      if (!rawText) { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' }); return; }
+      body = JSON.parse(rawText);
+    } catch (error) {
+      // telemetry-exempt: bounded HTTP refusal; never log raw payload.
+      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
+      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    try {
+      const reply = options.readOnly
+        ? await run(ctx, match, body, authorized)
+        : await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+            run(ctx, match, body, authorized),
+          );
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or connection content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex connections parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleConnectionsGuidanceGetRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId', 'targetId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readConnectionGuidance(q.agentId, q.targetId, authorized);
+}, 'connections_guidance_read_failed');
+
+const handleConnectionsToolCatalogGetRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId', 'targetId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readConnectionToolCatalog(q.agentId, q.targetId, authorized);
+}, 'connections_tool_catalog_read_failed');
+
+const handleConnectionsGuidancePreviewRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().previewConnectionGuidanceForRemote(body, authorized),
+  'connections_guidance_preview_failed',
+  { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes, readOnly: true },
+);
+
+const handleConnectionsGuidanceSaveRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().saveConnectionGuidanceForRemote(body, authorized),
+  'connections_guidance_save_failed',
+  { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes },
+);
+
+const handleConnectionsInstructionsSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setWireInstructionsForRemote(body, authorized),
+  'connections_instructions_set_failed',
+  { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes },
+);
+
+const handleConnectionsCardAddRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().addCardConnectionForRemote(body, authorized),
+  'connections_card_add_failed',
+);
+
+const handleConnectionsMakeTwoWayRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().makeTwoWayForRemote(body, authorized),
+  'connections_make_two_way_failed',
+);
+
+const handleConnectionsDisabledToolsSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setDisabledToolsForRemote(body, authorized),
+  'connections_disabled_tools_set_failed',
+);
+
+const handleConnectionsLocalWakeSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setLocalWakeForRemote(body, authorized),
+  'connections_local_wake_set_failed',
+);
+
+const handleConnectionsSourceRemoveRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().removeConnectionSourceForRemote(body, authorized),
+  'connections_source_remove_failed',
+);
+
+const handleConnectionsRemoteToolsSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setToolsAcrossMachinesForRemote(body, authorized),
+  'connections_remote_tools_set_failed',
+);
+
+const handleConnectionsRemoteSourceRemoveRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().removeRemoteSourceForRemote(body, authorized),
+  'connections_remote_source_remove_failed',
+);
+
+const handleConnectionsBindRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().bindWireForRemote(body, authorized),
+  'connections_bind_failed',
+);
+
+const handleConnectionsUnbindRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().unbindWireForRemote(body, authorized),
+  'connections_unbind_failed',
+);
+
+let annexDispatcherParityHost: ReturnType<typeof createDefaultAnnexDispatcherParityHost> | null = null;
+function getAnnexDispatcherParity() {
+  return (annexDispatcherParityHost ??= createDefaultAnnexDispatcherParityHost());
+}
+
+function decodeSafeDispatcherId(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    return isSafeRemoteDispatcherId(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function dispatcherParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<DispatcherParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('dispatcher_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or card/setup content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex dispatcher parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function dispatcherParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<DispatcherParityReply>,
+  errorCode: string,
+  maxBodyBytes: number,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('dispatcher_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown = {};
+    try {
+      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (error) {
+      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
+      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or card/setup content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex dispatcher parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleDispatcherConnectableAgentsRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().listConnectableAgentsForRemote(authorized);
+}, 'dispatcher_connectable_agents_failed');
+
+const handleDispatcherAgentCardGetRoute = dispatcherParityReadRoute(async (ctx, match, authorized) => {
+  const agentId = decodeSafeDispatcherId(match[1]);
+  if (!agentId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().readAgentCardForRemote(agentId, authorized);
+}, 'dispatcher_agent_card_read_failed');
+
+const handleDispatcherAgentCardSaveRoute = dispatcherParityWriteRoute(async (_ctx, match, body, authorized) => {
+  const agentId = decodeSafeDispatcherId(match[1]);
+  if (!agentId) return { status: 400, body: { error: 'invalid_id' } };
+  return getAnnexDispatcherParity().saveAgentCardForRemote(agentId, body, authorized);
+}, 'dispatcher_agent_card_save_failed', DISPATCHER_PARITY_LIMITS.maxCardBodyBytes);
+
+const handleDispatcherTeachingRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().readTeachingForRemote(authorized);
+}, 'dispatcher_teaching_failed');
+
+const handleDispatcherCheckBehaviorRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  for (const key of query.keys()) {
+    if (key !== 'provider' && key !== 'level') return { status: 400, body: { error: 'invalid_query' } };
+  }
+  const providers = query.getAll('provider');
+  const levels = query.getAll('level');
+  if (providers.length !== 1 || levels.length !== 1) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().checkBehaviorForRemote(providers[0], levels[0], authorized);
+}, 'dispatcher_check_behavior_failed');
+
+const handleDispatcherSetupStatusRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().setSetupStatusForRemote(body, authorized),
+  'dispatcher_setup_status_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherCompleteSetupRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().completeSetupForRemote(body, authorized),
+  'dispatcher_complete_setup_failed',
+  DISPATCHER_PARITY_LIMITS.maxSetupBodyBytes,
+);
+
+const handleDispatcherTryPersonalityRoute = dispatcherParityWriteRoute(
+  (ctx, _match, body, authorized) => getAnnexDispatcherParity().tryPersonalityForRemote(body, ctx.principal.fingerprint, authorized),
+  'dispatcher_try_personality_failed',
+  DISPATCHER_PARITY_LIMITS.maxCardBodyBytes,
+);
+
+const handleDispatcherLeadGetRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().readLeadForRemote(authorized);
+}, 'dispatcher_lead_read_failed');
+
+const handleDispatcherLeadSetRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().setLeadForRemote(body, authorized),
+  'dispatcher_lead_set_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherLeadTakeBackRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().takeBackFromLeadForRemote(body, authorized),
+  'dispatcher_lead_take_back_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherLeadFollowAgainRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().followLeadAgainForRemote(body, authorized),
+  'dispatcher_lead_follow_again_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherLeadOutboxRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().queueForLeadForRemote(body, authorized),
+  'dispatcher_lead_outbox_failed',
+  DISPATCHER_PARITY_LIMITS.maxLeadOutboxBodyBytes,
+);
+
 let annexAppParityHost: ReturnType<typeof createDefaultAnnexAppParityHost> | null = null;
 function getAnnexAppParity() {
   return (annexAppParityHost ??= createDefaultAnnexAppParityHost({
@@ -5983,7 +6558,7 @@ function managedReadRoute(
         if (raw.length > 0) body = JSON.parse(raw);
       } catch (err) {
         // telemetry-exempt: never log raw preview setup or settings payloads.
-        if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
         sendJson(ctx.res, 400, { error: 'invalid_body' });
         return;
       }
@@ -6213,6 +6788,243 @@ const handleManagedProjectTemplateKeepRoute = managedWriteRoute(
   async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).keepProjectTemplate(match[1], match[2], body, authorized),
   'managed_project_template_keep_failed',
 );
+
+const GROUP_PARITY_BODY_MAX_BYTES = 128 * 1024;
+let annexGroupParityHost: ReturnType<typeof import('./annex-group-parity').createDefaultAnnexGroupParityHost> | null = null;
+async function getAnnexGroupParity() {
+  if (!annexGroupParityHost) {
+    const mod = await import('./annex-group-parity');
+    annexGroupParityHost = mod.createDefaultAnnexGroupParityHost();
+  }
+  return annexGroupParityHost;
+}
+
+function groupParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean, body?: unknown) => Promise<GroupParityReply>,
+  errorCode: string,
+  withBody = false,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('group_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    if (withBody) {
+      try {
+        const raw = (await readCappedBody(ctx.req, GROUP_PARITY_BODY_MAX_BYTES)).toString('utf8').trim();
+        if (raw.length > 0) body = JSON.parse(raw);
+      } catch (err) {
+        // telemetry-exempt: never log raw preview payloads.
+        if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        sendJson(ctx.res, 400, { error: 'invalid_body' });
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    }
+    try {
+      const reply = withBody ? await run(ctx, match, authorized, body) : await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or group content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex group parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleGroupParityListRoute = groupParityReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexGroupParity()).listGroups(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'group_list_failed',
+);
+const handleGroupParityHostViewRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).getGroup(match[1], authorized),
+  'group_get_failed',
+);
+const handleGroupParityScopeOptionsRoute = groupParityReadRoute(
+  async (_ctx, _match, authorized) => (await getAnnexGroupParity()).scopeOptions(authorized),
+  'group_scope_options_failed',
+);
+const handleGroupParityOperationsRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).operations(match[1], authorized),
+  'group_operations_failed',
+);
+const handleGroupParityRetentionGetRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).getRetention(match[1], authorized),
+  'group_retention_read_failed',
+);
+const handleGroupParityEstimateTrimRoute = groupParityReadRoute(
+  async (ctx, match, authorized) => (await getAnnexGroupParity()).estimateTrim(match[1], new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'group_estimate_trim_failed',
+);
+const handleGroupParityMembersRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).listMembers(match[1], authorized),
+  'group_members_read_failed',
+);
+const handleGroupParityPreviewAutoJoinRoute = groupParityReadRoute(
+  async (_ctx, _match, authorized, body) => (await getAnnexGroupParity()).previewAutoJoin(body, authorized),
+  'group_preview_auto_join_failed',
+  true,
+);
+const handleGroupParityCoverageRoute = groupParityReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexGroupParity()).getCoverage(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'group_coverage_read_failed',
+);
+const handleGroupParityRosterRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).getRoster(match[1], authorized),
+  'group_roster_read_failed',
+);
+
+function groupParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<GroupParityReply>,
+  errorCode: string,
+  maxBodyBytes = GROUP_PARITY_BODY_MAX_BYTES,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('group_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    try {
+      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (err) {
+      // telemetry-exempt: never log raw group write payloads.
+      if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+      sendJson(ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
+        committed = true;
+      }
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or group content.
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      appLog('core:annex', 'warn', 'Annex group parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleGroupParityDismissRefusalsRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).dismissRefusals(match[1], body, authorized),
+  'group_dismiss_refusals_failed',
+);
+const handleGroupParityRetentionSaveRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).saveRetention(match[1], body, authorized),
+  'group_retention_save_failed',
+);
+const handleGroupParityInjectMessageRoute = groupParityWriteRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGroupParity()).injectMessage(body, authorized),
+  'group_inject_message_failed',
+  GROUP_PARITY_INJECT_BODY_MAX_BYTES,
+);
+const handleGroupParityAutoJoinOfferRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).answerAutoJoinOffer(match[1], body, authorized),
+  'group_auto_join_offer_failed',
+);
+
+async function handleGroupProjectOwnGrantRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const authorized = () => {
+    const currentPeer = findPairedPeer(principal.fingerprint);
+    return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  };
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+    if (!authorized()) throw new Error('group_parity_authorization_revoked');
+  });
+  ctx.assertRecoveryCurrent = current;
+  let body: unknown;
+  try {
+    const raw = (await readCappedBody(ctx.req, GROUP_PARITY_BODY_MAX_BYTES)).toString('utf8').trim();
+    if (raw.length > 0) body = JSON.parse(raw);
+  } catch (err) {
+    // telemetry-exempt: never log raw group grant payloads.
+    if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+    sendJson(ctx.res, 400, { error: 'invalid_body' });
+    return;
+  }
+  if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  const peer = findPairedPeer(principal.fingerprint);
+  if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  let committed = false;
+  try {
+    const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, async () =>
+      (await getAnnexGroupParity()).setOwnGrant(match[1], body, { label: 'user' }, authorized),
+    );
+    if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
+      committed = true;
+    }
+    if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+      sendJson(ctx.res, 409, reply.body);
+      return;
+    }
+    if (!authorized()) {
+      if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
+    sendPrivateJson(ctx.res, reply.status, reply.body, current);
+  } catch (err) {
+    // telemetry-exempt: never log raw host paths or group content.
+    if (!authorized()) {
+      if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
+    appLog('core:annex', 'warn', 'Annex group own grant write failed', { meta: boundedErrorMeta(err) });
+    sendJson(ctx.res, 500, { error: 'group_own_grant_failed' });
+  }
+}
 
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.url.includes('/bulletin/')) return;
@@ -9041,6 +9853,19 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/buffer$/, handler: handleAgentBufferRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/shell-busy$/, handler: handleShellBusyRoute },
   { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/details(\?.*)?$/, handler: handleSelectedDispatcherDetailsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/connectable-agents(?:\?.*)?$/, handler: handleDispatcherConnectableAgentsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/agent-cards\/([^/?]+)(?:\?.*)?$/, handler: handleDispatcherAgentCardGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/dispatcher\/agent-cards\/([^/?]+)$/, handler: handleDispatcherAgentCardSaveRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/teaching(?:\?.*)?$/, handler: handleDispatcherTeachingRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/setup\/check-behavior(?:\?.*)?$/, handler: handleDispatcherCheckBehaviorRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/status$/, handler: handleDispatcherSetupStatusRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/complete$/, handler: handleDispatcherCompleteSetupRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/try-personality$/, handler: handleDispatcherTryPersonalityRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/lead(?:\?.*)?$/, handler: handleDispatcherLeadGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead$/, handler: handleDispatcherLeadSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead\/take-back$/, handler: handleDispatcherLeadTakeBackRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead\/follow-again$/, handler: handleDispatcherLeadFollowAgainRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead\/outbox$/, handler: handleDispatcherLeadOutboxRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(details)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(changes)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
@@ -9085,6 +9910,28 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy$/, handler: handleLegacyDefaultsCopyRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/new-agent-copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyNewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/bindings(?:\?.*)?$/, handler: handleConnectionsBindingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/tool-connections(?:\?.*)?$/, handler: handleConnectionsToolConnectionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/dispatcher-links(?:\?.*)?$/, handler: handleConnectionsDispatcherLinksRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/sources(?:\?.*)?$/, handler: handleConnectionsSourcesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/card-targets(?:\?.*)?$/, handler: handleConnectionsCardTargetsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/canvas-targets(?:\?.*)?$/, handler: handleConnectionsCanvasTargetsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/canvas-navigation(?:\?.*)?$/, handler: handleConnectionsCanvasNavigationRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/agent-target(?:\?.*)?$/, handler: handleConnectionsAgentTargetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/guidance(?:\?.*)?$/, handler: handleConnectionsGuidanceGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/guidance\/tool-catalog(?:\?.*)?$/, handler: handleConnectionsToolCatalogGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/guidance\/preview$/, handler: handleConnectionsGuidancePreviewRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/guidance$/, handler: handleConnectionsGuidanceSaveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/instructions$/, handler: handleConnectionsInstructionsSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/card$/, handler: handleConnectionsCardAddRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/make-two-way$/, handler: handleConnectionsMakeTwoWayRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/disabled-tools$/, handler: handleConnectionsDisabledToolsSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/local-wake$/, handler: handleConnectionsLocalWakeSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/sources\/remove$/, handler: handleConnectionsSourceRemoveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/remote-tools$/, handler: handleConnectionsRemoteToolsSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/remote-sources\/remove$/, handler: handleConnectionsRemoteSourceRemoveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/bind$/, handler: handleConnectionsBindRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/unbind$/, handler: handleConnectionsUnbindRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },
@@ -9160,6 +10007,21 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies$/, handler: handleManagedPersonaCopiesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies\/remove$/, handler: handleManagedAgentRemovePersonaCopiesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/template-from-agent$/, handler: handleManagedTemplateFromAgentRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/host-views(?:\?[^#]*)?$/, handler: handleGroupParityListRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/scope-options$/, handler: handleGroupParityScopeOptionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/coverage(?:\?[^#]*)?$/, handler: handleGroupParityCoverageRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/preview-auto-join$/, handler: handleGroupParityPreviewAutoJoinRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/host-view$/, handler: handleGroupParityHostViewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/operations$/, handler: handleGroupParityOperationsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/retention$/, handler: handleGroupParityRetentionGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/estimate-trim(?:\?[^#]*)?$/, handler: handleGroupParityEstimateTrimRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/membership$/, handler: handleGroupParityMembersRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/roster$/, handler: handleGroupParityRosterRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/inject-message$/, handler: handleGroupParityInjectMessageRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/dismiss-refusals$/, handler: handleGroupParityDismissRefusalsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/retention$/, handler: handleGroupParityRetentionSaveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/auto-join-offer$/, handler: handleGroupParityAutoJoinOfferRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/own-grants$/, handler: Object.assign(handleGroupProjectOwnGrantRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

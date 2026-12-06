@@ -31,36 +31,46 @@ export function sleep(ms: number): Promise<void> {
  * give the CLI time to exit paste mode before any subsequent writes (like
  * an Enter keystroke).  Without this, `\r` can be folded into the paste.
  */
+/** Default post-end-marker delay (ms) so CLIs exit bracketed-paste mode before Enter arrives. */
+export const DEFAULT_POST_END_MARKER_DELAY_MS = 150;
+
 export async function writeChunkedBracketedPaste(
   agentId: string,
   body: string,
   chunkSize?: number,
   chunkDelayMs = 30,
-  postEndMarkerDelayMs = 150,
+  postEndMarkerDelayMs = DEFAULT_POST_END_MARKER_DELAY_MS,
   beforeInput?: () => void,
 ): Promise<void> {
   beforeInput?.();
   ptyManager.write(agentId, '\x1b[200~');
+  let started = true;
+  try {
+    // Always delay after start marker so the CLI can enter paste mode
+    await sleep(chunkDelayMs);
 
-  // Always delay after start marker so the CLI can enter paste mode
-  await sleep(chunkDelayMs);
-
-  if (!chunkSize || body.length <= chunkSize) {
-    beforeInput?.();
-    ptyManager.write(agentId, body);
-  } else {
-    for (let offset = 0; offset < body.length; offset += chunkSize) {
-      if (offset > 0) await sleep(chunkDelayMs);
+    if (!chunkSize || body.length <= chunkSize) {
       beforeInput?.();
-      ptyManager.write(agentId, body.slice(offset, offset + chunkSize));
+      ptyManager.write(agentId, body);
+    } else {
+      for (let offset = 0; offset < body.length; offset += chunkSize) {
+        if (offset > 0) await sleep(chunkDelayMs);
+        beforeInput?.();
+        ptyManager.write(agentId, body.slice(offset, offset + chunkSize));
+      }
     }
+
+    // Always delay before end marker so the last write is fully processed
+    await sleep(chunkDelayMs);
+
+    beforeInput?.();
+    ptyManager.write(agentId, '\x1b[201~');
+    started = false;
+  } finally {
+    // Always close bracketed-paste mode if aborted mid-paste so subsequent
+    // keystrokes do not fold into a half-written paste; never send Enter.
+    if (started) ptyManager.write(agentId, '\x1b[201~');
   }
-
-  // Always delay before end marker so the last write is fully processed
-  await sleep(chunkDelayMs);
-
-  beforeInput?.();
-  ptyManager.write(agentId, '\x1b[201~');
 
   // Delay AFTER end marker so the CLI can exit paste mode before \r arrives
   await sleep(postEndMarkerDelayMs);
@@ -168,13 +178,25 @@ export async function writeLineThenEnter(agentId: string, line: string, delayMs:
  * Group-project inject delivery as it has always worked: a single line is
  * typed with an immediate Enter; multi-line text is pasted and submitted.
  */
-export async function injectPtyText(agentId: string, text: string, timing: PasteSubmitTiming): Promise<void> {
+export async function injectPtyText(
+  agentId: string,
+  text: string,
+  timing: PasteSubmitTiming,
+  beforeInput?: () => void,
+): Promise<void> {
   if (ptyManager.isStopping(agentId)) throw new AgentStoppingError(agentId);
   if (text.includes('\n')) {
-    await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs);
-    await submitAfterPaste(agentId, timing);
+    if (beforeInput) {
+      await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs, DEFAULT_POST_END_MARKER_DELAY_MS, beforeInput);
+      await submitAfterPaste(agentId, timing, beforeInput);
+    } else {
+      await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs);
+      await submitAfterPaste(agentId, timing);
+    }
   } else {
+    beforeInput?.();
     ptyManager.write(agentId, text);
+    beforeInput?.();
     ptyManager.write(agentId, '\r');
   }
 }

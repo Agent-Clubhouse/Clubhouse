@@ -59,6 +59,7 @@ import {
   isValidParitySessionId,
 } from '../../shared/remote-agent-parity';
 import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoveDisposedManyResult } from '../../shared/types';
+import { hasForbiddenAnnexDeviceNameChars, MAX_ANNEX_DEVICE_NAME_LENGTH } from '../../shared/annex-device-name';
 import {
   APP_DEFAULT_ACCESS_PATH,
   APP_EXPERIMENTAL_SETTINGS_PATH,
@@ -181,6 +182,47 @@ import {
 } from './annex-managed-writes-client';
 import type { ManagedAgentSetup, ManagedPersonaCopiesRemoval, ManagedTemplate, ProjectPartReview } from '../../shared/managed-agents-types';
 import type { ManagedPartKind } from '../../shared/managed-agents-types';
+import {
+  GROUP_PARITY_INJECT_MESSAGE_PATH,
+  GROUP_PARITY_MAX_LIST_LIMIT,
+  GROUP_PARITY_MAX_MESSAGE_BYTES,
+  GROUP_PARITY_PREVIEW_AUTO_JOIN_PATH,
+  GROUP_PARITY_SCOPE_OPTIONS_PATH,
+  groupParityAutoJoinOfferPath,
+  groupParityCoveragePath,
+  groupParityDismissRefusalsPath,
+  groupParityEstimateTrimPath,
+  groupParityHostViewPath,
+  groupParityListPath,
+  groupParityMembersPath,
+  groupParityOperationsPath,
+  groupParityOwnGrantsPath,
+  groupParityRetentionPath,
+  groupParityRosterPath,
+  isGroupParityOwnGrant,
+  isGroupParityOwnGrantMode,
+  isValidGroupMembershipOptionsInput,
+  isValidGroupParityId,
+  isValidGroupScopeInput,
+  type GroupParityOwnGrant,
+  type GroupParityOwnGrantMode,
+  type RemoteGroupAnswerAutoJoinOfferResponse,
+  type RemoteGroupCoverageResponse,
+  type RemoteGroupDismissRefusalsResponse,
+  type RemoteGroupEstimateTrimResponse,
+  type RemoteGroupHostViewResponse,
+  type RemoteGroupInjectMessageResponse,
+  type RemoteGroupListResponse,
+  type RemoteGroupMembersResponse,
+  type RemoteGroupOperationsResponse,
+  type RemoteGroupPreviewAutoJoinResponse,
+  type RemoteGroupRetentionConfigResponse,
+  type RemoteGroupRosterResponse,
+  type RemoteGroupSaveRetentionResponse,
+  type RemoteGroupScopeOptionsResponse,
+  type RemoteGroupSetOwnGrantResponse,
+} from '../../shared/remote-group-parity';
+import type { GroupProjectMembershipOptions } from '../../shared/group-project-types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
@@ -201,6 +243,24 @@ import {
   writeRemoteSourceSkill,
 } from './annex-plugin-agent-config-client';
 import {
+  checkRemoteDispatcherBehavior,
+  completeRemoteDispatcherSetup,
+  followRemoteDispatcherLeadAgain,
+  listRemoteConnectableAgents,
+  queueRemoteMessageForLead,
+  readRemoteAgentCard,
+  readRemoteDispatcherLead,
+  readRemoteDispatcherTeaching,
+  saveRemoteAgentCard,
+  setRemoteDispatcherLead,
+  setRemoteDispatcherSetupStatus,
+  takeBackRemoteDispatcherFromLead,
+  tryRemoteDispatcherPersonality,
+} from './annex-dispatcher-parity-client';
+import type { AgentCardFields } from '../../shared/dispatcher-agent-card';
+import type { DispatcherBehavior } from '../../shared/dispatcher-behavior';
+import type { DispatcherSetupInput, DispatcherSetupStatus, TryItOutRequest } from '../../shared/dispatcher-setup';
+import {
   copyRemoteLegacyDefaultsIntoAgent,
   describeRemoteLegacyDefaults,
   importRemoteLegacyDefaults,
@@ -208,6 +268,56 @@ import {
   previewRemoteLegacyDefaultsCopyNew,
   previewRemoteLegacyDefaultsImport,
 } from './annex-legacy-defaults-client';
+import {
+  CONNECTIONS_PARITY_LIMITS,
+  isNavigableCanvasTargetKind,
+  isValidAddCardConnection,
+  isValidBindCause,
+  isValidBindTarget,
+  isValidConnectionAddress,
+  isValidConnectionId,
+  isValidConnectionSourceKind,
+  isValidInstructionsMap,
+  isValidRemoteSourceKind,
+  isValidSafeProjectId,
+  isValidSaveGuidanceRequest,
+  isValidToolNameList,
+  isValidUnbindCause,
+  remoteAddCardConnectionPath,
+  remoteAgentTargetPath,
+  remoteBindingsPath,
+  remoteBindWirePath,
+  remoteCanvasNavigationPath,
+  remoteCanvasTargetsPath,
+  remoteCardTargetsPath,
+  remoteConnectionGuidancePath,
+  remoteConnectionSourcesPath,
+  remoteConnectionToolCatalogPath,
+  remoteDispatcherLinksPath,
+  remoteMakeTwoWayPath,
+  remotePreviewConnectionGuidancePath,
+  remoteRemoveConnectionSourcePath,
+  remoteRemoveRemoteSourcePath,
+  remoteSaveConnectionGuidancePath,
+  remoteSetDisabledToolsPath,
+  remoteSetInstructionsPath,
+  remoteSetLocalWakePath,
+  remoteSetToolsAcrossMachinesPath,
+  remoteToolConnectionsPath,
+  remoteUnbindWirePath,
+  type RemoteAgentNavigationTarget,
+  type RemoteBindTarget,
+  type RemoteSourceRemovalKind,
+} from '../../shared/remote-connections-parity';
+import type { CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
+import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
+import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
+import type { AddCardConnection, ConnectionPickerDirectory } from '../../shared/connection-picker';
+import type { AgentConnectionSources, ConnectionSourceKind, RemoveConnectionSourceResult } from '../../shared/connection-sources';
+import type { McpBindCause, McpBindResult, McpUnbindCause, McpUnbindResult } from '../../shared/mcp-unbind';
+import type { DispatcherLink } from '../../shared/types';
+import type { McpBinding } from './clubhouse-mcp';
+import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
 import type { PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
 import type { PluginManagedPartsUpdate } from './plugin-parts';
 import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
@@ -4116,6 +4226,353 @@ export const remoteLegacyDefaults = {
   ),
 };
 
+async function requestRemoteConnectionGet<T>(
+  machine: string,
+  urlPath: string,
+  label: string,
+  responseLimit: number = CONNECTIONS_PARITY_LIMITS.maxResponseBytes,
+): Promise<T> {
+  if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
+  const maxResponseBytes = responseLimit + 1024;
+  const response = await requestSatelliteRaw(machine, {
+    method: 'GET',
+    path: urlPath,
+    timeoutMs: 15_000,
+    maxResponseBytes,
+  });
+  if (response.status !== 200 || response.body.byteLength > maxResponseBytes) {
+    if (response.status === 409 && response.body.byteLength <= maxResponseBytes) {
+      let parsed: { message?: unknown } | null = null;
+      try {
+        parsed = JSON.parse(response.body.toString('utf8')) as { message?: unknown } | null;
+      } catch {
+        // telemetry-exempt: non-JSON refusal body falls back to bounded HTTP status error.
+      }
+      if (typeof parsed?.message === 'string' && parsed.message.length > 0 && parsed.message.length <= 500) {
+        throw new Error(parsed.message);
+      }
+    }
+    throw new Error(`The other computer refused reading ${label} (HTTP ${response.status})`);
+  }
+  try {
+    return JSON.parse(response.body.toString('utf8')) as T;
+  } catch {
+    throw new Error(`Invalid ${label} response from the other computer`);
+  }
+}
+
+async function requestRemoteConnectionPost<T>(
+  machine: string,
+  urlPath: string,
+  payload: Record<string, unknown>,
+  label: string,
+  responseLimit: number = CONNECTIONS_PARITY_LIMITS.maxResponseBytes,
+): Promise<T> {
+  if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
+  const maxResponseBytes = responseLimit + 1024;
+  const response = await requestSatelliteRaw(machine, {
+    method: 'POST',
+    path: urlPath,
+    body: JSON.stringify(payload),
+    headers: { 'content-type': 'application/json' },
+    timeoutMs: 30_000,
+    maxResponseBytes,
+  });
+  if (response.status !== 200 || response.body.byteLength > maxResponseBytes) {
+    if (response.status === 409 && response.body.byteLength <= maxResponseBytes) {
+      let parsed: { committed?: unknown; message?: unknown } | null = null;
+      try {
+        parsed = JSON.parse(response.body.toString('utf8')) as { committed?: unknown; message?: unknown } | null;
+      } catch {
+        // telemetry-exempt: non-JSON refusal body falls back to bounded HTTP status error.
+      }
+      if (parsed?.committed === true) throw new Error('connections_committed_connection_changed');
+      if (typeof parsed?.message === 'string' && parsed.message.length > 0 && parsed.message.length <= 500) {
+        throw new Error(parsed.message);
+      }
+    }
+    throw new Error(`The other computer refused ${label} (HTTP ${response.status})`);
+  }
+  try {
+    return JSON.parse(response.body.toString('utf8')) as T;
+  } catch {
+    throw new Error(`Invalid ${label} response from the other computer`);
+  }
+}
+
+/** Connection inventory and canvas navigation remote operations over Annex (#4664). */
+export const remoteConnections = {
+  getBindings: async (machine: string): Promise<McpBinding[]> => {
+    const res = await requestRemoteConnectionGet<{ bindings?: unknown }>(machine, remoteBindingsPath(), 'bindings');
+    if (!res || !Array.isArray(res.bindings)) throw new Error('Invalid bindings response from the other computer');
+    return res.bindings as McpBinding[];
+  },
+  getToolConnections: async (machine: string): Promise<Array<{ agentId: string; targetId: string }>> => {
+    const res = await requestRemoteConnectionGet<{ pairs?: unknown }>(machine, remoteToolConnectionsPath(), 'tool connections');
+    if (!res || !Array.isArray(res.pairs)) throw new Error('Invalid tool connections response from the other computer');
+    return res.pairs as Array<{ agentId: string; targetId: string }>;
+  },
+  getDispatcherLinks: async (machine: string): Promise<DispatcherLink[]> => {
+    const res = await requestRemoteConnectionGet<{ links?: unknown }>(machine, remoteDispatcherLinksPath(), 'Dispatcher links');
+    if (!res || !Array.isArray(res.links)) throw new Error('Invalid Dispatcher links response from the other computer');
+    return res.links as DispatcherLink[];
+  },
+  getConnectionSources: async (machine: string, agentId: string): Promise<AgentConnectionSources> => {
+    if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
+    return requestRemoteConnectionGet<AgentConnectionSources>(machine, remoteConnectionSourcesPath(agentId), 'connection sources');
+  },
+  listCardTargets: async (machine: string, agentId: string): Promise<ConnectionPickerDirectory> => {
+    if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
+    return requestRemoteConnectionGet<ConnectionPickerDirectory>(machine, remoteCardTargetsPath(agentId), 'connection targets');
+  },
+  getTargetCanvases: async (machine: string, kind: NavigableCanvasTargetKind, targetId: string): Promise<GroupProjectNavigationIndex> => {
+    if (!isNavigableCanvasTargetKind(kind)) throw new Error('Unsupported Canvas target kind.');
+    if (!isValidConnectionId(targetId)) throw new Error('Invalid target id');
+    return requestRemoteConnectionGet<GroupProjectNavigationIndex>(machine, remoteCanvasTargetsPath(kind, targetId), 'target canvases');
+  },
+  readForNavigation: async (
+    machine: string,
+    kind: NavigableCanvasTargetKind,
+    targetId: string,
+    projectId?: string,
+  ): Promise<CanvasNavigationSnapshot> => {
+    if (!isNavigableCanvasTargetKind(kind)) throw new Error('Unsupported Canvas target kind.');
+    if (!isValidConnectionId(targetId)) throw new Error('Invalid target id');
+    if (projectId !== undefined && !isValidSafeProjectId(projectId)) throw new Error('Invalid project id');
+    const urlPath = projectId === undefined
+      ? remoteCanvasNavigationPath(kind, targetId)
+      : remoteCanvasNavigationPath(kind, targetId, projectId);
+    return requestRemoteConnectionGet<CanvasNavigationSnapshot>(machine, urlPath, 'canvas navigation');
+  },
+  resolveAgentTarget: async (machine: string, agentId: string): Promise<RemoteAgentNavigationTarget> => {
+    if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
+    return requestRemoteConnectionGet<RemoteAgentNavigationTarget>(machine, remoteAgentTargetPath(agentId), 'agent target');
+  },
+  getConnectionGuidance: async (machine: string, agentId: string, targetId: string): Promise<ConnectionGuidanceSnapshot> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    return requestRemoteConnectionGet<ConnectionGuidanceSnapshot>(
+      machine,
+      remoteConnectionGuidancePath(agentId, targetId),
+      'connection guidance',
+      CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes,
+    );
+  },
+  getConnectionToolCatalog: async (machine: string, agentId: string, targetId: string): Promise<ConnectionToolCatalog> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    return requestRemoteConnectionGet<ConnectionToolCatalog>(machine, remoteConnectionToolCatalogPath(agentId, targetId), 'connection tool catalog');
+  },
+  previewConnectionGuidance: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    instructions: Record<string, string>,
+  ): Promise<Record<string, string>> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidInstructionsMap(instructions)) throw new Error('Invalid connection instructions');
+    const res = await requestRemoteConnectionPost<{ descriptions?: unknown }>(
+      machine,
+      remotePreviewConnectionGuidancePath(),
+      { agentId, targetId, instructions },
+      'previewing connection guidance',
+      CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes,
+    );
+    if (!res || !res.descriptions || typeof res.descriptions !== 'object' || Array.isArray(res.descriptions)) {
+      throw new Error('Invalid connection guidance preview response from the other computer');
+    }
+    return res.descriptions as Record<string, string>;
+  },
+  saveConnectionGuidance: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    request: SaveConnectionGuidance,
+  ): Promise<ConnectionGuidanceSnapshot> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidSaveGuidanceRequest(request)) throw new Error('Invalid connection guidance save request');
+    return requestRemoteConnectionPost<ConnectionGuidanceSnapshot>(
+      machine,
+      remoteSaveConnectionGuidancePath(),
+      { agentId, targetId, request },
+      'saving connection guidance',
+      CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes,
+    );
+  },
+  setInstructions: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    instructions: Record<string, string>,
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidInstructionsMap(instructions)) throw new Error('Invalid connection instructions');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetInstructionsPath(),
+      { agentId, targetId, instructions },
+      'restoring wire instructions',
+    );
+  },
+  addCardConnection: async (machine: string, request: AddCardConnection): Promise<void> => {
+    if (!isValidAddCardConnection(request)) throw new Error('Invalid card connection request');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteAddCardConnectionPath(),
+      { ...request },
+      'adding the connection',
+    );
+  },
+  makeTwoWay: async (machine: string, fromAgentId: string, toAgentId: string): Promise<void> => {
+    if (!isValidConnectionId(fromAgentId) || !isValidConnectionId(toAgentId)) throw new Error('Invalid connection endpoint');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteMakeTwoWayPath(),
+      { fromAgentId, toAgentId },
+      'making the connection two-way',
+    );
+  },
+  setDisabledTools: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    disabledTools: string[],
+    options?: { restore?: boolean; start?: boolean },
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidToolNameList(disabledTools)) throw new Error('Invalid disabled tools list');
+    const payload: Record<string, unknown> = { agentId, targetId, disabledTools };
+    if (options !== undefined) payload.options = options;
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetDisabledToolsPath(),
+      payload,
+      'updating connection tools',
+    );
+  },
+  setLocalWake: async (machine: string, fromAgentId: string, toAgentId: string, on: boolean): Promise<void> => {
+    if (!isValidConnectionId(fromAgentId) || !isValidConnectionId(toAgentId)) throw new Error('Invalid connection endpoint');
+    if (typeof on !== 'boolean') throw new Error('Invalid wake flag');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetLocalWakePath(),
+      { fromAgentId, toAgentId, on },
+      'updating local wake setting',
+    );
+  },
+  removeConnectionSource: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    kind: ConnectionSourceKind,
+  ): Promise<RemoveConnectionSourceResult> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidConnectionSourceKind(kind)) throw new Error('Invalid connection source kind');
+    return requestRemoteConnectionPost<RemoveConnectionSourceResult>(
+      machine,
+      remoteRemoveConnectionSourcePath(),
+      { agentId, targetId, kind },
+      'removing the connection source',
+    );
+  },
+  setToolsAcrossMachines: async (
+    machine: string,
+    agentId: string,
+    address: string,
+    outgoing: boolean,
+    disabledTools: string[],
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(address)) throw new Error('Invalid connection endpoint');
+    if (typeof outgoing !== 'boolean') throw new Error('Invalid connection direction');
+    if (!isValidToolNameList(disabledTools, 50)) throw new Error('Invalid disabled tools list');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetToolsAcrossMachinesPath(),
+      { agentId, address, outgoing, disabledTools },
+      'updating cross-computer connection tools',
+    );
+  },
+  removeRemoteSource: async (
+    machine: string,
+    agentId: string,
+    address: string,
+    kind: RemoteSourceRemovalKind,
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(address)) throw new Error('Invalid connection endpoint');
+    if (!isValidRemoteSourceKind(kind)) throw new Error('Invalid remote source kind');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteRemoveRemoteSourcePath(),
+      { agentId, address, kind },
+      'removing the cross-computer connection source',
+    );
+  },
+  bind: async (
+    machine: string,
+    agentId: string,
+    target: RemoteBindTarget,
+    cause?: McpBindCause,
+  ): Promise<McpBindResult> => {
+    if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
+    if (!isValidBindTarget(target)) throw new Error('Invalid bind target');
+    if (cause !== undefined && !isValidBindCause(cause)) throw new Error('Invalid bind cause');
+    const payload: Record<string, unknown> = { agentId, target };
+    if (cause !== undefined) payload.cause = cause;
+    const res = await requestRemoteConnectionPost<{ result?: McpBindResult | null }>(
+      machine,
+      remoteBindWirePath(),
+      payload,
+      'binding the canvas wire',
+    );
+    return res?.result ?? undefined;
+  },
+  unbind: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    cause?: McpUnbindCause,
+  ): Promise<McpUnbindResult> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (cause !== undefined && !isValidUnbindCause(cause)) throw new Error('Invalid unbind cause');
+    const payload: Record<string, unknown> = { agentId, targetId };
+    if (cause !== undefined) payload.cause = cause;
+    return requestRemoteConnectionPost<McpUnbindResult>(
+      machine,
+      remoteUnbindWirePath(),
+      payload,
+      'unbinding the canvas wire',
+    );
+  },
+};
+
+/** Dispatcher remote parity operations over Annex (#4663). */
+export const remoteDispatcherParity = {
+  listConnectableAgents: (machine: string) =>
+    listRemoteConnectableAgents(requestSatelliteRaw, machine),
+  getAgentCard: (machine: string, agentId: string) =>
+    readRemoteAgentCard(requestSatelliteRaw, machine, agentId),
+  saveAgentCard: (machine: string, agentId: string, fields: Partial<AgentCardFields>) =>
+    saveRemoteAgentCard(requestSatelliteRaw, machine, agentId, fields),
+  getTeaching: (machine: string) =>
+    readRemoteDispatcherTeaching(requestSatelliteRaw, machine),
+  checkBehavior: (machine: string, provider: string, level: DispatcherBehavior) =>
+    checkRemoteDispatcherBehavior(requestSatelliteRaw, machine, provider, level),
+  setSetupStatus: (machine: string, status: Exclude<DispatcherSetupStatus, 'pending'>) =>
+    setRemoteDispatcherSetupStatus(requestSatelliteRaw, machine, status),
+  completeSetup: (machine: string, input: DispatcherSetupInput) =>
+    completeRemoteDispatcherSetup(requestSatelliteRaw, machine, input),
+  tryPersonality: (machine: string, req: TryItOutRequest) =>
+    tryRemoteDispatcherPersonality(requestSatelliteRaw, machine, req),
+  getLead: (machine: string) =>
+    readRemoteDispatcherLead(requestSatelliteRaw, machine),
+  setLead: (machine: string, leadMachine: string | null) =>
+    setRemoteDispatcherLead(requestSatelliteRaw, machine, leadMachine),
+  takeBack: (machine: string) =>
+    takeBackRemoteDispatcherFromLead(requestSatelliteRaw, machine),
+  followAgain: (machine: string) =>
+    followRemoteDispatcherLeadAgain(requestSatelliteRaw, machine),
+  queueForLead: (machine: string, text: string) =>
+    queueRemoteMessageForLead(requestSatelliteRaw, machine, text),
+};
+
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
   const known = satelliteEpochs.get(fingerprint);
   if (known && !fresh) return known;
@@ -4820,43 +5277,98 @@ export async function requestRestoreFromBackup(
   };
 }
 
-export async function requestProjectRepoKeys(fingerprint: string): Promise<Record<string, string>> {
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/projects/repo-keys') as { repoKeys: Record<string, string> };
-  return res.repoKeys;
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export async function requestProjectRepoKeys(
+  fingerprint: string,
+): Promise<{ repoKeys: Record<string, string>; truncated?: boolean }> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/projects/repo-keys');
+  if (
+    !isRecordObject(res)
+    || !isRecordObject(res.repoKeys)
+    || Object.values(res.repoKeys).some((v) => typeof v !== 'string')
+    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid project repo-keys response');
+  }
+  return {
+    repoKeys: res.repoKeys as Record<string, string>,
+    ...(res.truncated ? { truncated: true } : {}),
+  };
 }
 
 export async function requestProjectCheckGit(fingerprint: string, projectId: string): Promise<boolean> {
   assertParityId(projectId, 'projectId');
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/check-git`) as { isGitRepo: boolean };
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/check-git`);
+  if (!isRecordObject(res) || typeof res.isGitRepo !== 'boolean') {
+    throw new Error('Invalid project check-git response');
+  }
   return res.isGitRepo;
 }
 
 export async function requestProjectGitInit(fingerprint: string, projectId: string): Promise<boolean> {
   assertParityId(projectId, 'projectId');
-  const res = await satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodeURIComponent(projectId)}/git-init`, {}) as { ok: boolean };
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodeURIComponent(projectId)}/git-init`, {});
+  if (!isRecordObject(res) || typeof res.ok !== 'boolean') {
+    throw new Error('Invalid project git-init response');
+  }
   return res.ok;
 }
 
-export async function requestProjectReorder(fingerprint: string, orderedIds: string[]): Promise<import('../../shared/types').Project[]> {
+export async function requestProjectReorder(
+  fingerprint: string,
+  orderedIds: string[],
+): Promise<{ projects: import('../../shared/types').Project[]; truncated?: boolean }> {
   for (const id of orderedIds) assertParityId(id, 'projectId');
-  const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/reorder', { orderedIds }) as { projects: import('../../shared/types').Project[] };
-  return res.projects;
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/reorder', { orderedIds });
+  if (
+    !isRecordObject(res)
+    || !Array.isArray(res.projects)
+    || res.projects.some((p) => !isRecordObject(p) || typeof p.id !== 'string' || typeof p.name !== 'string' || typeof p.path !== 'string')
+    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid project reorder response');
+  }
+  return {
+    projects: res.projects as import('../../shared/types').Project[],
+    ...(res.truncated ? { truncated: true } : {}),
+  };
 }
 
 export async function requestProjectClubhouseFiles(fingerprint: string, projectId: string): Promise<string[]> {
   assertParityId(projectId, 'projectId');
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/clubhouse-files`) as { files: string[] };
-  return res.files;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/clubhouse-files`);
+  if (!isRecordObject(res) || !Array.isArray(res.files) || res.files.some((entry) => typeof entry !== 'string')) {
+    throw new Error('Invalid project clubhouse-files response');
+  }
+  return res.files as string[];
 }
 
 export async function requestProjectStateApply(
   fingerprint: string,
   op: import('../../shared/project-state').ProjectStateOp,
 ): Promise<import('../../shared/project-state').ProjectState> {
+  if ('projectId' in op) assertParityId(op.projectId, 'projectId');
+  if ('projectIds' in op) {
+    for (const id of op.projectIds) assertParityId(id, 'projectId');
+  }
   const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/state', {
     op,
-  }) as { state: import('../../shared/project-state').ProjectState };
-  return res.state;
+  });
+  if (
+    !isRecordObject(res)
+    || !isRecordObject(res.state)
+    || !Array.isArray(res.state.pinnedProjectIds)
+    || !Array.isArray(res.state.inactiveProjectIds)
+    || !isRecordObject(res.state.projectActivity)
+    || typeof res.state.idleDays !== 'number'
+    || !Number.isFinite(res.state.idleDays)
+  ) {
+    throw new Error('Invalid project state response');
+  }
+  return res.state as unknown as import('../../shared/project-state').ProjectState;
 }
 
 // Remote app settings and logging parity (#4140, #4674)
@@ -5028,22 +5540,73 @@ export async function requestDeleteAppSoundPack(
 
 // Remote Annex settings and network-member parity (#4676)
 
+function isValidAnnexSettingsShape(value: unknown): value is import('../../shared/types').AnnexSettings {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  if (
+    typeof s.enableServer !== 'boolean'
+    || typeof s.enableClient !== 'boolean'
+    || typeof s.deviceName !== 'string'
+    || typeof s.alias !== 'string'
+    || typeof s.icon !== 'string'
+    || typeof s.color !== 'string'
+    || typeof s.autoReconnect !== 'boolean'
+  ) {
+    return false;
+  }
+  if (s.loopbackOnly !== undefined && typeof s.loopbackOnly !== 'boolean') return false;
+  if (s.reachableAs !== undefined && typeof s.reachableAs !== 'string') return false;
+  if (s.networkEnabled !== undefined && typeof s.networkEnabled !== 'boolean') return false;
+  if (s.acceptHandoffs !== undefined && typeof s.acceptHandoffs !== 'boolean') return false;
+  if (s.statusDebug !== undefined && typeof s.statusDebug !== 'boolean') return false;
+  return true;
+}
+
+function isValidAnnexNetworkMemberListing(value: unknown): value is import('../../shared/types').AnnexNetworkMemberListing {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const m = value as Record<string, unknown>;
+  return (
+    typeof m.fingerprint === 'string'
+    && typeof m.name === 'string'
+    && (m.kind === 'desktop' || m.kind === 'phone')
+    && typeof m.connected === 'boolean'
+    && typeof m.memberCount === 'number'
+    && Number.isSafeInteger(m.memberCount)
+    && m.memberCount >= 0
+    && typeof m.lastHeard === 'string'
+  );
+}
+
 export async function requestAnnexSettings(
   fingerprint: string,
 ): Promise<import('../../shared/types').AnnexSettings> {
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/settings') as {
-    settings: import('../../shared/types').AnnexSettings;
-  };
-  return res.settings;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/settings');
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
+    throw new Error('Invalid Annex settings response');
+  }
+  const settings = (res as { settings?: unknown }).settings;
+  if (!isValidAnnexSettingsShape(settings)) {
+    throw new Error('Invalid Annex settings response');
+  }
+  return settings;
 }
 
 export async function requestAnnexNetworkMembers(
   fingerprint: string,
-): Promise<import('../../shared/types').AnnexNetworkMemberListing[]> {
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/network-members') as {
-    members: import('../../shared/types').AnnexNetworkMemberListing[];
-  };
-  return res.members;
+): Promise<import('../../shared/types').RemoteAnnexNetworkMembersResult> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/network-members');
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
+    throw new Error('Invalid Annex network members response');
+  }
+  const { members, truncated } = res as { members?: unknown; truncated?: unknown };
+  if (
+    !Array.isArray(members)
+    || !members.every(isValidAnnexNetworkMemberListing)
+    || (truncated !== undefined && typeof truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid Annex network members response');
+  }
+  return { members, truncated: truncated === true };
 }
 
 export async function requestRenameAnnexDevice(
@@ -5051,13 +5614,20 @@ export async function requestRenameAnnexDevice(
   deviceFingerprint: string,
   name: string,
 ): Promise<boolean> {
-  if (!deviceFingerprint || deviceFingerprint.length > 256) throw new Error('Invalid device fingerprint');
-  if (!name || name.length > 200) throw new Error('Invalid device name');
+  if (!deviceFingerprint || deviceFingerprint.length > 256 || hasForbiddenAnnexDeviceNameChars(deviceFingerprint)) {
+    throw new Error('Invalid device fingerprint');
+  }
+  if (!name || name.length > MAX_ANNEX_DEVICE_NAME_LENGTH || hasForbiddenAnnexDeviceNameChars(name)) {
+    throw new Error('Invalid device name');
+  }
   const res = await satelliteHttpsRequest(satelliteId, 'POST', '/api/v1/annex/devices/rename', {
     fingerprint: deviceFingerprint,
     name,
-  }) as { renamed: boolean };
-  return res.renamed === true;
+  });
+  if (!res || typeof res !== 'object' || Array.isArray(res) || typeof (res as { renamed?: unknown }).renamed !== 'boolean') {
+    throw new Error('Invalid Annex rename response');
+  }
+  return (res as { renamed: boolean }).renamed;
 }
 
 // Read-only managed-library parity (#4662)
@@ -5329,6 +5899,128 @@ export function requestKeepProjectTemplate(
   input: RemoteKeepProjectTemplateInput,
 ): Promise<void> {
   return keepRemoteProjectTemplate(managedWritesTransport, fingerprint, projectId, templateId, input);
+}
+
+// Group-project remote parity (#4677)
+
+export async function requestGroupParityList(
+  fingerprint: string,
+  options?: { offset?: number; limit?: number },
+): Promise<RemoteGroupListResponse> {
+  if (options?.offset !== undefined && (!Number.isSafeInteger(options.offset) || options.offset < 0)) throw new Error('Invalid offset');
+  if (options?.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > GROUP_PARITY_MAX_LIST_LIMIT)) throw new Error('Invalid limit');
+  const route = options !== undefined ? groupParityListPath(options) : groupParityListPath();
+  return await satelliteHttpsRequest(fingerprint, 'GET', route) as RemoteGroupListResponse;
+}
+
+export async function requestGroupParityHostView(fingerprint: string, groupProjectId: string): Promise<RemoteGroupHostViewResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', groupParityHostViewPath(groupProjectId)) as RemoteGroupHostViewResponse;
+}
+
+export async function requestGroupParityScopeOptions(fingerprint: string): Promise<RemoteGroupScopeOptionsResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', GROUP_PARITY_SCOPE_OPTIONS_PATH) as RemoteGroupScopeOptionsResponse;
+}
+
+export async function requestGroupParityOperations(fingerprint: string, groupProjectId: string): Promise<RemoteGroupOperationsResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', groupParityOperationsPath(groupProjectId)) as RemoteGroupOperationsResponse;
+}
+
+export async function requestGroupParityRetentionConfig(fingerprint: string, groupProjectId: string): Promise<RemoteGroupRetentionConfigResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', groupParityRetentionPath(groupProjectId)) as RemoteGroupRetentionConfigResponse;
+}
+
+export async function requestGroupParityEstimateTrim(
+  fingerprint: string,
+  groupProjectId: string,
+  maxPerTopic: number,
+  maxTotal: number,
+): Promise<RemoteGroupEstimateTrimResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (!Number.isSafeInteger(maxPerTopic) || maxPerTopic < 1 || !Number.isSafeInteger(maxTotal) || maxTotal < 1) throw new Error('Invalid retention limits');
+  return await satelliteHttpsRequest(fingerprint, 'GET', groupParityEstimateTrimPath(groupProjectId, maxPerTopic, maxTotal)) as RemoteGroupEstimateTrimResponse;
+}
+
+export async function requestGroupParityMembers(fingerprint: string, groupProjectId: string): Promise<RemoteGroupMembersResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', groupParityMembersPath(groupProjectId)) as RemoteGroupMembersResponse;
+}
+
+export async function requestGroupParityPreviewAutoJoin(
+  fingerprint: string,
+  scope: GroupProjectScope,
+  options?: GroupProjectMembershipOptions,
+): Promise<RemoteGroupPreviewAutoJoinResponse> {
+  if (!isValidGroupScopeInput(scope)) throw new Error('Invalid scope');
+  if (options !== undefined && !isValidGroupMembershipOptionsInput(options)) throw new Error('Invalid options');
+  const body = options !== undefined ? { scope, options } : { scope };
+  return await satelliteHttpsRequest(fingerprint, 'POST', GROUP_PARITY_PREVIEW_AUTO_JOIN_PATH, body as unknown as Record<string, unknown>) as RemoteGroupPreviewAutoJoinResponse;
+}
+
+export async function requestGroupParityCoverage(
+  fingerprint: string,
+  options?: { groupProjectId?: string; offset?: number; limit?: number },
+): Promise<RemoteGroupCoverageResponse> {
+  if (options?.groupProjectId !== undefined && !isValidGroupParityId(options.groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (options?.offset !== undefined && (!Number.isSafeInteger(options.offset) || options.offset < 0)) throw new Error('Invalid offset');
+  if (options?.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > GROUP_PARITY_MAX_LIST_LIMIT)) throw new Error('Invalid limit');
+  const route = options !== undefined ? groupParityCoveragePath(options) : groupParityCoveragePath();
+  return await satelliteHttpsRequest(fingerprint, 'GET', route) as RemoteGroupCoverageResponse;
+}
+
+export async function requestGroupParityRoster(fingerprint: string, groupProjectId: string): Promise<RemoteGroupRosterResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', groupParityRosterPath(groupProjectId)) as RemoteGroupRosterResponse;
+}
+
+export async function requestGroupParityDismissRefusals(fingerprint: string, groupProjectId: string): Promise<RemoteGroupDismissRefusalsResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  return await satelliteHttpsRequest(fingerprint, 'POST', groupParityDismissRefusalsPath(groupProjectId), {}) as RemoteGroupDismissRefusalsResponse;
+}
+
+export async function requestGroupParitySaveRetentionConfig(
+  fingerprint: string,
+  groupProjectId: string,
+  maxPerTopic: number,
+  maxTotal: number,
+): Promise<RemoteGroupSaveRetentionResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (!Number.isSafeInteger(maxPerTopic) || maxPerTopic < 1 || !Number.isSafeInteger(maxTotal) || maxTotal < 1) throw new Error('Invalid retention limits');
+  return await satelliteHttpsRequest(fingerprint, 'POST', groupParityRetentionPath(groupProjectId), { maxPerTopic, maxTotal }) as RemoteGroupSaveRetentionResponse;
+}
+
+export async function requestGroupParityInjectMessage(
+  fingerprint: string,
+  agentId: string,
+  message: string,
+): Promise<RemoteGroupInjectMessageResponse> {
+  if (!isValidGroupParityId(agentId)) throw new Error('Invalid agentId');
+  if (typeof message !== 'string' || message.length === 0 || Buffer.byteLength(message, 'utf8') > GROUP_PARITY_MAX_MESSAGE_BYTES) throw new Error('Invalid message');
+  return await satelliteHttpsRequest(fingerprint, 'POST', GROUP_PARITY_INJECT_MESSAGE_PATH, { agentId, message }) as RemoteGroupInjectMessageResponse;
+}
+
+export async function requestGroupParityAnswerAutoJoinOffer(
+  fingerprint: string,
+  groupProjectId: string,
+  accept: boolean,
+): Promise<RemoteGroupAnswerAutoJoinOfferResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (typeof accept !== 'boolean') throw new Error('Invalid accept');
+  return await satelliteHttpsRequest(fingerprint, 'POST', groupParityAutoJoinOfferPath(groupProjectId), { accept }) as RemoteGroupAnswerAutoJoinOfferResponse;
+}
+
+export async function requestGroupParitySetOwnGrant(
+  fingerprint: string,
+  groupProjectId: string,
+  grant: GroupParityOwnGrant,
+  mode: GroupParityOwnGrantMode,
+): Promise<RemoteGroupSetOwnGrantResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (!isGroupParityOwnGrant(grant)) throw new Error('Invalid grant');
+  if (!isGroupParityOwnGrantMode(mode)) throw new Error('Invalid mode');
+  return await satelliteHttpsRequest(fingerprint, 'POST', groupParityOwnGrantsPath(groupProjectId), { grant, mode }) as RemoteGroupSetOwnGrantResponse;
 }
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }
