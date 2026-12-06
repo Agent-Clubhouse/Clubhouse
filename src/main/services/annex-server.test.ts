@@ -478,6 +478,11 @@ vi.mock('./clubhouse-mcp/binding-manager', () => ({
     getAllBindings: vi.fn().mockReturnValue([]),
     getBindingsForAgent: vi.fn(() => []),
     getVersion: vi.fn(() => 0),
+    restoreInstructions: vi.fn(),
+    setInstructions: vi.fn(),
+    bind: vi.fn(() => true),
+    unbind: vi.fn(),
+    setDisabledTools: vi.fn(),
   },
 }));
 
@@ -16011,6 +16016,77 @@ describe('annex-server', () => {
       } finally {
         await fs.promises.rm(root, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('remote connections guidance & instructions parity routes (#4664)', () => {
+    it('serves all 5 guidance, tool-catalog, preview, save and restore-instructions routes with pairing, controller-role, plugin-refusal and validation', async () => {
+      const binding = { agentId: 'a1', targetId: 'a2', targetKind: 'agent', label: 'Agent 2' };
+      vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([binding] as never);
+      vi.mocked(relationshipBindings.getBindingsForAgent).mockImplementation((id: string) => (
+        id === 'a1' ? [binding] as never : id === 'plug-agent' ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin', label: 'Plugin' }] as never : []
+      ));
+
+      const { port } = await startAndPair();
+
+      const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+        ['GET', '/api/v1/connections/guidance?agentId=a1&targetId=a2', undefined],
+        ['GET', '/api/v1/connections/guidance/tool-catalog?agentId=a1&targetId=a2', undefined],
+        ['POST', '/api/v1/connections/guidance/preview', { agentId: 'a1', targetId: 'a2', instructions: { '*': 'Be brief' } }],
+        ['POST', '/api/v1/connections/guidance', { agentId: 'a1', targetId: 'a2', request: { instructions: { '*': 'Be brief' }, revision: 'rev-1' } }],
+        ['POST', '/api/v1/connections/instructions', { agentId: 'a1', targetId: 'a2', instructions: { '*': 'Restored' } }],
+      ];
+
+      for (const [method, route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of routes) {
+        expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Invalid query / body / oversized body / plugin binding refused
+      expect((await request(port, 'GET', '/api/v1/connections/guidance?agentId=a1')).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/guidance/preview', { agentId: 'a1', targetId: 'a2', instructions: { '*': 'x' }, extra: true })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/instructions', { agentId: 'plug-agent', targetId: 'plug-1', instructions: { '*': 'no' } })).status).toBe(403);
+      expect((await request(port, 'POST', '/api/v1/connections/guidance', { agentId: 'plug-agent', targetId: 'plug-1', request: { instructions: { '*': 'no' }, revision: 'r1' } })).status).toBe(403);
+
+      // Guidance read, tool catalog, preview, save, and restore instructions
+      const guidanceRes = await request(port, 'GET', '/api/v1/connections/guidance?agentId=a1&targetId=a2');
+      expect(guidanceRes.status).toBe(200);
+      const snapshot = JSON.parse(guidanceRes.body) as { revision: string; agentId: string; targetId: string };
+      expect(snapshot).toMatchObject({ agentId: 'a1', targetId: 'a2', revision: expect.any(String) });
+
+      const catalogRes = await request(port, 'GET', '/api/v1/connections/guidance/tool-catalog?agentId=a1&targetId=a2');
+      expect(catalogRes.status).toBe(200);
+      expect(JSON.parse(catalogRes.body)).toMatchObject({ state: expect.any(String), tools: expect.any(Array) });
+
+      const previewRes = await request(port, 'POST', '/api/v1/connections/guidance/preview', {
+        agentId: 'a1',
+        targetId: 'a2',
+        instructions: { '*': 'Be brief' },
+      });
+      expect(previewRes.status).toBe(200);
+      expect(JSON.parse(previewRes.body)).toMatchObject({ descriptions: expect.any(Object) });
+
+      const saveRes = await request(port, 'POST', '/api/v1/connections/guidance', {
+        agentId: 'a1',
+        targetId: 'a2',
+        request: { instructions: { '*': 'Be brief' }, revision: snapshot.revision },
+      });
+      expect(saveRes.status).toBe(200);
+      expect(JSON.parse(saveRes.body)).toMatchObject({ agentId: 'a1', targetId: 'a2', instructions: { '*': 'Be brief' } });
+
+      const instrRes = await request(port, 'POST', '/api/v1/connections/instructions', {
+        agentId: 'a1',
+        targetId: 'a2',
+        instructions: { '*': 'Restored' },
+      });
+      expect(instrRes.status).toBe(200);
+      expect(relationshipBindings.restoreInstructions).toHaveBeenCalledWith('a1', 'a2', { '*': 'Restored' });
     });
   });
 });

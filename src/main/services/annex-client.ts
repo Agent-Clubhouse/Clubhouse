@@ -127,23 +127,33 @@ import {
 import {
   CONNECTIONS_PARITY_LIMITS,
   isNavigableCanvasTargetKind,
+  isValidConnectionAddress,
   isValidConnectionId,
+  isValidInstructionsMap,
   isValidSafeProjectId,
+  isValidSaveGuidanceRequest,
   remoteAgentTargetPath,
   remoteBindingsPath,
   remoteCanvasNavigationPath,
   remoteCanvasTargetsPath,
   remoteCardTargetsPath,
+  remoteConnectionGuidancePath,
   remoteConnectionSourcesPath,
+  remoteConnectionToolCatalogPath,
   remoteDispatcherLinksPath,
+  remotePreviewConnectionGuidancePath,
+  remoteSaveConnectionGuidancePath,
+  remoteSetInstructionsPath,
   remoteToolConnectionsPath,
 } from '../../shared/remote-connections-parity';
 import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
+import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
 import type { ConnectionPickerDirectory } from '../../shared/connection-picker';
 import type { AgentConnectionSources } from '../../shared/connection-sources';
 import type { DispatcherLink } from '../../shared/types';
 import type { McpBinding } from './clubhouse-mcp';
+import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
 import type { PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
 import type { PluginManagedPartsUpdate } from './plugin-parts';
 import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
@@ -4082,6 +4092,44 @@ async function requestRemoteConnectionGet<T>(machine: string, urlPath: string, l
   }
 }
 
+async function requestRemoteConnectionPost<T>(
+  machine: string,
+  urlPath: string,
+  payload: Record<string, unknown>,
+  label: string,
+): Promise<T> {
+  if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
+  const maxResponseBytes = CONNECTIONS_PARITY_LIMITS.maxResponseBytes + 1024;
+  const response = await requestSatelliteRaw(machine, {
+    method: 'POST',
+    path: urlPath,
+    body: JSON.stringify(payload),
+    headers: { 'content-type': 'application/json' },
+    timeoutMs: 30_000,
+    maxResponseBytes,
+  });
+  if (response.status !== 200 || response.body.byteLength > maxResponseBytes) {
+    if (response.status === 409 && response.body.byteLength <= maxResponseBytes) {
+      try {
+        const parsed = JSON.parse(response.body.toString('utf8')) as { committed?: unknown; message?: unknown } | null;
+        if (parsed?.committed === true) throw new Error('connections_committed_connection_changed');
+        if (typeof parsed?.message === 'string' && parsed.message.length > 0 && parsed.message.length <= 500) {
+          throw new Error(parsed.message);
+        }
+      } catch (err) {
+        // telemetry-exempt: non-JSON refusal body falls back to bounded HTTP status error.
+        if (err instanceof Error && !err.message.includes('JSON')) throw err;
+      }
+    }
+    throw new Error(`The other computer refused ${label} (HTTP ${response.status})`);
+  }
+  try {
+    return JSON.parse(response.body.toString('utf8')) as T;
+  } catch {
+    throw new Error(`Invalid ${label} response from the other computer`);
+  }
+}
+
 /** Connection inventory and canvas navigation remote operations over Annex (#4664). */
 export const remoteConnections = {
   getBindings: async (machine: string): Promise<McpBinding[]> => {
@@ -4129,6 +4177,63 @@ export const remoteConnections = {
   resolveAgentTarget: async (machine: string, agentId: string): Promise<AgentNavigationTarget> => {
     if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
     return requestRemoteConnectionGet<AgentNavigationTarget>(machine, remoteAgentTargetPath(agentId), 'agent target');
+  },
+  getConnectionGuidance: async (machine: string, agentId: string, targetId: string): Promise<ConnectionGuidanceSnapshot> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    return requestRemoteConnectionGet<ConnectionGuidanceSnapshot>(machine, remoteConnectionGuidancePath(agentId, targetId), 'connection guidance');
+  },
+  getConnectionToolCatalog: async (machine: string, agentId: string, targetId: string): Promise<ConnectionToolCatalog> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    return requestRemoteConnectionGet<ConnectionToolCatalog>(machine, remoteConnectionToolCatalogPath(agentId, targetId), 'connection tool catalog');
+  },
+  previewConnectionGuidance: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    instructions: Record<string, string>,
+  ): Promise<Record<string, string>> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidInstructionsMap(instructions)) throw new Error('Invalid connection instructions');
+    const res = await requestRemoteConnectionPost<{ descriptions?: unknown }>(
+      machine,
+      remotePreviewConnectionGuidancePath(),
+      { agentId, targetId, instructions },
+      'previewing connection guidance',
+    );
+    if (!res || !res.descriptions || typeof res.descriptions !== 'object' || Array.isArray(res.descriptions)) {
+      throw new Error('Invalid connection guidance preview response from the other computer');
+    }
+    return res.descriptions as Record<string, string>;
+  },
+  saveConnectionGuidance: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    request: SaveConnectionGuidance,
+  ): Promise<ConnectionGuidanceSnapshot> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidSaveGuidanceRequest(request)) throw new Error('Invalid connection guidance save request');
+    return requestRemoteConnectionPost<ConnectionGuidanceSnapshot>(
+      machine,
+      remoteSaveConnectionGuidancePath(),
+      { agentId, targetId, request },
+      'saving connection guidance',
+    );
+  },
+  setInstructions: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    instructions: Record<string, string>,
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidInstructionsMap(instructions)) throw new Error('Invalid connection instructions');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetInstructionsPath(),
+      { agentId, targetId, instructions },
+      'restoring wire instructions',
+    );
   },
 };
 

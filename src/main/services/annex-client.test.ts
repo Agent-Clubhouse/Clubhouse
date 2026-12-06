@@ -8522,6 +8522,37 @@ describe('annex-client', () => {
       await expect(annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1')).rejects.toThrow('The saved Canvas is missing or unreadable.');
     });
 
+    it('reads, previews, saves connection guidance and restores wire instructions over Annex (#4664)', async () => {
+      const snap = {
+        agentId: 'a1', targetId: 'a2', instructions: { '*': 'Rule' }, hasOverride: true, sources: [], unreadable: [],
+        conflictingSources: false, needsSourceConfirmation: false, readOnly: false, revision: 'rev-1',
+      };
+      answers.push(
+        { status: 200, body: snap },
+        { status: 200, body: { state: 'available', tools: [] } },
+        { status: 200, body: { descriptions: { send_message: 'Desc' } } },
+        { status: 200, body: { ...snap, revision: 'rev-2' } },
+        { status: 200, body: { ok: true } },
+      );
+      expect(await annexClient.remoteConnections.getConnectionGuidance(FP, 'a1', 'a2')).toEqual(snap);
+      expect(await annexClient.remoteConnections.getConnectionToolCatalog(FP, 'a1', 'a2')).toEqual({ state: 'available', tools: [] });
+      expect(await annexClient.remoteConnections.previewConnectionGuidance(FP, 'a1', 'a2', { '*': 'Rule' })).toEqual({ send_message: 'Desc' });
+      expect(await annexClient.remoteConnections.saveConnectionGuidance(FP, 'a1', 'a2', { instructions: { '*': 'Rule' }, revision: 'rev-1' })).toEqual({ ...snap, revision: 'rev-2' });
+      await annexClient.remoteConnections.setInstructions(FP, 'a1', 'a2', { '*': 'Restored' });
+
+      expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}${new URL(r.url).search}`)).toEqual([
+        'GET /api/v1/connections/guidance?agentId=a1&targetId=a2',
+        'GET /api/v1/connections/guidance/tool-catalog?agentId=a1&targetId=a2',
+        'POST /api/v1/connections/guidance/preview',
+        'POST /api/v1/connections/guidance',
+        'POST /api/v1/connections/instructions',
+      ]);
+
+      answers.push({ status: 409, body: { error: 'connections_committed_connection_changed', committed: true } });
+      await expect(annexClient.remoteConnections.saveConnectionGuidance(FP, 'a1', 'a2', { instructions: {}, revision: 'rev-1' }))
+        .rejects.toThrow('connections_committed_connection_changed');
+    });
+
     it('reads bounded exact-agent Details and treats old/refused/malformed contracts explicitly', async () => {
       const { REMOTE_DETAILS_CARD_IDS } = await import('../../shared/remote-agent-details');
       const value: RemoteAgentDetails = { version: 1, agentId: 'a?/#', readOnly: true, readAt: 1, providerId: 'codex-cli', running: false, status: 'sleeping', spawnedAt: null, sessionId: null, nativeSessionId: null, settings: null,

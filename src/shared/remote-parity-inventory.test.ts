@@ -303,6 +303,11 @@ it('backs the #4664 read-only connection inventory and canvas navigation channel
     [IPC.CANVAS_CMD.GET_TARGET_CANVASES, 'GET', '/api/v1/connections/canvas-targets', 'GET /api/v1/connections/canvas-targets'],
     [IPC.CANVAS_CMD.READ_FOR_NAVIGATION, 'GET', '/api/v1/connections/canvas-navigation', 'GET /api/v1/connections/canvas-navigation'],
     [IPC.CANVAS_CMD.RESOLVE_AGENT_TARGET, 'GET', '/api/v1/connections/agent-target', 'GET /api/v1/connections/agent-target'],
+    [IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE, 'GET', '/api/v1/connections/guidance', 'GET /api/v1/connections/guidance'],
+    [IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG, 'GET', '/api/v1/connections/guidance/tool-catalog', 'GET /api/v1/connections/guidance/tool-catalog'],
+    [IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE, 'POST', '/api/v1/connections/guidance/preview', 'POST /api/v1/connections/guidance/preview'],
+    [IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE, 'POST', '/api/v1/connections/guidance', 'POST /api/v1/connections/guidance'],
+    [IPC.MCP_BINDING.SET_INSTRUCTIONS, 'POST', '/api/v1/connections/instructions', 'POST /api/v1/connections/instructions'],
   ];
   for (const [channel, method, routePath, template] of expected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });

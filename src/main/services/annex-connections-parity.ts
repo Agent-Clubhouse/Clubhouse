@@ -17,15 +17,28 @@ import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavig
 import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
 import type { ConnectionPickerDirectory } from '../../shared/connection-picker';
 import type { AgentConnectionSources } from '../../shared/connection-sources';
+import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
 import {
+  hasOnlyKeys,
   isNavigableCanvasTargetKind,
+  isPlainObject,
+  isValidConnectionAddress,
   isValidConnectionId,
+  isValidInstructionsMap,
   isValidSafeProjectId,
+  isValidSaveGuidanceRequest,
 } from '../../shared/remote-connections-parity';
 import type { DispatcherLink } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { bindingManager, type McpBinding } from './clubhouse-mcp';
+import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
 import { listConnectionPickerTargets } from './connection-card';
+import {
+  getConnectionGuidance,
+  getConnectionGuidanceCatalog,
+  previewConnectionGuidance,
+  saveConnectionGuidance,
+} from './connection-guidance';
 import { listConnectionSources } from './connection-sources';
 import {
   readTargetCanvasForNavigation,
@@ -36,6 +49,7 @@ import { listDispatcherLinksForUser } from './dispatcher-connections';
 import { ORCHESTRATOR_CONNECTION_SOURCE_ID } from './orchestrator-connections';
 import { listSoleOwnedPairs } from './persisted-bindings';
 import { redactDurableConfigForRemote } from './remote-durable-config-redaction';
+import { auditChanged } from './settings-audit';
 
 export interface ConnectionsParityReply {
   status: number;
@@ -44,6 +58,8 @@ export interface ConnectionsParityReply {
 
 export interface AnnexConnectionsParityDeps {
   getAllBindings: () => McpBinding[];
+  getBindingsForAgent: (agentId: string) => McpBinding[];
+  restoreInstructions: (agentId: string, targetId: string, instructions: Record<string, string>) => void;
   listToolConnections: () => Array<{ agentId: string; targetId: string }>;
   listDispatcherLinks: () => Promise<DispatcherLink[]>;
   listConnectionSources: (agentId: string) => Promise<AgentConnectionSources>;
@@ -55,11 +71,18 @@ export interface AnnexConnectionsParityDeps {
     projectId?: string,
   ) => Promise<CanvasNavigationSnapshot>;
   resolveAgentNavigationTarget: (agentId: string) => Promise<AgentNavigationTarget>;
+  getConnectionGuidance: (agentId: string, targetId: string) => Promise<ConnectionGuidanceSnapshot>;
+  getConnectionGuidanceCatalog: (agentId: string, targetId: string) => ConnectionToolCatalog;
+  previewConnectionGuidance: (agentId: string, targetId: string, instructions: Record<string, string>) => Record<string, string>;
+  saveConnectionGuidance: (agentId: string, targetId: string, request: SaveConnectionGuidance) => Promise<ConnectionGuidanceSnapshot>;
+  auditChanged: (scope: 'agent', key: string, agentId: string) => void;
 }
 
 function getDefaultDeps(): AnnexConnectionsParityDeps {
   return {
     getAllBindings: () => bindingManager.getAllBindings(),
+    getBindingsForAgent: (agentId) => bindingManager.getBindingsForAgent(agentId),
+    restoreInstructions: (agentId, targetId, instructions) => bindingManager.restoreInstructions(agentId, targetId, instructions),
     listToolConnections: () => listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID),
     listDispatcherLinks: () => listDispatcherLinksForUser({ strict: true }),
     listConnectionSources: (agentId) => listConnectionSources(agentId),
@@ -71,6 +94,11 @@ function getDefaultDeps(): AnnexConnectionsParityDeps {
         : readTargetCanvasForNavigation(kind, targetId, projectId)
     ),
     resolveAgentNavigationTarget: (agentId) => resolveAgentNavigationTarget(agentId),
+    getConnectionGuidance: (agentId, targetId) => getConnectionGuidance(agentId, targetId),
+    getConnectionGuidanceCatalog: (agentId, targetId) => getConnectionGuidanceCatalog(agentId, targetId),
+    previewConnectionGuidance: (agentId, targetId, instructions) => previewConnectionGuidance(agentId, targetId, instructions),
+    saveConnectionGuidance: (agentId, targetId, request) => saveConnectionGuidance(agentId, targetId, request),
+    auditChanged: (scope, key, agentId) => { void auditChanged(scope, key, agentId); },
   };
 }
 
@@ -200,6 +228,115 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     return { status: 200, body: sanitizeAgentTarget(target) };
   }
 
+  function isPluginBinding(agentId: string, targetId: string): boolean {
+    return deps.getBindingsForAgent(agentId).some((b) => b.targetId === targetId && b.targetKind === 'plugin');
+  }
+
+  async function readConnectionGuidance(
+    agentId: unknown,
+    targetId: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isValidConnectionId(agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(targetId)) return refuse(400, 'invalid_target_id');
+    try {
+      const snapshot = await deps.getConnectionGuidance(agentId, targetId);
+      if (!authorized()) return revoked();
+      return { status: 200, body: structuredClone(snapshot) };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Connection guidance could not be read.';
+      return { status: 409, body: { error: 'connection_guidance_unavailable', message } };
+    }
+  }
+
+  async function readConnectionToolCatalog(
+    agentId: unknown,
+    targetId: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isValidConnectionId(agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(targetId)) return refuse(400, 'invalid_target_id');
+    try {
+      const catalog = deps.getConnectionGuidanceCatalog(agentId, targetId);
+      if (!authorized()) return revoked();
+      return { status: 200, body: structuredClone(catalog) };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Connection tool catalog could not be read.';
+      return { status: 409, body: { error: 'connection_tool_catalog_unavailable', message } };
+    }
+  }
+
+  async function previewConnectionGuidanceForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'instructions'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
+    if (!isValidInstructionsMap(body.instructions)) return refuse(400, 'invalid_instructions');
+    try {
+      const descriptions = deps.previewConnectionGuidance(body.agentId, body.targetId, body.instructions);
+      if (!authorized()) return revoked();
+      return { status: 200, body: { descriptions: structuredClone(descriptions) } };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Connection guidance preview failed.';
+      return { status: 409, body: { error: 'connection_guidance_preview_unavailable', message } };
+    }
+  }
+
+  async function saveConnectionGuidanceForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'request'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
+    if (!isValidSaveGuidanceRequest(body.request)) return refuse(400, 'invalid_guidance_request');
+    if (isPluginBinding(body.agentId, body.targetId)) return refuse(403, 'plugin_binding_forbidden');
+    if (!authorized()) return revoked();
+    try {
+      const snapshot = await deps.saveConnectionGuidance(body.agentId, body.targetId, body.request);
+      if (!authorized()) {
+        return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+      }
+      return { status: 200, body: structuredClone(snapshot) };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Connection guidance could not be saved.';
+      return { status: 409, body: { error: 'connection_guidance_save_refused', message } };
+    }
+  }
+
+  async function setWireInstructionsForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'instructions'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
+    if (!isValidInstructionsMap(body.instructions)) return refuse(400, 'invalid_instructions');
+    if (isPluginBinding(body.agentId, body.targetId)) return refuse(403, 'plugin_binding_forbidden');
+    if (!authorized()) return revoked();
+    deps.auditChanged('agent', 'agent.mcp_binding.instructions', body.agentId);
+    deps.restoreInstructions(body.agentId, body.targetId, body.instructions);
+    if (!authorized()) {
+      return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+    }
+    return { status: 200, body: { ok: true } };
+  }
+
   return {
     readBindings,
     readToolConnections,
@@ -209,6 +346,11 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     readTargetCanvases,
     readCanvasNavigation,
     readAgentTarget,
+    readConnectionGuidance,
+    readConnectionToolCatalog,
+    previewConnectionGuidanceForRemote,
+    saveConnectionGuidanceForRemote,
+    setWireInstructionsForRemote,
   };
 }
 

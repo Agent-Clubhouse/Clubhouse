@@ -9,6 +9,12 @@ function makeDeps(overrides: Partial<AnnexConnectionsParityDeps> = {}): AnnexCon
     getAllBindings: vi.fn(() => [
       { agentId: 'a1', targetId: 'a2', targetKind: 'agent' as const, label: 'Agent 2' },
     ]),
+    getBindingsForAgent: vi.fn((id: string) => (
+      id === 'plug-agent'
+        ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin' as const, label: 'Plugin' }]
+        : [{ agentId: 'a1', targetId: 'a2', targetKind: 'agent' as const, label: 'Agent 2' }]
+    )),
+    restoreInstructions: vi.fn(),
     listToolConnections: vi.fn(() => [{ agentId: 'a1', targetId: 'a2' }]),
     listDispatcherLinks: vi.fn(async () => [
       { agentId: 'a1', targetId: 'a2', agentName: 'A1', targetName: 'A2', status: 'active' as const },
@@ -42,6 +48,36 @@ function makeDeps(overrides: Partial<AnnexConnectionsParityDeps> = {}): AnnexCon
         createdAt: '2026-01-01T00:00:00.000Z',
       },
     })),
+    getConnectionGuidance: vi.fn(async () => ({
+      agentId: 'a1',
+      targetId: 'a2',
+      instructions: { '*': 'Rule' },
+      hasOverride: false,
+      sources: [],
+      unreadable: [],
+      conflictingSources: false,
+      needsSourceConfirmation: false,
+      readOnly: false,
+      revision: 'rev-1',
+    })),
+    getConnectionGuidanceCatalog: vi.fn(() => ({
+      state: 'available' as const,
+      tools: [{ suffix: 'send_message', description: 'Send a message', available: true }],
+    })),
+    previewConnectionGuidance: vi.fn(() => ({ send_message: 'Send a message (Rule)' })),
+    saveConnectionGuidance: vi.fn(async () => ({
+      agentId: 'a1',
+      targetId: 'a2',
+      instructions: { '*': 'Updated' },
+      hasOverride: true,
+      sources: [],
+      unreadable: [],
+      conflictingSources: false,
+      needsSourceConfirmation: false,
+      readOnly: false,
+      revision: 'rev-2',
+    })),
+    auditChanged: vi.fn(),
     ...overrides,
   };
 }
@@ -137,6 +173,58 @@ describe('annex-connections-parity host read handlers (#4664)', () => {
     expect(navRes).toEqual({
       status: 409,
       body: { error: 'canvas_navigation_unavailable', message: 'The saved Canvas is missing or unreadable.' },
+    });
+  });
+
+  it('handles guidance read/catalog/preview/save and restore-instructions with plugin refusal and revocation', async () => {
+    const deps = makeDeps();
+    const host = createAnnexConnectionsParityHost(deps);
+
+    expect((await host.readConnectionGuidance('a1', 'a2', () => true)).status).toBe(200);
+    expect((await host.readConnectionToolCatalog('a1', 'a2', () => true)).status).toBe(200);
+    expect(await host.previewConnectionGuidanceForRemote({ agentId: 'a1', targetId: 'a2', instructions: { '*': 'Rule' } }, () => true)).toEqual({
+      status: 200,
+      body: { descriptions: { send_message: 'Send a message (Rule)' } },
+    });
+    expect((await host.saveConnectionGuidanceForRemote({
+      agentId: 'a1', targetId: 'a2', request: { instructions: { '*': 'Updated' }, revision: 'rev-1' },
+    }, () => true)).status).toBe(200);
+    expect(await host.setWireInstructionsForRemote({
+      agentId: 'a1', targetId: 'a2', instructions: { '*': 'Restored' },
+    }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(deps.auditChanged).toHaveBeenCalledWith('agent', 'agent.mcp_binding.instructions', 'a1');
+    expect(deps.restoreInstructions).toHaveBeenCalledWith('a1', 'a2', { '*': 'Restored' });
+
+    // Plugin binding refused without calling writers
+    expect(await host.saveConnectionGuidanceForRemote({
+      agentId: 'plug-agent', targetId: 'plug-1', request: { instructions: { '*': 'x' }, revision: 'r1' },
+    }, () => true)).toEqual({ status: 403, body: { error: 'plugin_binding_forbidden' } });
+    expect(await host.setWireInstructionsForRemote({
+      agentId: 'plug-agent', targetId: 'plug-1', instructions: { '*': 'x' },
+    }, () => true)).toEqual({ status: 403, body: { error: 'plugin_binding_forbidden' } });
+
+    // Revoked before side effect does not write
+    expect(await host.saveConnectionGuidanceForRemote({
+      agentId: 'a1', targetId: 'a2', request: { instructions: { '*': 'x' }, revision: 'r1' },
+    }, () => false)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.saveConnectionGuidance).toHaveBeenCalledTimes(1);
+
+    // Revoked after commit returns 409 committed
+    let ok = true;
+    const postCommitHost = createAnnexConnectionsParityHost(makeDeps({
+      saveConnectionGuidance: vi.fn(async () => {
+        ok = false;
+        return {
+          agentId: 'a1', targetId: 'a2', instructions: {}, hasOverride: true, sources: [], unreadable: [],
+          conflictingSources: false, needsSourceConfirmation: false, readOnly: false, revision: 'rev-3',
+        };
+      }),
+    }));
+    expect(await postCommitHost.saveConnectionGuidanceForRemote({
+      agentId: 'a1', targetId: 'a2', request: { instructions: {}, revision: 'rev-1' },
+    }, () => ok)).toEqual({
+      status: 409,
+      body: { error: 'connections_committed_connection_changed', committed: true },
     });
   });
 });
