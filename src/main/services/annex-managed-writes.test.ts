@@ -1013,22 +1013,147 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       expect(await asRemoteHuman(() => midRevokeRepoHost.keepProjectTemplate('proj-1', addedTpl.id, { hash: tplReviewV2.item.hash }, () => keepAllowed)))
         .toEqual({ status: 403, body: { error: 'authorization_revoked' } });
 
-      // Post-commit revocation on updateProjectTemplate -> 409 committed
+      // Post-commit revocation on real updateProjectTemplate -> 409 committed
       let postAllowed = true;
-      const postRevokeRepoHost = createAnnexManagedWritesHost({
-        getService: async () => service,
-        listProjects: async () => projects,
-        updateProjectTemplate: async (_s, _pp, _id, _h, _c, pre) => {
-          pre.templatePrecondition.check();
-          pre.templatePrecondition.atomicCommitted?.('{}');
-          postAllowed = false;
-          return { failed: [] };
+      const realPostCatalog = createAssetCatalogStore({ dir: path.join(tmpDir, 'catalog-pr3-post') });
+      const realPostState = createManagedStateStore(path.join(tmpDir, 'state-pr3-post'));
+      let flipOnPostChange = false;
+      const realPostService = createManagedAgentsService({
+        catalog: realPostCatalog,
+        state: realPostState,
+        listProjects: async () => projects.map((p) => ({ id: p.id, name: p.name, path: p.path })),
+        listAgents: async (pp) => (pp === projectPath ? [...agents.values()] : []),
+        getAgent: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
+        setManagedSetup: async (pp, id, setup) => {
+          if (pp !== projectPath) throw new Error('Unknown project');
+          const current = agents.get(id);
+          if (!current) throw new Error('Agent not found');
+          if (setup) current.managed = structuredClone(setup);
+          else delete current.managed;
         },
+        isRunning: () => false,
+        onChanged: () => { if (flipOnPostChange) postAllowed = false; },
       });
-      expect(await asRemoteHuman(() => postRevokeRepoHost.updateProjectTemplate('proj-1', addedTpl.id, {
-        hash: tplReviewV2.item.hash,
+      const postRevokeRepoHost = createAnnexManagedWritesHost({
+        getService: async () => realPostService,
+        listProjects: async () => projects,
+        getDurableConfig: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
+      });
+      const postPartRev = await asRemoteHuman(() => postRevokeRepoHost.reviewProjectPart('proj-1', { key: 'block:guide' }, () => true));
+      expect(postPartRev.status).toBe(200);
+      const postPartHash = (postPartRev.body as { review: { item: { hash: string } } }).review.item.hash;
+      expect((await asRemoteHuman(() => postRevokeRepoHost.addProjectPart('proj-1', {
+        key: 'block:guide', hash: postPartHash, choice: { mode: 'copy', name: 'Guide Post' },
+      }, () => true))).status).toBe(200);
+      await fsp.writeFile(path.join(tplDir, 'starter-post.json'), JSON.stringify({
+        id: 'starter-post',
+        name: 'Starter Post',
+        description: 'Post-commit revocation template v1',
+        setup: { blocks: ['block:guide'], skills: [], mcps: [] },
+        settings: { model: 'sonnet', access: 'auto_edit' },
+      }), 'utf8');
+      const postTplRev = await asRemoteHuman(() => postRevokeRepoHost.reviewProjectTemplate('proj-1', { key: 'starter-post', approvePermissions: false }, () => true));
+      const postTplAdded = (await asRemoteHuman(() => postRevokeRepoHost.addProjectTemplate('proj-1', {
+        key: 'starter-post',
+        hash: (postTplRev.body as { review: { item: { hash: string } } }).review.item.hash,
+        choice: { name: 'Starter Post', approvePermissions: false },
+      }, () => true))).body as { template: { id: string } };
+      await fsp.writeFile(path.join(tplDir, 'starter-post.json'), JSON.stringify({
+        id: 'starter-post',
+        name: 'Starter Post v2',
+        description: 'Post-commit revocation template v2',
+        setup: { blocks: ['block:guide'], skills: [], mcps: [] },
+        settings: { model: 'opus', access: 'auto_edit' },
+      }), 'utf8');
+      const postTplRevV3 = await asRemoteHuman(() => postRevokeRepoHost.reviewProjectTemplate('proj-1', { key: 'starter-post', approvePermissions: false }, () => true));
+      const postTplHashV3 = (postTplRevV3.body as { review: { item: { hash: string } } }).review.item.hash;
+      flipOnPostChange = true;
+      expect(await asRemoteHuman(() => postRevokeRepoHost.updateProjectTemplate('proj-1', postTplAdded.template.id, {
+        hash: postTplHashV3,
         choice: { approvePermissions: false, targets: [] },
       }, () => postAllowed))).toEqual({ status: 409, body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true } });
+
+      // Real approvePermissions:true add (keeps template access/orchestration/grants)
+      await fsp.writeFile(path.join(tplDir, 'privileged.json'), JSON.stringify({
+        id: 'privileged',
+        name: 'Privileged Reviewer',
+        description: 'Requires explicit permission approval',
+        setup: { blocks: ['block:guide'], skills: [], mcps: [] },
+        settings: {
+          model: 'opus',
+          access: 'full_access',
+          orchestration: { orchestrate: true, maxHelpers: 4 },
+          grants: [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }],
+        },
+      }), 'utf8');
+      const privReviewRes = await asRemoteHuman(() => repoHost.reviewProjectTemplate('proj-1', { key: 'privileged', approvePermissions: true }, () => true));
+      expect(privReviewRes.status).toBe(200);
+      const privHash = (privReviewRes.body as { review: { item: { hash: string } } }).review.item.hash;
+      const privAddRes = await asRemoteHuman(() => repoHost.addProjectTemplate('proj-1', {
+        key: 'privileged',
+        hash: privHash,
+        choice: { name: 'Privileged Reviewer', approvePermissions: true },
+      }, () => true));
+      expect(privAddRes.status).toBe(200);
+      const privTpl = (privAddRes.body as { template: { settings: Record<string, unknown> } }).template;
+      expect(privTpl.settings).toMatchObject({
+        model: 'opus',
+        access: 'full_access',
+        orchestration: { orchestrate: true, maxHelpers: 4 },
+        grants: [{ action: 'agent.read', mode: 'allow' }],
+      });
+
+      // Approval mismatch: review -> repo file changes on disk -> add with stale hash is refused (409 stale) and imports nothing
+      await fsp.writeFile(path.join(instrDir, 'mutable.md'), 'Version one instructions.\n', 'utf8');
+      const mutPartRev = await asRemoteHuman(() => repoHost.reviewProjectPart('proj-1', { key: 'block:mutable' }, () => true));
+      expect(mutPartRev.status).toBe(200);
+      const stalePartHash = (mutPartRev.body as { review: { item: { hash: string } } }).review.item.hash;
+      await fsp.writeFile(path.join(instrDir, 'mutable.md'), 'Tampered version two instructions.\n', 'utf8');
+      const stalePartAdd = await asRemoteHuman(() => repoHost.addProjectPart('proj-1', {
+        key: 'block:mutable', hash: stalePartHash, choice: { mode: 'copy', name: 'Mutable' },
+      }, () => true));
+      expect(stalePartAdd.status).toBe(409);
+      expect((stalePartAdd.body as { error: string }).error).toBe('stale');
+      expect((await service.listParts()).some((p) => p.name === 'Mutable')).toBe(false);
+
+      await fsp.writeFile(path.join(tplDir, 'mutable-tpl.json'), JSON.stringify({
+        id: 'mutable-tpl',
+        name: 'Mutable Template',
+        description: 'Before edit',
+        setup: { blocks: ['block:guide'], skills: [], mcps: [] },
+        settings: { model: 'sonnet' },
+      }), 'utf8');
+      const mutTplRev = await asRemoteHuman(() => repoHost.reviewProjectTemplate('proj-1', { key: 'mutable-tpl', approvePermissions: false }, () => true));
+      expect(mutTplRev.status).toBe(200);
+      const staleTplHash = (mutTplRev.body as { review: { item: { hash: string } } }).review.item.hash;
+      await fsp.writeFile(path.join(tplDir, 'mutable-tpl.json'), JSON.stringify({
+        id: 'mutable-tpl',
+        name: 'Mutable Template',
+        description: 'Tampered after review',
+        setup: { blocks: ['block:guide'], skills: [], mcps: [] },
+        settings: { model: 'opus', access: 'full_access' },
+      }), 'utf8');
+      const staleTplAdd = await asRemoteHuman(() => repoHost.addProjectTemplate('proj-1', {
+        key: 'mutable-tpl', hash: staleTplHash, choice: { name: 'Mutable Template', approvePermissions: false },
+      }, () => true));
+      expect(staleTplAdd.status).toBe(409);
+      expect((staleTplAdd.body as { error: string }).error).toBe('stale');
+      expect((await service.listTemplates()).some((t) => t.name === 'Mutable Template')).toBe(false);
+
+      // Remote symlink refusal for repo parts (never follows symlink or leaks target path/secret)
+      const outsideSecretPath = path.join(tmpDir, 'outside-secret.txt');
+      await fsp.writeFile(outsideSecretPath, 'TOP_SECRET_DO_NOT_DISCLOSE\n', 'utf8');
+      await fsp.symlink(outsideSecretPath, path.join(instrDir, 'escape.md'));
+      const symlinkRevRes = await asRemoteHuman(() => repoHost.reviewProjectPart('proj-1', { key: 'block:escape' }, () => true));
+      expect(symlinkRevRes.status).toBe(400);
+      expect(JSON.stringify(symlinkRevRes.body)).not.toContain('TOP_SECRET_DO_NOT_DISCLOSE');
+      expect(JSON.stringify(symlinkRevRes.body)).not.toContain(outsideSecretPath);
+      const symlinkAddRes = await asRemoteHuman(() => repoHost.addProjectPart('proj-1', {
+        key: 'block:escape', hash: 'a'.repeat(64), choice: { mode: 'copy', name: 'Escape' },
+      }, () => true));
+      expect(symlinkAddRes.status).toBe(400);
+      expect(JSON.stringify(symlinkAddRes.body)).not.toContain('TOP_SECRET_DO_NOT_DISCLOSE');
+      expect(JSON.stringify(symlinkAddRes.body)).not.toContain(outsideSecretPath);
 
       // Client round-trip + shape checks (including rejecting leaked projectPath in push.targets)
       const dispatchPr3: ManagedWritesTransport = async (_fp, _method, urlPath, body) => {

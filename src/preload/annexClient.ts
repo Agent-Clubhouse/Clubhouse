@@ -439,5 +439,21 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_SET_CLUBHOUSE_FEATURES, satelliteId, projectId, agentId, input),
   managedRemovePersonaCopies: (satelliteId: string, projectId: string, agentId: string, input: import('../shared/remote-managed-writes').RemoteRemovePersonaCopiesInput): Promise<import('../shared/managed-agents-types').ManagedPersonaCopiesRemoval> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_REMOVE_PERSONA_COPIES, satelliteId, projectId, agentId, input),
+  managedReviewProjectPart: (satelliteId: string, projectId: string, input: import('../shared/remote-managed-writes').RemoteReviewProjectPartInput): Promise<import('../shared/managed-agents-types').ProjectPartReview> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_PART, satelliteId, projectId, input),
+  managedAddProjectPart: (satelliteId: string, projectId: string, input: import('../shared/remote-managed-writes').RemoteAddProjectPartInput): Promise<import('../shared/remote-managed-writes').RemoteManagedPartSummary> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_PART, satelliteId, projectId, input),
+  managedUpdateProjectPart: (satelliteId: string, projectId: string, partId: string, input: import('../shared/remote-managed-writes').RemoteUpdateProjectPartInput): Promise<import('../shared/remote-managed-writes').RemoteManagedPartSummary> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_PART, satelliteId, projectId, partId, input),
+  managedKeepProjectPart: (satelliteId: string, projectId: string, partId: string, input: import('../shared/remote-managed-writes').RemoteKeepProjectPartInput): Promise<void> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_PART, satelliteId, projectId, partId, input),
+  managedReviewProjectTemplate: (satelliteId: string, projectId: string, input: import('../shared/remote-managed-writes').RemoteReviewProjectTemplateInput): Promise<import('../shared/remote-managed-writes').RemoteProjectTemplateReview> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_TEMPLATE, satelliteId, projectId, input),
+  managedAddProjectTemplate: (satelliteId: string, projectId: string, input: import('../shared/remote-managed-writes').RemoteAddProjectTemplateInput): Promise<import('../shared/managed-agents-types').ManagedTemplate> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_TEMPLATE, satelliteId, projectId, input),
+  managedUpdateProjectTemplate: (satelliteId: string, projectId: string, templateId: string, input: import('../shared/remote-managed-writes').RemoteUpdateProjectTemplateInput): Promise<import('../shared/remote-managed-writes').RemoteUpdateProjectTemplateResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_TEMPLATE, satelliteId, projectId, templateId, input),
+  managedKeepProjectTemplate: (satelliteId: string, projectId: string, templateId: string, input: import('../shared/remote-managed-writes').RemoteKeepProjectTemplateInput): Promise<void> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_TEMPLATE, satelliteId, projectId, templateId, input),
   },
 };
