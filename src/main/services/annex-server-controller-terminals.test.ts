@@ -559,7 +559,7 @@ describe('annex-server', () => {
       const os = await import('node:os');
       const nodePath = await import('node:path');
       const { execFileSync } = await import('node:child_process');
-      const { listConfinedWorktrees } = await import('./annex-git-target');
+      const { listConfinedWorktrees, redactHomePath } = await import('./annex-git-target');
       const root = await fsp.realpath(await fsp.mkdtemp(nodePath.join(os.tmpdir(), 'annex-shell-wt-')));
       const repo = nodePath.join(root, 'repo');
       const unowned = nodePath.join(root, 'unowned');
@@ -585,9 +585,9 @@ describe('annex-server', () => {
           .toEqual({ type: 'error', payload: { message: 'worktree_not_found', op: 'pty:spawn-shell', sessionId: 's1' } });
         expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
 
-        // Spawns in the confined unowned worktree and acks with worktreeId.
+        // Spawns in the confined unowned worktree and acks with home-redacted cwd + worktreeId.
         const reply = await spawn(ws, { sessionId: 's1', projectId: 'p', worktreeId: wt.worktreeId });
-        expect(reply).toEqual({ type: 'pty:spawn-shell:ack', payload: { sessionId: 's1', cwd: unowned, worktreeId: wt.worktreeId } });
+        expect(reply).toEqual({ type: 'pty:spawn-shell:ack', payload: { sessionId: 's1', cwd: redactHomePath(unowned), worktreeId: wt.worktreeId } });
         expect(ptyManagerModule.spawnShell).toHaveBeenCalledWith('s1', unowned, { beforeSpawn: expect.any(Function) });
 
         // Pairing change captured before first await revokes the spawn before ptyManager.spawnShell.
