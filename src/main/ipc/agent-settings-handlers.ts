@@ -397,6 +397,10 @@ export function registerAgentSettingsHandlers(): void {
       // The id goes into tags, block markers and MCP name prefixes, so it must be a manifest id.
       if (!isValidPluginId(pluginId)) throw new Error('Not a plugin id.');
       assertPluginAgentDefaultsParts(parts);
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        return (await import('../services/annex-client')).remotePluginAgentConfig.updatePluginAgentDefaults(remote.machine, remote.projectId, pluginId, parts);
+      }
       await agentSettings.updateProjectAgentDefaults(projectPath, (current) => withPluginParts(current, pluginId, parts));
     },
   ));
@@ -408,6 +412,10 @@ export function registerAgentSettingsHandlers(): void {
       if (!isValidPluginId(pluginId)) throw new Error('Not a plugin id.');
       assertPluginAgentDefaultsParts(update);
       if ('allow' in update || 'deny' in update) throw new Error('Permission rules aren\'t parts.');
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        return (await import('../services/annex-client')).remotePluginAgentConfig.setPluginManagedParts(remote.machine, remote.projectId, pluginId, update);
+      }
       const { setPluginManagedParts } = await import('../services/plugin-parts');
       return setPluginManagedParts(projectPath, pluginId, update);
     },
@@ -417,6 +425,10 @@ export function registerAgentSettingsHandlers(): void {
     [stringArg(), stringArg({ maxLength: 128 })],
     async (_event, projectPath, pluginId) => {
       if (!isValidPluginId(pluginId)) throw new Error('Not a plugin id.');
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        return (await import('../services/annex-client')).remotePluginAgentConfig.readPluginManagedParts(remote.machine, remote.projectId, pluginId);
+      }
       const { readPluginManagedParts } = await import('../services/plugin-parts');
       return readPluginManagedParts(projectPath, pluginId);
     },
@@ -427,6 +439,11 @@ export function registerAgentSettingsHandlers(): void {
   ipcMain.handle(IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT, withValidatedArgs(
     [stringArg(), stringArg(), stringArg({ minLength: 0 })],
     async (_event, projectPath, skillName, content) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        if (!isProviderSkillName(skillName)) throw new Error('Invalid skill name');
+        return (await import('../services/annex-client')).remotePluginAgentConfig.writeSourceSkillContent(remote.machine, remote.projectId, skillName, content);
+      }
       await agentSettings.writeSourceSkillContent(projectPath, skillName, content);
     },
   ));
@@ -434,6 +451,11 @@ export function registerAgentSettingsHandlers(): void {
   ipcMain.handle(IPC.AGENT.DELETE_SOURCE_SKILL, withValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, skillName) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        if (!isProviderSkillName(skillName)) throw new Error('Invalid skill name');
+        return (await import('../services/annex-client')).remotePluginAgentConfig.deleteSourceSkill(remote.machine, remote.projectId, skillName);
+      }
       await agentSettings.deleteSourceSkill(projectPath, skillName);
     },
   ));
@@ -441,6 +463,11 @@ export function registerAgentSettingsHandlers(): void {
   ipcMain.handle(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT, withValidatedArgs(
     [stringArg(), stringArg(), stringArg({ minLength: 0 })],
     async (_event, projectPath, agentName, content) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        if (!isProviderSkillName(agentName)) throw new Error('Invalid template name');
+        return (await import('../services/annex-client')).remotePluginAgentConfig.writeSourceAgentTemplateContent(remote.machine, remote.projectId, agentName, content);
+      }
       await agentSettings.writeSourceAgentTemplateContent(projectPath, agentName, content);
     },
   ));
@@ -448,6 +475,11 @@ export function registerAgentSettingsHandlers(): void {
   ipcMain.handle(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE, withValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentName) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        if (!isProviderSkillName(agentName)) throw new Error('Invalid template name');
+        return (await import('../services/annex-client')).remotePluginAgentConfig.deleteSourceAgentTemplate(remote.machine, remote.projectId, agentName);
+      }
       await agentSettings.deleteSourceAgentTemplate(projectPath, agentName);
     },
   ));
