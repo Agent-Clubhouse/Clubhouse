@@ -1293,6 +1293,35 @@ describe('AgentTools', () => {
       });
     });
 
+    it('get_status surfaces bounded pending approvals, questions, and queued message counts for running chat agents (#4765)', async () => {
+      mockAgentRegistryGet.mockImplementation((id: string) => (id === 'orch-1' ? { runtime: 'chat', orchestrator: 'claude-code' } : undefined));
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockImplementation((id: string) => (id === 'orch-1' ? {
+        kind: 'chat',
+        getState: () => 'waiting_permission',
+        getPendingSnapshot: () => ({
+          pendingPermissionIds: ['p1'],
+          pendingQuestionIds: ['q1', 'q2'],
+          queuedMessages: [{ messageId: 'm1', source: 'user', queuedAt: 10, text: 'PRIVATE-MESSAGE-TEXT' }],
+          hasActiveTurn: true,
+        }),
+      } as unknown as AgentRuntime : undefined));
+      try {
+        const res = await callTool('dispatcher-1', agentToolName(toTarget, 'get_status'), {});
+        expect(res.isError).toBeFalsy();
+        const body = JSON.parse(res.content[0].text!);
+        expect(body).toMatchObject({
+          status: 'running',
+          turnState: 'waiting_permission',
+          pendingApprovalCount: 1,
+          pendingQuestionCount: 2,
+          queuedMessages: 1,
+        });
+        expect(res.content[0].text).not.toContain('PRIVATE-MESSAGE-TEXT');
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
     it('MCP05 threads only the main-owned recipient admission and throwing authorization callbacks', async () => {
       let allowed = true;
       const locate = vi.fn();

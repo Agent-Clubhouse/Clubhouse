@@ -3,7 +3,8 @@ import * as projectStore from './project-store';
  * hands-off and ask-before-start permit saving; ask-everything requires the
  * manual settings surface. This never starts an agent or grants helper control.
  */
-import { previewAgentProvider, changeAgentProvider } from './agent-provider-control';
+import { previewAgentProvider, changeAgentProvider, type ProviderMoveCommitOptions } from './agent-provider-control';
+import { chatTranscriptHead } from './agent-runtime/chat-transcript';
 import { agentRegistry } from './agent-registry';
 import { isDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { mcpCallAccess } from './clubhouse-mcp/mcp-call-gate';
@@ -21,7 +22,13 @@ import type { DurableAgentConfig } from '../../shared/types';
 import type { ProviderSelection } from '../../shared/mobile-control';
 
 const PROVIDER_CONTROL_FIELDS = ['provider', 'contractVersion', 'model', 'effort'] as const;
-const CHANGE_PROVIDER_CONTROL_FIELDS = [...PROVIDER_CONTROL_FIELDS, 'expectedState'] as const;
+const CHANGE_PROVIDER_CONTROL_FIELDS = [...PROVIDER_CONTROL_FIELDS, 'expectedState', 'reason', 'resetsAt', 'bootstrap'] as const;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isValidIsoTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64
+    && !hasAsciiControl(value) && ISO_TIMESTAMP_RE.test(value) && !Number.isNaN(Date.parse(value));
+}
 
 export function isValidDispatcherProviderArgs(change: boolean, args: Record<string, unknown>): boolean {
   const allowed: readonly string[] = change ? CHANGE_PROVIDER_CONTROL_FIELDS : PROVIDER_CONTROL_FIELDS;
@@ -33,6 +40,11 @@ export function isValidDispatcherProviderArgs(change: boolean, args: Record<stri
     && (typeof args.model !== 'string' || !args.model || args.model.length > 256 || args.model === 'default' || hasAsciiControl(args.model))) return false;
   if (args.effort !== undefined && args.effort !== null
     && (typeof args.effort !== 'string' || !args.effort || args.effort.length > 64 || hasAsciiControl(args.effort))) return false;
+  if (change) {
+    if (args.reason !== undefined && (typeof args.reason !== 'string' || !args.reason || args.reason.length > 128 || hasAsciiControl(args.reason))) return false;
+    if (args.resetsAt !== undefined && !isValidIsoTimestamp(args.resetsAt)) return false;
+    if (args.bootstrap !== undefined && typeof args.bootstrap !== 'boolean') return false;
+  }
   return true;
 }
 
@@ -104,16 +116,39 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
         },
       }),
     };
+    let moveOptions: ProviderMoveCommitOptions | undefined;
+    if (change) {
+      let transcriptSessionId: string | undefined;
+      try { transcriptSessionId = (await chatTranscriptHead(targetId)).sessionId ?? undefined; }
+      catch { /* telemetry-exempt: missing transcript index does not block provider change. */ }
+      moveOptions = {
+        ...(typeof args.reason === 'string' && { reason: args.reason }),
+        ...(typeof args.resetsAt === 'string' && { resetsAt: args.resetsAt }),
+        bootstrap: args.bootstrap !== false,
+        ...(transcriptSessionId && { transcriptSessionId }),
+      };
+    }
     const result = change
-      ? await changeAgentProvider(projectPath, targetId, args.provider as string, args.expectedState as string, actor, selection)
+      ? await changeAgentProvider(projectPath, targetId, args.provider as string, args.expectedState as string, actor, selection, moveOptions)
       : await previewAgentProvider(projectPath, targetId, args.provider as string, actor, undefined, selection);
     const requested: Record<string, AuditValue> = {
       provider: auditString(args.provider),
       ...(selection && { contractVersion: 2 }),
       ...(args.model !== undefined && { model: args.model === null ? null : auditString(args.model) }),
       ...(args.effort !== undefined && { effort: args.effort === null ? null : auditString(args.effort) }),
+      ...(typeof args.reason === 'string' && { reason: auditString(args.reason) }),
+      ...(typeof args.resetsAt === 'string' && { resetsAt: auditString(args.resetsAt) }),
+      ...(typeof args.bootstrap === 'boolean' && { bootstrap: args.bootstrap }),
     };
-    const audited = recordDispatcherControl({ tool: suffix, actorId: callerId, targets: [targetId], requested, outcome: 'ok' });
+    const move = 'providerMove' in result && result.providerMove ? result.providerMove : undefined;
+    const audited = recordDispatcherControl({
+      tool: suffix,
+      actorId: callerId,
+      targets: [targetId],
+      requested,
+      ...(change && move && { before: { provider: move.previousProvider }, after: { provider: move.targetProvider } }),
+      outcome: 'ok',
+    });
     if (change) {
       const project = (await projectStore.list()).find((p) => p.path === projectPath);
       if (project) broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, project.id);
@@ -121,7 +156,18 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
     return { ...result, ...(!audited && { audit_warning: 'Local telemetry recording is off, so this is not in the audit record.' }) };
   } catch (err) {
     const code = err instanceof MobileControlError ? err.code : 'provider_control_failed';
-    recordDispatcherControl({ tool: suffix, actorId: callerId, targets: [auditString(targetId)], outcome: 'refused', code });
+    const refusedRequested: Record<string, AuditValue> = {
+      ...(typeof args.provider === 'string' && { provider: auditString(args.provider) }),
+      ...(typeof args.reason === 'string' && { reason: auditString(args.reason) }),
+    };
+    recordDispatcherControl({
+      tool: suffix,
+      actorId: callerId,
+      targets: [auditString(targetId)],
+      ...(Object.keys(refusedRequested).length > 0 && { requested: refusedRequested }),
+      outcome: 'refused',
+      code,
+    });
     throw err;
   }
 }

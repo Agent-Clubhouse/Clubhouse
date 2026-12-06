@@ -3080,3 +3080,86 @@ describe('Codex permission scope through the shared desktop/Annex event contract
     }
   });
 });
+
+describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
+  it('reports unsettled permissions, questions, and queued messages without mutating queue state', async () => {
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      await flush();
+      await runtime.sendMessage('Queued follow-up task', { source: 'user', delivery: 'queued' });
+      driver.last.emit({
+        type: 'permission_request',
+        turnId: 't1',
+        data: { requestId: 'perm-4765', title: 'Run tests', options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }] },
+      });
+      driver.last.emit({
+        type: 'question',
+        turnId: 't1',
+        data: { requestId: 'q-4765', questions: [{ id: 'q1', prompt: 'Pick one', allowFreeText: false, options: [{ id: 'a', label: 'A' }] }] },
+      });
+      await flush();
+
+      const snap = runtime.getPendingSnapshot();
+      expect(snap.hasActiveTurn).toBe(true);
+      expect(snap.pendingPermissionIds).toEqual(['perm-4765']);
+      expect(snap.pendingQuestionIds).toEqual(['q-4765']);
+      expect(snap.queuedMessages).toHaveLength(1);
+      expect(snap.queuedMessages[0]).toMatchObject({ source: 'user', text: 'Queued follow-up task' });
+      expect(runtime.getQueueState().queuedMessageIds).toHaveLength(1);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('QA4836 snapshots every accepted queued message within the 32 KiB byte budget (M2)', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+    await flush();
+    try {
+      for (let i = 0; i < 21; i++) {
+        await runtime.sendMessage(`pending-${i}`, { source: 'user', delivery: 'queued' });
+      }
+      expect(runtime.getQueueState().queuedMessageIds).toHaveLength(21);
+      const snap = runtime.getPendingSnapshot();
+      expect(snap.queuedMessages).toHaveLength(21);
+      expect(snap.queuedMessages[0].text).toBe('pending-0');
+      expect(snap.queuedMessages[20].text).toBe('pending-20');
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('QA4836 freezes queue mutations across stop preservation and restores live queue on release (M1)', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+    await flush();
+    try {
+      await runtime.sendMessage('queued-before-freeze', { source: 'user', delivery: 'queued' });
+      const freeze = runtime.freezeQueueForStop();
+      expect(freeze.snapshot().queuedMessages.map((m) => m.text)).toEqual(['queued-before-freeze']);
+
+      // Concurrent enqueue is refused while frozen.
+      await expect(runtime.sendMessage('late-while-frozen', { source: 'user', delivery: 'queued' })).rejects.toThrow(/frozen|stopping/i);
+
+      // Turn ending while frozen must not drain the queued item out from under preservation.
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(0);
+      expect(freeze.snapshot().queuedMessages.map((m) => m.text)).toEqual(['queued-before-freeze']);
+
+      // Releasing without discard restores the live queue and drains it now that the runtime is idle.
+      freeze.release(false);
+      await flush();
+      expect(driver.last.sent).toHaveLength(1);
+    } finally {
+      await runtime.stop();
+    }
+  });
+});

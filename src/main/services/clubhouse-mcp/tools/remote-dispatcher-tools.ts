@@ -54,13 +54,18 @@ export function registerRemoteDispatcherTools(): void {
   for (const change of [false, true]) {
     registerGlobalTool(change ? 'change_remote_agent_provider' : 'preview_remote_agent_provider', {
       description: change
-        ? 'Save the previewed CLI (and optional v2 model/effort) for a sleeping connected agent on another computer. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called change_provider itself. Requires expectedState from preview_remote_agent_provider with the same options. Never stops or wakes the agent.'
+        ? 'Save the previewed CLI (and optional v2 model/effort) for a sleeping connected agent on another computer. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called change_provider itself. Requires expectedState from preview_remote_agent_provider with the same options. Optionally records move provenance (reason, resetsAt) and queues a deterministic transcript bootstrap on the remote agent\'s next wake. Never stops or wakes the agent.'
         : 'Preview a CLI change for a connected agent on another computer. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called preview_provider itself, and returns an expectedState token for change_remote_agent_provider. Pass contractVersion: 2 (or optional target model/effort) for v2 managed instruction preparation and model/effort selection. Sleep the agent first.',
       inputSchema: { type: 'object', properties: {
         machine: { type: 'string', description: 'The computer, from list_other_dispatchers.' },
         agent: { type: 'string', description: 'The agent\'s id or name on that computer.' },
         provider: { type: 'string' },
-        ...(change && { expectedState: { type: 'string', description: 'From preview_remote_agent_provider for the same agent, provider and options.' } }),
+        ...(change && {
+          expectedState: { type: 'string', description: 'From preview_remote_agent_provider for the same agent, provider and options.' },
+          reason: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional short reason for the move (for example quota_exhausted, manual, move_back).' },
+          resetsAt: { type: 'string', format: 'date-time', maxLength: 64, description: 'Optional ISO-8601 timestamp when the previous provider quota resets, enabling optional move-back.' },
+          bootstrap: { type: 'boolean', description: 'Whether to deliver a bounded, deterministic transcript bootstrap on the next wake under the new provider. Defaults to true on cross-provider moves.' },
+        }),
         contractVersion: { type: 'number', minimum: 2, maximum: 2, description: 'Pass 2 to opt into v2 provider control (managed instruction preparation on macOS/Linux and v2 receipt). Automatically enabled when model or effort is provided.' },
         model: { anyOf: [{ type: 'string', minLength: 1, maxLength: 256 }, { type: 'null' }], description: 'Optional target model id from list_models (not "default"), or null for provider default. Enables v2 provider control.' },
         effort: { anyOf: [{ type: 'string', minLength: 1, maxLength: 64 }, { type: 'null' }], description: 'Optional target reasoning effort from list_models, or null for provider default. Enables v2 provider control.' },

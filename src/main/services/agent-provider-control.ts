@@ -17,12 +17,19 @@ import { accessLevelsFor } from '../../shared/agent-access';
 import { MobileControlError } from './mobile-control';
 import { isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { modelsChosenByHand } from './dispatcher/dispatcher-models';
-import type { DurableAgentConfig, DurableConfigUpdates } from '../../shared/types';
+import type { DurableAgentConfig, DurableConfigUpdates, ProviderMoveProvenance } from '../../shared/types';
 import type { ProviderControlReceipt, ProviderNextWake, ProviderSelection } from '../../shared/mobile-control';
 import { isDeepStrictEqual } from 'node:util';
 import { previewManagedProviderTransition, prepareManagedProviderTransition, managedProviderMarker, managedProviderCommitFence, providerSettingsCommitFence, type ManagedProviderPlan } from './managed-provider-transition';
 import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from './provider-selection-catalog';
 import { stringifyWithExactIntegers } from '../util/exact-json';
+
+export interface ProviderMoveCommitOptions {
+  reason?: string;
+  resetsAt?: string;
+  bootstrap?: boolean;
+  transcriptSessionId?: string;
+}
 
 export interface ProviderControlActor {
   key: string;
@@ -186,6 +193,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
       configuredFingerprint: hash(config),
       runtime: mode,
       delivery: config.managed ? { nativeInstructions: 'prepared_on_apply', skills: 'none_supported', mcp: 'launch_flags', nextWake: blocked ? 'blocked' : 'revalidation_required', loaded: false } : null }),
+    ...(config.providerMove && { providerMove: config.providerMove }),
   };
 }
 
@@ -195,7 +203,7 @@ export async function persistGuidedSessionCapture(projectPath: string, agentId: 
   if (hasSessionCaptureFailure(agentId)) return fail('session_capture_failed');
 }
 
-export async function changeAgentProvider(projectPath: string, agentId: string, provider: string, expectedState: string, actor: ProviderControlActor, selection: ProviderSelection = {}) {
+export async function changeAgentProvider(projectPath: string, agentId: string, provider: string, expectedState: string, actor: ProviderControlActor, selection: ProviderSelection = {}, moveOptions?: ProviderMoveCommitOptions) {
   const intent = selectionIntent(selection);
   await actor.assertAuthorized();
   const readCurrent = () => getDurableConfig(projectPath, agentId, intent ? { forLaunch: true } : undefined);
@@ -225,10 +233,23 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
     let mutationAdmitted = false;
     const commitReceipt: { received: boolean; saved: Readonly<DurableAgentConfig> | null } = { received: false, saved: null };
     let postCommitIssue = false;
+    const provenance: ProviderMoveProvenance | undefined = moveOptions && provider !== preview.savedProvider ? {
+      previousProvider: preview.savedProvider,
+      targetProvider: provider,
+      reason: moveOptions.reason ?? 'dispatcher_move',
+      movedAt: new Date().toISOString(),
+      ...(moveOptions.resetsAt && { resetsAt: moveOptions.resetsAt }),
+      ...(existing?.model && existing.model !== 'default' && { previousModel: existing.model }),
+      ...(existing?.effort && { previousEffort: existing.effort }),
+      ...(moveOptions.transcriptSessionId && { transcriptSessionId: moveOptions.transcriptSessionId }),
+      ...(moveOptions.bootstrap !== false && { bootstrapPending: true }),
+    } : undefined;
+    if (reviewed && provenance) reviewed.providerMove = structuredClone(provenance);
     try {
       const updates: DurableConfigUpdates = { orchestrator: provider,
         ...(intent && selection.model !== undefined && { model: selection.model.kind === 'selected' ? selection.model.id : 'default' }),
         ...(intent && selection.effort !== undefined && { effort: selection.effort }),
+        ...(provenance && { providerMove: provenance }),
       };
       let assertFilesCurrent: ((agent: DurableAgentConfig) => void) | undefined;
       let target = await resolveOrchestrator(projectPath, provider);
@@ -316,6 +337,7 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
       }
       if (!isDeepStrictEqual(saved.sessionHistory ?? [], reviewed.sessionHistory ?? [])) conflicts.push('history');
       if (!isDeepStrictEqual(saved.providerTransition ?? null, reviewed.providerTransition ?? null)) conflicts.push('managedTransition');
+      if (provenance && !isDeepStrictEqual(saved.providerMove ?? null, reviewed.providerMove ?? null)) conflicts.push('providerMove');
     }
     if (conflicts.length) throw new MobileControlError('apply_committed_state_conflict', 409, 'failed',
       'Configuration was durably written, but the acknowledged state differs from the reviewed request. Read and review the saved target before continuing.',
@@ -339,6 +361,7 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
     }
     return { ...preview, expectedState: undefined as string | undefined, savedProvider: provider, activeProvider: null as string | null,
       status: 'changed' as const, nextStart: preview.savedProvider === provider ? preview.nextStart : 'new_session', state: 'sleeping',
+      ...(provenance && { providerMove: provenance }),
       ...(preview.contract && saved && { contract: { ...preview.contract, saved: providerNextWake(saved, provider),
         result: { status: 'changed' as const, persisted: true, started: false as const } }, nextWake }) };
   });

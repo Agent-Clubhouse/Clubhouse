@@ -135,6 +135,18 @@ async function describeAgent(
     branch,
     helpers: { count: helperRows.length, helpers: helperRows },
     card,
+    ...(agent.providerMove && {
+      provider_move: {
+        previous_provider: agent.providerMove.previousProvider,
+        target_provider: agent.providerMove.targetProvider,
+        reason: agent.providerMove.reason,
+        moved_at: agent.providerMove.movedAt,
+        ...(agent.providerMove.resetsAt && { resets_at: agent.providerMove.resetsAt }),
+        ...(agent.providerMove.previousModel && { previous_model: agent.providerMove.previousModel }),
+        ...(agent.providerMove.previousEffort && { previous_effort: agent.providerMove.previousEffort }),
+        bootstrap_pending: agent.providerMove.bootstrapPending === true,
+      },
+    }),
   };
 }
 

@@ -192,6 +192,29 @@ export interface ChatPendingWorkDiagnostic {
   driverId: string;
 }
 
+/** A bounded, undispatched message captured from a chat runtime queue before sleep (#4765). */
+export interface PreservedQueuedMessage {
+  messageId: string;
+  source: MessageSource;
+  queuedAt: number;
+  text: string;
+}
+
+/** Read-only snapshot of unsettled approvals, questions, and queued messages in a live runtime (#4765). */
+export interface RuntimePendingSnapshot {
+  pendingPermissionIds: string[];
+  pendingQuestionIds: string[];
+  queuedMessages: PreservedQueuedMessage[];
+  hasActiveTurn: boolean;
+}
+
+/** Freeze handle that serializes client-queue mutations across stop preservation (#4765). */
+export interface QueueStopFreezeHandle {
+  snapshot(): RuntimePendingSnapshot;
+  /** Release the freeze. When `discard` is false, restores live queue draining if still running. */
+  release(discard?: boolean): void;
+}
+
 export interface AgentRuntime {
   readonly kind: AgentRuntimeKind;
   readonly agentId: string;
@@ -217,6 +240,10 @@ export interface AgentRuntime {
   hasPendingWork?(options?: { heldQueue?: boolean }): boolean;
   /** Bounded pending-work counters for update-gate diagnostics; no agent ids or text (#4727). */
   getPendingWorkDiagnostic?(): ChatPendingWorkDiagnostic;
+  /** Read-only snapshot of pending approvals, questions, and queued messages for safe sleep/move (#4765). */
+  getPendingSnapshot?(): RuntimePendingSnapshot;
+  /** Freeze client-queue enqueues and drains across stop preservation so queued work is neither lost nor double-replayed (#4765). */
+  freezeQueueForStop?(): QueueStopFreezeHandle;
   /** Whether this runtime has accepted input or started a turn since launch, including direct MCP/Annex input. */
   hasReceivedInput?(): boolean;
   /** Clubhouse chat session identity, used to reject stale remote commands. */

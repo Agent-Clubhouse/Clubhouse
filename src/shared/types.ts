@@ -307,6 +307,20 @@ export interface ManagedProviderTransition {
   composition: string;
   nativeFingerprint: string;
 }
+
+/** Provenance recorded for a Dispatcher-driven provider move (#4765).
+ * Operational continuity and move-back metadata only; never a grant or user preference. */
+export interface ProviderMoveProvenance {
+  previousProvider: OrchestratorId;
+  targetProvider: OrchestratorId;
+  reason: string;
+  movedAt: string;
+  resetsAt?: string;
+  previousModel?: string;
+  previousEffort?: string;
+  transcriptSessionId?: string;
+  bootstrapPending?: boolean;
+}
 export interface DurableAgentConfig extends ExecutionPolicy {
   id: string;
   /** Recovery association, not authority: retained after an imported builder finishes. */
@@ -341,6 +355,7 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   /** The CLI (provider) this agent runs on; saved name kept, see #3919. */
   orchestrator?: OrchestratorId;
   providerTransition?: ManagedProviderTransition;
+  providerMove?: ProviderMoveProvenance;
   freeAgentMode?: boolean;
   /** Access (#2761): the level its CLI starts at. `freeAgentMode` is still written beside it, derived, for older phones and a rollback. */
   access?: import('./agent-access').AccessLevel;
@@ -809,6 +824,8 @@ export interface WrapperCatalogSnapshot {
 export interface DurableConfigUpdates {
   /** Main-only; rejected without the guided beforeCommit callback. */
   providerTransition?: ManagedProviderTransition;
+  /** Operational provenance for a Dispatcher-driven provider move (#4765); null clears it. */
+  providerMove?: ProviderMoveProvenance | null;
   /** Explicit Codex launch overrides; null returns this axis to its existing level default. */
   sandbox?: import('./execution-policy').AgentSandbox | null;
   approvalPolicy?: import('./execution-policy').AgentApprovalPolicy | null;

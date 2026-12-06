@@ -42,7 +42,10 @@ import {
   type ChatQuestionAnswers,
   type ChatSessionState,
   type PermissionResponseExtras,
+  type PreservedQueuedMessage,
+  type QueueStopFreezeHandle,
   type RuntimeExitInfo,
+  type RuntimePendingSnapshot,
   type ContentBlock,
   type MessageDelivery,
   type MessageSource,
@@ -203,6 +206,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private seq: number;
   private state: ChatSessionState = 'starting';
   private receivedInput = false;
+  /** Non-zero while stop preservation holds a freeze over client-queue mutations (#4765). */
+  private queueFreezeCount = 0;
   private turnId: string | undefined;
   /** When the running turn started, for status timestamps (Annex). */
   private turnStartedAt: number | null = null;
@@ -799,6 +804,57 @@ export class ChatAgentRuntime implements AgentRuntime {
     };
   }
 
+  getPendingSnapshot(): RuntimePendingSnapshot {
+    const MAX_SNAPSHOT_BYTES = 32 * 1024;
+    const items = this.pendingDispatch ? [this.pendingDispatch, ...this.queued] : this.queued;
+    const queuedMessages: PreservedQueuedMessage[] = items.map((item) => ({
+      messageId: item.messageId,
+      source: item.source,
+      queuedAt: item.queuedAt,
+      text: item.parts
+        .flatMap((blocks) => blocks.map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? `[file: ${b.name || b.path}]` : '')))
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 1000),
+    }));
+    // Apply the 32 KiB oldest-first byte budget instead of an arbitrary count cap (#4765).
+    while (queuedMessages.length > 0
+      && Buffer.byteLength(JSON.stringify({ version: 1, messages: queuedMessages }), 'utf8') > MAX_SNAPSHOT_BYTES) {
+      queuedMessages.shift();
+    }
+    const pendingPermissionIds = [...this.permissions.values()]
+      .filter((p) => !p.settled)
+      .map((p) => p.chatRequestId);
+    return {
+      pendingPermissionIds,
+      pendingQuestionIds: [...this.questions],
+      queuedMessages,
+      hasActiveTurn: this.turnId !== undefined || this.draining || this.pendingTurns.size > 0,
+    };
+  }
+
+  freezeQueueForStop(): QueueStopFreezeHandle {
+    this.queueFreezeCount++;
+    this.armQueueExpiry();
+    let released = false;
+    return {
+      snapshot: () => this.getPendingSnapshot(),
+      release: (discard = false) => {
+        if (released) return;
+        released = true;
+        this.queueFreezeCount = Math.max(0, this.queueFreezeCount - 1);
+        if (this.queueFreezeCount > 0 || discard || this.ended || !this.session || this.stopRequested) return;
+        this.armQueueExpiry();
+        if (this.state === 'idle' && !this.turnId && !this.draining && this.pendingTurns.size === 0 && this.queued.length > 0) {
+          void this.drainQueue().catch(() => {
+            // telemetry-exempt: locally records a failed wake; no payload or provider error text.
+            appLog('core:chat', 'warn', 'Could not resume chat queue after releasing stop freeze', { meta: { agentId: this.agentId } });
+          });
+        }
+      },
+    };
+  }
+
   hasReceivedInput(): boolean {
     return this.receivedInput;
   }
@@ -856,7 +912,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     // A turn can finish before its submission RPC settles. Input held during
     // that remaining operation then has no future turn-end to wake the queue.
     if (!session.sendWithReceipt || this.session !== session || this.state !== 'idle'
-      || this.turnId || this.draining || this.pendingTurns.size || !this.queued.length) return;
+      || this.turnId || this.draining || this.pendingTurns.size || !this.queued.length || this.queueFreezeCount > 0) return;
     void this.drainQueue().catch(() => {
       // telemetry-exempt: locally records a failed wake; no payload or provider error text.
       appLog('core:chat', 'warn', 'Could not resume chat queue after a native receipt', { meta: { agentId: this.agentId } });
@@ -864,6 +920,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async deliverMessage(content: string | ContentBlock[], opts: RuntimeSendOptions): Promise<RuntimeSendResult> {
+    if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
     opts.beforeInput?.();
     const session = this.requireSession();
     const owner = this.submissionOwner;
@@ -998,6 +1055,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async dropQueued(wanted: (item: QueuedMessage) => boolean, reason: QueueDropReason, includePending = false): Promise<string[]> {
+    if (this.queueFreezeCount > 0) return [];
     const removed: string[] = [];
     const dropped: QueuedMessage[] = [];
     if (includePending && this.pendingDispatch && wanted(this.pendingDispatch)) {
@@ -1037,7 +1095,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.queueExpiryTimer = undefined;
     const items = this.pendingDispatch ? [this.pendingDispatch, ...this.queued] : this.queued;
     const due = items.reduce((earliest, item) => Math.min(earliest, item.expiresAt ?? Infinity), Infinity);
-    if (!Number.isFinite(due) || this.ended) return;
+    if (!Number.isFinite(due) || this.ended || this.queueFreezeCount > 0) return;
     this.queueExpiryTimer = setTimeout(() => {
       this.queueExpiryTimer = undefined;
       void this.dropQueued((item) => item.expiresAt !== undefined && item.expiresAt <= this.now(), 'expired', true).catch((err) => {
@@ -1169,13 +1227,13 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     // A transport that is ending (a driver closing its turn on exit) takes nothing more;
     // the session's end drops what is still held, never sent.
-    if (!this.session || this.session.isClosed?.()) return;
+    if (!this.session || this.session.isClosed?.() || this.queueFreezeCount > 0) return;
     await runAgentWork(this.agentId, () => this.deliverQueuedMessage());
   }
 
   private async deliverQueuedMessage(): Promise<void> {
     const session = this.session;
-    if (!session) return;
+    if (!session || this.queueFreezeCount > 0) return;
     const owner = this.submissionOwner;
     const next = this.queued.shift();
     if (!next) return;
@@ -1193,6 +1251,13 @@ export class ChatAgentRuntime implements AgentRuntime {
       await this.runBeforePrompt();
       if (this.session !== session) {
         if (this.pendingDispatch === next) this.logQueueChange('dropped', next, this.stopRequested ? 'session_close' : 'replace');
+        return;
+      }
+      if (this.queueFreezeCount > 0) {
+        if (this.pendingDispatch === next) {
+          this.queued.unshift(next);
+          this.pendingDispatch = undefined;
+        }
         return;
       }
       if (this.pendingDispatch !== next || (next.expiresAt !== undefined && next.expiresAt <= this.now())) {

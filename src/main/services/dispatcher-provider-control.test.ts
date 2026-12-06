@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const w = vi.hoisted(() => ({ enabled: true, access: 'open', version: 1, removed: false, disabled: [] as string[], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, census: vi.fn(), afterCensus: undefined as undefined | (() => void), lastSelection: undefined as unknown, lastActor: undefined as any }));
+const w = vi.hoisted(() => ({ enabled: true, access: 'open', version: 1, removed: false, disabled: [] as string[], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, census: vi.fn(), afterCensus: undefined as undefined | (() => void), lastSelection: undefined as unknown, lastActor: undefined as any, lastMoveOptions: undefined as unknown }));
 vi.mock('./agent-provider-control', () => ({
   previewAgentProvider: async (_p: string, _t: string, _v: string, actor: any, _g?: number, selection?: unknown) => { w.lastActor = actor; w.lastSelection = selection; await actor.assertAuthorized(); return { canSave: true }; },
-  changeAgentProvider: async (_p: string, _t: string, _v: string, _s: string, actor: any, selection?: unknown) => { w.lastActor = actor; w.lastSelection = selection; if (w.revoke) w.control = 'ask-everything'; if (w.revokeBinding) w.disabled = ['read_output']; await actor.assertAuthorized(); actor.assertCommitAuthorized?.(); w.commits++; return { status: 'changed' }; },
+  changeAgentProvider: async (_p: string, _t: string, _v: string, _s: string, actor: any, selection?: unknown, moveOptions?: unknown) => { w.lastActor = actor; w.lastSelection = selection; w.lastMoveOptions = moveOptions; if (w.revoke) w.control = 'ask-everything'; if (w.revokeBinding) w.disabled = ['read_output']; await actor.assertAuthorized(); actor.assertCommitAuthorized?.(); w.commits++; return { status: 'changed', savedProvider: _v }; },
 }));
+vi.mock('./agent-runtime/chat-transcript', () => ({ chatTranscriptHead: async () => ({ sessionId: 'sess-prev', lastSeq: 4 }) }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => ({ projectPath: '/dispatcher' }) } }));
 vi.mock('./clubhouse-mcp/dispatcher-gate', () => ({ isDispatcherAgent: () => w.enabled }));
 vi.mock('./clubhouse-mcp/mcp-call-gate', () => ({ mcpCallAccess: () => w.access }));
@@ -20,7 +21,7 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, bro
 import { dispatcherProviderControl } from './dispatcher-provider-control';
 const run = () => dispatcherProviderControl('dispatcher', 'target', true, { provider: 'codex-cli', expectedState: 'token' });
 beforeEach(() => {
-  Object.assign(w, { enabled: true, access: 'open', version: 1, removed: false, disabled: [], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, afterCensus: undefined, lastSelection: undefined, lastActor: undefined });
+  Object.assign(w, { enabled: true, access: 'open', version: 1, removed: false, disabled: [], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, afterCensus: undefined, lastSelection: undefined, lastActor: undefined, lastMoveOptions: undefined });
   w.census.mockReset().mockImplementation(async () => {
     await Promise.resolve(); w.afterCensus?.();
     return { registered: new Set(['/project']), unreadable: new Set(), agents: new Map([['target', { projectPath: '/project', agent: { id: 'target' }, policy: { control: w.control, orchestrate: w.orchestrate, connectToDispatcher: w.connected } }]]) };
@@ -70,8 +71,51 @@ it.each([
   { provider: 'codex-cli', effort: 'high\x00' },
   { provider: 'codex-cli', effort: true },
   { provider: 'bad\nprovider' },
+  { provider: 'codex-cli', reason: 'quota_exhausted' },
+  { provider: 'codex-cli', resetsAt: '2026-12-06T05:00:00Z' },
+  { provider: 'codex-cli', bootstrap: true },
 ])('refuses invalid v2/selection arguments %j', async (args) => {
   await expect(dispatcherProviderControl('dispatcher', 'target', false, args)).rejects.toMatchObject({ code: 'invalid_args' });
+  expect(w.commits).toBe(0);
+});
+it('forwards move provenance (reason, resetsAt, bootstrap, transcriptSessionId) on change and audits without secrets (#4765)', async () => {
+  const telemetry = await import('../telemetry/dispatcher-telemetry');
+  vi.mocked(telemetry.recordDispatcherControl).mockClear();
+  await dispatcherProviderControl('dispatcher', 'target', true, {
+    provider: 'codex-cli',
+    expectedState: 'tok',
+    reason: 'quota_exhausted',
+    resetsAt: '2026-12-06T05:00:00Z',
+    bootstrap: true,
+  });
+  expect(w.lastMoveOptions).toEqual({
+    reason: 'quota_exhausted',
+    resetsAt: '2026-12-06T05:00:00Z',
+    bootstrap: true,
+    transcriptSessionId: 'sess-prev',
+  });
+  expect(telemetry.recordDispatcherControl).toHaveBeenCalledWith(expect.objectContaining({
+    tool: 'change_provider',
+    actorId: 'dispatcher',
+    targets: ['target'],
+    outcome: 'ok',
+    requested: expect.objectContaining({
+      provider: 'codex-cli',
+      reason: 'quota_exhausted',
+      resetsAt: '2026-12-06T05:00:00Z',
+      bootstrap: true,
+    }),
+  }));
+});
+it.each([
+  { provider: 'codex-cli', expectedState: 'tok', reason: '' },
+  { provider: 'codex-cli', expectedState: 'tok', reason: 'a'.repeat(129) },
+  { provider: 'codex-cli', expectedState: 'tok', reason: 'bad\nreason' },
+  { provider: 'codex-cli', expectedState: 'tok', resetsAt: 'not-a-timestamp' },
+  { provider: 'codex-cli', expectedState: 'tok', resetsAt: '2026-12-06' },
+  { provider: 'codex-cli', expectedState: 'tok', bootstrap: 'yes' },
+])('refuses invalid change provenance arguments %j', async (args) => {
+  await expect(dispatcherProviderControl('dispatcher', 'target', true, args)).rejects.toMatchObject({ code: 'invalid_args' });
   expect(w.commits).toBe(0);
 });
 
