@@ -768,6 +768,25 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  // Remote Annex settings and network-member parity (#4676)
+  ipcMain.handle(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, withValidatedArgs(
+    [stringArg()],
+    (_event, satelliteId) => annexClient.requestAnnexSettings(satelliteId),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS, withValidatedArgs(
+    [stringArg()],
+    (_event, satelliteId) => annexClient.requestAnnexNetworkMembers(satelliteId),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 256 }), stringArg({ maxLength: 200 })],
+    async (event, satelliteId, fingerprint, name) => {
+      assertParityHumanWindow(event, 'annex_parity_human_window_required');
+      return annexClient.requestRenameAnnexDevice(satelliteId, fingerprint, name);
+    },
+  ));
+
   // Proxy IPC: reorder durable agents on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],
