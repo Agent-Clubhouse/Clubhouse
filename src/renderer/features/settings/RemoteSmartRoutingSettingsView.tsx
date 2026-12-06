@@ -63,7 +63,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
     setRoutingChanges({ auto: false, copilotAuto: false });
   };
 
-  const load = async () => {
+  const load = async (refresh = false) => {
     const attempt = ++attemptRef.current;
     const owner = ownerRef.current.token;
     setRulesRead({ owner, loading: true });
@@ -71,7 +71,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
     setReadError(null);
     const observation = quota.begin();
     try {
-      const value = await remoteRead(satelliteId, 'helper-routing');
+      const value = await remoteRead(satelliteId, 'helper-routing', undefined, refresh ? { refresh: true } : undefined);
       observation.accept(value);
       if (attempt !== attemptRef.current) return;
       if (!validRouting(value)) {
@@ -160,7 +160,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
     <SettingsPage
       title="Smart routing"
       description="How Clubhouse picks a CLI and a model when an agent asks it to, by difficulty or with Auto."
-      actions={<Button kind="ghost" disabled={locked} onClick={() => void load()}>Refresh host settings</Button>}
+      actions={<Button kind="ghost" disabled={locked} onClick={() => void load(true)}>Refresh host settings</Button>}
       testId="remote-smart-selection-settings"
     >
       {!connected && <p role="status" className={`${settingsHelp} mt-3`}>Reconnect to {hostName} to change its Smart routing settings.</p>}

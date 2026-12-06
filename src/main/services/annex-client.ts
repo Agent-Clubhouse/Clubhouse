@@ -59,6 +59,32 @@ import {
   isValidParitySessionId,
 } from '../../shared/remote-agent-parity';
 import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoveDisposedManyResult } from '../../shared/types';
+import {
+  APP_EXPERIMENTAL_SETTINGS_PATH,
+  APP_HEADLESS_SETTINGS_PATH,
+  APP_LOGGING_NAMESPACES_PATH,
+  APP_LOGGING_SETTINGS_PATH,
+  APP_ORCHESTRATION_SETTINGS_PATH,
+  APP_ORCHESTRATORS_PATH,
+  APP_SESSION_SETTINGS_PATH,
+  APP_SOUND_PACKS_PATH,
+  APP_THEME_PATH,
+  APP_UPDATE_STATUS_PATH,
+  appUsageSummaryPath,
+  isValidAppParityRevision,
+  type RemoteExperimentalSettingsResponse,
+  type RemoteHeadlessSettingsResponse,
+  type RemoteLoggingNamespacesResponse,
+  type RemoteLoggingSettingsPatch,
+  type RemoteLoggingSettingsResponse,
+  type RemoteOrchestrationSettingsResponse,
+  type RemoteOrchestratorSettingsResponse,
+  type RemoteSessionSettingsResponse,
+  type RemoteSoundPacksResponse,
+  type RemoteThemeResponse,
+  type RemoteUpdateStatusResponse,
+} from '../../shared/remote-app-parity';
+import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
 import { readRemoteDurableConfig, updateRemoteDurableConfig } from './annex-durable-config-client';
@@ -4111,13 +4137,13 @@ function isDispatcherOffRead(body: unknown): body is { error: 'dispatcher_off'; 
 }
 
 /** Fixed existing phone reads needed for controller editing, never an arbitrary URL proxy. */
-export async function requestMobileRead(fingerprint: string, resource: string, id?: string): Promise<unknown> {
+export async function requestMobileRead(fingerprint: string, resource: string, id?: string, options?: { refresh?: boolean }): Promise<unknown> {
   let url: string;
   switch (resource) {
     case 'agent-settings': if (!id) throw new Error('Agent required'); url = `/api/v1/mobile/agents/${encodeURIComponent(id)}/settings`; break;
     case 'create-options': if (!id) throw new Error('Project required'); url = `/api/v1/mobile/projects/${encodeURIComponent(id)}/create-options`; break;
     case 'dispatcher-settings': url = '/api/v1/mobile/dispatcher/settings'; break;
-    case 'helper-routing': url = '/api/v1/mobile/helper-routing'; break;
+    case 'helper-routing': url = options?.refresh === true ? '/api/v1/mobile/helper-routing?refresh=true' : '/api/v1/mobile/helper-routing'; break;
     default: throw new Error('Unsupported remote read');
   }
   const sat = satelliteFor(fingerprint);
@@ -4621,6 +4647,70 @@ export async function requestRestoreFromBackup(
     restoredCount: number;
     agents: DurableAgentConfig[];
   };
+}
+
+// Remote app settings and logging parity (#4140, #4674)
+
+export async function requestAppLoggingSettings(fingerprint: string): Promise<RemoteLoggingSettingsResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_LOGGING_SETTINGS_PATH) as RemoteLoggingSettingsResponse;
+}
+
+export async function requestSaveAppLoggingSettings(
+  fingerprint: string,
+  patch: RemoteLoggingSettingsPatch,
+): Promise<RemoteLoggingSettingsResponse> {
+  if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
+  return await satelliteHttpsRequest(
+    fingerprint,
+    'PATCH',
+    APP_LOGGING_SETTINGS_PATH,
+    patch as unknown as Record<string, unknown>,
+  ) as RemoteLoggingSettingsResponse;
+}
+
+export async function requestAppLoggingNamespaces(fingerprint: string): Promise<RemoteLoggingNamespacesResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_LOGGING_NAMESPACES_PATH) as RemoteLoggingNamespacesResponse;
+}
+
+export async function requestAppTheme(fingerprint: string): Promise<RemoteThemeResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_THEME_PATH) as RemoteThemeResponse;
+}
+
+export async function requestAppOrchestratorSettings(fingerprint: string): Promise<RemoteOrchestratorSettingsResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_ORCHESTRATORS_PATH) as RemoteOrchestratorSettingsResponse;
+}
+
+export async function requestAppHeadlessSettings(fingerprint: string): Promise<RemoteHeadlessSettingsResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_HEADLESS_SETTINGS_PATH) as RemoteHeadlessSettingsResponse;
+}
+
+export async function requestAppOrchestrationSettings(fingerprint: string): Promise<RemoteOrchestrationSettingsResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_ORCHESTRATION_SETTINGS_PATH) as RemoteOrchestrationSettingsResponse;
+}
+
+export async function requestAppSessionSettings(fingerprint: string): Promise<RemoteSessionSettingsResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_SESSION_SETTINGS_PATH) as RemoteSessionSettingsResponse;
+}
+
+export async function requestAppExperimentalSettings(fingerprint: string): Promise<RemoteExperimentalSettingsResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_EXPERIMENTAL_SETTINGS_PATH) as RemoteExperimentalSettingsResponse;
+}
+
+export async function requestAppUsageSummary(
+  fingerprint: string,
+  days: UsageSummaryDays,
+  options?: UsageSummaryOptions,
+): Promise<UsageSummary> {
+  if (!(USAGE_SUMMARY_DAYS as readonly number[]).includes(days)) throw new Error('days must be 1 or 7');
+  return await satelliteHttpsRequest(fingerprint, 'GET', appUsageSummaryPath(days, options)) as UsageSummary;
+}
+
+export async function requestAppSoundPacks(fingerprint: string): Promise<RemoteSoundPacksResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_SOUND_PACKS_PATH) as RemoteSoundPacksResponse;
+}
+
+export async function requestAppUpdateStatus(fingerprint: string): Promise<RemoteUpdateStatusResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_UPDATE_STATUS_PATH) as RemoteUpdateStatusResponse;
 }
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }

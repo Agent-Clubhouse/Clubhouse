@@ -84,13 +84,14 @@ async function agentUse(agentId: string, info: AgentLookup): Promise<HelperRouti
  * label family comes back, so a client can cache them once per revision.
  * `projectId` or `agentId` adds that project's Auto setting; model lists are the CLI's own.
  */
-export async function mobileHelperRouting(options: { projectPath?: string; agentId?: string; agent?: AgentLookup }): Promise<HelperRoutingSettings> {
+export async function mobileHelperRouting(options: { projectPath?: string; agentId?: string; agent?: AgentLookup; refresh?: boolean }): Promise<HelperRoutingSettings> {
   const dispatcher = !!options.agentId && (!!activeDispatcher(options.agentId) || isDisabledDispatcherId(options.agentId));
   const policy = options.agent && !dispatcher
     ? (await resolveOrchestrationPolicies(options.agent.project.path, [options.agent.config])).get(options.agent.config.id)
     : undefined;
   const raw = await readHelperRouting({
     ...(options.projectPath && { projectPath: options.projectPath }),
+    ...(options.refresh === true && { refresh: true }),
     autoContext: {
       ...(options.projectPath && { projectPath: options.projectPath }),
       ...(dispatcher && { dispatcher }),

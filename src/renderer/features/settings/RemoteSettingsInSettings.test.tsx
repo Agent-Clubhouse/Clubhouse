@@ -856,4 +856,58 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     expect(window.clubhouse.agent.spawnAgent).not.toHaveBeenCalled();
     localView.unmount();
   });
+
+  it('reads and updates remote logging settings and namespaces on the selected host', async () => {
+    const rev1 = '1'.repeat(64);
+    const rev2 = '2'.repeat(64);
+    window.clubhouse.annexClient.appGetLoggingSettings = vi.fn(async () => ({
+      settings: { enabled: true, namespaces: { 'core:ipc': true }, retention: 'medium' as const, minLogLevel: 'info' as const },
+      revision: rev1,
+    }));
+    window.clubhouse.annexClient.appGetLoggingNamespaces = vi.fn(async () => ({
+      namespaces: ['core:ipc', 'core:annex'],
+    }));
+    window.clubhouse.annexClient.appSaveLoggingSettings = vi.fn(async () => ({
+      settings: { enabled: true, namespaces: { 'core:ipc': false }, retention: 'medium' as const, minLogLevel: 'info' as const },
+      revision: rev2,
+    }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'logging' });
+    useSettingsHostStore.setState({ hostId: 'mini' });
+    const view = render(<MainContentView />);
+
+    await screen.findByTestId('remote-logging-settings');
+    const nsToggle = await screen.findByRole('switch', { name: 'core:ipc' });
+    fireEvent.click(nsToggle);
+
+    await waitFor(() => expect(window.clubhouse.annexClient.appSaveLoggingSettings).toHaveBeenCalledWith('fp-mini', {
+      expectedRevision: rev1,
+      namespaces: { 'core:ipc': false },
+    }));
+    view.unmount();
+  });
+
+  it('loads remote usage summary for 1-day and 7-day windows on the selected host', async () => {
+    window.clubhouse.annexClient.appGetUsageSummary = vi.fn(async (_host, days) => ({
+      days,
+      since: '2026-12-05',
+      providers: [{ id: 'claude-code', name: 'Claude Code', quotaKind: 'reader' as const }],
+      roles: [],
+      otherProviders: [],
+      noLines: false,
+      linesRecorded: true,
+    }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'usage' });
+    useSettingsHostStore.setState({ hostId: 'mini' });
+    const view = render(<MainContentView />);
+
+    await screen.findByTestId('remote-usage-settings');
+    await waitFor(() => expect(window.clubhouse.annexClient.appGetUsageSummary).toHaveBeenCalledWith('fp-mini', 1, undefined));
+    expect(await screen.findByText('Claude Code')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Last 7 days' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appGetUsageSummary).toHaveBeenCalledWith('fp-mini', 7, undefined));
+    view.unmount();
+  });
 });
