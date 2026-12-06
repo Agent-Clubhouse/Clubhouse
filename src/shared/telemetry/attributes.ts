@@ -416,6 +416,9 @@ export const ATTR = {
     'dispatcher_personality_save', 'dispatcher_behavior_save', 'dispatcher_models_save', 'dispatcher_forget', 'dispatcher_toggle',
     // Helpers settings UI action failures (§12.4, #4729).
     'helpers_template_choice_save', 'helpers_default_template_save', 'helpers_global_cap_save', 'helpers_orphan_remove', 'helpers_orphans_clear_all',
+    // Managed template and builder UI action failures (§12.4, #4729).
+    'managed_template_save', 'managed_template_push', 'managed_template_copy', 'managed_template_delete',
+    'managed_setup_save', 'managed_part_fork', 'managed_part_back_to_shared',
   ]),
   // App lifecycle (§4.1, Phase 3b)
   shutdownStep: enumAttr('clubhouse.shutdown.step', [

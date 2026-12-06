@@ -17,7 +17,8 @@ import { LibraryPanel, PartToggleList } from './LibraryPanel';
 import { PartDialog } from './PartDialog';
 import { ProjectPartsSection } from './ProjectParts';
 import { DroppedEnvNote } from './parts-ui';
-import { errorText, managed, unwrap, useManagedParts } from './managedApi';
+import { ManagedUiError, errorText, managed, unwrap, useManagedParts } from './managedApi';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 
 export type BuilderTab = 'instructions' | 'skills' | 'mcp' | 'preview';
 export type SetupDraft = Omit<ManagedAgentSetup, 'version'>;
@@ -75,7 +76,9 @@ export function useBuilderSetup(target: BuilderTarget): { setup: SetupDraft | nu
       seq.current++;
       setError(null);
     } catch (err) {
-      // telemetry-exempt: shown to the person, and the saved setup is reloaded.
+      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
+        reportChromeActionFailed('managed_setup_save', err);
+      }
       setError(errorText(err));
       reload();
     }
@@ -156,7 +159,9 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
       update(kind, list.includes(id) ? list.map((x) => (x === id ? copy.id : x)) : [...list, copy.id]);
       return copy.id;
     } catch (err) {
-      // telemetry-exempt: shown to the person above the builder.
+      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
+        reportChromeActionFailed('managed_part_fork', err);
+      }
       setActionError(errorText(err));
       return undefined;
     }
@@ -164,7 +169,12 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
   const backToShared = async (id: string) => {
     if (!agent) return;
     try { await unwrap(managed().backToShared(agent.projectPath, agent.agentId, id)); }
-    catch (err) { /* telemetry-exempt: shown to the person above the builder */ setActionError(errorText(err)); }
+    catch (err) {
+      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
+        reportChromeActionFailed('managed_part_back_to_shared', err);
+      }
+      setActionError(errorText(err));
+    }
   };
   const repoParts = (kind: ManagedPartKind) => (
     <ProjectPartsSection

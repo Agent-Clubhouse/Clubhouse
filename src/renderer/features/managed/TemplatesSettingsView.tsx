@@ -16,7 +16,8 @@ import { TemplatePushDialog } from './TemplatePushDialog';
 import { ProjectTemplatesSection } from './ProjectTemplates';
 import { TemplateGrantsSection } from './TemplateGrantsSection';
 import { settingsAccess } from './create-managed-agent';
-import { errorText, managed, unwrap, useManagedTemplates } from './managedApi';
+import { ManagedUiError, errorText, managed, unwrap, useManagedTemplates } from './managedApi';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { changedLine } from './attribution';
 import {
   EffortSelect, HelperSelectionHelp, HELPER_TEMPLATE_HELP, HelperSelectionSelect, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect,
@@ -138,7 +139,9 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
       await unwrap(managed().saveTemplate({ ...input(), ...(draft.id && { id: draft.id }) }));
       onDone();
     } catch (err) {
-      // telemetry-exempt: shown in the editor or the dialog.
+      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
+        reportChromeActionFailed('managed_template_save', err);
+      }
       setError(errorText(err));
       setBusy(false);
     }
@@ -154,7 +157,9 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
       setPush(preview);
       setBusy(false);
     } catch (err) {
-      // telemetry-exempt: shown in the editor.
+      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
+        reportChromeActionFailed('managed_template_save', err);
+      }
       setError(errorText(err));
       setBusy(false);
     }
@@ -172,7 +177,9 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
       const nameOf = (id: string) => targets.find((t) => t.agentId === id)?.agentName ?? id;
       onDone(`Saved ${draft.name}. Couldn't apply it to ${failed.map((f) => `${nameOf(f.agentId)} (${f.message})`).join(', ')}.`);
     } catch (err) {
-      // telemetry-exempt: shown in the dialog.
+      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
+        reportChromeActionFailed('managed_template_push', err);
+      }
       setError(errorText(err));
       setBusy(false);
     }
@@ -404,7 +411,9 @@ export function TemplatesSettingsView() {
       const made = await unwrap(managed().saveTemplate({ name: copyName(t.name, all.map((x) => x.name)), description: t.description, setup: t.setup, settings: t.settings }));
       setNotice(`Made ${made.name}.`);
     } catch (err) {
-      // telemetry-exempt: shown above the lists.
+      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
+        reportChromeActionFailed('managed_template_copy', err);
+      }
       setActionError(errorText(err));
     }
   };
@@ -414,7 +423,9 @@ export function TemplatesSettingsView() {
     try {
       await unwrap(managed().deleteTemplate(t.id));
     } catch (err) {
-      // telemetry-exempt: shown above the lists.
+      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
+        reportChromeActionFailed('managed_template_delete', err);
+      }
       setActionError(errorText(err));
     }
   };
