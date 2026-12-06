@@ -39,6 +39,20 @@ import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
 import { previewRemoteChatFile, resolveRemoteChatLink, statRemoteChatPaths } from './annex-chat-files';
 import { readRemoteRunTranscript, readRemoteRunTranscriptFrom, readRemoteRunTranscriptInfo, readRemoteRunTranscriptPage } from './annex-run-transcript-client';
+import {
+  GRANT_TOOLS_PATH,
+  agentBackupPath,
+  agentDeleteHelpersPreviewPath,
+  agentDisposeChecksPath,
+  agentGrantsPath,
+  agentHelperAccessPath,
+  agentHelpersPath,
+  isValidHelperProvider,
+  isValidParityId,
+} from '../../shared/remote-agent-parity';
+import type { DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject } from '../../shared/types';
+import type { HelperAccessResolution } from '../../shared/orchestration-policy';
+import type { AgentGrantsView, GrantToolMap } from '../../shared/agent-grant-changes';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
@@ -4427,6 +4441,79 @@ export async function requestWorktreeStatus(
 ): Promise<unknown> {
   return satelliteHttpsRequest(fingerprint, 'GET',
     `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/worktree-status`);
+}
+
+function assertParityId(id: string, label: string): void {
+  if (!isValidParityId(id)) throw new Error(`Invalid ${label}`);
+}
+
+export async function requestAgentHelpers(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  options?: { recursive?: boolean; includeDisposed?: boolean },
+): Promise<HelperInProject[]> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', agentHelpersPath(projectId, agentId, options)) as HelperInProject[];
+}
+
+export async function requestAgentDisposeChecks(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+): Promise<HelperDisposeChecks> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', agentDisposeChecksPath(projectId, agentId)) as HelperDisposeChecks;
+}
+
+export async function requestAgentDeleteHelpersPreview(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  choice: HelperDeleteChoice,
+): Promise<HelperCascadeResult> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  if (choice !== 'dispose' && choice !== 'keep') throw new Error('Invalid helper delete choice');
+  return await satelliteHttpsRequest(fingerprint, 'GET', agentDeleteHelpersPreviewPath(projectId, agentId, choice)) as HelperCascadeResult;
+}
+
+export async function requestAgentHelperAccess(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  helperProvider?: string,
+): Promise<HelperAccessResolution> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  if (helperProvider !== undefined && !isValidHelperProvider(helperProvider)) throw new Error('Invalid helperProvider');
+  return await satelliteHttpsRequest(fingerprint, 'GET', agentHelperAccessPath(projectId, agentId, helperProvider)) as HelperAccessResolution;
+}
+
+export async function requestAgentGrants(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+): Promise<AgentGrantsView> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', agentGrantsPath(projectId, agentId)) as AgentGrantsView;
+}
+
+export async function requestAgentGrantTools(fingerprint: string): Promise<GrantToolMap> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', GRANT_TOOLS_PATH) as GrantToolMap;
+}
+
+export async function requestAgentBackupInfo(
+  fingerprint: string,
+  projectId: string,
+): Promise<{ backupAgents: DurableAgentConfig[]; currentCount: number; recoveryRequired?: boolean } | null> {
+  assertParityId(projectId, 'projectId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', agentBackupPath(projectId)) as
+    | { backupAgents: DurableAgentConfig[]; currentCount: number; recoveryRequired?: boolean }
+    | null;
 }
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }

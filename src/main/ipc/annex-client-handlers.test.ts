@@ -26,6 +26,13 @@ vi.mock('../services/annex-client', () => ({
   requestAgentLaunchCatalog: vi.fn(async () => ({})),
   requestAgentProviderMcp: vi.fn(async () => ({})), reviewAgentProviderMcp: vi.fn(async () => ({})), submitAgentProviderMcp: vi.fn(async () => ({})), requestAgentProviderMcpOutcome: vi.fn(async () => ({})),
   requestAgentPermissions: vi.fn(async () => ({})), reviewAgentPermissions: vi.fn(async () => ({})), submitAgentPermissions: vi.fn(async () => ({})), requestAgentPermissionsOutcome: vi.fn(async () => ({})),
+  requestAgentHelpers: vi.fn(async () => []),
+  requestAgentDisposeChecks: vi.fn(async () => ({ dirty: 0, unpushed: 0, unmerged: 0 })),
+  requestAgentDeleteHelpersPreview: vi.fn(async () => ({ ok: true, message: 'No helpers', helperIds: [] })),
+  requestAgentHelperAccess: vi.fn(async () => ({ freeAgentMode: false, permissionMode: 'auto', access: 'ask', level: 'standard', ceiling: 'standard', ceilingAccess: 'ask', clamped: false })),
+  requestAgentGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
+  requestAgentGrantTools: vi.fn(async () => ({})),
+  requestAgentBackupInfo: vi.fn(async () => null),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -1383,6 +1390,34 @@ describe('annex-client-handlers', () => {
     } finally {
       sender.emit('destroyed'); vi.mocked(BrowserWindow.fromWebContents).mockImplementation(previous!);
     }
+  });
+
+  it('registers and forwards the #4666 agent parity read IPC handlers behind the local human window gate', async () => {
+    const frame = {};
+    const event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const badEvent = { sender: { mainFrame: frame }, senderFrame: {} };
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_LIST_HELPERS)!(event, 'host', 'p1', 'a1', true, true);
+    expect(annexClient.requestAgentHelpers).toHaveBeenCalledWith('host', 'p1', 'a1', { recursive: true, includeDisposed: true });
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_DISPOSE_CHECKS)!(event, 'host', 'p1', 'h1');
+    expect(annexClient.requestAgentDisposeChecks).toHaveBeenCalledWith('host', 'p1', 'h1');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW)!(event, 'host', 'p1', 'a1', 'dispose');
+    expect(annexClient.requestAgentDeleteHelpersPreview).toHaveBeenCalledWith('host', 'p1', 'a1', 'dispose');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_HELPER_ACCESS)!(event, 'host', 'p1', 'a1', 'claude-code');
+    expect(annexClient.requestAgentHelperAccess).toHaveBeenCalledWith('host', 'p1', 'a1', 'claude-code');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS)!(event, 'host', 'p1', 'a1');
+    expect(annexClient.requestAgentGrants).toHaveBeenCalledWith('host', 'p1', 'a1');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS)!(badEvent, 'host', 'p1', 'a1')).rejects.toThrow('agent_grants_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_GET_GRANT_TOOLS)!(event, 'host');
+    expect(annexClient.requestAgentGrantTools).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO)!(event, 'host', 'p1');
+    expect(annexClient.requestAgentBackupInfo).toHaveBeenCalledWith('host', 'p1');
   });
 
 });
