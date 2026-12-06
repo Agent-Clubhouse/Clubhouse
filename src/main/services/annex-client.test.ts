@@ -365,7 +365,7 @@ describe('annex-client', () => {
   describe('#4669 run reads through the controller client', () => {
     const fingerprint = 'runread-peer';
     const sha = 'a1b2c3d4'.repeat(5);
-    async function host(reply: (path: string) => unknown, run: (asked: string[]) => Promise<void>) {
+    async function host(reply: (path: string, body?: unknown) => unknown, run: (asked: string[]) => Promise<void>) {
       const pin = 'runread-pin';
       const peer: AnnexPeer = {
         fingerprint, publicKey: 'runread-key', alias: 'Run reads', icon: 'computer', color: 'indigo',
@@ -379,7 +379,9 @@ describe('annex-client', () => {
         authorize: (caller) => authorize(caller, deps), stillAuthorized: (principal) => stillAuthorized(principal, deps),
         dispatch: async (_principal, request) => {
           asked.push(request.path);
-          return { complete: true, status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(reply(request.path))) };
+          const bodyText = Buffer.isBuffer(request.body) ? request.body.toString('utf8') : request.body;
+          const parsedBody = bodyText && bodyText.length > 0 ? JSON.parse(bodyText) : undefined;
+          return { complete: true, status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(reply(request.path, parsedBody))) };
         },
       });
       annexControl.setInboundAuthority({ accept: () => ({ ok: false, status: 401, error: 'unauthorized', message: '' }), stillAllowed: () => true });
@@ -529,13 +531,17 @@ describe('annex-client', () => {
     });
 
     it('calls #4675 project parity routes and refuses malformed project ids before dialling', async () => {
-      await host((route) => {
+      let stateBody: unknown;
+      await host((route, body) => {
         if (route === '/api/v1/projects/repo-keys') return { repoKeys: { p1: 'github.com/org/repo' } };
         if (route === '/api/v1/projects/p1/check-git') return { isGitRepo: true };
         if (route === '/api/v1/projects/p1/git-init') return { ok: true };
         if (route === '/api/v1/projects/reorder') return { projects: [{ id: 'p1', name: 'P1', path: '/p1' }] };
         if (route === '/api/v1/projects/p1/clubhouse-files') return { files: ['agents.json'] };
-        if (route === '/api/v1/projects/state') return { state: { pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays: 14 } };
+        if (route === '/api/v1/projects/state') {
+          stateBody = body;
+          return { state: { pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays: 14 } };
+        }
         return {};
       }, async (asked) => {
         await expect(annexClient.requestProjectRepoKeys(fingerprint)).resolves.toEqual({ p1: 'github.com/org/repo' });
@@ -544,6 +550,7 @@ describe('annex-client', () => {
         await expect(annexClient.requestProjectReorder(fingerprint, ['p1'])).resolves.toEqual([{ id: 'p1', name: 'P1', path: '/p1' }]);
         await expect(annexClient.requestProjectClubhouseFiles(fingerprint, 'p1')).resolves.toEqual(['agents.json']);
         await expect(annexClient.requestProjectStateApply(fingerprint, { type: 'setIdleDays', days: 14 })).resolves.toMatchObject({ idleDays: 14 });
+        expect(stateBody).toEqual({ op: { type: 'setIdleDays', days: 14 } });
         expect(asked).toEqual([
           '/api/v1/projects/repo-keys',
           '/api/v1/projects/p1/check-git',
@@ -555,6 +562,73 @@ describe('annex-client', () => {
         await expect(annexClient.requestProjectCheckGit(fingerprint, '../bad')).rejects.toThrow(/invalid/i);
         await expect(annexClient.requestProjectReorder(fingerprint, ['../bad'])).rejects.toThrow(/invalid/i);
         expect(asked).toHaveLength(6);
+      });
+    });
+
+    it('calls #4676 Annex settings and network-member parity routes, preserves truncated, and shape-checks replies', async () => {
+      const sampleSettings = {
+        enableServer: true,
+        enableClient: true,
+        deviceName: 'Studio Mac',
+        alias: 'Studio',
+        icon: 'computer',
+        color: 'indigo',
+        autoReconnect: true,
+      };
+      const sampleMembers = [
+        {
+          fingerprint: 'aa:bb:cc',
+          name: 'Laptop',
+          kind: 'desktop' as const,
+          connected: true,
+          memberCount: 2,
+          lastHeard: '2026-12-06T00:00:00.000Z',
+        },
+      ];
+      let membersReply: unknown = { members: sampleMembers };
+      let settingsReply: unknown = { settings: sampleSettings };
+      let renameReply: unknown = { renamed: true };
+      await host((route) => {
+        if (route === '/api/v1/annex/settings') return settingsReply;
+        if (route === '/api/v1/annex/network-members') return membersReply;
+        if (route === '/api/v1/annex/devices/rename') return renameReply;
+        return {};
+      }, async (asked) => {
+        await expect(annexClient.requestAnnexSettings(fingerprint)).resolves.toEqual(sampleSettings);
+        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).resolves.toEqual({
+          members: sampleMembers,
+          truncated: false,
+        });
+        membersReply = { members: sampleMembers, truncated: true };
+        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).resolves.toEqual({
+          members: sampleMembers,
+          truncated: true,
+        });
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb:cc', 'Studio Pro')).resolves.toBe(true);
+        expect(asked).toEqual([
+          '/api/v1/annex/settings',
+          '/api/v1/annex/network-members',
+          '/api/v1/annex/network-members',
+          '/api/v1/annex/devices/rename',
+        ]);
+
+        // Reject malformed inputs before dialling.
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, '', 'Studio')).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', '')).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', 'x'.repeat(201))).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', 'Studio\u202e')).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', 'Studio\u200b')).rejects.toThrow(/invalid/i);
+        expect(asked).toHaveLength(4);
+
+        // Reject malformed host replies.
+        settingsReply = { settings: { enableServer: 'yes' } };
+        await expect(annexClient.requestAnnexSettings(fingerprint)).rejects.toThrow('Invalid Annex settings response');
+        membersReply = { members: [{ fingerprint: 'aa:bb:cc', kind: 'invalid' }] };
+        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).rejects.toThrow('Invalid Annex network members response');
+        membersReply = { members: sampleMembers, truncated: 'yes' };
+        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).rejects.toThrow('Invalid Annex network members response');
+        renameReply = { renamed: 'yes' };
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb:cc', 'Studio Pro')).rejects.toThrow('Invalid Annex rename response');
       });
     });
   });

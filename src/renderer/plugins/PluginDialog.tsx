@@ -55,12 +55,10 @@ function InputDialog({ prompt, defaultValue, onResolve }: InputDialogProps) {
         onClick={(e) => e.stopPropagation()}
         data-testid="plugin-dialog"
       >
-        {/* Header */}
         <div className="px-4 py-3 border-b border-surface-0">
           <h3 className="text-sm font-semibold text-ctp-text">{prompt}</h3>
         </div>
 
-        {/* Input */}
         <div className="px-4 py-4">
           <input
             ref={inputRef}
@@ -77,7 +75,6 @@ function InputDialog({ prompt, defaultValue, onResolve }: InputDialogProps) {
           />
         </div>
 
-        {/* Actions */}
         <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-surface-0">
           <button
             onClick={() => resolve(null)}
@@ -153,17 +150,14 @@ function ConfirmDialog({ message, options, onResolve }: ConfirmDialogProps) {
         onClick={(e) => e.stopPropagation()}
         data-testid="plugin-dialog"
       >
-        {/* Header */}
         <div className="px-4 py-3 border-b border-surface-0">
           <h3 className="text-sm font-semibold text-ctp-text">Confirm</h3>
         </div>
 
-        {/* Message */}
         <div className="px-4 py-4">
           <p className="text-sm text-ctp-subtext1" data-testid="plugin-dialog-message">{message}</p>
         </div>
 
-        {/* Actions */}
         <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-surface-0">
           <button
             ref={cancelRef}
@@ -290,21 +284,18 @@ function ApprovalDialog({ options, onResolve }: ApprovalDialogProps) {
         onClick={(e) => e.stopPropagation()}
         data-testid="plugin-approval-dialog"
       >
-        {/* Header */}
         <div className="px-4 py-3 border-b border-surface-0">
           <h3 className="text-sm font-semibold text-ctp-text" data-testid="plugin-approval-title">
             {options.title}
           </h3>
         </div>
 
-        {/* Summary */}
         <div className="px-4 py-4">
           <p className="text-sm text-ctp-subtext1 whitespace-pre-wrap" data-testid="plugin-approval-summary">
             {options.summary}
           </p>
         </div>
 
-        {/* Actions */}
         <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-surface-0">
           {options.actions.map((action) => (
             <button

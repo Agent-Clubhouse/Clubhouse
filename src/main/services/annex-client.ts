@@ -59,6 +59,7 @@ import {
   isValidParitySessionId,
 } from '../../shared/remote-agent-parity';
 import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoveDisposedManyResult } from '../../shared/types';
+import { hasForbiddenAnnexDeviceNameChars, MAX_ANNEX_DEVICE_NAME_LENGTH } from '../../shared/annex-device-name';
 import {
   APP_DEFAULT_ACCESS_PATH,
   APP_EXPERIMENTAL_SETTINGS_PATH,
@@ -189,6 +190,24 @@ import {
   writeRemoteSourceAgentTemplate,
   writeRemoteSourceSkill,
 } from './annex-plugin-agent-config-client';
+import {
+  checkRemoteDispatcherBehavior,
+  completeRemoteDispatcherSetup,
+  followRemoteDispatcherLeadAgain,
+  listRemoteConnectableAgents,
+  queueRemoteMessageForLead,
+  readRemoteAgentCard,
+  readRemoteDispatcherLead,
+  readRemoteDispatcherTeaching,
+  saveRemoteAgentCard,
+  setRemoteDispatcherLead,
+  setRemoteDispatcherSetupStatus,
+  takeBackRemoteDispatcherFromLead,
+  tryRemoteDispatcherPersonality,
+} from './annex-dispatcher-parity-client';
+import type { AgentCardFields } from '../../shared/dispatcher-agent-card';
+import type { DispatcherBehavior } from '../../shared/dispatcher-behavior';
+import type { DispatcherSetupInput, DispatcherSetupStatus, TryItOutRequest } from '../../shared/dispatcher-setup';
 import {
   copyRemoteLegacyDefaultsIntoAgent,
   describeRemoteLegacyDefaults,
@@ -4105,6 +4124,36 @@ export const remoteLegacyDefaults = {
   ),
 };
 
+/** Dispatcher remote parity operations over Annex (#4663). */
+export const remoteDispatcherParity = {
+  listConnectableAgents: (machine: string) =>
+    listRemoteConnectableAgents(requestSatelliteRaw, machine),
+  getAgentCard: (machine: string, agentId: string) =>
+    readRemoteAgentCard(requestSatelliteRaw, machine, agentId),
+  saveAgentCard: (machine: string, agentId: string, fields: Partial<AgentCardFields>) =>
+    saveRemoteAgentCard(requestSatelliteRaw, machine, agentId, fields),
+  getTeaching: (machine: string) =>
+    readRemoteDispatcherTeaching(requestSatelliteRaw, machine),
+  checkBehavior: (machine: string, provider: string, level: DispatcherBehavior) =>
+    checkRemoteDispatcherBehavior(requestSatelliteRaw, machine, provider, level),
+  setSetupStatus: (machine: string, status: Exclude<DispatcherSetupStatus, 'pending'>) =>
+    setRemoteDispatcherSetupStatus(requestSatelliteRaw, machine, status),
+  completeSetup: (machine: string, input: DispatcherSetupInput) =>
+    completeRemoteDispatcherSetup(requestSatelliteRaw, machine, input),
+  tryPersonality: (machine: string, req: TryItOutRequest) =>
+    tryRemoteDispatcherPersonality(requestSatelliteRaw, machine, req),
+  getLead: (machine: string) =>
+    readRemoteDispatcherLead(requestSatelliteRaw, machine),
+  setLead: (machine: string, leadMachine: string | null) =>
+    setRemoteDispatcherLead(requestSatelliteRaw, machine, leadMachine),
+  takeBack: (machine: string) =>
+    takeBackRemoteDispatcherFromLead(requestSatelliteRaw, machine),
+  followAgain: (machine: string) =>
+    followRemoteDispatcherLeadAgain(requestSatelliteRaw, machine),
+  queueForLead: (machine: string, text: string) =>
+    queueRemoteMessageForLead(requestSatelliteRaw, machine, text),
+};
+
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
   const known = satelliteEpochs.get(fingerprint);
   if (known && !fresh) return known;
@@ -4841,11 +4890,9 @@ export async function requestProjectClubhouseFiles(fingerprint: string, projectI
 export async function requestProjectStateApply(
   fingerprint: string,
   op: import('../../shared/project-state').ProjectStateOp,
-  source?: { clientId: string; seq: number },
 ): Promise<import('../../shared/project-state').ProjectState> {
   const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/state', {
     op,
-    ...(source ? { clientId: source.clientId, seq: source.seq } : {}),
   }) as { state: import('../../shared/project-state').ProjectState };
   return res.state;
 }
@@ -5015,6 +5062,98 @@ export async function requestDeleteAppSoundPack(
 ): Promise<RemoteDeleteSoundPackResponse> {
   if (!isValidSoundPackId(packId) || packId.startsWith('plugin:')) throw new Error('Invalid packId');
   return await satelliteHttpsRequest(fingerprint, 'DELETE', appSoundPackDeletePath(packId)) as RemoteDeleteSoundPackResponse;
+}
+
+// Remote Annex settings and network-member parity (#4676)
+
+function isValidAnnexSettingsShape(value: unknown): value is import('../../shared/types').AnnexSettings {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  if (
+    typeof s.enableServer !== 'boolean'
+    || typeof s.enableClient !== 'boolean'
+    || typeof s.deviceName !== 'string'
+    || typeof s.alias !== 'string'
+    || typeof s.icon !== 'string'
+    || typeof s.color !== 'string'
+    || typeof s.autoReconnect !== 'boolean'
+  ) {
+    return false;
+  }
+  if (s.loopbackOnly !== undefined && typeof s.loopbackOnly !== 'boolean') return false;
+  if (s.reachableAs !== undefined && typeof s.reachableAs !== 'string') return false;
+  if (s.networkEnabled !== undefined && typeof s.networkEnabled !== 'boolean') return false;
+  if (s.acceptHandoffs !== undefined && typeof s.acceptHandoffs !== 'boolean') return false;
+  if (s.statusDebug !== undefined && typeof s.statusDebug !== 'boolean') return false;
+  return true;
+}
+
+function isValidAnnexNetworkMemberListing(value: unknown): value is import('../../shared/types').AnnexNetworkMemberListing {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const m = value as Record<string, unknown>;
+  return (
+    typeof m.fingerprint === 'string'
+    && typeof m.name === 'string'
+    && (m.kind === 'desktop' || m.kind === 'phone')
+    && typeof m.connected === 'boolean'
+    && typeof m.memberCount === 'number'
+    && Number.isSafeInteger(m.memberCount)
+    && m.memberCount >= 0
+    && typeof m.lastHeard === 'string'
+  );
+}
+
+export async function requestAnnexSettings(
+  fingerprint: string,
+): Promise<import('../../shared/types').AnnexSettings> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/settings');
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
+    throw new Error('Invalid Annex settings response');
+  }
+  const settings = (res as { settings?: unknown }).settings;
+  if (!isValidAnnexSettingsShape(settings)) {
+    throw new Error('Invalid Annex settings response');
+  }
+  return settings;
+}
+
+export async function requestAnnexNetworkMembers(
+  fingerprint: string,
+): Promise<import('../../shared/types').RemoteAnnexNetworkMembersResult> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/network-members');
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
+    throw new Error('Invalid Annex network members response');
+  }
+  const { members, truncated } = res as { members?: unknown; truncated?: unknown };
+  if (
+    !Array.isArray(members)
+    || !members.every(isValidAnnexNetworkMemberListing)
+    || (truncated !== undefined && typeof truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid Annex network members response');
+  }
+  return { members, truncated: truncated === true };
+}
+
+export async function requestRenameAnnexDevice(
+  satelliteId: string,
+  deviceFingerprint: string,
+  name: string,
+): Promise<boolean> {
+  if (!deviceFingerprint || deviceFingerprint.length > 256 || hasForbiddenAnnexDeviceNameChars(deviceFingerprint)) {
+    throw new Error('Invalid device fingerprint');
+  }
+  if (!name || name.length > MAX_ANNEX_DEVICE_NAME_LENGTH || hasForbiddenAnnexDeviceNameChars(name)) {
+    throw new Error('Invalid device name');
+  }
+  const res = await satelliteHttpsRequest(satelliteId, 'POST', '/api/v1/annex/devices/rename', {
+    fingerprint: deviceFingerprint,
+    name,
+  });
+  if (!res || typeof res !== 'object' || Array.isArray(res) || typeof (res as { renamed?: unknown }).renamed !== 'boolean') {
+    throw new Error('Invalid Annex rename response');
+  }
+  return (res as { renamed: boolean }).renamed;
 }
 
 // Read-only managed-library parity (#4662)

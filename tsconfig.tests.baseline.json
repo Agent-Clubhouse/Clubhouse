@@ -141,7 +141,7 @@
   "src/main/services/group-project-roster.sim.test.ts": 2,
   "src/main/services/handoff-artifact-agent.test.ts": 1,
   "src/main/services/handoff-control-authority.test.ts": 2,
-  "src/main/services/handoff-host-transfer.test.ts": 1,
+  "src/main/services/handoff-host-transfer.git.test.ts": 1,
   "src/main/services/handoff-transfer-transport.test.ts": 3,
   "src/main/services/handoff-worker.test.ts": 1,
   "src/main/services/headless-fallback.test.ts": 2,

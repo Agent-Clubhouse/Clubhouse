@@ -705,6 +705,9 @@ export const IPC = {
     APP_LIST_SOUND_PACKS: 'annex-client:app-list-sound-packs',
     APP_DELETE_SOUND_PACK: 'annex-client:app-delete-sound-pack',
     APP_GET_UPDATE_STATUS: 'annex-client:app-get-update-status',
+    ANNEX_GET_SETTINGS: 'annex-client:annex-get-settings',
+    ANNEX_LIST_NETWORK_MEMBERS: 'annex-client:annex-list-network-members',
+    ANNEX_RENAME_DEVICE: 'annex-client:annex-rename-device',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

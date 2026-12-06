@@ -11,33 +11,48 @@ const cli = path.join(root, 'node_modules/vitest/vitest.mjs');
 
 /**
  * Bounded real-I/O family currently classified into the named `io` project (#4526):
- * cohesive `*.git.test.ts` suites that spawn real `git` under `src/main/` and share
- * `main`'s exact aliases (`ws` mocked) and `setupFiles`.
+ * cohesive `*.git.test.ts` suites under `src/main/` (including the real-Git
+ * `handoff-*` family) that spawn real `git` and share `main`'s exact aliases
+ * (`ws` mocked) and `setupFiles`.
  */
 export const COVERED_IO_FAMILY_PATTERN = /\.git\.test\.ts$/;
-export const REAL_GIT_EXEC_PATTERN = /(?:execFile|spawn)(?:Sync)?\s*\(\s*['"]git['"]/;
+export const COVERED_HANDOFF_FAMILY_PATTERN = /^src\/main\/services\/handoff-.*\.test\.ts$/;
+export const REAL_GIT_IMPORT_PATTERN = /(?:from\s+|import\s*\(\s*)['"](?:node:)?child_process['"]|from\s+['"][^'"]*test\/git-fixture['"]/;
+export const REAL_GIT_EXEC_PATTERN = /(?:(?:execFile|spawn)(?:Sync)?|promisify\s*\(\s*execFile\s*\))\s*\(\s*['"]git['"]|\b(?:exec|execute)(?:Sync)?\s*\(\s*['"`]git(?:\b|['"`])|from\s+['"][^'"]*test\/git-fixture['"]/;
+
+/**
+ * Checks whether a test file shows both a real `child_process`/`test/git-fixture`
+ * import and a real-Git invocation (or fixture import). Static-only: does not
+ * resolve variable binary paths, arbitrary `promisify(execFile)` aliases, or
+ * indirect spawns inside unmocked helpers/services.
+ * @param {string} source
+ * @returns {boolean}
+ */
+export function hasRealGitEvidence(source) {
+  return REAL_GIT_IMPORT_PATTERN.test(source) && REAL_GIT_EXEC_PATTERN.test(source);
+}
 
 export const expectedHeavy = {
   transfer: [
+    'io:src/main/services/handoff-apply.git.test.ts',
+    'io:src/main/services/handoff-host-transfer.git.test.ts',
+    'io:src/main/services/handoff-preparations.git.test.ts',
+    'io:src/main/services/handoff-snapshot.git.test.ts',
     'main:src/main/services/agent-runtime/checkpoints.test.ts',
     'main:src/main/services/annex-agent-calls.test.ts',
     'main:src/main/services/framebriar/feedback-service.sdk.test.ts',
     'main:src/main/services/group-project-network.sim.test.ts',
-    'main:src/main/services/handoff-apply.test.ts',
-    'main:src/main/services/handoff-host-transfer.test.ts',
-    'main:src/main/services/handoff-preparations.test.ts',
-    'main:src/main/services/handoff-snapshot.test.ts',
     'main:src/main/services/read-only-repository-changes.test.ts',
   ],
   producer: [
     'integration:test/annex-v2/handoff-producer-admission.test.ts',
     'io:src/main/services/git-watcher.git.test.ts',
+    'io:src/main/services/handoff-git-bundle.git.test.ts',
+    'io:src/main/services/handoff-git-receive.git.test.ts',
+    'io:src/main/services/handoff-transfer-integration.git.test.ts',
     'main:src/main/services/annex-server.test.ts',
     'main:src/main/services/clubhouse-mcp/tools/project-import-tools.test.ts',
     'main:src/main/services/git-service.branch.test.ts',
-    'main:src/main/services/handoff-git-bundle.test.ts',
-    'main:src/main/services/handoff-git-receive.test.ts',
-    'main:src/main/services/handoff-transfer-integration.test.ts',
     'main:src/main/services/project-import/service.test.ts',
   ],
 };
@@ -180,8 +195,18 @@ export function assertIoFamilyInventory(entries, options = {}) {
     for (const file of ioFiles) {
       const source = options.readSource(file);
       assert.ok(
-        REAL_GIT_EXEC_PATTERN.test(source),
-        `File ${file} in project io does not show a real git execution call (${REAL_GIT_EXEC_PATTERN})`,
+        hasRealGitEvidence(source),
+        `File ${file} in project io does not show real git execution evidence (${REAL_GIT_IMPORT_PATTERN} and ${REAL_GIT_EXEC_PATTERN})`,
+      );
+    }
+    for (const [file, projectName] of byFile) {
+      if (projectName === 'io' || !COVERED_HANDOFF_FAMILY_PATTERN.test(file)) {
+        continue;
+      }
+      const source = options.readSource(file);
+      assert.ok(
+        !hasRealGitEvidence(source),
+        `Real-git handoff suite ${file} must be classified as *.git.test.ts in project io, found in ${projectName}`,
       );
     }
   }

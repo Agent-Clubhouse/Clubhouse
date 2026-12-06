@@ -223,9 +223,10 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   const target = remote ? remoteTarget : scopedTarget || activeTarget || defaultTarget;
   const sessionId = target.sessionId;
   const cwd = target.cwd;
-  const remoteLife = JSON.stringify([projectId, sessionId, target.agentId, connectionState, connectionGeneration]);
-  const currentRemoteLife = useRef(remoteLife);
-  currentRemoteLife.current = remoteLife;
+  // Identifies the active local or remote target and remote connection epoch.
+  const targetLife = JSON.stringify([projectId, sessionId, target.agentId, connectionState, connectionGeneration]);
+  const currentTargetLife = useRef(targetLife);
+  currentTargetLife.current = targetLife;
 
   // What the cwd is, when the path alone does not say: the root, and why.
   const rootNote = remote && target.kind === 'agent' ? 'agent directory on host'
@@ -234,6 +235,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     : target.kind === 'project' ? 'project root' : null;
 
   const [status, setStatus] = useState<TerminalStatus>('starting');
+  const [spawnGeneration, setSpawnGeneration] = useState(0);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
   const [capNotice, setCapNotice] = useState('');
@@ -246,7 +248,11 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     try {
       if (remote && target.agentId) await api.terminal.spawn(sid, dir, target.agentId);
       else await api.terminal.spawn(sid, dir);
-      if (current()) setStatus('running');
+      if (current()) {
+        if (!remote) spawnedSessionsRef.current.add(sid);
+        setSpawnGeneration((generation) => generation + 1);
+        setStatus('running');
+      }
     } catch (error) {
       logTerminalFailure('open', remote, terminalFailureClass(error));
       if (current()) {
@@ -317,16 +323,20 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       return;
     }
 
+    let active = true;
+    const current = () => active && currentTargetLife.current === targetLife;
     // Check for existing buffer (session alive from previous visit)
     api.terminal.getBuffer(sessionId).then((buf) => {
+      if (!current()) return;
       if (buf && buf.length > 0) {
         setStatus('running');
+        spawnedSessionsRef.current.add(sessionId);
       } else {
-        spawnTerminal(sessionId, cwd);
+        void spawnTerminal(sessionId, cwd, current);
       }
-      spawnedSessionsRef.current.add(sessionId);
     });
-  }, [api, sessionId, cwd, spawnTerminal, remote, connectionState, connectionGeneration]);
+    return () => { active = false; };
+  }, [api, sessionId, cwd, spawnTerminal, remote, connectionState, connectionGeneration, targetLife]);
 
   // Listen for exit
   useEffect(() => {
@@ -338,8 +348,8 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   }, [api, sessionId]);
 
   const handleRestart = useCallback(async () => {
+    const current = () => currentTargetLife.current === targetLife;
     if (remote) {
-      const current = () => currentRemoteLife.current === remoteLife;
       try {
         await api.terminal.kill(sessionId);
         if (current()) await spawnTerminal(sessionId, cwd, current);
@@ -351,8 +361,8 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     }
     spawnedSessionsRef.current.delete(sessionId);
     await api.terminal.kill(sessionId);
-    spawnTerminal(sessionId, cwd);
-  }, [api, sessionId, cwd, spawnTerminal, remote, remoteLife]);
+    if (current()) await spawnTerminal(sessionId, cwd, current);
+  }, [api, sessionId, cwd, spawnTerminal, remote, targetLife]);
 
   useEffect(() => {
     const restart = () => { void handleRestart(); };
@@ -422,7 +432,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     // Terminal body
     React.createElement('div', { className: 'flex-1 min-h-0' },
       status !== 'starting'
-        ? React.createElement(ShellTerminal, { sessionId, focused: true })
+        ? React.createElement(ShellTerminal, { key: `${sessionId}:${spawnGeneration}`, sessionId, focused: true })
         : React.createElement('div', { className: 'flex items-center justify-center h-full text-ctp-overlay1 text-xs' }, 'Starting terminal'),
     ),
   );

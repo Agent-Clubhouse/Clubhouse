@@ -232,6 +232,7 @@ vi.mock('./annex-network-membership', () => ({
   ensureOwnPairing: vi.fn(() => ({ id: '6f1c2a3e-0000-4000-8000-00000000aaaa', joinedAt: '2026-11-01T09:00:00.000Z' })),
   adoptOwnPairing: vi.fn(),
   noteLocalRemoval: vi.fn(),
+  renameMember: vi.fn(() => true),
   currentView: vi.fn(() => ({ members: [], removals: [] })),
   vouchFromPhone: vi.fn(() => ({ added: [], skipped: [] })),
   onMembershipChanged: vi.fn((l: () => void) => { membershipMock.onChange = l; return () => { membershipMock.onChange = null; }; }),
@@ -15445,6 +15446,139 @@ describe('annex-server', () => {
     });
   });
 
+  describe('Annex settings and network-member parity routes (#4676)', () => {
+    it('serves GET /api/v1/annex/settings, GET /api/v1/annex/network-members, and POST /api/v1/annex/devices/rename for a paired controller', async () => {
+      const networkChannelMod = await import('./annex-network-channel');
+      const membershipMod = await import('./annex-network-membership');
+      vi.mocked(annexSettings.getSettings).mockReturnValue({
+        enableServer: true,
+        enableClient: true,
+        loopbackOnly: false,
+        deviceName: 'Studio Mac',
+        alias: 'Studio',
+        icon: 'computer',
+        color: 'indigo',
+        autoReconnect: true,
+        reachableAs: 'studio.tailnet.ts.net',
+        networkEnabled: true,
+        acceptHandoffs: true,
+        statusDebug: false,
+      });
+      vi.spyOn(networkChannelMod, 'listMembers').mockReturnValueOnce([
+        {
+          fingerprint: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+          name: 'Laptop',
+          kind: 'desktop',
+          connected: true,
+          memberCount: 2,
+          lastHeard: '2026-12-06T00:00:00.000Z',
+        },
+      ]);
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => {});
+      const renameSpy = vi.spyOn(membershipMod, 'renameMember').mockReturnValueOnce(true);
+
+      const { port } = await startAndPair();
+
+      const settingsRes = await request(port, 'GET', '/api/v1/annex/settings');
+      expect(settingsRes.status).toBe(200);
+      expect(JSON.parse(settingsRes.body)).toEqual({
+        settings: {
+          enableServer: true,
+          enableClient: true,
+          loopbackOnly: false,
+          deviceName: 'Studio Mac',
+          alias: 'Studio',
+          icon: 'computer',
+          color: 'indigo',
+          autoReconnect: true,
+          reachableAs: 'studio.tailnet.ts.net',
+          networkEnabled: true,
+          acceptHandoffs: true,
+          statusDebug: false,
+        },
+      });
+
+      const membersRes = await request(port, 'GET', '/api/v1/annex/network-members');
+      expect(membersRes.status).toBe(200);
+      expect(JSON.parse(membersRes.body)).toEqual({
+        members: [
+          {
+            fingerprint: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+            name: 'Laptop',
+            kind: 'desktop',
+            connected: true,
+            memberCount: 2,
+            lastHeard: '2026-12-06T00:00:00.000Z',
+          },
+        ],
+      });
+
+      const renameRes = await request(port, 'POST', '/api/v1/annex/devices/rename', {
+        fingerprint: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+        name: 'Studio Pro',
+      });
+      expect(renameRes.status).toBe(200);
+      expect(JSON.parse(renameRes.body)).toEqual({ renamed: true });
+      expect(renameSpy).toHaveBeenCalledExactlyOnceWith(
+        'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+        'Studio Pro',
+      );
+    });
+
+    it('refuses unpaired callers, satellite peers, malformed rename bodies, read-only peer store, and post-commit revocation (#4676)', async () => {
+      const membershipMod = await import('./annex-network-membership');
+      const { port } = await startAndPair();
+      const routes: Array<['GET' | 'POST', string, unknown?]> = [
+        ['GET', '/api/v1/annex/settings'],
+        ['GET', '/api/v1/annex/network-members'],
+        ['POST', '/api/v1/annex/devices/rename', { fingerprint: 'aa:bb', name: 'Studio' }],
+      ];
+      for (const [method, route, body] of routes) {
+        asUnpaired();
+        const res = await request(port, method, route, body);
+        expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of routes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `satellite ${method} ${route}`).toBe(403);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      const badBodyRes = await request(port, 'POST', '/api/v1/annex/devices/rename', {
+        fingerprint: 'aa:bb',
+        name: '',
+      });
+      expect(badBodyRes.status).toBe(400);
+      expect(JSON.parse(badBodyRes.body).error).toBe('invalid_body');
+
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementationOnce(() => {
+        throw new Error('pairing_store_unavailable');
+      });
+      const readOnlyRes = await request(port, 'POST', '/api/v1/annex/devices/rename', {
+        fingerprint: 'aa:bb',
+        name: 'Studio',
+      });
+      expect(readOnlyRes.status).toBe(409);
+      expect(JSON.parse(readOnlyRes.body)).toEqual({ error: 'peer_store_unavailable' });
+
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => {});
+      vi.spyOn(membershipMod, 'renameMember').mockImplementationOnce(() => {
+        asUnpaired();
+        return true;
+      });
+      const committedRes = await request(port, 'POST', '/api/v1/annex/devices/rename', {
+        fingerprint: 'aa:bb',
+        name: 'Studio',
+      });
+      expect(committedRes.status).toBe(409);
+      expect(JSON.parse(committedRes.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+    });
+  });
+
   describe('remote app settings and logging parity routes (#4140, #4674)', () => {
     it('serves logging and read-only app settings routes for paired controllers and refuses unpaired/satellite callers', async () => {
       const themeService = await import('./theme-service');
@@ -16222,6 +16356,518 @@ describe('annex-server', () => {
         expect(savedAfter.agentDefaults.instructions).toContain('Project legacy rule');
       } finally {
         await fs.promises.rm(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('remote dispatcher cards, connectable agents and teaching parity routes (#4663)', () => {
+    it('serves connectable-agents, agent-cards read/save, and teaching with role checks, validation, secret redaction and mid-request revocation', async () => {
+      const connectedAgentsMod = await import('./dispatcher/dispatcher-connected-agents');
+      const teachingMod = await import('./dispatcher/dispatcher-teaching');
+      const cardSourceMod = await import('./dispatcher/dispatcher-agent-card-source');
+
+      const listSpy = vi.spyOn(connectedAgentsMod, 'listConnectableAgents').mockResolvedValue([
+        {
+          projectId: 'proj-1',
+          projectPath: '/host/secret/path',
+          projectName: 'Alpha',
+          agentId: 'durable-1',
+          name: 'Lead',
+          color: 'indigo',
+          connected: true,
+          purpose: 'Owns API token=sk-secret1234567890123456',
+        },
+      ]);
+      const teachingSpy = vi.spyOn(teachingMod, 'readDispatcherTeaching').mockResolvedValue({
+        agents: [
+          { id: 'durable-1', name: 'Lead', running: true, purpose: 'Handles ghp_1234567890abcdefghij123456' },
+        ],
+      });
+      const statusFn = vi.fn(async (id: string) => (
+        id === 'durable-1'
+          ? { state: 'ready' as const, card: { purpose: 'Main purpose', contactWhen: 'Ask when token=sk-secret1234567890123456', owns: 'api/' } }
+          : null
+      ));
+      const saveUserCardFn = vi.fn(async (_id: string, fields: Record<string, string>) => ({
+        state: 'ready' as const,
+        card: { purpose: 'Main purpose', ...fields },
+      }));
+      cardSourceMod.setAgentCardSource({ status: statusFn, saveUserCard: saveUserCardFn });
+
+      try {
+        const { port } = await startAndPair();
+        const routes: Array<['GET' | 'PATCH', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/dispatcher/connectable-agents', undefined],
+          ['GET', '/api/v1/dispatcher/agent-cards/durable-1', undefined],
+          ['PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { contactWhen: 'Releases', owns: 'web/' }],
+          ['GET', '/api/v1/dispatcher/teaching', undefined],
+        ];
+
+        // Unpaired callers refused with 401 on all 4 routes
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite / non-controller peers refused with 403 on all 4 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Invalid IDs / query / body / oversized body refused
+        expect((await request(port, 'GET', '/api/v1/dispatcher/connectable-agents?extra=1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/teaching?extra=1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/agent-cards/..%2Fetc')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/agent-cards/__proto__')).status).toBe(400);
+        expect((await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { extra: 'bad' })).status).toBe(400);
+        expect((await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { owns: 'x'.repeat(20_000) })).status).toBe(413);
+
+        // 1. Connectable agents: redacts secrets and omits raw host projectPath
+        const connRes = await request(port, 'GET', '/api/v1/dispatcher/connectable-agents');
+        expect(connRes.status).toBe(200);
+        expect(connRes.body).not.toContain('/host/secret/path');
+        expect(connRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(connRes.body)).toMatchObject({
+          agents: [expect.objectContaining({ projectId: 'proj-1', projectName: 'Alpha', agentId: 'durable-1', connected: true })],
+        });
+
+        // 2. Get agent card: returns full card view with secrets redacted, null for unknown
+        const cardRes = await request(port, 'GET', '/api/v1/dispatcher/agent-cards/durable-1');
+        expect(cardRes.status).toBe(200);
+        expect(cardRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(cardRes.body)).toMatchObject({
+          agentId: 'durable-1',
+          view: expect.objectContaining({ state: 'ready', card: expect.objectContaining({ owns: 'api/' }) }),
+        });
+        const missingCardRes = await request(port, 'GET', '/api/v1/dispatcher/agent-cards/unknown-agent');
+        expect(missingCardRes.status).toBe(200);
+        expect(JSON.parse(missingCardRes.body)).toEqual({ agentId: 'unknown-agent', view: null });
+
+        // 3. Save agent card: delegates to saveAgentCardEdit with cleaned fields and refuses redaction placeholder
+        const redactedSave = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', {
+          contactWhen: 'Uses <redacted> key',
+        });
+        expect(redactedSave.status).toBe(400);
+        expect(JSON.parse(redactedSave.body)).toEqual({ error: 'card_contains_redacted_placeholder' });
+        expect(saveUserCardFn).not.toHaveBeenCalled();
+
+        const saveRes = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', {
+          contactWhen: 'Releases\nand deploys',
+          owns: '  web/  ',
+        });
+        expect(saveRes.status).toBe(200);
+        expect(saveUserCardFn).toHaveBeenCalledWith('durable-1', { contactWhen: 'Releases and deploys', owns: 'web/' });
+        expect(JSON.parse(saveRes.body)).toMatchObject({
+          agentId: 'durable-1',
+          view: expect.objectContaining({ state: 'ready', card: expect.objectContaining({ owns: 'web/' }) }),
+        });
+
+        // 4. Teaching: returns teaching agents with secrets redacted
+        const teachRes = await request(port, 'GET', '/api/v1/dispatcher/teaching');
+        expect(teachRes.status).toBe(200);
+        expect(teachRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+        expect(JSON.parse(teachRes.body)).toMatchObject({
+          teaching: { agents: [expect.objectContaining({ id: 'durable-1', name: 'Lead', running: true })] },
+        });
+
+        // 5. Mid-request revocation on read -> 403 authorization_revoked
+        listSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return [];
+        });
+        const revokedRead = await request(port, 'GET', '/api/v1/dispatcher/connectable-agents');
+        expect(revokedRead.status).toBe(403);
+        expect(JSON.parse(revokedRead.body)).toEqual({ error: 'authorization_revoked' });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 6. Mid-request revocation after write commit -> 409 committed
+        saveUserCardFn.mockImplementationOnce(async (_id, fields) => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { state: 'ready' as const, card: fields };
+        });
+        const revokedWrite = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { owns: 'api/' });
+        expect(revokedWrite.status).toBe(409);
+        expect(JSON.parse(revokedWrite.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      } finally {
+        cardSourceMod.setAgentCardSource(null);
+        listSpy.mockRestore();
+        teachingSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('remote dispatcher first-run setup parity routes (#4663)', () => {
+    it('serves check-behavior, setup status, complete setup and try-personality with role checks, validation, secret redaction and mid-request revocation', async () => {
+      const setupMod = await import('./dispatcher/dispatcher-setup');
+      const setupState = {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        savedOn: true,
+        offReason: null,
+        agentId: 'disp-work',
+        chatAgentId: 'disp-chat',
+        path: '/host/secret/dispatcher',
+        chatPath: '/host/secret/dispatcher-chat',
+        config: {
+          id: 'disp-work',
+          name: 'Helper',
+          color: 'indigo',
+          orchestrator: 'claude-code' as const,
+          worktreePath: '/host/secret/worktree',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        setup: { status: 'done' as const, upgrade: false },
+      };
+
+      const checkSpy = vi.spyOn(setupMod, 'checkDispatcherBehavior').mockResolvedValue({ ready: true });
+      const trySpy = vi.spyOn(setupMod, 'tryDispatcherPersonality').mockResolvedValue({
+        ok: true,
+        text: 'Reply without sk-secret1234567890123456',
+      });
+      const statusSpy = vi.spyOn(dispatcherMetadataService, 'setDispatcherSetupStatus').mockResolvedValue({
+        ...setupState,
+        setup: { status: 'later', upgrade: false },
+      });
+      const completeSpy = vi.spyOn(dispatcherMetadataService, 'completeDispatcherSetup').mockResolvedValue(setupState);
+
+      try {
+        const { port } = await startAndPair();
+        const validComplete = {
+          name: 'Helper',
+          color: 'indigo',
+          provider: 'claude-code',
+          behavior: 'standard',
+          personality: { preset: 'concise', text: 'Keep it brief.' },
+        };
+        const validTry = {
+          name: 'Helper',
+          provider: 'claude-code',
+          behavior: 'standard',
+          personality: { preset: 'concise', text: 'Keep it brief.' },
+        };
+        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=standard', undefined],
+          ['POST', '/api/v1/dispatcher/setup/status', { status: 'later' }],
+          ['POST', '/api/v1/dispatcher/setup/complete', validComplete],
+          ['POST', '/api/v1/dispatcher/setup/try-personality', validTry],
+        ];
+
+        // Unpaired -> 401 on all 4 routes
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite / non-controller -> 403 on all 4 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Validation errors -> 400 / 413
+        expect((await request(port, 'GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=bogus')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=standard&extra=1')).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/status', { status: 'pending' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/status', { status: 'done', extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/complete', { ...validComplete, name: '   ' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/complete', { ...validComplete, extra: true })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', { ...validTry, behavior: 'invalid' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', { ...validTry, pad: 'x'.repeat(20_000) })).status).toBe(413);
+
+        // 1. Check behavior
+        const checkRes = await request(port, 'GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=standard');
+        expect(checkRes.status).toBe(200);
+        expect(checkSpy).toHaveBeenCalledWith('claude-code', 'standard');
+        expect(JSON.parse(checkRes.body)).toEqual({ provider: 'claude-code', level: 'standard', auto: { ready: true } });
+
+        // 2. Set setup status: omits raw host paths
+        const statusRes = await request(port, 'POST', '/api/v1/dispatcher/setup/status', { status: 'later' });
+        expect(statusRes.status).toBe(200);
+        expect(statusRes.body).not.toContain('/host/secret/');
+        expect(statusSpy).toHaveBeenCalledWith('later');
+        expect(JSON.parse(statusRes.body)).toMatchObject({
+          state: expect.objectContaining({ enabled: true, setup: { status: 'later', upgrade: false } }),
+        });
+
+        // 3. Complete setup: omits raw host paths and delegates cleaned input
+        const completeRes = await request(port, 'POST', '/api/v1/dispatcher/setup/complete', validComplete);
+        expect(completeRes.status).toBe(200);
+        expect(completeRes.body).not.toContain('/host/secret/');
+        expect(completeSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ name: 'Helper', color: 'indigo', provider: 'claude-code', behavior: 'standard' }),
+          { assertCurrent: expect.any(Function) },
+        );
+        expect(JSON.parse(completeRes.body)).toMatchObject({
+          state: expect.objectContaining({
+            enabled: true,
+            setup: { status: 'done', upgrade: false },
+            identity: { name: 'Helper', color: 'indigo', emoji: null, hasImageIcon: false },
+          }),
+        });
+
+        // 4. Try personality: redacts secrets in model reply and enforces 1 concurrent run per peer (429)
+        const tryRes = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        expect(tryRes.status).toBe(200);
+        expect(tryRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(tryRes.body)).toMatchObject({ result: { ok: true, text: expect.any(String) } });
+
+        let releaseTry!: (value: { ok: true; text: string }) => void;
+        let enteredTry!: () => void;
+        const tryStarted = new Promise<void>((resolve) => { enteredTry = resolve; });
+        trySpy.mockImplementationOnce(() => {
+          enteredTry();
+          return new Promise((resolve) => { releaseTry = resolve; });
+        });
+        const firstTryReq = request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        await tryStarted;
+        const secondTryReq = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        expect(secondTryReq.status).toBe(429);
+        expect(JSON.parse(secondTryReq.body)).toEqual({ error: 'try_in_progress' });
+        releaseTry({ ok: true, text: 'done' });
+        expect((await firstTryReq).status).toBe(200);
+
+        // 5. Mid-request revocation on try-personality -> 403
+        trySpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { ok: true, text: 'late output' };
+        });
+        const revokedTry = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        expect(revokedTry.status).toBe(403);
+        expect(revokedTry.body).not.toContain('late output');
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 6. Mid-request revocation after complete-setup commit -> 409 committed
+        completeSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return setupState;
+        });
+        const revokedComplete = await request(port, 'POST', '/api/v1/dispatcher/setup/complete', validComplete);
+        expect(revokedComplete.status).toBe(409);
+        expect(JSON.parse(revokedComplete.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      } finally {
+        checkSpy.mockRestore();
+        trySpy.mockRestore();
+        statusSpy.mockRestore();
+        completeSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('remote dispatcher lead and follower parity routes (#4663)', () => {
+    it('serves get-lead, set-lead, take-back, follow-again and queue-for-lead with role checks, validation, secret redaction and mid-request revocation', async () => {
+      const leadMod = await import('./dispatcher-federation-lead');
+      const outboxMod = await import('./dispatcher-lead-outbox');
+      const newsMod = await import('./dispatcher-follower-news');
+
+      const followingState = {
+        available: true,
+        canChoose: true,
+        role: 'follower' as const,
+        lead: { machine: 'fp-lead', name: 'Studio', self: false, online: false, dispatcherOn: true },
+        choices: [
+          { machine: 'fp-self', name: 'Laptop', self: true, online: true, dispatcherOn: true },
+          { machine: 'fp-lead', name: 'Studio', self: false, online: false, dispatcherOn: true },
+        ],
+        confirmedBy: ['Studio'],
+        waitingOn: [],
+        clearedFor: null,
+        changedByName: 'Laptop',
+        changedAt: '2026-12-06T00:00:00.000Z',
+        following: true,
+        tookBack: false,
+        leadLastSeen: '2026-12-06T00:00:00.000Z',
+        outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null },
+        localNews: { count: 0, needsUser: false },
+      };
+
+      let currentLead = { ...followingState };
+      const getLeadSpy = vi.spyOn(leadMod, 'getLeadState').mockImplementation(() => currentLead);
+      const outboxStateSpy = vi.spyOn(outboxMod, 'leadOutboxState').mockReturnValue({
+        waiting: 1,
+        oldestAt: '2026-12-06T00:00:00.000Z',
+        expired: 0,
+        failed: null,
+        held: [{ id: 'h1', machine: 'fp-old', text: 'Held sk-secret1234567890123456', queuedAt: '2026-12-06T00:00:00.000Z' }],
+      });
+      const newsSpy = vi.spyOn(newsMod, 'localNewsState').mockReturnValue({ count: 1, needsUser: true });
+      const chooseSpy = vi.spyOn(leadMod, 'chooseLead').mockResolvedValue({
+        v: 1, lead: 'fp-lead', rev: 2, changedAt: '2026-12-06T00:00:00.000Z', by: 'fp-self',
+      });
+      const takeBackSpy = vi.spyOn(leadMod, 'takeBackFromLead').mockImplementation(async () => {
+        currentLead = { ...currentLead, following: false, tookBack: true };
+      });
+      const followAgainSpy = vi.spyOn(leadMod, 'followLeadAgain').mockImplementation(async () => {
+        currentLead = { ...currentLead, following: true, tookBack: false };
+      });
+      const queueSpy = vi.spyOn(outboxMod, 'queueForLead').mockResolvedValue({ id: 'msg-1' });
+
+      try {
+        const { port } = await startAndPair();
+        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/dispatcher/lead', undefined],
+          ['POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' }],
+          ['POST', '/api/v1/dispatcher/lead/take-back', {}],
+          ['POST', '/api/v1/dispatcher/lead/follow-again', {}],
+          ['POST', '/api/v1/dispatcher/lead/outbox', { text: 'Please check builds' }],
+        ];
+
+        // Unpaired -> 401 on all 5 routes
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite / non-controller -> 403 on all 5 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Validation errors -> 400 / 413
+        expect((await request(port, 'GET', '/api/v1/dispatcher/lead?extra=1')).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: '' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'a@b' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: null, extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', { extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', { extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 123 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'a'.repeat(64_001) })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'x'.repeat(400_000) })).status).toBe(413);
+
+        // 1. Get lead: includes outbox & localNews and redacts secrets in held text
+        const getRes = await request(port, 'GET', '/api/v1/dispatcher/lead');
+        expect(getRes.status).toBe(200);
+        expect(getRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(getRes.body)).toMatchObject({
+          lead: expect.objectContaining({ role: 'follower', following: true, localNews: { count: 1, needsUser: true } }),
+        });
+
+        // 2. Set lead (machine or null)
+        const setRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' });
+        expect(setRes.status).toBe(200);
+        expect(chooseSpy).toHaveBeenCalledWith('fp-lead');
+        const clearRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: null });
+        expect(clearRes.status).toBe(200);
+        expect(chooseSpy).toHaveBeenCalledWith(null);
+
+        // 3. Take back
+        const takeRes = await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', {});
+        expect(takeRes.status).toBe(200);
+        expect(takeBackSpy).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(takeRes.body)).toMatchObject({ lead: { following: false, tookBack: true } });
+
+        // Queue while not following -> 409 not_following_lead
+        const notFollowingRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'hello' });
+        expect(notFollowingRes.status).toBe(409);
+        expect(queueSpy).not.toHaveBeenCalled();
+
+        // 4. Follow again
+        const followRes = await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', {});
+        expect(followRes.status).toBe(200);
+        expect(followAgainSpy).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(followRes.body)).toMatchObject({ lead: { following: true, tookBack: false } });
+
+        // 5. Queue for lead (including 64,000 CJK chars ~192 KiB UTF-8, matching local IPC cap)
+        const queueRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'Please check builds' });
+        expect(queueRes.status).toBe(200);
+        expect(queueSpy).toHaveBeenCalledWith('fp-lead', 'Please check builds');
+        expect(JSON.parse(queueRes.body)).toEqual({ id: 'msg-1' });
+
+        const cjkText = '漢'.repeat(64_000);
+        const cjkRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: cjkText });
+        expect(cjkRes.status).toBe(200);
+        expect(queueSpy).toHaveBeenCalledWith('fp-lead', cjkText);
+
+        // 6x JSON-escaped control chars (~384 KiB JSON) also admitted cleanly
+        const escapedText = '\u0001'.repeat(64_000);
+        const escapedRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: escapedText });
+        expect(escapedRes.status).toBe(200);
+        expect(queueSpy).toHaveBeenCalledWith('fp-lead', escapedText);
+
+        // 6. Mid-request revocation after set-lead, take-back and follow-again commits -> 409 committed
+        chooseSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { v: 1, lead: 'fp-lead', rev: 3, changedAt: '2026-12-06T00:00:00.000Z', by: 'fp-self' };
+        });
+        const revokedSet = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' });
+        expect(revokedSet.status).toBe(409);
+        expect(JSON.parse(revokedSet.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        takeBackSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        });
+        const revokedTakeBack = await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', {});
+        expect(revokedTakeBack.status).toBe(409);
+        expect(JSON.parse(revokedTakeBack.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        followAgainSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        });
+        const revokedFollowAgain = await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', {});
+        expect(revokedFollowAgain.status).toBe(409);
+        expect(JSON.parse(revokedFollowAgain.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 7. Real chooseLead non-member refusal maps through to 409 lead_choice_refused and writes nothing
+        chooseSpy.mockRestore();
+        const recordBefore = leadMod.leadRecord();
+        vi.mocked(annexIdentity.getIdentity).mockReturnValue({
+          publicKey: 'fixture',
+          privateKey: 'fixture',
+          fingerprint: '11:22:33:44:55:66',
+          createdAt: '2026-01-01',
+        });
+        vi.mocked(annexPeers.listPeers).mockReturnValue([
+          TEST_CONTROLLER as never,
+          {
+            fingerprint: 'aa:bb:cc:dd:ee:ff',
+            alias: 'Studio',
+            role: 'member',
+            kind: 'desktop',
+            tlsCertificateFingerprint: 'aa:bb:cc:dd:ee:ff',
+            tlsCertificatePem: '-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----',
+            pairedAt: '2026-01-01T00:00:00.000Z',
+            lastSeen: '2026-01-01T00:00:00.000Z',
+          } as never,
+        ]);
+        const nonMemberRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'not-in-network-fp' });
+        expect(nonMemberRes.status).toBe(409);
+        expect(JSON.parse(nonMemberRes.body)).toEqual({
+          error: 'lead_choice_refused',
+          message: 'That computer isn’t in this Annex Network.',
+        });
+        expect(leadMod.leadRecord()).toEqual(recordBefore);
+      } finally {
+        getLeadSpy.mockRestore();
+        outboxStateSpy.mockRestore();
+        newsSpy.mockRestore();
+        chooseSpy.mockRestore();
+        takeBackSpy.mockRestore();
+        followAgainSpy.mockRestore();
+        queueSpy.mockRestore();
       }
     });
   });

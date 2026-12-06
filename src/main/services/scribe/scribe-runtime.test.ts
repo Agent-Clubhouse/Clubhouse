@@ -1004,4 +1004,41 @@ describe('ScribeRuntime (#4755)', () => {
     expect(resumedDecision).toEqual({ skip: 'scribe_pass_dispatched' });
     expect(launchedPasses).toHaveLength(1);
   });
+
+  it('reaps orphaned judge helpers on start() and stops judge engine on stop() (#4758 PR B)', async () => {
+    let reaped = 0;
+    let stopped = 0;
+    const rtWithJudge = new ScribeRuntime({
+      clock,
+      store,
+      actionsReady: () => true,
+      ensureAppAction: () => {},
+      removeAppAction: () => false,
+      setAppActionGate: () => {},
+      registerCollectorTargets: () => () => {},
+      unregisterCollectorTargets: () => false,
+      registerInactivityAlerts: () => () => {},
+      unregisterInactivityRulesForScribe: () => 0,
+      onChatEvent: () => () => {},
+      dispatcherAgentId: () => 'dispatcher_ctrl',
+      callerRunningAccess: () => 'full_access',
+      isScribeEnabled: () => true,
+      checkHelperCreationAllowed: async () => ({ ok: true }),
+      resolveMinimumProvider: async () => ({ ok: true, provider: 'codex-cli', model: 'gpt-5-mini', effort: 'low' }),
+      launchScribePass: async () => ({ helperAgentId: 'h1', completed: true }),
+      disposeScribeHelper: async () => {},
+      isScribeHelperInStore: async () => 'scribe',
+      reapOrphanedJudgeHelpers: async () => {
+        reaped++;
+      },
+      stopJudgeEngine: () => {
+        stopped++;
+      },
+    });
+
+    await rtWithJudge.start();
+    expect(reaped).toBe(1);
+    rtWithJudge.stop();
+    expect(stopped).toBe(1);
+  });
 });

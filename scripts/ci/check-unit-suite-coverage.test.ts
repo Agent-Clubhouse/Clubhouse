@@ -7,6 +7,7 @@ import {
   assertIoFamilyInventory,
   assertPartition,
   expectedHeavy,
+  hasRealGitEvidence,
   listRepoTestFiles,
   selectProjectFiles,
 } from './check-unit-suite-coverage.mjs';
@@ -212,29 +213,68 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
       readSource: (file) => readFileSync(path.join(ROOT, file), 'utf8'),
     });
     expect(ioFiles).toContain('src/main/services/git-watcher.git.test.ts');
+    expect(ioFiles).toContain('src/main/services/handoff-host-transfer.git.test.ts');
+    expect(ioFiles).toContain('src/main/services/handoff-git-receive.git.test.ts');
+    expect(ioFiles).toContain('src/main/services/handoff-secret-snapshot.git.test.ts');
+    expect(ioFiles).toContain('src/main/services/handoff-snapshot-stream.git.test.ts');
     expect(poolKeys).not.toContain('io:src/main/services/git-watcher.git.test.ts');
+    expect(poolKeys).not.toContain('io:src/main/services/handoff-host-transfer.git.test.ts');
+    expect(poolKeys).not.toContain('io:src/main/services/handoff-git-receive.git.test.ts');
+    expect(poolKeys).toContain('io:src/main/services/handoff-secret-snapshot.git.test.ts');
+    expect(poolKeys).toContain('io:src/main/services/handoff-snapshot-stream.git.test.ts');
+    expect(transferKeys).toContain('io:src/main/services/handoff-host-transfer.git.test.ts');
     expect(producerKeys).toContain('io:src/main/services/git-watcher.git.test.ts');
+    expect(producerKeys).toContain('io:src/main/services/handoff-git-receive.git.test.ts');
   });
 
   it('rejects planted omissions, misclassifications, overlaps, and non-git strays in the io inventory guard', () => {
     const validEntries = [
       'io:src/main/services/git-watcher.git.test.ts',
+      'io:src/main/services/handoff-host-transfer.git.test.ts',
       'main:src/main/services/annex-server.test.ts',
+      'main:src/main/services/handoff-host.test.ts',
     ];
-    const readRealGit = () => "execFileSync('git', ['status'])";
+    const sources: Record<string, string> = {
+      'src/main/services/git-watcher.git.test.ts': "import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['status']);",
+      'src/main/services/handoff-host-transfer.git.test.ts': "import { execFile } from 'child_process';\npromisify(execFile)('git', ['init']);",
+      'src/main/services/handoff-apply.git.test.ts': "import { execFile } from 'child_process';\nconst exec = promisify(execFile);\nexec('git', ['status']);",
+      'src/main/services/handoff-host.test.ts': "import { describe } from 'vitest';\nconst note = \"execFileSync('git', ['status'])\";",
+      'src/main/services/annex-server.test.ts': "import { describe } from 'vitest';",
+    };
+    const readRealGit = (file: string) => sources[file] ?? "import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['status']);";
 
     expect(
       assertIoFamilyInventory(validEntries, {
-        allTestFiles: ['src/main/services/git-watcher.git.test.ts', 'src/main/services/annex-server.test.ts'],
+        allTestFiles: [
+          'src/main/services/git-watcher.git.test.ts',
+          'src/main/services/handoff-host-transfer.git.test.ts',
+          'src/main/services/annex-server.test.ts',
+          'src/main/services/handoff-host.test.ts',
+        ],
         readSource: readRealGit,
       }),
-    ).toEqual(['src/main/services/git-watcher.git.test.ts']);
+    ).toEqual([
+      'src/main/services/git-watcher.git.test.ts',
+      'src/main/services/handoff-host-transfer.git.test.ts',
+    ]);
+
+    // Positive controls: direct execFileSync, promisify(execFile), promisified exec, and test/git-fixture imports.
+    expect(hasRealGitEvidence(sources['src/main/services/git-watcher.git.test.ts'])).toBe(true);
+    expect(hasRealGitEvidence(sources['src/main/services/handoff-host-transfer.git.test.ts'])).toBe(true);
+    expect(hasRealGitEvidence(sources['src/main/services/handoff-apply.git.test.ts'])).toBe(true);
+    expect(hasRealGitEvidence("import { copyGitFixture } from '../../../test/git-fixture';")).toBe(true);
+
+    // Negative controls: string literals without child_process/fixture import and non-git binaries must not match.
+    expect(hasRealGitEvidence(sources['src/main/services/handoff-host.test.ts'])).toBe(false);
+    expect(hasRealGitEvidence("import { execFile } from 'child_process';\nconst exec = promisify(execFile);\nexec('icacls.exe', ['/grant']);")).toBe(false);
 
     // Planted omission: covered *.git.test.ts file exists on disk but is omitted from io discovery.
     expect(() => assertIoFamilyInventory(validEntries, {
       allTestFiles: [
         'src/main/services/git-watcher.git.test.ts',
+        'src/main/services/handoff-host-transfer.git.test.ts',
         'src/main/services/annex-server.test.ts',
+        'src/main/services/handoff-host.test.ts',
         'scripts/ci/unclassified.git.test.ts',
       ],
       readSource: readRealGit,
@@ -245,6 +285,18 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
       'io:src/main/services/git-watcher.git.test.ts',
       'main:src/main/services/leaked.git.test.ts',
     ], { readSource: readRealGit })).toThrow(/must belong to project io/);
+
+    // Planted family-scoped leak: real-git handoff-*.test.ts file left in main instead of *.git.test.ts in io.
+    expect(() => assertIoFamilyInventory([
+      'io:src/main/services/git-watcher.git.test.ts',
+      'main:src/main/services/handoff-leaked.test.ts',
+    ], {
+      readSource: (file) => (
+        file === 'src/main/services/handoff-leaked.test.ts'
+          ? "import { execFile } from 'child_process';\nconst exec = promisify(execFile);\nawait exec('git', ['init']);"
+          : readRealGit(file)
+      ),
+    })).toThrow(/Real-git handoff suite .* must be classified as \*\.git\.test\.ts in project io/);
 
     // Planted overlap: file discovered by both main and io.
     expect(() => assertIoFamilyInventory([
@@ -260,7 +312,12 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     // Planted fake-I/O file in io: matches filename suffix but does not spawn real git.
     expect(() => assertIoFamilyInventory([
       'io:src/main/services/mocked-only.git.test.ts',
-    ], { readSource: () => "vi.mock('child_process');" })).toThrow(/does not show a real git execution/);
+    ], { readSource: () => "vi.mock('child_process');" })).toThrow(/does not show real git execution evidence/);
+
+    // Planted string-literal fake-I/O file in io: mentions git exec in text without importing child_process/git-fixture.
+    expect(() => assertIoFamilyInventory([
+      'io:src/main/services/string-only.git.test.ts',
+    ], { readSource: () => "const example = \"execFileSync('git', ['status'])\";" })).toThrow(/does not show real git execution evidence/);
 
     // End-to-end planted config omission: excluding a covered file from io must fail the guard.
     const plantedFiles = ['src/main/services/git-watcher.git.test.ts', 'src/main/services/planted-omission.git.test.ts'];

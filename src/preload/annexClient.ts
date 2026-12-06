@@ -33,7 +33,7 @@ import type { AgentIconTarget, AgentIconView, AgentIconChange, AgentIconAdmissio
 import type { FolderSettingTarget, FolderSettingsView, FolderSettingChange, FolderSettingAdmission, FolderSettingReceipt } from '../shared/remote-folder-setting';
 
 import type { LocalTerminalDropIntent, TerminalDropManifest, LocalTerminalDropOperation, TerminalDropReceipt } from '../shared/terminal-file-drop';
-import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoveDisposedManyResult } from '../shared/types';
+import type { AnnexSettings, DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoteAnnexNetworkMembersResult, RemoveDisposedManyResult } from '../shared/types';
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../shared/agent-grant-changes';
 import type {
@@ -249,6 +249,12 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS, satelliteId, patch),
   appDeleteSoundPack: (satelliteId: string, packId: string): Promise<RemoteDeleteSoundPackResponse> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, satelliteId, packId),
+  annexGetSettings: (satelliteId: string): Promise<AnnexSettings> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, satelliteId),
+  annexListNetworkMembers: (satelliteId: string): Promise<RemoteAnnexNetworkMembersResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS, satelliteId),
+  annexRenameDevice: (satelliteId: string, fingerprint: string, name: string): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE, satelliteId, fingerprint, name),
   agentReorder: (satelliteId: string, projectId: string, orderedIds: string[]) =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_REORDER, satelliteId, projectId, orderedIds),
   canvasMutation: (satelliteId: string, projectId: string, canvasId: string, scope: string, mutation: unknown): Promise<void> =>

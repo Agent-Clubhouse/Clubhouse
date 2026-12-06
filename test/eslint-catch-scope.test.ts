@@ -20,8 +20,20 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/components/new/subtree/__catch_scope_probe.ts', 2],
     ['src/renderer/components/new/subtree/__catch_scope_probe.tsx', 2],
     ['src/renderer/chrome/__catch_scope_probe.tsx', 2],
+    ['src/renderer/panels/__catch_scope_probe.ts', 2],
+    ['src/renderer/panels/__catch_scope_probe.tsx', 2],
+    ['src/renderer/panels/nested/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/dispatcher/__catch_scope_probe.ts', 2],
+    ['src/renderer/features/dispatcher/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/dispatcher/inspector/__catch_scope_probe.tsx', 2],
+    ['src/main/services/framebriar/__catch_scope_probe.ts', 2],
+    ['src/main/services/framebriar/nested/__catch_scope_probe.ts', 2],
+    ['src/main/services/scribe/__catch_scope_probe.ts', 2],
+    ['src/main/services/scribe/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/__catch_scope_probe.ts', 1],
+    ['src/main/services/actions/__catch_scope_probe.ts', 1],
     ['src/renderer/features/__catch_scope_probe.tsx', 1],
+    ['src/renderer/features/settings/__catch_scope_probe.tsx', 1],
   ] as const)('enforces %s at inherited severity %s', async (file, severity) => {
     const config = await eslint.calculateConfigForFile(path.join(root, file));
     expect(config.rules[ruleId]).toEqual([severity]);
@@ -41,23 +53,51 @@ describe('catch reporting through the actual flat config', () => {
   });
 
   it.each([
+    ['src/renderer/panels/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/renderer/features/dispatcher/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { queueMicrotask(() => { throw error; }); } }'],
+    ['src/main/services/framebriar/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { /* telemetry-exempt: */ } }'],
+    ['src/main/services/scribe/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+  ] as const)('rejects swallowed catches in newly promoted tree %s', async (file, code) => {
+    expect(await lint(code, file)).toEqual([
+      expect.objectContaining({ ruleId, messageId: 'report', severity: 2 }),
+    ]);
+  });
+
+  it.each([
     'export function probe(run: () => void) { try { run(); } catch (error) { throw error; } }',
     'export function probe(run: () => void) { try { run(); } catch (error) { reportChromeActionFailed("probe", error); } }',
+    'export function probe(run: () => void) { try { run(); } catch (error) { reportMainProcessError("probe", error); } }',
     'export function probe(run: () => void) { try { run(); } catch (error) { tel.exception(error); } }',
     'export function probe(run: () => void) { try { run(); } catch { /* telemetry-exempt: the optional probe has no result */ return false; } }',
+    'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: inline comment inside catch\n return false; } }',
   ])('retains existing reporting and exemption semantics: %s', async code => {
     expect(await lint(code, 'src/renderer/components/__catch_scope_probe.tsx')).toEqual([]);
+  });
+
+  it.each([
+    ['src/renderer/panels/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { reportChromeActionFailed("probe", error); } }'],
+    ['src/renderer/features/dispatcher/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { reportChromeActionFailed("probe", error); } }'],
+    ['src/main/services/framebriar/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { reportMainProcessError("probe", error); } }'],
+    ['src/main/services/scribe/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
+  ] as const)('accepts existing reporters and exemption markers in newly promoted tree %s', async (file, code) => {
+    expect(await lint(code, file)).toEqual([]);
   });
 
   it.each([
     'src/renderer/components/__catch_scope_probe.test.ts',
     'src/renderer/components/nested/__catch_scope_probe.test.tsx',
     'src/renderer/chrome/__catch_scope_probe.test.tsx',
+    'src/renderer/panels/__catch_scope_probe.test.tsx',
+    'src/renderer/features/dispatcher/__catch_scope_probe.test.tsx',
     'src/main/services/__catch_scope_probe.test.ts',
+    'src/main/services/framebriar/__catch_scope_probe.test.ts',
+    'src/main/services/scribe/__catch_scope_probe.test.ts',
     'src/renderer/features/__catch_scope_probe.test.tsx',
     'src/main/telemetry/__catch_scope_probe.ts',
     'src/renderer/telemetry/__catch_scope_probe.ts',
     'src/renderer/utils/__catch_scope_probe.ts',
+    'src/renderer/hooks/__catch_scope_probe.ts',
+    'src/main/util/__catch_scope_probe.ts',
   ])('preserves existing test, pipeline and unrelated-tree exclusions: %s', async file => {
     const config = await eslint.calculateConfigForFile(path.join(root, file));
     expect(config.rules[ruleId]).toBeUndefined();
@@ -66,6 +106,17 @@ describe('catch reporting through the actual flat config', () => {
 
   it('keeps the existing component privacy exemptions valid without runtime changes', async () => {
     const [result] = await eslint.lintFiles([path.join(root, 'src/renderer/components/HtmlPreview.tsx')]);
+    expect(result.fatalErrorCount).toBe(0);
+    expect(result.messages.filter(message => message.ruleId === ruleId)).toEqual([]);
+  });
+
+  it.each([
+    'src/renderer/panels/ProjectRail.tsx',
+    'src/renderer/features/dispatcher/ClearChat.tsx',
+    'src/main/services/framebriar/feedback-service.ts',
+    'src/main/services/scribe/scribe-store.ts',
+  ])('lints representative real file in newly enforced tree without catch-rule errors: %s', async file => {
+    const [result] = await eslint.lintFiles([path.join(root, file)]);
     expect(result.fatalErrorCount).toBe(0);
     expect(result.messages.filter(message => message.ruleId === ruleId)).toEqual([]);
   });

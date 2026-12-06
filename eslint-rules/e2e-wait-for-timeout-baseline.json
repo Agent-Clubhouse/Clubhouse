@@ -24,7 +24,6 @@
     "e2e/smoke-agent-lifecycle.spec.ts": 9,
     "e2e/smoke-blank-screen.spec.ts": 12,
     "e2e/smoke-helpers.ts": 4,
-    "e2e/stable-mode.spec.ts": 3,
-    "e2e/terminal.spec.ts": 14
+    "e2e/stable-mode.spec.ts": 3
   }
 }

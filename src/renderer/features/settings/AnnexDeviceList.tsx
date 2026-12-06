@@ -1,6 +1,7 @@
 import { AnnexUpdateRecovery } from './AnnexUpdateRecovery';
 import { useState } from 'react';
 import type { AnnexDevice, AnnexDirection } from '../../../shared/types';
+import { hasForbiddenAnnexDeviceNameChars } from '../../../shared/annex-device-name';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useAnnexStore } from '../../stores/annexStore';
 import { getAgentColorHex } from '../../../shared/name-generator';
@@ -140,13 +141,17 @@ function AddressEditor({ device, onDone }: { device: AnnexDevice; onDone: () => 
 /** Renames a network member, everywhere. */
 function RenameEditor({ device, onDone }: { device: AnnexDevice; onDone: () => void }) {
   const [value, setValue] = useState(device.alias);
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const rename = useAnnexStore((s) => s.renameDevice);
   const save = async (): Promise<void> => {
     const name = value.trim();
     if (!name || name === device.alias) { onDone(); return; }
+    if (hasForbiddenAnnexDeviceNameChars(name)) {
+      setError("That name has characters that can't be used.");
+      return;
+    }
     if (await rename(device.fingerprint, name)) onDone();
-    else setFailed(true);
+    else setError("Couldn't rename it. It may have left the network.");
   };
   return (
     <div className="flex flex-col gap-1 pb-2" data-testid="annex-rename-editor">
@@ -156,14 +161,14 @@ function RenameEditor({ device, onDone }: { device: AnnexDevice; onDone: () => v
           aria-label={`Name for ${device.alias || 'this device'}`}
           value={value}
           maxLength={200}
-          onChange={(e) => { setValue(e.target.value); setFailed(false); }}
+          onChange={(e) => { setValue(e.target.value); setError(null); }}
           onKeyDown={(e) => { if (e.key === 'Enter') void save(); }}
           className={`${settingsInput} w-[260px]`}
         />
         <Button onClick={() => void save()} kind="primary">Save</Button>
         <Button onClick={onDone} kind="ghost">Cancel</Button>
       </div>
-      {failed && <div className="text-xs text-ctp-error">Couldn&apos;t rename it. It may have left the network.</div>}
+      {error && <div className="text-xs text-ctp-error">{error}</div>}
     </div>
   );
 }
