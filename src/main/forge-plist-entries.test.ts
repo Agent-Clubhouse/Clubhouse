@@ -1,4 +1,4 @@
-/* eslint-disable no-restricted-syntax -- TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
+/* TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';

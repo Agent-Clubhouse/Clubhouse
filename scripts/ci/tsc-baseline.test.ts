@@ -36,7 +36,7 @@ function check(counts: Record<string, number>, update = false) {
   });
 }
 
-// eslint-disable-next-line no-restricted-syntax -- reads the file the script wrote
+// reads the file the script wrote
 const written = () => fs.readFileSync(path.join(cwd, 'baseline.json'), 'utf8');
 const baseline = () => JSON.parse(written());
 const hold = (counts: Record<string, number>) => fs.writeFileSync(path.join(cwd, 'baseline.json'), JSON.stringify(counts));

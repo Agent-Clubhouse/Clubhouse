@@ -1,4 +1,4 @@
-/* eslint-disable no-restricted-syntax -- structural ratchet must inspect the registered route table without starting Electron */
+/* structural ratchet must inspect the registered route table without starting Electron */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';

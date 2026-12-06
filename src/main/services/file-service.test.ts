@@ -1,4 +1,4 @@
-/* eslint-disable no-restricted-syntax -- TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
+/* TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
