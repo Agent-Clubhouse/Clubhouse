@@ -983,7 +983,7 @@ function matchesDispatcherReadArg(rule: DispatcherReadArgRule, value: unknown): 
   if (Array.isArray(rule)) return typeof value === 'string' && rule.includes(value);
   const typedRule = rule as Exclude<DispatcherReadArgRule, readonly string[]>;
   if (typedRule.kind === 'local_id') {
-    // eslint-disable-next-line no-control-regex
+    // eslint-disable-next-line no-control-regex -- Local IDs must reject ASCII control characters.
     return typeof value === 'string' && value.trim().length > 0 && value.length <= typedRule.maxLength && !value.includes('@') && !/[\\/]/.test(value) && !/[\x00-\x1f\x7f]/.test(value);
   }
   if (typedRule.kind === 'number_enum') {
