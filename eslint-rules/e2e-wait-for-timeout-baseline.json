@@ -22,7 +22,7 @@
     "e2e/popout-window.spec.ts": 5,
     "e2e/rail-pin.spec.ts": 11,
     "e2e/smoke-agent-lifecycle.spec.ts": 9,
-    "e2e/smoke-blank-screen.spec.ts": 12,
+    "e2e/smoke-blank-screen.spec.ts": 4,
     "e2e/smoke-helpers.ts": 4,
     "e2e/stable-mode.spec.ts": 3
   }
