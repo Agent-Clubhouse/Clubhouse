@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   isManagedLibraryPage,
   MANAGED_LIBRARY_LIMITS,
@@ -675,9 +675,11 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
   const [loadingLogging, setLoadingLogging] = useState(false);
   const [savingLogging, setSavingLogging] = useState(false);
   const [loggingError, setLoggingError] = useState<string | null>(null);
+  const loggingAttemptRef = useRef(0);
 
   const loadLogging = useCallback(async () => {
     if (!connected) return;
+    const attempt = ++loggingAttemptRef.current;
     setLoadingLogging(true);
     setLoggingError(null);
     try {
@@ -685,20 +687,24 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
         window.clubhouse.annexClient.appGetLoggingSettings(fingerprint),
         window.clubhouse.annexClient.appGetLoggingNamespaces(fingerprint),
       ]);
+      if (attempt !== loggingAttemptRef.current) return;
       setLoggingData(settingsRes);
       setNamespaces(Array.isArray(nsRes?.namespaces) ? nsRes.namespaces : []);
     } catch {
+      if (attempt !== loggingAttemptRef.current) return;
       setLoggingError(`Could not read logging settings on ${hostName}.`);
     } finally {
-      setLoadingLogging(false);
+      if (attempt === loggingAttemptRef.current) setLoadingLogging(false);
     }
   }, [fingerprint, hostName, connected]);
 
   useEffect(() => {
+    loggingAttemptRef.current++;
     setLoggingData(null);
     setNamespaces([]);
     setLoggingError(null);
     if (connected) void loadLogging();
+    return () => { loggingAttemptRef.current++; };
   }, [fingerprint, connected, generation, loadLogging]);
 
   const applyLoggingPatch = async (patch: Omit<RemoteLoggingSettingsPatch, 'expectedRevision'>) => {
@@ -844,9 +850,11 @@ export function RemoteUsageSettingsView({ fingerprint, hostName, connected, gene
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const usageAttemptRef = useRef(0);
 
   const loadSummary = useCallback(async (targetDays: UsageSummaryDays, refreshQuota = false) => {
     if (!connected) return;
+    const attempt = ++usageAttemptRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -855,18 +863,22 @@ export function RemoteUsageSettingsView({ fingerprint, hostName, connected, gene
         targetDays,
         refreshQuota ? { refreshQuota: true } : undefined,
       );
+      if (attempt !== usageAttemptRef.current) return;
       setSummary(data);
     } catch {
+      if (attempt !== usageAttemptRef.current) return;
       setError(`Could not read usage summary on ${hostName}.`);
     } finally {
-      setLoading(false);
+      if (attempt === usageAttemptRef.current) setLoading(false);
     }
   }, [fingerprint, hostName, connected]);
 
   useEffect(() => {
+    usageAttemptRef.current++;
     setSummary(null);
     setError(null);
     if (connected) void loadSummary(days, false);
+    return () => { usageAttemptRef.current++; };
   }, [fingerprint, connected, generation, days, loadSummary]);
 
   return (
@@ -887,7 +899,7 @@ export function RemoteUsageSettingsView({ fingerprint, hostName, connected, gene
               <Button
                 key={d}
                 kind={days === d ? 'primary' : 'ghost'}
-                disabled={!connected || loading}
+                disabled={!connected}
                 onClick={() => setDays(d)}
               >
                 {d === 1 ? 'Today' : `Last ${d} days`}

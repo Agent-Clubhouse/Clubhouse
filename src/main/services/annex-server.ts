@@ -5239,7 +5239,7 @@ function appParityWriteRoute(
     } catch (err) {
       // telemetry-exempt: never log raw write payload.
       if (err instanceof Error && err.message === 'body_too_large') {
-        sendJson(ctx.res, 413, { error: 'payload_too_large' });
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
         return;
       }
       sendJson(ctx.res, 400, { error: 'invalid_body' });

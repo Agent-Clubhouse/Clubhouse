@@ -171,6 +171,59 @@ describe('annex-app-parity host handlers', () => {
     expect(deps.recordSettingsChanged).toHaveBeenCalledWith('logging');
   });
 
+  it('refuses unknown log namespaces not in known/diag list or saved keys, while allowing saved legacy keys', async () => {
+    let saved: LoggingSettings = {
+      enabled: true,
+      namespaces: { 'legacy:saved-ns': true },
+      retention: 'medium',
+      minLogLevel: 'info',
+    };
+    const rawFile: Record<string, unknown> = { ...saved };
+    const deps = makeDeps({
+      peekSettings: () => ({ ...rawFile }),
+      getLoggingSettings: vi.fn(() => ({ ...saved, namespaces: { ...saved.namespaces } })),
+      updateLoggingSettings: vi.fn(async (fn, precondition) => {
+        precondition?.check();
+        saved = fn(saved);
+        Object.assign(rawFile, saved);
+        return saved;
+      }),
+    });
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readLoggingSettings(() => true);
+    const expectedRevision = (read.body as { revision: string }).revision;
+
+    const unknownReply = await host.saveLoggingSettings(
+      { expectedRevision, namespaces: { 'arbitrary:unbounded-key': false } },
+      () => true,
+    );
+    expect(unknownReply).toEqual({ status: 400, body: { error: 'unknown_log_namespace' } });
+    expect(deps.updateLoggingSettings).not.toHaveBeenCalled();
+
+    // Already-saved namespace key is still toggleable
+    const legacyReply = await host.saveLoggingSettings(
+      { expectedRevision, namespaces: { 'legacy:saved-ns': false } },
+      () => true,
+    );
+    expect(legacyReply.status).toBe(200);
+    expect((legacyReply.body as { settings: LoggingSettings }).settings.namespaces['legacy:saved-ns']).toBe(false);
+  });
+
+  it('returns committed shape when syncLocalRecording throws after logging settings commit', async () => {
+    const deps = makeDeps({
+      syncLocalRecording: vi.fn(async () => { throw new Error('sync_failed'); }),
+    });
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readLoggingSettings(() => true);
+    const expectedRevision = (read.body as { revision: string }).revision;
+
+    const reply = await host.saveLoggingSettings({ expectedRevision, enabled: false }, () => true);
+    expect(reply).toEqual({
+      status: 409,
+      body: { error: 'settings_committed_sync_failed', committed: true },
+    });
+  });
+
   it('returns 409 committed without disclosing settings if authorization drops after commit', async () => {
     let authed = true;
     const deps = makeDeps({

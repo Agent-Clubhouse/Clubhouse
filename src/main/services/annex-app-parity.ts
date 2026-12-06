@@ -291,6 +291,17 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
     }
     if (!hasChange) return refuse(400, 'invalid_body');
 
+    const assertAllowedNamespaces = (savedNamespaces: Record<string, boolean> | undefined) => {
+      if (!namespaces) return;
+      const allowed = new Set<string>([
+        ...deps.getLogNamespaces(),
+        ...Object.keys(savedNamespaces ?? {}),
+      ]);
+      for (const key of Object.keys(namespaces)) {
+        if (!allowed.has(key)) throw new AppParityRefusal(400, 'unknown_log_namespace');
+      }
+    };
+
     const checkPrecondition = () => {
       if (!authorized()) throw new AppParityRefusal(403, 'authorization_revoked');
       const raw = deps.peekSettings('logging-settings.json');
@@ -300,21 +311,31 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
     };
 
     try {
+      assertAllowedNamespaces(deps.getLoggingSettings().namespaces);
       checkPrecondition();
       const precondition: SettingsCommitPrecondition = { prepare: async () => {}, check: checkPrecondition };
-      await deps.updateLoggingSettings((current) => ({
-        ...current,
-        ...(enabled !== undefined && { enabled }),
-        ...(retention !== undefined && { retention }),
-        ...(minLogLevel !== undefined && { minLogLevel }),
-        ...(diagBudgetNoteDismissed !== undefined && { diagBudgetNoteDismissed }),
-        ...(namespaces !== undefined && { namespaces: { ...current.namespaces, ...namespaces } }),
-      }), precondition);
-      await deps.syncLocalRecording();
-      deps.recordSettingsChanged('logging');
+      await deps.updateLoggingSettings((current) => {
+        assertAllowedNamespaces(current.namespaces);
+        return {
+          ...current,
+          ...(enabled !== undefined && { enabled }),
+          ...(retention !== undefined && { retention }),
+          ...(minLogLevel !== undefined && { minLogLevel }),
+          ...(diagBudgetNoteDismissed !== undefined && { diagBudgetNoteDismissed }),
+          ...(namespaces !== undefined && { namespaces: { ...current.namespaces, ...namespaces } }),
+        };
+      }, precondition);
     } catch (err) {
       if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
       throw err;
+    }
+
+    deps.recordSettingsChanged('logging');
+    try {
+      await deps.syncLocalRecording();
+    } catch {
+      // telemetry-exempt: settings already committed to disk; report committed state rather than 500.
+      return { status: 409, body: { error: 'settings_committed_sync_failed', committed: true } };
     }
 
     if (!authorized()) {
