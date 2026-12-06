@@ -262,6 +262,7 @@ vi.mock('./project-store', async (original) => ({
   peekProjectsChecked: (await original<typeof import('./project-store')>()).peekProjectsChecked,
   projectRegistryMutationState: vi.fn(() => ({ generation: 0, pending: false })),
   list: vi.fn().mockReturnValue([]),
+  reorder: vi.fn(async () => []),
   readIconData: vi.fn().mockReturnValue(null),
   iconFilePath: vi.fn(),
   onProjectsChanged: vi.fn(() => () => {}),
@@ -15329,6 +15330,85 @@ describe('annex-server', () => {
       }
       expect(grantsSvc.setAgentGrant).not.toHaveBeenCalled();
       expect(grantsSvc.resetAgentGrants).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('project parity routes (#4675)', () => {
+    it('serves repo-keys, check-git, git-init, reorder, clubhouse-files and project state for a paired controller', async () => {
+      const repoKeysSvc = await import('./project-repo-keys');
+      const stateStore = await import('./project-state-store');
+      const pathSandbox = await import('./path-sandbox');
+      const gitSvc = await import('./git-service');
+      vi.spyOn(repoKeysSvc, 'repoKeysFor').mockResolvedValueOnce({ proj_a: 'github.com/org/alpha' });
+      vi.spyOn(pathSandbox, 'assertAllowedPath').mockResolvedValue(undefined);
+      vi.spyOn(gitSvc, 'isInsideGitRepo').mockResolvedValueOnce(true);
+      vi.mocked(stateStore.isProjectStateReady).mockReturnValue(true);
+      vi.mocked(projectStore.list).mockResolvedValue([
+        { id: 'proj_a', name: 'Alpha', path: '/test/a' },
+        { id: 'proj_b', name: 'Beta', path: '/test/b' },
+      ] as never);
+      vi.mocked(projectStore.reorder).mockResolvedValueOnce([
+        { id: 'proj_b', name: 'Beta', path: '/test/b' },
+        { id: 'proj_a', name: 'Alpha', path: '/test/a' },
+      ] as never);
+
+      const { port } = await startAndPair();
+
+      const repoKeysRes = await request(port, 'GET', '/api/v1/projects/repo-keys');
+      expect(repoKeysRes.status).toBe(200);
+      expect(JSON.parse(repoKeysRes.body)).toEqual({ repoKeys: { proj_a: 'github.com/org/alpha' } });
+
+      const checkGitRes = await request(port, 'GET', '/api/v1/projects/proj_a/check-git');
+      expect(checkGitRes.status).toBe(200);
+      expect(JSON.parse(checkGitRes.body)).toEqual({ isGitRepo: true });
+
+      const reorderRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_b', 'proj_a'] });
+      expect(reorderRes.status).toBe(200);
+      expect(JSON.parse(reorderRes.body).projects.map((p: { id: string }) => p.id)).toEqual(['proj_b', 'proj_a']);
+
+      const filesRes = await request(port, 'GET', '/api/v1/projects/proj_a/clubhouse-files');
+      expect(filesRes.status).toBe(200);
+      expect(Array.isArray(JSON.parse(filesRes.body).files)).toBe(true);
+
+      const stateRes = await request(port, 'POST', '/api/v1/projects/state', {
+        op: { type: 'setIdleDays', days: 14 },
+      });
+      expect(stateRes.status).toBe(200);
+      expect(JSON.parse(stateRes.body).state.idleDays).toBe(14);
+    });
+
+    it('refuses unpaired callers, satellite peers, and malformed ids on #4675 project parity routes', async () => {
+      const { port } = await startAndPair();
+      const routes: Array<['GET' | 'POST', string, unknown?]> = [
+        ['GET', '/api/v1/projects/repo-keys'],
+        ['GET', '/api/v1/projects/proj_a/check-git'],
+        ['POST', '/api/v1/projects/proj_a/git-init', {}],
+        ['POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] }],
+        ['GET', '/api/v1/projects/proj_a/clubhouse-files'],
+        ['POST', '/api/v1/projects/state', { op: { type: 'setIdleDays', days: 7 } }],
+      ];
+      for (const [method, route, body] of routes) {
+        asUnpaired();
+        const res = await request(port, method, route, body);
+        expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of routes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `satellite ${method} ${route}`).toBe(403);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      for (const [method, route, body] of [
+        ['GET', '/api/v1/projects/..%2Fetc/check-git'],
+        ['POST', '/api/v1/projects/..%2Fetc/git-init', {}],
+        ['GET', '/api/v1/projects/..%2Fetc/clubhouse-files'],
+        ['POST', '/api/v1/projects/reorder', { orderedIds: ['../etc'] }],
+      ] as Array<['GET' | 'POST', string, unknown?]>) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `bad id ${route}`).toBe(400);
+        expect(JSON.parse(res.body).error).toBe('invalid_id');
+      }
     });
   });
 
