@@ -266,4 +266,123 @@ describe('GroupProjectMembersSection remote host paths (#4677)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Apply automatic membership' }));
     await waitFor(() => expect(setAuto).toHaveBeenCalledWith('sat-fp', 'gp3', { autoJoin: false, includeLinkedComputers: true }));
   });
+
+  it('resets state and discards stale load and act replies when satelliteId changes for the same groupProjectId', async () => {
+    let resolveExcludeA!: (result: GroupProjectMembershipView) => void;
+    let resolveLoadA!: (result: GroupProjectMembershipView) => void;
+    const listMembers = vi.spyOn(window.clubhouse.groupProject, 'listMembers')
+      .mockResolvedValueOnce(view())
+      .mockResolvedValueOnce(view({
+        members: [{ agentId: 'nova', name: 'nova', kind: 'durable', via: 'auto', projectId: 'p', projectName: 'Beta' }],
+        excluded: [],
+      }))
+      .mockImplementationOnce(() => new Promise((res) => { resolveLoadA = res; }))
+      .mockResolvedValueOnce(view({
+        members: [{ agentId: 'orion', name: 'orion', kind: 'durable', via: 'auto', projectId: 'p', projectName: 'Gamma' }],
+        excluded: [],
+      }));
+    const exclude = vi.spyOn(window.clubhouse.annexClient, 'gpExcludeMember')
+      .mockImplementationOnce(() => new Promise((res) => { resolveExcludeA = res; }));
+
+    const { rerender } = render(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-a" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Exclude lead' }));
+    await waitFor(() => expect(exclude).toHaveBeenCalledWith('sat-a', 'gp1', 'lead'));
+
+    // Switch satellite for the same groupProjectId while sat-a exclude is still pending.
+    rerender(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-b" />);
+    expect(await screen.findByRole('list', { name: 'Members' })).toHaveTextContent('nova');
+    expect(screen.getByRole('button', { name: 'Exclude nova' })).toBeEnabled();
+
+    // Late exclude completion from sat-a must not overwrite sat-b's view.
+    await act(async () => {
+      resolveExcludeA(view({
+        members: [{ agentId: 'stale', name: 'stale-from-a', kind: 'durable', via: 'explicit' }],
+        excluded: [],
+      }));
+    });
+    expect(screen.getByRole('list', { name: 'Members' })).toHaveTextContent('nova');
+    expect(screen.getByRole('list', { name: 'Members' })).not.toHaveTextContent('stale-from-a');
+
+    // Stale listMembers completion from sat-a must also be ignored after switching to sat-c.
+    rerender(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-a" />);
+    await waitFor(() => expect(listMembers).toHaveBeenCalledTimes(3));
+    rerender(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-c" />);
+    expect(await screen.findByRole('list', { name: 'Members' })).toHaveTextContent('orion');
+    await act(async () => {
+      resolveLoadA(view({
+        members: [{ agentId: 'ghost', name: 'ghost-load-a', kind: 'durable', via: 'explicit' }],
+        excluded: [],
+      }));
+    });
+    expect(screen.getByRole('list', { name: 'Members' })).toHaveTextContent('orion');
+    expect(screen.getByRole('list', { name: 'Members' })).not.toHaveTextContent('ghost-load-a');
+  });
+
+  it('guards reviewAutomatic, setReview, and setUnlinkReview against satelliteId changes for the same groupProjectId', async () => {
+    const leaving = [{ agentId: 'remote@machine', name: 'Remote', kind: 'durable' as const, via: 'auto' as const, projectName: 'Alpha on Laptop' }];
+    let resolvePreviewA!: (preview: AutoJoinPreview) => void;
+    let resolveSetAutoA!: (result: GroupProjectMembershipView) => void;
+    let resolveConfirmA!: (result: GroupProjectMembershipView) => void;
+
+    const listMembers = vi.spyOn(window.clubhouse.groupProject, 'listMembers')
+      .mockResolvedValue(view({ automaticMembership, includeLinkedComputers: false }));
+    const emptyCoverage = {
+      groupProjectId: 'gp1',
+      scoped: true,
+      complete: true,
+      localUnknown: false,
+      copies: [],
+      repositoryMatches: [],
+    };
+    const previewAutoJoin = vi.spyOn(window.clubhouse.groupProject, 'previewAutoJoin')
+      .mockImplementationOnce(() => new Promise((res) => { resolvePreviewA = res; }))
+      .mockResolvedValue({ coverage: emptyCoverage, wouldJoin: [], unreadableProjects: [] });
+    vi.spyOn(window.clubhouse.annexClient, 'gpSetAutomaticMembership')
+      .mockImplementationOnce(() => new Promise((res) => { resolveSetAutoA = res; }));
+    vi.spyOn(window.clubhouse.annexClient, 'gpConfirmUnlinkedMembers')
+      .mockImplementationOnce(() => new Promise((res) => { resolveConfirmA = res; }));
+
+    // 1) Stale reviewAutomatic preview from sat-a must not open review on sat-b.
+    const { rerender } = render(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-a" />);
+    fireEvent.click(await screen.findByLabelText('Include linked computers'));
+    await waitFor(() => expect(previewAutoJoin).toHaveBeenCalledTimes(1));
+
+    rerender(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-b" />);
+    await screen.findByRole('list', { name: 'Members' });
+    await act(async () => {
+      resolvePreviewA({ coverage: emptyCoverage, wouldJoin: [{ agentId: 'late', name: 'Late', kind: 'durable', via: 'auto' }], unreadableProjects: [] });
+    });
+    expect(screen.queryByRole('region', { name: 'Automatic membership review' })).not.toBeInTheDocument();
+
+    // 2) Stale setAutomaticMembership completion from sat-b must not clear review open on sat-c.
+    fireEvent.click(screen.getByLabelText('Start with every agent in Alpha'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply automatic membership' }));
+
+    rerender(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-c" />);
+    fireEvent.click(await screen.findByLabelText('Start with every agent in Alpha'));
+    expect(await screen.findByRole('region', { name: 'Automatic membership review' })).toBeInTheDocument();
+
+    await act(async () => {
+      resolveSetAutoA(view({ automaticMembership, autoJoin: false, members: [] }));
+    });
+    expect(screen.getByRole('region', { name: 'Automatic membership review' })).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Members' })).toHaveTextContent('lead');
+
+    // 3) Stale confirmUnlinkedMembers completion from sat-d must not clear unlinkReview or reload sat-e.
+    listMembers.mockResolvedValue(view({ automaticMembership, coverageLeaving: leaving }));
+    rerender(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-d" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review linked membership' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and remove 1' }));
+
+    rerender(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-e" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review linked membership' }));
+    expect(screen.getByRole('region', { name: 'Linked membership review' })).toBeInTheDocument();
+    const loadsBeforeResolve = listMembers.mock.calls.length;
+
+    await act(async () => {
+      resolveConfirmA(view({ automaticMembership, coverageLeaving: [], members: [] }));
+    });
+    expect(screen.getByRole('region', { name: 'Linked membership review' })).toBeInTheDocument();
+    expect(listMembers).toHaveBeenCalledTimes(loadsBeforeResolve);
+  });
 });

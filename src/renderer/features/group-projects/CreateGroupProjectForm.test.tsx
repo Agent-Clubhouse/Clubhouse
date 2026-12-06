@@ -457,3 +457,150 @@ it('routes createHosts and createOnHost through annexClient when satelliteId is 
     },
   ));
 });
+
+describe('satelliteId change and disconnect race guards (#4677)', () => {
+  const FP_A = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:01';
+  const FP_B = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:02';
+
+  it('discards stale loadHosts completions and errors after satelliteId changes', async () => {
+    let resolveA!: (hosts: { machine: string | null; name: string; state: 'online' }[]) => void;
+    let rejectA!: (err: Error) => void;
+    const gpCreateHosts = vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts')
+      .mockImplementationOnce(() => new Promise((res) => { resolveA = res; }))
+      .mockResolvedValueOnce([
+        { machine: null, name: 'This computer', state: 'online' },
+        { machine: FP_B, name: 'Harbor', state: 'online' },
+      ])
+      .mockImplementationOnce(() => new Promise((_, rej) => { rejectA = rej; }))
+      .mockResolvedValueOnce([
+        { machine: null, name: 'This computer', state: 'online' },
+        { machine: FP_B, name: 'Beacon', state: 'online' },
+      ]);
+
+    const { rerender } = render(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-a" />);
+    await waitFor(() => expect(gpCreateHosts).toHaveBeenCalledWith('sat-a'));
+
+    rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-b" />);
+    expect(await screen.findByLabelText(/Harbor/)).toBeInTheDocument();
+
+    // Late resolution from sat-a must be discarded.
+    await act(async () => {
+      resolveA([
+        { machine: null, name: 'This computer', state: 'online' },
+        { machine: FP_A, name: 'Studio', state: 'online' },
+      ]);
+    });
+    expect(screen.getByLabelText(/Harbor/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Studio/)).not.toBeInTheDocument();
+
+    // Switch back to sat-a (pending rejection) then to sat-c: late rejection from sat-a must not set hostsError.
+    rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-a" />);
+    await waitFor(() => expect(gpCreateHosts).toHaveBeenCalledTimes(3));
+    rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-c" />);
+    expect(await screen.findByLabelText(/Beacon/)).toBeInTheDocument();
+
+    await act(async () => { rejectA(new Error('sat-a disconnected')); });
+    expect(screen.getByLabelText(/Beacon/)).toBeInTheDocument();
+    expect(screen.queryByText(/sat-a disconnected/)).not.toBeInTheDocument();
+  });
+
+  it('discards stale sendRemote completions, never calls onCreated for wrong target, and unlocks new target', async () => {
+    let resolveCreateA!: (outcome: {
+      requestId: string; host: string; hostName: string; status: 'created'; groupProjectId: string; project: { id: string; name: string };
+    }) => void;
+    const onCreated = vi.fn();
+    vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts').mockImplementation(async (sat) => (
+      sat === 'sat-a'
+        ? [{ machine: null, name: 'This computer', state: 'online' }, { machine: FP_A, name: 'Studio', state: 'online' }]
+        : [{ machine: null, name: 'This computer', state: 'online' }, { machine: FP_B, name: 'Harbor', state: 'online' }]
+    ));
+    const gpCreateOnHost = vi.spyOn(window.clubhouse.annexClient, 'gpCreateOnHost')
+      .mockImplementationOnce(() => new Promise((res) => { resolveCreateA = res as never; }))
+      .mockResolvedValueOnce({
+        requestId: 'rc_b',
+        host: FP_B,
+        hostName: 'Harbor',
+        status: 'created',
+        groupProjectId: 'gp_b',
+        project: { id: 'gp_b', name: 'Squad B' } as never,
+      });
+
+    const { rerender } = render(
+      <CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-a" onCreated={onCreated} />,
+    );
+    fireEvent.click(await screen.findByLabelText(/Studio/));
+    fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Squad A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create on Studio' }));
+    await waitFor(() => expect(gpCreateOnHost).toHaveBeenCalledTimes(1));
+
+    // Switch satellite while sat-a create is still in flight.
+    rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-b" onCreated={onCreated} />);
+    const harbor = await screen.findByLabelText(/Harbor/);
+    expect(screen.getByLabelText('New group project name')).toBeEnabled();
+
+    // Resolve stale sat-a create: must be ignored, must not call onCreated, must not show Studio created.
+    await act(async () => {
+      resolveCreateA({
+        requestId: 'rc_a',
+        host: FP_A,
+        hostName: 'Studio',
+        status: 'created',
+        groupProjectId: 'gp_a',
+        project: { id: 'gp_a', name: 'Squad A' },
+      });
+    });
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Created on Studio/)).not.toBeInTheDocument();
+
+    // New target must be able to submit immediately without being stuck on pending/creating.
+    fireEvent.click(harbor);
+    fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Squad B' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create on Harbor' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledExactlyOnceWith({ id: 'gp_b', name: 'Squad B' }));
+    expect(gpCreateOnHost).toHaveBeenLastCalledWith(
+      'sat-b',
+      FP_B,
+      'Squad B',
+      {
+        scope: { level: 'app', reach: 'network' },
+        membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] },
+      },
+    );
+  });
+
+  it('stops waitingId approval polling and resets remote state when satelliteId changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts').mockImplementation(async (sat) => (
+        sat === 'sat-a'
+          ? [{ machine: null, name: 'This computer', state: 'online' }, { machine: FP_A, name: 'Studio', state: 'online' }]
+          : [{ machine: null, name: 'This computer', state: 'online' }, { machine: FP_B, name: 'Harbor', state: 'online' }]
+      ));
+      const gpCreateOnHost = vi.spyOn(window.clubhouse.annexClient, 'gpCreateOnHost').mockResolvedValue({
+        requestId: 'rc_wait_old',
+        host: FP_A,
+        hostName: 'Studio',
+        status: 'waiting',
+        expiresAt: '2026-11-16T12:00:00.000Z',
+      });
+
+      const { rerender } = render(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-a" />);
+      fireEvent.click(await screen.findByLabelText(/Studio/));
+      fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Waiting Squad' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create on Studio' }));
+      expect(await screen.findByText(/Waiting for approval on Studio/)).toBeInTheDocument();
+      expect(gpCreateOnHost).toHaveBeenCalledTimes(1);
+
+      // Switch to sat-b while waiting for approval on sat-a.
+      rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-b" />);
+      expect(await screen.findByLabelText(/Harbor/)).toBeInTheDocument();
+      expect(screen.queryByText(/Waiting for approval on Studio/)).not.toBeInTheDocument();
+
+      // Advance past multiple poll intervals: sat-b must never be polled with sat-a's waitingId/draft.
+      await act(async () => { await vi.advanceTimersByTimeAsync(35_000); });
+      expect(gpCreateOnHost).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
