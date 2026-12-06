@@ -254,6 +254,7 @@ export default tseslint.config(
       'src/renderer/components/**/*.{ts,tsx}',
       'src/renderer/panels/**/*.{ts,tsx}',
       'src/renderer/features/dispatcher/**/*.{ts,tsx}',
+      'src/renderer/features/welcome-tour/**/*.{ts,tsx}',
       'src/main/services/framebriar/**/*.ts',
       'src/main/services/scribe/**/*.ts',
     ],
