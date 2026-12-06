@@ -242,10 +242,10 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
     );
 
     const launchPromise = defaultLaunchJudgeHelper(makeLaunchReq({ signal: controller.signal }));
-    for (let i = 0; i < 30 && !releaseSpawn; i++) {
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    expect(spawnAgentMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(releaseSpawn).toBeDefined();
+      expect(spawnAgentMock).toHaveBeenCalledTimes(1);
+    });
 
     // Abort while spawnAgent is still pending, and start defaultDisposeJudgeHelper immediately (as stop()/abort does).
     controller.abort('aborted_during_spawn');
@@ -283,9 +283,9 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
     disposeHelperMock.mockResolvedValueOnce({ ok: true, message: 'Deleted' });
 
     const launchPromise = defaultLaunchJudgeHelper(makeLaunchReq({ signal: controller.signal }));
-    for (let i = 0; i < 30 && spawnAgentMock.mock.calls.length === 0; i++) {
-      await new Promise((r) => setTimeout(r, 5));
-    }
+    await vi.waitFor(() => {
+      expect(spawnAgentMock).toHaveBeenCalledTimes(1);
+    });
     controller.abort('aborted_stalled_spawn');
     const launchRes = await launchPromise;
     expect(launchRes.completed).toBe(false);
@@ -310,9 +310,10 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
       disposeFinished = true;
     });
 
-    await new Promise((r) => setTimeout(r, 10));
-    expect(scheduledWaitMs).toBe(20_000);
-    expect(scheduledWaitFn).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(scheduledWaitMs).toBe(20_000);
+      expect(scheduledWaitFn).not.toBeNull();
+    });
     expect(disposeFinished).toBe(false);
 
     // Firing the bounded wait timer unblocks disposal without waiting forever for spawnAgent.

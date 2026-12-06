@@ -543,10 +543,9 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     }
 
     // Wait deterministically for the 2 admitted calls to reach launchJudgeHelper.
-    for (let i = 0; i < 50 && launchSpy.mock.calls.length < 2; i++) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    expect(launchSpy).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(launchSpy).toHaveBeenCalledTimes(2);
+    });
     // Second parallel call saw pendingReservedSpawns === 1 so controller-helper cap cannot be bypassed!
     expect(seenPendingCounts).toEqual([0, 1]);
 
@@ -573,7 +572,10 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     }));
 
     const runPromise = engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
-    await new Promise((r) => setTimeout(r, 10));
+    await vi.waitFor(() => {
+      expect(capturedSignal).not.toBeNull();
+      expect(fireLateSpawn).not.toBeNull();
+    });
 
     // Abort the run BEFORE onHelperSpawned has fired.
     engine.stop();
@@ -584,11 +586,11 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
 
     // Now simulate a late durable creation finishing after finally ran.
     fireLateSpawn?.('late-judge-helper-77');
-    await new Promise((r) => setTimeout(r, 15));
-
-    expect(disposed).toEqual(['late-judge-helper-77']);
-    expect(await activeHelperStore.list()).toEqual([]);
-    expect(isTrackedScribePassHelper('late-judge-helper-77')).toBe(false);
+    await vi.waitFor(async () => {
+      expect(disposed).toEqual(['late-judge-helper-77']);
+      expect(await activeHelperStore.list()).toEqual([]);
+      expect(isTrackedScribePassHelper('late-judge-helper-77')).toBe(false);
+    });
   });
 
   it('fails closed on missing callerAgentId, execution policy refusal, unsandboxed/disabled providers, and places workDir outside Scribe root and deletes it after run (#4897 review #5, #6, #8)', async () => {
@@ -792,10 +794,11 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
       callerAgentId: 'dispatcher',
       budget: { maxTokens: 5_000, maxDurationMs: 60_000 },
     });
-    await new Promise((r) => setTimeout(r, 10));
-    const usageTimeoutTimer = pendingTimers.find((t) => !t.cleared && t.ms === 5_000);
-    expect(usageTimeoutTimer).toBeDefined();
-    usageTimeoutTimer!.fn();
+    await vi.waitFor(() => {
+      expect(pendingTimers.find((t) => !t.cleared && t.ms === 5_000)).toBeDefined();
+    });
+    const usageTimeoutTimer = pendingTimers.find((t) => !t.cleared && t.ms === 5_000)!;
+    usageTimeoutTimer.fn();
 
     const silentRes = await silentPromise;
     expect(silentRes.status).toBe('budget_exceeded');
@@ -819,9 +822,9 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
       callerAgentId: 'dispatcher',
       budget: { maxTokens: 5_000, maxDurationMs: 60_000 },
     });
-    for (let i = 0; i < 30 && !fireSpawn; i++) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
+    await vi.waitFor(() => {
+      expect(fireSpawn).toBeDefined();
+    });
     // Before onHelperSpawned: only the 60s duration timer exists — NO 5s usage timer yet!
     expect(pendingTimers.filter((t) => !t.cleared && t.ms === 5_000)).toHaveLength(0);
 
@@ -948,7 +951,10 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     }));
 
     const runPromise = stopEngine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
-    await new Promise((r) => setTimeout(r, 10));
+    await vi.waitFor(async () => {
+      const entries = await diskStore.list();
+      expect(entries.some((e) => e.helperAgentId === 'in-flight-judge-1')).toBe(true);
+    });
     stopEngine.stop();
     const res = await runPromise;
 
@@ -987,9 +993,9 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
 
     const stalledRun1 = engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
     const stalledRun2 = engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
-    for (let i = 0; i < 40 && (await diskStore.list()).length < 2; i++) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
+    await vi.waitFor(async () => {
+      expect(await diskStore.list()).toHaveLength(2);
+    });
 
     // Abort both stalled runs while both concurrency slots are occupied.
     engine.stop();
