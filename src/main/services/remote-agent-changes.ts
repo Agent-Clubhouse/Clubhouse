@@ -7,7 +7,7 @@ import { agentRegistry } from './agent-registry';
 import { getAgentRuntime } from './agent-runtime';
 import { isAgentRunning } from './agent-system';
 import { isDispatcherIdentityAgentId } from './dispatcher/dispatcher-service';
-import { readOnlyGit, ReadOnlyGitError, readOnlyRepositoryRoot, readOnlyRepositoryChanges, type ReadOnlyComparison } from './read-only-repository-changes';
+import { readOnlyGit, ReadOnlyGitError, readOnlyRepositoryScope, readOnlyRepositoryChanges, type ReadOnlyComparison } from './read-only-repository-changes';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
 import { resolveReadOnlyQuickTarget } from './read-only-quick-target';
@@ -38,14 +38,17 @@ export async function readRemoteAgentChanges(agentId: string, query: RemoteChang
     const sessionId = runtime?.kind === 'chat' ? runtime.getSessionId?.() ?? null : null;
     const nativeSessionId = runtime?.kind === 'chat' ? runtime.getNativeSessionId?.() ?? null : null;
     const quickFolder = quick ? quickRuntimeDisplay(quick.run)?.cwd : undefined;
+    const projectPath = quick?.project.path || target!.project.path;
     const cwd = (quick ? quickBound ? registration?.cwd : quickFolder : registration?.cwd)
-      || quick?.run.display?.cwd || target?.agent.worktreePath || quick?.project.path || target!.project.path;
+      || quick?.run.display?.cwd || target?.agent.worktreePath || projectPath;
     const result: RemoteAgentChanges = { version: 1, readOnly: true, agentId, observedAt: Date.now(), scope: query.scope, state: 'ok', branch: null, base: null, sessionId, turnId: null, live: true, shared: false,
       files: [], totalFiles: 0, offset: query.offset ?? 0, nextOffset: null, uncompared: 0, skippedLarge: [], skippedRepos: [], skippedOmitted: 0 };
     // A failed/pending launch's requested cwd is display metadata, not a new
     // filesystem read authority. Only its created-runtime observation can bind it.
     const folderUnconfirmed = !!quick && !quickFolder;
-    const root = isDispatcherIdentityAgentId(agentId) || folderUnconfirmed ? null : await checked(readOnlyRepositoryRoot(cwd));
+    const scope = isDispatcherIdentityAgentId(agentId) || folderUnconfirmed ? null : await checked(readOnlyRepositoryScope(cwd, projectPath));
+    const root = scope?.root ?? null;
+    const scopePrefix = scope?.prefix || undefined;
     let head: string | null = null;
     let comparison: ReadOnlyComparison | undefined;
     const git = async (args: string[]) => (await checked(readOnlyGit(root!, args))).toString().trim();
@@ -74,7 +77,7 @@ export async function readRemoteAgentChanges(agentId: string, query: RemoteChang
             result.base = safeText(name); break;
           }
         }
-        if (from) comparison = { root, from, identity: `${agentId}:${nonce ?? ''}:${query.scope}` };
+        if (from) comparison = { root, from, identity: `${agentId}:${nonce ?? ''}:${query.scope}`, ...(scopePrefix && { prefix: scopePrefix }) };
         else result.state = 'no-base';
       } else if (quick && !sessionId || !/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(agentId) || agentId.includes('..') || agentId.endsWith('.') || agentId.endsWith('.lock')) result.state = 'unsupported';
       else {
@@ -98,13 +101,19 @@ export async function readRemoteAgentChanges(agentId: string, query: RemoteChang
           const end = query.scope === 'turn' ? refs.find((r) => r.sessionId === selectedSession && r.turnId === start.turnId && r.phase === 'end')?.commit : undefined;
           result.live = !end;
           result.shared = refs.some((r) => r.sessionId === selectedSession && (query.scope !== 'turn' || r.turnId === start.turnId) && r.phase === 'shared');
-          comparison = { root, from: start.commit, to: end, identity: `${agentId}:${nonce ?? ''}:${query.scope}:${selectedSession}:${result.turnId ?? ''}` };
+          comparison = { root, from: start.commit, to: end, identity: `${agentId}:${nonce ?? ''}:${query.scope}:${selectedSession}:${result.turnId ?? ''}`, ...(scopePrefix && { prefix: scopePrefix }) };
           for (const commit of [start.commit, ...(end ? [end] : [])]) {
             const message = await git(['show', '-s', '--format=%B', commit]);
             for (const line of message.split('\n')) {
               const list = line.startsWith('Skipped-large: ') ? result.skippedLarge : line.startsWith('Skipped-repo: ') ? result.skippedRepos : null;
               if (!list) continue;
-              try { const value: unknown = JSON.parse(line.slice(line.indexOf(': ') + 2)); if (typeof value !== 'string') throw new Error('invalid'); const label = safeText(value); if (!list.includes(label)) { if (list.length < 50) list.push(label); else result.skippedOmitted++; } }
+              try {
+                const value: unknown = JSON.parse(line.slice(line.indexOf(': ') + 2));
+                if (typeof value !== 'string') throw new Error('invalid');
+                if (scopePrefix && !value.startsWith(`${scopePrefix}/`)) continue;
+                const label = safeText(value);
+                if (!list.includes(label)) { if (list.length < 50) list.push(label); else result.skippedOmitted++; }
+              }
               catch { throw new Error('checkpoint_skip_evidence_invalid'); }
             }
           }
@@ -117,7 +126,10 @@ export async function readRemoteAgentChanges(agentId: string, query: RemoteChang
       const finalTarget = await checked(resolveAgentConfigTarget(agentId, undefined, { strict: true }));
       if (finalTarget.agent.id !== agentId || isDisposedAgent(finalTarget.agent) || finalTarget.project.path !== target.project.path || finalTarget.agent.worktreePath !== target.agent.worktreePath) return { status: 409, body: { error: 'agent_target_changed' } };
     }
-    if (root && await checked(readOnlyRepositoryRoot(cwd)) !== root) return { status: 409, body: { error: 'agent_target_changed' } };
+    if (scope) {
+      const finalScope = await checked(readOnlyRepositoryScope(cwd, projectPath));
+      if (!finalScope || finalScope.root !== scope.root || finalScope.prefix !== scope.prefix) return { status: 409, body: { error: 'agent_target_changed' } };
+    }
     if (root && await probe(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) !== head) return { status: 409, body: { error: 'agent_run_or_branch_changed' } };
     const current = agentRegistry.get(agentId);
     if (current !== registration || current?.nonce !== nonce || current?.runtime !== runtimeKind || isAgentRunning(agentId) !== running

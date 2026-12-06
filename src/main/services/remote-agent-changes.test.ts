@@ -9,7 +9,16 @@ vi.mock('./agent-registry', () => ({ agentRegistry: { get: m.registry } }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: m.runtime }));
 vi.mock('./agent-system', () => ({ isAgentRunning: m.running }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: (id: string) => id === 'dispatcher' }));
-vi.mock('./read-only-repository-changes', () => ({ readOnlyRepositoryRoot: m.root, readOnlyGit: m.git, readOnlyRepositoryChanges: m.changes, ReadOnlyGitError: class extends Error { constructor(readonly code: number, readonly stderr: string) { super('git unavailable'); } } }));
+vi.mock('./read-only-repository-changes', () => ({
+  readOnlyRepositoryRoot: m.root,
+  readOnlyRepositoryScope: async (...args: unknown[]) => {
+    const root = await m.root(...args);
+    return root ? { root, prefix: '' } : null;
+  },
+  readOnlyGit: m.git,
+  readOnlyRepositoryChanges: m.changes,
+  ReadOnlyGitError: class extends Error { constructor(readonly code: number, readonly stderr: string) { super('git unavailable'); } },
+}));
 const head = 'a'.repeat(40), base = 'b'.repeat(40), end = 'c'.repeat(40);
 beforeEach(() => {
   const reg = { nonce: 'run-a', runtime: 'chat', cwd: '/host/selected/subdir' };
