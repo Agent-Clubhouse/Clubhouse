@@ -45,6 +45,8 @@ A PR is **Windows-relevant** when it changes `.github/workflows/`, `scripts/ci/`
 
 **Labels:** only the `full-ci` label starts a run. Any other label gets its own concurrency group, so it can't cancel a run in progress, and it stops at the `changes` job.
 
+**Concurrency:** `validate.yml` groups runs by ref and event. A new push to a PR cancels that PR's in-progress run. Pushes to `main` share one group with `cancel-in-progress: false`, so one run executes and at most one waits; a newer push replaces the waiting run, which ends `cancelled` without starting a job. Scheduled runs use their own group and never queue behind a `main` push. Per-SHA coverage on `main` is therefore not guaranteed: a commit that lands while another is waiting may never get a run, and the next green run covers the combined range. We keep this because it bounds runner use and never kills a `main` run that is already in flight. On 2026-12-06 `1bee1955b`, `c8684884a` and `036cd381a` queued behind `74579f411` and were cancelled with no jobs started, while `977a40d17` ran in full.
+
 ## Windows unit isolation
 
 These jobs follow [Where Windows and macOS run](#where-windows-and-macos-run).
