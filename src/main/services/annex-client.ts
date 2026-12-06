@@ -175,6 +175,7 @@ import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type Usag
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
 import { readRemoteDurableConfig, updateRemoteDurableConfig } from './annex-durable-config-client';
+import { readRemoteCliConfigScopes, readRemoteSummaryInstruction } from './annex-agent-reads-client';
 import {
   deleteRemoteSkill,
   readRemoteMcpServers,
@@ -4131,10 +4132,12 @@ export const remoteDurableConfig = {
     updateRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, patch),
 };
 
-/** Parsed MCP server list, skill deletion, and project config breakdown over Annex (#4667). */
+/** Parsed MCP server list, skill deletion, CLI config scopes, and project config breakdown over Annex (#4667, #4013). */
 export const remoteAgentSettings = {
   readMcpConfig: (machine: string, projectId: string, agentId: string) =>
     readRemoteMcpServers(requestSatelliteRaw, machine, projectId, agentId),
+  readCliConfigScopes: (machine: string, projectId: string, agentId: string) =>
+    readRemoteCliConfigScopes(requestSatelliteRaw, machine, projectId, agentId),
   deleteSkill: (machine: string, projectId: string, agentId: string, skillName: string) =>
     deleteRemoteSkill(requestSatelliteRaw, machine, projectId, agentId, skillName),
   getProjectConfigBreakdown: (machine: string, projectId: string, knownPluginIds: readonly string[]) =>
@@ -4142,6 +4145,11 @@ export const remoteAgentSettings = {
   removePluginInjectionItem: (machine: string, projectId: string, itemId: string, expectedValue: string) =>
     removeRemotePluginInjectionItem(requestSatelliteRaw, machine, projectId, itemId, expectedValue),
 };
+
+/** Host summary instruction for a remote quick run (#4013). */
+export function getRemoteSummaryInstruction(machine: string, agentId: string): Promise<string> {
+  return readRemoteSummaryInstruction(requestSatelliteRaw, machine, agentId);
+}
 
 /** Plugin agentConfig API remote operations over Annex (#4667 PR 3). */
 export const remotePluginAgentConfig = {

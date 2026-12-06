@@ -154,6 +154,11 @@ vi.mock('./agent-runtime/handshake-retry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./agent-runtime/handshake-retry')>();
   return { ...actual, retryAgentHandshake: vi.fn(actual.retryAgentHandshake) };
 });
+import { readCliConfigScopes } from './cli-config-scopes';
+vi.mock('./cli-config-scopes', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./cli-config-scopes')>();
+  return { ...actual, readCliConfigScopes: vi.fn(actual.readCliConfigScopes) };
+});
 import { getSettings as getExperimentalSettings } from './experimental-settings';
 vi.mock('./mobile-helper-requests', () => ({
   buildMobileHelperRequests: vi.fn(() => []),
@@ -17516,6 +17521,116 @@ describe('annex-server', () => {
         vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
         await fs.promises.rm(root, { recursive: true, force: true });
         await fs.promises.rm(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('serves #4013 summary-instruction and cli-config-scopes reads behind mTLS, controlsThisMachine, withSettingsSurface and strict validation', async () => {
+      const { port } = await startAndPair();
+      const summaryPath = '/api/v1/agents/quick_parity_1/summary-instruction';
+      const scopesPath = '/api/v1/projects/proj-scopes/agents/agent-scopes/cli-config-scopes';
+
+      // 1. Unpaired refused (mTLS required)
+      asUnpaired();
+      expect((await request(port, 'GET', summaryPath)).status).toBe(401);
+      asUnpaired();
+      expect((await request(port, 'GET', scopesPath)).status).toBe(401);
+
+      // 2. Non-controlling peers refused with 403 peer_role_not_allowed
+      for (const badPeer of [
+        { ...TEST_CONTROLLER, role: 'satellite' },
+        { ...TEST_CONTROLLER, role: 'controller', networkPending: true },
+      ]) {
+        vi.mocked(annexPeers.getPeer).mockReturnValue(badPeer as never);
+        const r1 = await request(port, 'GET', summaryPath);
+        const r2 = await request(port, 'GET', scopesPath);
+        expect(r1.status).toBe(403);
+        expect(JSON.parse(r1.body)).toMatchObject({ error: 'peer_role_not_allowed' });
+        expect(r2.status).toBe(403);
+        expect(JSON.parse(r2.body)).toMatchObject({ error: 'peer_role_not_allowed' });
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // 3. Unexpected query params and invalid/traversal IDs refused with 400
+      expect((await request(port, 'GET', `${summaryPath}?extra=1`)).status).toBe(400);
+      expect((await request(port, 'GET', `${scopesPath}?provider=codex-cli`)).status).toBe(400);
+      expect((await request(port, 'GET', '/api/v1/agents/..%2Fetc/summary-instruction')).status).toBe(400);
+      expect((await request(port, 'GET', '/api/v1/projects/a..b/agents/agent-scopes/cli-config-scopes')).status).toBe(400);
+
+      // 4. Summary instruction succeeds for authorized controller without leaking os.homedir()
+      const summaryRes = await request(port, 'GET', summaryPath);
+      expect(summaryRes.status).toBe(200);
+      const summaryBody = JSON.parse(summaryRes.body) as { instruction: string };
+      expect(summaryBody.instruction).toContain('clubhouse-summary-quick_parity_1.json');
+      expect(summaryBody.instruction).not.toContain(os.homedir());
+
+      // 5. CLI config scopes returns sanitized CliConfigScopes under withSettingsSurface and honors mid-read revocation
+      const settingsAuditMod = await import('./settings-audit');
+      const scopeRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-cli-scopes-'));
+      const scopeProjectDir = path.join(scopeRoot, 'project');
+      const scopeProject = { id: 'proj-scopes', name: 'ScopesProj', path: scopeProjectDir };
+      const scopeAgent = { id: 'agent-scopes', name: 'Scope Agent', color: 'blue', createdAt: '2026-01-01T00:00:00Z', orchestrator: 'claude-code' };
+      await fs.promises.mkdir(path.join(scopeProjectDir, '.clubhouse'), { recursive: true });
+      await fs.promises.writeFile(path.join(scopeRoot, 'projects.json'), JSON.stringify({ version: 1, projects: [scopeProject] }));
+      await fs.promises.writeFile(path.join(scopeProjectDir, '.clubhouse', 'agents.json'), JSON.stringify([scopeAgent]));
+      const observedSurfaces: string[] = [];
+      const origGetPath = app.getPath.bind(app);
+      const userDataSpy = vi.spyOn(app, 'getPath').mockImplementation((name) => (name === 'userData' ? scopeRoot : origGetPath(name)));
+      const baseSpy = vi.spyOn(baseDir, 'getBaseDirPath').mockReturnValue(scopeRoot);
+      vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
+      vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockResolvedValue({
+        readable: true,
+        agents: [scopeAgent],
+      } as never);
+      vi.mocked(readCliConfigScopes).mockImplementation(async () => {
+        const origin = settingsAuditMod.currentSettingsOrigin();
+        observedSurfaces.push(origin.surface);
+        return {
+          status: 'ok',
+          scopes: [{
+            scope: 'global',
+            owner: 'user',
+            readOnly: true,
+            label: 'Global user configuration',
+            file: path.join(os.homedir(), '.claude', 'settings.json'),
+            state: 'ok',
+            values: [
+              { key: 'model', value: '"claude-sonnet-4-6"' },
+              { key: 'outputStyle', value: '"token=sk-ant-1234567890abcdef1234"' },
+            ],
+          }],
+        };
+      });
+      try {
+        const scopesRes = await request(port, 'GET', scopesPath);
+        expect(scopesRes.status).toBe(200);
+        expect(vi.mocked(agentConfigModule.peekDurableConfigsChecked)).toHaveBeenCalledWith(scopeProjectDir, { strict: true });
+        expect(vi.mocked(readCliConfigScopes)).toHaveBeenCalledWith('claude-code');
+        const scopesBody = JSON.parse(scopesRes.body) as { status: string; scopes: Array<{ file: string; values: Array<{ key: string; value: string }> }> };
+        expect(scopesBody.status).toBe('ok');
+        expect(scopesBody.scopes).toHaveLength(1);
+        expect(scopesBody.scopes[0].file).toBe('~/.claude/settings.json');
+        expect(scopesBody.scopes[0].values).toEqual([
+          { key: 'model', value: '"claude-sonnet-4-6"' },
+          { key: 'outputStyle', value: '[redacted]' },
+        ]);
+        expect(scopesRes.body).not.toContain(os.homedir());
+        expect(scopesRes.body).not.toContain('sk-ant-');
+        expect(observedSurfaces).toContain('annex_desktop');
+
+        // Revoking peer role mid-read returns 403 authorization_revoked
+        vi.mocked(readCliConfigScopes).mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+          return { status: 'ok', scopes: [] };
+        });
+        const revokedRes = await request(port, 'GET', scopesPath);
+        expect(revokedRes.status).toBe(403);
+        expect(JSON.parse(revokedRes.body)).toEqual({ error: 'authorization_revoked' });
+      } finally {
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        vi.mocked(readCliConfigScopes).mockReset();
+        baseSpy.mockRestore();
+        userDataSpy.mockRestore();
+        await fs.promises.rm(scopeRoot, { recursive: true, force: true });
       }
     });
   });
