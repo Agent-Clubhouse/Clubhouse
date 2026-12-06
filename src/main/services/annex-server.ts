@@ -5901,6 +5901,7 @@ const handleAppUpdateStatusGetRoute = appParityReadRoute(
   'update_status_read_failed',
 );
 
+const MANAGED_READ_BODY_MAX_BYTES = 128 * 1024;
 let annexManagedReadsHost: ReturnType<typeof import('./annex-managed-reads').createDefaultAnnexManagedReadsHost> | null = null;
 async function getAnnexManagedReads() {
   if (!annexManagedReadsHost) {
@@ -5911,12 +5912,13 @@ async function getAnnexManagedReads() {
 }
 
 function managedReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<ManagedReadsReply>,
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean, body?: unknown) => Promise<ManagedReadsReply>,
   errorCode: string,
+  withBody = false,
 ) {
   return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
     ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) return;
+    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
     const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
     const pairing = humanPairings.capture(principal.fingerprint);
     const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
@@ -5926,8 +5928,21 @@ function managedReadRoute(
       if (!authorized()) throw new Error('managed_read_authorization_revoked');
     });
     ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    if (withBody) {
+      try {
+        const raw = (await readCappedBody(ctx.req, MANAGED_READ_BODY_MAX_BYTES)).toString('utf8').trim();
+        if (raw.length > 0) body = JSON.parse(raw);
+      } catch (err) {
+        // telemetry-exempt: never log raw preview setup or settings payloads.
+        if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        sendJson(ctx.res, 400, { error: 'invalid_body' });
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    }
     try {
-      const reply = await run(ctx, match, authorized);
+      const reply = withBody ? await run(ctx, match, authorized, body) : await run(ctx, match, authorized);
       if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
       sendPrivateJson(ctx.res, reply.status, reply.body, current);
     } catch (err) {
@@ -5966,6 +5981,28 @@ const handleManagedProjectGitExcludesRoute = managedReadRoute(
 const handleManagedProjectPartsRoute = managedReadRoute(
   async (_ctx, match, authorized) => (await getAnnexManagedReads()).projectParts(match[1], authorized),
   'managed_project_parts_failed',
+);
+const handleManagedPreviewDraftRoute = managedReadRoute(
+  async (_ctx, match, authorized, body) => (await getAnnexManagedReads()).previewDraft(match[1], body, authorized),
+  'managed_preview_draft_failed',
+  true,
+);
+const handleManagedPreviewRoute = managedReadRoute(
+  async (_ctx, match, authorized, body) => (await getAnnexManagedReads()).preview(match[1], match[2], body, authorized),
+  'managed_preview_failed',
+  true,
+);
+const handleManagedPreviewUnmanageRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).previewUnmanage(match[1], match[2], authorized),
+  'managed_preview_unmanage_failed',
+);
+const handleManagedPreviewConvertRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).previewConvert(match[1], match[2], authorized),
+  'managed_preview_convert_failed',
+);
+const handleManagedPersonaCopiesRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).personaCopies(match[1], match[2], authorized),
+  'managed_persona_copies_failed',
 );
 
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -8879,6 +8916,11 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/project-templates$/, handler: handleManagedProjectTemplatesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/git-excludes$/, handler: handleManagedProjectGitExcludesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts$/, handler: handleManagedProjectPartsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/preview-draft$/, handler: handleManagedPreviewDraftRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview$/, handler: handleManagedPreviewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-unmanage$/, handler: handleManagedPreviewUnmanageRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-convert$/, handler: handleManagedPreviewConvertRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies$/, handler: handleManagedPersonaCopiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

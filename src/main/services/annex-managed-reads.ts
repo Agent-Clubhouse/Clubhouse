@@ -7,7 +7,9 @@
  * and loading managed-agents / provider services lazily via dynamic import.
  */
 import * as path from 'path';
+import { isDisposedAgent } from '../../shared/agent-helpers';
 import type {
+  ManagedConvertPreview,
   ManagedErrorCode,
   ManagedMcpContent,
   ManagedPart,
@@ -15,6 +17,11 @@ import type {
   ManagedPartContent,
   ManagedPartKind,
   ManagedPartSummary,
+  ManagedPersonaCopies,
+  ManagedPlainPreview,
+  ManagedPreview,
+  ManagedRunningSnapshot,
+  ManagedTemplateSettings,
   ProjectPartsInventory,
   ProjectTemplatesInventory,
 } from '../../shared/managed-agents-types';
@@ -25,21 +32,27 @@ import {
   isValidManagedPartId,
   MANAGED_PARTS_MAX_LIMIT,
   MANAGED_READS_MAX_RESPONSE_BYTES,
+  MANAGED_SETUP_MAX_PARTS,
   type RemoteManagedPart,
   type RemoteManagedPartConsumer,
   type RemoteManagedPartSummary,
+  type RemoteManagedSetupInput,
   type RemoteProjectTemplatesInventory,
 } from '../../shared/remote-managed-reads';
-import type { OrchestratorId, Project } from '../../shared/types';
+import type { DurableAgentConfig, OrchestratorId, Project } from '../../shared/types';
 import type { OrchestratorProvider } from '../orchestrators/types';
 import { isSecretKey, REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
 import { isSecretEnvName } from './asset-catalog/validation';
+import type { previewManagedSetup } from './managed-agents/delivery';
 import type { ManagedAgentsService } from './managed-agents/service';
 
 export interface ManagedReadsReply { status: number; body: unknown }
 
 const SECRET_FLAG_RE = /^--?([A-Za-z][\w-]*)(?:=(.*))?$/;
 const SECRET_FLAG_NAME_RE = /^(?:pass|pwd|pat|cred|creds|key)$/i;
+const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
+const EMBEDDED_POSIX_PATH_RE = /(^|[\s('"`])((?:\/[A-Za-z0-9._@-]+){2,}\/?)/g;
+const EMBEDDED_WIN_PATH_RE = /(^|[\s('"`])([A-Za-z]:\\(?:[^\s'"`),;:]+))/g;
 const MANAGED_ERROR_CODES = new Set<ManagedErrorCode>([
   'not_found', 'stale', 'invalid', 'builtin_read_only', 'in_use', 'not_managed', 'not_permitted', 'name_taken', 'failed',
 ]);
@@ -47,12 +60,19 @@ const MANAGED_ERROR_CODES = new Set<ManagedErrorCode>([
 export interface AnnexManagedReadsDeps {
   getService: () => Promise<ManagedAgentsService>;
   listProjects: () => Promise<Project[]>;
+  getDurableConfig: (projectPath: string, agentId: string) => Promise<DurableAgentConfig | null>;
   getProvider: (id: OrchestratorId) => Promise<OrchestratorProvider | undefined>;
+  resolveOrchestrator: (projectPath: string, orchestrator?: string) => Promise<OrchestratorProvider>;
   /** Cached-only model list read: never probes CLIs or writes helper-model-catalogs.json. */
   peekModelList: (provider: OrchestratorProvider) => { models: Array<{ id: string; isDefault?: boolean; efforts?: string[] }> } | null;
+  previewManagedSetup: typeof previewManagedSetup;
+  runningSnapshotFor: (projectPath: string, agentId: string) => Promise<ManagedRunningSnapshot | null>;
+  previewPlain: (projectPath: string, agentId: string) => Promise<ManagedPlainPreview>;
+  previewConvert: (projectPath: string, agentId: string) => Promise<ManagedConvertPreview>;
   managedRootExcludesInEffect: (projectPath: string) => Promise<string[]>;
   projectPartsInventory: (service: ManagedAgentsService, projectPath: string) => Promise<ProjectPartsInventory>;
   allProjectTemplates: (service: ManagedAgentsService) => Promise<ProjectTemplatesInventory[]>;
+  checkTemplateSettings: (raw: unknown) => Promise<ManagedTemplateSettings>;
   maxResponseBytes?: number;
 }
 
@@ -60,14 +80,25 @@ function getDefaultDeps(): AnnexManagedReadsDeps {
   return {
     getService: async () => (await import('./managed-agents')).managedAgents(),
     listProjects: async () => (await import('./project-store')).list(),
+    getDurableConfig: async (projectPath, agentId) => (await import('./agent-config')).getDurableConfig(projectPath, agentId),
     getProvider: async (id) => (await import('../orchestrators')).getProvider(id),
+    resolveOrchestrator: async (projectPath, orchestrator) => {
+      const mod = await import('./agent-system');
+      return orchestrator !== undefined ? mod.resolveOrchestrator(projectPath, orchestrator) : mod.resolveOrchestrator(projectPath);
+    },
     peekModelList: (provider) => provider.peekModels?.() ?? null,
+    previewManagedSetup: async (params) => (await import('./managed-agents/delivery')).previewManagedSetup(params),
+    runningSnapshotFor: async (projectPath, agentId) => (await import('./managed-agents')).runningSnapshotFor(projectPath, agentId),
+    previewPlain: async (projectPath, agentId) => (await import('./managed-agents')).previewPlain(projectPath, agentId),
+    previewConvert: async (projectPath, agentId) => (await import('./managed-agents/agents')).previewConvert(projectPath, agentId),
     managedRootExcludesInEffect: async (projectPath) => (await import('./managed-agents/git-excludes')).managedRootExcludesInEffect(projectPath),
     projectPartsInventory: async (service, projectPath) => (await import('./managed-agents/project-parts')).projectPartsInventory(service, projectPath),
     allProjectTemplates: async (service) => (await import('./managed-agents/project-templates')).allProjectTemplates(service),
+    checkTemplateSettings: async (raw) => (await import('./managed-agents/service')).checkTemplateSettings(raw),
   };
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const refuse = (status: number, error: string): ManagedReadsReply => ({ status, body: { error } });
 const revoked = (): ManagedReadsReply => refuse(403, 'authorization_revoked');
 
@@ -164,6 +195,21 @@ function redactPartContent(content: ManagedPartContent): ManagedPartContent {
   };
 }
 
+function sanitizeDisplayPath(value: string): string {
+  const clean = redactSecretValues(value);
+  if (!clean.startsWith('~') && (path.isAbsolute(clean) || WINDOWS_ABS_RE.test(clean))) {
+    const base = path.posix.basename(clean.replace(/\\/g, '/').replace(/\/+$/, ''));
+    return clean.endsWith('/') ? `.../${base}/` : `.../${base}`;
+  }
+  return clean;
+}
+
+function sanitizeEmbeddedPaths(text: string): string {
+  const clean = redactSecretValues(text);
+  const noPosix = clean.replace(EMBEDDED_POSIX_PATH_RE, (_m, lead: string, abs: string) => `${lead}${sanitizeDisplayPath(abs)}`);
+  return noPosix.replace(EMBEDDED_WIN_PATH_RE, (_m, lead: string, abs: string) => `${lead}${sanitizeDisplayPath(abs)}`);
+}
+
 function normalizePath(p: string): string {
   return path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '');
 }
@@ -208,6 +254,54 @@ function sanitizePart(part: ManagedPart, projects: Project[]): RemoteManagedPart
   return { ...sanitizePartSummary(part, projects), content: redactPartContent(part.content) };
 }
 
+function sanitizePreview(preview: ManagedPreview): ManagedPreview {
+  return {
+    ...preview,
+    instructions: redactSecretValues(preview.instructions),
+    ...(preview.rawInstructions !== undefined && { rawInstructions: redactSecretValues(preview.rawInstructions) }),
+    ...(preview.settings && { settings: preview.settings.map((r) => ({ ...r, value: redactSecretValues(r.value) })) }),
+    ...(preview.running && {
+      running: {
+        ...preview.running,
+        instructions: redactSecretValues(preview.running.instructions),
+        rawInstructions: redactSecretValues(preview.running.rawInstructions),
+        settings: preview.running.settings.map((r) => ({ ...r, value: redactSecretValues(r.value) })),
+        changes: preview.running.changes.map(sanitizeEmbeddedPaths),
+      },
+    }),
+    blocks: preview.blocks.map((b) => ({ ...b, name: redactSecretValues(b.name) })),
+    skills: preview.skills.map((s) => ({
+      ...s,
+      name: redactSecretValues(s.name),
+      ...(s.projectOwn !== undefined && { projectOwn: redactSecretValues(s.projectOwn) }),
+    })),
+    mcps: preview.mcps.map((m) => ({ ...m, name: redactSecretValues(m.name) })),
+    ...(preview.grantedSkipped && { grantedSkipped: preview.grantedSkipped.map(sanitizeEmbeddedPaths) }),
+    ...(preview.notRead && { notRead: preview.notRead.map(sanitizeDisplayPath) }),
+    ...(preview.alsoRead && { alsoRead: preview.alsoRead.map(sanitizeDisplayPath) }),
+  };
+}
+
+function sanitizePlainPreview(preview: ManagedPlainPreview): ManagedPlainPreview {
+  return {
+    ...preview,
+    instructions: {
+      ...preview.instructions,
+      before: preview.instructions.before
+        ? { copy: sanitizeDisplayPath(preview.instructions.before.copy), result: redactSecretValues(preview.instructions.before.result) }
+        : null,
+      ...(preview.instructions.note !== undefined && { note: sanitizeEmbeddedPaths(preview.instructions.note) }),
+    },
+    mcp: preview.mcp
+      ? { ...preview.mcp, ...(preview.mcp.note !== undefined && { note: sanitizeEmbeddedPaths(preview.mcp.note) }) }
+      : null,
+  };
+}
+
+function sanitizeConvertPreview(preview: ManagedConvertPreview): ManagedConvertPreview {
+  return { ...preview, blocks: preview.blocks.map(redactSecretValues), notes: preview.notes.map(sanitizeEmbeddedPaths) };
+}
+
 function sanitizeProjectParts(inv: ProjectPartsInventory): ProjectPartsInventory {
   return {
     ...inv,
@@ -239,6 +333,26 @@ function sanitizeProjectTemplates(inv: ProjectTemplatesInventory): RemoteProject
   };
 }
 
+function parseSetupInput(raw: unknown): RemoteManagedSetupInput | null {
+  if (!isRecord(raw)) return null;
+  for (const key of Object.keys(raw)) {
+    if (!['blocks', 'skills', 'mcps', 'templateId'].includes(key)) return null;
+  }
+  const deduped: { blocks: string[]; skills: string[]; mcps: string[] } = { blocks: [], skills: [], mcps: [] };
+  for (const key of ['blocks', 'skills', 'mcps'] as const) {
+    const list = raw[key];
+    if (!Array.isArray(list) || list.length > MANAGED_SETUP_MAX_PARTS * 2) return null;
+    if (list.some((x) => !isValidManagedPartId(x))) return null;
+    deduped[key] = [...new Set(list as string[])];
+  }
+  if (deduped.blocks.length + deduped.skills.length + deduped.mcps.length > MANAGED_SETUP_MAX_PARTS) return null;
+  if (raw.templateId !== undefined && !isValidManagedPartId(raw.templateId)) return null;
+  return {
+    ...deduped,
+    ...(typeof raw.templateId === 'string' && { templateId: raw.templateId }),
+  };
+}
+
 export function createAnnexManagedReadsHost(deps: AnnexManagedReadsDeps = getDefaultDeps()) {
   const maxBytes = deps.maxResponseBytes ?? MANAGED_READS_MAX_RESPONSE_BYTES;
   function cappedOk(body: unknown): ManagedReadsReply {
@@ -252,6 +366,16 @@ export function createAnnexManagedReadsHost(deps: AnnexManagedReadsDeps = getDef
     const project = (await deps.listProjects()).find((p) => p.id === projectId);
     if (!project) return { error: refuse(404, 'project_not_found') };
     return { project };
+  }
+
+  async function findAgent(projectIdRaw: string, agentIdRaw: string): Promise<{ project?: Project; agent?: DurableAgentConfig; error?: ManagedReadsReply }> {
+    const agentId = decodeSegment(agentIdRaw);
+    if (!agentId || !isValidParityId(agentId)) return { error: refuse(400, 'invalid_id') };
+    const found = await findProject(projectIdRaw);
+    if (found.error || !found.project) return { error: found.error };
+    const agent = await deps.getDurableConfig(found.project.path, agentId);
+    if (!agent || isDisposedAgent(agent)) return { error: refuse(404, 'agent_not_found') };
+    return { project: found.project, agent };
   }
 
   async function listParts(params: URLSearchParams, authorized: () => boolean): Promise<ManagedReadsReply> {
@@ -364,6 +488,147 @@ export function createAnnexManagedReadsHost(deps: AnnexManagedReadsDeps = getDef
     }
   }
 
+  async function preview(projectIdRaw: string, agentIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedReadsReply> {
+    if (!authorized()) return revoked();
+    let setup: RemoteManagedSetupInput | undefined;
+    if (body !== undefined && (!isRecord(body) || Object.keys(body).some((k) => k !== 'setup'))) return refuse(400, 'invalid_body');
+    if (isRecord(body) && body.setup !== undefined) {
+      const parsed = parseSetupInput(body.setup);
+      if (!parsed) return refuse(400, 'invalid_body');
+      setup = parsed;
+    }
+    const found = await findAgent(projectIdRaw, agentIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project || !found.agent) return found.error!;
+    try {
+      let provider: OrchestratorProvider | undefined;
+      try { provider = await deps.resolveOrchestrator(found.project.path, found.agent.orchestrator); } catch {
+        // telemetry-exempt: unresolved provider falls back to undefined, matching local preview IPC.
+        provider = undefined;
+      }
+      const service = await deps.getService();
+      const rendered = await deps.previewManagedSetup({
+        service,
+        projectPath: found.project.path,
+        agent: found.agent,
+        provider,
+        ...(setup && { setup: { version: 1 as const, ...setup } }),
+      });
+      let running: ManagedRunningSnapshot | null = null;
+      if (!setup) {
+        try { running = await deps.runningSnapshotFor(found.project.path, found.agent.id); } catch {
+          // telemetry-exempt: missing running snapshot omits running field, matching local preview IPC.
+          running = null;
+        }
+      }
+      if (!authorized()) return revoked();
+      return cappedOk({ preview: sanitizePreview(running ? { ...rendered, running } : rendered) });
+    } catch (err) {
+      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapManagedError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function previewDraft(projectIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedReadsReply> {
+    if (!authorized()) return revoked();
+    if (!isRecord(body) || Object.keys(body).some((k) => !['name', 'setup', 'settings'].includes(k))) return refuse(400, 'invalid_body');
+    if (typeof body.name !== 'string' || body.name.length === 0 || body.name.length > 200) return refuse(400, 'invalid_body');
+    const setup = parseSetupInput(body.setup);
+    if (!setup) return refuse(400, 'invalid_body');
+    let settings: ManagedTemplateSettings;
+    try {
+      settings = await deps.checkTemplateSettings(body.settings);
+    } catch (err) {
+      // telemetry-exempt: invalid template settings return a bounded 400 refusal.
+      return mapManagedError(err) ?? refuse(400, 'invalid_body');
+    }
+    if (settings.orchestrator && !(await deps.getProvider(settings.orchestrator))) return refuse(400, 'invalid_body');
+    const found = await findProject(projectIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project) return found.error!;
+    try {
+      const agent: DurableAgentConfig = {
+        id: 'new-agent',
+        name: body.name.trim() || 'new-agent',
+        color: 'gray',
+        createdAt: new Date().toISOString(),
+        ...(settings.orchestrator && { orchestrator: settings.orchestrator }),
+        ...(settings.model && settings.model !== 'default' && { model: settings.model }),
+        ...(settings.effort && { effort: settings.effort }),
+        ...(settings.access && { access: settings.access }),
+        ...(settings.freeAgentMode && { freeAgentMode: true }),
+        ...(settings.orchestration && { orchestration: settings.orchestration }),
+        ...(settings.helperTemplateId && { helperTemplateId: settings.helperTemplateId }),
+      };
+      let provider: OrchestratorProvider | undefined;
+      try { provider = await deps.resolveOrchestrator(found.project.path, agent.orchestrator); } catch {
+        // telemetry-exempt: unresolved provider falls back to undefined, matching local preview-draft IPC.
+        provider = undefined;
+      }
+      const service = await deps.getService();
+      const rendered = await deps.previewManagedSetup({
+        service,
+        projectPath: found.project.path,
+        agent,
+        provider,
+        setup: { version: 1 as const, ...setup },
+        projectOwnFrom: found.project.path,
+      });
+      if (!authorized()) return revoked();
+      return cappedOk({ preview: sanitizePreview(rendered) });
+    } catch (err) {
+      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapManagedError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function previewUnmanage(projectIdRaw: string, agentIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
+    if (!authorized()) return revoked();
+    const found = await findAgent(projectIdRaw, agentIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project || !found.agent) return found.error!;
+    try {
+      const rendered = await deps.previewPlain(found.project.path, found.agent.id);
+      if (!authorized()) return revoked();
+      return cappedOk({ preview: sanitizePlainPreview(rendered) });
+    } catch (err) {
+      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapManagedError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function previewConvertRead(projectIdRaw: string, agentIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
+    if (!authorized()) return revoked();
+    const found = await findAgent(projectIdRaw, agentIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project || !found.agent) return found.error!;
+    try {
+      const rendered = await deps.previewConvert(found.project.path, found.agent.id);
+      if (!authorized()) return revoked();
+      return cappedOk({ preview: sanitizeConvertPreview(rendered) });
+    } catch (err) {
+      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapManagedError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function personaCopies(projectIdRaw: string, agentIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
+    if (!authorized()) return revoked();
+    const found = await findAgent(projectIdRaw, agentIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project || !found.agent) return found.error!;
+    try {
+      const service = await deps.getService();
+      const list = await service.personaCopies(found.project.path, found.agent.id);
+      if (!authorized()) return revoked();
+      const copies: ManagedPersonaCopies[] = list.map((c) => ({ ...c, blockName: redactSecretValues(c.blockName) }));
+      return cappedOk({ copies });
+    } catch (err) {
+      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapManagedError(err) ?? (() => { throw err; })();
+    }
+  }
+
   return {
     listParts,
     getPart,
@@ -372,6 +637,11 @@ export function createAnnexManagedReadsHost(deps: AnnexManagedReadsDeps = getDef
     projectGitExcludes,
     projectParts,
     projectTemplates,
+    preview,
+    previewDraft,
+    previewUnmanage,
+    previewConvert: previewConvertRead,
+    personaCopies,
   };
 }
 
