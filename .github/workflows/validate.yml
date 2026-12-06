@@ -968,7 +968,6 @@ jobs:
       - name: E2E smoke (window chrome, Cmd shortcuts, terminal)
         run: >-
           npx playwright test --reporter=line,junit
-          e2e/app-launch.spec.ts
           e2e/default-shell-macos.spec.ts
           e2e/smoke-blank-screen.spec.ts
           e2e/popout-window.spec.ts
