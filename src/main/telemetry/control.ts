@@ -715,7 +715,6 @@ export async function deleteLocalData(precondition?: SettingsCommitPrecondition)
 
 /** Send a test span and event to one destination only, and report its results. */
 export async function sendTest(destinationId: string, precondition?: () => void): Promise<TelemetryTestReport> {
-  precondition?.();
   const { settings } = await prepare();
   const entry = findDestination(settings, destinationId);
   if (!entry) return { ok: false, message: 'Unknown destination.' };

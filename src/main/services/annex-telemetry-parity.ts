@@ -17,6 +17,9 @@
  * Security invariants:
  * - Endpoints, headers, credentials, key fragments, hash salts, and host file
  *   paths never leave the host; configuration state is projected as booleans.
+ * - No free-text exporter/runtime errors cross Annex: health, lastError,
+ *   test, and action failure messages are mapped to a closed set of safe
+ *   plain-words strings.
  * - Local JSONL diagnostics are never exported or read here; preview returns
  *   only the post-redaction ring buffer of already-exported items.
  * - Credential-bearing destination changes (`save-azure`, `clear-azure`,
@@ -42,21 +45,20 @@ import {
   type RemoteTelemetryDestinationStatus,
   type RemoteTelemetryStatus,
 } from '../../shared/remote-telemetry-parity';
-import * as backfill from '../telemetry/backfill';
-import * as control from '../telemetry/control';
+import type { AdvancedInput, TelemetryResumePreconditions } from '../telemetry/control';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import { PREVIEW_CAPACITY } from '../telemetry/preview-tee';
 import type { SettingsCommitPrecondition } from './settings-store';
 
 export interface TelemetryParityReply {
   status: number;
   body: unknown;
-  /** Set when a mutation has already committed on the host so post-run auth rechecks return 409 committed instead of 403. */
+  /** Set when a mutation or off-machine send has already committed on the host so post-run auth rechecks return 409 committed instead of 403. */
   committed?: boolean;
 }
 
 export const TELEMETRY_PARITY_WRITE_MAX_BYTES = 16 * 1024;
-export const MAX_TELEMETRY_PREVIEW_ITEMS = PREVIEW_CAPACITY;
+/** Mirrors PREVIEW_CAPACITY in telemetry/preview-tee.ts without statically importing telemetry runtime modules. */
+export const MAX_TELEMETRY_PREVIEW_ITEMS = 200;
 export const MAX_TELEMETRY_PREVIEW_BYTES = 256 * 1024;
 const MAX_MESSAGE_CHARS = 240;
 
@@ -65,6 +67,39 @@ const SAFE_REASON_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const CONNECTION_STRING_FIELD_RE = /(?:InstrumentationKey|IngestionEndpoint|LiveEndpoint|ApplicationId)=[^;\s,)'"]+/gi;
 const URL_RE = /https?:\/\/[^\s,);'"]+/gi;
 const HOST_PATH_RE = /(?:[A-Za-z]:\\|\/(?:Users|home|var|tmp|private|etc|opt|Library|mnt|Volumes|root|srv|usr|proc|sys)\/)[^\s,);'"]+/gi;
+
+/** Closed allowlist of static plain-words export/test messages from telemetry/control.ts and destinations/registry.ts. */
+const SAFE_EXPORT_MESSAGES = new Set<string>([
+  'Accepted',
+  'Unknown destination.',
+  'Turn this destination on to send a test event.',
+  'No response from the destination within 10 seconds.',
+  'Rejected (HTTP 400). Check the instrumentation key in the connection string.',
+  'Rejected (HTTP 401). Local authentication is probably disabled on this resource; Entra ID sign-in is not supported yet.',
+  'Rejected (HTTP 403). Local authentication is probably disabled on this resource; Entra ID sign-in is not supported yet.',
+  'Rejected (HTTP 401). Reconnect Feedback in Settings, Feedback.',
+  'Rejected (HTTP 403). The developer hasn\'t enabled telemetry for Clubhouse yet.',
+  'Not sent: Feedback isn\'t connected right now. It resumes when Feedback reconnects.',
+  'Rejected (HTTP 401). Check the headers.',
+  'Rejected (HTTP 403). Check the headers.',
+  'Not found (HTTP 404). Check the base path: Clubhouse appends /v1/traces, /v1/metrics and /v1/logs.',
+  'Rejected (HTTP 415). This backend does not accept OTLP over HTTP/JSON.',
+  'Could not resolve the host. Check the address and any proxy settings.',
+  'Connection refused. Is the collector running?',
+  'The TLS connection failed. Check the endpoint certificate.',
+  'Export failed.',
+]);
+const SAFE_HTTP_REJECTED_RE = /^Rejected \(HTTP [1-5][0-9]{2}\)\.$/;
+
+const SAFE_ACTION_MESSAGES = new Set<string>([
+  'Unknown telemetry level.',
+  'Unknown filter preset.',
+  'Unknown destination.',
+  'The sample rate must be greater than 0 and at most 1.',
+  'Unknown metric temporality.',
+  'Couldn\'t save this choice, so telemetry stays paused. Try again.',
+  'Telemetry action failed.',
+]);
 
 export interface AnnexTelemetryParityDeps {
   getStatus: () => Promise<TelemetryStatus>;
@@ -75,19 +110,19 @@ export interface AnnexTelemetryParityDeps {
     precondition?: SettingsCommitPrecondition,
   ) => Promise<TelemetryActionResult>;
   setAdvanced: (
-    input: control.AdvancedInput,
+    input: AdvancedInput,
     precondition?: SettingsCommitPrecondition,
   ) => Promise<TelemetryActionResult>;
   sendTest: (destinationId: string, precondition?: () => void) => Promise<TelemetryTestReport>;
-  getPreview: () => TelemetryPreviewItem[];
+  getPreview: () => TelemetryPreviewItem[] | Promise<TelemetryPreviewItem[]>;
   resetInstallId: (precondition?: SettingsCommitPrecondition) => Promise<TelemetryActionResult>;
   clearOfflineQueue: (precondition?: () => void) => Promise<TelemetryActionResult>;
   deleteLocalData: (precondition?: SettingsCommitPrecondition) => Promise<TelemetryActionResult>;
-  resumeExport: (preconditions?: control.TelemetryResumePreconditions) => Promise<TelemetryActionResult>;
+  resumeExport: (preconditions?: TelemetryResumePreconditions) => Promise<TelemetryActionResult>;
   getBackfillOffer: (destinationId: string) => Promise<BackfillOffer | null>;
-  getBackfillStatus: (destinationId: string) => BackfillStatus | null;
-  cancelBackfill: (destinationId: string) => void;
-  dismissBackfill: (destinationId: string) => void;
+  getBackfillStatus: (destinationId: string) => BackfillStatus | null | Promise<BackfillStatus | null>;
+  cancelBackfill: (destinationId: string, precondition?: () => void) => void | Promise<void>;
+  dismissBackfill: (destinationId: string, precondition?: () => void) => void | Promise<void>;
   broadcastSnapshotRefresh: () => void;
 }
 
@@ -129,7 +164,21 @@ function decodeDestinationKind(raw: string): TelemetryDestinationKind | null {
   }
 }
 
-/** Redacts secrets, connection string fields, URLs, and host filesystem paths from telemetry messages. */
+/**
+ * Maps any export/health/test message to a closed allowlist of safe static
+ * plain-words strings; unmapped free text (such as raw Node errno messages
+ * carrying IP:port) always collapses to "Export failed.".
+ */
+export function safeRemoteExportMessage(raw: string): string {
+  if (SAFE_EXPORT_MESSAGES.has(raw) || SAFE_HTTP_REJECTED_RE.test(raw)) return raw;
+  return 'Export failed.';
+}
+
+function safeRemoteActionMessage(raw: string): string {
+  return SAFE_ACTION_MESSAGES.has(raw) ? raw : 'Telemetry action failed.';
+}
+
+/** Defense-in-depth redaction for post-redaction preview text attributes. */
 export function redactTelemetryText(raw: string): string {
   const redacted = redactSecretValues(raw)
     .replace(CONNECTION_STRING_FIELD_RE, '[redacted]')
@@ -138,7 +187,7 @@ export function redactTelemetryText(raw: string): string {
   return redacted.length > MAX_MESSAGE_CHARS ? `${redacted.slice(0, MAX_MESSAGE_CHARS - 1)}…` : redacted;
 }
 
-/** Projects TelemetryStatus to a redacted remote view without endpoints, headers, key fragments, or host paths. */
+/** Projects TelemetryStatus to a redacted remote view without endpoints, headers, key fragments, host paths, or raw error text. */
 export function projectTelemetryStatus(raw: TelemetryStatus): RemoteTelemetryStatus {
   const destinations: RemoteTelemetryDestinationStatus[] = (Array.isArray(raw.destinations) ? raw.destinations : [])
     .filter((d) => isValidTelemetryDestinationKind(d.kind))
@@ -160,7 +209,7 @@ export function projectTelemetryStatus(raw: TelemetryStatus): RemoteTelemetrySta
           ? { lastFailureAt: d.health.lastFailureAt }
           : {}),
         ...(typeof d.health?.message === 'string' && d.health.message.length > 0
-          ? { message: redactTelemetryText(d.health.message) }
+          ? { message: safeRemoteExportMessage(d.health.message) }
           : {}),
       },
       offlineQueue: d.offlineQueue === true,
@@ -185,7 +234,9 @@ export function projectTelemetryStatus(raw: TelemetryStatus): RemoteTelemetrySta
     offlineItems: typeof raw.offlineItems === 'number' && Number.isSafeInteger(raw.offlineItems) && raw.offlineItems >= 0
       ? raw.offlineItems
       : 0,
-    ...(typeof raw.lastError === 'string' && raw.lastError.length > 0 ? { lastError: redactTelemetryText(raw.lastError) } : {}),
+    ...(typeof raw.lastError === 'string' && raw.lastError.length > 0
+      ? { lastError: safeRemoteExportMessage(raw.lastError) }
+      : {}),
   };
 }
 
@@ -195,7 +246,7 @@ function projectActionResult(raw: TelemetryActionResult): RemoteTelemetryActionR
   return {
     ok: false,
     reason: typeof raw.reason === 'string' && SAFE_REASON_CODE_RE.test(raw.reason) ? raw.reason : 'action_failed',
-    message: redactTelemetryText(typeof raw.message === 'string' ? raw.message : 'Telemetry action failed.'),
+    message: safeRemoteActionMessage(typeof raw.message === 'string' ? raw.message : ''),
     status,
   };
 }
@@ -250,7 +301,7 @@ function projectTestReport(raw: TelemetryTestReport): TelemetryTestReport {
     ok: raw.ok === true,
     ...(typeof raw.latencyMs === 'number' && Number.isFinite(raw.latencyMs) ? { latencyMs: raw.latencyMs } : {}),
     ...(typeof raw.httpStatus === 'number' && Number.isSafeInteger(raw.httpStatus) ? { httpStatus: raw.httpStatus } : {}),
-    message: redactTelemetryText(typeof raw.message === 'string' ? raw.message : (raw.ok ? 'Accepted' : 'Export failed.')),
+    message: safeRemoteExportMessage(typeof raw.message === 'string' ? raw.message : (raw.ok ? 'Accepted' : 'Export failed.')),
   };
 }
 
@@ -311,7 +362,7 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
 
   async function readPreview(authorized: () => boolean): Promise<TelemetryParityReply> {
     if (!authorized()) return revoked();
-    const raw = deps.getPreview();
+    const raw = await deps.getPreview();
     if (!authorized()) return revoked();
     const { items, truncated } = projectPreviewItems(raw);
     return { status: 200, body: truncated ? { items, truncated: true } : { items } };
@@ -364,7 +415,7 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
     }
     const keys = Object.keys(rawBody);
     if (keys.length === 0) return refuse(400, 'invalid_body');
-    const input: control.AdvancedInput = {};
+    const input: AdvancedInput = {};
     if ('sampleRate' in rawBody) {
       if (typeof rawBody.sampleRate !== 'number' || !Number.isFinite(rawBody.sampleRate)
         || rawBody.sampleRate <= 0 || rawBody.sampleRate > 1) {
@@ -387,16 +438,21 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
       return refuse(400, 'invalid_body');
     }
     if (!isValidTelemetryDestinationKind(rawBody.destination)) return refuse(400, 'invalid_body');
+    // Once the precondition immediately before sendTestEvent passes, data may have
+    // left the machine regardless of whether the destination reports ok or an error.
+    let sendAttempted = false;
     let report: TelemetryTestReport;
     try {
       report = await deps.sendTest(rawBody.destination, () => {
         if (!authorized()) throw new RevokedBeforeCommitError();
+        sendAttempted = true;
       });
     } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
+      if (err instanceof RevokedBeforeCommitError && !sendAttempted) return revoked();
+      if (sendAttempted && !authorized()) return committedAfterRevoke();
       throw err;
     }
-    const committed = report.ok === true;
+    const committed = sendAttempted || report.ok === true;
     if (!authorized()) return committed ? committedAfterRevoke() : revoked();
     return { status: 200, body: projectTestReport(report), ...(committed ? { committed: true } : {}) };
   }
@@ -469,7 +525,7 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
     if (!authorized()) return revoked();
     const destination = decodeDestinationKind(destinationRaw);
     if (!destination) return refuse(400, 'invalid_id');
-    const status = deps.getBackfillStatus(destination);
+    const status = await deps.getBackfillStatus(destination);
     if (!authorized()) return revoked();
     return { status: 200, body: { status: projectBackfillStatus(status) } };
   }
@@ -479,8 +535,14 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
     const destination = decodeDestinationKind(destinationRaw);
     if (!destination) return refuse(400, 'invalid_id');
     if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    if (!authorized()) return revoked();
-    deps.cancelBackfill(destination);
+    try {
+      await deps.cancelBackfill(destination, () => {
+        if (!authorized()) throw new RevokedBeforeCommitError();
+      });
+    } catch (err) {
+      if (err instanceof RevokedBeforeCommitError) return revoked();
+      throw err;
+    }
     if (!authorized()) return committedAfterRevoke();
     return { status: 200, body: { ok: true }, committed: true };
   }
@@ -490,8 +552,14 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
     const destination = decodeDestinationKind(destinationRaw);
     if (!destination) return refuse(400, 'invalid_id');
     if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    if (!authorized()) return revoked();
-    deps.dismissBackfill(destination);
+    try {
+      await deps.dismissBackfill(destination, () => {
+        if (!authorized()) throw new RevokedBeforeCommitError();
+      });
+    } catch (err) {
+      if (err instanceof RevokedBeforeCommitError) return revoked();
+      throw err;
+    }
     if (!authorized()) return committedAfterRevoke();
     return { status: 200, body: { ok: true }, committed: true };
   }
@@ -513,29 +581,51 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
   };
 }
 
-/** Builds the default host wired with lazy service wrappers (never eager references). */
+/** Builds the default host wired with lazy dynamic imports (never eager telemetry service loads). */
 export function createDefaultAnnexTelemetryParityHost(broadcastSnapshotRefresh: () => void) {
   return createAnnexTelemetryParityHost({
-    getStatus: () => control.getStatus(),
-    setFilter: (destinationId, level, preset, precondition) =>
-      (precondition ? control.setFilter(destinationId, level, preset, precondition) : control.setFilter(destinationId, level, preset)),
-    setAdvanced: (input, precondition) =>
-      (precondition ? control.setAdvanced(input, precondition) : control.setAdvanced(input)),
-    sendTest: (destinationId, precondition) =>
-      (precondition ? control.sendTest(destinationId, precondition) : control.sendTest(destinationId)),
-    getPreview: () => control.getPreview(),
-    resetInstallId: (precondition) =>
-      (precondition ? control.resetInstallId(precondition) : control.resetInstallId()),
-    clearOfflineQueue: (precondition) =>
-      (precondition ? control.clearOfflineQueue(precondition) : control.clearOfflineQueue()),
-    deleteLocalData: (precondition) =>
-      (precondition ? control.deleteLocalData(precondition) : control.deleteLocalData()),
-    resumeExport: (preconditions) =>
-      (preconditions ? control.resumeExport(preconditions) : control.resumeExport()),
-    getBackfillOffer: (destinationId) => backfill.getBackfillOffer(destinationId),
-    getBackfillStatus: (destinationId) => backfill.getBackfillStatus(destinationId),
-    cancelBackfill: (destinationId) => backfill.cancelBackfill(destinationId),
-    dismissBackfill: (destinationId) => backfill.dismissBackfill(destinationId),
+    getStatus: async () => (await import('../telemetry/control')).getStatus(),
+    setFilter: async (destinationId, level, preset, precondition) => {
+      const control = await import('../telemetry/control');
+      return precondition ? control.setFilter(destinationId, level, preset, precondition) : control.setFilter(destinationId, level, preset);
+    },
+    setAdvanced: async (input, precondition) => {
+      const control = await import('../telemetry/control');
+      return precondition ? control.setAdvanced(input, precondition) : control.setAdvanced(input);
+    },
+    sendTest: async (destinationId, precondition) => {
+      const control = await import('../telemetry/control');
+      return precondition ? control.sendTest(destinationId, precondition) : control.sendTest(destinationId);
+    },
+    getPreview: async () => (await import('../telemetry/control')).getPreview(),
+    resetInstallId: async (precondition) => {
+      const control = await import('../telemetry/control');
+      return precondition ? control.resetInstallId(precondition) : control.resetInstallId();
+    },
+    clearOfflineQueue: async (precondition) => {
+      const control = await import('../telemetry/control');
+      return precondition ? control.clearOfflineQueue(precondition) : control.clearOfflineQueue();
+    },
+    deleteLocalData: async (precondition) => {
+      const control = await import('../telemetry/control');
+      return precondition ? control.deleteLocalData(precondition) : control.deleteLocalData();
+    },
+    resumeExport: async (preconditions) => {
+      const control = await import('../telemetry/control');
+      return preconditions ? control.resumeExport(preconditions) : control.resumeExport();
+    },
+    getBackfillOffer: async (destinationId) => (await import('../telemetry/backfill')).getBackfillOffer(destinationId),
+    getBackfillStatus: async (destinationId) => (await import('../telemetry/backfill')).getBackfillStatus(destinationId),
+    cancelBackfill: async (destinationId, precondition) => {
+      const backfill = await import('../telemetry/backfill');
+      precondition?.();
+      backfill.cancelBackfill(destinationId);
+    },
+    dismissBackfill: async (destinationId, precondition) => {
+      const backfill = await import('../telemetry/backfill');
+      precondition?.();
+      backfill.dismissBackfill(destinationId);
+    },
     broadcastSnapshotRefresh,
   });
 }

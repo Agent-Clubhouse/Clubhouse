@@ -12,6 +12,7 @@ import {
   MAX_TELEMETRY_PREVIEW_BYTES,
   projectTelemetryStatus,
   redactTelemetryText,
+  safeRemoteExportMessage,
   type AnnexTelemetryParityDeps,
 } from './annex-telemetry-parity';
 
@@ -34,7 +35,7 @@ const SAMPLE_STATUS: TelemetryStatus = {
       health: {
         state: 'failing',
         lastFailureAt: 1700000000000,
-        message: 'Export failed: https://dc.services.visualstudio.com/v2/track InstrumentationKey=FAKE_IKEY_PLACEHOLDER /Users/alice/.clubhouse/key.bin',
+        message: 'Export failed: connect ETIMEDOUT 192.0.2.1:4318',
       },
       offlineQueue: true,
     },
@@ -84,7 +85,7 @@ const SAMPLE_STATUS: TelemetryStatus = {
   secureStorage: 'available',
   weakStorageAccepted: false,
   offlineItems: 4,
-  lastError: 'Failed connecting to https://collector.internal.example:4318 at /Users/alice/secret.json',
+  lastError: 'Export failed: connect EHOSTUNREACH 192.0.2.1:4318',
 };
 
 const SAMPLE_OFFER: BackfillOffer = {
@@ -200,6 +201,10 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
     expect(json).not.toContain('collector.internal.example');
     expect(json).not.toContain('x-api-key');
     expect(json).not.toContain('/Users/alice');
+    expect(json).not.toContain('192.0.2.1');
+    expect(json).not.toContain('4318');
+    expect(json).not.toContain('ETIMEDOUT');
+    expect(json).not.toContain('EHOSTUNREACH');
 
     const status = (reply.body as { status: ReturnType<typeof projectTelemetryStatus> }).status;
     expect(status.azure).toEqual({ configured: true });
@@ -207,6 +212,8 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
     expect(status.exportPaused).toBe(true);
     expect(status.consentAccepted).toBe(false);
     expect(status.destinations.map((d) => d.kind)).toEqual(['azure', 'otlp', 'framebriar']);
+    expect(status.destinations[0].health.message).toBe('Export failed.');
+    expect(status.lastError).toBe('Export failed.');
     expect('host' in status.destinations[0]).toBe(false);
   });
 
@@ -312,18 +319,59 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
     });
     expect(testReply.committed).toBeUndefined();
 
-    // Test failure messages containing raw endpoints/paths are redacted.
+    // Test failure messages with bare IP:port (ETIMEDOUT / ECONNRESET) collapse to "Export failed.".
     const failHost = createAnnexTelemetryParityHost(makeDeps({
-      sendTest: vi.fn(async () => ({
-        ok: false,
-        httpStatus: 500,
-        message: 'Export failed: https://my-secret-collector.local:4318/v1/traces /Users/alice/ca.pem',
-      })),
+      sendTest: vi.fn(async (_dest, precondition) => {
+        precondition?.();
+        return {
+          ok: false,
+          message: 'Export failed: connect ETIMEDOUT 192.0.2.1:4318',
+        };
+      }),
     }));
     const failReply = await failHost.sendTest({ destination: 'otlp' }, () => true);
-    expect(failReply.status).toBe(200);
-    expect(JSON.stringify(failReply.body)).not.toContain('my-secret-collector');
-    expect(JSON.stringify(failReply.body)).not.toContain('/Users/alice');
+    expect(failReply).toEqual({
+      status: 200,
+      body: { ok: false, message: 'Export failed.' },
+      committed: true,
+    });
+    expect(JSON.stringify(failReply.body)).not.toContain('192.0.2.1');
+    expect(JSON.stringify(failReply.body)).not.toContain('4318');
+
+    // Known safe HTTP/errno plain-words messages pass through intact; free text collapses.
+    expect(safeRemoteExportMessage('Rejected (HTTP 401). Check the headers.')).toBe('Rejected (HTTP 401). Check the headers.');
+    expect(safeRemoteExportMessage('Rejected (HTTP 502).')).toBe('Rejected (HTTP 502).');
+    expect(safeRemoteExportMessage('Connection refused. Is the collector running?')).toBe('Connection refused. Is the collector running?');
+    expect(safeRemoteExportMessage('Export failed: read ECONNRESET 192.0.2.1:4318')).toBe('Export failed.');
+
+    // sendTest: once the pre-send precondition passes, a later revocation returns 409 committed
+    // even if the destination reported failure (data may have left the machine).
+    let testAllowed = true;
+    const revokedAfterFailedSendHost = createAnnexTelemetryParityHost(makeDeps({
+      sendTest: vi.fn(async (_dest, precondition) => {
+        precondition?.();
+        testAllowed = false;
+        return { ok: false, message: 'Export failed: connect ETIMEDOUT 192.0.2.1:4318' };
+      }),
+    }));
+    expect(await revokedAfterFailedSendHost.sendTest({ destination: 'otlp' }, () => testAllowed)).toEqual({
+      status: 409,
+      body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
+    });
+
+    // sendTest: when refused before precondition (consent off / inactive), revocation returns 403.
+    let consentOffAllowed = true;
+    const revokedConsentOffHost = createAnnexTelemetryParityHost(makeDeps({
+      sendTest: vi.fn(async () => {
+        consentOffAllowed = false;
+        return { ok: false, message: 'Turn this destination on to send a test event.' };
+      }),
+    }));
+    expect(await revokedConsentOffHost.sendTest({ destination: 'otlp' }, () => consentOffAllowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
 
     // No-op resume (not paused, so onCommitted never fires) reports 403 if revoked instead of 409 committed.
     let resumeAllowed = true;

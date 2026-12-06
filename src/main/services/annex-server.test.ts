@@ -15600,7 +15600,7 @@ describe('annex-server', () => {
             configured: true,
             host: 'dc.services.visualstudio.com',
             active: false,
-            health: { state: 'off' as const },
+            health: { state: 'failing' as const, message: 'Export failed: connect ETIMEDOUT 192.0.2.1:4318' },
             offlineQueue: true,
           },
         ],
@@ -15703,9 +15703,12 @@ describe('annex-server', () => {
       expect(statusRes.body).not.toContain('ikeyLast4');
       expect(statusRes.body).not.toContain('last4');
       expect(statusRes.body).not.toContain('FAKE');
+      expect(statusRes.body).not.toContain('192.0.2.1');
+      expect(statusRes.body).not.toContain('4318');
       const parsedStatus = JSON.parse(statusRes.body).status as Record<string, unknown>;
       expect(parsedStatus.azure).toEqual({ configured: true });
       expect(parsedStatus.otlp).toEqual({ configured: true, temporality: 'cumulative' });
+      expect((parsedStatus.destinations as Array<{ health: { message?: string } }>)[0].health.message).toBe('Export failed.');
 
       const previewRes = await request(port, 'GET', '/api/v1/app/telemetry/preview');
       expect(previewRes.status).toBe(200);
@@ -15802,6 +15805,22 @@ describe('annex-server', () => {
         error: 'authorization_revoked_after_commit',
         committed: true,
       });
+
+      // sendTest: once the pre-send precondition passes, a later revocation returns 409 committed
+      // even when the destination returns failure (and never leaks ETIMEDOUT IP:port).
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.spyOn(telemetryControl, 'sendTest').mockImplementationOnce(async (_d, precondition) => {
+        precondition?.();
+        asUnpaired();
+        return { ok: false, message: 'Export failed: connect ETIMEDOUT 192.0.2.1:4318' };
+      });
+      const postSendTestRevoke = await request(port, 'POST', '/api/v1/app/telemetry/test', { destination: 'azure' });
+      expect(postSendTestRevoke.status).toBe(409);
+      expect(JSON.parse(postSendTestRevoke.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+      expect(postSendTestRevoke.body).not.toContain('192.0.2.1');
     });
   });
 
