@@ -32,6 +32,24 @@ let window: Page;
 // Collect console errors throughout the entire test suite
 const consoleErrors: string[] = [];
 
+async function expectProjectView(name: string) {
+  await assertActiveProject(window, name);
+  if (await isNewLayout(window)) {
+    await expect(
+      window.getByTestId('start-page').getByRole('heading', { level: 1, name, exact: true }),
+    ).toBeVisible({ timeout: 5_000 });
+  } else {
+    await expect(window.getByTestId('no-active-agent')).toBeVisible({ timeout: 5_000 });
+  }
+}
+
+async function expectHelpView() {
+  const content = (await isNewLayout(window))
+    ? window.getByTestId('help-article')
+    : window.getByText('Select a topic from the sidebar', { exact: true });
+  await expect(content).toBeVisible({ timeout: 5_000 });
+}
+
 test.beforeAll(async () => {
   ({ electronApp, window } = await launchApp({ preserveFirstLoad: true }));
   const startupConsoleErrors: string[] = [];
@@ -113,7 +131,7 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
 
   test('adding project-smoke renders project view (not blank)', async () => {
     await addProject(electronApp, window, FIXTURE_SMOKE);
-    await window.waitForTimeout(500);
+    await expectProjectView('project-smoke');
     await assertNotBlankScreen(window);
     await assertActiveProject(window, 'project-smoke');
   });
@@ -144,20 +162,20 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
   test('settings view renders content (not blank)', async () => {
     const settingsBtn = window.locator('[data-testid="nav-settings"]');
     await settingsBtn.click();
-    await window.waitForTimeout(500);
+    await expect(window.getByTestId('settings-shell')).toBeVisible({ timeout: 5_000 });
 
     await assertNotBlankScreen(window);
     await assertTitleBarContains(window, 'Settings');
 
     // Toggle settings off
     await settingsBtn.click();
-    await window.waitForTimeout(500);
+    await expectProjectView('project-smoke');
   });
 
   test('help view renders content (not blank)', async () => {
     const helpBtn = window.locator('[data-testid="nav-help"]');
     await helpBtn.click();
-    await window.waitForTimeout(500);
+    await expectHelpView();
 
     await assertNotBlankScreen(window);
     await assertTitleBarContains(window, 'Help');
@@ -167,7 +185,7 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
     // Toggle help off
     const helpBtn = window.locator('[data-testid="nav-help"]');
     await helpBtn.click();
-    await window.waitForTimeout(500);
+    await expectProjectView('project-smoke');
 
     await assertNotBlankScreen(window);
     const titleText = await getTitleBarText(window);
@@ -176,7 +194,7 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
 
   test('switching between projects does not blank screen', async () => {
     await selectProject(window, 'project-b');
-    await window.waitForTimeout(500);
+    await expectProjectView('project-b');
 
     await assertActiveProject(window, 'project-b');
     await assertNotBlankScreen(window);
@@ -239,13 +257,13 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
     // Settings
     const settingsBtn = window.locator('[data-testid="nav-settings"]');
     await settingsBtn.click();
-    await window.waitForTimeout(500);
+    await expect(window.getByTestId('settings-shell')).toBeVisible({ timeout: 5_000 });
     await assertNotBlankScreen(window);
 
     // Help (while settings is open)
     const helpBtn = window.locator('[data-testid="nav-help"]');
     await helpBtn.click();
-    await window.waitForTimeout(500);
+    await expectHelpView();
     await assertNotBlankScreen(window);
 
     // Back to project

@@ -84,6 +84,8 @@ import { readUsageSummary } from './usage-summary';
 export interface AppParityReply {
   status: number;
   body: unknown;
+  /** Set when a mutation has already committed on the host so post-run auth rechecks report 409 committed instead of 403. */
+  committed?: boolean;
 }
 
 class AppParityRefusal extends Error {

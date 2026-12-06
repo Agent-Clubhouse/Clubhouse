@@ -23,6 +23,7 @@ import { createSettingsStore } from './settings-store';
 import * as knownCertificates from './annex-known-certificates';
 import type { DisplayInput, DisplayReceipt } from './display-settings';
 import type { AnnexPeer } from '../../shared/types';
+import { normalizeAnnexDeviceName } from '../../shared/annex-device-name';
 import {
   NETWORK_PROTOCOL_VERSION,
   type NetworkMember,
@@ -849,7 +850,7 @@ export function noteLocalRemoval(fingerprint: string): void {
 /** Renames a member everywhere. */
 export function renameMember(fingerprint: string, name: string): boolean {
   const peer = annexPeers.getPeer(fingerprint);
-  const trimmed = name.trim().slice(0, 200);
+  const trimmed = normalizeAnnexDeviceName(name);
   if (peer?.role !== 'member' || !trimmed) return false;
   const at = new Date().toISOString();
   annexPeers.addPeer({ ...peer, alias: trimmed });

@@ -211,8 +211,8 @@ function parsePartContent(raw: unknown): ManagedPartContent | null {
       files.push({
         path: item.path,
         content: item.content,
-        ...(item.encoding !== undefined && { encoding: item.encoding }),
-        ...(item.executable !== undefined && { executable: item.executable }),
+        ...((item.encoding === 'utf8' || item.encoding === 'base64') && { encoding: item.encoding }),
+        ...(typeof item.executable === 'boolean' && { executable: item.executable }),
       });
     }
     return { kind: 'skill', skillName: raw.skillName, files };
@@ -255,7 +255,7 @@ function parseCreatePartBody(raw: unknown): RemoteCreateManagedPartInput | null 
   if (!content) return null;
   return {
     name: raw.name,
-    ...(raw.description !== undefined && { description: raw.description }),
+    ...(typeof raw.description === 'string' && { description: raw.description }),
     content,
   };
 }
@@ -275,10 +275,10 @@ function parseUpdatePartBody(raw: unknown): RemoteUpdateManagedPartInput | null 
   }
   return {
     expectedRevision: raw.expectedRevision as number,
-    ...(raw.expectedName !== undefined && { expectedName: raw.expectedName }),
-    ...(raw.expectedDescription !== undefined && { expectedDescription: raw.expectedDescription }),
-    ...(raw.name !== undefined && { name: raw.name }),
-    ...(raw.description !== undefined && { description: raw.description }),
+    ...(typeof raw.expectedName === 'string' && { expectedName: raw.expectedName }),
+    ...(typeof raw.expectedDescription === 'string' && { expectedDescription: raw.expectedDescription }),
+    ...(typeof raw.name === 'string' && { name: raw.name }),
+    ...(typeof raw.description === 'string' && { description: raw.description }),
     ...(content !== undefined && { content }),
   };
 }
@@ -295,7 +295,7 @@ function parseForkPartBody(raw: unknown): RemoteForkManagedPartInput | null {
   if (raw.name !== undefined && (typeof raw.name !== 'string' || raw.name.length === 0 || raw.name.length > 200)) return null;
   return {
     ...(agent !== undefined && { agent }),
-    ...(raw.name !== undefined && { name: raw.name }),
+    ...(typeof raw.name === 'string' && { name: raw.name }),
   };
 }
 
@@ -319,7 +319,7 @@ function parseTemplateFromAgentBody(raw: unknown): RemoteTemplateFromAgentInput 
   if (raw.description !== undefined && (typeof raw.description !== 'string' || raw.description.length > 2000)) return null;
   return {
     name: raw.name,
-    ...(raw.description !== undefined && { description: raw.description }),
+    ...(typeof raw.description === 'string' && { description: raw.description }),
   };
 }
 
