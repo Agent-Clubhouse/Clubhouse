@@ -27,10 +27,35 @@ async function configFor(project: Project, agentId: string): Promise<DurableAgen
   if (!config || isDisposedAgent(config)) return fail('agent_not_found', 'This durable agent is no longer available.', 404);
   return structuredClone(config);
 }
-function sameConfig(project: Project, agentId: string, pinned: DurableAgentConfig): void {
+const withoutSleep = (value: Readonly<DurableAgentConfig>) => { const snapshot = { ...value }; delete snapshot.lastSleep; return snapshot; };
+
+/** The cache entry was dropped between loading it and a synchronous fence: not a change, but nothing to compare (#4781). */
+class RuntimeSwitchConfigUnloadedError extends RuntimeSwitchError {
+  constructor(message = 'Agent settings were reloaded from disk during the runtime switch, so they could not be checked. Nothing was stopped.') {
+    super('stale_state', message);
+  }
+}
+
+const RELOAD_RETRIES = 3;
+
+async function loadedConfig(projectPath: string, agentId: string): Promise<Readonly<DurableAgentConfig> | null> {
+  const cached = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+  if (cached) return cached;
+  await agentConfig.initializeDurableProject(projectPath);
+  return agentConfig.peekCachedDurableConfig(projectPath, agentId);
+}
+
+function sameConfig(project: Project, agentId: string, pinned: DurableAgentConfig, unloadedMessage?: string): void {
   const current = agentConfig.peekCachedDurableConfig(project.path, agentId);
-  const withoutSleep = (value: Readonly<DurableAgentConfig>) => { const snapshot = { ...value }; delete snapshot.lastSleep; return snapshot; };
-  if (!current || !isDeepStrictEqual(withoutSleep(current), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Refresh before switching.');
+  if (!current) throw new RuntimeSwitchConfigUnloadedError(unloadedMessage);
+  if (!isDeepStrictEqual(withoutSleep(current), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Refresh before switching.');
+}
+
+async function sameLoadedConfig(project: Project, agentId: string, pinned: DurableAgentConfig, afterReload: () => void, unloadedMessage?: string): Promise<void> {
+  const current = await loadedConfig(project.path, agentId);
+  afterReload();
+  if (!current) throw new RuntimeSwitchConfigUnloadedError(unloadedMessage ?? 'The agent’s saved settings could not be loaded for the runtime switch. Nothing was stopped.');
+  if (!isDeepStrictEqual(withoutSleep(current), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Refresh before switching.');
 }
 
 /** Host preference and live registry evidence; never infer the host flag from a controller. */
@@ -66,7 +91,7 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
     assertOriginal();
     const config = await configFor(project, agentId); // Strict policy read before any settings write.
     const provider = await resolveOrchestrator(project.path, config.orchestrator);
-    assertOriginal(); sameConfig(project, agentId, config);
+    await sameLoadedConfig(project, agentId, config, assertOriginal);
     if (originalProvider && originalProvider !== provider.id) return fail('provider_changed', 'The saved CLI differs from the running CLI. Check Settings before switching.');
     const target = resolveRuntimeMode(provider.id, mode);
     if (mode === 'chat' && (!isChatEnabled() || !resolveChatDriver(provider.id, target.driver))) return fail('chat_unavailable', 'Chat is not available for this CLI on the host.');
@@ -78,17 +103,38 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
       if (typeof original !== 'string' && original?.kind === 'chat' && !original.getNativeSessionId?.()) fail('session_capture_missing', 'The current CLI session cannot yet be verified. The running agent was not stopped.');
     };
     assertSessionReady();
-    await agentConfig.updateDurableConfig(project.path, agentId, { runtimeMode: mode }, () => { assertOriginal(); sameConfig(project, agentId, config); assertSessionReady(); });
+    for (let reloads = 0; ;) {
+      try {
+        await agentConfig.updateDurableConfig(project.path, agentId, { runtimeMode: mode }, () => { assertOriginal(); sameConfig(project, agentId, config); assertSessionReady(); });
+        break;
+      } catch (error) {
+        if (error instanceof RuntimeSwitchConfigUnloadedError && ++reloads < RELOAD_RETRIES) {
+          await sameLoadedConfig(project, agentId, config, () => { assertOriginal(); assertSessionReady(); });
+          continue;
+        }
+        throw error;
+      }
+    }
     await agentConfig.flushAgentConfig(project.path);
     const prepared = await configFor(project, agentId);
     const beforeStop = () => { assertOriginal(); sameConfig(project, agentId, prepared); assertSessionReady(); nativeBeforeStop = typeof original === 'string' ? undefined : original?.getNativeSessionId?.(); };
     try {
-      beforeStop();
-      await killAgent(agentId, project.path, provider.id, 'user', { waitForExit: true, throwOnFailure: true, beforeStop });
+      for (let reloads = 0; ;) {
+        await sameLoadedConfig(project, agentId, prepared, () => { assertOriginal(); assertSessionReady(); });
+        try {
+          beforeStop();
+          await killAgent(agentId, project.path, provider.id, 'user', { waitForExit: true, throwOnFailure: true, beforeStop });
+          break;
+        } catch (error) {
+          if (error instanceof RuntimeSwitchConfigUnloadedError && ++reloads < RELOAD_RETRIES) continue;
+          throw error;
+        }
+      }
     } catch (error) {
       // Restore only this switch's preference while its original runtime still owns the agent.
       if (isAgentRunning(agentId) && identity(agentId) === original) {
         try {
+          await loadedConfig(project.path, agentId);
           await agentConfig.updateDurableConfig(project.path, agentId, { runtimeMode: config.runtimeMode ?? null }, () => { assertOriginal(); sameConfig(project, agentId, prepared); });
           await agentConfig.flushAgentConfig(project.path);
         } catch {
@@ -115,13 +161,23 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
       ? captured !== captureBefore && !!captured?.sessionId && captured.sessionId === saved.lastSessionId
       : !!nativeBeforeStop && nativeBeforeStop === saved.lastSessionId;
     if (!verified || !saved.lastSessionId) return fail('session_capture_missing', 'The previous CLI session could not be verified. Nothing was restarted. Check the host before waking this agent.');
+    const unloadedBeforeStart = 'Agent settings were reloaded from disk during the runtime switch, so they could not be checked. Nothing was started.';
     let createdChat: AgentRuntime | undefined;
     let createdTerminal: string | undefined;
-    const beforeCreate = (candidate?: AgentRuntime) => { assertStopped(candidate); sameConfig(project, agentId, saved); createdChat = candidate; };
-    beforeCreate();
-    await spawnAgent({ agentId, projectPath: project.path, cwd: saved.worktreePath || project.path, kind: 'durable',
-      model: saved.model, orchestrator: provider.id, freeAgentMode: saved.freeAgentMode,
-      resume: true, strictResume: true, sessionId: saved.lastSessionId, beforeCreate, onRuntimeCreated: (value) => { createdTerminal = value; } });
+    const beforeCreate = (candidate?: AgentRuntime) => { assertStopped(candidate); sameConfig(project, agentId, saved, unloadedBeforeStart); createdChat = candidate; };
+    for (let reloads = 0; ;) {
+      await sameLoadedConfig(project, agentId, saved, assertStopped, 'The agent’s saved settings could not be loaded for the runtime switch. Nothing was started.');
+      try {
+        beforeCreate();
+        await spawnAgent({ agentId, projectPath: project.path, cwd: saved.worktreePath || project.path, kind: 'durable',
+          model: saved.model, orchestrator: provider.id, freeAgentMode: saved.freeAgentMode,
+          resume: true, strictResume: true, sessionId: saved.lastSessionId, beforeCreate, onRuntimeCreated: (value) => { createdTerminal = value; } });
+        break;
+      } catch (error) {
+        if (error instanceof RuntimeSwitchConfigUnloadedError && ++reloads < RELOAD_RETRIES) continue;
+        throw error;
+      }
+    }
     assertAuthorized();
     const started = identity(agentId);
     if (!isAgentRunning(agentId) || !started || started === original || started !== (mode === 'chat' ? createdChat : createdTerminal) || currentMode(agentId) !== mode) return fail('runtime_not_started', 'The requested runtime did not start. Check the host before trying again.');
