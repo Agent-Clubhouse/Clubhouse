@@ -7,6 +7,13 @@ import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './an
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
+import {
+  DurableConfigRouteError,
+  readDurableConfigForRemote,
+  updateDurableConfigForRemote,
+} from './annex-durable-config';
+import { DURABLE_CONFIG_LIMITS, isSafeRemoteConfigId } from '../../shared/remote-durable-config';
+import { withSavedAccess } from './free-agent-settings';
 import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES } from '../../shared/remote-managed-mcps';
 import { createAnnexManagedTemplates } from './annex-managed-templates-host';
 import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES } from '../../shared/remote-managed-templates';
@@ -4900,6 +4907,121 @@ async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMat
   });
 }
 
+/**
+ * Full read and partial write of a durable agent's saved record (#4667),
+ * reusing agentConfig.getDurableConfig, withSavedAccess and
+ * agentConfig.updateDurableConfig with secret redaction on read and partial
+ * merges that never drop unset or legacy fields.
+ */
+function parseDurableConfigIds(match: RegExpMatchArray): { projectId: string; agentId: string } {
+  let projectId: string;
+  let agentId: string;
+  try {
+    projectId = decodeURIComponent(match[1]);
+    agentId = decodeURIComponent(match[2]);
+  } catch {
+    throw new DurableConfigRouteError('invalid_id', 400);
+  }
+  if (!isSafeRemoteConfigId(projectId) || !isSafeRemoteConfigId(agentId)) {
+    throw new DurableConfigRouteError('invalid_id', 400);
+  }
+  return { projectId, agentId };
+}
+
+function parseDurableConfigQuery(url: string): { forLaunch: boolean } {
+  const query = new URL(url, 'http://localhost').searchParams;
+  for (const key of query.keys()) {
+    if (key !== 'forLaunch') throw new DurableConfigRouteError('invalid_query', 400);
+  }
+  const values = query.getAll('forLaunch');
+  if (values.length === 0) return { forLaunch: false };
+  if (values.length > 1) throw new DurableConfigRouteError('invalid_query', 400);
+  const raw = values[0];
+  if (raw === '1' || raw === 'true') return { forLaunch: true };
+  if (raw === '0' || raw === 'false') return { forLaunch: false };
+  throw new DurableConfigRouteError('invalid_query', 400);
+}
+
+const durableConfigHostDeps = {
+  getDurableConfig: (projectPath: string, agentId: string, options?: { forLaunch: boolean }) =>
+    agentConfig.getDurableConfig(projectPath, agentId, ...(options ? [options] : [])),
+  updateDurableConfig: (projectPath: string, agentId: string, updates: Parameters<typeof agentConfig.updateDurableConfig>[2]) =>
+    agentConfig.updateDurableConfig(projectPath, agentId, updates),
+  withSavedAccess,
+};
+
+const handleDurableConfigGetRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(ctx.principal.fingerprint);
+  const authorized = () => mobileCommands.epoch === epoch && pairing.current() && stillAuthorized(ctx.principal, authorizerDeps)
+    && ctx.reauthorize().ok && tlsServer === server && serverGeneration === generation
+    && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => { if (!authorized()) throw new Error('durable_config_authorization_revoked'); });
+  ctx.assertRecoveryCurrent = current;
+  try {
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const { projectId, agentId } = parseDurableConfigIds(match);
+    const { forLaunch } = parseDurableConfigQuery(ctx.url);
+    const project = projectId === DISPATCHER_PROJECT_ID
+      ? activeDispatcher(agentId)?.project
+      : await findProjectById(projectId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+    const payload = await readDurableConfigForRemote(durableConfigHostDeps, { id: project.id, path: project.path }, agentId, forLaunch);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendPrivateJson(ctx.res, 200, payload, current);
+  } catch (err) {
+    // telemetry-exempt: saved agent config values and paths must never enter telemetry.
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (err instanceof DurableConfigRouteError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+    appLog('core:annex', 'warn', 'Remote durable config read failed', { meta: boundedErrorMeta(err) });
+    sendJson(ctx.res, 500, { error: 'durable_config_read_failed' });
+  }
+}, { privateRead: true as const });
+
+async function handleDurableConfigPatchRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.mobilePrincipal) { sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(ctx.principal.fingerprint);
+  const authorized = () => mobileCommands.epoch === epoch && pairing.current() && stillAuthorized(ctx.principal, authorizerDeps)
+    && ctx.reauthorize().ok && tlsServer === server && serverGeneration === generation
+    && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  try {
+    if (!authorized()) { sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const { projectId, agentId } = parseDurableConfigIds(match);
+    let rawBody: unknown;
+    try {
+      rawBody = JSON.parse((await readCappedBody(ctx.req, DURABLE_CONFIG_LIMITS.maxBodyBytes)).toString('utf8'));
+    } catch (error) {
+      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'durable_config_too_large' }); return; }
+      sendJson(ctx.res, 400, { error: 'invalid_update' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const project = projectId === DISPATCHER_PROJECT_ID
+      ? activeDispatcher(agentId)?.project
+      : await findProjectById(projectId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+    const payload = await updateDurableConfigForRemote(durableConfigHostDeps, { id: project.id, path: project.path }, agentId, rawBody);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (project.id !== DISPATCHER_PROJECT_ID) {
+      broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, project.id);
+    }
+    broadcastSnapshotRefresh();
+    sendJson(ctx.res, 200, payload);
+  } catch (err) {
+    // telemetry-exempt: saved agent config values and paths must never enter telemetry.
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (err instanceof DurableConfigRouteError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+    appLog('core:annex', 'warn', 'Remote durable config update failed', { meta: boundedErrorMeta(err) });
+    sendJson(ctx.res, 500, { error: 'durable_config_update_failed' });
+  }
+}
+
 async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const projectId = decodeURIComponent(match[1]);
   const agentId = decodeURIComponent(match[2]);
@@ -7901,6 +8023,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/permission-response$/, handler: handlePermissionResponseRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/durable$/, handler: handleDurableCreationRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/delete$/, handler: handleDurableDeleteRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/durable-config(?:\?.*)?$/, handler: handleDurableConfigGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/durable-config$/, handler: handleDurableConfigPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },

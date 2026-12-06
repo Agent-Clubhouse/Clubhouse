@@ -85,7 +85,11 @@ const remoteRuns = vi.hoisted(() => ({
   page: vi.fn(async () => ({ events: [{ type: 'remote' }], totalEvents: 3 })),
   from: vi.fn(async () => ({ events: [], cursor: 7, skipped: 0, more: false, reset: false })),
 }));
-vi.mock('../services/annex-client', () => ({ remoteRunTranscript: remoteRuns }));
+const remoteDurable = vi.hoisted(() => ({
+  get: vi.fn(async () => ({ id: 'agent-1', name: 'Remote', color: 'indigo', createdAt: '2026-12-01', effort: 'high' })),
+  update: vi.fn(async () => undefined),
+}));
+vi.mock('../services/annex-client', () => ({ remoteRunTranscript: remoteRuns, remoteDurableConfig: remoteDurable }));
 
 vi.mock('../orchestrators/shared', () => ({
   buildSummaryInstruction: vi.fn(() => 'Summarize the work done.'),
@@ -419,6 +423,26 @@ describe('agent-handlers', () => {
     const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
     await handler({}, '/project', 'agent-1', { model: 'opus' });
     expect(agentConfig.updateDurableConfig).toHaveBeenCalledWith('/project', 'agent-1', { model: 'opus' });
+  });
+
+  it('forwards remote GET_DURABLE_CONFIG and UPDATE_DURABLE_CONFIG to the paired host and refuses malformed remote targets (#4667)', async () => {
+    const getHandler = handlers.get(IPC.AGENT.GET_DURABLE_CONFIG)!;
+    const updateHandler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
+
+    const remoteConfig = await getHandler({}, 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1', true);
+    expect(remoteDurable.get).toHaveBeenCalledWith('aa:bb', 'proj-1', 'agent-1', true);
+    expect(remoteConfig).toMatchObject({ id: 'agent-1', effort: 'high' });
+    expect(agentConfig.getDurableConfig).not.toHaveBeenCalled();
+
+    await updateHandler({}, 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1', { effort: 'high', buildCommand: 'npm run build' });
+    expect(remoteDurable.update).toHaveBeenCalledWith('aa:bb', 'proj-1', 'agent-1', { effort: 'high', buildCommand: 'npm run build' });
+    expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled();
+
+    await expect(getHandler({}, 'remote||aa:bb||proj-1', 'remote||cc:dd||agent-1')).rejects.toThrow('Invalid remote agent');
+    await expect(getHandler({}, 'remote||aa:bb||../bad', 'remote||aa:bb||agent-1')).rejects.toThrow('Invalid remote agent');
+    await expect(updateHandler({}, '/local-project', 'remote||aa:bb||agent-1', { effort: 'low' })).rejects.toThrow('Invalid remote agent');
+    expect(agentConfig.getDurableConfig).not.toHaveBeenCalled();
+    expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled();
   });
 
   describe('LIST_HELPERS across projects (#2514)', () => {
