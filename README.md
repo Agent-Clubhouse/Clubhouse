@@ -1,27 +1,26 @@
 # Clubhouse
 
-A desktop app for managing AI coding agents across your projects. Clubhouse wraps CLI-based coding agents — Claude Code, GitHub Copilot CLI, OpenCode — in a native Electron shell with a unified interface to spawn, monitor, and orchestrate them across all your projects simultaneously.
+A desktop app for running AI coding agents across your projects. Clubhouse wraps coding agent CLIs (Claude Code, OpenAI Codex CLI, GitHub Copilot CLI, and experimental Antigravity CLI) in a native Electron app with chat and terminal views, a cross-project Dispatcher, managed agent configurations, and peer-to-peer remote access through Annex Network and Clubhouse Go.
 
 ## Philosophy
 
-Three ideas shape how Clubhouse is built and how contributions are evaluated:
+Three ideas shape how Clubhouse is built and how contributions are evaluated.
 
-**Agent-first development.** Agents are first-class contributors. Each durable agent gets its own git worktree, standby branch, and isolated configuration. Agents branch, implement, validate, and open PRs — the same workflow a human follows. The codebase, tooling, and documentation should be equally useful to both human and agent contributors. See the [full principles](PRINCIPLES.md) for details.
+**Agent-first development.** Agents are first-class contributors. Each durable agent gets its own git worktree, standby branch, and isolated configuration. Agents branch, implement, validate, and open pull requests using the same workflow a human follows. The codebase, tooling, and documentation should be equally useful to human and agent contributors. See [PRINCIPLES.md](PRINCIPLES.md) for details.
 
-**Extreme bias for test coverage.** Every PR must include tests. Unit and component tests run on all three platforms (macOS, Windows, Linux) in CI. End-to-end tests run Playwright against the built app bundles in development Electron on every platform. Packaged executable validation is a separate check. The Annex dual-instance E2E suite launches two Clubhouse instances and tests real-time remote control over the local network. If a feature is hard to test, that is a design problem, not an excuse to skip tests.
+**Extreme bias for test coverage.** Every PR must include tests. Unit and component tests run in Vitest, and end-to-end tests run Playwright against built app bundles in development Electron. The Annex dual-instance E2E suite launches two Clubhouse instances and tests pairing, remote control, and lifecycle over loopback. If a feature is hard to test, that is a design problem rather than an excuse to skip tests.
 
-**Opinions belong in plugins, not core.** The core host provides capabilities without assuming how you use them. Opinionated workflows — review flows, auto-organization, approval gates — are plugins that users choose to enable. The plugin API is versioned: new features land in the latest version, older versions are fully supported or cleanly dropped, never quietly broken. See [PRINCIPLES.md](PRINCIPLES.md) for the full extensibility contract.
+**Opinions belong in plugins, not core.** The core host provides capabilities without assuming how you use them. Opinionated workflows such as review flows and visual canvases live in plugins that users choose to enable. The plugin API is versioned so new features land in the latest version while older versions stay supported or are cleanly removed. See [PRINCIPLES.md](PRINCIPLES.md) for the full extensibility contract.
 
 ## Building and Testing Locally
 
 ### Prerequisites
 
-- **Node.js 22.12+ (22.x) or 24.x** and **npm**; use a current security-patched release.
+- **Node.js 22.12+ (22.x) or 24.x** and **npm** (use a current security-patched release)
 - **Git**
-- **Platform-specific:**
-  - **macOS:** macOS 13 or later and Xcode Command Line Tools (`xcode-select --install`)
-  - **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload (for native module compilation). The `postinstall` script handles `node-pty` setup automatically.
-  - **Linux:** `build-essential`, `python3`, `dpkg`, `fakeroot`, `rpm` (for packaging). E2E tests require `xvfb` for headless display.
+- **macOS:** macOS 13 or later and Xcode Command Line Tools (`xcode-select --install`)
+- **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload for native module compilation (`postinstall` handles `node-pty` setup)
+- **Linux:** `build-essential`, `python3`, `dpkg`, `fakeroot`, `rpm` for packaging, and `xvfb` for headless E2E tests
 
 ### Setup
 
@@ -49,15 +48,16 @@ npm run make       # Build distributable installers
 
 ```bash
 npm test                 # All unit + component tests (Vitest)
+npm run test:changed     # Related tests for local changes
 npm run test:unit        # Main process + shared module tests
 npm run test:components  # React component tests (jsdom)
 npm run test:e2e         # E2E tests (Playwright, requires packaged app)
 npm run typecheck        # TypeScript strict-mode type checking
 npm run lint             # ESLint
-npm run validate         # Full pipeline: typecheck → test → make → e2e
+npm run validate         # Full pipeline: lint, typecheck, test, make, e2e
 ```
 
-**Test projects in Vitest:**
+**Test projects in Vitest**
 
 | Project | Scope | Environment |
 |---------|-------|-------------|
@@ -66,60 +66,64 @@ npm run validate         # Full pipeline: typecheck → test → make → e2e
 | `shared` | `src/shared/**/*.test.ts` | Node |
 | `integration` | `test/**/*.test.ts` | Node |
 
-**E2E notes:**
-- E2E tests use Playwright against the built app bundles in development Electron — run `npm run package` first, or use `npm run validate` which does it all.
-- On Linux, E2E tests need a virtual display: `xvfb-run --auto-servernum npx playwright test`
-- Annex dual-instance tests (in `e2e/annex-v2/`) launch two Clubhouse instances and test pairing, remote PTY, and lifecycle over loopback.
+**E2E notes**
+
+- Playwright E2E tests run against the built app bundles in development Electron. Run `npm run package` first, or use `npm run validate`.
+- On Linux, run E2E tests under a virtual display with `xvfb-run --auto-servernum npx playwright test`.
+- Annex dual-instance tests in `e2e/annex-v2/` launch two Clubhouse instances and test pairing, remote PTY, and lifecycle over loopback.
 
 ### CI
 
-The `validate.yml` workflow runs on every PR to `main`:
-
-- **Typecheck** — all three platforms
-- **Unit + component tests** — all three platforms
-- **E2E tests** — all three platforms (Linux uses `xvfb-run`)
-- **Annex E2E tests** — all three platforms (separate job for dual-instance tests)
-- **Linux package smoke test** — builds `.deb` and `.rpm`, verifies they exist
-- **API surface check** — runs plugin API version contract tests; flags any PR that modifies `src/shared/plugin-types.ts`
+The `.github/workflows/validate.yml` workflow runs on pull requests and `main` pushes. It covers linting, TypeScript typechecking, unit and component tests, Playwright E2E suites (including chat and Annex dual-instance suites), Linux package smoke tests (`.deb` and `.rpm`), and plugin API contract checks. See [docs/ci.md](docs/ci.md) for the current CI layout and platform matrix.
 
 ## Architecture
 
 ```
 src/
-  main/           # Electron main process — services, IPC, orchestrators, MCP bridge
-  renderer/       # React UI — features, stores, plugins, panels
+  main/           # Electron main process (services, IPC, orchestrators, MCP bridge)
+  renderer/       # React UI (features, stores, plugins, panels)
   preload/        # Context-isolated IPC bridge (window.clubhouse API)
   shared/         # Types and utilities shared across processes
 ```
 
-### Orchestrator system
+### CLIs, chat, and terminal views
 
-The orchestrator layer abstracts CLI-specific logic behind a provider interface. Adding support for a new coding agent CLI means implementing a single `OrchestratorProvider`. Built-in providers: Claude Code, GitHub Copilot CLI, OpenCode.
+The orchestrator layer abstracts CLI-specific logic behind an `OrchestratorProvider` interface, with static policy and capability descriptors in `src/shared/providers/descriptors.ts`. Built-in CLIs are Claude Code, Codex CLI, GitHub Copilot CLI, and Antigravity CLI (behind an experimental flag).
 
-Providers declare capabilities (headless mode, hooks, session resume, structured output) and Clubhouse adapts its spawn, monitoring, and communication behavior accordingly.
+Agents can run in a structured chat view (streaming turns, tool calls, permission prompts, questions, images, and session resume) or in a terminal view backed by xterm.js and node-pty. Durable agents support Idle and Sleep/Wake lifecycles, and orchestrator agents can start short-lived helper agents in isolated worktrees. Smart routing can pick a helper's CLI and model preset based on task difficulty and available quota.
+
+### Dispatcher
+
+The Dispatcher is an app-level agent that coordinates work across your projects. You can ask it for status across agents, delegate Tasks to connected agents, set up scheduled or event-driven Actions, and keep persistent notes. The Dispatcher only reaches agents that you explicitly connect to it.
+
+### Managed agents
+
+Managed agents compose their setup from reusable library parts (instruction blocks, skills, MCP servers, and templates) rather than hand-edited per-worktree files. On each start, Clubhouse joins the agent's instruction blocks into the file its CLI reads (`CLAUDE.md`, `AGENTS.md`, or `.github/copilot-instructions.md`), copies its skills, and writes its MCP configuration. Updating a shared part reaches every agent that uses it on its next start, or you can fork a part for one agent.
 
 ### Clubhouse MCP
 
-The Clubhouse MCP system gives agents scoped access to interact with other parts of the app via the Model Context Protocol. When an agent is connected to a target — a browser widget, another agent, a terminal, or a group project — Clubhouse injects an MCP server that exposes context-appropriate tools.
+Clubhouse injects a scoped Model Context Protocol (MCP) server into running agents so they can interact with connected targets.
 
-Tool categories:
-- **Browser tools** — navigate, screenshot, click, evaluate JavaScript in a Canvas browser widget
-- **Agent tools** — send messages, read output, check status of other agents
-- **Group project tools** — broadcast messages and coordinate across multi-agent project groups
+- **Browser tools** navigate, screenshot, click, and evaluate JavaScript in a Canvas browser widget.
+- **Agent tools** send messages, read output, check status, and wake connected agents.
+- **Group project tools** post messages and coordinate across multi-agent project boards.
+- **Action and settings tools** create scheduled or event-driven Actions and read permitted configuration.
 
-Bindings are managed dynamically: connect a wire on the Canvas and the agent immediately gains MCP tools scoped to that target.
+Connections are managed dynamically. Connect two agents or a canvas widget and the agent gains MCP tools scoped to that target.
 
-### Desktop remote control
+### Annex Network and Clubhouse Go
 
-Clubhouse instances on the same local network can pair for remote control. One instance runs as a **satellite** (being controlled), the other as a **controller**. Communication uses mutual TLS with Ed25519 identity and PIN-based pairing. The controller sees the satellite's projects and agents, can type in remote terminals, spawn and kill agents, and handle permission prompts — all peer-to-peer with no cloud dependency.
+Annex Network connects your Clubhouse computers and your phone into a peer-to-peer network with no cloud service in between. Devices authenticate with mutual TLS, Ed25519 identities, and one-time-code pairing (or QR code for a phone).
+
+Paired computers appear in one sidebar so you can view projects, chat with agents, answer permission prompts, and edit remote files across machines. Repositories open on multiple computers can be linked into one project entry, and messages sent to an offline computer wait in order until it reconnects. Pair an iPhone running Clubhouse Go to monitor agents, chat, review changes, and handle approvals on the go.
 
 ### Plugin system
 
-Plugins extend Clubhouse with custom tabs, commands, themes, sounds, and agent configuration. The plugin API is permission-gated — plugins declare what they need (files, git, agents, terminal, etc.) and users approve at install time.
+Plugins extend Clubhouse with custom tabs, commands, themes, sounds, and canvas widgets. The plugin API is permission-gated so plugins declare the capabilities they need (files, git, agents, terminal, and so on) and users approve them at install time.
 
 Current supported API versions: `0.7`, `0.8`, `0.9`. Plugins on `0.5` or `0.6` are refused. See [docs/sdk-versioning.md](docs/sdk-versioning.md) for each version's status and [PRINCIPLES.md](PRINCIPLES.md) for the versioning contract.
 
-Built-in plugins: Files (Monaco editor + file browser), Terminal, Canvas (visual wiring workspace), Git, Browser, Review, Group Project, Sticky Note.
+Built-in plugins are Files (Monaco editor and file browser), Terminal, Canvas (visual wiring workspace), Git, Browser, Review, Group Project, and Sticky Note.
 
 ## Tech Stack
 
@@ -140,8 +144,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup details, code style, and PR gui
 
 ## Principles
 
-See [PRINCIPLES.md](PRINCIPLES.md) for the full set of principles that guide development — agent-first workflows, test coverage expectations, and the extensibility contract.
+See [PRINCIPLES.md](PRINCIPLES.md) for the principles that guide development, including agent-first workflows, test coverage expectations, and the extensibility contract.
 
 ## License
 
-MIT — see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for third-party licenses.
+MIT. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for third-party licenses.

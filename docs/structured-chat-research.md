@@ -1,12 +1,14 @@
 # Structured chat over coding CLIs: research and design
 
-Status: research and design · Date: 2026-10-16 · Code citations: `main` at `8bd2b9e0` (before structured mode's removal in [#1937](https://github.com/Agent-Clubhouse/Clubhouse/pull/1937))
+Status: implemented (research and design record, 2026-10-16; native chat shipped and legacy structured mode was removed in [#1937](https://github.com/Agent-Clubhouse/Clubhouse/pull/1937)) · Code citations below reflect `main` at `8bd2b9e0` unless noted.
 
 Interactive version with mockups: https://claude.ai/artifact/3CtVdSGUdfhcnecMLozaQD (private; ask the maintainer for access)
 
 This document looks at replacing the embedded TUIs of Claude Code, OpenAI Codex CLI and GitHub Copilot CLI with a native Clubhouse chat view. It re-probes each CLI's programmatic surface as of today, checks which paths work on $100–200/month subscription plans, and recommends an architecture and a phased plan.
 
 ## 1. Summary
+
+> Historical: This summary and §2 record the pre-native-chat research from 2026-10-16. Legacy structured mode (`structured-manager.ts`, `StreamJsonAdapter`, `AcpAdapter`, and `copilot_acp`) has since been removed (#1937, #2868). Current native chat drivers live in `src/main/chat/` and `src/main/services/agent-runtime/chat-runtime.ts`.
 
 - All three CLIs now have a programmatic surface that serious GUIs run on:
   - **Codex:** the Codex IDE extension, the desktop app and the Codex TUI itself run on `codex app-server`.
@@ -33,6 +35,8 @@ This document looks at replacing the embedded TUIs of Claude Code, OpenAI Codex 
 - **Independent of the chrome refresh and telemetry (§7.3):** chat lives in the agent pane and reuses existing status and settings. Telemetry subscribes to chat's events whenever it lands.
 
 ## 2. Clubhouse today ("structured mode")
+
+> Historical: Everything in §2 describes the removed structured-mode pipeline (`structured-manager.ts`, `src/shared/structured-events.ts`, `StreamJsonAdapter`, `AcpAdapter`) prior to #1937, kept for context on why native chat replaced it.
 
 ### Pipeline
 

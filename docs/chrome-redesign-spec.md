@@ -1,6 +1,6 @@
 # Chrome redesign: implementation spec
 
-Status: draft for review, 2026-10-16
+Status: implemented (default layout since v1.0.0; original spec 2026-10-16)
 Mockups and decision log: https://claude.ai/artifact/9Y2CkpV9KwkUxRinxL8BJe
 Related: [docs/telemetry-otel-spec.md §9.1](telemetry-otel-spec.md), #1933 (split view), #1934 (plugin API vNext)
 
@@ -68,36 +68,35 @@ Status as of 2026-10-16:
 
 - The flag `newChrome` is stored with `ExperimentalSettings` in `src/shared/types.ts`. Since v1.0.0 a missing or true value means the new layout, and a saved false means classic, set by **Classic layout** in Settings > Display & UI. Unreadable settings start on classic.
 - `App.tsx` picks one of two shells:
-  - `LegacyShell`: today's `TitleBar` + `RailSection` + `ProjectPanelLayout`, unchanged.
-  - `ChromeShell`: new, `src/renderer/chrome/ChromeShell.tsx`.
+  - Classic layout: `TitleBar` + `RailSection` + `ProjectPanelLayout`.
+  - New chrome layout: `ChromeTitleBar` (`src/renderer/chrome/ChromeTitleBar.tsx`) and `ChromeBody` (`src/renderer/chrome/ChromeBody.tsx`).
 - Banners, dialogs, the command palette and toasts stay shared outside both shells.
 - Views inside the pane (sleeping, headless, finished quick agent, settings pages and the like) are restyled in both shells. Only the frame and layout (title bar, sidebar, where things live) are gated on the flag.
 - The main process also reads the flag at window creation for the Linux overlay (§4.7). On Linux, toggling the flag requires a restart, and the settings toggle says so.
 
-### 4.2 New modules (`src/renderer/chrome/`)
+### 4.2 Modules (`src/renderer/chrome/`)
 
 | Module | Responsibility |
 |---|---|
-| `ChromeShell.tsx` | The grid: sidebar, resize divider, pane. Applies `sidebarWidth` and `sidebarCollapsed`. |
-| `titlebar/TitleBar.tsx` | Drag region, sidebar toggle, tabs, breadcrumb, and padding for the platform window controls. Replaces the old `TitleBar` in the new shell. |
-| `titlebar/TabStrip.tsx` | Title-bar tabs for the active project, plus the More menu. Measures widths with a `ResizeObserver`. |
+| `ChromeBody.tsx` | The grid: sidebar, resize divider, pane. Applies `sidebarWidth` and `sidebarCollapsed`. |
+| `ChromeTitleBar.tsx` | Drag region, sidebar toggle, title-bar tabs, More menu, breadcrumb, and padding for the platform window controls. Replaces the classic `TitleBar` in the new layout. |
 | `titlebar/overflow.ts` | Pure function `(tabs, widths, budget, activeId, mru) => { shown, overflow }`. Fills from the left. The active tab is always shown. The overflow list is ordered by most recent use. |
-| `sidebar/Sidebar.tsx` | Composes the sidebar sections. Switches the body between the agent tree, a plugin list, and Settings. |
-| `sidebar/HostSwitcher.tsx` | The host pill and its menu. Reuses `SatelliteSection` logic. |
-| `sidebar/AppRow.tsx` | The Canvas and Review buttons, plus an overflow menu for every other top-position `railItem`, such as Goobers (§6). |
-| `sidebar/NeedsYou.tsx` | The full section, or the 30px strip variant used in list mode. |
+| `titlebar/platform.ts`, `titlebar/PopoutTitleBar.tsx` | Platform window-control padding and bare title bar for popout windows. |
+| `ChromeSidebar.tsx` | Composes the sidebar sections. Switches the body between the agent tree, a plugin list, Help, and Settings. |
+| `sidebar/ShowMenu.tsx` | The Annex Network host filter pill and its menu (All computers, This computer, or one computer). |
+| `coreAppItems.tsx`, `coreAppViews.tsx` | Core app-row items (Canvas, Review, and top-position `railItem` overflow) and their views (§6). |
+| `sidebar/NeedsYou.tsx` | The full section, or the 30px strip variant used in list mode, listing blocked agents across local and connected hosts. |
 | `sidebar/ProjectTree.tsx` | Pinned, recent and idle grouping. Collapse and collapse-all. Project drag-reorder (reuses `projectStore.reorderProjects`). |
 | `sidebar/ProjectGroup.tsx` | Project header (hover handle, pin, new agent, menu), agent rows, the sleeping fold, and quick-agent rows. |
-| `sidebar/AgentRow.tsx` | The 30px row. Keeps today's context-menu actions from `AgentListItem.tsx`. |
-| `sidebar/AgentHoverCard.tsx` | Status and duration, current detail, orchestrator and model, branch, worktree, MCP servers, Free Agent Mode, last session. Actions: Open terminal, Stop or Wake, Settings. |
-| `sidebar/FinishedQuickAgents.tsx` | The fold row, per-item Dismiss and Clear all. Backed by `quickAgentStore.dismissCompleted` / `clearCompleted`. |
-| `sidebar/ListBody.tsx` | Hosts a plugin's `SidebarPanel` (the `sidebar-content` layout) or the settings navigation, with a breadcrumb. Owns ⌘1 to return to Agents. |
-| `sidebar/SettingsNav.tsx` | App categories, then a Projects section with each project's categories. Replaces `SettingsCategoryNav` and `SettingsContextPicker` in the new shell. |
-| `pages/ProjectStartPage.tsx` | The composer (quick or durable, orchestrator and model, base branch, Start) and the “Finished, waiting on you” list. The list is owned by main (`finished-quick-agents.json`, #2467) so Annex can share it with a phone (docs/mobile-control-v1.md, Finished quick agents); `quick_completed_<projectId>` in localStorage is the startup copy and the one-time migration source. |
+| `sidebar/AgentRow.tsx` | The 30px row. Shares context-menu actions with `AgentListItem.tsx`. |
+| `sidebar/AgentHoverCard.tsx` | Status and duration, current detail, CLI and model, branch, worktree, MCP servers, access level, last session. Actions: Open terminal, Stop or Wake, Settings. |
+| `sidebar/AutoClosingFold.tsx` | Collapsible fold row used for sleeping agents and finished quick agents, auto-closing after pointer and focus leave unless pinned. |
+| `sidebar/ListBody.tsx` | Hosts a plugin's `SidebarPanel` (the `sidebar-content` layout) or navigation lists, with `sidebar/SidebarBreadcrumb.tsx`. Owns ⌘1 to return to Agents. |
+| `sidebar/SettingsNav.tsx` | App categories, then a Projects section with each project's categories. Replaces `SettingsCategoryNav` and `SettingsContextPicker` in the new layout. |
+| `pages/ProjectStartPage.tsx` | The composer (quick or durable, CLI and model, base branch, Start) and the “Finished, waiting on you” list. The list is owned by main (`finished-quick-agents.json`, #2467) so Annex can share it with a phone (docs/mobile-control-v1.md, Finished quick agents); `quick_completed_<projectId>` in localStorage is the startup copy and the one-time migration source. |
 | `pages/FirstRun.tsx` | The no-projects state. |
 | `chromeStore.ts` | Selection (`{kind: 'agent', id} \| {kind: 'project', id}`), sidebar width and collapsed state, per-project collapsed state, pins, the idle window, the tab MRU per project, the sleeping/finished fold state, and the sleeping fold pins. Persisted under `clubhouse_chrome_v2`. |
-| `selectors/needsAttention.ts` | Blocked agents across the local host and every connected satellite (`annexClientStore` / `remoteProjectStore`). |
-| `selectors/projectActivity.ts` | Last-activity timestamp per project for the idle rule, from agent run/wake events, quick-agent starts and tab opens. |
+| `projectActivity.ts` | Last-activity timestamp per project for the idle rule, from agent run/wake events, quick-agent starts and tab opens. |
 
 ### 4.3 Existing files that change
 
@@ -113,7 +112,7 @@ Status as of 2026-10-16:
 | `src/renderer/plugins/builtin/files` (`FileTree.ts`) | Root follows the scope. The worktree selector is hidden in the new shell. |
 | `src/renderer/plugins/builtin/git` | Follows the scope. |
 | `src/renderer/plugins/builtin/review` | New entry point from “Needs you”, with Needs Attention Only preset. |
-| `src/renderer/panels/SatelliteSection.tsx` | Host rows become `HostSwitcher` menu items. Retry moves into the menu. |
+| `src/renderer/panels/SatelliteSection.tsx` | Classic host rows; in the new layout, host filtering moves to `sidebar/ShowMenu.tsx`. |
 | `src/renderer/features/popout/` | Bare title bar with platform padding. |
 | `src/main/index.ts`, `src/main/ipc/window-handlers.ts` | Linux: `titleBarStyle: 'hidden'` + `titleBarOverlay` when `newChrome` is on. |
 | `src/renderer/index.css` | Overlay padding on Linux as well as Windows. Theme tokens for any new surfaces. |
