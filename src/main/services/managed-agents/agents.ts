@@ -98,16 +98,22 @@ async function availableOrchestrator(projectPath: string, orchestrator: ManagedT
   return provider.id;
 }
 
-function createAgentRecord(projectPath: string, input: CreateManagedAgentInput, settings: ManagedTemplateSettings): Promise<DurableAgentConfig> {
+function createAgentRecord(
+  projectPath: string,
+  input: CreateManagedAgentInput,
+  settings: ManagedTemplateSettings,
+  writePrecondition?: agentConfig.AgentConfigWritePrecondition,
+): Promise<DurableAgentConfig> {
   assertHandoffControlAuthority();
   const args: Parameters<typeof agentConfig.createDurable> = [
     projectPath, input.name, input.color, settings.model, true, settings.orchestrator, settings.access ?? settings.freeAgentMode,
   ];
-  if (input.deferDispatcherConnection || input.creationRequestId || settings.contextWindow) {
+  if (input.deferDispatcherConnection || input.creationRequestId || settings.contextWindow || writePrecondition) {
     args[10] = {
       ...(input.deferDispatcherConnection && { connectToDispatcher: false }),
       ...(input.creationRequestId && { creationRequestId: input.creationRequestId }),
       ...(settings.contextWindow && { contextWindow: settings.contextWindow }),
+      ...(writePrecondition && { writePrecondition }),
     };
   }
   return agentConfig.createDurable(...args);
@@ -221,6 +227,8 @@ async function confirmCreationContext(projectPath: string, config: DurableAgentC
 
 export interface ManagedAgentCommitHooks {
   assertBeforeWrite?: () => void;
+  writePrecondition?: agentConfig.AgentConfigWritePrecondition;
+  setupPrecondition?: agentConfig.ManagedSetupCommitPrecondition;
   onCommitted?: () => void;
 }
 
@@ -239,7 +247,9 @@ export async function createManagedAgent(
   commitHooks?.assertBeforeWrite?.();
   // Managed agents always get their own folder: a worktree in a git project, a plain folder otherwise.
   // Only the setup goes in it, delivered at start: never the project's legacy agent defaults (#3243).
-  const config = await createAgentRecord(projectPath, input, settings);
+  const config = commitHooks?.writePrecondition
+    ? await createAgentRecord(projectPath, input, settings, commitHooks.writePrecondition)
+    : await createAgentRecord(projectPath, input, settings);
   commitHooks?.onCommitted?.();
   try {
     await service.saveSetup(projectPath, config.id, setup);
@@ -681,7 +691,9 @@ export async function convertToManaged(
     await service.checkSetup(setup);
     return switchWith(projectPath, agent, provider, await readInstructionsOf(provider, agent.worktreePath), async () => {
       await stillUnmanaged(projectPath, agentId);
-      return service.saveSetup(projectPath, agentId, setup);
+      return commitHooks?.setupPrecondition
+        ? service.saveSetup(projectPath, agentId, setup, { precondition: commitHooks.setupPrecondition })
+        : service.saveSetup(projectPath, agentId, setup);
     }, {
       after: () => {
         const applied = settingsForConvert(provider.id, settings, agent.model);
@@ -716,7 +728,9 @@ export async function convertToManaged(
         : `The ${mcp.serverKey} MCP server ${agent.name} had before it was managed.`, mcp.content));
     }
     await stillUnmanaged(projectPath, agentId);
-    return service.saveSetup(projectPath, agentId, { blocks, skills, mcps });
+    return commitHooks?.setupPrecondition
+      ? service.saveSetup(projectPath, agentId, { blocks, skills, mcps }, { precondition: commitHooks.setupPrecondition })
+      : service.saveSetup(projectPath, agentId, { blocks, skills, mcps });
   }, commitHooks ? { commitHooks } : {});
 }
 

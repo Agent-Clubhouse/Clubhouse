@@ -37,6 +37,7 @@ import {
   type RemoteAddProjectPartInput,
   type RemoteAddProjectTemplateInput,
   type RemoteConvertManagedAgentInput,
+  type RemoteCreatedManagedAgent,
   type RemoteCreateManagedAgentInput,
   type RemoteCreateManagedPartInput,
   type RemoteDeleteManagedPartInput,
@@ -56,7 +57,7 @@ import {
 } from '../../shared/remote-managed-writes';
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import type { ManagedSetupCommitPrecondition } from './agent-config';
+import type { AgentConfigWritePrecondition, ManagedSetupCommitPrecondition } from './agent-config';
 import type { AssetCatalogWritePrecondition } from './asset-catalog/store';
 import type { CreateManagedAgentInput, ManagedAgentCommitHooks, PreparedManagedCreation } from './managed-agents/agents';
 import type { UpdateProjectTemplateCommitPrecondition } from './managed-agents/project-templates';
@@ -91,7 +92,6 @@ export interface AnnexManagedWritesDeps {
   getService: () => Promise<ManagedAgentsService>;
   listProjects: () => Promise<Project[]>;
   getDurableConfig: (projectPath: string, agentId: string) => Promise<DurableAgentConfig | null>;
-  checkTemplateSettings: (raw: unknown) => Promise<ManagedTemplateSettings>;
   prepareManagedAgentCreation: (projectPath: string, input: CreateManagedAgentInput) => Promise<PreparedManagedCreation>;
   createManagedAgent: (
     projectPath: string,
@@ -99,7 +99,6 @@ export interface AnnexManagedWritesDeps {
     prepared: PreparedManagedCreation,
     commitHooks: ManagedAgentCommitHooks,
   ) => Promise<DurableAgentConfig>;
-  withHandoffControlAuthority: <T>(current: () => void, work: () => Promise<T>) => Promise<T>;
   withSwitchLock: <T>(agentId: string, fn: () => Promise<T>) => Promise<T>;
   convertToManaged: (
     projectPath: string,
@@ -183,12 +182,10 @@ function getDefaultDeps(): AnnexManagedWritesDeps {
     getService: async () => (await import('./managed-agents')).managedAgents(),
     listProjects: async () => (await import('./project-store')).list(),
     getDurableConfig: async (projectPath, agentId) => (await import('./agent-config')).getDurableConfig(projectPath, agentId),
-    checkTemplateSettings: async (raw) => (await import('./managed-agents/service')).checkTemplateSettings(raw),
     prepareManagedAgentCreation: async (projectPath, input) => (await import('./managed-agents/agents')).prepareManagedAgentCreation(projectPath, input),
     createManagedAgent: async (projectPath, input, prepared, commitHooks) => (
       (await import('./managed-agents/agents')).createManagedAgent(projectPath, input, undefined, prepared, commitHooks)
     ),
-    withHandoffControlAuthority: async (current, work) => (await import('./handoff-control-authority')).withHandoffControlAuthority(current, work),
     withSwitchLock: async (agentId, fn) => (await import('./managed-agents/auto-migrate')).withSwitchLock(agentId, fn),
     convertToManaged: async (projectPath, agentId, options, commitHooks) => (
       (await import('./managed-agents/agents')).convertToManaged(projectPath, agentId, options, commitHooks)
@@ -349,8 +346,14 @@ export function createCommitTracker(authorized: () => boolean) {
     check: () => { assertPreCommit(); },
     accepted: markCommitted,
   };
+  const writePrecondition: AgentConfigWritePrecondition = {
+    check: assertPreCommit,
+    committed: markCommitted,
+  };
   const commitHooks: ManagedAgentCommitHooks = {
     assertBeforeWrite: assertPreCommit,
+    writePrecondition,
+    setupPrecondition,
     onCommitted: markCommitted,
   };
   return {
@@ -360,6 +363,7 @@ export function createCommitTracker(authorized: () => boolean) {
     catalog,
     metadata,
     setupPrecondition,
+    writePrecondition,
     commitHooks,
     partPrecondition: (): ManagedPartWritePrecondition => ({ catalog, metadata }),
   };
@@ -519,30 +523,61 @@ function parseSetupInput(raw: unknown): RemoteManagedSetupInput | null {
   };
 }
 
-function parseCreateAgentBody(raw: unknown): { input: RemoteCreateManagedAgentInput; rawSettings?: Record<string, unknown> } | null {
-  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['name', 'color', 'templateId', 'setup', 'settings'])) return null;
+const MAX_CREATION_REQUEST_CACHE = 64;
+
+function parseManagedSettingsShape(raw: unknown, allowNullModel: boolean): ManagedTemplateSettings | null {
+  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, SETTINGS_ALLOWED_KEYS)) return null;
+  if (raw.orchestrator !== undefined && (typeof raw.orchestrator !== 'string' || raw.orchestrator.length === 0 || raw.orchestrator.length > 64)) return null;
+  if (raw.model !== undefined) {
+    const validModel = typeof raw.model === 'string' && raw.model.length <= 200;
+    if (!validModel && !(allowNullModel && raw.model === null)) return null;
+  }
+  if (raw.effort !== undefined && raw.effort !== null && (typeof raw.effort !== 'string' || raw.effort.length === 0 || raw.effort.length > 64)) return null;
+  if (raw.contextWindow !== undefined && raw.contextWindow !== null && (typeof raw.contextWindow !== 'string' || raw.contextWindow.length === 0 || raw.contextWindow.length > 512)) return null;
+  if (raw.sandbox !== undefined && raw.sandbox !== null && (typeof raw.sandbox !== 'string' || raw.sandbox.length === 0 || raw.sandbox.length > 64)) return null;
+  if (raw.approvalPolicy !== undefined && raw.approvalPolicy !== null && (typeof raw.approvalPolicy !== 'string' || raw.approvalPolicy.length === 0 || raw.approvalPolicy.length > 64)) return null;
+  if (raw.access !== undefined && (typeof raw.access !== 'string' || raw.access.length === 0 || raw.access.length > 64)) return null;
+  if (raw.freeAgentMode !== undefined && typeof raw.freeAgentMode !== 'boolean') return null;
+  if (raw.orchestration !== undefined && !isPlainRecord(raw.orchestration)) return null;
+  if (raw.idleSleep !== undefined && raw.idleSleep !== null && raw.idleSleep !== 'never' && (typeof raw.idleSleep !== 'number' || !Number.isFinite(raw.idleSleep))) return null;
+  if (raw.helperTemplateId !== undefined && raw.helperTemplateId !== null && (typeof raw.helperTemplateId !== 'string' || raw.helperTemplateId.length > 128)) return null;
+  if (raw.grants !== undefined) {
+    if (!Array.isArray(raw.grants) || raw.grants.length > 200) return null;
+    for (const g of raw.grants) {
+      if (!isPlainRecord(g) || !hasOnlyKeys(g, ['action', 'target', 'mode'])) return null;
+      if (typeof g.action !== 'string' || g.action.length === 0 || g.action.length > 128) return null;
+      if (typeof g.target !== 'string' || g.target.length === 0 || g.target.length > 128) return null;
+      if (g.mode !== 'allow' && g.mode !== 'ask' && g.mode !== 'off' && g.mode !== null) return null;
+    }
+  }
+  return raw as ManagedTemplateSettings;
+}
+
+function parseCreateAgentBody(raw: unknown): RemoteCreateManagedAgentInput | null {
+  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['name', 'color', 'templateId', 'setup', 'settings', 'creationRequestId'])) return null;
   if (typeof raw.name !== 'string' || raw.name.length === 0 || raw.name.length > 200) return null;
   if (typeof raw.color !== 'string' || raw.color.length === 0 || raw.color.length > 64) return null;
   if (raw.templateId !== undefined && !isValidManagedPartId(raw.templateId)) return null;
+  if (raw.creationRequestId !== undefined && (typeof raw.creationRequestId !== 'string' || raw.creationRequestId.length === 0 || raw.creationRequestId.length > 128)) return null;
   let setup: RemoteManagedSetupInput | undefined;
   if (raw.setup !== undefined) {
     const parsed = parseSetupInput(raw.setup);
     if (!parsed) return null;
     setup = parsed;
   }
-  let rawSettings: Record<string, unknown> | undefined;
+  let settings: ManagedTemplateSettings | undefined;
   if (raw.settings !== undefined) {
-    if (!isPlainRecord(raw.settings) || !hasOnlyKeys(raw.settings, SETTINGS_ALLOWED_KEYS)) return null;
-    rawSettings = raw.settings;
+    const parsedSettings = parseManagedSettingsShape(raw.settings, false);
+    if (!parsedSettings) return null;
+    settings = parsedSettings;
   }
   return {
-    input: {
-      name: raw.name,
-      color: raw.color,
-      ...(typeof raw.templateId === 'string' && { templateId: raw.templateId }),
-      ...(setup !== undefined && { setup }),
-    },
-    ...(rawSettings !== undefined && { rawSettings }),
+    name: raw.name,
+    color: raw.color,
+    ...(typeof raw.templateId === 'string' && { templateId: raw.templateId }),
+    ...(typeof raw.creationRequestId === 'string' && { creationRequestId: raw.creationRequestId }),
+    ...(setup !== undefined && { setup }),
+    ...(settings !== undefined && { settings }),
   };
 }
 
@@ -672,6 +707,16 @@ function mapTemplateReviewForRemote(review: ProjectTemplateReview, projects: Pro
 export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWritesDeps> = {}) {
   const deps: AnnexManagedWritesDeps = { ...getDefaultDeps(), ...overrides };
   const maxBytes = deps.maxResponseBytes ?? MANAGED_WRITES_LIMITS.maxResponseBytes;
+  const creationRequests = new Map<string, { promise: Promise<RemoteCreatedManagedAgent>; committed: () => boolean }>();
+
+  function rememberCreationRequest(key: string, entry: { promise: Promise<RemoteCreatedManagedAgent>; committed: () => boolean }): void {
+    creationRequests.set(key, entry);
+    while (creationRequests.size > MAX_CREATION_REQUEST_CACHE) {
+      const oldest = creationRequests.keys().next().value;
+      if (oldest === undefined) break;
+      creationRequests.delete(oldest);
+    }
+  }
 
   function cappedOk(body: unknown): ManagedWritesReply {
     if (Buffer.byteLength(JSON.stringify(body), 'utf8') > maxBytes) return refuse(413, 'response_too_large');
@@ -834,52 +879,47 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
     }
   }
 
-  async function validateSettings(raw: Record<string, unknown>, allowNullResets: boolean): Promise<{ settings?: ManagedTemplateSettings; error?: ManagedWritesReply }> {
-    try {
-      const checked = await deps.checkTemplateSettings(raw);
-      if (!allowNullResets) return { settings: checked };
-      const withNulls: ManagedTemplateSettings = { ...checked };
-      if (raw.effort === null) withNulls.effort = null;
-      if (raw.contextWindow === null) withNulls.contextWindow = null;
-      if (raw.sandbox === null) withNulls.sandbox = null;
-      if (raw.approvalPolicy === null) withNulls.approvalPolicy = null;
-      if (raw.idleSleep === null) withNulls.idleSleep = null;
-      if (raw.helperTemplateId === null) withNulls.helperTemplateId = null;
-      return { settings: withNulls };
-    } catch (err) {
-      // telemetry-exempt: invalid settings map to bounded 400 refusal.
-      return { error: mapManagedWriteError(err) ?? refuse(400, 'invalid_body') };
-    }
-  }
-
   async function createAgent(projectIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
     if (!authorized()) return revoked();
     const parsed = parseCreateAgentBody(body);
     if (!parsed) return refuse(400, 'invalid_body');
-    let settings: ManagedTemplateSettings | undefined;
-    if (parsed.rawSettings !== undefined) {
-      const checked = await validateSettings(parsed.rawSettings, false);
-      if (checked.error) return checked.error;
-      settings = checked.settings;
-    }
     const found = await findProject(projectIdRaw);
     if (!authorized()) return revoked();
     if (found.error || !found.project) return found.error!;
-    const input: CreateManagedAgentInput = {
-      ...parsed.input,
-      ...(settings !== undefined && { settings }),
-    };
+    const requestKey = parsed.creationRequestId ? `${found.project.id}\0${parsed.creationRequestId}` : null;
+    if (requestKey) {
+      const existing = creationRequests.get(requestKey);
+      if (existing) {
+        try {
+          const remoteAgent = await existing.promise;
+          if (!authorized()) return existing.committed() ? committedRevoked() : revoked();
+          return cappedOk({ agent: remoteAgent });
+        } catch (err) {
+          if (err instanceof ManagedParityRevokedError || !authorized()) {
+            return existing.committed() ? committedRevoked() : revoked();
+          }
+          const mapped = mapManagedWriteError(err);
+          if (mapped) return mapped;
+          throw err;
+        }
+      }
+    }
+    const input: CreateManagedAgentInput = { ...parsed };
     const tracker = createCommitTracker(authorized);
-    try {
-      const prepared = await deps.prepareManagedAgentCreation(found.project.path, input);
-      if (!authorized()) return revoked();
-      const created = await deps.withHandoffControlAuthority(tracker.assertPreCommit, () =>
-        deps.createManagedAgent(found.project!.path, input, prepared, tracker.commitHooks),
-      );
-      if (!authorized()) return committedRevoked();
+    const run = (async (): Promise<RemoteCreatedManagedAgent> => {
+      const prepared = await deps.prepareManagedAgentCreation(found.project!.path, input);
+      if (!authorized()) throw new ManagedParityRevokedError();
+      const created = await deps.createManagedAgent(found.project!.path, input, prepared, tracker.commitHooks);
       const { worktreePath: _omitWorktree, ...remoteAgent } = created;
+      return remoteAgent;
+    })();
+    if (requestKey) rememberCreationRequest(requestKey, { promise: run, committed: tracker.isCommitted });
+    try {
+      const remoteAgent = await run;
+      if (!authorized()) return committedRevoked();
       return cappedOk({ agent: remoteAgent });
     } catch (err) {
+      if (requestKey) creationRequests.delete(requestKey);
       return handleWriteCatch(err, tracker, authorized);
     }
   }
@@ -927,17 +967,17 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
 
   async function applySettings(projectIdRaw: string, agentIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
     if (!authorized()) return revoked();
-    if (!isPlainRecord(body) || !hasOnlyKeys(body, ['settings']) || !isPlainRecord(body.settings) || !hasOnlyKeys(body.settings, SETTINGS_ALLOWED_KEYS)) {
+    if (!isPlainRecord(body) || !hasOnlyKeys(body, ['settings'])) {
       return refuse(400, 'invalid_body');
     }
-    const checked = await validateSettings(body.settings, true);
-    if (checked.error || !checked.settings) return checked.error ?? refuse(400, 'invalid_body');
+    const settings = parseManagedSettingsShape(body.settings, true);
+    if (!settings) return refuse(400, 'invalid_body');
     const found = await findAgent(projectIdRaw, agentIdRaw);
     if (!authorized()) return revoked();
     if (found.error || !found.project || !found.agent) return found.error!;
     const tracker = createCommitTracker(authorized);
     try {
-      await deps.applyManagedSettings(found.project.path, found.agent.id, checked.settings, tracker.metadata, tracker.setupPrecondition);
+      await deps.applyManagedSettings(found.project.path, found.agent.id, settings, tracker.metadata, tracker.setupPrecondition);
       if (!authorized()) return committedRevoked();
       return cappedOk({ applied: true });
     } catch (err) {

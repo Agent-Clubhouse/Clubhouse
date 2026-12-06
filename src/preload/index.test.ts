@@ -460,6 +460,66 @@ describe('preload IPC bridge', () => {
       });
     });
   });
+
+  describe('annexClient managed write parity (#4662)', () => {
+    it('forwards PR 1 managed library and template writes with exact arguments', async () => {
+      const createInput = { name: 'Block A', content: { kind: 'block' as const, content: 'text' } };
+      await api.annexClient.managedCreatePart('sat-1', createInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-create-part', 'sat-1', createInput);
+
+      const updateInput = { expectedRevision: 1, name: 'Block B' };
+      await api.annexClient.managedUpdatePart('sat-1', 'part-1', updateInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-update-part', 'sat-1', 'part-1', updateInput);
+
+      await api.annexClient.managedForkPart('sat-1', 'part-1');
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-fork-part', 'sat-1', 'part-1');
+
+      const forkInput = { name: 'Fork', agent: { projectId: 'p1', agentId: 'a1' } };
+      await api.annexClient.managedForkPart('sat-1', 'part-1', forkInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-fork-part', 'sat-1', 'part-1', forkInput);
+
+      const deleteInput = { expectedRevision: 2, mode: 'copy' as const };
+      await api.annexClient.managedDeletePart('sat-1', 'part-1', deleteInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-delete-part', 'sat-1', 'part-1', deleteInput);
+
+      const restoreInput = { revision: 1, expectedRevision: 2 };
+      await api.annexClient.managedRestorePartRevision('sat-1', 'part-1', restoreInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-restore-part-revision', 'sat-1', 'part-1', restoreInput);
+
+      await api.annexClient.managedDeleteTemplate('sat-1', 'tmpl-1');
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-delete-template', 'sat-1', 'tmpl-1');
+
+      const fromAgentInput = { name: 'Saved' };
+      await api.annexClient.managedTemplateFromAgent('sat-1', 'p1', 'a1', fromAgentInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-template-from-agent', 'sat-1', 'p1', 'a1', fromAgentInput);
+    });
+
+    it('forwards PR 2 managed agent creation, switching, settings and cleanup writes with exact arguments', async () => {
+      const createInput = { name: 'Nova', color: 'cyan', creationRequestId: 'req-1', settings: { access: 'ask' as const } };
+      await api.annexClient.managedCreateAgent('sat-1', 'p1', createInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-create-agent', 'sat-1', 'p1', createInput);
+
+      const convertInput = { keep: true };
+      await api.annexClient.managedConvertAgent('sat-1', 'p1', 'a1', convertInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-convert-agent', 'sat-1', 'p1', 'a1', convertInput);
+
+      const unmanageInput = { token: 'tok-1', restoreInstructions: false };
+      await api.annexClient.managedUnmanageAgent('sat-1', 'p1', 'a1', unmanageInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-unmanage-agent', 'sat-1', 'p1', 'a1', unmanageInput);
+
+      const applyInput = { settings: { model: null, effort: null } };
+      await api.annexClient.managedApplySettings('sat-1', 'p1', 'a1', applyInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-apply-settings', 'sat-1', 'p1', 'a1', applyInput);
+
+      const featuresInput = { on: false };
+      await api.annexClient.managedSetClubhouseFeatures('sat-1', 'p1', 'a1', featuresInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-set-clubhouse-features', 'sat-1', 'p1', 'a1', featuresInput);
+
+      const removeCopiesInput = { id: 'b1', expectedRevision: 2, expectedRemoved: 1 };
+      await api.annexClient.managedRemovePersonaCopies('sat-1', 'p1', 'a1', removeCopiesInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-remove-persona-copies', 'sat-1', 'p1', 'a1', removeCopiesInput);
+    });
+  });
 });
 
 

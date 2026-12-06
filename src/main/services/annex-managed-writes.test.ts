@@ -1,10 +1,60 @@
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import { CLUBHOUSE_MCP_PART_ID, type ManagedAgentSetup } from '../../shared/managed-agents-types';
+
+const realEnv = vi.hoisted(() => ({
+  userData: os.tmpdir(),
+  stateDir: os.tmpdir(),
+  service: null as unknown as import('./managed-agents/service').ManagedAgentsService,
+}));
+
+vi.mock('electron', () => ({
+  app: {
+    isPackaged: false,
+    getPath: () => realEnv.userData,
+  },
+}));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./git-exclude-manager', () => ({ addExclusions: vi.fn(async () => {}), replaceExclusions: vi.fn(async () => {}) }));
+vi.mock('./agent-system', () => ({
+  resolveOrchestrator: async (_projectPath: string, cli?: string) => ({
+    id: cli ?? 'claude-code',
+    displayName: 'Claude Code',
+    checkAvailability: async () => ({ available: true }),
+    conventions: {
+      configDir: '.claude',
+      skillsDir: 'skills',
+      mcpConfigFile: '.mcp.json',
+      legacyInstructionsFile: 'CLAUDE.md',
+      settingsFormat: 'json',
+    },
+    getContextWindowOptions: vi.fn(async () => ({ configurable: false, choices: [] })),
+    readInstructions: async (worktree: string) => {
+      const file = path.join(worktree, 'CLAUDE.md');
+      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    },
+    writeInstructions: vi.fn(async () => {}),
+  }),
+}));
+vi.mock('./managed-agents/index', () => ({
+  managedAgents: () => realEnv.service,
+}));
+vi.mock('./managed-agents/state-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./managed-agents/state-store')>()),
+  managedStateDir: () => realEnv.stateDir,
+}));
+
+import * as agentConfig from './agent-config';
 import { createAssetCatalogStore } from './asset-catalog/store';
+import { applyManagedSettings, convertToManaged, createManagedAgent, prepareManagedAgentCreation } from './managed-agents/agents';
+import { withSwitchLock } from './managed-agents/auto-migrate';
+import projectManagerText from './managed-agents/legacy-persona-text/project-manager.md';
+import { previewSwitchToPlain, switchToPlain, type PlainDeps } from './managed-agents/plain';
 import { createManagedAgentsService, ManagedError, type ManagedAgentsService } from './managed-agents/service';
 import { createManagedStateStore } from './managed-agents/state-store';
 import { withSettingsSurface } from './settings-audit';
@@ -461,185 +511,389 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       .rejects.toThrow('Invalid create managed part response');
   });
 
-  it('handles PR 2 agent creation, switching, unmanage, apply-settings (including null resets), clubhouse-features and persona-copies removal with commit-time revocation', async () => {
-    const plainAgent = makeAgent('agent-plain', 'Plain', projectPath);
-    const managedAgent = makeAgent('agent-managed', 'Ada', projectPath, {
-      version: 1,
-      blocks: ['block-dup'],
-      skills: [],
-      mcps: [CLUBHOUSE_MCP_PART_ID],
-    });
-    agents.set(plainAgent.id, plainAgent);
-    agents.set(managedAgent.id, managedAgent);
+  it('handles PR 2 agent creation, switching, unmanage, apply-settings (including model:null), clubhouse-features and persona-copies with real hooks, real 403/409 revocation and worktree cleanup', async () => {
+    const realRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-managed-real-pr2-'));
+    const realUserData = path.join(realRoot, 'userData');
+    const realStateDir = path.join(realRoot, 'state');
+    const realRepo = path.join(realRoot, 'git-repo');
+    await fsp.mkdir(realUserData, { recursive: true });
+    await fsp.mkdir(realStateDir, { recursive: true });
+    await fsp.mkdir(realRepo, { recursive: true });
+    realEnv.userData = realUserData;
+    realEnv.stateDir = realStateDir;
 
-    let broadcastCount = 0;
-    const appliedCalls: unknown[] = [];
-    const createdConfig = makeAgent('agent-new', 'Nova', projectPath, {
-      version: 1,
-      blocks: [],
-      skills: [],
-      mcps: [CLUBHOUSE_MCP_PART_ID],
-    });
+    // Initialize a real git repository so createDurable runs real git worktree add + cleanup.
+    execFileSync('git', ['init', '-b', 'main'], { cwd: realRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: realRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: realRepo, stdio: 'ignore' });
+    await fsp.writeFile(path.join(realRepo, 'README.md'), 'hello\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: realRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: realRepo, stdio: 'ignore' });
 
-    const pr2Host = createAnnexManagedWritesHost({
-      getService: async () => ({
-        ...service,
-        removePersonaCopies: async (input, pre) => {
-          pre?.catalog?.check();
-          pre?.catalog?.committed?.({ id: input.id } as never);
-          return { blockId: input.id, fromRevision: input.expectedRevision, revision: input.expectedRevision + 1, removed: input.expectedRemoved, bytesSaved: 120 };
+    const realProjects: Project[] = [{ id: 'proj-real', name: 'RealRepo', path: realRepo }];
+    let realBroadcasts = 0;
+    let onServiceChanged: (() => void) | undefined;
+
+    const realCatalog = createAssetCatalogStore({ dir: path.join(realRoot, 'catalog') });
+    const realState = createManagedStateStore(realStateDir);
+    const realService = createManagedAgentsService({
+      catalog: realCatalog,
+      state: realState,
+      listProjects: async () => realProjects.map((p) => ({ id: p.id, name: p.name, path: p.path })),
+      listAgents: (pp) => agentConfig.listDurable(pp),
+      getAgent: (pp, id) => agentConfig.getDurableConfig(pp, id),
+      setManagedSetup: (pp, id, setup, precondition) => (
+        precondition
+          ? agentConfig.setManagedSetup(pp, id, setup, precondition)
+          : agentConfig.setManagedSetup(pp, id, setup)
+      ),
+      isRunning: () => false,
+      onChanged: () => { onServiceChanged?.(); },
+    });
+    realEnv.service = realService;
+
+    const plainDeps: PlainDeps = {
+      service: realService,
+      getAgent: (pp, id) => agentConfig.getDurableConfig(pp, id),
+      providerFor: async () => ({
+        id: 'claude-code',
+        displayName: 'Claude Code',
+        conventions: {
+          configDir: '.claude',
+          skillsDir: 'skills',
+          mcpConfigFile: '.mcp.json',
+          legacyInstructionsFile: 'CLAUDE.md',
+          settingsFormat: 'json',
         },
-      }),
-      listProjects: async () => projects,
-      getDurableConfig: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
-      prepareManagedAgentCreation: async (_pp, input) => ({
-        settings: input.settings ?? {},
-        setup: input.setup ?? { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
-      }),
-      createManagedAgent: async (_pp, _input, _prepared, hooks) => {
-        hooks.assertBeforeWrite?.();
-        hooks.onCommitted?.();
-        return createdConfig;
-      },
-      withHandoffControlAuthority: async (_current, work) => work(),
-      withSwitchLock: async (_id, fn) => fn(),
-      convertToManaged: async (_pp, _id, _opts, hooks) => {
-        hooks.assertBeforeWrite?.();
-        hooks.onCommitted?.();
-        return { version: 1, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] };
-      },
-      switchPlain: async (_pp, _id, _choice, pre) => {
-        await pre.prepare();
-        pre.check(managedAgent);
-        pre.accepted?.(managedAgent);
-      },
-      applyManagedSettings: async (_pp, _id, settings, pre, agentPre) => {
-        await agentPre.prepare();
-        agentPre.check(managedAgent);
-        appliedCalls.push(settings);
-        agentPre.accepted?.(managedAgent);
-        await pre.prepare();
-        pre.check();
-      },
-      setClubhouseFeatures: async (_pp, id, _on, pre) => {
-        const a = agents.get(id);
-        if (!a) throw new Error('Agent not found');
-        if (a.managed) throw new Error('Clubhouse features are part of a managed agent\'s setup');
-        await pre.prepare();
-        pre.check(a);
-        pre.accepted?.(a);
-      },
-      broadcastManagedChanged: async () => { broadcastCount += 1; },
-    });
-
-    // 1. createAgent strips worktreePath and rejects unknown keys (e.g. creationRequestId, managed)
-    const createRes = await asRemoteHuman(() => pr2Host.createAgent('proj-1', {
-      name: 'Nova',
-      color: 'cyan',
-      settings: { effort: 'high' },
-    }, () => true));
-    expect(createRes.status).toBe(200);
-    expect((createRes.body as { agent: Record<string, unknown> }).agent).toMatchObject({ id: 'agent-new', name: 'Nova' });
-    expect((createRes.body as { agent: Record<string, unknown> }).agent).not.toHaveProperty('worktreePath');
-    expect((await asRemoteHuman(() => pr2Host.createAgent('proj-1', { name: 'X', color: 'cyan', managed: false }, () => true))).status).toBe(400);
-
-    // 2. convertAgent succeeds and enforces revocation before write (mid-await) and after commit
-    expect((await asRemoteHuman(() => pr2Host.convertAgent('proj-1', 'agent-plain', { keep: true }, () => true))).status).toBe(200);
-    let convertAllowed = true;
-    const convertRevokedHost = createAnnexManagedWritesHost({
-      listProjects: async () => projects,
-      getDurableConfig: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
-      withSwitchLock: async (_id, fn) => { convertAllowed = false; return fn(); },
-      convertToManaged: async (_pp, _id, _opts, hooks) => { hooks.assertBeforeWrite?.(); return { version: 1, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }; },
-    });
-    expect(await asRemoteHuman(() => convertRevokedHost.convertAgent('proj-1', 'agent-plain', { keep: true }, () => convertAllowed)))
-      .toEqual({ status: 403, body: { error: 'authorization_revoked' } });
-
-    // 3. unmanageAgent requires token and passes precondition
-    expect((await asRemoteHuman(() => pr2Host.unmanageAgent('proj-1', 'agent-managed', { restoreInstructions: true }, () => true))).status).toBe(400);
-    expect(await asRemoteHuman(() => pr2Host.unmanageAgent('proj-1', 'agent-managed', { token: 'tok-123', restoreInstructions: false }, () => true)))
-      .toEqual({ status: 200, body: { unmanaged: true } });
-
-    // 4. applySettings preserves explicit null resets and rejects unknown keys
-    expect(await asRemoteHuman(() => pr2Host.applySettings('proj-1', 'agent-managed', {
-      settings: { effort: null, idleSleep: null, helperTemplateId: null, contextWindow: null },
-    }, () => true))).toEqual({ status: 200, body: { applied: true } });
-    expect(appliedCalls[0]).toEqual({ effort: null, idleSleep: null, helperTemplateId: null, contextWindow: null });
-    expect((await asRemoteHuman(() => pr2Host.applySettings('proj-1', 'agent-managed', {
-      settings: { unknownField: 1 },
-    }, () => true))).status).toBe(400);
-
-    // 5. setClubhouseFeatures refuses managed agents (400), succeeds on plain agents and finishes broadcast even on post-commit revocation (409 committed)
-    expect((await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-1', 'agent-managed', { on: false }, () => true))).status).toBe(400);
-    expect(await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-1', 'agent-plain', { on: false }, () => true)))
-      .toEqual({ status: 200, body: { on: false } });
-    expect(broadcastCount).toBe(1);
-
-    let cfAllowed = true;
-    let cfBroadcasts = 0;
-    const cfPostRevokeHost = createAnnexManagedWritesHost({
-      listProjects: async () => projects,
-      getDurableConfig: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
-      setClubhouseFeatures: async (_pp, _id, _on, pre) => {
-        await pre.prepare();
-        pre.check(plainAgent);
-        pre.accepted?.(plainAgent);
-        cfAllowed = false;
-      },
-      broadcastManagedChanged: async () => { cfBroadcasts += 1; },
-    });
-    expect(await asRemoteHuman(() => cfPostRevokeHost.setClubhouseFeatures('proj-1', 'agent-plain', { on: true }, () => cfAllowed)))
-      .toEqual({ status: 409, body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true } });
-    expect(cfBroadcasts).toBe(1);
-
-    // 6. removePersonaCopies
-    const remRes = await asRemoteHuman(() => pr2Host.removePersonaCopies('proj-1', 'agent-managed', {
-      id: 'block-dup', expectedRevision: 2, expectedRemoved: 3,
-    }, () => true));
-    expect(remRes).toEqual({
-      status: 200,
-      body: { removal: { blockId: 'block-dup', fromRevision: 2, revision: 3, removed: 3, bytesSaved: 120 } },
-    });
-
-    // 7. Client round-trip and shape checks for all 6 PR 2 wrappers
-    const dispatchPr2: ManagedWritesTransport = async (_fp, method, urlPath, body) => {
-      let reply;
-      if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/managed/agents') {
-        reply = await asRemoteHuman(() => pr2Host.createAgent('proj-1', body, () => true));
-      } else if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/agents/agent-plain/managed/convert') {
-        reply = await asRemoteHuman(() => pr2Host.convertAgent('proj-1', 'agent-plain', body, () => true));
-      } else if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/agents/agent-managed/managed/unmanage') {
-        reply = await asRemoteHuman(() => pr2Host.unmanageAgent('proj-1', 'agent-managed', body, () => true));
-      } else if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/agents/agent-managed/managed/settings') {
-        reply = await asRemoteHuman(() => pr2Host.applySettings('proj-1', 'agent-managed', body, () => true));
-      } else if (method === 'PATCH' && urlPath === '/api/v1/projects/proj-1/agents/agent-plain/managed/clubhouse-features') {
-        reply = await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-1', 'agent-plain', body, () => true));
-      } else if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/agents/agent-managed/managed/persona-copies/remove') {
-        reply = await asRemoteHuman(() => pr2Host.removePersonaCopies('proj-1', 'agent-managed', body, () => true));
-      } else {
-        throw new Error(`Unexpected PR 2 route ${method} ${urlPath}`);
-      }
-      return { status: reply.status, body: Buffer.from(JSON.stringify(reply.body)) };
+        readInstructions: async (wt: string) => {
+          const file = path.join(wt, 'CLAUDE.md');
+          return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+        },
+      }) as never,
+      deliveredInstructions: () => undefined,
     };
 
-    const clientCreated = await createRemoteManagedAgent(dispatchPr2, 'fp-1', 'proj-1', { name: 'Nova', color: 'cyan' });
-    expect(clientCreated.id).toBe('agent-new');
-    const clientSetup = await convertRemoteAgentToManaged(dispatchPr2, 'fp-1', 'proj-1', 'agent-plain', { keep: true });
-    expect(clientSetup.version).toBe(1);
-    await unmanageRemoteAgent(dispatchPr2, 'fp-1', 'proj-1', 'agent-managed', { token: 'tok-123' });
-    await applyRemoteManagedSettings(dispatchPr2, 'fp-1', 'proj-1', 'agent-managed', { settings: { effort: null } });
-    expect(await setRemoteClubhouseFeatures(dispatchPr2, 'fp-1', 'proj-1', 'agent-plain', { on: true })).toBe(true);
-    const clientRemoval = await removeRemotePersonaCopies(dispatchPr2, 'fp-1', 'proj-1', 'agent-managed', { id: 'block-dup', expectedRevision: 2, expectedRemoved: 3 });
-    expect(clientRemoval.removed).toBe(3);
+    const pr2Host = createAnnexManagedWritesHost({
+      getService: async () => realService,
+      listProjects: async () => realProjects,
+      getDurableConfig: (pp, id) => agentConfig.getDurableConfig(pp, id),
+      prepareManagedAgentCreation: (pp, input) => prepareManagedAgentCreation(pp, input),
+      createManagedAgent: (pp, input, prepared, commitHooks) => createManagedAgent(pp, input, undefined, prepared, commitHooks),
+      withSwitchLock: (id, fn) => withSwitchLock(id, fn),
+      convertToManaged: (pp, id, opts, commitHooks) => convertToManaged(pp, id, opts, commitHooks),
+      switchPlain: (pp, id, choice, pre) => switchToPlain(plainDeps, pp, id, choice, pre),
+      applyManagedSettings: (pp, id, settings, pre, agentPre) => applyManagedSettings(pp, id, settings, pre, agentPre),
+      setClubhouseFeatures: (pp, id, on, pre) => agentConfig.setClubhouseFeatures(pp, id, on, pre),
+      broadcastManagedChanged: async () => { realBroadcasts += 1; },
+    });
+
+    try {
+      // 1a. createAgent: creates real durable agent with worktree, strips worktreePath, honors creationRequestId idempotency, rejects unknown keys & >128 char creationRequestId
+      const createRes = await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+        name: 'Nova',
+        color: 'cyan',
+        creationRequestId: 'req-create-1',
+        settings: { model: 'claude-sonnet-4-6', effort: 'high' },
+      }, () => true));
+      expect(createRes.status).toBe(200);
+      const nova = (createRes.body as { agent: DurableAgentConfig }).agent;
+      expect(nova.name).toBe('Nova');
+      expect(nova).not.toHaveProperty('worktreePath');
+      expect(nova.managed?.version).toBe(1);
+
+      // Retrying with the same creationRequestId returns the same agent without creating a second one
+      const retryRes = await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+        name: 'Nova',
+        color: 'cyan',
+        creationRequestId: 'req-create-1',
+        settings: { model: 'claude-sonnet-4-6', effort: 'high' },
+      }, () => true));
+      expect(retryRes.status).toBe(200);
+      expect((retryRes.body as { agent: DurableAgentConfig }).agent.id).toBe(nova.id);
+      expect((await agentConfig.listDurable(realRepo)).filter((a) => a.name === 'Nova')).toHaveLength(1);
+
+      expect((await asRemoteHuman(() => pr2Host.createAgent('proj-real', { name: 'X', color: 'cyan', managed: false }, () => true))).status).toBe(400);
+      expect((await asRemoteHuman(() => pr2Host.createAgent('proj-real', { name: 'X', color: 'cyan', creationRequestId: 'r'.repeat(129) }, () => true))).status).toBe(400);
+
+      // 1b. createAgent real 403 mid-create (revoked right after git worktree add, before final ready commit): cleans up worktree + record
+      let create403Allowed = true;
+      let revokedWorktreePath: string | undefined;
+      const unsub403 = agentConfig.onAgentConfigChanged(() => {
+        const creating = agentConfig.peekCachedDurableConfigs(realRepo).find((a) => a.name === 'RevokedMidWorktree');
+        if (creating?.creation?.stage === 'worktree_added') {
+          revokedWorktreePath = creating.worktreePath;
+          create403Allowed = false;
+        }
+      });
+      try {
+        const create403Res = await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+          name: 'RevokedMidWorktree',
+          color: 'rose',
+        }, () => create403Allowed));
+        expect(create403Res).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+      } finally {
+        unsub403();
+      }
+      expect(revokedWorktreePath).toBeTruthy();
+      expect(fs.existsSync(revokedWorktreePath!)).toBe(false);
+      expect((await agentConfig.listDurable(realRepo)).some((a) => a.name === 'RevokedMidWorktree')).toBe(false);
+
+      // 1c. createAgent real 409 post-commit (revoked right after durable ready commit, before saveSetup): finishes setup & returns 409 committed
+      let create409Allowed = true;
+      const unsub409 = agentConfig.onAgentConfigChanged(() => {
+        const created = agentConfig.peekCachedDurableConfigs(realRepo).find((a) => a.name === 'RevokedAfterCommit');
+        if (created && !created.creation && !created.managed) {
+          create409Allowed = false;
+        }
+      });
+      try {
+        const create409Res = await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+          name: 'RevokedAfterCommit',
+          color: 'amber',
+        }, () => create409Allowed));
+        expect(create409Res).toEqual({ status: 409, body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true } });
+      } finally {
+        unsub409();
+      }
+      const postCommitAgent = (await agentConfig.listDurable(realRepo)).find((a) => a.name === 'RevokedAfterCommit');
+      expect(postCommitAgent).toBeDefined();
+      expect(postCommitAgent?.managed?.version).toBe(1);
+
+      // 2a. convertAgent real 403 (revoked at saveSetup commit precondition): stays unmanaged & cleans up made parts
+      const plainOne = await asRemoteHuman(() => agentConfig.createDurable(realRepo, 'PlainOne', 'emerald', undefined, true, 'claude-code'));
+      await fsp.writeFile(path.join(plainOne.worktreePath!, 'CLAUDE.md'), '# PlainOne instructions\n', 'utf8');
+      const partsBeforeConvert403 = (await realService.listParts()).length;
+      let convert403Allowed = true;
+      const origSaveSetup = realService.saveSetup.bind(realService);
+      const saveSetupSpy = vi.spyOn(realService, 'saveSetup').mockImplementationOnce(async (pp, id, setup, opts) => {
+        convert403Allowed = false;
+        return origSaveSetup(pp, id, setup, opts);
+      });
+      try {
+        const convert403Res = await asRemoteHuman(() => pr2Host.convertAgent('proj-real', plainOne.id, { keep: true }, () => convert403Allowed));
+        expect(convert403Res).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+      } finally {
+        saveSetupSpy.mockRestore();
+      }
+      expect((await agentConfig.getDurableConfig(realRepo, plainOne.id))?.managed).toBeUndefined();
+      expect((await realService.listParts()).length).toBe(partsBeforeConvert403);
+
+      // 2b. convertAgent real 409 post-commit (revoked right after saveSetup commits to agents.json): finishes follow-through & returns 409 committed
+      let convert409Allowed = true;
+      const unsubConvert409 = agentConfig.onAgentConfigChanged(() => {
+        const current = agentConfig.peekCachedDurableConfig(realRepo, plainOne.id);
+        if (current?.managed) convert409Allowed = false;
+      });
+      try {
+        const convert409Res = await asRemoteHuman(() => pr2Host.convertAgent('proj-real', plainOne.id, { keep: true }, () => convert409Allowed));
+        expect(convert409Res).toEqual({ status: 409, body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true } });
+      } finally {
+        unsubConvert409();
+      }
+      expect((await agentConfig.getDurableConfig(realRepo, plainOne.id))?.managed?.version).toBe(1);
+
+      // 2c. convertAgent normal 200
+      const plainTwo = await asRemoteHuman(() => agentConfig.createDurable(realRepo, 'PlainTwo', 'violet', undefined, true, 'claude-code'));
+      expect((await asRemoteHuman(() => pr2Host.convertAgent('proj-real', plainTwo.id, { keep: true }, () => true))).status).toBe(200);
+      expect((await agentConfig.getDurableConfig(realRepo, plainTwo.id))?.managed?.version).toBe(1);
+
+      // 3. unmanageAgent: real 403 before commit + real 409 after commit + 200
+      expect((await asRemoteHuman(() => pr2Host.unmanageAgent('proj-real', plainTwo.id, { restoreInstructions: true }, () => true))).status).toBe(400);
+      const preview403 = await previewSwitchToPlain(plainDeps, realRepo, plainTwo.id);
+      let unmanage403Allowed = true;
+      const unmanageHost403 = createAnnexManagedWritesHost({
+        getService: async () => realService,
+        listProjects: async () => realProjects,
+        getDurableConfig: async (pp, id) => {
+          const found = await agentConfig.getDurableConfig(pp, id);
+          unmanage403Allowed = false;
+          return found;
+        },
+        switchPlain: (pp, id, choice, pre) => switchToPlain(plainDeps, pp, id, choice, pre),
+      });
+      expect(await asRemoteHuman(() => unmanageHost403.unmanageAgent('proj-real', plainTwo.id, { token: preview403.token }, () => unmanage403Allowed)))
+        .toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+      // Also revoke INSIDE switchToPlain right before setManagedSetup commit
+      let unmanageCommit403Allowed = true;
+      const origUnmanage = realService.unmanage.bind(realService);
+      const unmanageSpy = vi.spyOn(realService, 'unmanage').mockImplementationOnce(async (pp, id, pre) => {
+        unmanageCommit403Allowed = false;
+        return origUnmanage(pp, id, pre);
+      });
+      try {
+        expect(await asRemoteHuman(() => pr2Host.unmanageAgent('proj-real', plainTwo.id, { token: preview403.token }, () => unmanageCommit403Allowed)))
+          .toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+      } finally {
+        unmanageSpy.mockRestore();
+      }
+      expect((await agentConfig.getDurableConfig(realRepo, plainTwo.id))?.managed?.version).toBe(1);
+
+      const preview409 = await previewSwitchToPlain(plainDeps, realRepo, plainTwo.id);
+      let unmanage409Allowed = true;
+      const unsubUnmanage409 = agentConfig.onAgentConfigChanged(() => {
+        const current = agentConfig.peekCachedDurableConfig(realRepo, plainTwo.id);
+        if (current && !current.managed) unmanage409Allowed = false;
+      });
+      try {
+        expect(await asRemoteHuman(() => pr2Host.unmanageAgent('proj-real', plainTwo.id, { token: preview409.token }, () => unmanage409Allowed)))
+          .toEqual({ status: 409, body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true } });
+      } finally {
+        unsubUnmanage409();
+      }
+      expect((await agentConfig.getDurableConfig(realRepo, plainTwo.id))?.managed).toBeUndefined();
+
+      // 4. applySettings: real model:null + effort:null reset matching local IPC, plus real 403 & 409
+      expect((await agentConfig.getDurableConfig(realRepo, nova.id))?.model).toBe('claude-sonnet-4-6');
+      expect((await agentConfig.getDurableConfig(realRepo, nova.id))?.effort).toBe('high');
+      expect(await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, {
+        settings: { model: null, effort: null, idleSleep: null, helperTemplateId: null },
+      }, () => true))).toEqual({ status: 200, body: { applied: true } });
+      const novaAfterReset = await agentConfig.getDurableConfig(realRepo, nova.id);
+      expect(novaAfterReset?.model).toBeUndefined();
+      expect(novaAfterReset?.effort).toBeUndefined();
+      expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings: { unknownField: 1 } }, () => true))).status).toBe(400);
+
+      let apply403Allowed = true;
+      const apply403Host = createAnnexManagedWritesHost({
+        listProjects: async () => realProjects,
+        getDurableConfig: (pp, id) => agentConfig.getDurableConfig(pp, id),
+        applyManagedSettings: async (pp, id, settings, pre, agentPre) => {
+          apply403Allowed = false;
+          return applyManagedSettings(pp, id, settings, pre, agentPre);
+        },
+      });
+      expect(await asRemoteHuman(() => apply403Host.applySettings('proj-real', nova.id, { settings: { effort: 'low' } }, () => apply403Allowed)))
+        .toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+      expect((await agentConfig.getDurableConfig(realRepo, nova.id))?.effort).toBeUndefined();
+
+      let apply409Allowed = true;
+      const unsubApply409 = agentConfig.onAgentConfigChanged(() => {
+        const current = agentConfig.peekCachedDurableConfig(realRepo, nova.id);
+        if (current?.effort === 'medium') apply409Allowed = false;
+      });
+      try {
+        expect(await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings: { effort: 'medium' } }, () => apply409Allowed)))
+          .toEqual({ status: 409, body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true } });
+      } finally {
+        unsubApply409();
+      }
+      expect((await agentConfig.getDurableConfig(realRepo, nova.id))?.effort).toBe('medium');
+
+      // 5. setClubhouseFeatures: refuses managed (400), succeeds on plain (200), finishes broadcast on real 409 post-commit
+      expect((await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-real', nova.id, { on: false }, () => true))).status).toBe(400);
+      expect(await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-real', plainTwo.id, { on: false }, () => true)))
+        .toEqual({ status: 200, body: { on: false } });
+      expect(realBroadcasts).toBe(1);
+
+      let cf409Allowed = true;
+      const unsubCf409 = agentConfig.onAgentConfigChanged(() => {
+        const current = agentConfig.peekCachedDurableConfig(realRepo, plainTwo.id);
+        if (current?.clubhouseFeatures === true) cf409Allowed = false;
+      });
+      try {
+        expect(await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-real', plainTwo.id, { on: true }, () => cf409Allowed)))
+          .toEqual({ status: 409, body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true } });
+      } finally {
+        unsubCf409();
+      }
+      expect(realBroadcasts).toBe(2);
+
+      // 6. removePersonaCopies: real 403 before catalog commit + real 409 after catalog commit
+      const dupBlock = await asRemoteHuman(() => realService.createPart({
+        name: 'Repeated Persona',
+        description: 'Has two copies',
+        content: { kind: 'block', content: `Intro\n\n${projectManagerText}\n\n${projectManagerText}` },
+      }));
+      await asRemoteHuman(() => realService.saveSetup(realRepo, nova.id, {
+        blocks: [dupBlock.id],
+        skills: [],
+        mcps: [CLUBHOUSE_MCP_PART_ID],
+      }));
+      const copies = await realService.personaCopies(realRepo, nova.id);
+      expect(copies).toHaveLength(1);
+      const expectedRemoved = copies[0].personas.reduce((sum, p) => sum + (p.copies - (p.keep === 'one' ? 1 : 0)), 0);
+      expect(expectedRemoved).toBeGreaterThanOrEqual(1);
+
+      let rem403Allowed = true;
+      const origRemoveCopies = realService.removePersonaCopies.bind(realService);
+      const remSpy = vi.spyOn(realService, 'removePersonaCopies').mockImplementationOnce(async (input, pre) => {
+        rem403Allowed = false;
+        return origRemoveCopies(input, pre);
+      });
+      try {
+        expect(await asRemoteHuman(() => pr2Host.removePersonaCopies('proj-real', nova.id, {
+          id: dupBlock.id, expectedRevision: dupBlock.revision, expectedRemoved,
+        }, () => rem403Allowed))).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+      } finally {
+        remSpy.mockRestore();
+      }
+      expect((await realService.getPart(dupBlock.id)).revision).toBe(dupBlock.revision);
+
+      let rem409Allowed = true;
+      onServiceChanged = () => { rem409Allowed = false; };
+      try {
+        expect(await asRemoteHuman(() => pr2Host.removePersonaCopies('proj-real', nova.id, {
+          id: dupBlock.id, expectedRevision: dupBlock.revision, expectedRemoved,
+        }, () => rem409Allowed))).toEqual({ status: 409, body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true } });
+      } finally {
+        onServiceChanged = undefined;
+      }
+      expect((await realService.getPart(dupBlock.id)).revision).toBe(dupBlock.revision + 1);
+      expect(await realService.personaCopies(realRepo, nova.id)).toEqual([]);
+
+      // 7. Client round-trip and shape checks against the real PR 2 host
+      const plainThree = await asRemoteHuman(() => agentConfig.createDurable(realRepo, 'PlainThree', 'teal', undefined, true, 'claude-code'));
+      const dupBlock2 = await asRemoteHuman(() => realService.createPart({
+        name: 'Repeated Persona 2',
+        description: 'Has two copies',
+        content: { kind: 'block', content: `Intro\n\n${projectManagerText}\n\n${projectManagerText}` },
+      }));
+      const dispatchPr2: ManagedWritesTransport = async (_fp, method, urlPath, body) => {
+        let reply;
+        if (method === 'POST' && urlPath === '/api/v1/projects/proj-real/managed/agents') {
+          reply = await asRemoteHuman(() => pr2Host.createAgent('proj-real', body, () => true));
+        } else if (method === 'POST' && urlPath === `/api/v1/projects/proj-real/agents/${plainThree.id}/managed/convert`) {
+          reply = await asRemoteHuman(() => pr2Host.convertAgent('proj-real', plainThree.id, body, () => true));
+        } else if (method === 'POST' && urlPath === `/api/v1/projects/proj-real/agents/${plainThree.id}/managed/unmanage`) {
+          reply = await asRemoteHuman(() => pr2Host.unmanageAgent('proj-real', plainThree.id, body, () => true));
+        } else if (method === 'POST' && urlPath === `/api/v1/projects/proj-real/agents/${nova.id}/managed/settings`) {
+          reply = await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, body, () => true));
+        } else if (method === 'PATCH' && urlPath === `/api/v1/projects/proj-real/agents/${plainThree.id}/managed/clubhouse-features`) {
+          reply = await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-real', plainThree.id, body, () => true));
+        } else if (method === 'POST' && urlPath === `/api/v1/projects/proj-real/agents/${nova.id}/managed/persona-copies/remove`) {
+          reply = await asRemoteHuman(() => pr2Host.removePersonaCopies('proj-real', nova.id, body, () => true));
+        } else {
+          throw new Error(`Unexpected PR 2 route ${method} ${urlPath}`);
+        }
+        return { status: reply.status, body: Buffer.from(JSON.stringify(reply.body)) };
+      };
+
+      const clientCreated = await createRemoteManagedAgent(dispatchPr2, 'fp-1', 'proj-real', { name: 'ClientNova', color: 'cyan', creationRequestId: 'client-req-1' });
+      expect(clientCreated.name).toBe('ClientNova');
+      const clientSetup = await convertRemoteAgentToManaged(dispatchPr2, 'fp-1', 'proj-real', plainThree.id, { keep: true });
+      expect(clientSetup.version).toBe(1);
+      const plainThreePreview = await previewSwitchToPlain(plainDeps, realRepo, plainThree.id);
+      await unmanageRemoteAgent(dispatchPr2, 'fp-1', 'proj-real', plainThree.id, { token: plainThreePreview.token });
+      await applyRemoteManagedSettings(dispatchPr2, 'fp-1', 'proj-real', nova.id, { settings: { model: null, effort: null } });
+      expect(await setRemoteClubhouseFeatures(dispatchPr2, 'fp-1', 'proj-real', plainThree.id, { on: false })).toBe(false);
+      await asRemoteHuman(() => realService.saveSetup(realRepo, nova.id, { blocks: [dupBlock2.id], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }));
+      const clientRemoval = await removeRemotePersonaCopies(dispatchPr2, 'fp-1', 'proj-real', nova.id, {
+        id: dupBlock2.id, expectedRevision: dupBlock2.revision, expectedRemoved,
+      });
+      expect(clientRemoval.removed).toBe(expectedRemoved);
+    } finally {
+      await agentConfig.flushAllAgentConfigs().catch(() => {});
+      await fsp.rm(realRoot, { recursive: true, force: true });
+    }
 
     // Client rejects worktreePath leak on createRemoteManagedAgent
     const leakyAgentTransport: ManagedWritesTransport = async () => ({
       status: 200,
-      body: Buffer.from(JSON.stringify({ agent: createdConfig })),
+      body: Buffer.from(JSON.stringify({ agent: makeAgent('agent-leaky', 'Leaky', projectPath) })),
     });
     await expect(createRemoteManagedAgent(leakyAgentTransport, 'fp-1', 'proj-1', { name: 'Nova', color: 'cyan' }))
       .rejects.toThrow('Invalid create managed agent response');
-  });
+  }, 30_000);
 
   it('handles PR 3 repository parts & templates review, add, update and keep against real .clubhouse/parts files with path stripping and commit-time revocation', async () => {
     const projectStore = await import('./project-store');

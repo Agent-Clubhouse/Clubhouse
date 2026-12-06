@@ -3122,10 +3122,12 @@ export interface DurableCreationRunOptions {
   copyLegacyDefaults?: boolean;
   /** MCP creation stays unconnected from its first record until bootstrap is approved. */
   connectToDispatcher?: false;
+  /** Optional commit-time fence checked before initial record creation, during worktree setup, and at the final ready commit. */
+  writePrecondition?: AgentConfigWritePrecondition;
 }
 
 /** The creation options a createDurable caller can set. */
-export type DurableCreationCopyOptions = Pick<DurableCreationRunOptions, 'copyLegacyDefaults' | 'creationRequestId' | 'connectToDispatcher' | 'contextWindow'>;
+export type DurableCreationCopyOptions = Pick<DurableCreationRunOptions, 'copyLegacyDefaults' | 'creationRequestId' | 'connectToDispatcher' | 'contextWindow' | 'writePrecondition'>;
 
 export interface DurableCreationHandle {
   /** The new agent's record, in the 'creating' state. */
@@ -3224,7 +3226,7 @@ async function mutateAgentRecord(
   projectPath: string,
   agentId: string,
   fn: (agent: DurableAgentConfig) => void,
-  { flush = false }: { flush?: boolean } = {},
+  { flush = false, writePrecondition }: { flush?: boolean; writePrecondition?: AgentConfigWritePrecondition } = {},
 ): Promise<DurableAgentConfig | null> {
   const scope = currentCreationGit();
   // Import preparation can invalidate a clean cache; load the mutation snapshot afterward.
@@ -3238,7 +3240,18 @@ async function mutateAgentRecord(
   assertAgentMutationAuthority();
   const before = scope ? cloneAgent(agent) : undefined;
   fn(agent);
-  await writeCreationMutation(projectPath, agents, agent, before, activeCreations.get(agentId)?.deferWritesUntilReady);
+  await writeCreationMutation(
+    projectPath,
+    agents,
+    agent,
+    before,
+    activeCreations.get(agentId)?.deferWritesUntilReady,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    writePrecondition,
+  );
   if (flush) await flushAgentConfig(projectPath);
   return cloneAgent(agent);
 }
@@ -3604,7 +3617,12 @@ export async function beginDurableCreation(
   activeCreations.set(id, active);
   agents.push(config);
   try {
-    await writeAgents(projectPath, agents);
+    if (options.writePrecondition) {
+      const preCheck: AgentConfigWritePrecondition = { check: () => options.writePrecondition!.check() };
+      await writeAgents(projectPath, agents, false, undefined, undefined, undefined, preCheck);
+    } else {
+      await writeAgents(projectPath, agents);
+    }
     // With a worktree to make, the record must be on disk before git starts,
     // so a quit mid-create is found on the next launch. Without one there is
     // nothing to clean up, so the usual debounced write is enough.
@@ -3676,11 +3694,12 @@ async function runDurableCreation(
   };
   const checkCancelled = () => {
     assertAgentMutationAuthority();
+    options.writePrecondition?.check();
     if (signal.aborted) throw new DurableCreationCancelledError();
   };
   /** Update the record; a missing record means it was removed mid-create. */
-  const update = async (fn: (agent: DurableAgentConfig) => void, flush = false) => {
-    const updated = await mutateAgentRecord(projectPath, id, fn, { flush });
+  const update = async (fn: (agent: DurableAgentConfig) => void, flush = false, writePrecondition?: AgentConfigWritePrecondition) => {
+    const updated = await mutateAgentRecord(projectPath, id, fn, writePrecondition ? { flush, writePrecondition } : { flush });
     if (!updated) throw new DurableCreationCancelledError();
     return updated;
   };
@@ -3838,7 +3857,7 @@ async function runDurableCreation(
 
     checkCancelled();
     // Flushed when a worktree was made, so a quit right after ready is not mistaken for an interrupted creation.
-    const ready = await update((agent) => { delete agent.creation; }, !!plan);
+    const ready = await update((agent) => { delete agent.creation; }, !!plan, options.writePrecondition);
     emit('ready', ready);
     return ready;
   } catch (err) {
