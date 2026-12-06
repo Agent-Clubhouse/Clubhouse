@@ -20,7 +20,7 @@
  */
 import { cleanCardEdit, type AgentCardFields, type AgentCardView } from '../../shared/dispatcher-agent-card';
 import { isDispatcherBehavior, type DispatcherBehavior, type DispatcherBehaviorAuto } from '../../shared/dispatcher-behavior';
-import type { DispatcherLeadState, LeadOutboxState } from '../../shared/dispatcher-lead';
+import { LEAD_OUTBOX_HELD_SHOWN, type DispatcherLeadState, type LeadOutboxState } from '../../shared/dispatcher-lead';
 import type { ConnectableAgent } from '../../shared/dispatcher-settings-page';
 import {
   cleanSetupInput,
@@ -97,7 +97,7 @@ function getDefaultDeps(): AnnexDispatcherParityHostDeps {
 }
 
 class SetupAuthorizationRevokedError extends Error {
-  constructor(readonly afterWrite: boolean) {
+  constructor() {
     super('authorization_revoked');
   }
 }
@@ -187,22 +187,28 @@ export function sanitizeTryItOutResultForRemote(result: TryItOutResult): TryItOu
   return { ok: false, error: redactSecretValues(result.error) };
 }
 
-export function sanitizeLeadStateForRemote(state: DispatcherLeadState): DispatcherLeadState {
+export function sanitizeLeadStateForRemote(state: DispatcherLeadState): { lead: DispatcherLeadState; truncated: boolean } {
+  let truncated = false;
+  let boundedHeld = state.outbox.held;
+  if (boundedHeld !== undefined) {
+    const redacted = boundedHeld.map((item) => ({
+      id: item.id,
+      machine: item.machine,
+      text: redactSecretValues(item.text),
+      queuedAt: item.queuedAt,
+    }));
+    const bounded = boundListForRemote(redacted, LEAD_OUTBOX_HELD_SHOWN, DISPATCHER_PARITY_LIMITS.maxLeadHeldBytes);
+    boundedHeld = bounded.items;
+    truncated = bounded.truncated;
+  }
   const outbox: LeadOutboxState = {
     waiting: state.outbox.waiting,
     oldestAt: state.outbox.oldestAt,
     expired: state.outbox.expired,
     failed: state.outbox.failed === null ? null : redactSecretValues(state.outbox.failed),
-    ...(state.outbox.held !== undefined && {
-      held: state.outbox.held.map((item) => ({
-        id: item.id,
-        machine: item.machine,
-        text: redactSecretValues(item.text),
-        queuedAt: item.queuedAt,
-      })),
-    }),
+    ...(boundedHeld !== undefined && { held: boundedHeld }),
   };
-  return { ...state, outbox };
+  return { lead: { ...state, outbox }, truncated };
 }
 
 /** Bounds a sanitized list by item count and UTF-8 JSON byte budget so responses never exceed the client limit. */
@@ -232,12 +238,14 @@ function hasOnlyKeys(raw: Record<string, unknown>, allowed: ReadonlySet<string>)
 
 const ALLOWED_CARD_KEYS = new Set(['purpose', 'contactWhen', 'owns']);
 
-function parseCardEditBody(raw: unknown): Partial<AgentCardFields> | null {
+function parseCardEditBody(raw: unknown): { fields: Partial<AgentCardFields>; containsRedacted: boolean } | null {
   if (!isPlainRecord(raw)) return null;
+  let containsRedacted = false;
   for (const [key, val] of Object.entries(raw)) {
     if (!ALLOWED_CARD_KEYS.has(key) || typeof val !== 'string') return null;
+    if (val.includes(REDACTED)) containsRedacted = true;
   }
-  return cleanCardEdit(raw);
+  return { fields: cleanCardEdit(raw), containsRedacted };
 }
 
 export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostDeps = getDefaultDeps()) {
@@ -275,11 +283,12 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
   ): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
     if (!isSafeRemoteDispatcherId(agentId)) return refuse(400, 'invalid_id');
-    const fields = parseCardEditBody(rawBody);
-    if (!fields) return refuse(400, 'invalid_body');
-    if (Object.values(fields).some((value) => typeof value === 'string' && value.includes(REDACTED))) {
+    const parsed = parseCardEditBody(rawBody);
+    if (!parsed) return refuse(400, 'invalid_body');
+    if (parsed.containsRedacted) {
       return refuse(400, 'card_contains_redacted_placeholder');
     }
+    const { fields } = parsed;
     if (!authorized()) return revoked();
     let saved: AgentCardView;
     try {
@@ -361,19 +370,17 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     }
     if (!isSafeRemoteDispatcherId(cleaned.provider)) return refuse(400, 'invalid_setup_input');
     if (!authorized()) return revoked();
-    let assertCalls = 0;
+    let writesStarted = false;
     const assertCurrent = () => {
-      assertCalls += 1;
-      if (!authorized()) throw new SetupAuthorizationRevokedError(assertCalls > 1);
+      if (!authorized()) throw new SetupAuthorizationRevokedError();
+      writesStarted = true;
     };
     let next: DispatcherState;
     try {
       next = await deps.completeDispatcherSetup(cleaned, { assertCurrent });
     } catch (err) {
-      if (err instanceof SetupAuthorizationRevokedError) {
-        return err.afterWrite ? committedRevoked() : revoked();
-      }
-      if (!authorized()) return revoked();
+      if (err instanceof SetupAuthorizationRevokedError) return revoked();
+      if (!authorized()) return writesStarted ? committedRevoked() : revoked();
       const message = err instanceof Error ? err.message : '';
       if (message) return refuse(409, 'setup_complete_refused', { message: redactSecretValues(message) });
       throw err;
@@ -422,18 +429,18 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     return { status: 200, body };
   }
 
-  async function readLeadView(): Promise<DispatcherLeadState> {
+  async function readLeadView(): Promise<RemoteDispatcherLeadResponse> {
     const state = await deps.getLeadState();
     const outbox = await deps.leadOutboxState(state.lead?.machine ?? null);
     const localNews = await deps.localNewsState();
-    return sanitizeLeadStateForRemote({ ...state, outbox, localNews });
+    const { lead, truncated } = sanitizeLeadStateForRemote({ ...state, outbox, localNews });
+    return { lead, ...(truncated && { truncated: true }) };
   }
 
   async function readLeadForRemote(authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    const lead = await readLeadView();
+    const body = await readLeadView();
     if (!authorized()) return revoked();
-    const body: RemoteDispatcherLeadResponse = { lead };
     return { status: 200, body };
   }
 
@@ -461,9 +468,8 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
       throw err;
     }
     if (!authorized()) return committedRevoked();
-    const lead = await readLeadView();
+    const body = await readLeadView();
     if (!authorized()) return committedRevoked();
-    const body: RemoteDispatcherLeadResponse = { lead };
     return { status: 200, body };
   }
 
@@ -480,9 +486,8 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
       throw err;
     }
     if (!authorized()) return committedRevoked();
-    const lead = await readLeadView();
+    const body = await readLeadView();
     if (!authorized()) return committedRevoked();
-    const body: RemoteDispatcherLeadResponse = { lead };
     return { status: 200, body };
   }
 
@@ -492,9 +497,8 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     if (!authorized()) return revoked();
     await deps.followLeadAgain();
     if (!authorized()) return committedRevoked();
-    const lead = await readLeadView();
+    const body = await readLeadView();
     if (!authorized()) return committedRevoked();
-    const body: RemoteDispatcherLeadResponse = { lead };
     return { status: 200, body };
   }
 

@@ -1447,6 +1447,44 @@ describe('personality and first-run setup (#3047)', () => {
     expect(beforeSetup).toBeUndefined();
     expect(beforeBehavior).toBeUndefined();
   });
+
+  it('completes setup, applies Behavior models and emits changed when revocation happens after writes start (#4663)', async () => {
+    await svc.setDispatcherEnabled(true);
+    await settle();
+
+    let allowed = true;
+    const origUpdate = agentConfig.updateDurable;
+    vi.mocked(agentConfig.updateDurable).mockImplementationOnce(async (...args) => {
+      // Simulate revocation occurring mid-write after the initial queue-entry assertCurrent passed.
+      allowed = false;
+      return origUpdate(...args);
+    });
+    const observed: Array<{ name?: string; status?: string; behavior?: string }> = [];
+    const off = svc.onDispatcherChanged((state) => {
+      observed.push({ name: state.config?.name, status: state.setup.status, behavior: state.behavior.level });
+    });
+
+    try {
+      const next = await svc.completeDispatcherSetup(
+        {
+          name: 'Committed',
+          color: 'rose',
+          provider: 'claude-code',
+          behavior: 'thorough',
+          personality: { preset: 'custom', text: 'Direct and clear.' },
+        },
+        { assertCurrent: () => { if (!allowed) throw new Error('revoked_before_write'); } },
+      );
+      await settle();
+
+      expect(next.setup.status).toBe('done');
+      expect(getSettings().setup?.status).toBe('done');
+      expect(h.agents.get(dispatcherDir())?.[0]).toMatchObject({ name: 'Committed', model: 'opus', effort: 'xhigh' });
+      expect(observed).toContainEqual({ name: 'Committed', status: 'done', behavior: 'thorough' });
+    } finally {
+      off();
+    }
+  });
 });
 
 describe('Choose models yourself (#3191)', () => {

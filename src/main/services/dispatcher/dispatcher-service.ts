@@ -781,7 +781,6 @@ export async function completeDispatcherSetup(
     // failures are reported separately and do not roll back accepted settings.
     await agentConfig.flushAgentConfig(dir);
     await agentConfig.flushAgentConfig(getDispatcherChatPath());
-    options?.assertCurrent?.();
     await saveDispatcherSetupStatus('done');
   });
   appLog(NS, 'info', 'Dispatcher setup finished', {

@@ -279,7 +279,7 @@ describe('no agent can change the lead (#3351, #4663)', () => {
     const mcpFiles = sources.filter((f) => f.split(path.sep).join('/').includes('/clubhouse-mcp/'));
     const leadImports = mcpFiles.filter((f) => fs.readFileSync(f, 'utf8').includes('dispatcher-federation-lead'));
     expect(leadImports).toEqual([]);
-    const remoteLeadPattern = /annex-dispatcher-parity(?:-client)?|remoteDispatcherParity|\b(?:setRemoteDispatcherLead|takeBackRemoteDispatcherFromLead|followRemoteDispatcherLeadAgain|queueRemoteMessageForLead)\b|\.(?:setLead|takeBack|followAgain|queueForLead)\(/;
+    const remoteLeadPattern = /annex-dispatcher-parity(?:-client)?|dispatcher-lead-outbox|REMOTE_DISPATCHER_LEAD|\/api\/v1\/dispatcher\/lead|remoteDispatcherParity|\b(?:setRemoteDispatcherLead|takeBackRemoteDispatcherFromLead|followRemoteDispatcherLeadAgain|queueRemoteMessageForLead)\b|\.(?:setLead|takeBack|followAgain|queueForLead)\(/;
     const remoteLeadRefs = mcpFiles
       .filter((f) => remoteLeadPattern.test(fs.readFileSync(f, 'utf8')))
       .map((f) => path.relative(root, f).split(path.sep).join('/'));

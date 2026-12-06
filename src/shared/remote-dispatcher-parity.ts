@@ -33,6 +33,7 @@ export const DISPATCHER_PARITY_LIMITS = {
   maxSetupBodyBytes: ICON_DATA_URL_MAX_LENGTH + 32 * 1024,
   maxListItems: 500,
   maxListPayloadBytes: 448 * 1024,
+  maxLeadHeldBytes: 400 * 1024,
   maxResponseBytes: 512 * 1024,
 } as const;
 
@@ -253,6 +254,7 @@ export function isSafeRemoteDispatcherMachineId(value: unknown): value is string
 
 export interface RemoteDispatcherLeadResponse {
   lead: DispatcherLeadState;
+  truncated?: boolean;
 }
 
 export interface RemoteDispatcherQueueLeadResponse {
@@ -300,6 +302,7 @@ function isLeadOutboxState(value: unknown): value is LeadOutboxState {
 
 export function isRemoteDispatcherLeadResponse(value: unknown): value is RemoteDispatcherLeadResponse {
   if (!isPlainRecord(value) || !isPlainRecord(value.lead)) return false;
+  if (value.truncated !== undefined && typeof value.truncated !== 'boolean') return false;
   const l = value.lead;
   if (typeof l.available !== 'boolean' || typeof l.canChoose !== 'boolean') return false;
   if (l.role !== 'peer' && l.role !== 'lead' && l.role !== 'follower') return false;

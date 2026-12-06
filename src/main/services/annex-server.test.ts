@@ -16653,6 +16653,12 @@ describe('annex-server', () => {
         expect(cjkRes.status).toBe(200);
         expect(queueSpy).toHaveBeenCalledWith('fp-lead', cjkText);
 
+        // 6x JSON-escaped control chars (~384 KiB JSON) also admitted cleanly
+        const escapedText = '\u0001'.repeat(64_000);
+        const escapedRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: escapedText });
+        expect(escapedRes.status).toBe(200);
+        expect(queueSpy).toHaveBeenCalledWith('fp-lead', escapedText);
+
         // 6. Mid-request revocation after set-lead, take-back and follow-again commits -> 409 committed
         chooseSpy.mockImplementationOnce(async () => {
           vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
@@ -16688,18 +16694,35 @@ describe('annex-server', () => {
         });
         vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
 
-        // 7. Real chooseLead non-member refusal maps through to 409 lead_choice_refused
+        // 7. Real chooseLead non-member refusal maps through to 409 lead_choice_refused and writes nothing
         chooseSpy.mockRestore();
+        const recordBefore = leadMod.leadRecord();
+        vi.mocked(annexIdentity.getIdentity).mockReturnValue({
+          publicKey: 'fixture',
+          privateKey: 'fixture',
+          fingerprint: '11:22:33:44:55:66',
+          createdAt: '2026-01-01',
+        });
         vi.mocked(annexPeers.listPeers).mockReturnValue([
           TEST_CONTROLLER as never,
-          { fingerprint: 'aa:bb:cc:dd:ee:ff', alias: 'Studio', role: 'member', kind: 'desktop', pairedAt: '2026-01-01T00:00:00.000Z', lastSeen: '2026-01-01T00:00:00.000Z' } as never,
+          {
+            fingerprint: 'aa:bb:cc:dd:ee:ff',
+            alias: 'Studio',
+            role: 'member',
+            kind: 'desktop',
+            tlsCertificateFingerprint: 'aa:bb:cc:dd:ee:ff',
+            tlsCertificatePem: '-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----',
+            pairedAt: '2026-01-01T00:00:00.000Z',
+            lastSeen: '2026-01-01T00:00:00.000Z',
+          } as never,
         ]);
         const nonMemberRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'not-in-network-fp' });
         expect(nonMemberRes.status).toBe(409);
-        expect(JSON.parse(nonMemberRes.body)).toMatchObject({
+        expect(JSON.parse(nonMemberRes.body)).toEqual({
           error: 'lead_choice_refused',
-          message: expect.stringContaining('Annex Network'),
+          message: 'That computer isn’t in this Annex Network.',
         });
+        expect(leadMod.leadRecord()).toEqual(recordBefore);
       } finally {
         getLeadSpy.mockRestore();
         outboxStateSpy.mockRestore();

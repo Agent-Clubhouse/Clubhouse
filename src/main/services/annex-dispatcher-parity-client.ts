@@ -75,7 +75,7 @@ function parseJson(body: Buffer, label: string): unknown {
 }
 
 function throwWriteRefusal(response: { status: number; body: Buffer }, defaultMessage: string): never {
-  if (response.status === 409 && response.body.byteLength <= MAX_RESPONSE) {
+  if ((response.status === 400 || response.status === 409) && response.body.byteLength <= MAX_RESPONSE) {
     let parsed: { error?: unknown; committed?: unknown } | null = null;
     try {
       const raw: unknown = JSON.parse(response.body.toString('utf8'));
@@ -85,10 +85,13 @@ function throwWriteRefusal(response: { status: number; body: Buffer }, defaultMe
     } catch {
       // telemetry-exempt: malformed refusal body falls back to generic status error
     }
-    if (parsed?.committed === true) {
+    if (response.status === 400 && parsed?.error === 'card_contains_redacted_placeholder') {
+      throw new Error('Cannot save an agent card containing a redacted secret placeholder.');
+    }
+    if (response.status === 409 && parsed?.committed === true) {
       throw new Error('dispatcher_parity_committed_connection_changed');
     }
-    if (parsed?.error === 'agent_cards_unavailable') {
+    if (response.status === 409 && parsed?.error === 'agent_cards_unavailable') {
       throw new Error("Agent descriptions aren't available yet.");
     }
   }

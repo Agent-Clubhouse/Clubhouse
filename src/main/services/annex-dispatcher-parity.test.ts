@@ -165,8 +165,12 @@ describe('annex-dispatcher-parity host (Slice 1: cards, connectable agents, teac
     expect((await host.saveAgentCardForRemote('durable-1', { owns: 'web/' }, () => false)).status).toBe(403);
     expect(deps.saveAgentCardEdit).not.toHaveBeenCalled();
 
-    // Refuses saving the redaction placeholder so read-then-save cannot overwrite a real secret
+    // Refuses saving the redaction placeholder so read-then-save cannot overwrite a real secret (including past 600 chars before cleanCardEdit slices)
     expect(await host.saveAgentCardForRemote('durable-1', { contactWhen: 'Ask <redacted> team' }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'card_contains_redacted_placeholder' },
+    });
+    expect(await host.saveAgentCardForRemote('durable-1', { owns: `${'x'.repeat(605)}<redacted>` }, () => true)).toEqual({
       status: 400,
       body: { error: 'card_contains_redacted_placeholder' },
     });
@@ -297,13 +301,20 @@ describe('annex-dispatcher-parity client (Slice 1)', () => {
     // Rejects mismatched agentId
     await expect(readRemoteAgentCard(okTransport({ agentId: 'other', view: null }), 'fp-1', 'a1')).rejects.toThrow('Invalid agent card');
 
-    // Surfaces committed revocation code
+    // Surfaces committed revocation code and maps card_contains_redacted_placeholder to a readable message
     const committedTransport: DispatcherParityTransport = async () => ({
       status: 409,
       body: Buffer.from(JSON.stringify({ error: 'dispatcher_parity_committed_connection_changed', committed: true })),
     });
     await expect(saveRemoteAgentCard(committedTransport, 'fp-1', 'a1', { owns: 'x' }))
       .rejects.toThrow('dispatcher_parity_committed_connection_changed');
+
+    const redactedTransport: DispatcherParityTransport = async () => ({
+      status: 400,
+      body: Buffer.from(JSON.stringify({ error: 'card_contains_redacted_placeholder' })),
+    });
+    await expect(saveRemoteAgentCard(redactedTransport, 'fp-1', 'a1', { owns: 'x' }))
+      .rejects.toThrow('Cannot save an agent card containing a redacted secret placeholder.');
   });
 });
 
@@ -355,13 +366,12 @@ describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () 
       body: { error: 'authorization_revoked' },
     });
 
-    // Revoked after writes before saveDispatcherSetupStatus('done') (2nd assertCurrent call) -> 409 committed
+    // Ordinary error combined with !authorized() AFTER assertCurrent passed (writes started) -> 409 committed
     allowed = true;
     vi.mocked(deps.completeDispatcherSetup).mockImplementationOnce(async (_input, options) => {
       options?.assertCurrent?.();
       allowed = false;
-      options?.assertCurrent?.();
-      return SAMPLE_DISPATCHER_STATE;
+      throw new Error('disk flush failed');
     });
     expect(await host.completeSetupForRemote(validComplete, () => allowed)).toEqual({
       status: 409,
@@ -371,7 +381,6 @@ describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () 
     // Post-commit revocation on complete-setup -> 409 committed
     allowed = true;
     vi.mocked(deps.completeDispatcherSetup).mockImplementationOnce(async (_input, options) => {
-      options?.assertCurrent?.();
       options?.assertCurrent?.();
       allowed = false;
       return SAMPLE_DISPATCHER_STATE;
@@ -516,6 +525,37 @@ describe('annex-dispatcher-parity host & client (Slice 3: network lead and follo
       status: 409,
       body: { error: 'dispatcher_parity_committed_connection_changed', committed: true },
     });
+  });
+
+  it('bounds GET /dispatcher/lead held messages under the 512 KiB client limit with truncated=true for 20 max CJK messages', async () => {
+    const hugeHeld = Array.from({ length: 20 }, (_, idx) => ({
+      id: `h-${idx}`,
+      machine: 'fp-old',
+      text: '漢'.repeat(32_000),
+      queuedAt: '2026-12-06T00:00:00.000Z',
+    }));
+    const host = createAnnexDispatcherParityHost(makeDeps({
+      leadOutboxState: vi.fn(() => ({
+        waiting: 0,
+        oldestAt: null,
+        expired: 0,
+        failed: null,
+        held: hugeHeld,
+      })),
+    }));
+
+    const reply = await host.readLeadForRemote(() => true);
+    expect(reply.status).toBe(200);
+    const body = reply.body as { truncated?: boolean; lead: { outbox: { held?: unknown[] } } };
+    expect(body.truncated).toBe(true);
+    expect(body.lead.outbox.held!.length).toBeGreaterThan(0);
+    expect(body.lead.outbox.held!.length).toBeLessThan(20);
+    const wire = Buffer.from(JSON.stringify(reply.body), 'utf8');
+    expect(wire.byteLength).toBeLessThan(512 * 1024);
+
+    // Client validates and accepts the bounded response cleanly
+    const lead = await readRemoteDispatcherLead(async () => ({ status: 200, body: wire }), 'fp-1');
+    expect(lead.outbox.held?.length).toBe(body.lead.outbox.held!.length);
   });
 
   it('client calls all 5 lead routes and validates inputs', async () => {
