@@ -4,33 +4,47 @@
  * Uses strict request validation, bounded JSON parsing, response shape
  * verification, and surfaces post-commit 409 revocation errors explicitly.
  */
-import type { ManagedAgentSetup, ManagedPersonaCopiesRemoval, ManagedTemplate } from '../../shared/managed-agents-types';
+import type { ManagedAgentSetup, ManagedPersonaCopiesRemoval, ManagedTemplate, ProjectPartReview } from '../../shared/managed-agents-types';
 import { isValidParityId } from '../../shared/remote-agent-parity';
 import { isValidManagedPartId, type RemoteManagedPartSummary } from '../../shared/remote-managed-reads';
 import {
   isRemoteManagedClubhouseFeaturesResponse,
   isRemoteManagedCreatedAgentResponse,
   isRemoteManagedDeletedResponse,
+  isRemoteManagedKeptResponse,
   isRemoteManagedPartSummaryResponse,
   isRemoteManagedPersonaCopiesRemovalResponse,
   isRemoteManagedSettingsAppliedResponse,
   isRemoteManagedSetupResponse,
   isRemoteManagedTemplateResponse,
   isRemoteManagedUnmanagedResponse,
+  isRemoteProjectPartReviewResponse,
+  isRemoteProjectTemplateReviewResponse,
+  isRemoteUpdateProjectTemplateResponse,
   MANAGED_PARTS_CREATE_PATH,
   MANAGED_WRITES_LIMITS,
+  managedAddProjectPartPath,
+  managedAddProjectTemplatePath,
   managedApplySettingsPath,
   managedClubhouseFeaturesPath,
   managedConvertAgentPath,
   managedCreateAgentPath,
+  managedKeepProjectPartPath,
+  managedKeepProjectTemplatePath,
   managedPartDeletePath,
   managedPartForkPath,
   managedPartRestoreRevisionPath,
   managedPartUpdatePath,
   managedRemovePersonaCopiesPath,
+  managedReviewProjectPartPath,
+  managedReviewProjectTemplatePath,
   managedTemplateDeletePath,
   managedTemplateFromAgentPath,
   managedUnmanageAgentPath,
+  managedUpdateProjectPartPath,
+  managedUpdateProjectTemplatePath,
+  type RemoteAddProjectPartInput,
+  type RemoteAddProjectTemplateInput,
   type RemoteApplyManagedSettingsInput,
   type RemoteConvertManagedAgentInput,
   type RemoteCreateManagedAgentInput,
@@ -38,12 +52,20 @@ import {
   type RemoteCreatedManagedAgent,
   type RemoteDeleteManagedPartInput,
   type RemoteForkManagedPartInput,
+  type RemoteKeepProjectPartInput,
+  type RemoteKeepProjectTemplateInput,
+  type RemoteProjectTemplateReview,
   type RemoteRemovePersonaCopiesInput,
   type RemoteRestorePartRevisionInput,
+  type RemoteReviewProjectPartInput,
+  type RemoteReviewProjectTemplateInput,
   type RemoteSetClubhouseFeaturesInput,
   type RemoteTemplateFromAgentInput,
   type RemoteUnmanageAgentInput,
   type RemoteUpdateManagedPartInput,
+  type RemoteUpdateProjectPartInput,
+  type RemoteUpdateProjectTemplateInput,
+  type RemoteUpdateProjectTemplateResponse,
 } from '../../shared/remote-managed-writes';
 import { MANAGED_PARITY_COMMITTED_ERROR } from './annex-managed-writes';
 
@@ -291,4 +313,122 @@ export async function removeRemotePersonaCopies(
   const parsed = parseJson(response.body, 'remove persona copies');
   if (!isRemoteManagedPersonaCopiesRemovalResponse(parsed)) throw new Error('Invalid remove persona copies response');
   return parsed.removal;
+}
+
+export async function reviewRemoteProjectPart(
+  transport: ManagedWritesTransport,
+  fingerprint: string,
+  projectId: string,
+  input: RemoteReviewProjectPartInput,
+): Promise<ProjectPartReview> {
+  assertValidParityId(projectId, 'projectId');
+  const response = await transport(fingerprint, 'POST', managedReviewProjectPartPath(projectId), input, { maxResponseBytes: MAX_RESPONSE });
+  if (response.status !== 200) throwWriteRefusal(response, 'review project part');
+  const parsed = parseJson(response.body, 'review project part');
+  if (!isRemoteProjectPartReviewResponse(parsed)) throw new Error('Invalid review project part response');
+  return parsed.review;
+}
+
+export async function addRemoteProjectPart(
+  transport: ManagedWritesTransport,
+  fingerprint: string,
+  projectId: string,
+  input: RemoteAddProjectPartInput,
+): Promise<RemoteManagedPartSummary> {
+  assertValidParityId(projectId, 'projectId');
+  const response = await transport(fingerprint, 'POST', managedAddProjectPartPath(projectId), input, { maxResponseBytes: MAX_RESPONSE });
+  if (response.status !== 200) throwWriteRefusal(response, 'add project part');
+  const parsed = parseJson(response.body, 'add project part');
+  if (!isRemoteManagedPartSummaryResponse(parsed)) throw new Error('Invalid add project part response');
+  return parsed.part;
+}
+
+export async function updateRemoteProjectPart(
+  transport: ManagedWritesTransport,
+  fingerprint: string,
+  projectId: string,
+  partId: string,
+  input: RemoteUpdateProjectPartInput,
+): Promise<RemoteManagedPartSummary> {
+  assertValidParityId(projectId, 'projectId');
+  assertValidPartId(partId, 'partId');
+  const response = await transport(fingerprint, 'POST', managedUpdateProjectPartPath(projectId, partId), input, { maxResponseBytes: MAX_RESPONSE });
+  if (response.status !== 200) throwWriteRefusal(response, 'update project part');
+  const parsed = parseJson(response.body, 'update project part');
+  if (!isRemoteManagedPartSummaryResponse(parsed)) throw new Error('Invalid update project part response');
+  return parsed.part;
+}
+
+export async function keepRemoteProjectPart(
+  transport: ManagedWritesTransport,
+  fingerprint: string,
+  projectId: string,
+  partId: string,
+  input: RemoteKeepProjectPartInput,
+): Promise<void> {
+  assertValidParityId(projectId, 'projectId');
+  assertValidPartId(partId, 'partId');
+  const response = await transport(fingerprint, 'POST', managedKeepProjectPartPath(projectId, partId), input, { maxResponseBytes: MAX_RESPONSE });
+  if (response.status !== 200) throwWriteRefusal(response, 'keep project part');
+  const parsed = parseJson(response.body, 'keep project part');
+  if (!isRemoteManagedKeptResponse(parsed)) throw new Error('Invalid keep project part response');
+}
+
+export async function reviewRemoteProjectTemplate(
+  transport: ManagedWritesTransport,
+  fingerprint: string,
+  projectId: string,
+  input: RemoteReviewProjectTemplateInput,
+): Promise<RemoteProjectTemplateReview> {
+  assertValidParityId(projectId, 'projectId');
+  const response = await transport(fingerprint, 'POST', managedReviewProjectTemplatePath(projectId), input, { maxResponseBytes: MAX_RESPONSE });
+  if (response.status !== 200) throwWriteRefusal(response, 'review project template');
+  const parsed = parseJson(response.body, 'review project template');
+  if (!isRemoteProjectTemplateReviewResponse(parsed)) throw new Error('Invalid review project template response');
+  return parsed.review;
+}
+
+export async function addRemoteProjectTemplate(
+  transport: ManagedWritesTransport,
+  fingerprint: string,
+  projectId: string,
+  input: RemoteAddProjectTemplateInput,
+): Promise<ManagedTemplate> {
+  assertValidParityId(projectId, 'projectId');
+  const response = await transport(fingerprint, 'POST', managedAddProjectTemplatePath(projectId), input, { maxResponseBytes: MAX_RESPONSE });
+  if (response.status !== 200) throwWriteRefusal(response, 'add project template');
+  const parsed = parseJson(response.body, 'add project template');
+  if (!isRemoteManagedTemplateResponse(parsed)) throw new Error('Invalid add project template response');
+  return parsed.template;
+}
+
+export async function updateRemoteProjectTemplate(
+  transport: ManagedWritesTransport,
+  fingerprint: string,
+  projectId: string,
+  templateId: string,
+  input: RemoteUpdateProjectTemplateInput,
+): Promise<RemoteUpdateProjectTemplateResponse> {
+  assertValidParityId(projectId, 'projectId');
+  assertValidPartId(templateId, 'templateId');
+  const response = await transport(fingerprint, 'POST', managedUpdateProjectTemplatePath(projectId, templateId), input, { maxResponseBytes: MAX_RESPONSE });
+  if (response.status !== 200) throwWriteRefusal(response, 'update project template');
+  const parsed = parseJson(response.body, 'update project template');
+  if (!isRemoteUpdateProjectTemplateResponse(parsed)) throw new Error('Invalid update project template response');
+  return parsed;
+}
+
+export async function keepRemoteProjectTemplate(
+  transport: ManagedWritesTransport,
+  fingerprint: string,
+  projectId: string,
+  templateId: string,
+  input: RemoteKeepProjectTemplateInput,
+): Promise<void> {
+  assertValidParityId(projectId, 'projectId');
+  assertValidPartId(templateId, 'templateId');
+  const response = await transport(fingerprint, 'POST', managedKeepProjectTemplatePath(projectId, templateId), input, { maxResponseBytes: MAX_RESPONSE });
+  if (response.status !== 200) throwWriteRefusal(response, 'keep project template');
+  const parsed = parseJson(response.body, 'keep project template');
+  if (!isRemoteManagedKeptResponse(parsed)) throw new Error('Invalid keep project template response');
 }

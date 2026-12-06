@@ -894,6 +894,86 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_PART, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteReviewProjectPartInput>()],
+    async (event, satelliteId, projectId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestReviewProjectPart(satelliteId, projectId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_PART, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteAddProjectPartInput>()],
+    async (event, satelliteId, projectId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestAddProjectPart(satelliteId, projectId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_PART, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteUpdateProjectPartInput>()],
+    async (event, satelliteId, projectId, partId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestUpdateProjectPart(satelliteId, projectId, partId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_PART, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteKeepProjectPartInput>()],
+    async (event, satelliteId, projectId, partId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestKeepProjectPart(satelliteId, projectId, partId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_TEMPLATE, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteReviewProjectTemplateInput>({
+      validate: (v) => {
+        if (typeof v.approvePermissions !== 'boolean') throw new Error('approvePermissions must be a boolean');
+      },
+    })],
+    async (event, satelliteId, projectId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestReviewProjectTemplate(satelliteId, projectId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_TEMPLATE, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteAddProjectTemplateInput>({
+      validate: (v) => {
+        if (!v.choice || typeof v.choice !== 'object' || typeof (v.choice as { approvePermissions?: unknown }).approvePermissions !== 'boolean') {
+          throw new Error('choice.approvePermissions must be a boolean');
+        }
+      },
+    })],
+    async (event, satelliteId, projectId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestAddProjectTemplate(satelliteId, projectId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_TEMPLATE, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteUpdateProjectTemplateInput>({
+      validate: (v) => {
+        if (!v.choice || typeof v.choice !== 'object' || typeof (v.choice as { approvePermissions?: unknown }).approvePermissions !== 'boolean') {
+          throw new Error('choice.approvePermissions must be a boolean');
+        }
+      },
+    })],
+    async (event, satelliteId, projectId, templateId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestUpdateProjectTemplate(satelliteId, projectId, templateId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_TEMPLATE, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteKeepProjectTemplateInput>()],
+    async (event, satelliteId, projectId, templateId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestKeepProjectTemplate(satelliteId, projectId, templateId, input);
+    },
+  ));
+
   // Proxy IPC: reorder durable agents on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],

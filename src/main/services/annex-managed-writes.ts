@@ -19,7 +19,11 @@ import type {
   ManagedSkillContent,
   ManagedMcpContent,
   ManagedPlainChoice,
+  ManagedTemplate,
   ManagedTemplateSettings,
+  ProjectPartChoice,
+  ProjectPartReview,
+  ProjectTemplateReview,
 } from '../../shared/managed-agents-types';
 import { IPC } from '../../shared/ipc-channels';
 import { isValidParityId } from '../../shared/remote-agent-parity';
@@ -32,22 +36,33 @@ import {
 } from '../../shared/remote-managed-reads';
 import {
   MANAGED_WRITES_LIMITS,
+  type RemoteAddProjectPartInput,
+  type RemoteAddProjectTemplateInput,
   type RemoteConvertManagedAgentInput,
   type RemoteCreatedManagedAgent,
   type RemoteCreateManagedAgentInput,
   type RemoteCreateManagedPartInput,
   type RemoteDeleteManagedPartInput,
   type RemoteForkManagedPartInput,
+  type RemoteKeepProjectPartInput,
+  type RemoteKeepProjectTemplateInput,
+  type RemoteManagedTemplatePushTarget,
+  type RemoteProjectTemplateReview,
   type RemoteRemovePersonaCopiesInput,
   type RemoteRestorePartRevisionInput,
+  type RemoteReviewProjectPartInput,
+  type RemoteReviewProjectTemplateInput,
   type RemoteTemplateFromAgentInput,
   type RemoteUpdateManagedPartInput,
+  type RemoteUpdateProjectPartInput,
+  type RemoteUpdateProjectTemplateInput,
 } from '../../shared/remote-managed-writes';
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { AgentConfigWritePrecondition, ManagedSetupCommitPrecondition } from './agent-config';
 import type { AssetCatalogWritePrecondition } from './asset-catalog/store';
 import type { CreateManagedAgentInput, ManagedAgentCommitHooks, PreparedManagedCreation } from './managed-agents/agents';
+import type { UpdateProjectTemplateCommitPrecondition } from './managed-agents/project-templates';
 import type { ManagedAgentsService, ManagedPartWritePrecondition } from './managed-agents/service';
 import type { SettingsCommitPrecondition } from './settings-store';
 
@@ -113,6 +128,54 @@ export interface AnnexManagedWritesDeps {
     precondition: ManagedSetupCommitPrecondition,
   ) => Promise<void>;
   broadcastManagedChanged: () => Promise<void>;
+  reviewProjectPart: (service: ManagedAgentsService, projectPath: string, key: string) => Promise<ProjectPartReview>;
+  addProjectPart: (
+    service: ManagedAgentsService,
+    projectPath: string,
+    key: string,
+    hash: string,
+    choice: ProjectPartChoice,
+    precondition: ManagedPartWritePrecondition,
+  ) => Promise<ManagedPartSummary>;
+  updateProjectPart: (
+    service: ManagedAgentsService,
+    projectPath: string,
+    partId: string,
+    expectedRevision: number,
+    hash: string,
+    precondition: ManagedPartWritePrecondition,
+  ) => Promise<ManagedPartSummary>;
+  keepProjectPart: (
+    service: ManagedAgentsService,
+    projectPath: string,
+    partId: string,
+    hash: string,
+    precondition: SettingsCommitPrecondition,
+  ) => Promise<void>;
+  reviewProjectTemplate: (service: ManagedAgentsService, projectPath: string, key: string, approvePermissions: boolean) => Promise<ProjectTemplateReview>;
+  addProjectTemplate: (
+    service: ManagedAgentsService,
+    projectPath: string,
+    key: string,
+    hash: string,
+    choice: { name: string; approvePermissions: boolean },
+    precondition: SettingsCommitPrecondition,
+  ) => Promise<ManagedTemplate>;
+  updateProjectTemplate: (
+    service: ManagedAgentsService,
+    projectPath: string,
+    templateId: string,
+    hash: string,
+    choice: { approvePermissions: boolean; targets: Array<{ projectPath: string; agentId: string }> },
+    commitPrecondition: UpdateProjectTemplateCommitPrecondition,
+  ) => Promise<{ failed: Array<{ agentId: string; message: string }> }>;
+  keepProjectTemplate: (
+    service: ManagedAgentsService,
+    projectPath: string,
+    templateId: string,
+    hash: string,
+    precondition: SettingsCommitPrecondition,
+  ) => Promise<void>;
   maxResponseBytes?: number;
   now?: () => number;
 }
@@ -142,6 +205,30 @@ function getDefaultDeps(): AnnexManagedWritesDeps {
     broadcastManagedChanged: async () => {
       (await import('../util/ipc-broadcast')).broadcastToAllWindows(IPC.MANAGED.CHANGED);
     },
+    reviewProjectPart: async (service, projectPath, key) => (
+      (await import('./managed-agents/project-parts')).reviewProjectPart(service, projectPath, key)
+    ),
+    addProjectPart: async (service, projectPath, key, hash, choice, precondition) => (
+      (await import('./managed-agents/project-parts')).addProjectPart(service, projectPath, key, hash, choice, precondition)
+    ),
+    updateProjectPart: async (service, projectPath, partId, expectedRevision, hash, precondition) => (
+      (await import('./managed-agents/project-parts')).updateProjectPart(service, projectPath, partId, expectedRevision, hash, precondition)
+    ),
+    keepProjectPart: async (service, projectPath, partId, hash, precondition) => (
+      (await import('./managed-agents/project-parts')).keepProjectPart(service, projectPath, partId, hash, precondition)
+    ),
+    reviewProjectTemplate: async (service, projectPath, key, approvePermissions) => (
+      (await import('./managed-agents/project-templates')).reviewProjectTemplate(service, projectPath, key, approvePermissions)
+    ),
+    addProjectTemplate: async (service, projectPath, key, hash, choice, precondition) => (
+      (await import('./managed-agents/project-templates')).addProjectTemplate(service, projectPath, key, hash, choice, precondition)
+    ),
+    updateProjectTemplate: async (service, projectPath, templateId, hash, choice, commitPrecondition) => (
+      (await import('./managed-agents/project-templates')).updateProjectTemplate(service, projectPath, templateId, hash, choice, undefined, commitPrecondition)
+    ),
+    keepProjectTemplate: async (service, projectPath, templateId, hash, precondition) => (
+      (await import('./managed-agents/project-templates')).keepProjectTemplate(service, projectPath, templateId, hash, precondition)
+    ),
   };
 }
 
@@ -558,6 +645,95 @@ function parseRemovePersonaCopiesBody(raw: unknown): RemoteRemovePersonaCopiesIn
   };
 }
 
+function isRepoKey(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 160;
+}
+
+function isRepoHash(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128;
+}
+
+function parseReviewProjectPartBody(raw: unknown): RemoteReviewProjectPartInput | null {
+  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['key']) || !isRepoKey(raw.key)) return null;
+  return { key: raw.key };
+}
+
+function parseAddProjectPartBody(raw: unknown): RemoteAddProjectPartInput | null {
+  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['key', 'hash', 'choice'])) return null;
+  if (!isRepoKey(raw.key) || !isRepoHash(raw.hash) || !isPlainRecord(raw.choice)) return null;
+  if (raw.choice.mode === 'copy' && hasOnlyKeys(raw.choice, ['mode', 'name']) && typeof raw.choice.name === 'string' && raw.choice.name.length <= 200) {
+    return { key: raw.key, hash: raw.hash, choice: { mode: 'copy', name: raw.choice.name } };
+  }
+  if (raw.choice.mode === 'reuse' && hasOnlyKeys(raw.choice, ['mode', 'partId']) && isValidManagedPartId(raw.choice.partId)) {
+    return { key: raw.key, hash: raw.hash, choice: { mode: 'reuse', partId: raw.choice.partId } };
+  }
+  return null;
+}
+
+function parseUpdateProjectPartBody(raw: unknown): RemoteUpdateProjectPartInput | null {
+  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['expectedRevision', 'hash'])) return null;
+  if (!Number.isSafeInteger(raw.expectedRevision) || (raw.expectedRevision as number) < 0) return null;
+  if (!isRepoHash(raw.hash)) return null;
+  return { expectedRevision: raw.expectedRevision as number, hash: raw.hash };
+}
+
+function parseKeepHashBody(raw: unknown): RemoteKeepProjectPartInput | RemoteKeepProjectTemplateInput | null {
+  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['hash']) || !isRepoHash(raw.hash)) return null;
+  return { hash: raw.hash };
+}
+
+function parseReviewProjectTemplateBody(raw: unknown): RemoteReviewProjectTemplateInput | null {
+  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['key', 'approvePermissions'])) return null;
+  if (!isRepoKey(raw.key) || typeof raw.approvePermissions !== 'boolean') return null;
+  return { key: raw.key, approvePermissions: raw.approvePermissions };
+}
+
+function parseAddProjectTemplateBody(raw: unknown): RemoteAddProjectTemplateInput | null {
+  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['key', 'hash', 'choice'])) return null;
+  if (!isRepoKey(raw.key) || !isRepoHash(raw.hash) || !isPlainRecord(raw.choice)) return null;
+  if (!hasOnlyKeys(raw.choice, ['name', 'approvePermissions'])) return null;
+  if (typeof raw.choice.name !== 'string' || raw.choice.name.length > 200 || typeof raw.choice.approvePermissions !== 'boolean') return null;
+  return {
+    key: raw.key,
+    hash: raw.hash,
+    choice: { name: raw.choice.name, approvePermissions: raw.choice.approvePermissions },
+  };
+}
+
+function parseUpdateProjectTemplateBody(raw: unknown): RemoteUpdateProjectTemplateInput | null {
+  if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['hash', 'choice'])) return null;
+  if (!isRepoHash(raw.hash) || !isPlainRecord(raw.choice)) return null;
+  if (!hasOnlyKeys(raw.choice, ['approvePermissions', 'targets'])) return null;
+  if (typeof raw.choice.approvePermissions !== 'boolean' || !Array.isArray(raw.choice.targets) || raw.choice.targets.length > 500) return null;
+  const targets: Array<{ projectId: string; agentId: string }> = [];
+  for (const t of raw.choice.targets) {
+    if (!isPlainRecord(t) || !hasOnlyKeys(t, ['projectId', 'agentId'])) return null;
+    if (!isValidParityId(t.projectId) || !isValidParityId(t.agentId)) return null;
+    targets.push({ projectId: t.projectId, agentId: t.agentId });
+  }
+  return { hash: raw.hash, choice: { approvePermissions: raw.choice.approvePermissions, targets } };
+}
+
+function mapTemplateReviewForRemote(review: ProjectTemplateReview, projects: Project[]): RemoteProjectTemplateReview {
+  if (!review.push) {
+    const { push: _omit, ...rest } = review;
+    return rest;
+  }
+  const byPath = new Map<string, Project>();
+  for (const p of projects) byPath.set(normalizePath(p.path), p);
+  const targets: RemoteManagedTemplatePushTarget[] = [];
+  for (const t of review.push.targets) {
+    const project = byPath.get(normalizePath(t.projectPath));
+    if (!project) continue;
+    const { projectPath: _omitPath, ...rest } = t;
+    targets.push({ ...rest, projectId: project.id });
+  }
+  return {
+    ...review,
+    push: { changes: review.push.changes, targets },
+  };
+}
+
 export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWritesDeps> = {}) {
   const deps: AnnexManagedWritesDeps = { ...getDefaultDeps(), ...overrides };
   const maxBytes = deps.maxResponseBytes ?? MANAGED_WRITES_LIMITS.maxResponseBytes;
@@ -923,6 +1099,176 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
     }
   }
 
+  async function reviewProjectPart(projectIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
+    if (!authorized()) return revoked();
+    const parsed = parseReviewProjectPartBody(body);
+    if (!parsed) return refuse(400, 'invalid_body');
+    const found = await findProject(projectIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project) return found.error!;
+    try {
+      const service = await deps.getService();
+      const review = await deps.reviewProjectPart(service, found.project.path, parsed.key);
+      if (!authorized()) return revoked();
+      return cappedOk({ review });
+    } catch (err) {
+      if (!authorized()) return revoked();
+      return mapManagedWriteError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function addProjectPart(projectIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
+    if (!authorized()) return revoked();
+    const parsed = parseAddProjectPartBody(body);
+    if (!parsed) return refuse(400, 'invalid_body');
+    const found = await findProject(projectIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project) return found.error!;
+    const tracker = createCommitTracker(authorized);
+    try {
+      const [service, projects] = await Promise.all([deps.getService(), deps.listProjects()]);
+      const created = await deps.addProjectPart(service, found.project.path, parsed.key, parsed.hash, parsed.choice, tracker.partPrecondition());
+      if (!authorized()) return committedRevoked();
+      return cappedOk({ part: mapPartSummaryForRemote(created, projects) });
+    } catch (err) {
+      return handleWriteCatch(err, tracker, authorized);
+    }
+  }
+
+  async function updateProjectPart(projectIdRaw: string, partIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
+    if (!authorized()) return revoked();
+    const partId = decodeSegment(partIdRaw);
+    if (!partId || !isValidManagedPartId(partId)) return refuse(400, 'invalid_id');
+    const parsed = parseUpdateProjectPartBody(body);
+    if (!parsed) return refuse(400, 'invalid_body');
+    const found = await findProject(projectIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project) return found.error!;
+    const tracker = createCommitTracker(authorized);
+    try {
+      const [service, projects] = await Promise.all([deps.getService(), deps.listProjects()]);
+      const updated = await deps.updateProjectPart(service, found.project.path, partId, parsed.expectedRevision, parsed.hash, tracker.partPrecondition());
+      if (!authorized()) return committedRevoked();
+      return cappedOk({ part: mapPartSummaryForRemote(updated, projects) });
+    } catch (err) {
+      return handleWriteCatch(err, tracker, authorized);
+    }
+  }
+
+  async function keepProjectPart(projectIdRaw: string, partIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
+    if (!authorized()) return revoked();
+    const partId = decodeSegment(partIdRaw);
+    if (!partId || !isValidManagedPartId(partId)) return refuse(400, 'invalid_id');
+    const parsed = parseKeepHashBody(body);
+    if (!parsed) return refuse(400, 'invalid_body');
+    const found = await findProject(projectIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project) return found.error!;
+    const tracker = createCommitTracker(authorized);
+    try {
+      const service = await deps.getService();
+      await deps.keepProjectPart(service, found.project.path, partId, parsed.hash, tracker.metadata);
+      if (!authorized()) return committedRevoked();
+      return cappedOk({ kept: true });
+    } catch (err) {
+      return handleWriteCatch(err, tracker, authorized);
+    }
+  }
+
+  async function reviewProjectTemplate(projectIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
+    if (!authorized()) return revoked();
+    const parsed = parseReviewProjectTemplateBody(body);
+    if (!parsed) return refuse(400, 'invalid_body');
+    const found = await findProject(projectIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project) return found.error!;
+    try {
+      const [service, projects] = await Promise.all([deps.getService(), deps.listProjects()]);
+      const review = await deps.reviewProjectTemplate(service, found.project.path, parsed.key, parsed.approvePermissions);
+      if (!authorized()) return revoked();
+      return cappedOk({ review: mapTemplateReviewForRemote(review, projects) });
+    } catch (err) {
+      if (!authorized()) return revoked();
+      return mapManagedWriteError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function addProjectTemplate(projectIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
+    if (!authorized()) return revoked();
+    const parsed = parseAddProjectTemplateBody(body);
+    if (!parsed) return refuse(400, 'invalid_body');
+    const found = await findProject(projectIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project) return found.error!;
+    const tracker = createCommitTracker(authorized);
+    try {
+      const service = await deps.getService();
+      const template = await deps.addProjectTemplate(service, found.project.path, parsed.key, parsed.hash, parsed.choice, tracker.metadata);
+      if (!authorized()) return committedRevoked();
+      return cappedOk({ template });
+    } catch (err) {
+      return handleWriteCatch(err, tracker, authorized);
+    }
+  }
+
+  async function updateProjectTemplate(projectIdRaw: string, templateIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
+    if (!authorized()) return revoked();
+    const templateId = decodeSegment(templateIdRaw);
+    if (!templateId || !isValidManagedPartId(templateId)) return refuse(400, 'invalid_id');
+    const parsed = parseUpdateProjectTemplateBody(body);
+    if (!parsed) return refuse(400, 'invalid_body');
+    const found = await findProject(projectIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project) return found.error!;
+    const projects = await deps.listProjects();
+    if (!authorized()) return revoked();
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    const resolvedTargets: Array<{ projectPath: string; agentId: string }> = [];
+    for (const t of parsed.choice.targets) {
+      const targetProj = byId.get(t.projectId);
+      if (!targetProj) return refuse(404, 'project_not_found');
+      resolvedTargets.push({ projectPath: targetProj.path, agentId: t.agentId });
+    }
+    const tracker = createCommitTracker(authorized);
+    try {
+      const service = await deps.getService();
+      const outcome = await deps.updateProjectTemplate(
+        service,
+        found.project.path,
+        templateId,
+        parsed.hash,
+        { approvePermissions: parsed.choice.approvePermissions, targets: resolvedTargets },
+        { setupPrecondition: tracker.setupPrecondition, templatePrecondition: tracker.metadata },
+      );
+      if (!authorized()) return committedRevoked();
+      return cappedOk({
+        failed: outcome.failed.map((f) => ({ agentId: f.agentId, message: sanitizeManagedErrorMessage(f.message) })),
+      });
+    } catch (err) {
+      return handleWriteCatch(err, tracker, authorized);
+    }
+  }
+
+  async function keepProjectTemplate(projectIdRaw: string, templateIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
+    if (!authorized()) return revoked();
+    const templateId = decodeSegment(templateIdRaw);
+    if (!templateId || !isValidManagedPartId(templateId)) return refuse(400, 'invalid_id');
+    const parsed = parseKeepHashBody(body);
+    if (!parsed) return refuse(400, 'invalid_body');
+    const found = await findProject(projectIdRaw);
+    if (!authorized()) return revoked();
+    if (found.error || !found.project) return found.error!;
+    const tracker = createCommitTracker(authorized);
+    try {
+      const service = await deps.getService();
+      await deps.keepProjectTemplate(service, found.project.path, templateId, parsed.hash, tracker.metadata);
+      if (!authorized()) return committedRevoked();
+      return cappedOk({ kept: true });
+    } catch (err) {
+      return handleWriteCatch(err, tracker, authorized);
+    }
+  }
+
   return {
     createPart,
     updatePart,
@@ -937,6 +1283,14 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
     applySettings,
     setClubhouseFeatures,
     removePersonaCopies,
+    reviewProjectPart,
+    addProjectPart,
+    updateProjectPart,
+    keepProjectPart,
+    reviewProjectTemplate,
+    addProjectTemplate,
+    updateProjectTemplate,
+    keepProjectTemplate,
   };
 }
 

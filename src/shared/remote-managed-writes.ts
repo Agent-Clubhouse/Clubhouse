@@ -8,7 +8,12 @@ import type {
   ManagedPersonaCopiesRemoval,
   ManagedPlainChoice,
   ManagedTemplate,
+  ManagedTemplateChange,
+  ManagedTemplatePushTarget,
   ManagedTemplateSettings,
+  ProjectPartChoice,
+  ProjectPartReview,
+  ProjectTemplateReview,
 } from './managed-agents-types';
 import {
   isManagedPartKind,
@@ -75,6 +80,38 @@ export function managedClubhouseFeaturesPath(projectId: string, agentId: string)
 
 export function managedRemovePersonaCopiesPath(projectId: string, agentId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/persona-copies/remove`;
+}
+
+export function managedReviewProjectPartPath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/parts/review`;
+}
+
+export function managedAddProjectPartPath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/parts/add`;
+}
+
+export function managedUpdateProjectPartPath(projectId: string, partId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/parts/${encodeURIComponent(partId)}/update`;
+}
+
+export function managedKeepProjectPartPath(projectId: string, partId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/parts/${encodeURIComponent(partId)}/keep`;
+}
+
+export function managedReviewProjectTemplatePath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/templates/review`;
+}
+
+export function managedAddProjectTemplatePath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/templates/add`;
+}
+
+export function managedUpdateProjectTemplatePath(projectId: string, templateId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/templates/${encodeURIComponent(templateId)}/update`;
+}
+
+export function managedKeepProjectTemplatePath(projectId: string, templateId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/templates/${encodeURIComponent(templateId)}/keep`;
 }
 
 export interface RemoteCreateManagedPartInput {
@@ -184,6 +221,72 @@ export interface RemoteManagedPersonaCopiesRemovalResponse {
   removal: ManagedPersonaCopiesRemoval;
 }
 
+export interface RemoteReviewProjectPartInput {
+  key: string;
+}
+
+export interface RemoteAddProjectPartInput {
+  key: string;
+  hash: string;
+  choice: ProjectPartChoice;
+}
+
+export interface RemoteUpdateProjectPartInput {
+  expectedRevision: number;
+  hash: string;
+}
+
+export interface RemoteKeepProjectPartInput {
+  hash: string;
+}
+
+export interface RemoteReviewProjectTemplateInput {
+  key: string;
+  approvePermissions: boolean;
+}
+
+export interface RemoteAddProjectTemplateInput {
+  key: string;
+  hash: string;
+  choice: { name: string; approvePermissions: boolean };
+}
+
+export interface RemoteUpdateProjectTemplateInput {
+  hash: string;
+  choice: {
+    approvePermissions: boolean;
+    targets: Array<{ projectId: string; agentId: string }>;
+  };
+}
+
+export interface RemoteKeepProjectTemplateInput {
+  hash: string;
+}
+
+export interface RemoteManagedTemplatePushTarget extends Omit<ManagedTemplatePushTarget, 'projectPath'> {
+  projectId: string;
+}
+
+export interface RemoteProjectTemplateReview extends Omit<ProjectTemplateReview, 'push'> {
+  push?: { changes: ManagedTemplateChange[]; targets: RemoteManagedTemplatePushTarget[] };
+}
+
+export interface RemoteProjectPartReviewResponse {
+  review: ProjectPartReview;
+}
+
+export interface RemoteProjectTemplateReviewResponse {
+  review: RemoteProjectTemplateReview;
+}
+
+export interface RemoteManagedKeptResponse {
+  kept: true;
+}
+
+export interface RemoteUpdateProjectTemplateResponse {
+  failed: Array<{ agentId: string; message: string }>;
+}
+
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -286,4 +389,41 @@ export function isRemoteManagedPersonaCopiesRemovalResponse(value: unknown): val
     && Number.isSafeInteger(r.revision) && (r.revision as number) >= 1
     && Number.isSafeInteger(r.removed) && (r.removed as number) >= 1
     && Number.isSafeInteger(r.bytesSaved) && (r.bytesSaved as number) >= 0;
+}
+
+export function isRemoteProjectPartReviewResponse(value: unknown): value is RemoteProjectPartReviewResponse {
+  if (!isPlainRecord(value) || Object.keys(value).length !== 1 || !isPlainRecord(value.review)) return false;
+  const r = value.review;
+  return isPlainRecord(r.item)
+    && typeof r.item.key === 'string'
+    && isManagedPartKind(r.item.kind)
+    && typeof r.projectName === 'string'
+    && isPlainRecord(r.content)
+    && Array.isArray(r.droppedEnvValues)
+    && Array.isArray(r.dependencies)
+    && Array.isArray(r.matches)
+    && typeof r.suggestedName === 'string';
+}
+
+export function isRemoteProjectTemplateReviewResponse(value: unknown): value is RemoteProjectTemplateReviewResponse {
+  if (!isPlainRecord(value) || Object.keys(value).length !== 1 || !isPlainRecord(value.review)) return false;
+  const r = value.review;
+  if (!isPlainRecord(r.item) || typeof r.item.key !== 'string' || typeof r.projectName !== 'string') return false;
+  if (typeof r.description !== 'string' || !Array.isArray(r.refs) || !Array.isArray(r.settings) || !Array.isArray(r.permissions) || !Array.isArray(r.notes) || typeof r.suggestedName !== 'string') return false;
+  if (r.push !== undefined) {
+    if (!isPlainRecord(r.push) || !Array.isArray(r.push.changes) || !Array.isArray(r.push.targets)) return false;
+    for (const t of r.push.targets) {
+      if (!isPlainRecord(t) || 'projectPath' in t || typeof t.projectId !== 'string' || typeof t.agentId !== 'string' || typeof t.agentName !== 'string' || typeof t.running !== 'boolean') return false;
+    }
+  }
+  return true;
+}
+
+export function isRemoteManagedKeptResponse(value: unknown): value is RemoteManagedKeptResponse {
+  return isPlainRecord(value) && Object.keys(value).length === 1 && value.kept === true;
+}
+
+export function isRemoteUpdateProjectTemplateResponse(value: unknown): value is RemoteUpdateProjectTemplateResponse {
+  if (!isPlainRecord(value) || Object.keys(value).length !== 1 || !Array.isArray(value.failed)) return false;
+  return value.failed.every((f) => isPlainRecord(f) && typeof f.agentId === 'string' && typeof f.message === 'string');
 }
