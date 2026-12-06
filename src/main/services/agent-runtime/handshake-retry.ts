@@ -109,7 +109,13 @@ async function context(requestedProjectPath: string, agentId: string) {
   return { driver, binary, env, prefix, key, fingerprint, valid };
 }
 
-export async function retryAgentHandshake(projectPath: string, agentId: string): Promise<ChatHandshakeRetryResult> {
+export interface HandshakeRetryFence {
+  beforeDispatch?: () => void;
+  beforeCommit?: () => void;
+  onCommitted?: () => void;
+}
+
+export async function retryAgentHandshake(projectPath: string, agentId: string, fence?: HandshakeRetryFence): Promise<ChatHandshakeRetryResult> {
   let selected: Awaited<ReturnType<typeof context>>;
   try { selected = await context(projectPath, agentId); } catch (err) {
     return { status: 'cannot_probe', message: err instanceof RetryContextError ? err.message : 'Could not resolve the selected CLI. Check its installation and launch settings.' };
@@ -121,6 +127,7 @@ export async function retryAgentHandshake(projectPath: string, agentId: string):
   const stale = (): ChatHandshakeRetryResult => ({ status: 'stale', message: 'The agent or launch settings changed. This result does not apply; check again.' });
   // Check after all asynchronous launch resolution, immediately before dispatch.
   if (!await stillCurrent() || !selected.valid()) return stale();
+  fence?.beforeDispatch?.();
   const result = await probeDriver(selected.driver, selected.binary, selected.env, selected.prefix, { fresh: true, cacheSuccess: false });
   if (!await stillCurrent() || !selected.valid()) return stale();
   const base = { driver: selected.driver.id, cliVersion: result.cliVersion && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(result.cliVersion) && result.cliVersion.length <= 80 ? result.cliVersion : undefined, contextId: selected.fingerprint };
@@ -128,6 +135,8 @@ export async function retryAgentHandshake(projectPath: string, agentId: string):
   if (result.needsLogin) return { ...base, status: 'login_required', message: 'The CLI needs a login. Sign in using its own flow, then check again.' };
   const policy = evaluateCliVersion(selected.driver.id, selected.driver.provider, result.cliVersion);
   if (policy.status === 'known_bad' || policy.status === 'below_min') return { ...base, status: 'policy_blocked', message: policy.message || 'This CLI version is blocked for chat.' };
+  fence?.beforeCommit?.();
   recordDriverSuccess(selected.key);
+  fence?.onCommitted?.();
   return { ...base, status: 'passed', message: 'Handshake passed for this check. No session or model request was made. Start the agent separately; login, tools and model access are not verified.' };
 }

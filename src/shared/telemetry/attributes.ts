@@ -1075,6 +1075,8 @@ export const ATTR = {
     'GET /api/v1/mobile/agents/:id/link',
     'GET /api/v1/mobile/agents/:id/stat',
     'GET /api/v1/mobile/agents/:id/run-transcript',
+    'POST /api/v1/mobile/agents/:id/import-local-image',
+    'POST /api/v1/mobile/agents/:id/retry-handshake',
     'GET /api/v1/operations/capabilities',
     'GET /api/v1/operations/receipt',
     'GET /api/v1/mobile/capabilities',

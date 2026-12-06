@@ -149,6 +149,11 @@ vi.mock('./agent-runtime/chat-files', async (importOriginal) => ({
   ...await importOriginal<typeof import('./agent-runtime/chat-files')>(),
   agentFolders: vi.fn(async () => ['/test/project/.clubhouse/agents/a', '/test/project']),
 }));
+import { retryAgentHandshake } from './agent-runtime/handshake-retry';
+vi.mock('./agent-runtime/handshake-retry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./agent-runtime/handshake-retry')>();
+  return { ...actual, retryAgentHandshake: vi.fn(actual.retryAgentHandshake) };
+});
 import { getSettings as getExperimentalSettings } from './experimental-settings';
 vi.mock('./mobile-helper-requests', () => ({
   buildMobileHelperRequests: vi.fn(() => []),
@@ -17345,6 +17350,136 @@ describe('annex-server', () => {
         takeBackSpy.mockRestore();
         followAgainSpy.mockRestore();
         queueSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('remote chat local image import and handshake retry routes (#4668)', () => {
+    const TINY_PNG = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489'
+      + '0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    );
+
+    it('enforces mTLS, controlsThisMachine, withSettingsSurface, strict keys/caps, commit-time revocation and log privacy', async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-chat-4668-'));
+      const outside = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-chat-outside-'));
+      const origGetPath = app.getPath.bind(app);
+      const userDataSpy = vi.spyOn(app, 'getPath').mockImplementation((name) => (name === 'userData' ? path.join(root, 'userData') : origGetPath(name)));
+      const agentId = 'durable_chat_4668';
+      const projectDir = path.join(root, 'project');
+      await fs.promises.mkdir(projectDir, { recursive: true });
+      const { agentMediaDir } = await import('./agent-runtime/chat-transcript');
+      await fs.promises.mkdir(path.dirname(agentMediaDir(agentId)), { recursive: true });
+      const outsidePng = path.join(outside, 'PRIVATE_CHAT_IMAGE.png');
+      await fs.promises.writeFile(outsidePng, TINY_PNG);
+
+      try {
+        vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-chat', name: 'ChatProj', path: projectDir }] as never);
+        vi.mocked(agentConfigModule.listDurable).mockReturnValue([
+          { id: agentId, name: 'Chat Agent', color: 'blue', createdAt: '2026-01-01T00:00:00Z' },
+        ] as never);
+        vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue({
+          id: agentId, name: 'Chat Agent', color: 'blue', createdAt: '2026-01-01T00:00:00Z',
+        } as never);
+        vi.mocked(getExperimentalSettings).mockReturnValue({});
+
+        const { port } = await startAndPair();
+        const importPath = `/api/v1/mobile/agents/${agentId}/import-local-image`;
+        const retryPath = `/api/v1/mobile/agents/${agentId}/retry-handshake`;
+
+        // 1. Unpaired refused (mobile mTLS routes return 403)
+        asUnpaired();
+        expect((await request(port, 'POST', importPath, { src: outsidePng })).status).toBe(403);
+        asUnpaired();
+        expect((await request(port, 'POST', retryPath, {})).status).toBe(403);
+
+        // 2. Satellite-only & networkPending peers refused with 403 peer_role_not_allowed
+        for (const badPeer of [
+          { ...TEST_CONTROLLER, role: 'satellite' },
+          { ...TEST_CONTROLLER, role: 'controller', networkPending: true },
+        ]) {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(badPeer as never);
+          const r1 = await request(port, 'POST', importPath, { src: outsidePng });
+          const r2 = await request(port, 'POST', retryPath, {});
+          expect(r1.status).toBe(403);
+          expect(JSON.parse(r1.body)).toMatchObject({ error: 'peer_role_not_allowed' });
+          expect(r2.status).toBe(403);
+          expect(JSON.parse(r2.body)).toMatchObject({ error: 'peer_role_not_allowed' });
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 3. Query params, bad agent id, extra body keys, oversized bodies refused
+        expect((await request(port, 'POST', `${importPath}?extra=1`, { src: outsidePng })).status).toBe(400);
+        expect((await request(port, 'POST', `${retryPath}?extra=1`, {})).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/mobile/agents/..%2Fetc/import-local-image', { src: outsidePng })).status).toBe(400);
+        expect((await request(port, 'POST', importPath, { src: outsidePng, principal: 'spoof' })).status).toBe(400);
+        expect((await request(port, 'POST', retryPath, { projectPath: '/etc' })).status).toBe(400);
+        expect((await request(port, 'POST', importPath, { src: 'x'.repeat(9000) })).status).toBe(413);
+        expect((await request(port, 'POST', retryPath, { pad: 'x'.repeat(2000) })).status).toBe(413);
+
+        // 4. 6x JSON-escaped 1024-char src (6,154 UTF-8 bytes) fits within the 8 KiB body cap (not 413)
+        const escapedPayload = { src: '\u0001'.repeat(1024) };
+        expect(Buffer.byteLength(JSON.stringify(escapedPayload), 'utf8')).toBeGreaterThan(6000);
+        const escapedRes = await request(port, 'POST', importPath, escapedPayload);
+        expect(escapedRes.status).toBe(200);
+        expect(JSON.parse(escapedRes.body)).toEqual({ version: 1, ok: false, reason: 'missing' });
+
+        // 5. Successful import outside project root (no root confinement) and no path/bytes in appLog
+        vi.mocked(appLog).mockClear();
+        const okImport = await request(port, 'POST', importPath, { src: outsidePng });
+        expect(okImport.status).toBe(200);
+        const importedBody = JSON.parse(okImport.body) as { version: number; ok: boolean; mediaRef: string; mimeType: string; width: number; height: number };
+        expect(importedBody).toMatchObject({ version: 1, ok: true, mimeType: 'image/png', width: 1, height: 1 });
+        expect(importedBody.mediaRef).toMatch(/^[a-f0-9]{64}\.png$/);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE_CHAT_IMAGE');
+
+        // 6. Retry handshake sets withSettingsSurface origin, ignores remote paths, and handles mid-await + post-commit revocation
+        let observedOrigin: unknown;
+        vi.mocked(retryAgentHandshake).mockImplementationOnce(async (resolvedProjectPath, resolvedAgentId, fence) => {
+          observedOrigin = currentSettingsOrigin();
+          expect(resolvedProjectPath).toBe(projectDir);
+          expect(resolvedAgentId).toBe(agentId);
+          fence?.beforeDispatch?.();
+          fence?.beforeCommit?.();
+          fence?.onCommitted?.();
+          return { status: 'passed', driver: 'codex_app_server', cliVersion: '0.166.0', contextId: 'deadbeef', message: 'Handshake passed.' };
+        });
+        const okRetry = await request(port, 'POST', retryPath, {});
+        expect(okRetry.status).toBe(200);
+        expect(JSON.parse(okRetry.body)).toEqual({
+          version: 1, status: 'passed', driver: 'codex_app_server', cliVersion: '0.166.0', contextId: 'deadbeef', message: 'Handshake passed.',
+        });
+        expect(observedOrigin).toEqual({ surface: 'annex_desktop', actorId: TEST_CONTROLLER.fingerprint });
+
+        // Mid-probe revocation (before commit) -> 403
+        vi.mocked(retryAgentHandshake).mockImplementationOnce(async (_p, _a, fence) => {
+          fence?.beforeDispatch?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+          fence?.beforeCommit?.();
+          return { status: 'passed', message: 'should not reach' };
+        });
+        const midRevoked = await request(port, 'POST', retryPath, {});
+        expect(midRevoked.status).toBe(403);
+        expect(JSON.parse(midRevoked.body)).toEqual({ error: 'authorization_revoked' });
+
+        // Post-commit revocation -> 409 committed
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        vi.mocked(retryAgentHandshake).mockImplementationOnce(async (_p, _a, fence) => {
+          fence?.beforeDispatch?.();
+          fence?.beforeCommit?.();
+          fence?.onCommitted?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+          return { status: 'passed', driver: 'codex_app_server', message: 'Handshake passed.' };
+        });
+        const postRevoked = await request(port, 'POST', retryPath, {});
+        expect(postRevoked.status).toBe(409);
+        expect(JSON.parse(postRevoked.body)).toEqual({ error: 'authorization_revoked', committed: true });
+      } finally {
+        userDataSpy.mockRestore();
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        await fs.promises.rm(root, { recursive: true, force: true });
+        await fs.promises.rm(outside, { recursive: true, force: true });
       }
     });
   });

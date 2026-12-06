@@ -1,5 +1,6 @@
 import { providerSessionHistory } from '../../shared/providers/descriptors';
 import { readMobileChatStat } from './annex-chat-stat';
+import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, type ChatParityReply } from './annex-chat-parity';
 import { ChatFileAccessError, MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { ManagedPayloadStaging } from './managed-payload-staging';
 import { createAnnexManagedMcps } from './annex-managed-mcps-host';
@@ -8380,6 +8381,95 @@ const handleMobileStatRoute = mobileRichContentRoute(readMobileChatStat, 'stat')
 const handleMobileContentRoute = mobileRichContentRoute(readMobileChatContent, 'content');
 const handleMobileLinkRoute = mobileRichContentRoute(readMobileChatLink, 'link');
 
+let annexChatParityHost: ReturnType<typeof createDefaultAnnexChatParityHost> | null = null;
+function getAnnexChatParity() {
+  return (annexChatParityHost ??= createDefaultAnnexChatParityHost({
+    findAgent: async (agentId) => {
+      const info = await findMobileAgent(agentId);
+      if (!info || isDisposedAgent(info.config)) return null;
+      return { projectPath: info.project.path };
+    },
+    isTrackedQuickAgent: (agentId) => trackedQuickAgents.has(agentId),
+  }));
+}
+
+/**
+ * Paired-controller chat parity writes (#4668): pinned mTLS, `controlsThisMachine`,
+ * `withSettingsSurface`, strict query/body/UTF-8 size caps, and authorization
+ * rechecked at commit (returning `409 committed` if revoked after commit).
+ */
+function chatParityWriteRoute(
+  maxBodyBytes: number,
+  run: (rawAgentId: string, rawBody: Buffer, authorized: () => boolean) => Promise<ChatParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration
+        && mobileCommands.epoch === epoch && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('chat_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    const query = new URL(ctx.url, 'http://localhost').searchParams;
+    if ([...query.keys()].length > 0) {
+      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_query' });
+      return;
+    }
+    let rawBody: Buffer;
+    try {
+      rawBody = await readCappedBody(ctx.req, maxBodyBytes);
+    } catch (error) {
+      // telemetry-exempt: never log raw request bytes or paths.
+      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
+      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(match[1], rawBody, authorized),
+      );
+      if (reply.status === 409 && reply.body.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch {
+      // telemetry-exempt: never log file paths, image bytes or CLI environment.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex chat parity write failed', { meta: { errorCode } });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleMobileImportLocalImageRoute = chatParityWriteRoute(
+  ANNEX_CHAT_PARITY_LIMITS.importLocalImageMaxBodyBytes,
+  (rawAgentId, rawBody, authorized) => getAnnexChatParity().importLocalImage(rawAgentId, rawBody, authorized),
+  'import_local_image_failed',
+);
+const handleMobileRetryHandshakeRoute = chatParityWriteRoute(
+  ANNEX_CHAT_PARITY_LIMITS.retryHandshakeMaxBodyBytes,
+  (rawAgentId, rawBody, authorized) => getAnnexChatParity().retryHandshake(rawAgentId, rawBody, authorized),
+  'retry_handshake_failed',
+);
+
 function receivedArtifactPreviewsEnabled(): boolean {
   const settings = annexSettings.getSettings();
   return isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG) && settings.enableServer && annexSettings.networkEnabled(settings) && settings.acceptHandoffs !== false;
@@ -9523,6 +9613,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/artifacts(\?.*)?$/, handler: handleMobileArtifactInboxRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/artifacts\/([^/?]+)\/content(\?.*)?$/, handler: handleMobileArtifactContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/import-local-image(\?.*)?$/, handler: handleMobileImportLocalImageRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/retry-handshake(\?.*)?$/, handler: handleMobileRetryHandshakeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/operations\/capabilities$/, handler: handleOperationCapabilitiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/operations\/receipt(?:\?.*)?$/, handler: handleOperationReceiptRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/capabilities$/, handler: handleMobileCapabilitiesRoute },

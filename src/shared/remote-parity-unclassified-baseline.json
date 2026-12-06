@@ -3,8 +3,6 @@
   "unclassified": [
     "agent:get-summary-instruction",
     "agent:read-cli-config-scopes",
-    "chat:import-local-image",
-    "chat:retry-handshake",
     "chat:stage-attachment",
     "feedback:clear-held",
     "feedback:connect",
