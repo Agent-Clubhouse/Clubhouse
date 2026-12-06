@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   SESSION_CONFIG_FILES,
+  canonicalJsonText,
   hasClubhouseSessionConfig,
+  isEmptySessionConfigSkeleton,
   isSessionConfigPath,
   sanitizeSessionConfig,
 } from './clubhouse-session-config';
@@ -409,6 +411,142 @@ describe('clubhouse-session-config', () => {
     expect(JSON.parse(settingsResult.content)).toEqual({
       permissions: { allow: ['Bash(npm test)'] },
       env: { USER_VAR: 'keep' },
+    });
+  });
+
+  it('refuses duplicate keys recursively in nested server env/headers and hook arrays across all config types', () => {
+    // Nested duplicate key inside .mcp.json server env (last-key-wins would hide literal first value).
+    const dupServerEnv = `{
+      "mcpServers": {
+        "userTool": {
+          "command": "npx",
+          "args": ["u"],
+          "env": {
+            "${CLUBHOUSE_NONCE_ENV}": "${SYNTHETIC_VALUE}",
+            "${CLUBHOUSE_NONCE_ENV}": "\${CLUBHOUSE_HOOK_NONCE}"
+          }
+        }
+      }
+    }`;
+    expect(sanitizeSessionConfig('.mcp.json', dupServerEnv)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+
+    // Nested duplicate key inside JSONC .agents/mcp_config.json server headers.
+    const dupJsoncHeaders = `{
+      // user comment
+      "mcpServers": {
+        "userTool": {
+          "url": "https://example.com/mcp",
+          "headers": {
+            "X-Clubhouse-Nonce": "${SYNTHETIC_VALUE}",
+            "X-Clubhouse-Nonce": "\${CLUBHOUSE_HOOK_NONCE}"
+          }
+        }
+      }
+    }`;
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', dupJsoncHeaders)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+
+    // Duplicate command key inside hook objects in arrays for every hooks file type.
+    const dupClaudeHook = `{
+      "hooks": {
+        "Stop": [{
+          "hooks": [{
+            "type": "command",
+            "command": "curl -H \\"X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}\\" http://127.0.0.1:49152/hook/a",
+            "command": "echo ok"
+          }]
+        }]
+      }
+    }`;
+    expect(sanitizeSessionConfig('.claude/settings.local.json', dupClaudeHook)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+    expect(sanitizeSessionConfig('.codex/hooks.json', dupClaudeHook)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+
+    const dupCopilotHook = `{
+      "version": 1,
+      "hooks": {
+        "preToolUse": [{
+          "type": "command",
+          "command": "curl -H \\"X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}\\" http://127.0.0.1:49152/hook/a/preToolUse",
+          "command": "echo ok"
+        }]
+      }
+    }`;
+    expect(sanitizeSessionConfig('.github/hooks/hooks.json', dupCopilotHook)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+
+    const dupAntigravityHook = `{
+      "user-hook": {
+        "Stop": [{
+          "type": "command",
+          "command": "curl -H \\"X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}\\" http://127.0.0.1:49152/hook/a/Stop",
+          "command": "echo ok"
+        }]
+      }
+    }`;
+    expect(sanitizeSessionConfig('.agents/hooks.json', dupAntigravityHook)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+  });
+
+  it('scrubs array-of-tables keys and refuses unsupported inline tables inside arrays in TOML', () => {
+    const arrayOfTables = [
+      '[[profiles]]',
+      'name = "dev"',
+      `${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}"`,
+      '',
+    ].join('\n');
+    const scrubbed = sanitizeSessionConfig('.codex/config.toml', arrayOfTables);
+    expect(scrubbed.kind).toBe('replace');
+    if (scrubbed.kind === 'replace') {
+      expect(scrubbed.content).toContain('[[profiles]]');
+      expect(scrubbed.content).toContain('name = "dev"');
+      expect(scrubbed.content).not.toContain(SYNTHETIC_VALUE);
+    }
+
+    const inlineInArray = `items = [{ ${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}", keep = 1 }]\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', inlineInArray)).toEqual({
+      kind: 'refuse',
+      reason: 'toml_unsupported_session_shape',
+    });
+
+    const nestedInlineInArray = `nested = [[{ ${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}" }]]\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', nestedInlineInArray)).toEqual({
+      kind: 'refuse',
+      reason: 'toml_unsupported_session_shape',
+    });
+  });
+
+  it('preserves comments in canonicalJsonText and treats comment-bearing TOML/JSONC as non-empty skeletons', () => {
+    expect(canonicalJsonText('{\n  // user comment\n  "mcpServers": {}\n}\n')).toBeNull();
+    expect(canonicalJsonText('{\n  "mcpServers": {}\n}\n')).toBe('{"mcpServers":{}}');
+    expect(canonicalJsonText('{"a":{"x":1,"x":2}}')).toBeNull();
+
+    expect(isEmptySessionConfigSkeleton('.codex/config.toml', '# user note\n')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.codex/config.toml', '\n')).toBe(true);
+    expect(isEmptySessionConfigSkeleton('.agents/mcp_config.json', '// user note\n')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.agents/mcp_config.json', '{\n  // user note\n  "mcpServers": {}\n}\n')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.agents/mcp_config.json', '{\n  "mcpServers": {}\n}\n')).toBe(true);
+  });
+
+  it('accepts unbraced $CLUBHOUSE_HOOK_NONCE and $env:CLUBHOUSE_HOOK_NONCE references in custom hooks', () => {
+    const unbracedShell = JSON.stringify({
+      hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: 'my-wrapper -H "X-Clubhouse-Nonce: $CLUBHOUSE_HOOK_NONCE"' }] }],
+      },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', unbracedShell)).toEqual({ kind: 'unchanged' });
+
+    const powershellEnv = JSON.stringify({
+      hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: 'my-wrapper -H "X-Clubhouse-Nonce: $env:CLUBHOUSE_HOOK_NONCE"' }] }],
+      },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', powershellEnv)).toEqual({ kind: 'unchanged' });
+
+    const suffixLiteral = JSON.stringify({
+      hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: 'my-wrapper -H "X-Clubhouse-Nonce: $CLUBHOUSE_HOOK_NONCE_extra"' }] }],
+      },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', suffixLiteral)).toEqual({
+      kind: 'refuse',
+      reason: 'unrecognized_hook_callback',
     });
   });
 });

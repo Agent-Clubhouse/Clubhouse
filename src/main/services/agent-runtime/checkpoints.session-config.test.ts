@@ -564,4 +564,44 @@ describe('checkpoint session config filtering and restore', { timeout: 30_000 },
     expect(result.skipped).toEqual(['.claude/settings.local.json']);
     expect(read('.claude/settings.local.json')).toBe(userHooks);
   });
+
+  it('preserves comment-only edits in tracked JSONC and records deletion of comment-only TOML', async () => {
+    const initialJsonc = [
+      '{',
+      '  // initial workspace note',
+      '  "mcpServers": {',
+      '    "docs": { "command": "npx", "args": ["-y", "@example/mcp-server"] }',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    write('.agents/mcp_config.json', initialJsonc);
+    write('.codex/config.toml', '# user codex note\n');
+    git('add', '.agents/mcp_config.json', '.codex/config.toml');
+    git('commit', '-q', '-m', 'track commented configs');
+
+    // User edits only the comment while Clubhouse also injects its bridge entry.
+    const editedJsonc = [
+      '{',
+      '  // updated workspace note',
+      '  "mcpServers": {',
+      '    "docs": { "command": "npx", "args": ["-y", "@example/mcp-server"] },',
+      `    "clubhouse": ${JSON.stringify(currentBridgeEntry())}`,
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    write('.agents/mcp_config.json', editedJsonc);
+
+    // Comment-only tracked TOML replaced by app-only bridge must record deletion rather than restoring HEAD.
+    write('.codex/config.toml', `[mcp_servers.clubhouse]\ncommand = "node"\nargs = [${JSON.stringify(SYNTHETIC_BRIDGE_PATH)}]\n`);
+
+    const ckpt = await createCheckpoint(repo, checkpointRef('a', 's', 't-comments', 'start'), 'comments');
+    const capturedJsonc = gitRaw('show', `${ckpt}:.agents/mcp_config.json`);
+    expect(capturedJsonc).toContain('// updated workspace note');
+    expect(capturedJsonc).not.toContain('clubhouse-mcp-bridge.js');
+
+    const files = git('ls-tree', '-r', '--name-only', ckpt).split('\n');
+    expect(files).not.toContain('.codex/config.toml');
+  });
 });

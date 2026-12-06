@@ -292,4 +292,23 @@ describe('worktree exports exclude app-managed session config', { timeout: 30_00
     const badEntry = malformedList.files.find((f) => f.path === '.mcp.json');
     expect(badEntry?.evidence).toBe('unsafe');
   });
+
+  it('avoids formatting-only diffs on 4-space JSON while preserving JSONC comment edits in readOnlyRepositoryChanges', async () => {
+    const fourSpaceMcp = `${JSON.stringify({ mcpServers: { userTool: USER_SERVER } }, null, 4)}\n`;
+    const initialJsonc = '{\n  // before note\n  "mcpServers": {\n    "userTool": { "command": "npx", "args": ["-y", "@example/user-mcp"] }\n  }\n}\n';
+    write('.mcp.json', fourSpaceMcp);
+    write('.agents/mcp_config.json', initialJsonc);
+    git('add', '.mcp.json', '.agents/mcp_config.json');
+    git('commit', '-q', '-m', 'track 4-space json and jsonc');
+    const base = git('rev-parse', 'HEAD');
+
+    write('.mcp.json', { mcpServers: { userTool: USER_SERVER, clubhouse: currentBridgeEntry() } });
+    write('.agents/mcp_config.json', `{\n  // after note\n  "mcpServers": {\n    "userTool": { "command": "npx", "args": ["-y", "@example/user-mcp"] },\n    "clubhouse": ${JSON.stringify(currentBridgeEntry())}\n  }\n}\n`);
+
+    const list = await readOnlyRepositoryChanges(
+      { root: repo, from: base, identity: 'fmt-jsonc-1' },
+      { scope: 'branch', offset: 0 },
+    );
+    expect(list.files.map((f) => f.path)).toEqual(['.agents/mcp_config.json']);
+  });
 });
