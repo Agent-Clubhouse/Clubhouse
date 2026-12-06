@@ -55,17 +55,17 @@ Linux and macOS keep the standard config.
 The two Windows unit shards use Vitest's `unit-pool` mode. Eighteen heavy
 suites (expanded from the original five in #4795) run in two separate Windows
 jobs, nine per job, each capped at two workers:
-- `unit-heavy-transfer` selects 9 `main` suites under `src/main/services/`:
-  `agent-runtime/checkpoints.test.ts`, `annex-agent-calls.test.ts`,
-  `framebriar/feedback-service.sdk.test.ts`, `group-project-network.sim.test.ts`,
-  `handoff-apply.test.ts`, `handoff-host-transfer.test.ts`,
-  `handoff-preparations.test.ts`, `handoff-snapshot.test.ts` and
-  `read-only-repository-changes.test.ts`.
-- `unit-heavy-producer` selects 8 `main` suites under `src/main/services/`
-  (`annex-server.test.ts`, `clubhouse-mcp/tools/project-import-tools.test.ts`,
-  `git-service.branch.test.ts`, `git-watcher.git.test.ts`,
-  `handoff-git-bundle.test.ts`, `handoff-git-receive.test.ts`,
-  `handoff-transfer-integration.test.ts` and `project-import/service.test.ts`),
+- `unit-heavy-transfer` selects 5 `main` suites (`agent-runtime/checkpoints.test.ts`,
+  `annex-agent-calls.test.ts`, `framebriar/feedback-service.sdk.test.ts`,
+  `group-project-network.sim.test.ts` and `read-only-repository-changes.test.ts`)
+  and 4 `io` suites (`handoff-apply.git.test.ts`, `handoff-host-transfer.git.test.ts`,
+  `handoff-preparations.git.test.ts` and `handoff-snapshot.git.test.ts`) under
+  `src/main/services/`.
+- `unit-heavy-producer` selects 4 `main` suites (`annex-server.test.ts`,
+  `clubhouse-mcp/tools/project-import-tools.test.ts`, `git-service.branch.test.ts`
+  and `project-import/service.test.ts`) and 4 `io` suites (`git-watcher.git.test.ts`,
+  `handoff-git-bundle.git.test.ts`, `handoff-git-receive.git.test.ts` and
+  `handoff-transfer-integration.git.test.ts`) under `src/main/services/`,
   plus `test/annex-v2/handoff-producer-admission.test.ts` from its existing
   `integration` project, which keeps its real-WebSocket aliases and original
   project setup.
