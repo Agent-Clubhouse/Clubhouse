@@ -21,6 +21,7 @@ import { PendingChatRequestError } from '../../../../shared/chat';
  */
 
 import { holdsGrant } from '../grant-check';
+import { isDispatcherAgent } from '../dispatcher-gate';
 import { randomUUID } from 'crypto';
 import { registerGlobalTool } from '../tool-registry';
 import { mcpCallAccess } from '../mcp-call-gate';
@@ -103,7 +104,8 @@ export async function routeHelperQuestion(helperId: string, question: QuestionDa
     // Nor without the permission to message its helpers (#2971): answering is a message.
     if (!holdsGrant(parent.id, 'agent.message', { kind: 'agent', relations: ['my_helper'] })) return null;
     const policy = await getOrchestrationPolicy(found.projectPath, parent.id);
-    if (!policy?.orchestrate || policy.control !== 'hands-off') return null;
+    const controllerHandsOff = isDispatcherAgent(parent.id) && (!policy || policy.control === 'hands-off');
+    if (!controllerHandsOff && (!policy?.orchestrate || policy.control !== 'hands-off')) return null;
     const runtime = getAgentRuntime(parent.id);
     if (!runtime?.isRunning()) return null;
 

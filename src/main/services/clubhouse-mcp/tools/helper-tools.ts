@@ -114,7 +114,7 @@ import { contextWindowCheck } from '../../context-window';
 import { helperAutoRefused, helperRouted } from '../../../telemetry/feature-events';
 import { managedAgents } from '../../managed-agents';
 import { helperTemplateModel, managedHelperSetup } from '../../managed-agents/helpers';
-import { capToHolder, checkToolGrant } from '../grant-check';
+import { capToHolder, checkToolGrant, decideGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { getAgentGrantRevision } from '../../agent-grants-store';
 import { forwardProjectRead, canContinueProjectRead, currentRemoteCaller } from '../../annex-agent-calls';
@@ -418,7 +418,7 @@ function spawnBlocker(projectPath: string, orchestratorId: string, helper: Durab
   if (isDisposedAgent(helper)) return 'it was disposed';
   const registration = agentRegistry.get(orchestratorId);
   if (!registration || !samePath(registration.projectPath, projectPath)) return 'its orchestrator stopped';
-  if (!isOrchestrationEnabled(orchestratorId)) return 'orchestration was turned off for its orchestrator';
+  if (!isOrchestrationEnabled(orchestratorId) && !isDispatcherAgent(orchestratorId)) return 'orchestration was turned off for its orchestrator';
   return null;
 }
 
@@ -718,7 +718,10 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       return refused('its orchestrator is not running in this project.');
     }
   }
-  if (!isOrchestrationEnabled(orchestratorId)) return refused('orchestration is off for its orchestrator.');
+  if (!isOrchestrationEnabled(orchestratorId) && !isDispatcherAgent(orchestratorId)) return refused('orchestration is off for its orchestrator.');
+  if (isDispatcherAgent(orchestratorId) && decideGrant(orchestratorId, 'agent.create', { kind: 'agent', relations: ['my_helper'] }).outcome === 'refuse') {
+    return refused("You don't have the Clubhouse permission agent.create on your helpers. Only the user can grant it; ask them if you need it.");
+  }
   // A level asked for above the orchestrator's own is refused (D126). One that comes from its
   // helper policy is still lowered to its level at launch, with a note.
   const asked = args.access && args.access !== 'same' ? helperAccessRequest(args.access)?.access : undefined;
@@ -791,7 +794,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
 
   return withStartLock(async (): Promise<StartOutcome> => {
     // Read again under the lock: a turn-off may have run while this waited.
-    if (!isOrchestrationEnabled(orchestratorId)) return refused('orchestration is off for its orchestrator.');
+    if (!isOrchestrationEnabled(orchestratorId) && !isDispatcherAgent(orchestratorId)) return refused('orchestration is off for its orchestrator.');
     let target: TargetProject;
     try {
       target = await resolveTargetProject(homePath, orchestratorId, args.project);
@@ -1049,7 +1052,7 @@ function approvalBlocker(request: HelperStartRequest): string | null {
   if (!registration || !samePath(registration.projectPath, request.projectPath)) {
     return `Wake ${request.orchestratorName} to approve this start. It isn't running, so the request is still waiting.`;
   }
-  if (!isOrchestrationEnabled(request.orchestratorId)) {
+  if (!isOrchestrationEnabled(request.orchestratorId) && !isDispatcherAgent(request.orchestratorId)) {
     return `Orchestration is off for ${request.orchestratorName}, so this start can't be approved.`;
   }
   return null;
@@ -1164,7 +1167,7 @@ export function watchHelperStartRequests(send: (channel: string, payload: unknow
     }
   });
   const offGate = onOrchestrationGateChange((agentId) => {
-    if (isOrchestrationEnabled(agentId)) return;
+    if (isOrchestrationEnabled(agentId) || isDispatcherAgent(agentId)) return;
     for (const o of orchestratorsWithRequests()) {
       if (o.orchestratorId === agentId) void pruneStartRequests(o.projectPath, o.orchestratorId);
     }

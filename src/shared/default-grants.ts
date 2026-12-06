@@ -165,6 +165,11 @@ export function defaultGrants(facts: GrantCallerFacts): Grant[] {
   }
   if (facts.dispatcher) {
     out.push(structural('memory.write', SELF));
+    // Controller helper lifecycle defaults (#4749): Allow by default per Dispatcher autonomy.
+    // Non-helper agent disposal (`agent.dispose` on ANY) remains Ask first below; saved user overrides always win.
+    for (const a of ['agent.create', 'agent.dispose', 'agent.wake', 'agent.sleep', 'agent.message'] as const) {
+      out.push(structural(a, HELPERS));
+    }
     // Broad power over agents; the maintainer kept the builder's v1 reach (any agent, any project).
     for (const a of ['agent.read', 'agent.message', 'agent.wake', 'agent.sleep', 'agent.reset', 'agent.display', 'agent.configure', 'connection.manage'] as const) {
       out.push(structural(a, CONNECTED));

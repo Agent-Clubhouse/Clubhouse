@@ -129,14 +129,14 @@ vi.mock('../../dispatcher/dispatcher-service', () => ({
   },
 }));
 
-import { setMcpCallerQuick } from '../mcp-call-gate';
+import { setMcpCaller, setMcpCallerQuick } from '../mcp-call-gate';
 import { registerDispatcherTools } from './dispatcher-tools';
 import { registerHelperTools, _resetHelperToolsForTesting } from './helper-tools';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { bindingManager } from '../binding-manager';
 import { onOrchestrationGateChange, setOrchestrationEnabled, _resetOrchestrationGateForTesting } from '../orchestration-gate';
-import { isDispatcherAgent, syncDispatcherGate, _resetDispatcherGateForTesting } from '../dispatcher-gate';
+import { isDispatcherAgent, setDispatcherChatAgent, syncDispatcherGate, _resetDispatcherGateForTesting } from '../dispatcher-gate';
 import * as agentConfig from '../../agent-config';
 import { readChatTranscript } from '../../agent-runtime/chat-transcript';
 import { getOrchestrationPolicy, resolveOrchestrationPolicies } from '../../orchestration-policy';
@@ -221,13 +221,17 @@ describe('dispatcher gate', () => {
     expect(isDispatcherAgent('someone-else')).toBe(false);
   });
 
-  it('never gives the Dispatcher start_helper and the other helper tools', async () => {
+  it('opens helper tools for the Dispatcher controller while keeping dispatcherChat strictly blocked (#4749)', async () => {
     await runDispatcher();
-    // Even if its orchestration gate were opened somehow.
-    setOrchestrationEnabled('dispatcher', true, { crossProject: true });
     const listed = names('dispatcher');
-    for (const tool of HELPER_TOOLS) expect(listed).not.toContain(tool);
-    for (const tool of HELPER_TOOLS) expect((await callTool('dispatcher', tool, { name: 'x', task: 'y', helper: 'x' })).isError).toBe(true);
+    for (const tool of HELPER_TOOLS) expect(listed, tool).toContain(tool);
+
+    setMcpCaller('dispatcher-chat', DISPATCHER_DIR, {});
+    setDispatcherChatAgent('dispatcher-chat', true);
+    setOrchestrationEnabled('dispatcher-chat', true, { crossProject: true });
+    const chatListed = names('dispatcher-chat');
+    for (const tool of HELPER_TOOLS) expect(chatListed, `chat ${tool}`).not.toContain(tool);
+    for (const tool of HELPER_TOOLS) expect((await callTool('dispatcher-chat', tool, { name: 'x', task: 'y', helper: 'x' })).isError).toBe(true);
   });
 
   it('orchestrators never get list_agents', async () => {
@@ -707,11 +711,20 @@ describe('inspect_helper', () => {
     expect((await callTool('dispatcher', 'inspect_helper', {})).isError).toBe(true);
   });
 
-  it('gives the Dispatcher nothing that changes a helper', async () => {
+  it('inspects another orchestrator\'s helper read-only while controller helper tools stay scoped to its own helpers (#4749)', async () => {
     await connectedLead();
+    addAgent(PROJECT_A, { id: 'h', parentAgentId: 'lead' });
     const listed = names('dispatcher');
     expect(listed).toContain('inspect_helper');
-    for (const tool of [...HELPER_TOOLS, 'dispose_helper']) expect(listed).not.toContain(tool);
+    // Controller can list its own helper tools, but cannot mutate another orchestrator's helper.
+    for (const tool of [...HELPER_TOOLS]) expect(listed, tool).toContain(tool);
+    const sleepOther = await callTool('dispatcher', 'sleep_helper', { helper: 'h' });
+    expect(sleepOther.isError).toBe(true);
+    // dispatcherChat gets none of the helper tools.
+    setMcpCaller('dispatcher-chat', DISPATCHER_DIR, {});
+    setDispatcherChatAgent('dispatcher-chat', true);
+    const chatListed = names('dispatcher-chat');
+    for (const tool of [...HELPER_TOOLS, 'dispose_helper']) expect(chatListed, `chat ${tool}`).not.toContain(tool);
   });
 
   it('bounds the output: lines clamped, and a long tail cut to the size limit', async () => {

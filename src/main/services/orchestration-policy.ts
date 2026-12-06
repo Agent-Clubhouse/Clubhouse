@@ -53,6 +53,7 @@ import {
   isOrchestrationEnabled,
   setOrchestrationEnabled,
 } from './clubhouse-mcp/orchestration-gate';
+import { isDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { mcpCallerKind, setMcpCaller, setMcpCallerUnreadable } from './clubhouse-mcp/mcp-call-gate';
 import { appLog } from './log-service';
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
@@ -183,6 +184,7 @@ function closeGateIfOff(agent: DurableAgentConfig, policy: ResolvedOrchestration
  * start_helper's `project` (#2515). Never opens the gate.
  */
 export async function isCrossProjectAllowed(homePath: string, agentId: string): Promise<boolean> {
+  if (isDispatcherCoordinatorPath(homePath)) return isDispatcherAgent(agentId);
   const policy = await getOrchestrationPolicy(homePath, agentId);
   return !!policy?.orchestrate && policy.crossProjectHelpers && isCrossProjectEnabled(agentId);
 }
@@ -604,7 +606,7 @@ export async function checkControllerHelperLimitFor(
 ): Promise<HelperLimitCheck> {
   const controllerCap = orchestrationSettings.getControllerHelperCap();
   const helperCount = (await listHelpersEverywhere(homePath, controllerId)).length;
-  if (!isOrchestrationEnabled(controllerId)) {
+  if (!isDispatcherAgent(controllerId) && !isOrchestrationEnabled(controllerId)) {
     return {
       ok: false,
       reason: 'orchestration-off',

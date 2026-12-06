@@ -216,17 +216,19 @@ function callerOf(agentId: string): GrantCaller {
 /** A running agent's grants: its defaults, from what the gates know about it, with a person's changes (#2971). */
 export function callerGrants(agentId: string, authenticatedDispatcherRead: boolean | 'agent.read' | 'agent.observe' = false): Grant[] {
   const tracked = isTrackedDispatcher(agentId);
+  const dispatcher = isDispatcherAgent(agentId);
+  const dispatcherChat = isTrackedDispatcherChat(agentId);
   const scribe = !tracked && isMcpCallerScribe(agentId);
   const scribeTargets = scribe ? mcpCallerScribeTargets(agentId) : undefined;
   const facts = {
-    dispatcher: isDispatcherAgent(agentId),
-    dispatcherChat: isTrackedDispatcherChat(agentId),
+    dispatcher,
+    dispatcherChat,
     ...(scribe && { scribe: true }),
     ...(scribeTargets !== undefined && { scribeTargets }),
     dispatcherConnected: !scribe && bindingManager.getBindingsForAgent(agentId).some((b) => b.targetKind === 'agent' && (isDispatcherCoordinatorId(b.targetId) || isTrackedDispatcher(b.targetId) && !isTrackedDispatcherChat(b.targetId))),
     helper: mcpCallerParent(agentId) !== undefined,
-    orchestrates: !tracked && !scribe && isOrchestrationEnabled(agentId),
-    crossProject: !tracked && !scribe && isCrossProjectEnabled(agentId),
+    orchestrates: dispatcher || (!tracked && !scribe && isOrchestrationEnabled(agentId)),
+    crossProject: dispatcher || (!tracked && !scribe && isCrossProjectEnabled(agentId)),
     control: orchestrationControl(agentId),
   };
   const extraAction = authenticatedDispatcherRead === true ? 'agent.read' : authenticatedDispatcherRead || undefined;
