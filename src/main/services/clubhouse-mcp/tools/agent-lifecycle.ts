@@ -435,11 +435,15 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     await authorize?.();
     if (admission && !admission(durable)) return revoked();
     const { agentConfig, projectPath } = durable;
-    const resume = requestedResume ?? !!agentConfig.lastSessionId;
+    const isPendingAutoFailover = agentConfig.providerMove?.bootstrapPending === true
+      && agentConfig.providerMove.reason.startsWith('auto_failover:');
+    const resume = isPendingAutoFailover && requestedResume === undefined
+      ? false
+      : (requestedResume ?? !!agentConfig.lastSessionId);
     const hasResumableSession = resume && !!agentConfig.lastSessionId;
     const pendingMove = !hasResumableSession
       && agentConfig.providerMove?.bootstrapPending
-      && agentConfig.providerMove.targetProvider === agentConfig.orchestrator
+      && (agentConfig.providerMove.targetProvider === agentConfig.orchestrator || isPendingAutoFailover)
       ? agentConfig.providerMove
       : undefined;
     const preservedQueued = await readPreservedQueue(targetId);
@@ -501,10 +505,11 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       }, failed);
     }
     // Clear one-shot bootstrap flag and preserved queue only after the target actually started.
-    if (pendingMove) {
+    const moveToClear = pendingMove ?? (isPendingAutoFailover ? agentConfig.providerMove : undefined);
+    if (moveToClear) {
       try {
         await updateDurableConfig(projectPath, targetId, {
-          providerMove: { ...pendingMove, bootstrapPending: false },
+          providerMove: { ...moveToClear, bootstrapPending: false },
         });
       } catch (err) {
         // telemetry-exempt: wake already succeeded; log metadata only.

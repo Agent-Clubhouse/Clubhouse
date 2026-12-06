@@ -47,6 +47,7 @@ const M = vi.hoisted(() => {
     spawnAgent: vi.fn(),
     updateDurableConfig: vi.fn(),
     noteNextStartNotice: vi.fn(),
+    takeNextStartNotices: vi.fn(),
     noteAutoSwitch: vi.fn(),
     telemetrySwitched: vi.fn(),
     appLog: vi.fn(),
@@ -107,6 +108,7 @@ vi.mock('./agent-system', () => ({
 }));
 vi.mock('./agent-runtime/stale-session', () => ({
   noteNextStartNotice: (...args: unknown[]) => M.noteNextStartNotice(...args),
+  takeNextStartNotices: (...args: unknown[]) => M.takeNextStartNotices(...args),
 }));
 vi.mock('../telemetry/feature-events', () => ({
   durableAgentAutoSwitched: (...args: unknown[]) => M.telemetrySwitched(...args),
@@ -197,7 +199,11 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     M.killAgent.mockResolvedValue(undefined);
     M.waitForAgentStopped.mockResolvedValue(true);
     M.spawnAgent.mockResolvedValue(undefined);
-    M.updateDurableConfig.mockResolvedValue(undefined);
+    M.takeNextStartNotices.mockReturnValue([]);
+    M.updateDurableConfig.mockImplementation(async (_projectPath: string, agentId: string, patch: Partial<DurableAgentConfig>) => {
+      const existing = M.configs.get(agentId);
+      if (existing) M.configs.set(agentId, { ...existing, ...patch });
+    });
 
     M.registrations.set('agent-1', {
       projectPath: '/proj',
@@ -229,6 +235,23 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
 
     expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
     expect(M.killAgent).toHaveBeenCalledWith('agent-1', '/proj', 'claude-code', 'agent_tool', expect.objectContaining({ waitForExit: true }));
+    // providerMove with bootstrapPending: true is persisted AFTER savePreservedQueue and BEFORE killAgent.
+    expect(M.updateDurableConfig).toHaveBeenNthCalledWith(
+      1,
+      '/proj',
+      'agent-1',
+      {
+        providerMove: expect.objectContaining({
+          previousProvider: 'claude-code',
+          targetProvider: 'codex-cli',
+          reason: 'auto_failover:current_quota_exhausted',
+          bootstrapPending: true,
+        }),
+      },
+    );
+    expect(M.savePreservedQueue.mock.invocationCallOrder[0]).toBeLessThan(M.updateDurableConfig.mock.invocationCallOrder[0]);
+    expect(M.updateDurableConfig.mock.invocationCallOrder[0]).toBeLessThan(M.killAgent.mock.invocationCallOrder[0]);
+
     expect(M.buildBootstrap).toHaveBeenCalledWith(
       'agent-1',
       expect.objectContaining({
@@ -242,10 +265,17 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
       'agent-1',
       expect.objectContaining({ code: 'auto_provider_switched', level: 'info' }),
     );
-    expect(M.updateDurableConfig).toHaveBeenCalledWith(
+    // After successful spawn, bootstrapPending is cleared and lastAutoSwitch is recorded.
+    expect(M.updateDurableConfig).toHaveBeenNthCalledWith(
+      2,
       '/proj',
       'agent-1',
       expect.objectContaining({
+        providerMove: expect.objectContaining({
+          previousProvider: 'claude-code',
+          targetProvider: 'codex-cli',
+          bootstrapPending: false,
+        }),
         lastAutoSwitch: expect.objectContaining({
           fromProvider: 'claude-code',
           toProvider: 'codex-cli',
@@ -255,11 +285,14 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
         }),
       }),
     );
+    expect(M.spawnAgent.mock.invocationCallOrder[0]).toBeLessThan(M.updateDurableConfig.mock.invocationCallOrder[1]);
     // Never overwrites pinned orchestrator/model/effort on disk!
-    const writtenPatch = M.updateDurableConfig.mock.calls[0][2] as Record<string, unknown>;
-    expect(writtenPatch).not.toHaveProperty('orchestrator');
-    expect(writtenPatch).not.toHaveProperty('model');
-    expect(writtenPatch).not.toHaveProperty('effort');
+    for (const call of M.updateDurableConfig.mock.calls) {
+      const writtenPatch = call[2] as Record<string, unknown>;
+      expect(writtenPatch).not.toHaveProperty('orchestrator');
+      expect(writtenPatch).not.toHaveProperty('model');
+      expect(writtenPatch).not.toHaveProperty('effort');
+    }
 
     expect(M.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'agent-1',
@@ -366,5 +399,80 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
 
     expect(M.resolveWake).not.toHaveBeenCalled();
     expect(M.killAgent).not.toHaveBeenCalled();
+  });
+
+  it('aborts before killAgent and releases freeze without discarding if persisting pending providerMove fails', async () => {
+    M.pendingSnapshot.queuedMessages = [
+      { messageId: 'q1', source: 'user', queuedAt: M.now, text: 'Keep this queued' },
+    ];
+    M.updateDurableConfig.mockRejectedValueOnce(new Error('disk full'));
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
+    expect(M.updateDurableConfig).toHaveBeenCalledWith(
+      '/proj',
+      'agent-1',
+      {
+        providerMove: expect.objectContaining({
+          previousProvider: 'claude-code',
+          targetProvider: 'codex-cli',
+          bootstrapPending: true,
+        }),
+      },
+    );
+    expect(M.killAgent).not.toHaveBeenCalled();
+    expect(M.spawnAgent).not.toHaveBeenCalled();
+    expect(M.freezeReleased).toEqual([false]);
+    expect(M.telemetrySwitched).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('leaves providerMove.bootstrapPending true and preserved queue intact and records next-start notice + appLog when spawnAgent throws', async () => {
+    M.pendingSnapshot.queuedMessages = [
+      { messageId: 'q1', source: 'user', queuedAt: M.now, text: 'Must survive failed spawn' },
+    ];
+    M.spawnAgent.mockRejectedValueOnce(new Error('spawn exploded'));
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.killAgent).toHaveBeenCalledTimes(1);
+    expect(M.configs.get('agent-1')?.orchestrator).toBe('claude-code');
+    expect(M.configs.get('agent-1')?.providerMove).toMatchObject({
+      previousProvider: 'claude-code',
+      targetProvider: 'codex-cli',
+      reason: 'auto_failover:current_quota_exhausted',
+      bootstrapPending: true,
+    });
+    expect(M.removePreservedQueueMessages).not.toHaveBeenCalled();
+    expect(M.clearPreservedQueue).not.toHaveBeenCalled();
+    expect(M.noteAutoSwitch).not.toHaveBeenCalled();
+    expect(M.noteNextStartNotice).toHaveBeenLastCalledWith(
+      'agent-1',
+      expect.objectContaining({
+        level: 'warn',
+        code: 'auto_provider_switch_failed',
+        message: expect.stringMatching(/failed.*next wake/i),
+      }),
+    );
+    expect(M.appLog).toHaveBeenCalledWith(
+      'core:agent',
+      'warn',
+      expect.stringMatching(/failed.*next wake/i),
+      expect.objectContaining({
+        meta: expect.objectContaining({
+          agentId: 'agent-1',
+          preservedQueuedCount: 1,
+        }),
+      }),
+    );
+    expect(M.telemetrySwitched).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
   });
 });
