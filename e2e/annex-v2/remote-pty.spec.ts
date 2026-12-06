@@ -10,10 +10,12 @@
  * It also holds the checks annex-v2/minimal-test.spec.ts ran in a launch of its
  * own (#4717). The first paint and the preload API run first, straight after the
  * default launch and before any Annex setup; Annex is enabled and paired in the
- * `satellite` describe's beforeAll, and the rest of those checks (status,
- * identity, plain-port pairing, PIN pairing, lockout, flag round trip) come after
- * the PTY tests, which never read the PIN. The lockout is last and unlocks in a
- * finally, so its counters and the rotated PIN reach no other test.
+ * `enabled server` describe's beforeAll, whose last poll sample the status test
+ * checks, and the same sample's port and PIN then pair the PTY identity. The rest
+ * of those checks (identity, plain-port pairing, PIN pairing, lockout, flag round
+ * trip) come after the PTY tests, which never read the PIN. The lockout is last
+ * and unlocks in a finally, so its counters and the rotated PIN reach no other
+ * test. The moved checks keep their old 120s limit; the PTY tests keep 180s.
  */
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import * as os from 'os';
@@ -50,11 +52,13 @@ let identity: TestIdentity;
 /** The vestigial token from pairing: it authenticates nothing. */
 let token: string;
 let satPort: number;
+/** The last status the enabling poll read, before anything paired. */
+let initialStatus: Record<string, any> | undefined;
 
 test.setTimeout(180_000);
 
 test.beforeAll(async () => {
-  // Launch satellite. Annex setup waits for the `satellite` describe, so the
+  // Launch satellite. Annex setup waits for the describes below, so the
   // first test sees the app as the launch left it.
   ({ electronApp, window } = await launchApp());
 });
@@ -63,45 +67,67 @@ test.afterAll(async () => {
   await electronApp?.close();
 });
 
-test('app renders UI (not blank screen)', async () => {
-  const root = window.locator('#root');
-  await expect(root).toBeVisible({ timeout: 5_000 });
-  const titleBar = window.locator('[data-testid="title-bar"]');
-  await expect(titleBar).toBeVisible({ timeout: 5_000 });
-  await expect(titleBar).toHaveText(/\S/, { timeout: 5_000 });
-  const childCount = await root.evaluate((el) => el.children.length);
-  expect(childCount).toBeGreaterThan(0);
-});
+test.describe('startup', () => {
+  test.describe.configure({ timeout: 120_000 });
 
-test('annex preload API is available', async () => {
-  const hasAnnex = await window.evaluate(() => {
-    const w = window as any;
-    return {
-      annex: typeof w.clubhouse?.annex === 'object',
-      annexGetSettings: typeof w.clubhouse?.annex?.getSettings === 'function',
-      annexGetStatus: typeof w.clubhouse?.annex?.getStatus === 'function',
-      annexSaveSettings: typeof w.clubhouse?.annex?.saveSettings === 'function',
-      annexListPeers: typeof w.clubhouse?.annex?.listPeers === 'function',
-      annexClient: typeof w.clubhouse?.annexClient === 'object',
-      annexClientGetSatellites: typeof w.clubhouse?.annexClient?.getSatellites === 'function',
-    };
+  test('app renders UI (not blank screen)', async () => {
+    const root = window.locator('#root');
+    await expect(root).toBeVisible({ timeout: 5_000 });
+    const titleBar = window.locator('[data-testid="title-bar"]');
+    await expect(titleBar).toBeVisible({ timeout: 5_000 });
+    await expect(titleBar).toHaveText(/\S/, { timeout: 5_000 });
+    const childCount = await root.evaluate((el) => el.children.length);
+    expect(childCount).toBeGreaterThan(0);
   });
 
-  expect(hasAnnex.annex).toBe(true);
-  expect(hasAnnex.annexGetSettings).toBe(true);
-  expect(hasAnnex.annexGetStatus).toBe(true);
-  expect(hasAnnex.annexSaveSettings).toBe(true);
-  expect(hasAnnex.annexListPeers).toBe(true);
-  expect(hasAnnex.annexClient).toBe(true);
-  expect(hasAnnex.annexClientGetSatellites).toBe(true);
+  test('annex preload API is available', async () => {
+    const hasAnnex = await window.evaluate(() => {
+      const w = window as any;
+      return {
+        annex: typeof w.clubhouse?.annex === 'object',
+        annexGetSettings: typeof w.clubhouse?.annex?.getSettings === 'function',
+        annexGetStatus: typeof w.clubhouse?.annex?.getStatus === 'function',
+        annexSaveSettings: typeof w.clubhouse?.annex?.saveSettings === 'function',
+        annexListPeers: typeof w.clubhouse?.annex?.listPeers === 'function',
+        annexClient: typeof w.clubhouse?.annexClient === 'object',
+        annexClientGetSatellites: typeof w.clubhouse?.annexClient?.getSatellites === 'function',
+      };
+    });
+
+    expect(hasAnnex.annex).toBe(true);
+    expect(hasAnnex.annexGetSettings).toBe(true);
+    expect(hasAnnex.annexGetStatus).toBe(true);
+    expect(hasAnnex.annexSaveSettings).toBe(true);
+    expect(hasAnnex.annexListPeers).toBe(true);
+    expect(hasAnnex.annexClient).toBe(true);
+    expect(hasAnnex.annexClientGetSatellites).toBe(true);
+  });
+});
+
+test.describe('enabled server', () => {
+  test.describe.configure({ timeout: 120_000 });
+
+  test.beforeAll(async () => {
+    // Enable Annex
+    initialStatus = await enableAnnexViaPreload(window);
+  });
+
+  // The server must be advertising by the end of the enabling poll, with a PIN no pairing has used.
+  test('annex server returns status with a PIN', async () => {
+    const status = initialStatus ?? {};
+    expect(status.advertising).toBe(true);
+    expect(status.port).toBeGreaterThan(0);
+    expect(status.pin).toBeTruthy();
+    expect(typeof status.pin).toBe('string');
+    expect(status.pin.length).toBeGreaterThanOrEqual(4);
+  });
 });
 
 test.describe('satellite', () => {
   test.beforeAll(async () => {
-    // Enable Annex
-    await enableAnnexViaPreload(window);
-
-    const status = await getAnnexStatus(window);
+    // Enable Annex, unless the enabled-server describe just did (a retried or
+    // later test can run in a fresh worker that skipped it)
+    const status = initialStatus ?? await enableAnnexViaPreload(window);
     satPort = status.port;
 
     // Generate test identity
@@ -384,94 +410,90 @@ test.describe('satellite', () => {
     }
   });
 
-  test('annex server returns status with a PIN', async () => {
-    const status = await getRawAnnexStatus(window);
-    expect(status.advertising).toBe(true);
-    expect(status.port).toBeGreaterThan(0);
-    expect(status.pin).toBeTruthy();
-    expect(typeof status.pin).toBe('string');
-    expect(status.pin.length).toBeGreaterThanOrEqual(4);
-  });
+  // The checks that minimal-test.spec.ts ran, with the limit it ran them under.
+  test.describe('minimal-test checks', () => {
+    test.describe.configure({ timeout: 120_000 });
 
-  test('identity endpoint is accessible', async () => {
-    const status = await getAnnexStatus(window);
+    test('identity endpoint is accessible', async () => {
+      const status = await getAnnexStatus(window);
 
-    const response = await fetch(`http://127.0.0.1:${status.pairingPort || status.port}/api/v1/identity`);
-    expect(response.ok).toBe(true);
+      const response = await fetch(`http://127.0.0.1:${status.pairingPort || status.port}/api/v1/identity`);
+      expect(response.ok).toBe(true);
 
-    const body = await response.json();
-    expect(body.fingerprint).toBeTruthy();
-    expect(typeof body.fingerprint).toBe('string');
-  });
-
-  test('POST /pair on the plain pairing port is 410 update_required', async () => {
-    const status = await getRawAnnexStatus(window);
-
-    const stranger = generateTestIdentity();
-    const reply = await plainPairingPortRequest('127.0.0.1', status.pairingPort, 'POST', '/pair', {
-      pin: status.pin,
-      publicKey: stranger.ed25519PublicKeyBase64,
+      const body = await response.json();
+      expect(body.fingerprint).toBeTruthy();
+      expect(typeof body.fingerprint).toBe('string');
     });
-    expect(reply.status).toBe(410);
-    expect(reply.body).toMatchObject({ error: 'update_required', message: expect.any(String) });
-    expect(reply.body).not.toHaveProperty('token');
 
-    const peers = await window.evaluate(async () => (window as any).clubhouse.annex.listPeers());
-    expect(peers.some((p: { fingerprint: string }) => p.fingerprint === stranger.fingerprint)).toBe(false);
-  });
+    test('POST /pair on the plain pairing port is 410 update_required', async () => {
+      const status = await getRawAnnexStatus(window);
 
-  test('PIN pairing works over TLS on the main port, and the PIN is then replaced', async () => {
-    const status = await getRawAnnexStatus(window);
-    expect(status.tlsEnabled).toBe(true);
-
-    const second = generateTestIdentity();
-    const reply = await tryPairOverTls('127.0.0.1', status.port, status.pin, second);
-    expect(reply.status).toBe(200);
-    expect(reply.body).toMatchObject({ mobileProtocolVersion: 1, pairingMode: 'persistent', fingerprint: status.fingerprint });
-    expect(sameCertFingerprint(reply.body.tlsCertificateFingerprint, status.tlsCertificateFingerprint)).toBe(true);
-
-    const after = await getRawAnnexStatus(window);
-    expect(after.pin).not.toBe(status.pin);
-  });
-
-  test('brute-force lockout after wrong PINs', async () => {
-    const status = await getRawAnnexStatus(window);
-    const guesser = generateTestIdentity();
-
-    try {
-      // Send wrong PINs
-      for (let i = 0; i < 5; i++) {
-        const reply = await tryPairOverTls('127.0.0.1', status.port, '0000', guesser);
-        // Should be 409 (wrong PIN) or 429 (rate limited)
-        expect([409, 429]).toContain(reply.status);
-      }
-
-      // The next attempt should be rate-limited (429) even with the correct PIN
-      const locked = await tryPairOverTls('127.0.0.1', status.port, status.pin, guesser);
-      expect(locked.status).toBe(429);
-    } finally {
-      // Unlock pairing
-      await window.evaluate(async () => {
-        await (window as any).clubhouse.annex.unlockPairing();
+      const stranger = generateTestIdentity();
+      const reply = await plainPairingPortRequest('127.0.0.1', status.pairingPort, 'POST', '/pair', {
+        pin: status.pin,
+        publicKey: stranger.ed25519PublicKeyBase64,
       });
-    }
-  });
+      expect(reply.status).toBe(410);
+      expect(reply.body).toMatchObject({ error: 'update_required', message: expect.any(String) });
+      expect(reply.body).not.toHaveProperty('token');
 
-  test('annex experimental flag can be toggled', async () => {
-    // Verify the experimental settings API works for the annex flag.
-    // The nav button visibility in settings is gated behind isBetaBuild() +
-    // an async useEffect, which is already exercised by full-demo.spec.ts.
-    // Here we just verify the flag round-trips correctly.
-    await window.evaluate(async () => {
-      const w = window as any;
-      const s = await w.clubhouse.app.getExperimentalSettings();
-      await w.clubhouse.app.saveExperimentalSettings({ ...s, annex: true });
+      const peers = await window.evaluate(async () => (window as any).clubhouse.annex.listPeers());
+      expect(peers.some((p: { fingerprint: string }) => p.fingerprint === stranger.fingerprint)).toBe(false);
     });
 
-    const after = await window.evaluate(async () => {
-      return (window as any).clubhouse.app.getExperimentalSettings();
+    test('PIN pairing works over TLS on the main port, and the PIN is then replaced', async () => {
+      const status = await getRawAnnexStatus(window);
+      expect(status.tlsEnabled).toBe(true);
+
+      const second = generateTestIdentity();
+      const reply = await tryPairOverTls('127.0.0.1', status.port, status.pin, second);
+      expect(reply.status).toBe(200);
+      expect(reply.body).toMatchObject({ mobileProtocolVersion: 1, pairingMode: 'persistent', fingerprint: status.fingerprint });
+      expect(sameCertFingerprint(reply.body.tlsCertificateFingerprint, status.tlsCertificateFingerprint)).toBe(true);
+
+      const after = await getRawAnnexStatus(window);
+      expect(after.pin).not.toBe(status.pin);
     });
 
-    expect(after.annex).toBe(true);
+    test('brute-force lockout after wrong PINs', async () => {
+      const status = await getRawAnnexStatus(window);
+      const guesser = generateTestIdentity();
+
+      try {
+        // Send wrong PINs
+        for (let i = 0; i < 5; i++) {
+          const reply = await tryPairOverTls('127.0.0.1', status.port, '0000', guesser);
+          // Should be 409 (wrong PIN) or 429 (rate limited)
+          expect([409, 429]).toContain(reply.status);
+        }
+
+        // The next attempt should be rate-limited (429) even with the correct PIN
+        const locked = await tryPairOverTls('127.0.0.1', status.port, status.pin, guesser);
+        expect(locked.status).toBe(429);
+      } finally {
+        // Unlock pairing
+        await window.evaluate(async () => {
+          await (window as any).clubhouse.annex.unlockPairing();
+        });
+      }
+    });
+
+    test('annex experimental flag can be toggled', async () => {
+      // Verify the experimental settings API works for the annex flag.
+      // The nav button visibility in settings is gated behind isBetaBuild() +
+      // an async useEffect, which is already exercised by full-demo.spec.ts.
+      // Here we just verify the flag round-trips correctly.
+      await window.evaluate(async () => {
+        const w = window as any;
+        const s = await w.clubhouse.app.getExperimentalSettings();
+        await w.clubhouse.app.saveExperimentalSettings({ ...s, annex: true });
+      });
+
+      const after = await window.evaluate(async () => {
+        return (window as any).clubhouse.app.getExperimentalSettings();
+      });
+
+      expect(after.annex).toBe(true);
+    });
   });
 });
