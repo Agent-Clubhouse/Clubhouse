@@ -15418,7 +15418,7 @@ describe('annex-server', () => {
       }
     });
 
-    it('returns 403 authorization_revoked when peer authorization is revoked mid-request on git-init', async () => {
+    it('returns 403 authorization_revoked when peer authorization is revoked mid-request on project writes', async () => {
       const pathSandbox = await import('./path-sandbox');
       const { port } = await startAndPair();
       vi.mocked(projectStore.list).mockResolvedValue([
@@ -15428,9 +15428,18 @@ describe('annex-server', () => {
         asUnpaired();
       });
 
-      const res = await request(port, 'POST', '/api/v1/projects/proj_a/git-init', {});
-      expect(res.status).toBe(403);
-      expect(JSON.parse(res.body).error).toBe('authorization_revoked');
+      const gitInitRes = await request(port, 'POST', '/api/v1/projects/proj_a/git-init', {});
+      expect(gitInitRes.status).toBe(403);
+      expect(JSON.parse(gitInitRes.body).error).toBe('authorization_revoked');
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.mocked(projectStore.reorder).mockImplementationOnce(async () => {
+        asUnpaired();
+        return [{ id: 'proj_a', name: 'Alpha', path: '/test/alpha' }] as never;
+      });
+      const reorderRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] });
+      expect(reorderRes.status).toBe(403);
+      expect(JSON.parse(reorderRes.body).error).toBe('authorization_revoked');
     });
   });
 
