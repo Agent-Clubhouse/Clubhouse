@@ -502,7 +502,7 @@ describe('Remote Smart routing page inside regular Settings (#4700)', () => {
     vi.mocked(remoteRead).mockResolvedValue(combined as never);
 
     render(<MainContentView />);
-    expect(await screen.findByRole('table', { name: 'Scheduled provider preferences on Mac Mini' })).toBeInTheDocument();
+    expect(await screen.findByRole('table', { name: 'Routing rules on Mac Mini' })).toBeInTheDocument();
     expect(screen.getByRole('table', { name: 'Helper provider quota on Mac Mini' })).toHaveTextContent('42% used');
     expect(screen.getByRole('table', { name: 'Auto budget and providers on Mac Mini' })).toHaveTextContent('30% (saved)');
 
@@ -510,7 +510,7 @@ describe('Remote Smart routing page inside regular Settings (#4700)', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
-    await screen.findByRole('table', { name: 'Scheduled provider preferences on Mac Mini' });
+    await screen.findByRole('table', { name: 'Routing rules on Mac Mini' });
     expect(screen.getAllByRole('table')).toHaveLength(3);
   });
 });

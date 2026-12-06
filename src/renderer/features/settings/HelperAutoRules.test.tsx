@@ -11,10 +11,12 @@ describe('Helper Auto provider rule rows', () => {
   it('shows window statuses, saved zone and the winning preference explanation, then expires live', () => {
     vi.useFakeTimers();
     const view = render(<HelperAutoRules {...props} rules={[rule, { ...rule, id: 'future', startMs: now + 5000, endMs: now + 10000 }, { ...rule, id: 'past', startMs: now - 5000, endMs: now }]} onSave={vi.fn()} />);
+    expect(screen.getByText('Routing rules')).toBeTruthy();
+    expect(within(screen.getByTestId('helper-auto-rule-r1')).getByText('Time window')).toBeTruthy();
     expect(within(screen.getByTestId('helper-auto-rule-r1')).getByText('Active')).toBeTruthy();
     expect(within(screen.getByTestId('helper-auto-rule-future')).getByText('Scheduled')).toBeTruthy();
     expect(within(screen.getByTestId('helper-auto-rule-past')).getByText('Expired')).toBeTruthy();
-    expect(screen.getByTestId('helper-auto-rules-why').textContent).toContain('rule r1');
+    expect(screen.getByTestId('helper-auto-rules-why').textContent).toContain('Active rule r1');
     expect(screen.getAllByText(/America\/Los_Angeles/)).toHaveLength(3);
     act(() => vi.advanceTimersByTime(1000));
     expect(within(screen.getByTestId('helper-auto-rule-r1')).getByText('Expired')).toBeTruthy();

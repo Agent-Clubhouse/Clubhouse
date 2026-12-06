@@ -290,7 +290,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
         </SettingsBlock>
       </SettingsSection>
 
-      <SettingsSection title="Scheduled provider preferences">
+      <SettingsSection title="Routing rules">
         <SettingsBlock>
           <p className={`${settingsHelp} mb-2`}>{remoteControlReason('app.smart-selection.provider-rules', hostName)}</p>
           <RemoteHelperRules

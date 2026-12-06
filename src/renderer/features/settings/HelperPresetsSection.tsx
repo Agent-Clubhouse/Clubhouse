@@ -38,7 +38,7 @@ function inactiveNote(name: string, reason: 'disabled' | 'unavailable' | 'both')
   const why = reason === 'disabled' ? 'turned off in Agents & CLIs'
     : reason === 'unavailable' ? 'not available on this computer'
       : 'turned off in Agents & CLIs and not available on this computer';
-  return `${name} is ${why}. Its presets are saved for later, and Smart routing does not pick it until that changes.`;
+  return `${name} is ${why}, so Smart routing skips it while keeping its saved presets.`;
 }
 
 function statusText(view: Eligible): string | null {
@@ -50,9 +50,8 @@ function statusText(view: Eligible): string | null {
 /** What Smart routing can pick from now, in the page's intro. */
 function autoIntro(providers: [string, ProviderRoutingView][], copilotAuto: boolean, resetAware = false): string {
   const pick = autoPick(providers, copilotAuto, resetAware);
-  const tail = ' It balances plan use, not cost, and a helper stays on its CLI for its whole task. An orchestrator’s own switch wins, and a project can turn it off.';
-  if (pick === null) return `Smart routing has nothing to pick right now. No CLI is turned on and available, and Copilot is not allowed as a last resort.${tail}`;
-  return `Lets an orchestrator ask Clubhouse to ${pick}.${tail}`;
+  if (pick === null) return 'Smart routing has nothing to pick right now because no eligible CLI is turned on and available.';
+  return `Lets an orchestrator ask Clubhouse to ${pick}.`;
 }
 
 function ago(asOf: string, serverTime: string): string {
@@ -273,10 +272,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
               <span>Prefer useful work before quota resets</span>
             </label>
             <p className={settingsHelp}>
-              For new Auto helpers, prefer eligible weekly budget within 48 hours of reset, with stronger priority in the final 24 hours. Uses your existing tasks and mapped models. Does not turn on Smart routing itself.
-            </p>
-            <p className={settingsHelp}>
-              Reserves apply to each CLI’s shared local login across orchestrators and every applicable reported window. Smart routing stops admitting at the threshold; running or outside work can still use more. Reserves never relax automatically. Burn pace is not measured.
+              Prefers eligible weekly budget within 48 hours of reset for new Auto helpers while respecting each CLI’s reserve.
             </p>
             {settings.autoBudget.invalid && (
               <p className="text-xs text-ctp-error" role="alert">The saved budget policy could not be read. Smart routing starts are paused. Choose this preference again, or turn it off, to save a valid policy.</p>
@@ -288,10 +284,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
           </div>
         )}
         <p className={settingsHelp}>
-          An orchestrator can name a difficulty instead of a model. These are what it picks on each CLI. They are starting choices, so change them to suit your work. Anything an orchestrator names itself still wins.
-        </p>
-        <p className={settingsHelp}>
-          Minimum and Maximum are the cheapest and strongest choices on each CLI, for Clubhouse’s own background work. Until you pick one, they use Easy and Hard.
+          Set the starting model and effort for each difficulty on each CLI; Minimum and Maximum follow Easy and Hard until set.
         </p>
         <div className="mt-1.5 flex items-center gap-2.5">
           <p className={`${settingsHelp} min-w-0 flex-1`}>Asks each CLI again for its models and limits, for after you sign in.</p>
@@ -348,7 +341,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
                     <span>Allow Copilot as a last resort</span>
                   </label>
                   <p className="mt-0.5 text-xs text-ctp-overlay1">
-                    Copilot's quota is unknown. Smart routing picks it only when no other CLI is eligible, even if another CLI's limit is low or its usage could not be checked.
+                    Picked only when no other CLI is eligible because Copilot’s quota is unknown.
                   </p>
                 </>
               )}
@@ -359,7 +352,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
               )}
               {view.autoCandidate === false && (
                 <p className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-not-candidate`}>
-                  {autoLabel} doesn’t pick {providerName(provider)}. These are used when a helper on {providerName(provider)} names a level.
+                  {autoLabel} skips {providerName(provider)}, using these presets only when a helper targets it directly.
                 </p>
               )}
               <ul className="flex flex-col">

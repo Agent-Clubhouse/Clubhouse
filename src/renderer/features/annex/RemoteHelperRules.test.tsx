@@ -10,16 +10,17 @@ const payload = (rules: unknown = [rule()]) => ({ serverTime: time, autoRules: {
 const show = (value: unknown) => render(<RemoteHelperRules host="Office" connected loading={false} value={value} />);
 afterEach(() => vi.useRealTimers());
 
-describe('remote scheduled provider preferences', () => {
-  it('uses the local labels and provider names, with the IANA zone and end-exclusive UTC window', () => {
+describe('remote routing rules', () => {
+  it('uses the local labels and provider names, with the rule kind, IANA zone and end-exclusive UTC window', () => {
     show(payload());
-    const table = screen.getByRole('table', { name: 'Scheduled provider preferences on Office' });
+    const table = screen.getByRole('table', { name: 'Routing rules on Office' });
+    expect(within(table).getByText('Time window')).toBeInTheDocument();
     expect(within(table).getByText(providerName('codex-cli'))).toBeInTheDocument();
     expect(within(table).getByText(helperAutoRuleStatus(rule(), now))).toBeInTheDocument();
     expect(within(table).getByText('America/Los_Angeles')).toBeInTheDocument();
     expect(within(table).getByText(`${new Date(now - 1000).toISOString()} to ${new Date(now + 1000).toISOString()}. End exclusive.`)).toBeInTheDocument();
-    expect(screen.getByText(/Host read on Office:.*States are at this read time/)).toBeInTheDocument();
-    expect(screen.getByText(/must pass every limit, reserve and pressure check/)).toBeInTheDocument();
+    expect(screen.getByText(/Host read on Office at.*States are at this read time/)).toBeInTheDocument();
+    expect(screen.getByText(/Rules guide new Auto helpers when eligible/)).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   });
@@ -41,15 +42,15 @@ describe('remote scheduled provider preferences', () => {
 
   it('uses creation time and stable ID precedence, without promising that the preference runs', () => {
     show(payload([rule({ id: 'older', createdAtMs: now - 3000 }), rule({ id: 'r1' }), rule({ id: 'r9', provider: 'claude-code' })]));
-    expect(screen.getByText(/Why this provider: rule r9 prefers/)).toHaveTextContent('when eligible');
+    expect(screen.getByText(/Active rule r9 prefers/)).toHaveTextContent('when eligible');
     expect(screen.getAllByText('Another active rule takes precedence.')).toHaveLength(2);
     expect(screen.getByText('Preferred when eligible')).toBeInTheDocument();
   });
 
   it('shows a valid empty list distinctly from unsupported or failed reads', () => {
     show(payload([]));
-    expect(screen.getByText('No scheduled provider preferences were saved on this host at read time.')).toBeInTheDocument();
-    expect(screen.getByText('No active rule. Smart routing uses its usual selection.')).toBeInTheDocument();
+    expect(screen.getByText('No routing rules were saved on this host at read time.')).toBeInTheDocument();
+    expect(screen.getByText('No active rule, so Smart routing uses its usual selection.')).toBeInTheDocument();
   });
 
   it.each([undefined, null, {}, [], { serverTime: time }, payload(null), payload([{}]), payload([rule(), rule()]),
@@ -57,9 +58,9 @@ describe('remote scheduled provider preferences', () => {
     payload([rule({ createdAtMs: Infinity })]), payload(Array.from({ length: 1001 }, (_, i) => rule({ id: `r${i}` }))),
     { ...payload(), serverTime: '2026-02-31T12:00:00Z' }, { ...payload(), serverTime: 'garbage' }])('withholds malformed, missing or ambiguous response %#', value => {
     show(value);
-    expect(screen.getByText(/Scheduled provider preferences are unavailable/)).toBeInTheDocument();
+    expect(screen.getByText(/Routing rules are unavailable/)).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
-    expect(screen.queryByText(/No scheduled provider preferences were saved/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No routing rules were saved/)).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain('PRIVATE_TEXT');
   });
 
@@ -71,10 +72,10 @@ describe('remote scheduled provider preferences', () => {
 
   it('withholds prior rows during disconnection or loading', () => {
     const view = render(<RemoteHelperRules host="Office" connected={false} loading={false} value={payload()} />);
-    expect(screen.getByText('Reconnect to read scheduled provider preferences.')).toBeInTheDocument();
+    expect(screen.getByText('Reconnect to read routing rules.')).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     view.rerender(<RemoteHelperRules host="Office" connected loading value={payload()} />);
-    expect(screen.getByText('Reading scheduled provider preferences on Office…')).toBeInTheDocument();
+    expect(screen.getByText('Reading routing rules on Office…')).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 });

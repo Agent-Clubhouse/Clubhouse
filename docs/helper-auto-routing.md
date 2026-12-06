@@ -546,9 +546,15 @@ One PR each.
 4. Built. `cli: "auto"`: routing, load, sticky, reservations, cooldowns, retry, tool and persona guidance. Sticky and the anchor were replaced by policy 2 (#2887).
 5. Built. Wider audit.
 
-### Scheduled provider preferences (engine, #4090)
+### Reset-aware budget preference and reserves
 
-Helper Auto accepts persisted provider rules with UTC epoch millisecond bounds
+When **Prefer useful work before quota resets** is enabled in Settings > Smart routing, new Auto helpers prefer eligible weekly budget within 48 hours of reset, with stronger priority in the final 24 hours. It uses existing tasks and mapped models and does not turn on Smart routing itself.
+
+Per-provider reserves ("Keep for me (%)") apply to each CLI's shared local login across orchestrators and every applicable reported window. Smart routing stops admitting new Auto helpers at the reserve threshold, while running or outside work can still use more. Reserves never relax automatically and burn pace is not measured.
+
+### Routing rules (time-window preferences, #4090)
+
+Settings > Smart routing presents these under **Routing rules**, with time-window preferences as the first rule kind (`Time window`). Helper Auto accepts persisted provider rules with UTC epoch millisecond bounds
 `[startMs, endMs)`. The saved IANA `zone` is display metadata only. Among active
 rules, greatest `createdAtMs` wins, then lexicographically greatest stable `id`.
 If that rule's provider is not admitted, ordinary Auto selection continues;
@@ -559,16 +565,16 @@ their existing path and never apply these rules.
 
 A routing snapshot includes `appliedRule` and the `scheduled_provider` reason,
 including when Auto would already have selected that provider. Expiry needs no
-cleanup write. Rule editing is exposed in Helper presets and MCP under the existing Auto
+cleanup write. Rule editing is exposed under Routing rules in Settings > Smart routing and via MCP under the existing Auto
 settings grant.
 
-### Editing scheduled rules
+### Editing routing rules
 
-Smart routing's Helper presets section provides rule rows with live Scheduled,
+Smart routing's Routing rules section displays each saved time-window rule with its rule kind (`Time window`) and live Scheduled,
 Active and Expired status. Add or edit a provider and explicit UTC start/end
 instants; the saved IANA zone controls the displayed window only. Edits preserve
 creation time and stable ID, so changing a window does not silently promote an
-older rule. The page explains the winning active preference and that it applies
+older rule. The page shows the winning active rule and notes that it applies
 only when its provider is eligible.
 
 MCP uses `read_helper_auto_rules` for a read-only listing with revision and
