@@ -55,9 +55,75 @@ function seedRepository(): Promise<string> {
   })();
   return seededRepository;
 }
+const CREDENTIAL_FILES = ['annex-identity.json', 'annex-tls-cert.json'] as const;
+
+/**
+ * Generate one ephemeral Annex identity and self-signed TLS certificate per
+ * worker under an owned temporary directory, then copy only those two
+ * credential files into each real fixture's private userData so desktop(userData)
+ * loads and validates them through the normal product path without repeating
+ * RSA-2048 key generation on every test (#4529).
+ */
+let seededCredentials: Promise<string> | undefined;
+const credentialSeedRoots = new Set<string>();
+function seedCredentials(): Promise<string> {
+  if (!seededCredentials) {
+    const pending = (async () => {
+      let root: string | undefined;
+      try {
+        root = await fs.mkdtemp(path.join(os.tmpdir(), 'handoff-producer-creds-'));
+        credentialSeedRoots.add(root);
+        const { desktop } = await import('./reverse-desktop-fixture');
+        const seeded = await desktop(root);
+        if (!seeded.info.fingerprint || !seeded.cert.certPem || !seeded.cert.keyPem) {
+          throw new Error('Seeded desktop fixture did not produce usable identity and TLS credentials.');
+        }
+        for (const name of CREDENTIAL_FILES) {
+          const stat = await fs.lstat(path.join(root, name));
+          if (!stat.isFile() || stat.size <= 0) throw new Error(`Missing seeded credential file: ${name}`);
+        }
+        return root;
+      } catch (error) {
+        if (seededCredentials === pending) seededCredentials = undefined;
+        if (root) {
+          try {
+            await removeTestTempDir(root);
+            credentialSeedRoots.delete(root);
+          } catch {
+            // Leave root tracked in credentialSeedRoots for afterAll retry; rethrow original error.
+          }
+        }
+        throw error;
+      }
+    })();
+    seededCredentials = pending;
+  }
+  return seededCredentials;
+}
+
+async function copySeedCredentials(userData: string): Promise<void> {
+  const seedDir = await seedCredentials();
+  for (const name of CREDENTIAL_FILES) {
+    const destination = path.join(userData, name);
+    await fs.copyFile(path.join(seedDir, name), destination, nativeFs.constants.COPYFILE_EXCL);
+    try {
+      await fs.chmod(destination, 0o600);
+    } catch {
+      // Windows does not enforce POSIX permission bits.
+    }
+  }
+}
+
 afterAll(async () => {
-  if (!seededRepository) return;
-  await fs.rm(path.dirname(await seededRepository), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  const [repoOutcome] = await Promise.allSettled([seededRepository, seededCredentials]);
+  seededRepository = undefined;
+  seededCredentials = undefined;
+  const roots = [
+    ...(repoOutcome.status === 'fulfilled' && repoOutcome.value ? [path.dirname(repoOutcome.value)] : []),
+    ...credentialSeedRoots,
+  ];
+  credentialSeedRoots.clear();
+  await Promise.all(roots.map((root) => removeTestTempDir(root)));
 });
 
 async function setup(dir: string, owner: FixtureOwner) {
@@ -65,6 +131,7 @@ async function setup(dir: string, owner: FixtureOwner) {
   const repository = path.join(dir, 'repository');
   await fs.mkdir(userData);
   await fs.cp(await seedRepository(), repository, { recursive: true });
+  await copySeedCredentials(userData);
   const { desktop } = await import('./reverse-desktop-fixture');
   const machine = await desktop(userData);
   const projects = await import('../../src/main/services/project-store');
