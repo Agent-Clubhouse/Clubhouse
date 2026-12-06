@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '../../shared/types';
+import type { AgentRuntime } from '../../shared/chat';
 const s = vi.hoisted(() => ({ mode: 'terminal' as 'chat' | 'terminal', running: true, identity: 'original', enabled: true, driver: true,
   cacheLoaded: true,
   config: { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' } as Record<string, unknown>,
@@ -224,7 +225,7 @@ describe('shared host runtime transition', () => {
     s.config = { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' };
     vi.mocked(system.spawnAgent).mockImplementationOnce(async (params) => {
       s.cacheLoaded = false;
-      params.beforeCreate?.(chat);
+      params.beforeCreate?.(chat as unknown as AgentRuntime);
       throw new Error('a refused fence must not reach the start');
     });
     try {
