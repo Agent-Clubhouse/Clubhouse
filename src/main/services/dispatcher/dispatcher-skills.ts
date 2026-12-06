@@ -27,6 +27,7 @@ import checkIns from './skills/work/check-ins/SKILL.md';
 import delegatingWork from './skills/work/delegating-work/SKILL.md';
 import memoryUpkeep from './skills/work/memory-upkeep/SKILL.md';
 import passingOnNews from './skills/work/passing-on-news/SKILL.md';
+import scribes from './skills/work/scribes/SKILL.md';
 import toolProcedures from './skills/work/tool-procedures/SKILL.md';
 
 export interface DispatcherSkill {
@@ -65,6 +66,7 @@ export const DISPATCHER_SKILLS: readonly DispatcherSkill[] = [
   parseSkill(checkIns, 'work'),
   parseSkill(agentCards, 'work'),
   parseSkill(memoryUpkeep, 'work'),
+  parseSkill(scribes, 'work'),
   parseSkill(toolProcedures, 'work'),
 ];
 

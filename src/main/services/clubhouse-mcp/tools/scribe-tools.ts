@@ -20,7 +20,7 @@ import { getDispatcherAgentId, isDispatcherEnabled } from '../../dispatcher/disp
 import { appLog } from '../../log-service';
 import type { ScribeTarget } from '../../scribe/event-collector';
 import type { ScribeInactivityAlert } from '../../scribe/inactivity-alerts';
-import { getScribeRuntime } from '../../scribe/scribe-runtime';
+import { getScribeRuntime, ScribeDisabledError, ScribeNotAllowedError } from '../../scribe/scribe-runtime';
 import {
   getScribeStore,
   type FindingRouteEvent,
@@ -112,6 +112,12 @@ function handleToolError(agentId: string, toolName: string, err: unknown): McpTo
   }
   if (err instanceof McpArgError) {
     return errorResult('invalid_input', err.message);
+  }
+  if (err instanceof ScribeDisabledError) {
+    return errorResult(err.code, err.message);
+  }
+  if (err instanceof ScribeNotAllowedError) {
+    return errorResult('not_allowed', err.message);
   }
   const msg = err instanceof Error ? err.message : String(err);
   appLog('core:scribe', 'warn', `${toolName} failed`, {
@@ -678,7 +684,13 @@ export function registerScribeTools(): void {
         return handleToolError(agentId, 'start_scribe', err);
       }
     },
-    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+    {
+      group: 'dispatcher',
+      grant: [
+        OBSERVE_APP_GRANT,
+        { actions: ['agent.create'] as const, target: 'my_helpers' as const },
+      ],
+    },
   );
 
   registerGlobalTool(
@@ -715,7 +727,13 @@ export function registerScribeTools(): void {
         return handleToolError(agentId, 'update_scribe', err);
       }
     },
-    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+    {
+      group: 'dispatcher',
+      grant: [
+        OBSERVE_APP_GRANT,
+        { actions: ['agent.create'] as const, target: 'my_helpers' as const },
+      ],
+    },
   );
 
   registerGlobalTool(
@@ -737,6 +755,7 @@ export function registerScribeTools(): void {
         const record = await getScribeRuntime().extendScribe(requireString(args, 'scribeId'), {
           expiresAt: optionalString(args, 'expiresAt'),
           addMinutes: optionalNumber(args, 'addMinutes'),
+          callerAgentId: agentId,
         });
         return jsonResult(record);
       } catch (err) {
@@ -744,7 +763,13 @@ export function registerScribeTools(): void {
         return handleToolError(agentId, 'extend_scribe', err);
       }
     },
-    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+    {
+      group: 'dispatcher',
+      grant: [
+        OBSERVE_APP_GRANT,
+        { actions: ['agent.create'] as const, target: 'my_helpers' as const },
+      ],
+    },
   );
 
   registerGlobalTool(

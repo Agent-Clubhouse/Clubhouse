@@ -43,8 +43,10 @@ import { getIdentity } from '../annex-identity';
 import { onAppEvent, type AppEvent, type TurnVia } from '../app-event-bus';
 import { knownAgent } from '../app-event-sources';
 import * as grantCheck from '../clubhouse-mcp/grant-check';
+import { isMcpCallerScribe } from '../clubhouse-mcp/mcp-call-gate';
 import type { McpToolResult } from '../clubhouse-mcp/types';
 import * as projectStore from '../project-store';
+import { isTrackedScribePassHelper } from './scribe-helper-tracker';
 import {
   normalizeAnnexDeliveryState,
   normalizeLocalQueueState,
@@ -293,7 +295,9 @@ export interface ScribeCollectorDeps {
   onProjectsChanged(listener: () => void): () => void;
   listProjects(): Promise<Array<{ id: string; path: string }>>;
   projectPathKey(projectPath: string): string;
-  knownAgent(agentId: string): { projectPath: string; name?: string; parentAgentId?: string; quick?: boolean } | undefined;
+  knownAgent(agentId: string): { projectPath: string; name?: string; parentAgentId?: string; quick?: boolean; scribe?: true } | undefined;
+  /** True when `agentId` is any observe-only Scribe pass helper (excluded from collection to prevent self-wake loops). */
+  isScribeAgent?: (agentId: string) => boolean;
   getRegistration(agentId: string): { projectPath: string; orchestrator: string; runtime: RegistryRuntime } | undefined;
   registeredAt(agentId: string): number | null;
   peekDurableConfig(projectPath: string, agentId: string): Readonly<DurableAgentConfig> | null;
@@ -335,6 +339,7 @@ interface RememberedAgentState {
   metadata: ScribeHostMetadata;
   finalUsage: ScribeUsageFigures | null;
   sessionEndReason: SessionEndReason | null;
+  scribe?: true;
 }
 
 interface PendingSleepRecord {
@@ -599,6 +604,24 @@ function createDefaultDeps(): ScribeCollectorDeps {
       }
     },
     knownAgent,
+    isScribeAgent: (id) => {
+      if (isTrackedScribePassHelper(id)) return true;
+      try {
+        if (isMcpCallerScribe(id)) return true;
+      } catch {
+        // telemetry-exempt: partial mocks of mcp-call-gate fall back to config checks
+      }
+      if (knownAgent(id)?.scribe === true) return true;
+      try {
+        const reg = typeof agentRegistry.get === 'function' ? agentRegistry.get(id) : undefined;
+        if (reg?.projectPath && typeof agentConfig.peekCachedDurableConfig === 'function') {
+          if (agentConfig.peekCachedDurableConfig(reg.projectPath, id)?.scribe === true) return true;
+        }
+      } catch {
+        // telemetry-exempt: partial mocks fall back to false
+      }
+      return false;
+    },
     getRegistration: (id) => {
       try {
         const reg = typeof agentRegistry.get === 'function' ? agentRegistry.get(id) : undefined;
@@ -824,6 +847,7 @@ export class ScribeEventCollector {
     checks: HelperDisposeChecks,
   ): Promise<ScribeHelperSnapshotEvent | null> {
     if (this.registrations.size === 0) return null;
+    if (agent.scribe === true || this.isScribeHelper(agent.id, agent)) return null;
     try {
       await this.ensureProjectsLoaded();
       const parentAgentId = nonEmptyOrNull(agent.parentAgentId, MAX_ID_CHARS);
@@ -1011,6 +1035,23 @@ export class ScribeEventCollector {
   private projectIdForPath(projectPath: string | null | undefined): string | null {
     if (!projectPath) return null;
     return this.projectIds.get(this.deps.projectPathKey(projectPath)) ?? null;
+  }
+
+  // ── Scribe Helper Exclusion (Self-Wake Loop Prevention) ────────────────────
+
+  /**
+   * Returns true if `agentId` is ANY Scribe pass helper (from any scribe).
+   * Scribe pass helpers are excluded from collection so broad `all_readable` or
+   * `machine` scribes never collect their own or sibling scribes' helper events.
+   */
+  private isScribeHelper(agentId: string | null | undefined, durableConfig?: Readonly<DurableAgentConfig> | null): boolean {
+    if (!agentId) return false;
+    if (durableConfig?.scribe === true) return true;
+    if (isTrackedScribePassHelper(agentId)) return true;
+    if (this.deps.knownAgent(agentId)?.scribe === true) return true;
+    if (this.deps.isScribeAgent?.(agentId) === true) return true;
+    if (this.rememberedAgents.get(agentId)?.scribe === true) return true;
+    return false;
   }
 
   // ── Target Matching ────────────────────────────────────────────────────────
@@ -1223,6 +1264,7 @@ export class ScribeEventCollector {
 
   private handleChatEvent(event: ChatEvent): void {
     if (this.registrations.size === 0) return;
+    if (this.isScribeHelper(event.agentId)) return;
 
     if (event.type === 'session_started') {
       const d = event.data;
@@ -1366,6 +1408,7 @@ export class ScribeEventCollector {
   private handleLocalQueueTransition(transition: LocalQueueTransition): void {
     if (this.registrations.size === 0) return;
     const identity = this.resolveIdentity(transition.agentId);
+    if (this.isScribeHelper(transition.agentId, identity.durableConfig)) return;
     const machineId = this.currentMachineId();
     const matchedRegistrationIds = this.matchTargets({
       agentId: transition.agentId,
@@ -1421,6 +1464,9 @@ export class ScribeEventCollector {
     const targetAgentId = boundPlainString(rawTargetAgent, MAX_ID_CHARS);
     const targetMachine = rawTargetMachine ? normalizeMachineId(rawTargetMachine) : localMachine;
     const senderIdentity = this.resolveIdentity(transition.callerId);
+    if (this.isScribeHelper(targetAgentId) || this.isScribeHelper(transition.callerId, senderIdentity.durableConfig)) {
+      return;
+    }
 
     const targetMatches = this.matchTargets({
       agentId: targetAgentId,
@@ -1509,6 +1555,7 @@ export class ScribeEventCollector {
         const projectId = this.projectIdForPath(event.repoPath);
         const agentId = nonEmptyOrNull(event.agentId, MAX_ID_CHARS);
         const identity = agentId ? this.resolveIdentity(agentId, { projectPath: event.repoPath }) : null;
+        if (agentId && this.isScribeHelper(agentId, identity?.durableConfig)) return;
         const matched = this.matchTargets({
           agentId: agentId ?? '',
           parentAgentId: identity?.parentAgentId ?? null,
@@ -1643,6 +1690,28 @@ export class ScribeEventCollector {
       ...('name' in event && event.name ? { name: event.name } : {}),
     };
     const identity = this.resolveIdentity(event.agentId, hints);
+    if (this.isScribeHelper(event.agentId, identity.durableConfig)) {
+      // Remember that this agent is a scribe helper so even late agent.deleted / agent.asleep events stay excluded.
+      const prev = this.rememberedAgents.get(event.agentId);
+      setBoundedMap(
+        this.rememberedAgents,
+        event.agentId,
+        {
+          projectPath: identity.projectPath ?? prev?.projectPath ?? null,
+          parentAgentId: identity.parentAgentId ?? prev?.parentAgentId ?? null,
+          name: identity.name ?? prev?.name ?? null,
+          runtime: prev?.runtime ?? null,
+          startedAt: prev?.startedAt ?? null,
+          metadata: prev?.metadata ?? this.emptyHostMetadata(),
+          finalUsage: prev?.finalUsage ?? null,
+          sessionEndReason: prev?.sessionEndReason ?? null,
+          scribe: true,
+        },
+        MAX_REMEMBERED_AGENTS,
+      );
+      if (event.type === 'agent.asleep') this.pendingSleepInfo.delete(event.agentId);
+      return;
+    }
     const machineId = this.currentMachineId();
     const includeParentMatch = event.type === 'helper.finished' || event.type === 'agent.quick_finished';
     const matchedRegistrationIds = this.matchTargets({

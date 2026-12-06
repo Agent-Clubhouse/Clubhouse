@@ -5,9 +5,21 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import type { AccessLevel } from '../../../shared/agent-access';
 import type { ChatEvent } from '../../../shared/chat';
-import type { ScribeCollectedEvent, ScribeTarget } from './event-collector';
+import type { AppEvent } from '../app-event-bus';
+import {
+  ScribeEventCollector,
+  type ScribeCollectedEvent,
+  type ScribeCollectorDeps,
+  type ScribeTarget,
+} from './event-collector';
 import { ScribeExampleBriefStore, BUILTIN_EXAMPLE_BRIEFS } from './scribe-briefs';
 import {
+  markScribePassHelper,
+  unmarkScribePassHelper,
+  _clearTrackedScribePassHelpersForTesting,
+} from './scribe-helper-tracker';
+import {
+  ScribeDisabledError,
   ScribeRuntime,
   buildScribePassPrompt,
   mapScribeTargetsToGrantTargets,
@@ -150,14 +162,43 @@ describe('ScribeExampleBriefStore (#4755)', () => {
     expect(created.builtIn).toBe(false);
     expect((await store.list()).length).toBe(6);
 
-    // Built-in cannot be deleted, custom can
-    await expect(store.remove('overnight-watch')).rejects.toThrow(/built-in/i);
+    // Built-in can be deleted with a tombstone that persists across reload; custom can be deleted too.
+    expect(await store.remove('overnight-watch')).toBe(true);
     expect(await store.remove(created.id)).toBe(true);
+    const afterDeleteReload = new ScribeExampleBriefStore({ baseDir: tmpBase });
+    expect((await afterDeleteReload.list()).some((b) => b.id === 'overnight-watch')).toBe(false);
+    expect((await afterDeleteReload.list()).some((b) => b.id === dup.id)).toBe(true);
 
-    // Reset restores built-ins while preserving custom briefs
-    const afterReset = await store.resetBuiltIns();
+    // Reset restores deleted & edited built-ins while preserving custom briefs.
+    const afterReset = await afterDeleteReload.resetBuiltIns();
     expect(afterReset.find((b) => b.id === 'overnight-watch')!.title).toBe(BUILTIN_EXAMPLE_BRIEFS[0].title);
     expect(afterReset.some((b) => b.id === dup.id)).toBe(true);
+  });
+
+  it('fails closed on unreadable example-briefs.json: creates backup and refuses writes without overwriting (#4755)', async () => {
+    const scribeDir = path.join(tmpBase, 'scribe');
+    fs.mkdirSync(scribeDir, { recursive: true });
+    const filePath = path.join(scribeDir, 'example-briefs.json');
+    const corruptPayload = '{ "version": 1, "briefs": [CORRUPT_USER_DATA';
+    fs.writeFileSync(filePath, corruptPayload, 'utf8');
+
+    const store = new ScribeExampleBriefStore({ baseDir: tmpBase, now: () => 1700000000000 });
+    // Read-only list still succeeds with built-in fallback while flagging loadError.
+    const listed = await store.list();
+    expect(listed.length).toBe(BUILTIN_EXAMPLE_BRIEFS.length);
+    const loadErr = store.getLoadError();
+    expect(loadErr).not.toBeNull();
+    expect(loadErr?.backupPath).toContain('example-briefs.json.corrupt-1700000000000.bak');
+    expect(fs.existsSync(loadErr!.backupPath!)).toBe(true);
+    expect(fs.readFileSync(loadErr!.backupPath!, 'utf8')).toBe(corruptPayload);
+
+    // Every mutating operation must fail closed and leave the original file untouched.
+    await expect(store.create({ title: 'New', brief: 'Watch agents.' })).rejects.toThrow(/unreadable/i);
+    await expect(store.update('overnight-watch', { title: 'Edited' })).rejects.toThrow(/unreadable/i);
+    await expect(store.duplicate('overnight-watch')).rejects.toThrow(/unreadable/i);
+    await expect(store.remove('overnight-watch')).rejects.toThrow(/unreadable/i);
+    await expect(store.resetBuiltIns()).rejects.toThrow(/unreadable/i);
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(corruptPayload);
   });
 });
 
@@ -174,10 +215,13 @@ describe('ScribeRuntime (#4755)', () => {
   let disposedHelpers: string[];
   let callerAccess: AccessLevel;
   let resolvedProvider: string;
+  let scribeEnabled: boolean;
+  let helperCreationDecision: { ok: true } | { ok: false; code: 'not_allowed' | 'controller_helper_cap'; message: string };
   let passHandler: (req: ScribePassLaunchRequest) => Promise<ScribePassLaunchResult>;
   let runtime: ScribeRuntime;
 
   beforeEach(() => {
+    _clearTrackedScribePassHelpersForTesting();
     tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-scribe-runtime-'));
     clock = new FakeClock();
     store = new ScribeStore({ baseDir: tmpBase, now: () => clock.now() });
@@ -190,6 +234,8 @@ describe('ScribeRuntime (#4755)', () => {
     disposedHelpers = [];
     callerAccess = 'full_access';
     resolvedProvider = 'codex-cli';
+    scribeEnabled = true;
+    helperCreationDecision = { ok: true };
     let helperCounter = 0;
 
     passHandler = async () => {
@@ -237,6 +283,8 @@ describe('ScribeRuntime (#4755)', () => {
       },
       dispatcherAgentId: () => 'dispatcher_ctrl',
       callerRunningAccess: () => callerAccess,
+      isScribeEnabled: () => scribeEnabled,
+      checkHelperCreationAllowed: async () => helperCreationDecision,
       resolveMinimumProvider: async (preferredProvider) => {
         const provider = preferredProvider ?? resolvedProvider;
         return {
@@ -569,5 +617,273 @@ describe('ScribeRuntime (#4755)', () => {
       { kind: 'project', project: { path: '/repo/proj-1' } },
       { kind: 'connected' },
     ]);
+  });
+
+  it('enforces agent.create (my_helpers) grant and controller-helper cap on startScribe and runPass (#4755)', async () => {
+    await runtime.start();
+    const expiresAt = new Date(clock.now() + 60 * 60_000).toISOString();
+
+    // Ask first or Off refuses startScribe cleanly.
+    helperCreationDecision = {
+      ok: false,
+      code: 'not_allowed',
+      message: 'Scribe helpers require agent.create on my_helpers to be Allow (currently Ask first).',
+    };
+    await expect(
+      runtime.startScribe({
+        id: 'blocked-start',
+        brief: 'Watch agents',
+        targets: [{ kind: 'all_readable' }],
+        expiresAt,
+      }),
+    ).rejects.toThrow(/agent\.create/);
+
+    // Allow start, then revoke grant before a pass -> runPass skips without spawning.
+    helperCreationDecision = { ok: true };
+    await runtime.startScribe({
+      id: 'gated-pass',
+      brief: 'Watch agents',
+      targets: [{ kind: 'all_readable' }],
+      expiresAt,
+    });
+    await store.appendRawEvent('gated-pass', makeRawEvent(1, clock.now()));
+
+    helperCreationDecision = { ok: false, code: 'not_allowed', message: 'agent.create off' };
+    const refusedPass = await runtime.runPass('gated-pass');
+    expect(refusedPass).toMatchObject({ status: 'skipped', reason: 'not_allowed' });
+    expect(launchedPasses).toHaveLength(0);
+
+    // Controller-helper concurrency cap skips without spawning.
+    helperCreationDecision = { ok: false, code: 'controller_helper_cap', message: 'Controller helper limit reached' };
+    const cappedPass = await runtime.runPass('gated-pass');
+    expect(cappedPass).toMatchObject({ status: 'skipped', reason: 'controller_helper_cap' });
+    expect(launchedPasses).toHaveLength(0);
+
+    // Once allowed again, pass launches normally.
+    helperCreationDecision = { ok: true };
+    const okPass = await runtime.runPass('gated-pass');
+    expect(okPass.status).toBe('completed');
+    expect(launchedPasses).toHaveLength(1);
+  });
+
+  it('enforces the 1-minute minimum expiresAt bound and recomputes sandboxMode per pass (#4755)', async () => {
+    await runtime.start();
+    const tooSoon = new Date(clock.now() + 30_000).toISOString();
+    await expect(
+      runtime.startScribe({
+        id: 'too-soon',
+        brief: 'Watch briefly',
+        targets: [{ kind: 'all_readable' }],
+        expiresAt: tooSoon,
+      }),
+    ).rejects.toThrow(/at least 1 minute/i);
+
+    // Non-Codex provider starts at full_access, then caller access narrows before pass -> sandboxMode updates.
+    resolvedProvider = 'claude-code';
+    callerAccess = 'full_access';
+    const rec = await runtime.startScribe({
+      id: 'sandbox-refresh',
+      brief: 'Watch claude',
+      targets: [{ kind: 'agent', agentId: 'worker-1' }],
+      expiresAt: new Date(clock.now() + 30 * 60_000).toISOString(),
+    });
+    expect(rec.sandboxMode).toBe('full_access');
+
+    callerAccess = 'auto_edit';
+    await store.appendRawEvent('sandbox-refresh', makeRawEvent(1, clock.now()));
+    const passRes = await runtime.runPass('sandbox-refresh');
+    expect(passRes.status).toBe('completed');
+    expect(launchedPasses[0].access).toBe('auto_edit');
+    const updated = await store.getScribe('sandbox-refresh');
+    expect(updated?.sandboxMode).toBe('inherited');
+  });
+
+  it('disposes in-flight helpers on stop() and reaps orphaned persisted helperAgentId on start() (#4755)', async () => {
+    await runtime.start();
+    const expiresAt = new Date(clock.now() + 60 * 60_000).toISOString();
+    await runtime.startScribe({
+      id: 'shutdown-watch',
+      brief: 'Watch across restart',
+      targets: [{ kind: 'agent', agentId: 'worker-1' }],
+      expiresAt,
+    });
+    await store.appendRawEvent('shutdown-watch', makeRawEvent(1, clock.now()));
+
+    let releasePass!: () => void;
+    passHandler = (req) =>
+      new Promise<ScribePassLaunchResult>((resolve) => {
+        req.onHelperSpawned?.('inflight_helper_1');
+        releasePass = () => resolve({ helperAgentId: 'inflight_helper_1', completed: true });
+      });
+
+    const passPromise = runtime.runPass('shutdown-watch');
+    for (let i = 0; i < 20 && launchedPasses.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    // Shutdown disposes the in-flight helper immediately.
+    runtime.stop();
+    expect(disposedHelpers).toContain('inflight_helper_1');
+    releasePass();
+    await passPromise;
+
+    // Simulate a crash leaving a persisted helperAgentId on disk -> start() reaps and clears it.
+    await store.registerScribe({ id: 'shutdown-watch', helperAgentId: 'orphaned_helper_crash' });
+    disposedHelpers.length = 0;
+    await runtime.start();
+    expect(disposedHelpers).toContain('orphaned_helper_crash');
+    const afterStart = await store.getScribe('shutdown-watch');
+    expect(afterStart?.helperAgentId).toBeFalsy();
+  });
+
+  it('handles stopScribe during an in-flight pass without resurrecting active status or double-disposing (#4755)', async () => {
+    await runtime.start();
+    const expiresAt = new Date(clock.now() + 60 * 60_000).toISOString();
+    await runtime.startScribe({
+      id: 'mid-pass-stop',
+      brief: 'Watch worker',
+      targets: [{ kind: 'agent', agentId: 'worker-1' }],
+      expiresAt,
+    });
+    await store.appendRawEvent('mid-pass-stop', makeRawEvent(1, clock.now()));
+    const emitted = await store.emitFinding({
+      scribeId: 'mid-pass-stop',
+      severity: 'info',
+      category: 'stall',
+      confidence: 'confirmed',
+      sampleSize: 1,
+      title: 'Observed finding',
+      summary: 'Retained across mid-pass stop.',
+      evidenceRefs: [{ eventSeq: 1, agentId: 'worker-1' }],
+    });
+
+    let releasePass!: () => void;
+    passHandler = (req) =>
+      new Promise<ScribePassLaunchResult>((resolve) => {
+        req.onHelperSpawned?.('midpass_helper_1');
+        releasePass = () => resolve({ helperAgentId: 'midpass_helper_1', completed: true });
+      });
+
+    const passPromise = runtime.runPass('mid-pass-stop');
+    for (let i = 0; i < 20 && launchedPasses.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    // Stop the scribe while its pass is still mid-flight.
+    const stopped = await runtime.stopScribe('mid-pass-stop', { reason: 'stopped' });
+    expect(stopped.status).toBe('stopped');
+    expect(disposedHelpers).toEqual(['midpass_helper_1']);
+
+    // Now the in-flight pass settles: status stays 'stopped', helper is NOT disposed a second time, and open findings stay intact.
+    releasePass();
+    await passPromise;
+    expect((await store.getScribe('mid-pass-stop'))?.status).toBe('stopped');
+    expect(disposedHelpers).toEqual(['midpass_helper_1']);
+    const findings = await store.listFindings({ scribeId: 'mid-pass-stop', status: 'open' });
+    expect(findings.items.map((f) => f.id)).toEqual([emitted.finding.id]);
+  });
+
+  it('excludes all scribe pass helpers (own and sibling) from broad collector targets to prevent self-wake loops (#4755)', () => {
+    let appListener: ((event: AppEvent) => void) | null = null;
+    const known = new Map<string, { projectPath: string; name?: string; parentAgentId?: string; scribe?: true }>([
+      ['worker-1', { projectPath: '/work/proj', name: 'Worker 1' }],
+      ['scribe_pass_a', { projectPath: '/home/dispatcher-helpers', name: 'scribe-a-p1', parentAgentId: 'dispatcher_ctrl', scribe: true }],
+      ['scribe_pass_b', { projectPath: '/home/dispatcher-helpers', name: 'scribe-b-p1', parentAgentId: 'dispatcher_ctrl' }],
+    ]);
+    markScribePassHelper('scribe_pass_b');
+
+    const collectorDeps: ScribeCollectorDeps = {
+      now: () => clock.now(),
+      machineId: () => 'host-local',
+      onAppEvent: (listener) => {
+        appListener = listener;
+        return () => {
+          appListener = null;
+        };
+      },
+      onChatEvent: () => () => {},
+      onProjectsChanged: () => () => {},
+      listProjects: async () => [{ id: 'proj-1', path: '/work/proj' }],
+      projectPathKey: (p) => p,
+      knownAgent: (id) => known.get(id),
+      getRegistration: () => undefined,
+      registeredAt: () => null,
+      peekDurableConfig: () => null,
+      getLedgerEntry: () => undefined,
+      getChatDriver: () => undefined,
+      getDisposeChecks: async () => ({ dirty: 0, unpushed: 0, unmerged: 0 }),
+      transcriptExists: () => false,
+      readChatTranscriptTail: async () => [],
+    };
+    const collector = new ScribeEventCollector(collectorDeps);
+    collector.registerTargets('broad-all', [{ kind: 'all_readable' }], 'scribe');
+    collector.registerTargets('broad-machine', [{ kind: 'machine', machineId: 'host-local' }], 'scribe');
+
+    appListener?.({ type: 'turn.ended', agentId: 'scribe_pass_a', via: 'chat', outcome: 'completed', at: clock.now() });
+    appListener?.({ type: 'turn.ended', agentId: 'scribe_pass_b', via: 'chat', outcome: 'completed', at: clock.now() + 1 });
+    appListener?.({ type: 'turn.ended', agentId: 'worker-1', via: 'chat', outcome: 'completed', at: clock.now() + 2 });
+
+    const events = collector.readEvents().events;
+    expect(events).toHaveLength(1);
+    expect(events[0].agentId).toBe('worker-1');
+
+    unmarkScribePassHelper('scribe_pass_b');
+    collector.reset();
+  });
+
+  it('honors Scribe enabled=false: refuses startScribe, pauses scheduled wakes without deleting anything, and still allows extend (#4878)', async () => {
+    await runtime.start();
+    const expiresAt = new Date(clock.now() + 60 * 60_000).toISOString();
+
+    // Start an active scribe while enabled (default).
+    await runtime.startScribe({
+      id: 'toggle-watch',
+      brief: 'Watch agents across toggle.',
+      targets: [{ kind: 'agent', agentId: 'worker-1' }],
+      expiresAt,
+      wakePolicy: { mode: 'interval', maxQuietMinutes: 5 },
+    });
+    await store.appendRawEvent('toggle-watch', makeRawEvent(1, clock.now()));
+
+    // Turn Scribe off.
+    scribeEnabled = false;
+
+    // 1. startScribe refuses with ScribeDisabledError (code 'scribe_disabled').
+    let caught: unknown;
+    try {
+      await runtime.startScribe({
+        id: 'blocked-while-off',
+        brief: 'Should not start while disabled.',
+        targets: [{ kind: 'all_readable' }],
+        expiresAt,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ScribeDisabledError);
+    expect((caught as ScribeDisabledError).code).toBe('scribe_disabled');
+    expect(await store.getScribe('blocked-while-off')).toBeNull();
+
+    // 2. Scheduled wake gate skips without spawning a pass, leaves scribe active, and deletes nothing.
+    const wakeKey = `${SCRIBE_WAKE_ACTION_PREFIX}toggle-watch`;
+    const gate = appGates.get(wakeKey);
+    expect(gate).toBeDefined();
+    const wakeDecision = await gate!({ actionId: 'act-1', name: wakeKey });
+    expect(wakeDecision).toEqual({ skip: 'scribe_disabled' });
+    expect(launchedPasses).toHaveLength(0);
+    expect((await store.getScribe('toggle-watch'))?.status).toBe('active');
+    expect(appActions.has(wakeKey)).toBe(true);
+    expect((await store.readRaw({ scribeId: 'toggle-watch' })).items).toHaveLength(1);
+
+    // 3. extendScribe is still allowed while disabled.
+    const extended = await runtime.extendScribe('toggle-watch', { addMinutes: 30 });
+    expect(Date.parse(extended.expiresAt!)).toBe(clock.now() + 90 * 60_000);
+    expect(extended.status).toBe('active');
+
+    // 4. Turning Scribe back on resumes scheduled wakes cleanly.
+    scribeEnabled = true;
+    const resumedDecision = await gate!({ actionId: 'act-1', name: wakeKey });
+    expect(resumedDecision).toEqual({ skip: 'scribe_pass_dispatched' });
+    expect(launchedPasses).toHaveLength(1);
   });
 });

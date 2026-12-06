@@ -8,6 +8,7 @@
 
 import { randomBytes } from 'crypto';
 import * as fsp from 'fs/promises';
+import { appLog } from '../log-service';
 import { replaceFile } from '../settings-store';
 import type { ScribeInactivityAlert } from './inactivity-alerts';
 import {
@@ -92,6 +93,7 @@ export const BUILTIN_EXAMPLE_BRIEFS: readonly Omit<ScribeExampleBrief, 'updatedA
 interface ExampleBriefsFile {
   version: typeof EXAMPLE_BRIEFS_VERSION;
   briefs: ScribeExampleBrief[];
+  deletedBuiltInIds?: string[];
 }
 
 export interface CreateExampleBriefInput {
@@ -191,12 +193,41 @@ export class ScribeExampleBriefStore {
   private readonly baseDirOverride?: string;
   private readonly now: () => number;
   private briefs = new Map<string, ScribeExampleBrief>();
+  private deletedBuiltInIds = new Set<string>();
+  private loadError: string | null = null;
+  private backupPath: string | null = null;
   private loaded = false;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: ScribeExampleBriefStoreOptions = {}) {
     this.baseDirOverride = options.baseDir;
     this.now = options.now ?? (() => Date.now());
+  }
+
+  getLoadError(): { error: string; backupPath: string | null } | null {
+    return this.loadError ? { error: this.loadError, backupPath: this.backupPath } : null;
+  }
+
+  private assertWritable(): void {
+    if (!this.loadError) return;
+    const backupNote = this.backupPath ? `; a backup was saved to ${this.backupPath}` : '';
+    throw new Error(
+      `Refusing to save example briefs because example-briefs.json is unreadable (${this.loadError}${backupNote}). Repair or remove the unreadable file before saving.`,
+    );
+  }
+
+  private async backupUnreadableFile(filePath: string, now: number): Promise<string | null> {
+    const backupPath = `${filePath}.corrupt-${now}.bak`;
+    try {
+      await fsp.copyFile(filePath, backupPath);
+      await fsp.chmod(backupPath, 0o600).catch(() => {
+        // telemetry-exempt: best-effort permission tightening on backup file
+      });
+      return backupPath;
+    } catch {
+      // telemetry-exempt: best-effort backup of unreadable briefs file
+      return null;
+    }
   }
 
   private getRootPath(): string {
@@ -213,6 +244,9 @@ export class ScribeExampleBriefStore {
     if (this.loaded) return;
     const now = this.now();
     this.briefs = defaultBuiltInMap(now);
+    this.deletedBuiltInIds.clear();
+    this.loadError = null;
+    this.backupPath = null;
 
     const root = this.getRootPath();
     const verifiedRoot = await verifyExistingContainedDir(root, root).catch((): null => null);
@@ -222,54 +256,100 @@ export class ScribeExampleBriefStore {
     }
 
     const filePath = getScribeExampleBriefsPath(root);
+    let stat: Awaited<ReturnType<typeof fsp.lstat>>;
     try {
-      const stat = await fsp.lstat(filePath);
-      if (stat.isFile() && !stat.isSymbolicLink()) {
-        const parsed = JSON.parse(await fsp.readFile(filePath, 'utf8')) as Partial<ExampleBriefsFile>;
-        if (parsed && Array.isArray(parsed.briefs)) {
-          const builtInIds = new Set(BUILTIN_EXAMPLE_BRIEFS.map((b) => b.id));
-          for (const raw of parsed.briefs) {
-            if (this.briefs.size >= MAX_EXAMPLE_BRIEFS && !builtInIds.has(raw?.id)) break;
-            if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || typeof raw.title !== 'string' || typeof raw.brief !== 'string') {
-              continue;
-            }
-            let safeId: string;
-            try {
-              safeId = validateScribeId(raw.id, 'briefId');
-            } catch {
-              // telemetry-exempt: skip invalid persisted example brief id
-              continue;
-            }
-            const title = scrubScribeText(raw.title, { maxChars: MAX_BRIEF_TITLE_CHARS, mode: 'prose' }).text.trim();
-            const brief = scrubScribeText(raw.brief, { maxChars: MAX_BRIEF_BODY_CHARS, mode: 'prose' }).text.trim();
-            if (!title || !brief) continue;
-            this.briefs.set(safeId, {
-              id: safeId,
-              title,
-              brief,
-              ...(sanitizeGoals(raw.goals) ? { goals: sanitizeGoals(raw.goals) } : {}),
-              defaultDurationMinutes: clampDuration(raw.defaultDurationMinutes),
-              wakePolicy: normalizeWakePolicy(raw.wakePolicy),
-              ...(Array.isArray(raw.inactivityAlerts) ? { inactivityAlerts: raw.inactivityAlerts } : {}),
-              builtIn: builtInIds.has(safeId),
-              updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now,
-            });
+      stat = await fsp.lstat(filePath);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') {
+        this.loaded = true;
+        return;
+      }
+      // telemetry-exempt: logged and persisted as fail-closed loadError
+      const msg = err instanceof Error ? err.message : String(err);
+      this.loadError = msg;
+      appLog('core:scribe', 'warn', 'Could not stat example-briefs.json; failing closed for writes', {
+        meta: { error: msg },
+      });
+      this.loaded = true;
+      return;
+    }
+
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      this.loadError = 'example-briefs.json is not a regular file';
+      appLog('core:scribe', 'warn', 'Refusing non-regular example-briefs.json; failing closed for writes', {
+        meta: { filePath },
+      });
+      this.loaded = true;
+      return;
+    }
+
+    try {
+      const rawText = await fsp.readFile(filePath, 'utf8');
+      const parsed = JSON.parse(rawText) as Partial<ExampleBriefsFile>;
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.briefs)) {
+        throw new Error('Expected JSON object with a briefs array.');
+      }
+
+      const builtInIds = new Set(BUILTIN_EXAMPLE_BRIEFS.map((b) => b.id));
+      if (Array.isArray(parsed.deletedBuiltInIds)) {
+        for (const deletedId of parsed.deletedBuiltInIds) {
+          if (typeof deletedId === 'string' && builtInIds.has(deletedId)) {
+            this.deletedBuiltInIds.add(deletedId);
+            this.briefs.delete(deletedId);
           }
         }
       }
-    } catch {
-      // telemetry-exempt: missing or unreadable example-briefs.json falls back to built-in defaults
+
+      for (const raw of parsed.briefs) {
+        if (this.briefs.size >= MAX_EXAMPLE_BRIEFS && !builtInIds.has(raw?.id)) break;
+        if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || typeof raw.title !== 'string' || typeof raw.brief !== 'string') {
+          continue;
+        }
+        let safeId: string;
+        try {
+          safeId = validateScribeId(raw.id, 'briefId');
+        } catch {
+          // telemetry-exempt: skip invalid persisted example brief id
+          continue;
+        }
+        const title = scrubScribeText(raw.title, { maxChars: MAX_BRIEF_TITLE_CHARS, mode: 'prose' }).text.trim();
+        const brief = scrubScribeText(raw.brief, { maxChars: MAX_BRIEF_BODY_CHARS, mode: 'prose' }).text.trim();
+        if (!title || !brief) continue;
+        this.deletedBuiltInIds.delete(safeId);
+        this.briefs.set(safeId, {
+          id: safeId,
+          title,
+          brief,
+          ...(sanitizeGoals(raw.goals) ? { goals: sanitizeGoals(raw.goals) } : {}),
+          defaultDurationMinutes: clampDuration(raw.defaultDurationMinutes),
+          wakePolicy: normalizeWakePolicy(raw.wakePolicy),
+          ...(Array.isArray(raw.inactivityAlerts) ? { inactivityAlerts: raw.inactivityAlerts } : {}),
+          builtIn: builtInIds.has(safeId),
+          updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now,
+        });
+      }
+    } catch (err) {
+      // telemetry-exempt: logged, backed up, and persisted as fail-closed loadError so saved user briefs are never overwritten
+      const msg = err instanceof Error ? err.message : String(err);
+      this.backupPath = await this.backupUnreadableFile(filePath, now);
+      this.loadError = msg;
+      appLog('core:scribe', 'warn', 'Unreadable example-briefs.json backed up; failing closed for writes', {
+        meta: { error: msg, backupPath: this.backupPath },
+      });
     }
 
     this.loaded = true;
   }
 
   private async persist(): Promise<void> {
+    this.assertWritable();
     const root = this.getRootPath();
     await ensureContainedPrivateDir(root, root);
     const payload: ExampleBriefsFile = {
       version: EXAMPLE_BRIEFS_VERSION,
       briefs: [...this.briefs.values()].map(cloneBrief),
+      ...(this.deletedBuiltInIds.size > 0 ? { deletedBuiltInIds: [...this.deletedBuiltInIds].sort() } : {}),
     };
     await replaceFile(getScribeExampleBriefsPath(root), JSON.stringify(payload, null, 2), 0o600);
   }
@@ -293,6 +373,7 @@ export class ScribeExampleBriefStore {
   create(input: CreateExampleBriefInput): Promise<ScribeExampleBrief> {
     return this.serialize(async () => {
       await this.ensureLoaded();
+      this.assertWritable();
       if (this.briefs.size >= MAX_EXAMPLE_BRIEFS) {
         throw new Error(`Maximum example brief limit (${MAX_EXAMPLE_BRIEFS}) reached.`);
       }
@@ -328,6 +409,7 @@ export class ScribeExampleBriefStore {
   update(id: string, patch: UpdateExampleBriefPatch): Promise<ScribeExampleBrief> {
     return this.serialize(async () => {
       await this.ensureLoaded();
+      this.assertWritable();
       const safeId = validateScribeId(id, 'briefId');
       const existing = this.briefs.get(safeId);
       if (!existing) throw new Error(`Unknown example brief: ${safeId}`);
@@ -364,6 +446,7 @@ export class ScribeExampleBriefStore {
   duplicate(sourceId: string, newTitle?: string): Promise<ScribeExampleBrief> {
     return this.serialize(async () => {
       await this.ensureLoaded();
+      this.assertWritable();
       const safeId = validateScribeId(sourceId, 'briefId');
       const source = this.briefs.get(safeId);
       if (!source) throw new Error(`Unknown example brief: ${safeId}`);
@@ -391,13 +474,14 @@ export class ScribeExampleBriefStore {
   remove(id: string): Promise<boolean> {
     return this.serialize(async () => {
       await this.ensureLoaded();
+      this.assertWritable();
       const safeId = validateScribeId(id, 'briefId');
       const existing = this.briefs.get(safeId);
       if (!existing) return false;
-      if (existing.builtIn) {
-        throw new Error(`Cannot delete built-in example brief "${safeId}". Use resetBuiltIns() to restore defaults.`);
-      }
       this.briefs.delete(safeId);
+      if (existing.builtIn) {
+        this.deletedBuiltInIds.add(safeId);
+      }
       await this.persist();
       return true;
     });
@@ -406,7 +490,9 @@ export class ScribeExampleBriefStore {
   resetBuiltIns(): Promise<ScribeExampleBrief[]> {
     return this.serialize(async () => {
       await this.ensureLoaded();
+      this.assertWritable();
       const now = this.now();
+      this.deletedBuiltInIds.clear();
       for (const builtIn of BUILTIN_EXAMPLE_BRIEFS) {
         this.briefs.set(builtIn.id, cloneBrief({ ...builtIn, updatedAt: now }));
       }

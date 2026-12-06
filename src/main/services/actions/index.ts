@@ -49,6 +49,9 @@ import { sleepAgent, wakeWiredAgent } from '../clubhouse-mcp/tools/agent-lifecyc
 import { deliverToDispatcher, dispatcherInboxId } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { clearDispatcherBackgroundWork, noteDispatcherBackgroundWork } from '../dispatcher/dispatcher-usage';
 import { dispatcherDisplayName, getDispatcherAgentId, isDispatcherAgentId, isDispatcherIdentityAgentId, isDispatcherPath } from '../dispatcher/dispatcher-service';
+import { isDispatcherHelpersPath } from '../dispatcher/dispatcher-paths';
+import { isMcpCallerScribe } from '../clubhouse-mcp/mcp-call-gate';
+import { isTrackedScribePassHelper } from '../scribe/scribe-helper-tracker';
 import { appLog } from '../log-service';
 import * as notificationService from '../notification-service';
 import * as projectStore from '../project-store';
@@ -102,6 +105,15 @@ function projectLabel(p: Project): string {
   return p.displayName || p.name;
 }
 
+function safeIsDispatcherHelpersPath(projectPath: string | undefined | null): boolean {
+  try {
+    return isDispatcherHelpersPath(projectPath);
+  } catch {
+    // telemetry-exempt: baseDir unavailable in isolated test environments without electron app.getPath
+    return false;
+  }
+}
+
 const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWorktree(id: string): string | undefined } = {
   boardLatestActivity: async (id) => {
     const project = groupProjectRegistry.getSync(id);
@@ -138,13 +150,15 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   agentWorktree: (id) => knownAgent(id)?.worktreePath,
   dispatcherAgentId: () => getDispatcherAgentId() ?? undefined,
   isDispatcherOwnedAgent: (id) => {
+    if (isTrackedScribePassHelper(id) || isMcpCallerScribe(id)) return true;
     const seen = new Set<string>();
     let current: string | undefined = id;
     while (current && !seen.has(current)) {
       seen.add(current);
       if (isDispatcherIdentityAgentId(current)) return true;
       const agent = knownAgent(current);
-      if (isDispatcherPath(agent?.projectPath)) return true;
+      if (agent?.controllerHelper === true || agent?.scribe === true) return true;
+      if (isDispatcherPath(agent?.projectPath) || safeIsDispatcherHelpersPath(agent?.projectPath)) return true;
       current = agent?.parentAgentId;
     }
     return false;
@@ -690,6 +704,7 @@ function findAppAction(e: ActionsEngine, key: string): Action | undefined {
 /** Whether an action already says what valid input says, so replacing it would change nothing. */
 function sameDefinition(a: Action, v: ValidActionInput): boolean {
   return a.name === v.name && a.overlap === v.overlap && a.enabled === v.enabled
+    && a.endsAt === v.endsAt && a.maxRuns === v.maxRuns
     && JSON.stringify(a.trigger) === JSON.stringify(v.trigger) && JSON.stringify(a.steps) === JSON.stringify(v.steps);
 }
 

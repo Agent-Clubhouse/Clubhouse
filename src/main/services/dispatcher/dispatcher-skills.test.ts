@@ -41,7 +41,7 @@ describe('the skills Clubhouse ships', () => {
   });
 
   it('cover the procedures the instructions hand off to them', () => {
-    expect(dispatcherSkills('work').map((s) => s.name).sort()).toEqual(['agent-cards', 'check-ins', 'delegating-work', 'memory-upkeep', 'passing-on-news', 'tool-procedures']);
+    expect(dispatcherSkills('work').map((s) => s.name).sort()).toEqual(['agent-cards', 'check-ins', 'delegating-work', 'memory-upkeep', 'passing-on-news', 'scribes', 'tool-procedures']);
     expect(dispatcherSkills('chat').map((s) => s.name).sort()).toEqual(['catching-up', 'what-else-can-you-do']);
     // Every skill an agent's instructions name is one that agent gets.
     for (const role of DISPATCHER_ROLES) {

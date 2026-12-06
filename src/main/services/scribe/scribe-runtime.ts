@@ -32,10 +32,13 @@ import * as agentConfig from '../agent-config';
 import * as agentSystem from '../agent-system';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { accessAbove, callerRunningAccess } from '../clubhouse-mcp/access-ceiling';
+import { isDispatcherAgent } from '../clubhouse-mcp/dispatcher-gate';
+import * as grantCheck from '../clubhouse-mcp/grant-check';
 import { getDispatcherHelpersPath, getDispatcherPath } from '../dispatcher/dispatcher-paths';
 import { getDispatcherAgentId } from '../dispatcher/dispatcher-service';
 import { resolveAutoLevel } from '../helper-routing';
 import { appLog } from '../log-service';
+import { checkControllerHelperLimitFor } from '../orchestration-policy';
 import * as orchestratorSettings from '../orchestrator-settings';
 import * as projectStore from '../project-store';
 import {
@@ -48,8 +51,10 @@ import {
   unregisterScribeInactivityRulesForScribe,
   type ScribeInactivityAlert,
 } from './inactivity-alerts';
+import { markScribePassHelper, unmarkScribePassHelper } from './scribe-helper-tracker';
 import { validateScribeId } from './scribe-paths';
 import { scrubScribeText, scrubScribeValue } from './scribe-scrubber';
+import { isScribeEnabled } from './scribe-settings';
 import { getScribeStore, type ScribeStore } from './scribe-store';
 import {
   MAX_WORKING_NOTES_CHARS,
@@ -88,6 +93,21 @@ const PASS_TIMEOUT_MS = 10 * 60_000;
 
 // ── Public Contract Types ────────────────────────────────────────────────────
 
+export class ScribeNotAllowedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ScribeNotAllowedError';
+  }
+}
+
+export class ScribeDisabledError extends Error {
+  readonly code = 'scribe_disabled' as const;
+  constructor(message = 'Scribe is turned off in Settings. Turn Scribe on to start new Scribes.') {
+    super(message);
+    this.name = 'ScribeDisabledError';
+  }
+}
+
 export interface ScribeRuntimeClock {
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
@@ -121,6 +141,7 @@ export interface UpdateScribeInput {
 export interface ExtendScribeInput {
   expiresAt?: string;
   addMinutes?: number;
+  callerAgentId?: string;
 }
 
 export interface StopScribeOptions {
@@ -187,6 +208,11 @@ export interface ScribeRuntimeDeps {
   dispatcherAgentId: () => string | null;
   callerRunningAccess: (agentId: string) => AccessLevel;
   resolveProjectPath?: (projectId: string) => string | undefined;
+  isScribeEnabled: () => boolean;
+  checkHelperCreationAllowed: (
+    callerAgentId: string,
+    options?: { checkCap?: boolean },
+  ) => Promise<{ ok: true } | { ok: false; code: 'not_allowed' | 'controller_helper_cap'; message: string }>;
   resolveMinimumProvider: (preferredProvider?: string) => Promise<MinimumProviderResolution | { ok: false; message: string }>;
   launchScribePass: (req: ScribePassLaunchRequest) => Promise<ScribePassLaunchResult>;
   disposeScribeHelper: (helperAgentId: string) => Promise<void>;
@@ -339,13 +365,21 @@ function validateExpiresAt(expiresAt: string, nowMs: number): number {
     throw new Error(`Invalid expiresAt "${expiresAt}": expected a valid ISO 8601 timestamp.`);
   }
   const deltaMs = parsed - nowMs;
-  if (deltaMs < MIN_SCRIBE_DURATION_MINUTES * 60_000 && deltaMs <= 0) {
+  if (deltaMs <= 0) {
     throw new Error('expiresAt must be in the future.');
+  }
+  if (deltaMs < MIN_SCRIBE_DURATION_MINUTES * 60_000) {
+    throw new Error(`expiresAt must be at least ${MIN_SCRIBE_DURATION_MINUTES} minute in the future.`);
   }
   if (deltaMs > MAX_SCRIBE_DURATION_MINUTES * 60_000) {
     throw new Error(`expiresAt cannot exceed ${MAX_SCRIBE_DURATION_MINUTES / (24 * 60)} days from now.`);
   }
   return parsed;
+}
+
+function computeSandboxMode(provider: string, access: AccessLevel): ScribeSandboxMode {
+  if (READ_ONLY_SANDBOX_PROVIDERS.has(provider)) return 'read-only';
+  return access === 'full_access' ? 'full_access' : 'inherited';
 }
 
 function normalizeWakePolicy(policy: ScribeWakePolicy | undefined): ScribeWakePolicy {
@@ -472,6 +506,9 @@ export class ScribeRuntime {
   private expiryTimers = new Map<string, unknown>();
   private runningPasses = new Set<string>();
   private activePassHelpers = new Map<string, ActivePassSpend>();
+  private activePassHelperByScribe = new Map<string, string>();
+  private stoppedOrStoppingScribes = new Set<string>();
+  private disposedByStop = new Set<string>();
   private unsubChat: (() => void) | null = null;
 
   constructor(private readonly deps: ScribeRuntimeDeps) {}
@@ -480,12 +517,33 @@ export class ScribeRuntime {
     return this.deps.clock.now();
   }
 
-  /** Restore active scribes on startup, expire any overdue scribes, and re-arm hidden wake Actions. */
+  /** Restore active scribes on startup, reap any orphaned pass helpers, expire overdue scribes, and re-arm hidden wake Actions. */
   async start(): Promise<void> {
     if (this.started) return;
     this.started = true;
 
     const scribes = await this.deps.store.listScribes();
+
+    // Reap any persisted pass helper left behind by an earlier shutdown or crash.
+    for (const rec of scribes) {
+      if (rec.helperAgentId) {
+        const orphanedId = rec.helperAgentId;
+        unmarkScribePassHelper(orphanedId);
+        await this.deps.disposeScribeHelper(orphanedId).catch((err) => {
+          // telemetry-exempt: logged; startup orphan reaping must not block runtime boot
+          appLog(NS, 'warn', 'Could not reap orphaned Scribe pass helper on startup', {
+            meta: { scribeId: rec.id, helperAgentId: orphanedId, error: err instanceof Error ? err.message : String(err) },
+          });
+        });
+        await this.deps.store.registerScribe({ id: rec.id, helperAgentId: '' }).catch((err) => {
+          // telemetry-exempt: logged; best-effort cleanup of stale helper reference
+          appLog(NS, 'warn', 'Could not clear reaped Scribe helper reference', {
+            meta: { scribeId: rec.id, error: err instanceof Error ? err.message : String(err) },
+          });
+        });
+      }
+    }
+
     const active = scribes.filter((s) => s.status === 'active');
     if (active.length === 0) return;
 
@@ -501,8 +559,23 @@ export class ScribeRuntime {
     }
   }
 
-  /** Detach runtime listeners and timers on shutdown without mutating active persisted state. */
+  /** Detach runtime listeners and timers on shutdown and dispose in-flight pass helpers. */
   stop(): void {
+    const inFlight: Array<{ scribeId: string; helperId: string }> = [];
+    const seenHelpers = new Set<string>();
+    for (const [scribeId, helperId] of this.activePassHelperByScribe.entries()) {
+      if (helperId && !seenHelpers.has(helperId)) {
+        seenHelpers.add(helperId);
+        inFlight.push({ scribeId, helperId });
+      }
+    }
+    for (const [helperId, spend] of this.activePassHelpers.entries()) {
+      if (helperId && !seenHelpers.has(helperId)) {
+        seenHelpers.add(helperId);
+        inFlight.push({ scribeId: spend.scribeId, helperId });
+      }
+    }
+
     for (const handle of this.expiryTimers.values()) {
       this.deps.clock.clearTimeout(handle);
     }
@@ -512,12 +585,35 @@ export class ScribeRuntime {
     this.detachCollectorStore = null;
     this.runningPasses.clear();
     this.activePassHelpers.clear();
+    this.activePassHelperByScribe.clear();
+    this.stoppedOrStoppingScribes.clear();
+    this.disposedByStop.clear();
     this.started = false;
+
+    // Best-effort dispose in-flight pass helpers; helperAgentId remains persisted on disk
+    // until disposal succeeds so a hard exit still reaps any survivor on next start().
+    for (const { scribeId, helperId } of inFlight) {
+      unmarkScribePassHelper(helperId);
+      void this.deps.disposeScribeHelper(helperId).then(
+        () => this.deps.store.registerScribe({ id: scribeId, helperAgentId: '' }).catch(() => {
+          // telemetry-exempt: best-effort cleanup on shutdown
+        }),
+        (err) => {
+          // telemetry-exempt: logged; persisted helperAgentId stays on disk for startup reaping
+          appLog(NS, 'warn', 'Could not dispose in-flight Scribe helper during shutdown', {
+            meta: { scribeId, helperId, error: err instanceof Error ? err.message : String(err) },
+          });
+        },
+      );
+    }
   }
 
   // ── Lifecycle API ──────────────────────────────────────────────────────────
 
   async startScribe(input: StartScribeInput): Promise<ScribeRecord> {
+    if (!this.deps.isScribeEnabled()) {
+      throw new ScribeDisabledError();
+    }
     const now = this.now();
     const brief = scrubScribeText(input.brief ?? '', { maxChars: MAX_BRIEF_CHARS, mode: 'prose' }).text.trim();
     if (!brief) throw new Error('Scribe brief must be a non-empty string.');
@@ -538,6 +634,12 @@ export class ScribeRuntime {
 
     // Fixed Rule 2 (access-ceiling.ts): controller can never spawn a scribe above its own Access level.
     const callerId = input.callerAgentId ?? this.deps.dispatcherAgentId() ?? undefined;
+    if (callerId) {
+      const allowed = await this.deps.checkHelperCreationAllowed(callerId, { checkCap: false });
+      if (allowed.ok === false) {
+        throw new ScribeNotAllowedError(allowed.message);
+      }
+    }
     const callerAccess: AccessLevel = callerId ? this.deps.callerRunningAccess(callerId) : 'full_access';
     if (callerId && input.requestedAccess && accessAbove(input.requestedAccess, callerAccess)) {
       throw new Error(
@@ -553,15 +655,12 @@ export class ScribeRuntime {
       throw new Error(`Could not resolve minimum-level model for scribe: ${reason}`);
     }
 
-    const sandboxMode: ScribeSandboxMode = READ_ONLY_SANDBOX_PROVIDERS.has(resolved.provider)
-      ? 'read-only'
-      : effectiveAccess === 'full_access'
-        ? 'full_access'
-        : 'inherited';
+    const sandboxMode: ScribeSandboxMode = computeSandboxMode(resolved.provider, effectiveAccess);
 
     const scribeId = input.id
       ? validateScribeId(input.id, 'scribeId')
       : `scribe-${now.toString(36)}-${randomBytes(3).toString('hex')}`;
+    this.stoppedOrStoppingScribes.delete(scribeId);
 
     const wakePolicy = normalizeWakePolicy(input.wakePolicy);
     const wakeActionKey = `${SCRIBE_WAKE_ACTION_PREFIX}${scribeId}`;
@@ -634,6 +733,13 @@ export class ScribeRuntime {
 
   async extendScribe(scribeId: string, input: ExtendScribeInput): Promise<ScribeRecord> {
     const id = validateScribeId(scribeId, 'scribeId');
+    const callerId = input.callerAgentId ?? this.deps.dispatcherAgentId() ?? undefined;
+    if (callerId) {
+      const allowed = await this.deps.checkHelperCreationAllowed(callerId, { checkCap: false });
+      if (allowed.ok === false) {
+        throw new ScribeNotAllowedError(allowed.message);
+      }
+    }
     const existing = await this.deps.store.getScribe(id);
     if (!existing) throw new Error(`Unknown scribe: ${id}`);
     if (existing.status !== 'active' && existing.status !== 'paused') {
@@ -690,18 +796,32 @@ export class ScribeRuntime {
     }
 
     // Unregister collector targets & inactivity alert rules.
+    this.stoppedOrStoppingScribes.add(id);
     this.deps.unregisterCollectorTargets(id);
     this.deps.unregisterInactivityRulesForScribe(id);
 
-    // Cleanly dispose any lingering scribe helper (findings remain intact in <baseDir>/scribe/findings/).
+    // Cleanly dispose any in-flight or persisted scribe helper (findings remain intact in <baseDir>/scribe/findings/).
     const refreshed = await this.deps.store.getScribe(id);
-    if (refreshed?.helperAgentId) {
-      await this.deps.disposeScribeHelper(refreshed.helperAgentId).catch((err) => {
+    const helpersToDispose = new Set<string>();
+    const inFlightHelper = this.activePassHelperByScribe.get(id);
+    if (inFlightHelper) helpersToDispose.add(inFlightHelper);
+    if (refreshed?.helperAgentId) helpersToDispose.add(refreshed.helperAgentId);
+
+    for (const helperId of helpersToDispose) {
+      this.activePassHelpers.delete(helperId);
+      if (this.activePassHelperByScribe.get(id) === helperId) {
+        this.activePassHelperByScribe.delete(id);
+      }
+      this.disposedByStop.add(helperId);
+      unmarkScribePassHelper(helperId);
+      await this.deps.disposeScribeHelper(helperId).catch((err) => {
         // telemetry-exempt: logged; best-effort cleanup
         appLog(NS, 'warn', 'Could not dispose Scribe helper during stop', {
-          meta: { scribeId: id, error: err instanceof Error ? err.message : String(err) },
+          meta: { scribeId: id, helperId, error: err instanceof Error ? err.message : String(err) },
         });
       });
+    }
+    if (refreshed?.helperAgentId || inFlightHelper) {
       await this.deps.store.registerScribe({ id, helperAgentId: '' });
     }
 
@@ -748,6 +868,10 @@ export class ScribeRuntime {
         return { status: 'skipped', scribeId: id, reason: 'expired' };
       }
 
+      if (!this.deps.isScribeEnabled()) {
+        return { status: 'skipped', scribeId: id, reason: 'scribe_disabled' };
+      }
+
       // Read unread raw events since record.cursor.
       const rawPage = await this.deps.store.readRaw({
         scribeId: id,
@@ -784,7 +908,21 @@ export class ScribeRuntime {
       const model = record.model ?? 'default';
       const effort = record.effort ?? null;
       const dispatcherId = this.deps.dispatcherAgentId();
+      if (dispatcherId) {
+        const allowed = await this.deps.checkHelperCreationAllowed(dispatcherId, { checkCap: true });
+        if (allowed.ok === false) {
+          appLog(NS, 'info', 'Skipped Scribe pass: helper creation not allowed', {
+            meta: { scribeId: id, reason: allowed.code },
+          });
+          return { status: 'skipped', scribeId: id, reason: allowed.code };
+        }
+      }
+
       const access: AccessLevel = dispatcherId ? this.deps.callerRunningAccess(dispatcherId) : 'full_access';
+      const liveSandboxMode = computeSandboxMode(provider, access);
+      if (liveSandboxMode !== record.sandboxMode) {
+        await this.deps.store.registerScribe({ id, sandboxMode: liveSandboxMode });
+      }
       const useReadOnlySandbox = READ_ONLY_SANDBOX_PROVIDERS.has(provider);
       const scribeTargets = mapScribeTargetsToGrantTargets(record.targets ?? [], this.deps.resolveProjectPath);
 
@@ -797,6 +935,7 @@ export class ScribeRuntime {
         sawTurnStart: false,
       };
 
+      let persistHelperPromise: Promise<unknown> = Promise.resolve();
       const result = await this.deps.launchScribePass({
         scribeId: id,
         passNumber,
@@ -813,13 +952,28 @@ export class ScribeRuntime {
         prompt: built.prompt,
         onHelperSpawned: (spawnedId) => {
           helperAgentId = spawnedId;
+          markScribePassHelper(spawnedId);
+          if (this.stoppedOrStoppingScribes.has(id)) {
+            this.disposedByStop.add(spawnedId);
+            unmarkScribePassHelper(spawnedId);
+            void this.deps.disposeScribeHelper(spawnedId).catch((err) => {
+              // telemetry-exempt: logged; best-effort cleanup when stop raced with spawn
+              appLog(NS, 'warn', 'Could not dispose Scribe helper spawned after stop', {
+                meta: { scribeId: id, helperId: spawnedId, error: err instanceof Error ? err.message : String(err) },
+              });
+            });
+            return;
+          }
           this.activePassHelpers.set(spawnedId, passSpend);
-          void this.deps.store.registerScribe({ id, helperAgentId: spawnedId }).catch(() => {
+          this.activePassHelperByScribe.set(id, spawnedId);
+          persistHelperPromise = this.deps.store.registerScribe({ id, helperAgentId: spawnedId }).catch(() => {
             // telemetry-exempt: best-effort helper binding update
           });
         },
       });
+      await persistHelperPromise;
       helperAgentId = helperAgentId ?? result.helperAgentId;
+      if (helperAgentId) markScribePassHelper(helperAgentId);
 
       // Flush any open turn usage sample if the helper finished without a separate turn_ended event.
       if (passSpend.tracker.hasOpenTurns) {
@@ -847,29 +1001,44 @@ export class ScribeRuntime {
         });
       }
 
-      await this.deps.store.registerScribe({
-        id,
-        helperAgentId: '',
-        lastPassAt: this.now(),
-      });
+      const latest = await this.deps.store.getScribe(id);
+      if (latest?.status === 'active') {
+        await this.deps.store.registerScribe({
+          id,
+          helperAgentId: '',
+          lastPassAt: this.now(),
+        });
+      } else if (latest?.helperAgentId && latest.helperAgentId === helperAgentId) {
+        await this.deps.store.registerScribe({
+          id,
+          helperAgentId: '',
+        });
+      }
 
       if (!result.completed) {
         return { status: 'failed', scribeId: id, passNumber, reason: result.error ?? 'pass_failed', helperAgentId };
       }
       return { status: 'completed', scribeId: id, passNumber, helperAgentId };
     } catch (err) {
+      // telemetry-exempt: logged and returned as structured pass failure
       const msg = err instanceof Error ? err.message : String(err);
       appLog(NS, 'warn', 'Scribe pass failed', { meta: { scribeId: id, error: msg } });
       return { status: 'failed', scribeId: id, reason: msg, helperAgentId };
     } finally {
       if (helperAgentId) {
         this.activePassHelpers.delete(helperAgentId);
-        await this.deps.disposeScribeHelper(helperAgentId).catch((err) => {
-          // telemetry-exempt: logged; cleanup after fresh-context pass
-          appLog(NS, 'warn', 'Could not dispose Scribe pass helper', {
-            meta: { scribeId: id, error: err instanceof Error ? err.message : String(err) },
+        if (this.activePassHelperByScribe.get(id) === helperAgentId) {
+          this.activePassHelperByScribe.delete(id);
+        }
+        unmarkScribePassHelper(helperAgentId);
+        if (!this.disposedByStop.delete(helperAgentId)) {
+          await this.deps.disposeScribeHelper(helperAgentId).catch((err) => {
+            // telemetry-exempt: logged; cleanup after fresh-context pass
+            appLog(NS, 'warn', 'Could not dispose Scribe pass helper', {
+              meta: { scribeId: id, error: err instanceof Error ? err.message : String(err) },
+            });
           });
-        });
+        }
       }
       this.runningPasses.delete(id);
       if (this.activePassHelpers.size === 0 && this.runningPasses.size === 0) {
@@ -1040,12 +1209,51 @@ async function defaultResolveMinimumProvider(
   return { ok: false, message: reasons.join('; ') || 'No provider available for minimum Auto level.' };
 }
 
+function decideScribeHelperCreateGrant(callerAgentId: string): 'allow' | 'ask' | 'refuse' {
+  const grants = grantCheck.callerGrants(callerAgentId);
+  const myHelpersGrant = grants.find((g) => g.action === 'agent.create' && g.target.kind === 'my_helpers');
+  if (myHelpersGrant) return myHelpersGrant.mode;
+  // Dispatcher defaults include `agent.create` on `my_helpers`; if absent, the user explicitly
+  // set it to Off (do not let the broader `agent.create` on `any_project` grant bypass it).
+  if (isDispatcherAgent(callerAgentId)) return 'refuse';
+  return grantCheck.decideGrant(callerAgentId, 'agent.create', { kind: 'agent', relations: ['my_helper'] }).outcome;
+}
+
+async function defaultCheckHelperCreationAllowed(
+  callerAgentId: string,
+  options: { checkCap?: boolean } = {},
+): Promise<{ ok: true } | { ok: false; code: 'not_allowed' | 'controller_helper_cap'; message: string }> {
+  const outcome = decideScribeHelperCreateGrant(callerAgentId);
+  if (outcome !== 'allow') {
+    const message = outcome === 'ask'
+      ? "Scribe helpers require agent.create on my_helpers to be Allow (currently Ask first). Update the Dispatcher's permissions in Clubhouse to run autonomous Scribe passes."
+      : "You don't have the Clubhouse permission agent.create on your helpers. Only the user can grant it; ask them if you need it.";
+    return { ok: false, code: 'not_allowed', message };
+  }
+  if (options.checkCap !== false) {
+    const limit = await checkControllerHelperLimitFor(callerAgentId, getDispatcherPath());
+    if (limit.ok === false) {
+      return { ok: false, code: 'controller_helper_cap', message: limit.message };
+    }
+  }
+  return { ok: true };
+}
+
 async function defaultLaunchScribePass(req: ScribePassLaunchRequest): Promise<ScribePassLaunchResult> {
   const helpersStorePath = getDispatcherHelpersPath();
   const dispatcherPath = getDispatcherPath();
   const dispatcherId = getDispatcherAgentId();
   if (!dispatcherId) {
     return { helperAgentId: '', completed: false, error: 'Dispatcher controller is not configured.' };
+  }
+
+  if (!isScribeEnabled()) {
+    return { helperAgentId: '', completed: false, error: 'Scribe is turned off in Settings.' };
+  }
+
+  const allowed = await defaultCheckHelperCreationAllowed(dispatcherId, { checkCap: true });
+  if (allowed.ok === false) {
+    return { helperAgentId: '', completed: false, error: allowed.message };
   }
 
   const handle = await agentConfig.beginDurableCreation(helpersStorePath, {
@@ -1156,6 +1364,8 @@ export function createDefaultScribeRuntimeDeps(): ScribeRuntimeDeps {
       if (!projectPathCacheReady) refreshProjectPathCache();
       return cachedProjectPaths.get(projectId);
     },
+    isScribeEnabled,
+    checkHelperCreationAllowed: defaultCheckHelperCreationAllowed,
     resolveMinimumProvider: defaultResolveMinimumProvider,
     launchScribePass: defaultLaunchScribePass,
     disposeScribeHelper: defaultDisposeScribeHelper,

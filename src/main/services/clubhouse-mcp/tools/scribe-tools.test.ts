@@ -44,6 +44,7 @@ import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry'
 import { registerClubhouseMcpTools } from './register-all';
 import { _resetScribeStoreForTesting, getScribeStore } from '../../scribe/scribe-store';
 import { _resetScribeRuntimeForTesting } from '../../scribe/scribe-runtime';
+import { getScribeSettings, isScribeEnabled } from '../../scribe/scribe-settings';
 import { _resetScribeEventCollectorForTesting } from '../../scribe/event-collector';
 import { _resetScribeInactivityEngineForTesting, createInactivityWaitStorage } from '../../scribe/inactivity-alerts';
 
@@ -297,5 +298,92 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     const stopRes = await callTool('dispatcher', 'stop_scribe', { scribeId: 'mcp-watch-1' });
     expect(stopRes.isError).toBeFalsy();
     expect(JSON.parse(stopRes.content[0].text).status).toBe('stopped');
+  });
+
+  it('refuses start_scribe when agent.create on my_helpers is Off or Ask first while still allowing stop_scribe and list_scribes (#4755)', async () => {
+    // First start a scribe while agent.create on my_helpers is Allow.
+    const started = await callTool('dispatcher', 'start_scribe', {
+      id: 'grant-watch-1',
+      brief: 'Watch agents.',
+      targets: [{ kind: 'all_readable' }],
+      expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+    });
+    expect(started.isError, started.content[0]?.text).toBeFalsy();
+
+    // Turning agent.create on my_helpers to Off blocks start_scribe, but list_scribes and stop_scribe still work.
+    await updateAgentGrantChanges('dispatcher', () => ({
+      changes: [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'off' }],
+    }));
+
+    const refusedOff = await callTool('dispatcher', 'start_scribe', {
+      id: 'grant-watch-2',
+      brief: 'Blocked while off.',
+      targets: [{ kind: 'all_readable' }],
+      expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+    });
+    expect(refusedOff.isError).toBe(true);
+    expect(refusedOff.content[0].text).toContain('agent.create');
+
+    const listed = await callTool('dispatcher', 'list_scribes', {});
+    expect(listed.isError).toBeFalsy();
+    const stopped = await callTool('dispatcher', 'stop_scribe', { scribeId: 'grant-watch-1' });
+    expect(stopped.isError).toBeFalsy();
+
+    // Setting agent.create on my_helpers to Ask first also refuses autonomous start_scribe without approval.
+    await updateAgentGrantChanges('dispatcher', () => ({
+      changes: [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'ask' }],
+    }));
+    const refusedAsk = await callTool('dispatcher', 'start_scribe', {
+      id: 'grant-watch-3',
+      brief: 'Blocked while ask first.',
+      targets: [{ kind: 'all_readable' }],
+      expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+    });
+    expect(refusedAsk.isError).toBe(true);
+  });
+
+  it('refuses MCP start_scribe with scribe_disabled when enabled is false while allowing extend_scribe and preserving saved settings (#4878)', async () => {
+    // Absent `enabled` defaults to enabled and allows start_scribe.
+    expect(isScribeEnabled()).toBe(true);
+    const started = await callTool('dispatcher', 'start_scribe', {
+      id: 'setting-watch-1',
+      brief: 'Watch agents before toggle off.',
+      targets: [{ kind: 'agent', agentId: 'worker-1' }],
+      expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+    });
+    expect(started.isError, started.content[0]?.text).toBeFalsy();
+
+    // Persist `enabled: false` directly on disk as the user's saved setting and reset settings cache.
+    const settingsFile = path.join(env.userDataDir, 'scribe-settings.json');
+    const savedPayload = JSON.stringify({ enabled: false, rawMaxBytes: 60 * 1024 * 1024, episodesMaxBytes: 20 * 1024 * 1024 });
+    fs.writeFileSync(settingsFile, savedPayload, 'utf8');
+    resetAllSettingsStoresForTests();
+
+    expect(isScribeEnabled()).toBe(false);
+    expect(getScribeSettings().enabled).toBe(false);
+
+    // MCP start_scribe refuses cleanly with error.code === 'scribe_disabled'.
+    const refused = await callTool('dispatcher', 'start_scribe', {
+      id: 'setting-watch-2',
+      brief: 'Should be blocked when Scribe is off.',
+      targets: [{ kind: 'all_readable' }],
+      expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+    });
+    expect(refused.isError).toBe(true);
+    const parsedErr = JSON.parse(refused.content[0].text);
+    expect(parsedErr.error.code).toBe('scribe_disabled');
+
+    // Saved scribe-settings.json must never be rewritten or deleted on read/refusal.
+    expect(fs.readFileSync(settingsFile, 'utf8')).toBe(savedPayload);
+
+    // extend_scribe is still allowed while Scribe is turned off.
+    const extended = await callTool('dispatcher', 'extend_scribe', {
+      scribeId: 'setting-watch-1',
+      addMinutes: 30,
+    });
+    expect(extended.isError, extended.content[0]?.text).toBeFalsy();
+    expect(Date.parse(JSON.parse(extended.content[0].text).expiresAt)).toBeGreaterThan(
+      Date.parse(JSON.parse(started.content[0].text).expiresAt),
+    );
   });
 });
