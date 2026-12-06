@@ -320,7 +320,6 @@ vi.mock('./clubhouse-mcp/binding-manager', () => ({
   },
 }));
 vi.mock('./theme-service', () => ({
-  getActiveThemeId: vi.fn().mockReturnValue('catppuccin-mocha'),
   getSettings: vi.fn().mockReturnValue({ themeId: 'catppuccin-mocha' }),
 }));
 vi.mock('./annex-settings', async (original) => ({
@@ -479,7 +478,6 @@ describe('annex-server group project routes, snapshot richness, and broadcasts',
     vi.mocked(agentSystem.getAvailableOrchestrators).mockReturnValue([]);
     vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
     vi.mocked(pluginStorage.readKey).mockResolvedValue(null);
-    vi.mocked(themeService.getActiveThemeId).mockReturnValue('catppuccin-mocha');
     vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
     vi.mocked(bindingManager.getAllBindings).mockReturnValue([]);
     vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([]);

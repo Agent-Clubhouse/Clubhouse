@@ -5,6 +5,7 @@ import type {
   AnnexAPI,
   ApprovalDialogOptions,
   CanvasWidgetDescriptor,
+  CanvasWidgetMetadata,
   ConfirmDialogOptions,
   PluginAPI,
   PluginContext,
@@ -131,16 +132,16 @@ function createMockAnnex() {
 }
 
 function renderWidget(options?: {
-  metadata?: Record<string, unknown>;
+  metadata?: CanvasWidgetMetadata;
   mode?: 'app' | 'project';
   projectId?: string;
   annex?: AnnexAPI;
-  onUpdateMetadata?: (updates: Record<string, unknown>) => void;
+  onUpdateMetadata?: (updates: CanvasWidgetMetadata) => void;
 }) {
-  const metadata = options?.metadata ?? { groupProjectId: GP_ID };
+  const metadata: CanvasWidgetMetadata = options?.metadata ?? { groupProjectId: GP_ID };
   const mode = options?.mode ?? 'app';
   const annex = options?.annex ?? createMockAnnex().annex;
-  const onUpdateMetadata = options?.onUpdateMetadata ?? vi.fn();
+  const onUpdateMetadata = options?.onUpdateMetadata ?? vi.fn<(updates: CanvasWidgetMetadata) => void>();
 
   const api = {
     context: { mode, projectId: options?.projectId },
