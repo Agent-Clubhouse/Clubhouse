@@ -15,6 +15,7 @@ import { onAgentExit } from './agent-exit-broadcast';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { forgetHookTurn, onAppEvent, publishAppEvent, publishFromChatEvent } from './app-event-bus';
 import { appLog } from './log-service';
+import { pathExists } from './fs-utils';
 import * as projectStore from './project-store';
 import { getDispatcherHelpersPath, isDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { clearQuickAgentRuns, finishQuickAgentExit, knownQuickAgents, peekQuickAgentName, noteQuickAgentTurn } from './quick-agent-events';
@@ -99,6 +100,14 @@ function remember(projectPath: string, next: Map<string, KnownAgent>): void {
 export async function diffProjectAgents(projectPath: string): Promise<void> {
   const generation = generationOf(projectPath);
   const letGo = () => generations.get(projectPath) !== generation;
+  // The controller-helper store is created on demand: before any controller helper exists,
+  // an absent directory is a clean empty baseline, not an unreadable project (#4749).
+  if (isDispatcherHelpersPath(projectPath) && !projectAgents.get(projectPath)?.size && !(await pathExists(projectPath))) {
+    if (letGo()) return;
+    unreadable.delete(projectPath);
+    remember(projectPath, new Map());
+    return;
+  }
   let read: Awaited<ReturnType<typeof listDurableChecked>>;
   try {
     read = await listDurableChecked(projectPath);
@@ -223,19 +232,27 @@ export async function startAppEventSources(): Promise<void> {
     }),
   ];
   stop = () => { for (const u of unsubs) u(); };
-  const controllerStore = getDispatcherHelpersPath();
-  queueDiff(controllerStore);
+  let controllerStore: string | null = null;
+  try {
+    controllerStore = getDispatcherHelpersPath();
+  } catch {
+    // telemetry-exempt: baseDir unavailable in isolated test environments without electron mock
+  }
+  if (controllerStore) queueDiff(controllerStore);
   try {
     const projects = await projectStore.list();
     // Through the queue, so a change read during startup can't be compared with an older baseline.
     for (const p of projects) queueDiff(p.path);
-    await Promise.all([pending.get(controllerStore), ...projects.map((p) => pending.get(p.path))]);
+    await Promise.all([
+      ...(controllerStore ? [pending.get(controllerStore)] : []),
+      ...projects.map((p) => pending.get(p.path)),
+    ]);
   } catch (err) {
     // telemetry-exempt: logged; created and deleted events start with the next change
     appLog('core:app-events', 'warn', 'Could not read projects for the agent baseline', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });
-    await pending.get(controllerStore);
+    if (controllerStore) await pending.get(controllerStore);
   }
 }
 
