@@ -427,6 +427,10 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   parentProjectPath?: string;
   /** Helpers (#2224): the parent may dispose this agent when its work is done. */
   disposable?: boolean;
+  /** Dispatcher controller helper (#4749): stored under `<baseDir>/dispatcher-helpers/`, isolated from regular agent/project UIs. */
+  controllerHelper?: true;
+  /** Project-targeted controller helper (#4749): target git repository path whose worktree lives under `<baseDir>/dispatcher-helpers/<helperId>/worktree`. */
+  targetProjectPath?: string;
   /** Scribe helper (#4750): observe-only helper owned by the Dispatcher controller. */
   scribe?: boolean;
   /** Optional target scopes for a Scribe helper's `agent.observe` and `agent.read` grants (#4750). */
@@ -762,6 +766,10 @@ export interface StartDurableCreationParams extends DurableWorktreeOptions {
   parentProjectPath?: string;
   /** Helpers (#2224): the parent may dispose the new agent when its work is done. */
   disposable?: boolean;
+  /** Dispatcher controller helper (#4749): store record in `<baseDir>/dispatcher-helpers/` with scratch dir or target-repo worktree. */
+  controllerHelper?: true;
+  /** Target git repository path for a project-targeted controller helper (#4749). */
+  targetProjectPath?: string;
 }
 
 /** Maps an orchestrator ID to its wrapper subcommand */

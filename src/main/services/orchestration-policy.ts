@@ -46,6 +46,7 @@ import * as projectStore from './project-store';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { legacyPersonaOrchestration, orchestrationToCarry } from './managed-agents/legacy-migration';
 import { listHelpersEverywhere, type HelperEntry } from './helper-index';
+import { getDispatcherPath, isDispatcherCoordinatorPath } from './dispatcher/dispatcher-paths';
 import {
   closeCrossProject,
   isCrossProjectEnabled,
@@ -63,6 +64,7 @@ import {
   ORCHESTRATION_DEFAULTS,
   ORCHESTRATION_OFF_MESSAGE,
   applyOrchestrationPatch,
+  checkControllerHelperLimit,
   decideHelperAuto,
   checkHelperLimit,
   normalizeOrchestrationConfig,
@@ -591,18 +593,47 @@ async function countLiveHelpers(projectPath: string): Promise<number> {
 }
 
 /**
+ * Concurrency check for Dispatcher controller helpers (#4749), using the
+ * dedicated app-wide `controllerHelperCap` setting independently of project
+ * orchestrator caps. Exceeding the cap returns a clear refusal and never
+ * stops active helpers.
+ */
+export async function checkControllerHelperLimitFor(
+  controllerId: string,
+  homePath: string = getDispatcherPath(),
+): Promise<HelperLimitCheck> {
+  const controllerCap = orchestrationSettings.getControllerHelperCap();
+  const helperCount = (await listHelpersEverywhere(homePath, controllerId)).length;
+  if (!isOrchestrationEnabled(controllerId)) {
+    return {
+      ok: false,
+      reason: 'orchestration-off',
+      message: ORCHESTRATION_OFF_MESSAGE,
+      helperCount,
+      totalHelperCount: helperCount,
+      maxHelpers: controllerCap,
+      globalCap: controllerCap,
+    };
+  }
+  return checkControllerHelperLimit({ helperCount, controllerCap });
+}
+
+/**
  * Whether an orchestrator may start another helper: orchestration must be on
  * (policy and gate), its live helpers (awake or asleep, not disposed) in
  * every project under its policy's `maxHelpers`, and live helpers across `projectPaths`
  * (default: every project in the project store plus this one, each path
  * counted once) under the global cap. A project that can't be read is
- * skipped.
+ * skipped. For the Dispatcher controller, uses the separate controller cap.
  */
 export async function checkHelperLimitFor(
   projectPath: string,
   orchestratorId: string,
   options: { projectPaths?: string[] } = {},
 ): Promise<HelperLimitCheck> {
+  if (isDispatcherCoordinatorPath(projectPath)) {
+    return checkControllerHelperLimitFor(orchestratorId, projectPath);
+  }
   const policy = await getOrchestrationPolicy(projectPath, orchestratorId);
   if (!policy) throw new Error('Orchestrator not found');
   const globalCap = orchestrationSettings.getGlobalHelperCap();

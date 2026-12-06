@@ -1567,8 +1567,8 @@ async function readSnapshotSourcesData() {
 
   // Fetch agents per project in parallel
   await Promise.all(projects.map(async (proj) => {
-    // Disposed helpers (#2224) keep a config row but are not agents to show.
-    const durables = (await agentConfig.listDurable(proj.path)).filter((d) => !isDisposedAgent(d));
+    // Disposed helpers (#2224) and controller helpers (#4749) are never exposed in regular Annex project lists.
+    const durables = (await agentConfig.listDurable(proj.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
     durablesByProject[proj.id] = durables;
     policiesByProject[proj.id] = await catalogOrchestration(proj.path, durables);
   }));
@@ -3399,7 +3399,7 @@ async function handleStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   let agentCount = 0;
   for (const p of projects) {
     const durables = await agentConfig.listDurable(p.path);
-    agentCount += durables.filter((d) => !isDisposedAgent(d)).length;
+    agentCount += durables.filter((d) => !isDisposedAgent(d) && !d.controllerHelper).length;
   }
   sendJson(res, 200, {
     version: '1',
@@ -3420,7 +3420,7 @@ async function handleProjectAgentsRoute(ctx: AnnexRouteContext, match: RegExpMat
     sendJson(ctx.res, 404, { error: 'project_not_found' });
     return;
   }
-  const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d));
+  const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
   const policies = await catalogOrchestration(project.path, durables);
   sendJson(ctx.res, 200, durables.map((d) => mapDurableAgent(d, projectId, policies, project.path)));
 }
@@ -6104,7 +6104,7 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
     const projects = await projectStore.list();
     reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
     for (const project of projects) {
-      for (const d of (await agentConfig.listDurable(project.path)).filter((a) => !isDisposedAgent(a))) {
+      for (const d of (await agentConfig.listDurable(project.path)).filter((a) => !isDisposedAgent(a) && !a.controllerHelper)) {
         agents.push({
           agentId: d.id, projectId: project.id, kind: 'durable',
           status: isAgentRunning(d.id) ? 'running' : 'sleeping',
@@ -6864,7 +6864,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
       : { type: 'setInactive', projectId: project.id, inactive: command.inactive, at: Date.now() });
     // A change refreshes the snapshot through onProjectStateChange; a no-op still confirms the state.
     if (!changed) broadcastSnapshotRefresh();
-    const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d));
+    const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
     const running = durables.some((d) => isAgentRunning(d.id))
       || [...trackedQuickAgents.values()].some((qa) => qa.projectId === project.id && qa.status === 'running');
     return { projectId: project.id, ...projectStateEntry(project.id, running ? new Set([project.id]) : new Set()) };

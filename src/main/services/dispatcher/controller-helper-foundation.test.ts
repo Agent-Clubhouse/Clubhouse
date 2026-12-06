@@ -30,7 +30,7 @@ vi.mock('../project-store', () => ({
   list: vi.fn(async () => state.projects),
   peekProjects: vi.fn(async () => state.projects),
   peekProjectsChecked: vi.fn(async () => ({ readable: true, projects: state.projects })),
-  onProjectsChanged: vi.fn(() => () => undefined),
+  onProjectsChanged: vi.fn((): (() => void) => () => undefined),
   projectPathKey: (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p)),
 }));
 vi.mock('../agent-system', () => ({
@@ -438,7 +438,7 @@ describe('controller-helper concurrency cap app setting (#4749 PR 1)', () => {
     expect(checkControllerHelperLimit({ helperCount: 2, controllerCap: 3 })).toMatchObject({ ok: true });
     const refused = checkControllerHelperLimit({ helperCount: 3, controllerCap: 3 });
     expect(refused).toMatchObject({ ok: false, reason: 'controller-cap' });
-    if (!refused.ok) expect(refused.message).toMatch(/3 of 3/);
+    if (refused.ok === false) expect(refused.message).toMatch(/3 of 3/);
 
     await saveControllerHelperCap(1);
     await saveSettings({ globalHelperCap: 10 });

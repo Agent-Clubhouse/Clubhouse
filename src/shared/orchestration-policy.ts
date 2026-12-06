@@ -68,6 +68,8 @@ export type OrchestrationPolicyConfig = Partial<OrchestrationPolicy>;
 export const DEFAULT_MAX_HELPERS = 5;
 /** Default app-wide cap on live helpers across every orchestrator. */
 export const DEFAULT_GLOBAL_HELPER_CAP = 20;
+/** Default app-wide concurrency cap for Dispatcher controller helpers (#4749), separate from project orchestrator caps. */
+export const DEFAULT_CONTROLLER_HELPER_CAP = 5;
 /** Upper bound accepted for either limit, so a typo can't mean "unlimited". */
 export const MAX_HELPER_LIMIT = 100;
 
@@ -132,6 +134,18 @@ export function decideHelperAuto(input: {
   if (policy && !policy.orchestrate) return { effective: false, source: own !== undefined ? 'agent' : app ? 'app' : 'default', reason: 'orchestration_off' };
   if (own !== undefined) return own ? { effective: true, source: 'agent' } : { effective: false, source: 'agent', reason: 'not_enabled' };
   return app ? { effective: true, source: 'app' } : { effective: false, source: 'default', reason: 'not_enabled' };
+}
+
+/**
+ * Explicit Auto policy for Dispatcher controller helpers (#4749), replacing
+ * `dispatcher_locked`: follows the app-wide Auto switch while still honoring
+ * a target project's explicit `helperAuto: 'off'`.
+ */
+export function decideControllerHelperAuto(input: {
+  app: boolean;
+  projectOff: boolean;
+}): { effective: boolean; reason?: HelperAutoOffReason; source: HelperAutoSource } {
+  return decideHelperAuto({ app: input.app, projectOff: input.projectOff });
 }
 
 function isAccess(value: unknown): value is OrchestrationAccess {
@@ -480,7 +494,7 @@ export type HelperLimitCheck =
   | { ok: true; helperCount: number; totalHelperCount: number; maxHelpers: number; globalCap: number }
   | {
     ok: false;
-    reason: 'orchestration-off' | 'agent-limit' | 'global-cap';
+    reason: 'orchestration-off' | 'agent-limit' | 'global-cap' | 'controller-cap';
     message: string;
     helperCount: number;
     totalHelperCount: number;
@@ -516,6 +530,36 @@ export function checkHelperLimit(counts: {
     };
   }
   return { ok: true, ...counts };
+}
+
+/**
+ * Concurrency limit for Dispatcher controller helpers (#4749), separate from
+ * project orchestrators' per-agent and global caps. Exceeding it refuses the
+ * new start cleanly without stopping active helpers.
+ */
+export function checkControllerHelperLimit(counts: {
+  helperCount: number;
+  controllerCap: number;
+}): HelperLimitCheck {
+  const { helperCount, controllerCap } = counts;
+  if (helperCount >= controllerCap) {
+    return {
+      ok: false,
+      reason: 'controller-cap',
+      message: `The Dispatcher controller already has ${helperCount} of ${controllerCap} helpers. Dispose or hand off one before starting another.`,
+      helperCount,
+      totalHelperCount: helperCount,
+      maxHelpers: controllerCap,
+      globalCap: controllerCap,
+    };
+  }
+  return {
+    ok: true,
+    helperCount,
+    totalHelperCount: helperCount,
+    maxHelpers: controllerCap,
+    globalCap: controllerCap,
+  };
 }
 
 // ── Turning orchestration off ────────────────────────────────────────────

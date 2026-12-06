@@ -16,6 +16,7 @@ import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { forgetHookTurn, onAppEvent, publishAppEvent, publishFromChatEvent } from './app-event-bus';
 import { appLog } from './log-service';
 import * as projectStore from './project-store';
+import { getDispatcherHelpersPath, isDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { clearQuickAgentRuns, finishQuickAgentExit, knownQuickAgents, peekQuickAgentName, noteQuickAgentTurn } from './quick-agent-events';
 
 export interface KnownAgent {
@@ -23,6 +24,10 @@ export interface KnownAgent {
   name?: string;
   parentAgentId?: string;
   worktreePath?: string;
+  /** True for Dispatcher controller helpers stored in `<baseDir>/dispatcher-helpers/` (#4749). */
+  controllerHelper?: true;
+  /** Registered target project path for a project-targeted controller helper (#4749). */
+  targetProjectPath?: string;
   /** Its saved "Let this agent orchestrate" switch. */
   orchestrates?: boolean;
   /** Its saved Access level (#2761). */
@@ -59,6 +64,7 @@ function exists(config: DurableAgentConfig): boolean {
 
 function snapshot(projectPath: string, configs: DurableAgentConfig[]): Map<string, KnownAgent> {
   const out = new Map<string, KnownAgent>();
+  const isControllerStore = isDispatcherHelpersPath(projectPath);
   for (const c of configs) {
     if (!exists(c)) continue;
     const policy = resolveOrchestrationPolicy(c.orchestration, { helper: !!c.parentAgentId });
@@ -67,6 +73,8 @@ function snapshot(projectPath: string, configs: DurableAgentConfig[]): Map<strin
       ...(c.name && { name: c.name }),
       ...(c.parentAgentId && { parentAgentId: c.parentAgentId }),
       ...(c.worktreePath && { worktreePath: c.worktreePath }),
+      ...((isControllerStore || c.controllerHelper === true) && { controllerHelper: true as const }),
+      ...(c.targetProjectPath && { targetProjectPath: c.targetProjectPath }),
       ...(c.orchestration?.orchestrate === true && { orchestrates: true }),
       // As launch and Preview read it: a record from before #2761 with its project's old mode.
       access: agentAccess(c, projectPath),
@@ -168,6 +176,12 @@ export function knownHelperParent(agentId: string): { parentAgentId: string; pro
   return a?.parentAgentId ? { parentAgentId: a.parentAgentId, projectPath: a.projectPath } : undefined;
 }
 
+/** True when `agentId` is a known Dispatcher controller helper (#4749). */
+export function isKnownControllerHelper(agentId: string | undefined | null): boolean {
+  if (!agentId) return false;
+  return agents.get(agentId)?.controllerHelper === true;
+}
+
 let stop: (() => void) | null = null;
 
 /** Start feeding the bus. Reads every project once for the created and deleted baseline. */
@@ -209,16 +223,19 @@ export async function startAppEventSources(): Promise<void> {
     }),
   ];
   stop = () => { for (const u of unsubs) u(); };
+  const controllerStore = getDispatcherHelpersPath();
+  queueDiff(controllerStore);
   try {
     const projects = await projectStore.list();
     // Through the queue, so a change read during startup can't be compared with an older baseline.
     for (const p of projects) queueDiff(p.path);
-    await Promise.all(projects.map((p) => pending.get(p.path)));
+    await Promise.all([pending.get(controllerStore), ...projects.map((p) => pending.get(p.path))]);
   } catch (err) {
     // telemetry-exempt: logged; created and deleted events start with the next change
     appLog('core:app-events', 'warn', 'Could not read projects for the agent baseline', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });
+    await pending.get(controllerStore);
   }
 }
 

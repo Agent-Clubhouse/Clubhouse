@@ -54,6 +54,44 @@ export function getDispatcherMemoryPath(): string {
   return path.join(getDispatcherPath(), 'memory');
 }
 
+/**
+ * Dedicated store for Dispatcher controller helpers (#4749):
+ * `<baseDir>/dispatcher-helpers/`, sibling to `dispatcher/` and `dispatcher-chat/`.
+ * Records live exclusively here — never inside `dispatcher/.clubhouse/agents.json`
+ * (where `agents[0]` is the controller) and never inside any project's
+ * `.clubhouse/agents.json`.
+ */
+export function getDispatcherHelpersPath(): string {
+  return path.join(getBaseDirPath(), 'dispatcher-helpers');
+}
+
+const SAFE_CONTROLLER_HELPER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/**
+ * Isolated root/scratch directory for one controller helper:
+ * `<baseDir>/dispatcher-helpers/<helperId>`. Throws on invalid or escaping ids.
+ */
+export function getControllerHelperDir(helperId: string): string {
+  if (!SAFE_CONTROLLER_HELPER_ID.test(helperId) || helperId === '.' || helperId === '..') {
+    throw new Error(`Invalid controller helper id: ${helperId}`);
+  }
+  const root = path.resolve(getDispatcherHelpersPath());
+  const target = path.resolve(root, helperId);
+  const rel = path.relative(root, target);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel !== helperId) {
+    throw new Error(`Controller helper directory must stay inside ${root}.`);
+  }
+  return path.join(getDispatcherHelpersPath(), helperId);
+}
+
+/**
+ * Git worktree directory for a project-targeted controller helper:
+ * `<baseDir>/dispatcher-helpers/<helperId>/worktree`.
+ */
+export function getControllerHelperWorktreePath(helperId: string): string {
+  return path.join(getControllerHelperDir(helperId), 'worktree');
+}
+
 /** Both of the Dispatcher's folders: the coordinator's first, then the chat's. */
 export function getDispatcherFolders(): [string, string] {
   return [getDispatcherPath(), getDispatcherChatPath()];
@@ -74,6 +112,12 @@ export function isDispatcherCoordinatorPath(p: string | undefined | null): boole
 export function isDispatcherChatPath(p: string | undefined | null): boolean {
   if (!p) return false;
   return pathKey(p) === pathKey(getDispatcherChatPath());
+}
+
+/** True when `p` names the isolated Dispatcher controller-helper store (`<baseDir>/dispatcher-helpers/`). */
+export function isDispatcherHelpersPath(p: string | undefined | null): boolean {
+  if (!p) return false;
+  return pathKey(p) === pathKey(getDispatcherHelpersPath());
 }
 
 /**

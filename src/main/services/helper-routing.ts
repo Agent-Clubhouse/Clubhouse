@@ -79,7 +79,8 @@ import { getSettings as getOrchestratorSettings } from './orchestrator-settings'
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import { readProjectAgentDefaults, updateProjectAgentDefaults } from './agent-settings-service';
 import type { DurableAgentConfig } from '../../shared/types';
-import { decideHelperAuto, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
+import { decideControllerHelperAuto, decideHelperAuto, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
+import { getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 
 function errorType(err: unknown): string {
   return err instanceof Error ? err.name : 'unknown';
@@ -870,6 +871,150 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
 }
 
 /**
+ * Controller-helper routing (#4749): replaces `dispatcher_locked` with an
+ * explicit controller Auto policy supporting `provider: "auto"` + `difficulty`
+ * (`easy`, `medium`, `hard`) and internal Clubhouse levels (`minimum`, `maximum`
+ * via `resolveAutoLevel`).
+ */
+export interface ControllerHelperStartPlanRequest {
+  orchestratorId?: string;
+  cli?: string;
+  model?: string;
+  effort?: string;
+  difficulty?: string;
+  /** Internal Clubhouse Auto level (`minimum`, `easy`, `medium`, `hard`, `maximum`) for controller helpers (e.g. scribes at `minimum`, judges at `maximum`). */
+  autoLevel?: AutoLevel;
+  taskProfile?: HelperTaskProfile;
+  requireHeadless?: boolean;
+  orchestratorCli?: string;
+  /** Optional registered target project path; omitted for non-project controller helpers. */
+  projectPath?: string;
+}
+
+export async function planControllerHelperStart(request: ControllerHelperStartPlanRequest): Promise<StartPlanResult> {
+  const { cli, model, effort, difficulty, autoLevel, orchestratorCli, orchestratorId, taskProfile, requireHeadless, projectPath } = request;
+  const effectiveProjectPath = projectPath ?? getDispatcherHelpersPath();
+
+  if (autoLevel !== undefined) {
+    if (!isAutoLevel(autoLevel)) {
+      return {
+        ok: false,
+        code: 'no_valid_mapping',
+        message: `${String(autoLevel)} isn't an Auto level. Use one of ${AUTO_LEVELS.join(', ')}.`,
+        userReason: 'it named no Auto level Clubhouse can use.',
+      };
+    }
+    if (cli === AUTO_CLI) {
+      const auto = await readHelperAuto({ dispatcherController: true, ...(projectPath && { projectPath }) });
+      const baseDifficulty: HelperDifficulty = isAutoBoundLevel(autoLevel) ? AUTO_LEVEL_FOLLOWS[autoLevel] : autoLevel;
+      const planned = await planHelperStart({
+        cli: AUTO_CLI,
+        difficulty: baseDifficulty,
+        auto,
+        projectPath: effectiveProjectPath,
+        orchestratorId,
+        orchestratorCli,
+        taskProfile,
+        requireHeadless,
+      });
+      if (!planned.ok || !planned.plan?.pendingAuto || !isAutoBoundLevel(autoLevel)) return planned;
+      const resolvedOptions: AutoOption[] = [];
+      const skipped = { ...planned.plan.pendingAuto.skipped };
+      for (const option of planned.plan.pendingAuto.options) {
+        const bound = await resolveAutoLevel(option.provider, autoLevel);
+        if (bound.ok === false) {
+          skipped[option.provider] = bound.code;
+          continue;
+        }
+        resolvedOptions.push({
+          ...option,
+          cell: {
+            cell: { model: bound.model, effort: bound.effort },
+            source: bound.source,
+            fallback: bound.fallback,
+            ...(bound.follows && { follows: bound.follows }),
+            ...(bound.warning && { warning: bound.warning }),
+          },
+        });
+      }
+      if (resolvedOptions.length === 0) {
+        return noCandidate(baseDifficulty, skipped, [], orchestratorCli);
+      }
+      return {
+        ok: true,
+        plan: {
+          ...planned.plan,
+          pendingAuto: {
+            ...planned.plan.pendingAuto,
+            options: resolvedOptions,
+            skipped,
+          },
+        },
+      };
+    }
+
+    const provider = cli ?? orchestratorCli;
+    const providerSource: HelperRoutingFieldSource = cli ? 'request' : 'orchestrator';
+    if (!provider) {
+      return {
+        ok: false,
+        code: 'auto_not_supported',
+        message: 'No CLI was named for this controller helper Auto level.',
+        userReason: 'no CLI was named.',
+      };
+    }
+    const resolved = await resolveAutoLevel(provider, autoLevel);
+    if (resolved.ok === false) {
+      return {
+        ok: false,
+        code: resolved.code,
+        message: resolved.message,
+        userReason: resolved.message,
+      };
+    }
+    const resolvedDifficulty: HelperDifficulty = isAutoBoundLevel(autoLevel) ? AUTO_LEVEL_FOLLOWS[autoLevel] : autoLevel;
+    const passedModel = resolved.model !== 'default' ? resolved.model : undefined;
+    const resolvedEffort = effort ?? resolved.effort ?? undefined;
+    const effortSource: HelperRoutingFieldSource = effort ? 'request' : resolved.effort ? resolved.source : 'cli_default';
+    return {
+      ok: true,
+      plan: {
+        provider: resolved.provider,
+        ...(passedModel && { model: passedModel }),
+        ...(resolvedEffort && { effort: resolvedEffort }),
+        ...(resolved.warning && { warning: resolved.warning }),
+        routing: {
+          mode: 'preset',
+          balanced: false,
+          decidedAt: new Date().toISOString(),
+          policyVersion: HELPER_ROUTING_POLICY_VERSION,
+          requested: { provider: cli ?? null, model: model ?? null, effort: effort ?? null, difficulty: resolvedDifficulty },
+          resolved: { provider: resolved.provider, model: passedModel ?? null, effort: resolvedEffort ?? null, difficulty: resolvedDifficulty },
+          source: { provider: providerSource, model: resolved.source, effort: effortSource },
+          reason: 'preset_on_cli',
+          fallback: resolved.fallback,
+          context: { status: 'none' },
+        },
+      },
+    };
+  }
+
+  const auto = cli === AUTO_CLI ? await readHelperAuto({ dispatcherController: true, ...(projectPath && { projectPath }) }) : undefined;
+  return planHelperStart({
+    cli,
+    model,
+    effort,
+    difficulty,
+    taskProfile,
+    requireHeadless,
+    orchestratorId,
+    orchestratorCli,
+    projectPath: effectiveProjectPath,
+    ...(auto && { auto }),
+  });
+}
+
+/**
  * Whether `cli: "auto"` is allowed, at the scope asked about. A project can
  * turn it off and never on, so a cloned repository can't spend another
  * provider's quota. Then the orchestrator's own choice, then the app's.
@@ -878,11 +1023,24 @@ export async function readHelperAuto(context: {
   projectPath?: string;
   agent?: { config: DurableAgentConfig; policy: ResolvedOrchestrationPolicy };
   dispatcher?: boolean;
+  /** Dispatcher controller helpers (#4749): explicit controller Auto policy instead of dispatcher_locked. */
+  dispatcherController?: boolean;
 } = {}): Promise<HelperAutoView> {
   const app = orchestrationSettings.getAutoHelpers();
-  const { projectPath, agent, dispatcher } = context;
+  const { projectPath, agent, dispatcher, dispatcherController } = context;
+  if (dispatcherController) {
+    const projectOff = projectPath ? (await readProjectAgentDefaults(projectPath)).helperAuto === 'off' : false;
+    return {
+      ...decideControllerHelperAuto({ app, projectOff }),
+      scopes: {
+        app: { value: app, editable: true },
+        ...(projectPath && { project: { value: projectOff ? 'off' as const : null, choices: ['off', null] as ['off', null], editable: true } }),
+        agent: { value: null, editable: false },
+      },
+    };
+  }
   if (dispatcher) {
-    // The Dispatcher doesn't start helpers, and nothing here is its to change.
+    // The Dispatcher chat doesn't start helpers, and nothing here is its to change.
     return { effective: false, source: 'dispatcher_locked', reason: 'dispatcher_locked', scopes: { app: { value: app, editable: false }, agent: { value: null, editable: false } } };
   }
   const projectOff = projectPath ? (await readProjectAgentDefaults(projectPath)).helperAuto === 'off' : false;

@@ -3,7 +3,7 @@ import { isHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-
 import { randomUUID } from 'crypto';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayValue } from './display-settings';
-import { DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
+import { DEFAULT_CONTROLLER_HELPER_CAP, DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
 import { autoReserve, AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
 import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, BUILTIN_PRESETS, PRESET_PROVIDERS, isAutoBoundLevel, normalizeSavedPresets, type AutoLevel, type PresetCell, type PresetProvider, type SavedPresets } from '../../shared/helper-routing';
 
@@ -13,6 +13,8 @@ type PresetCellGenerations = Partial<Record<PresetProvider, Partial<Record<AutoL
 export interface OrchestrationSettings {
   /** Live helpers allowed at once across every orchestrator. */
   globalHelperCap: number;
+  /** Live Dispatcher controller helpers allowed at once (#4749), separate from project orchestrator caps. */
+  controllerHelperCap?: number;
   /** The user's helper presets (#2671): only what differs from the built-ins. */
   helperPresets?: SavedPresets;
   /** Moves on each presets write, so a stale edit can be refused. */
@@ -76,6 +78,7 @@ function normalizeSettings(raw: Record<string, unknown>): OrchestrationSettings 
   return {
     helperAutoRules: Array.isArray(raw.helperAutoRules) ? raw.helperAutoRules.filter(isHelperAutoRule) : [],
     globalHelperCap: validCap(raw.globalHelperCap) ? raw.globalHelperCap : DEFAULT_GLOBAL_HELPER_CAP,
+    ...(validCap(raw.controllerHelperCap) && { controllerHelperCap: raw.controllerHelperCap }),
     helperPresets: normalizeSavedPresets(raw.helperPresets),
     helperPresetsRevision: validRevision(raw.helperPresetsRevision),
     helperPresetCellGenerations: readCellGenerations(raw.helperPresetCellGenerations),
@@ -90,12 +93,12 @@ const store = createSettingsStore<OrchestrationSettings>(
   { globalHelperCap: DEFAULT_GLOBAL_HELPER_CAP },
   normalizeSettings,
   // Presets and Auto have rows of their own, with reasons.
-  { atomic: true, rollBackFailedSaves: true, displaySnapshot: true, audit: { key: 'orchestration', keys: ['globalHelperCap'], ignore: ['helperPresets', 'helperPresetsRevision', 'helperPresetCellGenerations', 'autoHelpers', 'copilotAuto', 'helperAutoBudget', 'helperAutoRules'] } },
+  { atomic: true, rollBackFailedSaves: true, displaySnapshot: true, audit: { key: 'orchestration', keys: ['globalHelperCap', 'controllerHelperCap'], ignore: ['helperPresets', 'helperPresetsRevision', 'helperPresetCellGenerations', 'autoHelpers', 'copilotAuto', 'helperAutoBudget', 'helperAutoRules'] } },
 );
 
 let pendingWrites = 0;
 let publishedSettings: OrchestrationSettings | undefined;
-type PendingRestriction = { globalHelperCap?: number; autoHelpers?: false; copilotAuto?: false; autoBudget?: AutoBudgetPolicy };
+type PendingRestriction = { globalHelperCap?: number; controllerHelperCap?: number; autoHelpers?: false; copilotAuto?: false; autoBudget?: AutoBudgetPolicy };
 const pendingRestrictions = new Set<PendingRestriction>();
 
 export function getSettings(): OrchestrationSettings {
@@ -105,6 +108,9 @@ export function getSettings(): OrchestrationSettings {
     if (restriction.autoHelpers === false) settings.autoHelpers = false;
     if (restriction.copilotAuto === false) settings.copilotAuto = false;
     if (restriction.globalHelperCap !== undefined) settings.globalHelperCap = Math.min(settings.globalHelperCap, restriction.globalHelperCap);
+    if (restriction.controllerHelperCap !== undefined) {
+      settings.controllerHelperCap = Math.min(settings.controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP, restriction.controllerHelperCap);
+    }
   }
   return Object.freeze(settings);
 }
@@ -206,12 +212,44 @@ export async function saveSettings(settings: OrchestrationSettings, options: { e
   if (!validCap(settings?.globalHelperCap)) {
     throw new Error(`globalHelperCap must be a whole number from 1 to ${MAX_HELPER_LIMIT}`);
   }
-  // Only the cap: presets have their own checked path, savePresets.
+  if (settings.controllerHelperCap !== undefined && !validCap(settings.controllerHelperCap)) {
+    throw new Error(`controllerHelperCap must be a whole number from 1 to ${MAX_HELPER_LIMIT}`);
+  }
+  // Only the cap(s): presets have their own checked path, savePresets. A saved controllerHelperCap is never overwritten when omitted.
+  const restriction: PendingRestriction = {
+    globalHelperCap: settings.globalHelperCap,
+    ...(settings.controllerHelperCap !== undefined && { controllerHelperCap: settings.controllerHelperCap }),
+  };
   await updateSettings((current) => {
     options.precondition?.check();
     if (options.expectedCap !== undefined && current.globalHelperCap !== options.expectedCap) throw new Error('global_helper_cap_changed');
-    return { ...current, globalHelperCap: settings.globalHelperCap };
-  }, { globalHelperCap: settings.globalHelperCap }, options.precondition);
+    return {
+      ...current,
+      globalHelperCap: settings.globalHelperCap,
+      ...(settings.controllerHelperCap !== undefined && { controllerHelperCap: settings.controllerHelperCap }),
+    };
+  }, restriction, options.precondition);
+}
+
+/** Live Dispatcher controller helpers allowed at once (#4749). Defaults sensibly; never overwrites a saved value. */
+export function getControllerHelperCap(): number {
+  return getSettings().controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP;
+}
+
+/** Save the Dispatcher controller helper concurrency cap (#4749); throws on an invalid cap without touching disk. */
+export async function saveControllerHelperCap(
+  cap: number,
+  options: { expectedCap?: number; precondition?: SettingsCommitPrecondition } = {},
+): Promise<void> {
+  if (!validCap(cap)) {
+    throw new Error(`controllerHelperCap must be a whole number from 1 to ${MAX_HELPER_LIMIT}`);
+  }
+  await updateSettings((current) => {
+    options.precondition?.check();
+    const currentCap = current.controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP;
+    if (options.expectedCap !== undefined && currentCap !== options.expectedCap) throw new Error('controller_helper_cap_changed');
+    return { ...current, controllerHelperCap: cap };
+  }, { controllerHelperCap: cap }, options.precondition);
 }
 
 export function getAutoHelpers(): boolean {
@@ -342,19 +380,20 @@ export function getGlobalHelperCap(): number {
 }
 
 /** Selected scalar policy only. No generic initialization, presets, or writes. */
-function displayField<T>(key: 'globalHelperCap' | 'autoHelpers' | 'copilotAuto', fallback: T, valid: (value: unknown) => value is T, options: { receipts?: DisplayReceipt[] }): DisplayValue<T> {
+function displayField<T>(key: 'globalHelperCap' | 'controllerHelperCap' | 'autoHelpers' | 'copilotAuto', fallback: T, valid: (value: unknown) => value is T, options: { receipts?: DisplayReceipt[] }): DisplayValue<T> {
   const read = (): DisplayValue<T> => {
     // A pending save may have updated the store's accepted-memory cache. The
     // policy getter deliberately uses the published policy plus restrictions.
     // Display observes that same existing policy without calling store.get().
     if (pendingWrites > 0 && publishedSettings) {
-      let cap = publishedSettings.globalHelperCap, auto = publishedSettings.autoHelpers === true, copilot = publishedSettings.copilotAuto !== false;
+      let cap = publishedSettings.globalHelperCap, controllerCap = publishedSettings.controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP, auto = publishedSettings.autoHelpers === true, copilot = publishedSettings.copilotAuto !== false;
       for (const restriction of pendingRestrictions) {
         if (restriction.globalHelperCap !== undefined) cap = Math.min(cap, restriction.globalHelperCap);
+        if (restriction.controllerHelperCap !== undefined) controllerCap = Math.min(controllerCap, restriction.controllerHelperCap);
         if (restriction.autoHelpers === false) auto = false;
         if (restriction.copilotAuto === false) copilot = false;
       }
-      const value = key === 'globalHelperCap' ? cap : key === 'autoHelpers' ? auto : copilot;
+      const value = key === 'globalHelperCap' ? cap : key === 'controllerHelperCap' ? controllerCap : key === 'autoHelpers' ? auto : copilot;
       const inputs = [{ field: `Published helper policy during pending save: ${key}`, source: 'host-cache' as const, observedAt: Date.now() }];
       return valid(value) ? { state: 'ok', value, inputs } : { state: 'unavailable', inputs };
     }
@@ -374,6 +413,9 @@ function displayField<T>(key: 'globalHelperCap' | 'autoHelpers' | 'copilotAuto',
 
 export function readGlobalHelperCapForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<number> {
   return displayField('globalHelperCap', DEFAULT_GLOBAL_HELPER_CAP, validCap, options);
+}
+export function readControllerHelperCapForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<number> {
+  return displayField('controllerHelperCap', DEFAULT_CONTROLLER_HELPER_CAP, validCap, options);
 }
 export function readAutoHelpersForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
   return displayField('autoHelpers', false, (value): value is boolean => typeof value === 'boolean', options);

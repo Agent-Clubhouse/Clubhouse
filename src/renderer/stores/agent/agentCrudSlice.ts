@@ -130,12 +130,11 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
         if (config.creation?.requestId) set((s) => replaceCreatingPlaceholder(s, projectId, config));
       }
       const agents = { ...get().agents };
-      // A disposed helper (#2224) keeps its config row but has no worktree and
-      // can't run, so the rail skips it.
+      // Disposed helpers (#2224) and isolated Dispatcher controller helpers (#4749) never appear in regular agent lists, canvas, or command palette.
       for (const config of allConfigs) {
-        if (isDisposedAgent(config) && agents[config.id]?.kind === 'durable') delete agents[config.id];
+        if ((isDisposedAgent(config) || config.controllerHelper) && agents[config.id]?.kind === 'durable') delete agents[config.id];
       }
-      const configs = allConfigs.filter((config) => !isDisposedAgent(config));
+      const configs = allConfigs.filter((config) => !isDisposedAgent(config) && !config.controllerHelper);
 
       for (const config of configs) {
         if (!agents[config.id]) {

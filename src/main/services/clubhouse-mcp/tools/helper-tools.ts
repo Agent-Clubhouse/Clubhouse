@@ -120,6 +120,7 @@ import { getAgentGrantRevision } from '../../agent-grants-store';
 import { forwardProjectRead, canContinueProjectRead, currentRemoteCaller } from '../../annex-agent-calls';
 import { cachedComputers } from './remote-snapshots';
 import { isDispatcherAgent, isDispatcherChatAgent } from '../dispatcher-gate';
+import { getDispatcherHelpersPath, isDispatcherCoordinatorPath, isDispatcherHelpersPath } from '../../dispatcher/dispatcher-paths';
 import { applyTemplateGrants } from '../../agent-grants-service';
 
 // ── Results ──────────────────────────────────────────────────────────────
@@ -213,12 +214,16 @@ export async function nameOfProject(projects: readonly Project[], projectPath: s
   return project ? projectName(project) : path.basename(projectPath);
 }
 
-/** The project a helper is created in. */
+/** The project (or isolated controller-helper store) a helper is created in. */
 interface TargetProject {
   path: string;
   name: string;
   /** Not the orchestrator's own project. */
   cross: boolean;
+  /** True when the caller is the Dispatcher controller: record goes to `<baseDir>/dispatcher-helpers/` (#4749). */
+  controllerHelper?: true;
+  /** Registered git repository path for a project-targeted controller helper (#4749). */
+  targetProjectPath?: string;
 }
 
 /**
@@ -227,9 +232,31 @@ interface TargetProject {
  * `homePath`). No `project`, or one that is the home project, is the home
  * project. Another project needs the cross-project switch, a git repository
  * and a repository other than the home project's. Throws HelperToolError.
+ *
+ * For the Dispatcher controller, records always live in `<baseDir>/dispatcher-helpers/`:
+ * omitting `project` gives an isolated non-git scratch dir, while naming `project`
+ * creates a worktree against that git repository under `<baseDir>/dispatcher-helpers/<helperId>/worktree`.
  */
 async function resolveTargetProject(homePath: string, orchestratorId: string, ref: string | undefined): Promise<TargetProject> {
   const projects = await projectStore.list();
+  if (isDispatcherCoordinatorPath(homePath)) {
+    const storePath = getDispatcherHelpersPath();
+    if (!ref) return { path: storePath, name: 'Dispatcher', cross: false, controllerHelper: true };
+    const lower = ref.toLowerCase();
+    const byPath = projects.filter((p) => samePath(p.path, ref));
+    const byName = projects.filter((p) => p.name.toLowerCase() === lower || p.displayName?.toLowerCase() === lower);
+    const matches = byPath.length > 0 ? byPath : byName;
+    if (matches.length > 1) throw new HelperToolError(`More than one project is named "${ref}". Use its path from list_projects.`);
+    if (matches.length === 0) {
+      throw new HelperToolError(`"${ref}" is not a project in Clubhouse. Call list_projects to see them.`);
+    }
+    const target = matches[0];
+    const name = projectName(target);
+    if (!(await isCrossProjectAllowed(homePath, orchestratorId))) throw new HelperToolError(CROSS_PROJECT_OFF_MESSAGE);
+    const targetGit = await findGitCommonDir(target.path);
+    if (!targetGit) throw new HelperToolError(`${name} is not a git repository, so a helper can't get a worktree there.`);
+    return { path: storePath, name, cross: true, controllerHelper: true, targetProjectPath: target.path };
+  }
   const home: TargetProject = { path: homePath, name: await nameOfProject(projects, homePath), cross: false };
   if (!ref) return home;
 
@@ -310,6 +337,12 @@ export async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
 
 /** Whether this orchestrator may use Auto for a helper in that project. A project's `off` applies at either end. */
 async function autoStateFor(homePath: string, helperPath: string, orchestrator: DurableAgentConfig): Promise<HelperAutoView> {
+  if (isDispatcherCoordinatorPath(homePath)) {
+    return readHelperAuto({
+      dispatcherController: true,
+      ...(helperPath && !isDispatcherHelpersPath(helperPath) && !isDispatcherCoordinatorPath(helperPath) && { projectPath: helperPath }),
+    });
+  }
   const policy = await getOrchestrationPolicy(homePath, orchestrator.id);
   const auto = await readHelperAuto({ projectPath: helperPath, ...(policy && { agent: { config: orchestrator, policy } }) });
   if (!auto.effective || samePath(helperPath, homePath)) return auto;
@@ -721,7 +754,8 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
   if (cli || model || effort || difficulty) {
     let modelProject = homePath;
     try {
-      modelProject = (await resolveTargetProject(homePath, orchestratorId, args.project)).path;
+      const resolvedTarget = await resolveTargetProject(homePath, orchestratorId, args.project);
+      modelProject = resolvedTarget.targetProjectPath ?? resolvedTarget.path;
     } catch {
       // telemetry-exempt: a bad project is refused under the lock; plan with the home project
     }
@@ -786,8 +820,10 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       name,
       color: pickColor(limit.helperCount),
       parentAgentId: orchestratorId,
-      ...(target.cross && { parentProjectPath: homePath }),
+      ...((target.cross || target.controllerHelper) && { parentProjectPath: homePath }),
       disposable: true,
+      ...(target.controllerHelper && { controllerHelper: true as const }),
+      ...(target.targetProjectPath && { targetProjectPath: target.targetProjectPath }),
       ...(folder && { folderName: folder }),
       ...(branchFrom && { branchFrom }),
     };
@@ -806,7 +842,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
         }
         // The project is held by path, so an approval finds the same one.
         const { project: _asked, ...rest } = args;
-        const held: HelperStartArgs = target.cross ? { ...rest, project: target.path } : rest;
+        const held: HelperStartArgs = target.cross ? { ...rest, project: target.targetProjectPath ?? target.path } : rest;
         const recorded = recordStartRequest(homePath, orchestratorId, orchestrator.name, held, undefined, quotaWarning);
         if (recorded.ok === false) return { kind: 'too_many', waiting: recorded.waiting };
         if (!recorded.reused) heldCausalInputs.set(recorded.request.requestId, causalInputs);
@@ -824,7 +860,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     // Auto decides here, under the lock, so a burst of starts sees each other's choices.
     if (plan?.pendingAuto) {
       // Reading the candidates can take seconds: the user may have turned it off since.
-      const still = await autoStateFor(homePath, target.path, orchestrator);
+      const still = await autoStateFor(homePath, target.targetProjectPath ?? target.path, orchestrator);
       if (!still.effective) {
         const off = autoOffRefusal(still);
         helperAutoRefused(off.code);
@@ -981,7 +1017,7 @@ async function startHelper(agentId: string, args: Record<string, unknown>): Prom
         name: outcome.name,
         state: 'starting',
         project: outcome.project.name,
-        ...(outcome.project.cross && { projectPath: outcome.project.path }),
+        ...(outcome.project.cross && { projectPath: outcome.project.targetProjectPath ?? outcome.project.path }),
         ...(outcome.branch && { branch: outcome.branch }),
         access: outcome.launch.level,
         ...(outcome.effort && { effort: outcome.effort }),
@@ -1179,10 +1215,13 @@ function lastActivity(helper: DurableAgentConfig): string | undefined {
 
 export async function describeHelper({ projectPath, config: helper }: HelperEntry, projects: readonly Project[]): Promise<Record<string, unknown>> {
   const { status, reason } = helperStatus(helper);
+  const project = helper.controllerHelper
+    ? (helper.targetProjectPath ? await nameOfProject(projects, helper.targetProjectPath) : null)
+    : await nameOfProject(projects, projectPath);
   const out: Record<string, unknown> = {
     helperId: helper.id,
     name: helper.name,
-    project: await nameOfProject(projects, projectPath),
+    project,
     status,
     ...(reason && { reason }),
     // provider is the parameter's name (#2776). cli stays for callers that read it.
@@ -1198,7 +1237,7 @@ export async function describeHelper({ projectPath, config: helper }: HelperEntr
       note: 'It never received its task (Clubhouse restarted or the start was stopped). wake_helper delivers it.',
     }),
   };
-  if (!helper.creation && helper.worktreePath) {
+  if (!helper.creation && helper.worktreePath && (!helper.controllerHelper || !!helper.targetProjectPath)) {
     try {
       const git = await getGitInfo(helper.worktreePath);
       if (git.statusError) {
