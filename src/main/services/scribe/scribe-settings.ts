@@ -31,6 +31,10 @@ const VALID_INACTIVITY_KINDS: ReadonlySet<string> = new Set(['no_progress', 'wai
 export interface ScribeSettings {
   /** Optional user on/off toggle for Scribe; absent means enabled (#4878). */
   enabled?: boolean;
+  /** Opt-in user toggle for token-spending Scribe synthesis judge runs; OFF by default (#4758 PR B). */
+  synthesisEnabled?: boolean;
+  /** Opt-in user toggle for token-spending Scribe shadow comparison runs; OFF by default (#4758 PR B). */
+  shadowRunsEnabled?: boolean;
   /** Total byte budget for `<baseDir>/scribe/raw/`. Default: 50 MB. */
   rawMaxBytes: number;
   /** Total byte budget for `<baseDir>/scribe/episodes/`. Default: 20 MB. */
@@ -120,6 +124,12 @@ function normalizeScribeSettings(raw: Record<string, unknown>): ScribeSettings {
   if (typeof raw.enabled === 'boolean') {
     out.enabled = raw.enabled;
   }
+  if (typeof raw.synthesisEnabled === 'boolean') {
+    out.synthesisEnabled = raw.synthesisEnabled;
+  }
+  if (typeof raw.shadowRunsEnabled === 'boolean') {
+    out.shadowRunsEnabled = raw.shadowRunsEnabled;
+  }
   if (
     typeof raw.perScribeSoftRawBytes === 'number'
     && Number.isFinite(raw.perScribeSoftRawBytes)
@@ -137,7 +147,7 @@ const store = createSettingsStore<ScribeSettings>(
   {
     audit: {
       key: 'scribe',
-      keys: ['enabled', 'rawMaxBytes', 'episodesMaxBytes', 'perScribeSoftRawBytes', 'defaultInactivityAlert'],
+      keys: ['enabled', 'synthesisEnabled', 'shadowRunsEnabled', 'rawMaxBytes', 'episodesMaxBytes', 'perScribeSoftRawBytes', 'defaultInactivityAlert'],
     },
   },
 );
@@ -151,6 +161,22 @@ export const saveScribeSettings = store.save;
  */
 export function isScribeEnabled(): boolean {
   return store.get().enabled !== false;
+}
+
+/**
+ * Read-only check for token-spending Scribe synthesis judge runs (#4758 PR B):
+ * strictly OFF by default; requires an explicit `synthesisEnabled: true` setting.
+ */
+export function isScribeSynthesisEnabled(): boolean {
+  return store.get().synthesisEnabled === true;
+}
+
+/**
+ * Read-only check for token-spending Scribe shadow comparison runs (#4758 PR B):
+ * strictly OFF by default; requires an explicit `shadowRunsEnabled: true` setting.
+ */
+export function isScribeShadowRunsEnabled(): boolean {
+  return store.get().shadowRunsEnabled === true;
 }
 
 export async function updateScribeSettings(

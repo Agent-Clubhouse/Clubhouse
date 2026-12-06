@@ -466,6 +466,9 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     list_scribes: INTERNAL_READ,
     // Scribe Tier 2 zero-token calibration summary (#4758 PR A).
     scribe_calibration_summary: INTERNAL_READ,
+    // Scribe Tier 2 opt-in token-spending synthesis judge & shadow comparison (#4758 PR B).
+    scribe_run_synthesis: INTERNAL_WRITE,
+    scribe_run_shadow: INTERNAL_WRITE,
   },
 };
 
