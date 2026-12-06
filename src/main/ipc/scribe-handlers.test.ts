@@ -72,9 +72,13 @@ vi.mock('../services/dispatcher/dispatcher-connected-agents', () => ({
   listConnectableAgents: async () => mockConnectableAgents.value,
 }));
 
-vi.mock('../services/project-store', () => ({
-  list: async () => mockProjects.value,
-}));
+vi.mock('../services/project-store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/project-store')>();
+  return {
+    ...actual,
+    list: async () => mockProjects.value,
+  };
+});
 
 vi.mock('../services/scribe/inactivity-alerts', () => ({
   listPersistedScribeInactivityWaits: () => mockWaits.value,
@@ -85,9 +89,11 @@ vi.mock('../services/scribe/scribe-briefs', () => ({
   getScribeExampleBriefStore: () => mockBriefStore,
 }));
 
-vi.mock('../services/scribe/scribe-runtime', async () => {
+vi.mock('../services/scribe/scribe-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/scribe/scribe-runtime')>();
   const { getScribeStore } = await import('../services/scribe/scribe-store');
   return {
+    ...actual,
     getScribeRuntime: () => ({
       listScribes: () => getScribeStore().listScribes(),
       isPassRunning: (id: string) => mockRuntimeState.runningPasses.has(id),
@@ -383,7 +389,7 @@ describe('scribe-handlers IPC (#4756)', () => {
     expect(afterClose.openFindingsCount).toBe(0);
     expect((await store.getFinding(f1.finding.id))?.status).toBe('closed');
 
-    // Disable Scribe -> start rejects cleanly
+    // Disable Scribe -> start rejects with ScribeDisabledError (code: scribe_disabled)
     await invoke(IPC.SCRIBE.UPDATE_SETTINGS, { enabled: false });
     await expect(
       invoke(IPC.SCRIBE.START, {
@@ -391,7 +397,10 @@ describe('scribe-handlers IPC (#4756)', () => {
         targets: [{ kind: 'all_readable' }],
         expiresAt: '2026-12-06T08:00:00.000Z',
       }),
-    ).rejects.toThrow(/Turn on Scribe/);
+    ).rejects.toMatchObject({
+      name: 'ScribeDisabledError',
+      code: 'scribe_disabled',
+    });
 
     // Re-enable -> start forwards with createdBy: 'user'
     await invoke(IPC.SCRIBE.UPDATE_SETTINGS, { enabled: true });

@@ -47,8 +47,14 @@ import {
   type PersistedInactivityWait,
 } from '../services/scribe/inactivity-alerts';
 import { getScribeExampleBriefStore } from '../services/scribe/scribe-briefs';
-import { getScribeRuntime } from '../services/scribe/scribe-runtime';
-import { getEffectivePerScribeSoftRawBytes, getScribeSettings, updateScribeSettings, type ScribeSettings } from '../services/scribe/scribe-settings';
+import { getScribeRuntime, ScribeDisabledError } from '../services/scribe/scribe-runtime';
+import {
+  getEffectivePerScribeSoftRawBytes,
+  getScribeSettings,
+  isScribeEnabled,
+  updateScribeSettings,
+  type ScribeSettings,
+} from '../services/scribe/scribe-settings';
 import { getScribeStore, MAX_PAGE_LIMIT } from '../services/scribe/scribe-store';
 import type { ScribeRecord } from '../services/scribe/scribe-types';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
@@ -65,7 +71,7 @@ function notifyChanged(): void {
 function toSettingsView(settings: ScribeSettings): ScribeSettingsView {
   const effectiveSoft = getEffectivePerScribeSoftRawBytes(settings);
   return {
-    enabled: settings.enabled,
+    enabled: settings.enabled !== false,
     rawMaxBytes: settings.rawMaxBytes,
     episodesMaxBytes: settings.episodesMaxBytes,
     ...(effectiveSoft !== undefined ? { perScribeSoftRawBytes: effectiveSoft } : {}),
@@ -529,8 +535,8 @@ export function registerScribeHandlers(): void {
   ipcMain.handle(IPC.SCRIBE.START, withValidatedArgs(
     [objectArg<StartScribeUiInput>()],
     async (_event, input): Promise<ScribeOverview> => {
-      if (!getScribeSettings().enabled) {
-        throw new Error('Turn on Scribe in Dispatcher settings before starting a scribe.');
+      if (!isScribeEnabled()) {
+        throw new ScribeDisabledError();
       }
       if (typeof input.brief !== 'string' || !input.brief.trim()) {
         throw new Error('Enter a brief describing what to watch.');
