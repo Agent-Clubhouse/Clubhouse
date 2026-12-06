@@ -79,17 +79,43 @@ describe('Annex status presentation', () => {
     const summary = screen.getByTestId('annex-status-summary');
     expect(summary).toBeVisible();
     expect(summary).toHaveTextContent('Server Off · Advertising: unknown · 1 paired devices');
+    expect(screen.getByRole('status')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('Observed by this computer.');
 
     const details = screen.getByTestId('annex-status-details') as HTMLDetailsElement;
     expect(details).not.toHaveAttribute('open');
     expect(details.open).toBe(false);
     expect(screen.getByTestId('annex-status-discovery')).not.toBeVisible();
+    expect(screen.getByText(/permissions are not visible to Clubhouse/)).not.toBeVisible();
 
     fireEvent.click(screen.getByText('Status details'));
     expect(details).toHaveAttribute('open');
     expect(details.open).toBe(true);
     expect(screen.getByTestId('annex-status-discovery')).toBeVisible();
     expect(screen.getByText(/Server Off · Client On · Network Off/)).toBeVisible();
+  });
+
+  it('keeps observation status, peer-store warning and possibleOsBlock hint visible while collapsed (#4743)', () => {
+    const wire = {
+      ...statusFixture(),
+      summary: { peerStoreLoaded: false },
+      peers: [],
+      discovery: {
+        advertise: { state: 'error', errorCode: 'EHOSTUNREACH', errorAt: '2026-12-01T12:00:00Z' },
+        discover: { state: 'confirmed' },
+        possibleOsBlock: true,
+      },
+    };
+    const observation = { snapshot: presentAnnexStatus(wire), checkedAt: 1, stale: true };
+    render(<AnnexStatusSection observation={observation} debug={false} pending error={false} onDebug={vi.fn()} onRefresh={vi.fn()} />);
+
+    const details = screen.getByTestId('annex-status-details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(screen.getByRole('status')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('Reading status…');
+    expect(screen.getByText(/Saved peer status has not been loaded/)).toBeVisible();
+    expect(screen.getByTestId('annex-status-os-block')).toBeVisible();
+    expect(screen.getByText(/permissions are not visible to Clubhouse/)).not.toBeVisible();
   });
 });
 
@@ -105,7 +131,7 @@ describe('Annex discovery status (HOST-07)', () => {
   it('shows a socket error with its code and the OS hint', () => {
     section(observe({ advertise: { state: 'error', errorCode: 'EHOSTUNREACH', errorAt: '2026-12-01T12:00:00Z' }, discover: { state: 'confirmed' }, possibleOsBlock: true }));
     expect(screen.getByTestId('annex-status-discovery')).toHaveTextContent('Advertising: error (EHOSTUNREACH)');
-    expect(screen.getByText(/Local Network/, { selector: 'p' })).toHaveTextContent(/System Settings/);
+    expect(screen.getByText(/System Settings/, { selector: 'p' })).toHaveTextContent(/Local Network/);
   });
   it('drops an error code that is not code-shaped and an unrecognised state', () => {
     section(observe({ advertise: { state: 'error', errorCode: 'connect to 10.0.0.1 failed' }, discover: { state: 'granted' } }));
