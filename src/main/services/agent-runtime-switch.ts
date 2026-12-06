@@ -165,19 +165,11 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
     let createdChat: AgentRuntime | undefined;
     let createdTerminal: string | undefined;
     const beforeCreate = (candidate?: AgentRuntime) => { assertStopped(candidate); sameConfig(project, agentId, saved, unloadedBeforeStart); createdChat = candidate; };
-    for (let reloads = 0; ;) {
-      await sameLoadedConfig(project, agentId, saved, assertStopped, 'The agent’s saved settings could not be loaded for the runtime switch. Nothing was started.');
-      try {
-        beforeCreate();
-        await spawnAgent({ agentId, projectPath: project.path, cwd: saved.worktreePath || project.path, kind: 'durable',
-          model: saved.model, orchestrator: provider.id, freeAgentMode: saved.freeAgentMode,
-          resume: true, strictResume: true, sessionId: saved.lastSessionId, beforeCreate, onRuntimeCreated: (value) => { createdTerminal = value; } });
-        break;
-      } catch (error) {
-        if (error instanceof RuntimeSwitchConfigUnloadedError && ++reloads < RELOAD_RETRIES) continue;
-        throw error;
-      }
-    }
+    await sameLoadedConfig(project, agentId, saved, assertStopped, 'The agent’s saved settings could not be loaded for the runtime switch. Nothing was started.');
+    beforeCreate();
+    await spawnAgent({ agentId, projectPath: project.path, cwd: saved.worktreePath || project.path, kind: 'durable',
+      model: saved.model, orchestrator: provider.id, freeAgentMode: saved.freeAgentMode,
+      resume: true, strictResume: true, sessionId: saved.lastSessionId, beforeCreate, onRuntimeCreated: (value) => { createdTerminal = value; } });
     assertAuthorized();
     const started = identity(agentId);
     if (!isAgentRunning(agentId) || !started || started === original || started !== (mode === 'chat' ? createdChat : createdTerminal) || currentMode(agentId) !== mode) return fail('runtime_not_started', 'The requested runtime did not start. Check the host before trying again.');

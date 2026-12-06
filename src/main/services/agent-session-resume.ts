@@ -143,20 +143,12 @@ export async function resumeSelectedAgentSession(project: Project, agentId: stri
     let createdChat: AgentRuntime | undefined;
     let createdTerminal: string | undefined;
     const beforeCreate = (candidate?: AgentRuntime) => { assertSleeping(candidate); assertCaptureReady(); sameConfig(project, agentId, prepared); createdChat = candidate; };
-    for (let reloads = 0; ;) {
-      await sameLoadedConfig(project, agentId, prepared, () => { assertSleeping(); assertCaptureReady(); });
-      try {
-        beforeCreate();
-        await spawnAgent({ agentId, projectPath: project.path, cwd: prepared.worktreePath || project.path, kind: 'durable',
-          model: prepared.model, orchestrator: provider.id, freeAgentMode: prepared.freeAgentMode, mission: message,
-          resume: !blocked, strictResume: !blocked, sessionId: blocked ? undefined : sessionId,
-          beforeCreate, onRuntimeCreated: (created) => { createdTerminal = created; } });
-        break;
-      } catch (error) {
-        if (error instanceof SessionResumeConfigUnloadedError && ++reloads < RELOAD_RETRIES) continue;
-        throw error;
-      }
-    }
+    await sameLoadedConfig(project, agentId, prepared, () => { assertSleeping(); assertCaptureReady(); });
+    beforeCreate();
+    await spawnAgent({ agentId, projectPath: project.path, cwd: prepared.worktreePath || project.path, kind: 'durable',
+      model: prepared.model, orchestrator: provider.id, freeAgentMode: prepared.freeAgentMode, mission: message,
+      resume: !blocked, strictResume: !blocked, sessionId: blocked ? undefined : sessionId,
+      beforeCreate, onRuntimeCreated: (created) => { createdTerminal = created; } });
     assertAuthorized();
     const actual = identity(agentId);
     const expected = actual && typeof actual !== 'string' && actual.kind === 'chat' ? createdChat : createdTerminal;

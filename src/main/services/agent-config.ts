@@ -1008,9 +1008,10 @@ async function writeAgentsToDiskWithOptions(
   // files if the process crashes mid-write. We update the backup only after the
   // main file rename succeeds so a crash can never leave both files corrupt.
   const serialized = JSON.stringify(agents, null, 2);
+  const serializedBuffer = Buffer.from(serialized, 'utf-8');
   const selfWrite = {
-    hash: hashAgentsFile(serialized),
-    bytes: Buffer.byteLength(serialized, 'utf-8'),
+    hash: hashAgentsFile(serializedBuffer),
+    bytes: serializedBuffer.byteLength,
     diskSnapshot: JSON.stringify(agents),
   };
   const tmpPath = configPath + '.tmp.' + randomUUID().slice(0, 8);
@@ -1159,7 +1160,7 @@ function onConfigWatcherFailed(projectPath: string, watched: ConfigWatch): void 
   if (entry && !entry.dirty && !entry.pendingFlush) dropCacheEntry(projectPath, entry);
 }
 
-function hashAgentsFile(raw: string): string {
+function hashAgentsFile(raw: Buffer): string {
   return createHash('sha256').update(raw).digest('hex');
 }
 
@@ -1170,9 +1171,9 @@ function isOwnAgentsWrite(projectPath: string, entry: CacheEntry): boolean {
   if (selfWrite.bytes > CACHED_DURABLE_CONFIGS_MAX_BYTES) return false;
   try {
     const configPath = agentsConfigPath(projectPath);
-    const stats = fs.statSync(configPath);
+    const stats = fs.lstatSync(configPath);
     if (!stats.isFile() || stats.size !== selfWrite.bytes) return false;
-    const raw = fs.readFileSync(configPath, 'utf-8');
+    const raw = fs.readFileSync(configPath);
     return hashAgentsFile(raw) === selfWrite.hash;
   } catch {
     return false;
