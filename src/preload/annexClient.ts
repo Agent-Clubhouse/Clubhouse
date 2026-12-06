@@ -58,7 +58,7 @@ import type {
   RemoteThemeSaveRequest,
   RemoteUpdateStatusResponse,
 } from '../shared/remote-app-parity';
-import type { FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../shared/feedback-types';
+import type { FeedbackConnectResult, FeedbackDisconnectResult, FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../shared/feedback-types';
 import type { UsageSummary, UsageSummaryDays, UsageSummaryOptions } from '../shared/usage-summary';
 
 export const annexClient = {
@@ -254,6 +254,10 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, satelliteId, packId),
   appGetFeedbackStatus: (satelliteId: string): Promise<FeedbackStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, satelliteId),
+  appConnectFeedback: (satelliteId: string, invitation: string): Promise<FeedbackConnectResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, satelliteId, invitation),
+  appDisconnectFeedback: (satelliteId: string): Promise<FeedbackDisconnectResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, satelliteId),
   appReleaseHeldFeedback: (satelliteId: string, releaseToken: string): Promise<FeedbackHeldReleaseResult> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, satelliteId, releaseToken),
   appClearHeldFeedback: (satelliteId: string, clearToken: string): Promise<FeedbackHeldClearResult> =>

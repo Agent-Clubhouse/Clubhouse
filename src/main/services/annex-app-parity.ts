@@ -18,6 +18,7 @@ import { isValidParityId } from '../../shared/remote-agent-parity';
 import {
   isValidAppParityRevision,
   isValidFeedbackHeldToken,
+  isValidFeedbackInvitation,
   isValidLogLevel,
   isValidLogNamespace,
   isValidLogRetention,
@@ -50,6 +51,8 @@ import {
   type RemoteUpdateStatusResponse,
 } from '../../shared/remote-app-parity';
 import type {
+  FeedbackConnectResult,
+  FeedbackDisconnectResult,
   FeedbackHeldClearResult,
   FeedbackHeldReleaseResult,
   FeedbackStatus,
@@ -176,6 +179,8 @@ export interface AnnexAppParityDeps {
   isFeedbackEnabled: () => boolean;
   getStoppedFeedbackStatus: () => FeedbackStatus;
   getFeedbackStatus: () => Promise<FeedbackStatus>;
+  connectFeedback: (invitation: string, assertAuthorized?: () => void) => Promise<FeedbackConnectResult>;
+  disconnectFeedback: (assertAuthorized?: () => void) => Promise<FeedbackDisconnectResult>;
   releaseHeldFeedback: (releaseToken: string, assertAuthorized?: () => void) => Promise<FeedbackHeldReleaseResult>;
   clearHeldFeedback: (clearToken: string, assertAuthorized?: () => void) => Promise<FeedbackHeldClearResult>;
   recordSettingsChanged: (section: Parameters<typeof settingsChanged>[0]) => void;
@@ -228,6 +233,16 @@ function getDefaultDeps(): AnnexAppParityDeps {
     isFeedbackEnabled: () => framebriar.isFeedbackEnabled(),
     getStoppedFeedbackStatus: () => stoppedFeedbackStatus(),
     getFeedbackStatus: () => framebriar.getFeedbackService().currentStatus(),
+    connectFeedback: async (invitation, assertAuthorized) => {
+      const fb = await import('./framebriar');
+      const svc = fb.getFeedbackService();
+      return assertAuthorized ? svc.connect(invitation, assertAuthorized) : svc.connect(invitation);
+    },
+    disconnectFeedback: async (assertAuthorized) => {
+      const fb = await import('./framebriar');
+      const svc = fb.getFeedbackService();
+      return assertAuthorized ? svc.disconnect(assertAuthorized) : svc.disconnect();
+    },
     releaseHeldFeedback: (releaseToken, assertAuthorized) =>
       assertAuthorized
         ? framebriar.getFeedbackService().releaseHeldReports(releaseToken, assertAuthorized)
@@ -258,6 +273,14 @@ const PATH_LIKE_RE = /(?:[A-Za-z]:\\[^\s"'`]+|\/(?:Users|home|var|tmp|private|et
 
 function sanitizePublicErrorText(input: string, maxLength = 256): string {
   return redactSecretValues(input).replace(PATH_LIKE_RE, '<path>').slice(0, maxLength);
+}
+
+function scrubSubmittedSecret(input: string, secret: string): string {
+  let out = input;
+  const trimmed = secret.trim();
+  if (secret) out = out.split(secret).join('<redacted>');
+  if (trimmed && trimmed !== secret) out = out.split(trimmed).join('<redacted>');
+  return out;
 }
 
 const refuse = (status: number, error: string, message?: string): AppParityReply => ({
@@ -1169,6 +1192,97 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     return { status: 200, body: sanitizeFeedbackStatus(status) };
   }
 
+  async function connectFeedback(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['invitation']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidFeedbackInvitation(rawBody.invitation)) {
+      return refuse(400, 'invalid_body');
+    }
+    const invitation = rawBody.invitation;
+    if (!deps.isFeedbackEnabled()) {
+      return refuse(409, 'feedback_stopped', 'Clubhouse is quitting.');
+    }
+    if (!authorized()) return revoked();
+
+    let passedPreCommitCheck = false;
+    let result: FeedbackConnectResult;
+    try {
+      result = await deps.connectFeedback(invitation, () => {
+        if (!authorized()) throw new AppParityRefusal(403, 'authorization_revoked');
+        passedPreCommitCheck = true;
+      });
+    } catch (err) {
+      // telemetry-exempt: FeedbackService records failures; map to closed 403/409 refusal without leaking invitation, secrets or paths.
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      if (!authorized()) {
+        return (err as { committed?: unknown } | null)?.committed === true
+          ? committedRevoked('feedback_committed_connection_changed')
+          : revoked();
+      }
+      const scrubbed = err instanceof Error && err.message ? scrubSubmittedSecret(err.message, invitation) : undefined;
+      return scrubbed
+        ? refuse(409, 'feedback_connect_failed', scrubbed)
+        : refuse(409, 'feedback_connect_failed');
+    }
+
+    const committed = result.connected === true
+      || (passedPreCommitCheck && (result.status.notice === 'connection-uncertain' || result.status.notice === 'enrollment-response-rejected'));
+    if (!authorized()) {
+      return committed
+        ? committedRevoked('feedback_committed_connection_changed')
+        : revoked();
+    }
+    const body: FeedbackConnectResult = {
+      connected: result.connected === true,
+      status: sanitizeFeedbackStatus(result.status),
+    };
+    return committed ? { status: 200, body, committed: true } : { status: 200, body };
+  }
+
+  async function disconnectFeedback(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!deps.isFeedbackEnabled()) {
+      return refuse(409, 'feedback_stopped', 'Clubhouse is quitting.');
+    }
+    if (!authorized()) return revoked();
+
+    let result: FeedbackDisconnectResult;
+    try {
+      result = await deps.disconnectFeedback(() => {
+        if (!authorized()) throw new AppParityRefusal(403, 'authorization_revoked');
+      });
+    } catch (err) {
+      // telemetry-exempt: FeedbackService records failures; map to closed 403/409 refusal without leaking secrets or paths.
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      if (!authorized()) {
+        return (err as { committed?: unknown } | null)?.committed === true
+          ? committedRevoked('feedback_committed_connection_changed')
+          : revoked();
+      }
+      return err instanceof Error && err.message
+        ? refuse(409, 'feedback_disconnect_failed', err.message)
+        : refuse(409, 'feedback_disconnect_failed');
+    }
+
+    const committed = result.forgotten === true;
+    if (!authorized()) {
+      return committed
+        ? committedRevoked('feedback_committed_connection_changed')
+        : revoked();
+    }
+    const body: FeedbackDisconnectResult = {
+      forgotten: result.forgotten === true,
+      revoked: typeof result.revoked === 'boolean' ? result.revoked : null,
+      status: sanitizeFeedbackStatus(result.status),
+    };
+    return committed ? { status: 200, body, committed: true } : { status: 200, body };
+  }
+
   async function releaseHeldFeedback(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
     if (!authorized()) return revoked();
     if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['releaseToken']))) {
@@ -1328,6 +1442,8 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     deleteSoundPack,
     readUpdateStatus,
     readFeedbackStatus,
+    connectFeedback,
+    disconnectFeedback,
     releaseHeldFeedback,
     clearHeldFeedback,
   };
