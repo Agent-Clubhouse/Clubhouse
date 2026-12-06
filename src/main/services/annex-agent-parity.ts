@@ -26,6 +26,8 @@ import { listHelpersEverywhere, type HelperEntry } from './helper-index';
 import { dispatcherFolderProject } from './mobile-dispatcher';
 import * as orchestrationPolicy from './orchestration-policy';
 import * as projectStore from './project-store';
+import { redactDurableConfigForRemote } from './remote-durable-config-redaction';
+import { redactSecretValues } from '../telemetry/diag-redaction';
 
 export interface AgentParityReply {
   status: number;
@@ -145,7 +147,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     const body: HelperInProject[] = entries.map((e) => ({
       projectId: ids.get(normalizeProjectKey(e.projectPath)),
       projectPath: e.projectPath,
-      config: e.config,
+      config: redactDurableConfigForRemote(e.config),
     }));
     return { status: 200, body };
   }
@@ -166,7 +168,10 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
 
     const checks = await deps.getDisposeChecks(project.path, agentId);
     if (!authorized()) return revoked();
-    return { status: 200, body: checks };
+    const body: HelperDisposeChecks = checks.error !== undefined
+      ? { ...checks, error: redactSecretValues(checks.error) }
+      : checks;
+    return { status: 200, body };
   }
 
   async function readDeleteHelpersPreview(
@@ -190,7 +195,17 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
 
     const preview = await deps.resolveHelpersForDelete(project.path, agentId, choice, { dryRun: true });
     if (!authorized()) return revoked();
-    return { status: 200, body: preview };
+    const body: HelperCascadeResult = {
+      ...preview,
+      message: redactSecretValues(preview.message),
+      ...(preview.blocked && {
+        blocked: preview.blocked.map((b) => ({
+          ...b,
+          checks: b.checks.error !== undefined ? { ...b.checks, error: redactSecretValues(b.checks.error) } : b.checks,
+        })),
+      }),
+    };
+    return { status: 200, body };
   }
 
   async function readHelperAccess(
@@ -267,7 +282,10 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
 
     const info = await deps.getBackupInfo(project.path);
     if (!authorized()) return revoked();
-    return { status: 200, body: info };
+    const body = info
+      ? { ...info, backupAgents: info.backupAgents.map(redactDurableConfigForRemote) }
+      : null;
+    return { status: 200, body };
   }
 
   return {

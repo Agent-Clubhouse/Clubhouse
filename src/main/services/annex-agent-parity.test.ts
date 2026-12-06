@@ -193,4 +193,54 @@ describe('annex-agent-parity host read handlers (#4666)', () => {
     const host = createAnnexAgentParityHost(deps);
     expect(await host.readAgentGrants('proj_a', 'orch_1', () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
   });
+
+  it('redacts secret MCP flags, secret-looking commands, mission and prompts in readHelpers and readBackupInfo', async () => {
+    const secretRecord = makeConfig({
+      id: 'h_secret',
+      mcpConfigs: {
+        github: { '--token': 'super-secret-value', '--api-key': 'another-secret', '--org': 'clubhouse' },
+        custom: { '--url': 'https://user:pass123@example.com/api' },
+      },
+      buildCommand: 'npm run build --token=ghp_123456789012345678901234',
+      testCommand: 'API_KEY=my_secret_key npm test',
+      lintCommand: 'curl -H "Authorization: Bearer abcdef123456" https://example.com',
+      mission: 'Use sk-abcdefghijklmnop123456 to call the API',
+      pendingTask: 'Deploy with password=hunter2',
+      quickAgentDefaults: { systemPrompt: 'Token is github_pat_123456789012345678901234' },
+    });
+    const deps = makeDeps({
+      listHelpersEverywhere: vi.fn(async () => [{ projectPath: PROJECT_A.path, config: secretRecord }]),
+      getBackupInfo: vi.fn(async () => ({ backupAgents: [secretRecord], currentCount: 0, recoveryRequired: true })),
+    });
+    const host = createAnnexAgentParityHost(deps);
+
+    const helpersReply = await host.readHelpers('proj_a', 'orch_1', new URLSearchParams('includeDisposed=true'), () => true);
+    expect(helpersReply.status).toBe(200);
+    const helpersJson = JSON.stringify(helpersReply.body);
+    for (const secret of ['super-secret-value', 'another-secret', 'pass123', 'ghp_123456789012345678901234', 'my_secret_key', 'abcdef123456', 'sk-abcdefghijklmnop123456', 'hunter2', 'github_pat_123456789012345678901234']) {
+      expect(helpersJson, `helpers leaked ${secret}`).not.toContain(secret);
+    }
+    const helperCfg = (helpersReply.body as Array<{ config: DurableAgentConfig }>)[0].config;
+    expect(helperCfg.mcpConfigs?.github['--token']).toBe('<redacted>');
+    expect(helperCfg.mcpConfigs?.github['--api-key']).toBe('<redacted>');
+    expect(helperCfg.mcpConfigs?.github['--org']).toBe('clubhouse');
+    expect(helperCfg.buildCommand).toContain('<redacted>');
+    expect(helperCfg.testCommand).toContain('<redacted>');
+    expect(helperCfg.lintCommand).toContain('<redacted>');
+    expect(helperCfg.mission).toContain('<redacted>');
+    expect(helperCfg.pendingTask).toContain('<redacted>');
+    expect(helperCfg.quickAgentDefaults?.systemPrompt).toContain('<redacted>');
+
+    const backupReply = await host.readBackupInfo('proj_a', () => true);
+    expect(backupReply.status).toBe(200);
+    const backupJson = JSON.stringify(backupReply.body);
+    for (const secret of ['super-secret-value', 'another-secret', 'pass123', 'ghp_123456789012345678901234', 'my_secret_key', 'abcdef123456', 'sk-abcdefghijklmnop123456', 'hunter2', 'github_pat_123456789012345678901234']) {
+      expect(backupJson, `backup leaked ${secret}`).not.toContain(secret);
+    }
+    const backupCfg = (backupReply.body as { backupAgents: DurableAgentConfig[] }).backupAgents[0];
+    expect(backupCfg.mcpConfigs?.github['--token']).toBe('<redacted>');
+    expect(backupCfg.mcpConfigs?.github['--org']).toBe('clubhouse');
+    // Original record in memory must not be mutated.
+    expect(secretRecord.mcpConfigs?.github['--token']).toBe('super-secret-value');
+  });
 });

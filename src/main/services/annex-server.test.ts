@@ -16348,6 +16348,48 @@ describe('annex-server', () => {
       expect(grantsSvc.setAgentGrant).not.toHaveBeenCalled();
       expect(grantsSvc.resetAgentGrants).not.toHaveBeenCalled();
     });
+
+    it('redacts secret MCP flags and secret-looking commands in helpers and agent-backup responses', async () => {
+      const helperIndex = await import('./helper-index');
+      const secretConfig = {
+        id: 'h_secret',
+        name: 'secret-helper',
+        color: 'indigo',
+        createdAt: '2026-01-01',
+        mcpConfigs: { srv: { '--token': 'tok_secret_value_12345', '--mode': 'read' } },
+        buildCommand: 'deploy --api-key secret_build_key_999',
+        testCommand: 'TOKEN=test_secret_xyz npm test',
+        lintCommand: 'lint https://user:lintpass@example.com',
+        mission: 'Use sk-1234567890abcdef1234567890',
+        quickAgentDefaults: { systemPrompt: 'Auth Bearer secret_bearer_999' },
+      };
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj_a', name: 'A', path: '/test/a' }] as never);
+      vi.mocked(helperIndex.listHelpersEverywhere).mockResolvedValueOnce([{ projectPath: '/test/a', config: secretConfig as never }]);
+      vi.mocked(agentConfigModule.getBackupInfo).mockResolvedValueOnce({
+        backupAgents: [secretConfig as never],
+        currentCount: 0,
+        recoveryRequired: true,
+      });
+
+      const { port } = await startAndPair();
+      const helpersRes = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/helpers?includeDisposed=true');
+      expect(helpersRes.status).toBe(200);
+      expect(helpersRes.body).toContain('<redacted>');
+      for (const secret of ['tok_secret_value_12345', 'secret_build_key_999', 'test_secret_xyz', 'lintpass', 'sk-1234567890abcdef1234567890', 'secret_bearer_999']) {
+        expect(helpersRes.body).not.toContain(secret);
+      }
+      expect(JSON.parse(helpersRes.body)[0].config.mcpConfigs.srv['--token']).toBe('<redacted>');
+      expect(JSON.parse(helpersRes.body)[0].config.mcpConfigs.srv['--mode']).toBe('read');
+
+      const backupRes = await request(port, 'GET', '/api/v1/projects/proj_a/agent-backup');
+      expect(backupRes.status).toBe(200);
+      expect(backupRes.body).toContain('<redacted>');
+      for (const secret of ['tok_secret_value_12345', 'secret_build_key_999', 'test_secret_xyz', 'lintpass', 'sk-1234567890abcdef1234567890', 'secret_bearer_999']) {
+        expect(backupRes.body).not.toContain(secret);
+      }
+      expect(JSON.parse(backupRes.body).backupAgents[0].mcpConfigs.srv['--token']).toBe('<redacted>');
+      expect(JSON.parse(backupRes.body).backupAgents[0].mcpConfigs.srv['--mode']).toBe('read');
+    });
   });
 });
 
