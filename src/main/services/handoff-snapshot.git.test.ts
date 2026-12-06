@@ -150,7 +150,9 @@ afterAll(() => { if (standardSeedRoot) removeTestTempDirSync(standardSeedRoot); 
 
 async function initializeStandardRepository(): Promise<void> {
   if (!standardSeed) throw new Error('Standard Git repository seed is missing');
-  // `repo` is the empty directory prepared by prepareHandoffFixture.
+  // `repo` is the empty directory prepared by prepareHandoffFixture. Node's cp refuses any existing target when
+  // errorOnExist is set, so remove only that known-empty directory: a non-recursive rmdir fails if it has contents.
+  await fs.promises.rmdir(repo);
   await fs.promises.cp(standardSeed, repo, { recursive: true, force: false, errorOnExist: true });
 }
 
