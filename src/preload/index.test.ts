@@ -493,6 +493,32 @@ describe('preload IPC bridge', () => {
       await api.annexClient.managedTemplateFromAgent('sat-1', 'p1', 'a1', fromAgentInput);
       expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-template-from-agent', 'sat-1', 'p1', 'a1', fromAgentInput);
     });
+
+    it('forwards PR 2 managed agent creation, switching, settings and cleanup writes with exact arguments', async () => {
+      const createInput = { name: 'Nova', color: 'cyan', creationRequestId: 'req-1', settings: { access: 'ask' as const } };
+      await api.annexClient.managedCreateAgent('sat-1', 'p1', createInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-create-agent', 'sat-1', 'p1', createInput);
+
+      const convertInput = { keep: true };
+      await api.annexClient.managedConvertAgent('sat-1', 'p1', 'a1', convertInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-convert-agent', 'sat-1', 'p1', 'a1', convertInput);
+
+      const unmanageInput = { token: 'tok-1', restoreInstructions: false };
+      await api.annexClient.managedUnmanageAgent('sat-1', 'p1', 'a1', unmanageInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-unmanage-agent', 'sat-1', 'p1', 'a1', unmanageInput);
+
+      const applyInput = { settings: { model: null, effort: null } };
+      await api.annexClient.managedApplySettings('sat-1', 'p1', 'a1', applyInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-apply-settings', 'sat-1', 'p1', 'a1', applyInput);
+
+      const featuresInput = { on: false };
+      await api.annexClient.managedSetClubhouseFeatures('sat-1', 'p1', 'a1', featuresInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-set-clubhouse-features', 'sat-1', 'p1', 'a1', featuresInput);
+
+      const removeCopiesInput = { id: 'b1', expectedRevision: 2, expectedRemoved: 1 };
+      await api.annexClient.managedRemovePersonaCopies('sat-1', 'p1', 'a1', removeCopiesInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-remove-persona-copies', 'sat-1', 'p1', 'a1', removeCopiesInput);
+    });
   });
 });
 

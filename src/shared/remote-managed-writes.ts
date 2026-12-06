@@ -130,6 +130,7 @@ export interface RemoteCreateManagedAgentInput {
   templateId?: string;
   setup?: RemoteManagedSetupInput;
   settings?: ManagedTemplateSettings;
+  creationRequestId?: string;
 }
 
 export interface RemoteConvertManagedAgentInput {
@@ -139,8 +140,12 @@ export interface RemoteConvertManagedAgentInput {
 
 export type RemoteUnmanageAgentInput = ManagedPlainChoice;
 
+export type RemoteApplyManagedSettingsPayload = Omit<ManagedTemplateSettings, 'model'> & {
+  model?: string | null;
+};
+
 export interface RemoteApplyManagedSettingsInput {
-  settings: ManagedTemplateSettings;
+  settings: RemoteApplyManagedSettingsPayload;
 }
 
 export interface RemoteSetClubhouseFeaturesInput {

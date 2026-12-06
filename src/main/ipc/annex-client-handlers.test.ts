@@ -71,6 +71,12 @@ vi.mock('../services/annex-client', () => ({
   requestRestoreManagedPartRevision: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Block', revision: 3 })),
   requestDeleteManagedTemplate: vi.fn(async () => undefined),
   requestCreateTemplateFromAgent: vi.fn(async () => ({ id: 'tmpl-1', name: 'Template', builtin: false })),
+  requestCreateManagedAgent: vi.fn(async () => ({ id: 'agent-1', name: 'Nova', color: 'cyan', createdAt: '2026-01-01T00:00:00.000Z' })),
+  requestConvertAgentToManaged: vi.fn(async () => ({ version: 1, blocks: [], skills: [], mcps: [] })),
+  requestUnmanageAgent: vi.fn(async () => undefined),
+  requestApplyManagedSettings: vi.fn(async () => undefined),
+  requestSetClubhouseFeatures: vi.fn(async () => true),
+  requestRemovePersonaCopies: vi.fn(async () => ({ blockId: 'b1', fromRevision: 1, revision: 2, removed: 1, bytesSaved: 64 })),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -1647,6 +1653,61 @@ describe('annex-client-handlers', () => {
     // Also verify refusal when sender has no owning BrowserWindow
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
     await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_DELETE_PART)!(event, 'host', 'part-1', deleteInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+  });
+
+  it('registers and forwards the #4662 PR 2 managed agent creation, switching, settings and cleanup IPC handlers behind the human-window gate', async () => {
+    const { BrowserWindow } = await import('electron');
+    const frame = {};
+    const event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const subFrameEvent = { sender: { mainFrame: frame }, senderFrame: {} };
+
+    const createAgentInput = {
+      name: 'Nova',
+      color: 'cyan',
+      creationRequestId: 'req-123',
+      settings: {
+        access: 'auto' as const,
+        grants: [{ action: 'agent.read' as const, target: 'own_project' as const, mode: 'allow' as const }],
+      },
+    };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_CREATE_AGENT)!(event, 'host', 'p1', createAgentInput);
+    expect(annexClient.requestCreateManagedAgent).toHaveBeenCalledExactlyOnceWith('host', 'p1', createAgentInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_CREATE_AGENT)!(subFrameEvent, 'host', 'p1', createAgentInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    const convertInput = { keep: false, templateId: 'tmpl-1' };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_CONVERT_AGENT)!(event, 'host', 'p1', 'a1', convertInput);
+    expect(annexClient.requestConvertAgentToManaged).toHaveBeenCalledExactlyOnceWith('host', 'p1', 'a1', convertInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_CONVERT_AGENT)!(subFrameEvent, 'host', 'p1', 'a1', convertInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    const unmanageInput = { token: 'tok-1', restoreInstructions: false, restoreMcp: false };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_UNMANAGE_AGENT)!(event, 'host', 'p1', 'a1', unmanageInput);
+    expect(annexClient.requestUnmanageAgent).toHaveBeenCalledExactlyOnceWith('host', 'p1', 'a1', unmanageInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_UNMANAGE_AGENT)!(subFrameEvent, 'host', 'p1', 'a1', unmanageInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    const applyInput = { settings: { model: null, effort: null, access: 'ask' as const } };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_APPLY_SETTINGS)!(event, 'host', 'p1', 'a1', applyInput);
+    expect(annexClient.requestApplyManagedSettings).toHaveBeenCalledExactlyOnceWith('host', 'p1', 'a1', applyInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_APPLY_SETTINGS)!(subFrameEvent, 'host', 'p1', 'a1', applyInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    const featuresInput = { on: false };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_SET_CLUBHOUSE_FEATURES)!(event, 'host', 'p1', 'a1', featuresInput);
+    expect(annexClient.requestSetClubhouseFeatures).toHaveBeenCalledExactlyOnceWith('host', 'p1', 'a1', featuresInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_SET_CLUBHOUSE_FEATURES)!(subFrameEvent, 'host', 'p1', 'a1', featuresInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    const removeCopiesInput = { id: 'b1', expectedRevision: 2, expectedRemoved: 1 };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_REMOVE_PERSONA_COPIES)!(event, 'host', 'p1', 'a1', removeCopiesInput);
+    expect(annexClient.requestRemovePersonaCopies).toHaveBeenCalledExactlyOnceWith('host', 'p1', 'a1', removeCopiesInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_REMOVE_PERSONA_COPIES)!(subFrameEvent, 'host', 'p1', 'a1', removeCopiesInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_CREATE_AGENT)!(event, 'host', 'p1', createAgentInput))
       .rejects.toThrow('managed_parity_human_window_required');
   });
 

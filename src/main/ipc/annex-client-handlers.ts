@@ -846,6 +846,54 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_CREATE_AGENT, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteCreateManagedAgentInput>()],
+    async (event, satelliteId, projectId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestCreateManagedAgent(satelliteId, projectId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_CONVERT_AGENT, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteConvertManagedAgentInput>()],
+    async (event, satelliteId, projectId, agentId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestConvertAgentToManaged(satelliteId, projectId, agentId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_UNMANAGE_AGENT, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteUnmanageAgentInput>()],
+    async (event, satelliteId, projectId, agentId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestUnmanageAgent(satelliteId, projectId, agentId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_APPLY_SETTINGS, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteApplyManagedSettingsInput>()],
+    async (event, satelliteId, projectId, agentId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestApplyManagedSettings(satelliteId, projectId, agentId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SET_CLUBHOUSE_FEATURES, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteSetClubhouseFeaturesInput>()],
+    async (event, satelliteId, projectId, agentId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestSetClubhouseFeatures(satelliteId, projectId, agentId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_REMOVE_PERSONA_COPIES, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteRemovePersonaCopiesInput>()],
+    async (event, satelliteId, projectId, agentId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestRemovePersonaCopies(satelliteId, projectId, agentId, input);
+    },
+  ));
+
   // Proxy IPC: reorder durable agents on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],
