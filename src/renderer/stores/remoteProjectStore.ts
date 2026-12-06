@@ -50,7 +50,6 @@ export function namespacedAgentId(satelliteId: string, agentId: string): string 
   return `${NS_PREFIX}${satelliteId}${NS_SEP}${agentId}`;
 }
 
-/** Same `remote||<satelliteId>||<id>` form as agent IDs, so projects from different computers never collide in shared maps. */
 export function namespacedProjectId(satelliteId: string, projectId: string): string {
   return `${NS_PREFIX}${satelliteId}${NS_SEP}${projectId}`;
 }
@@ -134,7 +133,6 @@ interface RemoteProjectStoreState {
   /** Remove all data for a satellite (e.g., on disconnect). */
   removeSatellite: (satelliteId: string) => void;
 
-  /** Store a pushed detailed status for the agent, keyed by its namespaced ID; a waiting terminal prompt also sets the legacy `waiting_input` state. */
   updateRemoteAgentStatus: (satelliteId: string, agentId: string, status: AgentDetailedStatus) => void;
 
   /** Update a remote agent's run state (running/sleeping). */
