@@ -71,6 +71,26 @@ describe('Annex status presentation', () => {
     const view = render(<AnnexStatusSection observation={{ snapshot: presentAnnexStatus(wire), checkedAt: 1, stale: false }} debug pending={false} error={false} onDebug={vi.fn()} onRefresh={vi.fn()} />);
     expect(view.container).not.toHaveTextContent(/private.example|must-never-render|654321|BEGIN PRIVATE|bearer private/);
   });
+
+  it('keeps one concise summary line visible and collapses technical details by default (#4743)', () => {
+    const observation = { snapshot: presentAnnexStatus(statusFixture()), checkedAt: 1, stale: false };
+    render(<AnnexStatusSection observation={observation} debug={false} pending={false} error={false} onDebug={vi.fn()} onRefresh={vi.fn()} />);
+
+    const summary = screen.getByTestId('annex-status-summary');
+    expect(summary).toBeVisible();
+    expect(summary).toHaveTextContent('Server Off · Advertising: unknown · 1 paired devices');
+
+    const details = screen.getByTestId('annex-status-details') as HTMLDetailsElement;
+    expect(details).not.toHaveAttribute('open');
+    expect(details.open).toBe(false);
+    expect(screen.getByTestId('annex-status-discovery')).not.toBeVisible();
+
+    fireEvent.click(screen.getByText('Status details'));
+    expect(details).toHaveAttribute('open');
+    expect(details.open).toBe(true);
+    expect(screen.getByTestId('annex-status-discovery')).toBeVisible();
+    expect(screen.getByText(/Server Off · Client On · Network Off/)).toBeVisible();
+  });
 });
 
 describe('Annex discovery status (HOST-07)', () => {

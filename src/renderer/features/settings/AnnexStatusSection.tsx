@@ -18,26 +18,34 @@ export function AnnexStatusSection({ observation, pending, error, debug, onDebug
   const snapshot = observation?.snapshot, settings = snapshot?.settings;
   return <SettingsSection title="Status" actions={<Button kind="quiet" disabled={pending} onClick={onRefresh}>Refresh status</Button>}>
     <div className="border-t border-surface-0 py-3 space-y-2" data-testid="annex-status-section">
-      <p className="text-sm text-ctp-text">This computer: {snapshot?.machine.name ?? 'Unknown'}{snapshot?.machine.fingerprint ? ` (${snapshot.machine.fingerprint})` : ''}</p>
-      <p className="text-xs text-ctp-subtext0"><StatusVersionText version={snapshot?.machine.version} /></p>
-      <p className="text-xs text-ctp-subtext0">Server {statusOnOff(settings?.server)} · Client {statusOnOff(settings?.client)} · Network {statusOnOff(settings?.network)}</p>
-      <p className="text-xs text-ctp-subtext0">Scope {settings?.scope === 'loopback' ? 'This computer only' : settings?.scope === 'network' ? 'Network' : settings?.scope === 'selected_interface' ? 'Selected interface' : 'Unknown'} · Discovery {statusOnOff(settings?.discovery)} · Process restriction {statusYesNo(settings?.restricted)}</p>
-      <p className="text-xs text-ctp-subtext0" data-testid="annex-status-discovery">{discoveryRoleText(snapshot?.discovery?.advertise, 'Advertising')} · {discoveryRoleText(snapshot?.discovery?.discover, 'Browsing')}</p>
-      <p className="text-xs text-ctp-overlay1">The operating system's Local Network and firewall permissions are not visible to Clubhouse.{snapshot?.discovery?.possibleOsBlock ? ' The error above is one macOS and firewalls report when they block local network traffic. Check System Settings › Privacy & Security › Local Network and your firewall.' : ''}</p>
-      {snapshot && <p className="text-xs text-ctp-subtext0">{snapshot.peerStoreLoaded ? snapshot.peers.length : 'Unknown'} paired devices · {snapshot.links.length} observed live links · {snapshot.links.filter(link => link.channel === 'control' && link.duplex).length} links negotiated for duplex</p>}
-      {snapshot && !snapshot.peerStoreLoaded && <p className="text-xs text-ctp-warning">Saved peer status has not been loaded. An empty list does not mean no devices are paired.</p>}
-      <StatusObservationText observation={observation} pending={pending} error={error} />
-      <SettingsField label="Show Annex link debug details" help="Link health, negotiated features and allowed addresses. This view does not change network settings or peer debug permissions.">
-        <Toggle aria-label="Show Annex link debug details" checked={debug} onChange={onDebug} />
-      </SettingsField>
-      {debug && <div className="text-xs text-ctp-subtext0" data-testid="annex-status-debug">
-        <p>Offered features: {snapshot?.machine.offeredFeatures.join(', ') || 'Unknown'}</p>
-        <p>{snapshot?.debugAllowed ? 'Addresses included in this explicitly shared debug observation.' : 'Addresses unavailable: this computer has not shared them through its debug preference.'}</p>
-      </div>}
-      <p className="text-xs text-ctp-overlay1">Unpaired discovered services</p>
-      {!snapshot ? <p className="text-xs text-ctp-overlay1">Unknown — status unavailable.</p> : snapshot.discovered.length
-        ? <ul className="text-xs text-ctp-subtext0">{snapshot.discovered.map(peer => <li key={peer.id}>{peer.name}</li>)}</ul>
-        : <p className="text-xs text-ctp-overlay1">None observed in this status read.</p>}
+      <p className="text-sm text-ctp-text" data-testid="annex-status-summary">
+        Server {statusOnOff(settings?.server)} · {discoveryRoleText(snapshot?.discovery?.advertise, 'Advertising')} · {snapshot?.peerStoreLoaded ? snapshot.peers.length : 'Unknown'} paired devices
+      </p>
+      <details className="pt-1" data-testid="annex-status-details">
+        <summary className="text-xs text-ctp-subtext0 cursor-pointer hover:text-ctp-text">Status details</summary>
+        <div className="mt-2 space-y-2">
+          <p className="text-sm text-ctp-text">This computer: {snapshot?.machine.name ?? 'Unknown'}{snapshot?.machine.fingerprint ? ` (${snapshot.machine.fingerprint})` : ''}</p>
+          <p className="text-xs text-ctp-subtext0"><StatusVersionText version={snapshot?.machine.version} /></p>
+          <p className="text-xs text-ctp-subtext0">Server {statusOnOff(settings?.server)} · Client {statusOnOff(settings?.client)} · Network {statusOnOff(settings?.network)}</p>
+          <p className="text-xs text-ctp-subtext0">Scope {settings?.scope === 'loopback' ? 'This computer only' : settings?.scope === 'network' ? 'Network' : settings?.scope === 'selected_interface' ? 'Selected interface' : 'Unknown'} · Discovery {statusOnOff(settings?.discovery)} · Process restriction {statusYesNo(settings?.restricted)}</p>
+          <p className="text-xs text-ctp-subtext0" data-testid="annex-status-discovery">{discoveryRoleText(snapshot?.discovery?.advertise, 'Advertising')} · {discoveryRoleText(snapshot?.discovery?.discover, 'Browsing')}</p>
+          <p className="text-xs text-ctp-overlay1">The operating system's Local Network and firewall permissions are not visible to Clubhouse.{snapshot?.discovery?.possibleOsBlock ? ' The error above is one macOS and firewalls report when they block local network traffic. Check System Settings › Privacy & Security › Local Network and your firewall.' : ''}</p>
+          {snapshot && <p className="text-xs text-ctp-subtext0">{snapshot.peerStoreLoaded ? snapshot.peers.length : 'Unknown'} paired devices · {snapshot.links.length} observed live links · {snapshot.links.filter(link => link.channel === 'control' && link.duplex).length} links negotiated for duplex</p>}
+          {snapshot && !snapshot.peerStoreLoaded && <p className="text-xs text-ctp-warning">Saved peer status has not been loaded. An empty list does not mean no devices are paired.</p>}
+          <StatusObservationText observation={observation} pending={pending} error={error} />
+          <SettingsField label="Show Annex link debug details" help="Link health, negotiated features and allowed addresses. This view does not change network settings or peer debug permissions.">
+            <Toggle aria-label="Show Annex link debug details" checked={debug} onChange={onDebug} />
+          </SettingsField>
+          {debug && <div className="text-xs text-ctp-subtext0" data-testid="annex-status-debug">
+            <p>Offered features: {snapshot?.machine.offeredFeatures.join(', ') || 'Unknown'}</p>
+            <p>{snapshot?.debugAllowed ? 'Addresses included in this explicitly shared debug observation.' : 'Addresses unavailable: this computer has not shared them through its debug preference.'}</p>
+          </div>}
+          <p className="text-xs text-ctp-overlay1">Unpaired discovered services</p>
+          {!snapshot ? <p className="text-xs text-ctp-overlay1">Unknown — status unavailable.</p> : snapshot.discovered.length
+            ? <ul className="text-xs text-ctp-subtext0">{snapshot.discovered.map(peer => <li key={peer.id}>{peer.name}</li>)}</ul>
+            : <p className="text-xs text-ctp-overlay1">None observed in this status read.</p>}
+        </div>
+      </details>
     </div>
   </SettingsSection>;
 }
