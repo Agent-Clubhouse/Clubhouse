@@ -189,5 +189,10 @@ global:scribe_update_finding readOnly=false destructive=false openWorld=false
 global:scribe_search readOnly=true destructive=false openWorld=false
 global:scribe_read_raw readOnly=true destructive=false openWorld=false
 global:scribe_read_episodes readOnly=true destructive=false openWorld=false
-global:scribe_list_findings readOnly=true destructive=false openWorld=false"
+global:scribe_list_findings readOnly=true destructive=false openWorld=false
+global:start_scribe readOnly=false destructive=false openWorld=false
+global:update_scribe readOnly=false destructive=false openWorld=false
+global:extend_scribe readOnly=false destructive=false openWorld=false
+global:stop_scribe readOnly=false destructive=false openWorld=false
+global:list_scribes readOnly=true destructive=false openWorld=false"
 `;

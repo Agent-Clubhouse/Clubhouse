@@ -43,6 +43,22 @@ import { _resetOrchestrationGateForTesting } from '../orchestration-gate';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { registerClubhouseMcpTools } from './register-all';
 import { _resetScribeStoreForTesting, getScribeStore } from '../../scribe/scribe-store';
+import { _resetScribeRuntimeForTesting } from '../../scribe/scribe-runtime';
+import { _resetScribeEventCollectorForTesting } from '../../scribe/event-collector';
+import { _resetScribeInactivityEngineForTesting, createInactivityWaitStorage } from '../../scribe/inactivity-alerts';
+
+vi.mock('../../helper-routing', async (original) => ({
+  ...await original<typeof import('../../helper-routing')>(),
+  resolveAutoLevel: vi.fn(async (provider: string) => ({
+    ok: true,
+    provider,
+    level: 'minimum',
+    model: provider === 'codex-cli' ? 'gpt-5-mini' : 'claude-haiku-4-5',
+    effort: 'low',
+    source: 'builtin_mapping',
+    fallback: 'none',
+  })),
+}));
 
 const PROJECT = '/work/demo';
 const SCRIBE_TOOL_NAMES = [
@@ -60,6 +76,9 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     env.baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scribe-tools-base-'));
     env.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scribe-tools-ud-'));
     resetAllSettingsStoresForTests();
+    _resetScribeRuntimeForTesting();
+    _resetScribeInactivityEngineForTesting();
+    _resetScribeEventCollectorForTesting();
     _resetScribeStoreForTesting();
     _resetForTesting();
     mcpAdapter._resetForTesting();
@@ -83,8 +102,13 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     setMcpCaller('scribe-helper', PROJECT, { parentAgentId: 'dispatcher', scribe: true });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
+    _resetScribeRuntimeForTesting();
+    _resetScribeInactivityEngineForTesting();
+    _resetScribeEventCollectorForTesting();
+    await getScribeStore().flush().catch((): void => undefined);
+    await createInactivityWaitStorage().flush?.().catch((): void => undefined);
     _resetScribeStoreForTesting();
     resetAllSettingsStoresForTests();
     removeTestTempDirSync(env.baseDir);
@@ -214,5 +238,64 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     expect(searchRes.isError).toBeFalsy();
     const searchBody = JSON.parse(searchRes.content[0].text);
     expect(searchBody.hits.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('exposes Scribe lifecycle tools exclusively to the Dispatcher controller and runs start/list/update/extend/stop (#4755)', async () => {
+    const lifecycleTools = ['start_scribe', 'update_scribe', 'extend_scribe', 'stop_scribe', 'list_scribes'] as const;
+
+    const dispNames = new Set(getScopedToolList('dispatcher').map((t) => t.name));
+    for (const name of lifecycleTools) {
+      expect(dispNames.has(name), `dispatcher should see ${name}`).toBe(true);
+    }
+
+    for (const nonController of ['chat', 'plain', 'scribe-helper'] as const) {
+      const names = new Set(getScopedToolList(nonController).map((t) => t.name));
+      for (const name of lifecycleTools) {
+        expect(names.has(name), `${nonController} must not see ${name}`).toBe(false);
+      }
+      const refused = await callTool(nonController, 'start_scribe', {
+        brief: 'Attempt unauthorized start',
+        targets: [{ kind: 'all_readable' }],
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      });
+      expect(refused.isError).toBe(true);
+    }
+
+    const startRes = await callTool('dispatcher', 'start_scribe', {
+      id: 'mcp-watch-1',
+      title: 'MCP Watch',
+      brief: 'Watch connected agents for stalls.',
+      targets: [{ kind: 'agent', agentId: 'worker-1' }],
+      expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      wakePolicy: { mode: 'coalesce', coalesceSeconds: 90 },
+      inactivityAlerts: [{ id: 'stall', kind: 'no_progress', thresholdMinutes: 20 }],
+      createdBy: 'dispatcher',
+    });
+    expect(startRes.isError, startRes.content[0]?.text).toBeFalsy();
+    const started = JSON.parse(startRes.content[0].text);
+    expect(started.id).toBe('mcp-watch-1');
+    expect(started.status).toBe('active');
+
+    const listRes = await callTool('dispatcher', 'list_scribes', { status: 'active' });
+    expect(listRes.isError).toBeFalsy();
+    expect(JSON.parse(listRes.content[0].text).total).toBe(1);
+
+    const updRes = await callTool('dispatcher', 'update_scribe', {
+      scribeId: 'mcp-watch-1',
+      brief: 'Updated brief watching worker-1.',
+    });
+    expect(updRes.isError).toBeFalsy();
+    expect(JSON.parse(updRes.content[0].text).brief).toBe('Updated brief watching worker-1.');
+
+    const extRes = await callTool('dispatcher', 'extend_scribe', {
+      scribeId: 'mcp-watch-1',
+      addMinutes: 30,
+    });
+    expect(extRes.isError).toBeFalsy();
+    expect(Date.parse(JSON.parse(extRes.content[0].text).expiresAt)).toBeGreaterThan(Date.parse(started.expiresAt));
+
+    const stopRes = await callTool('dispatcher', 'stop_scribe', { scribeId: 'mcp-watch-1' });
+    expect(stopRes.isError).toBeFalsy();
+    expect(JSON.parse(stopRes.content[0].text).status).toBe('stopped');
   });
 });

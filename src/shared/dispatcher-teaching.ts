@@ -108,9 +108,9 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
     verb: 'observe activity and Scribe records for',
     noun: 'agent',
     line: (target) => target.kind === 'any'
-      ? 'observe activity and Scribe records for any agent'
+      ? 'observe activity and Scribe records for any agent, including time-bounded Scribes'
       : target.kind === 'app'
-        ? 'observe app activity and Scribe records'
+        ? 'observe app activity and Scribe records, including time-bounded Scribes'
         : undefined,
   },
   'agent.watch': { group: 'tracking', verb: 'watch turn activity across readable agents', noun: 'app' },

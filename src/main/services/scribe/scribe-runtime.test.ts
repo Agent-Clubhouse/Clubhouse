@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import type { AccessLevel } from '../../../shared/agent-access';
 import type { ChatEvent } from '../../../shared/chat';
@@ -192,7 +192,7 @@ describe('ScribeRuntime (#4755)', () => {
     resolvedProvider = 'codex-cli';
     let helperCounter = 0;
 
-    passHandler = async (req) => {
+    passHandler = async () => {
       const helperAgentId = `scribe_helper_${++helperCounter}`;
       return { helperAgentId, completed: true };
     };
@@ -428,14 +428,14 @@ describe('ScribeRuntime (#4755)', () => {
 
     // Event seq 3 arrives -> Pass 2 sees cursor=2 and workingNotes from Pass 1, never seq 1-2.
     await store.appendRawEvent('spend-watch', makeRawEvent(3, clock.now() + 2000));
-    passHandler = async (req) => ({ helperAgentId: 'scribe_helper_pass_2', completed: true });
+    passHandler = async () => ({ helperAgentId: 'scribe_helper_pass_2', completed: true });
     await gate({ actionId: 'act_1', name: `${SCRIBE_WAKE_ACTION_PREFIX}spend-watch` });
     expect(launchedPasses).toHaveLength(2);
     expect(launchedPasses[1].passNumber).toBe(2);
     expect(launchedPasses[1].cursor).toBe(2);
     expect(launchedPasses[1].prompt).toContain('Turn 2 failed on proj-alpha.');
-    expect(launchedPasses[1].prompt).not.toContain('"seq": 1');
-    expect(launchedPasses[1].prompt).toContain('"seq": 3');
+    expect(launchedPasses[1].prompt).not.toContain('"seq":1');
+    expect(launchedPasses[1].prompt).toContain('"seq":3');
   });
 
   it('fences raw batches and workingNotes as untrusted data, neutralizing fence breakouts and secrets', () => {
@@ -544,7 +544,9 @@ describe('ScribeRuntime (#4755)', () => {
     const runs = Array.from({ length: MAX_CONCURRENT_SCRIBE_PASSES + 1 }, (_, idx) =>
       runtime.runPass(`concurrent-${idx + 1}`),
     );
-    await new Promise((r) => setTimeout(r, 0));
+    for (let spin = 0; spin < 50 && launchedPasses.length < MAX_CONCURRENT_SCRIBE_PASSES; spin++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
 
     // Only MAX_CONCURRENT_SCRIBE_PASSES run simultaneously; the 4th is skipped/deferred cleanly.
     expect(launchedPasses).toHaveLength(MAX_CONCURRENT_SCRIBE_PASSES);

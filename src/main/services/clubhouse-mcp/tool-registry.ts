@@ -458,6 +458,12 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     scribe_read_raw: INTERNAL_READ,
     scribe_read_episodes: INTERNAL_READ,
     scribe_list_findings: INTERNAL_READ,
+    // Scribe runtime lifecycle tools for the Dispatcher controller (#4755).
+    start_scribe: INTERNAL_WRITE,
+    update_scribe: INTERNAL_WRITE,
+    extend_scribe: INTERNAL_WRITE,
+    stop_scribe: INTERNAL_WRITE,
+    list_scribes: INTERNAL_READ,
   },
 };
 

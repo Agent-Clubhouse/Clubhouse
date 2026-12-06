@@ -32,6 +32,10 @@ export function getScribeRegistryPath(root: string): string {
   return path.join(root, 'scribes.json');
 }
 
+export function getScribeExampleBriefsPath(root: string): string {
+  return path.join(root, 'example-briefs.json');
+}
+
 export function getScribeRawDir(root: string, scribeId?: string): string {
   return scribeId !== undefined
     ? path.join(root, 'raw', validateScribeId(scribeId, 'scribeId'))
