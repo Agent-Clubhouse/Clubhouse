@@ -45,6 +45,7 @@ import { FeedbackSettingsView } from '../features/settings/FeedbackSettingsView'
 import { GroupProjectsSettingsView } from '../features/settings/GroupProjectsSettingsView';
 import { SettingsHostBar } from '../features/settings/SettingsHostBar';
 import { useSettingsHost } from '../features/settings/settingsHostStore';
+import { RepositoryImportsSettingsView } from '../features/settings/RepositoryImportsSettingsView';
 import { RemoteDispatcherSettingsView } from '../features/settings/RemoteDispatcherSettingsView';
 import { RemoteSmartRoutingSettingsView } from '../features/settings/RemoteSmartRoutingSettingsView';
 import { RemoteUpdatesSettingsView } from '../features/settings/RemoteUpdatesSettingsView';
@@ -104,6 +105,7 @@ function RemoteSettingsContent({
   if (settingsSubPage === 'orchestrators') return <RemoteOrchestratorSettingsView key={key} {...props} />;
   if (settingsSubPage === 'display') return <RemoteDisplaySettingsView key={key} {...props} />;
   if (settingsSubPage === 'annex' || settingsSubPage === 'annex-control') return <RemoteAnnexSettingsView key={key} {...props} />;
+  if (settingsSubPage === 'repository-imports') return <RepositoryImportsSettingsView key={key} />;
   if (settingsSubPage === 'managed-templates') return <RemoteTemplatesSettingsView key={key} {...props} />;
   if (settingsSubPage === 'managed-blocks') return <RemoteManagedPartLibraryView key={`${key}:block`} kind="block" {...props} />;
   if (settingsSubPage === 'managed-skills') return <RemoteManagedPartLibraryView key={`${key}:skill`} kind="skill" {...props} />;
@@ -402,6 +404,7 @@ export function MainContentView() {
       if (settingsSubPage === 'plugins') return <PluginListSettings />;
       // One page for the whole network (#3067); the old Annex control id still opens it.
       if (settingsSubPage === 'annex' || settingsSubPage === 'annex-control') return <AnnexNetworkSettingsView />;
+      if (settingsSubPage === 'repository-imports') return <RepositoryImportsSettingsView />;
       if (settingsSubPage === 'updates') return <UpdateSettingsView />;
       if (settingsSubPage === 'whats-new') return <WhatsNewSettingsView />;
       if (settingsSubPage === 'keyboard-shortcuts') return <KeyboardShortcutsSettingsView />;

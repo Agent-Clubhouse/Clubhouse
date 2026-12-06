@@ -572,6 +572,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
   it('renders Display, Switch agents, Managed library, Editor, Keyboard shortcuts, Usage, Feedback, and What\'s new with read-only inventory reasons', async () => {
     const pages: Array<[import('../../../shared/types').SettingsSubPage, string]> = [
       ['display', 'remote-display-settings'],
+      ['repository-imports', 'repository-imports-settings'],
       ['managed-switch', 'remote-managed-switch-settings'],
       ['managed-blocks', 'remote-managed-block-settings'],
       ['editor', 'remote-editor-settings'],
@@ -774,5 +775,85 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     expect(nameInput).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled();
     expect(vi.mocked(remoteCommand).mock.calls.some(([, cmd]) => cmd.type === 'grant.answer')).toBe(false);
+  });
+
+  it('leaves Settings and opens the selected project on its host when clicking Open existing project in Settings > Repository imports', async () => {
+    window.clubhouse.agent.createDurable = vi.fn();
+    window.clubhouse.agent.spawnAgent = vi.fn();
+    const remoteReceipt: import('../../../shared/project-import').ImportStatus = {
+      id: 'imp-remote',
+      plan: {
+        id: 'plan-remote',
+        agentId: 'dispatcher',
+        url: 'https://github.com/user/remote-repo.git',
+        destination: '/mini/remote-repo',
+        parent: '/mini',
+        parentIdentity: '1:1',
+        branch: 'main',
+        defaultBranch: 'main',
+        commit: 'a'.repeat(40),
+        headCommit: 'a'.repeat(40),
+        createdAt: 0,
+        expiresAt: 600_000,
+        effects: [],
+      },
+      phase: 'completed',
+      projectId: 'proj-1',
+      updatedAt: 1,
+      cloneCompleted: true,
+      agentCreated: false,
+      agentStarted: false,
+      recovery: 'Reuse proj-1.',
+    };
+    const localReceipt = {
+      ...remoteReceipt,
+      id: 'imp-local',
+      plan: { ...remoteReceipt.plan, id: 'plan-local', url: 'https://github.com/user/local-repo.git', destination: '/local/repo' },
+      projectId: 'local-proj',
+    };
+
+    window.clubhouse.annexClient.projectManagement = vi.fn(async (_machine, op) => (
+      op === 'imports'
+        ? { status: 'completed' as const, computer: 'Mac Mini', imports: [remoteReceipt] }
+        : { status: 'completed' as const, computer: 'Mac Mini' }
+    )) as typeof window.clubhouse.annexClient.projectManagement;
+    window.clubhouse.project.listImports = vi.fn(async () => ({ ok: true as const, value: [localReceipt] }));
+
+    // Remote import inside Settings > Repository imports: leaves Settings and opens remote project on Mac Mini.
+    useUIStore.setState({ explorerTab: 'settings', activeHostId: null, settingsContext: 'app', settingsSubPage: 'repository-imports' });
+    useSettingsHostStore.setState({ hostId: 'mini' });
+    const remoteView = render(<MainContentView />);
+    expect(await screen.findByTestId('repository-imports-settings')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Open existing project' }));
+
+    const expectedRemoteProjectId = namespacedProjectId('mini', 'proj-1');
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    expect(useUIStore.getState().activeHostId).toBe('mini');
+    expect(useProjectStore.getState().activeProjectId).toBe(expectedRemoteProjectId);
+    expect(useChromeStore.getState().projectScopeId).toBe(expectedRemoteProjectId);
+    expect(screen.queryByTestId('repository-imports-settings')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-shell')).not.toBeInTheDocument();
+    expect(screen.getByTestId('no-active-agent')).toBeInTheDocument();
+    expect(window.clubhouse.agent.createDurable).not.toHaveBeenCalled();
+    expect(window.clubhouse.agent.spawnAgent).not.toHaveBeenCalled();
+    remoteView.unmount();
+
+    // Local import inside Settings > Repository imports: leaves Settings and switches host back to local.
+    useUIStore.setState({ explorerTab: 'settings', activeHostId: 'mini', settingsContext: 'app', settingsSubPage: 'repository-imports' });
+    useSettingsHostStore.setState({ hostId: null });
+    const localView = render(<MainContentView />);
+    expect(await screen.findByTestId('repository-imports-settings')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Open existing project' }));
+
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    expect(useUIStore.getState().activeHostId).toBeNull();
+    expect(useProjectStore.getState().activeProjectId).toBe('local-proj');
+    expect(useChromeStore.getState().projectScopeId).toBe('local-proj');
+    expect(screen.queryByTestId('repository-imports-settings')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-shell')).not.toBeInTheDocument();
+    expect(screen.getByTestId('no-active-agent')).toBeInTheDocument();
+    expect(window.clubhouse.agent.createDurable).not.toHaveBeenCalled();
+    expect(window.clubhouse.agent.spawnAgent).not.toHaveBeenCalled();
+    localView.unmount();
   });
 });

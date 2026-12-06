@@ -101,7 +101,7 @@ describe('the follower’s Dispatcher pane (#3352, #3353)', () => {
     await waitFor(() => expect((screen.getByTestId('follower-offline-input') as HTMLTextAreaElement).value).toBe(''));
   });
 
-  it('keeps offline Send later usable beside the followed computer’s imports (#4701 CI regression)', async () => {
+  it('keeps offline Send later unobstructed with no remote Repository imports footer button (#4700, #4701)', async () => {
     useChromeFlagStore.setState({ enabled: true });
     useUIStore.setState({ dispatcherOpen: true, explorerTab: 'agents', activeHostId: null });
     useProjectStore.setState({ activeProjectId: null });
@@ -114,15 +114,8 @@ describe('the follower’s Dispatcher pane (#3352, #3353)', () => {
       <div className="flex-1 min-h-0"><FollowerDispatcherView lead={lead({ online: false })} localChatId="local-chat" localName="Rex" /></div>
       <RepositoryImports />
     </div>);
-    const imports = await screen.findByTestId('repository-imports-open');
-    expect(imports).toHaveTextContent('Repository imports on Laptop');
-    // jsdom has no hit testing. Assert the layout contract that prevents the
-    // fixed bottom-right imports button from intercepting the offline send.
-    const bar = screen.getByTestId('repository-imports-bar');
-    expect(bar).toHaveClass('flex-shrink-0');
-    expect(bar).not.toHaveClass('fixed');
-    expect(bar).not.toHaveClass('absolute');
-    expect(bar.parentElement).toHaveClass('flex-col');
+    expect(screen.queryByTestId('repository-imports-bar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('repository-imports-open')).not.toBeInTheDocument();
     fireEvent.change(screen.getByTestId('follower-offline-input'), { target: { value: 'Hello from Desk' } });
     fireEvent.click(screen.getByTestId('follower-offline-send'));
     await waitFor(() => expect(window.clubhouse.dispatcher.queueForLead).toHaveBeenCalledWith('Hello from Desk'));

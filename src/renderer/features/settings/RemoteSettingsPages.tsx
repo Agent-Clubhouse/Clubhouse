@@ -45,6 +45,7 @@ interface RemotePageProps {
 export function RemoteAboutSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
   const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
   const lifetime = useRemoteHumanLifetime(fingerprint);
+  const setSettingsSubPage = useUIStore((s) => s.setSettingsSubPage);
 
   return (
     <SettingsPage
@@ -68,6 +69,11 @@ export function RemoteAboutSettingsView({ fingerprint, hostName, connected, gene
           </SettingsField>
         )}
         <RemoteCatalogField settingKey="app.restart" hostName={hostName} controller={controller} connected={connected} />
+        <SettingsField label="Repository imports" help={`View and manage repository imports running on ${hostName}.`}>
+          <Button kind="ghost" onClick={() => setSettingsSubPage('repository-imports')}>
+            Open Repository imports
+          </Button>
+        </SettingsField>
         <SettingsField label="Command line tool" help={remoteControlReason('app.about.cli-install', hostName)} disabled />
       </div>
 
