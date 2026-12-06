@@ -797,6 +797,64 @@ describe('inspect_helper', () => {
     vi.mocked(agentConfig.listDurable).mockRejectedValueOnce(new Error('unreadable'));
     expect((await inspect('h')).isError).toBeFalsy();
   });
+
+  it('exposes bounded, scrubbed pendingQuestions and question text when a helper is waiting_input (#4751)', async () => {
+    await connectedLead();
+    addAgent(PROJECT_A, { id: 'h', name: 'Helper', parentAgentId: 'lead' });
+    const secret = 'ghp_1234567890abcdefghijklmnop';
+    const questionEvent = {
+      v: 2, agentId: 'h', sessionId: 's1', seq: 1, ts: NOW, type: 'question',
+      data: {
+        requestId: 'req-h1',
+        questions: [{
+          id: 'Which mode?',
+          header: 'Mode',
+          prompt: `Which mode for ${secret}?`,
+          options: [{ id: 'fast', label: 'Fast', description: 'Skip slow checks' }, { id: 'full', label: 'Full' }],
+          multiSelect: false,
+          allowFreeText: true,
+        }],
+      },
+    } as unknown as ChatEvent;
+    let state: 'waiting_input' | 'running' = 'waiting_input';
+    let events: ChatEvent[] = [questionEvent];
+    running.add('h');
+    runtimes.set('h', {
+      kind: 'chat',
+      getState: () => state,
+      isRunning: () => true,
+      readTranscript: vi.fn(async () => ({ kind: 'chat', events })),
+    });
+
+    const waiting = parse(await inspect('h'));
+    expect(waiting.status).toBe('waiting_input');
+    expect(waiting.output).toContain('1. Mode. Which mode for');
+    expect(waiting.output).toContain('Options: "Fast" (Skip slow checks); "Full"');
+    expect(waiting.output).not.toContain(secret);
+    expect(waiting.pendingPermissions).toEqual([]);
+    expect(waiting.pendingQuestions).toHaveLength(1);
+    expect(JSON.stringify(waiting.pendingQuestions)).not.toContain(secret);
+    expect(JSON.stringify(waiting.pendingQuestions)).not.toContain('req-h1');
+
+    // Once resolved, pendingQuestions clears and resolved answer appears in output.
+    state = 'running';
+    events = [
+      questionEvent,
+      { v: 2, agentId: 'h', sessionId: 's1', seq: 2, ts: NOW + 1000, type: 'question_resolved', data: { requestId: 'req-h1', answers: { 'Which mode?': 'fast' } } } as unknown as ChatEvent,
+    ];
+    const resolved = parse(await inspect('h'));
+    expect(resolved.status).toBe('running');
+    expect(resolved).not.toHaveProperty('pendingQuestions');
+    expect(resolved.output).toContain('[question resolved]');
+    expect(resolved.output).toContain('Mode: "Fast"');
+  });
+
+  it('offers the machine argument on inspect_helper to the Dispatcher controller only (#4751)', async () => {
+    await connectedLead();
+    const defs = getScopedToolList('dispatcher');
+    const inspectDef = defs.find((t) => t.name === 'inspect_helper')!;
+    expect(Object.keys(inspectDef.inputSchema.properties as object)).toContain('machine');
+  });
 });
 
 // ── list_projects for the Dispatcher ───────────────────────────────────────

@@ -21,6 +21,8 @@ import { appLog } from '../../log-service';
 import { requireString, optionalString, numberWithDefault } from './validation';
 import { getAgentRuntime } from '../../agent-runtime';
 import { chatEventsToText } from '../../agent-runtime/chat-text';
+import { summarizePendingPermissions, summarizePendingQuestions } from '../../agent-runtime/pending-interaction-summary';
+import { pendingInteractions } from '../../mobile-control';
 import { writeLineThenEnter } from '../../agent-runtime/pty-input';
 import { DEFAULT_PASTE_TIMING } from '../../agent-runtime/pty-runtime';
 import { isAgentStoppingError } from '../../agent-runtime/agent-stopping';
@@ -366,15 +368,47 @@ export function registerAgentTools(): void {
             : 'Agent is sleeping. Start it from Clubhouse or a group project wake_agent tool.',
       };
 
+      let pendingQuestionCount: number | undefined;
+      let pendingPermissionCount: number | undefined;
+
       if (running) {
         const runtime = getAgentRuntime(targetId);
         const state = runtime?.getTurnState?.() ?? runtime?.getState() ?? 'unknown';
         // A registered agent with no live process is between states.
-        status.turnState = state === 'sleeping' ? 'unknown' : state;
+        const turnState = state === 'sleeping' ? 'unknown' : state;
+        status.turnState = turnState;
+
+        if (turnState === 'waiting_input' || turnState === 'waiting_permission') {
+          let events: import('../../../../shared/chat').ChatEvent[] = [];
+          if (runtime?.kind === 'chat' && typeof runtime.readTranscript === 'function') {
+            try {
+              const slice = await runtime.readTranscript();
+              events = slice.events ?? [];
+            } catch {
+              // telemetry-exempt: status still resolves without transcript details
+            }
+          }
+          const pending = pendingInteractions(events);
+          const pendingQuestions = summarizePendingQuestions(pending.pendingQuestions);
+          const pendingPermissions = summarizePendingPermissions(pending.pendingPermissions);
+          status.pendingQuestions = pendingQuestions;
+          status.pendingPermissions = pendingPermissions;
+          pendingQuestionCount = pendingQuestions.length;
+          pendingPermissionCount = pendingPermissions.length;
+        }
       }
 
       appLog('core:mcp', 'info', 'get_status: resolved', {
-        meta: { sourceAgent: agentId, targetAgent: targetId, ...status },
+        meta: {
+          sourceAgent: agentId,
+          targetAgent: targetId,
+          status: status.status,
+          running: status.running,
+          runtime: status.runtime,
+          ...(status.turnState !== undefined && { turnState: status.turnState }),
+          ...(pendingQuestionCount !== undefined && { pendingQuestionCount }),
+          ...(pendingPermissionCount !== undefined && { pendingPermissionCount }),
+        },
       });
 
       return { content: [{ type: 'text', text: JSON.stringify(status, null, 2) }] };
