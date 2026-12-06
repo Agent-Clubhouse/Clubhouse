@@ -1,6 +1,6 @@
 # Plugin Permissions
 
-Clubhouse enforces a permission system that controls what each plugin can access. Plugins declare required permissions in their manifest, and Clubhouse blocks undeclared access at runtime.
+Plugins declare the permissions they need in their manifest, and Clubhouse uses those declarations to decide which APIs it offers each plugin. Plugins run inside Clubhouse with your access, so install only plugins you trust.
 
 ## Permission Reference
 
