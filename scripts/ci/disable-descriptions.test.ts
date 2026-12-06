@@ -14,7 +14,7 @@ function check(code: string, noInlineConfig: boolean) {
   const messages = linter.verify(code, [{
     linterOptions: { noInlineConfig },
     plugins: { 'clubhouse-comments': { rules: { 'require-disable-description': requireDisableDescription } } },
-    rules: { [ruleId]: 'error', 'no-unused-vars': 'error' },
+    rules: { [ruleId]: 'error', 'no-unused-vars': 'error', 'no-undef': 'error' },
   }]);
   expect(messages.some(message => message.fatal)).toBe(false);
   return { messages, suppressed: linter.getSuppressedMessages() };
@@ -54,6 +54,11 @@ describe('ESLint disable descriptions', () => {
     expect(normal.messages).toEqual([]);
     expect(normal.suppressed.some(message => message.ruleId === 'no-unused-vars')).toBe(true);
     expect(normal.suppressed.every(message => message.suppressions.every(suppression => suppression.justification.trim()))).toBe(true);
+    if (code.includes('no-unused-vars, no-undef')) {
+      const unsuppressed = check('const unused = missing;', false);
+      expect(unsuppressed.messages.map(message => message.ruleId).sort()).toEqual(['no-undef', 'no-unused-vars']);
+      expect(normal.suppressed.map(message => message.ruleId).sort()).toEqual(['no-undef', 'no-unused-vars']);
+    }
   });
 
   it.each([
