@@ -31,6 +31,7 @@ import {
 } from './event-collector';
 import type { ScribeInactivityAlert } from './inactivity-alerts';
 import {
+  assertSafeScribeDeletePath,
   ensureContainedPrivateDir,
   getScribeEpisodesDir,
   getScribeFindingPath,
@@ -51,7 +52,7 @@ import {
   type ScribePruneResult,
 } from './scribe-retention';
 import { scrubScribeText, scrubScribeValue } from './scribe-scrubber';
-import { getScribeSettings } from './scribe-settings';
+import { getEffectivePerScribeSoftRawBytes, getScribeSettings } from './scribe-settings';
 import {
   CONFIDENCE_RANK,
   emptyScribeSpend,
@@ -950,9 +951,9 @@ export class ScribeStore {
       return Math.floor(this.perScribeSoftRawBytesOverride);
     }
     const rawMax = this.getRawMaxBytes();
-    const saved = getScribeSettings().perScribeSoftRawBytes;
-    if (typeof saved === 'number' && Number.isFinite(saved) && saved > 0) {
-      return Math.min(rawMax, Math.floor(saved));
+    const saved = getEffectivePerScribeSoftRawBytes(getScribeSettings());
+    if (saved !== undefined) {
+      return Math.min(rawMax, saved);
     }
     if (activeCount <= 1) {
       return Math.max(256, Math.floor(rawMax * 0.8));
@@ -1140,6 +1141,93 @@ export class ScribeStore {
     return this.serialize(async () => {
       await this.ensureLoaded();
       return this.pruneEpisodesUnlocked();
+    });
+  }
+
+  /**
+   * Explicit user-initiated clear of raw and/or episodes tiers (#4756).
+   *
+   * Open findings are NEVER deleted unless `confirmDeleteOpenFindings === true`.
+   * When `confirmDeleteOpenFindings === true`, open findings across **all scribes**
+   * are deleted; main refuses `confirmDeleteOpenFindings` unless `raw` or
+   * `episodes` is also being cleared.
+   */
+  clearStorage(options: {
+    raw?: boolean;
+    episodes?: boolean;
+    confirmDeleteOpenFindings?: boolean;
+  }): Promise<{
+    deletedRawSegments: number;
+    deletedEpisodeSegments: number;
+    deletedOpenFindings: number;
+  }> {
+    return this.serialize(async () => {
+      await this.ensureLoaded();
+      if (options.confirmDeleteOpenFindings === true && options.raw !== true && options.episodes !== true) {
+        throw new Error('Refused to delete open findings without also clearing raw or episodes storage.');
+      }
+      const root = this.getRootPath();
+      let deletedRawSegments = 0;
+      let deletedEpisodeSegments = 0;
+      let deletedOpenFindings = 0;
+
+      if (options.raw === true) {
+        const rawSegments = await listTierSegments(root, 'raw');
+        for (const seg of rawSegments) {
+          try {
+            await assertSafeScribeDeletePath(root, seg.filePath, 'raw');
+            await fsp.unlink(seg.filePath);
+            deletedRawSegments++;
+            this.knownRawSegmentMaxSeq.delete(path.resolve(seg.filePath));
+          } catch {
+            // telemetry-exempt: containment check or missing file; skip safely
+          }
+        }
+        this.activeRawSegments.clear();
+        this.backpressureState.clear();
+      }
+
+      if (options.episodes === true) {
+        const epSegments = await listTierSegments(root, 'episodes');
+        for (const seg of epSegments) {
+          try {
+            await assertSafeScribeDeletePath(root, seg.filePath, 'episodes');
+            await fsp.unlink(seg.filePath);
+            deletedEpisodeSegments++;
+          } catch {
+            // telemetry-exempt: containment check or missing file; skip safely
+          }
+        }
+        this.activeEpisodeSegments.clear();
+      }
+
+      if (options.confirmDeleteOpenFindings === true) {
+        const findingsDir = getScribeFindingsDir(root);
+        const verifiedFindings = await verifyExistingContainedDir(root, findingsDir).catch((): null => null);
+        const openIds = [...this.findings.values()]
+          .filter((f) => f.status === 'open')
+          .map((f) => f.id);
+        for (const findingId of openIds) {
+          if (verifiedFindings) {
+            const filePath = getScribeFindingPath(root, findingId);
+            try {
+              const stat = await fsp.lstat(filePath);
+              if (stat.isFile() && !stat.isSymbolicLink()) {
+                await fsp.unlink(filePath);
+              }
+            } catch {
+              // telemetry-exempt: file already absent or unreadable
+            }
+          }
+          this.findings.delete(findingId);
+          deletedOpenFindings++;
+        }
+        if (deletedOpenFindings > 0) {
+          await this.persistFindingsIndex();
+        }
+      }
+
+      return { deletedRawSegments, deletedEpisodeSegments, deletedOpenFindings };
     });
   }
 
@@ -1506,6 +1594,21 @@ export class ScribeStore {
       const id = validateScribeId(findingId, 'findingId');
       const found = this.findings.get(id);
       return found ? structuredClone(found) : null;
+    });
+  }
+
+  /** Uncapped count of open findings, optionally scoped to a single scribe. */
+  countOpenFindings(scribeId?: string): Promise<number> {
+    return this.serialize(async () => {
+      await this.ensureLoaded();
+      const safeId = scribeId !== undefined ? validateScribeId(scribeId, 'scribeId') : undefined;
+      let count = 0;
+      for (const f of this.findings.values()) {
+        if (f.status !== 'open') continue;
+        if (safeId !== undefined && f.scribeId !== safeId) continue;
+        count++;
+      }
+      return count;
     });
   }
 

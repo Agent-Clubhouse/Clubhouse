@@ -135,4 +135,36 @@ describe('Settings > Group Projects renders the same UI', () => {
     expect(await screen.findByRole('button', { name: 'Alpha' })).toBeInTheDocument();
     expect(screen.getByRole('searchbox', { name: 'Search group projects' })).toHaveValue('');
   });
+
+  it.each(['main', 'settings'] as const)('collapses legacy groups into one row and navigates Review without modifying groups on %s', async (surface) => {
+    const legacyOne: GroupProject = { ...alpha, id: 'gp-leg-1', name: 'Legacy One', scope: undefined };
+    const legacyTwo: GroupProject = { ...alpha, id: 'gp-leg-2', name: 'Legacy Two', scope: undefined };
+    vi.mocked(window.clubhouse.groupProject.list).mockResolvedValue([alpha, legacyOne, legacyTwo]);
+    const del = vi.spyOn(window.clubhouse.groupProject, 'delete');
+    const upd = vi.spyOn(window.clubhouse.groupProject, 'update');
+    const setScope = vi.spyOn(window.clubhouse.groupProject, 'setScope');
+
+    render(surface === 'main' ? <GroupProjectsPane surface="main" /> : <GroupProjectsSettingsView />);
+    const alphaRow = await screen.findByRole('button', { name: 'Alpha' });
+    expect(alphaRow).not.toHaveTextContent('Scope:');
+    expect(alphaRow).not.toHaveTextContent('Computer:');
+    const before = JSON.stringify(useGroupProjectStore.getState().projects);
+
+    const legacyRow = screen.getByTestId('group-projects-legacy-row');
+    expect(legacyRow).toHaveTextContent('2 groups need a scope');
+    fireEvent.click(within(legacyRow).getByRole('button', { name: 'Review' }));
+
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Needs scope review');
+    fireEvent.click(screen.getByRole('button', { name: 'Legacy One' }));
+    expect(await screen.findByTestId('group-project-workspace')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Group Projects' }));
+    expect(await screen.findByRole('heading', { level: 2 })).toHaveTextContent('Needs scope review');
+    fireEvent.click(screen.getByRole('button', { name: 'All groups' }));
+    expect(await screen.findByTestId('group-projects-legacy-row')).toHaveTextContent('2 groups need a scope');
+
+    expect(del).not.toHaveBeenCalled();
+    expect(upd).not.toHaveBeenCalled();
+    expect(setScope).not.toHaveBeenCalled();
+    expect(JSON.stringify(useGroupProjectStore.getState().projects)).toBe(before);
+  });
 });

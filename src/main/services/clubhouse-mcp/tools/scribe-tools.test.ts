@@ -41,6 +41,7 @@ import { mcpAdapter } from '../mcp-adapter';
 import { setMcpCaller, _resetMcpCallGateForTesting } from '../mcp-call-gate';
 import { _resetOrchestrationGateForTesting } from '../orchestration-gate';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
+import { checkToolGrant } from '../grant-check';
 import { registerClubhouseMcpTools } from './register-all';
 import { _resetScribeStoreForTesting, getScribeStore } from '../../scribe/scribe-store';
 import { _resetScribeRuntimeForTesting } from '../../scribe/scribe-runtime';
@@ -329,10 +330,22 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     const stopped = await callTool('dispatcher', 'stop_scribe', { scribeId: 'grant-watch-1' });
     expect(stopped.isError).toBeFalsy();
 
-    // Setting agent.create on my_helpers to Ask first also refuses autonomous start_scribe without approval.
+    // Setting agent.create on my_helpers to Ask first refuses up front with not_allowed
+    // across start_scribe, update_scribe, and extend_scribe without raising a dead-end approval prompt.
     await updateAgentGrantChanges('dispatcher', () => ({
       changes: [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'ask' }],
     }));
+    // Tool-level grant check lets Ask first reach the tool handler (no ask_first prompt) where it refuses cleanly.
+    const askGrantCheck = checkToolGrant(
+      'dispatcher',
+      [
+        { actions: ['agent.observe'], target: 'app' },
+        { actions: ['agent.create'], target: 'my_helpers', askHandledByTool: true },
+      ],
+      {},
+    );
+    expect(askGrantCheck).toEqual({ ok: true });
+
     const refusedAsk = await callTool('dispatcher', 'start_scribe', {
       id: 'grant-watch-3',
       brief: 'Blocked while ask first.',
@@ -340,6 +353,21 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
       expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
     });
     expect(refusedAsk.isError).toBe(true);
+    expect(JSON.parse(refusedAsk.content[0].text).error.code).toBe('not_allowed');
+
+    const refusedUpdateAsk = await callTool('dispatcher', 'update_scribe', {
+      scribeId: 'grant-watch-1',
+      brief: 'Blocked update while ask first.',
+    });
+    expect(refusedUpdateAsk.isError).toBe(true);
+    expect(JSON.parse(refusedUpdateAsk.content[0].text).error.code).toBe('not_allowed');
+
+    const refusedExtendAsk = await callTool('dispatcher', 'extend_scribe', {
+      scribeId: 'grant-watch-1',
+      addMinutes: 15,
+    });
+    expect(refusedExtendAsk.isError).toBe(true);
+    expect(JSON.parse(refusedExtendAsk.content[0].text).error.code).toBe('not_allowed');
   });
 
   it('refuses MCP start_scribe with scribe_disabled when enabled is false while allowing extend_scribe and preserving saved settings (#4878)', async () => {
@@ -385,5 +413,30 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     expect(Date.parse(JSON.parse(extended.content[0].text).expiresAt)).toBeGreaterThan(
       Date.parse(JSON.parse(started.content[0].text).expiresAt),
     );
+  });
+
+  it('exposes zero-token scribe_calibration_summary exclusively to the Dispatcher controller (#4758 PR A)', async () => {
+    const dispNames = new Set(getScopedToolList('dispatcher').map((t) => t.name));
+    expect(dispNames.has('scribe_calibration_summary')).toBe(true);
+    // Token-spending synthesis/shadow tools are NOT shipped in PR A.
+    expect(dispNames.has('scribe_run_synthesis')).toBe(false);
+    expect(dispNames.has('scribe_run_shadow')).toBe(false);
+
+    for (const nonController of ['chat', 'plain', 'scribe-helper'] as const) {
+      const names = new Set(getScopedToolList(nonController).map((t) => t.name));
+      expect(names.has('scribe_calibration_summary'), `${nonController} must not see scribe_calibration_summary`).toBe(false);
+      const refused = await callTool(nonController, 'scribe_calibration_summary', {});
+      expect(refused.isError).toBe(true);
+    }
+
+    // Zero-token calibration summary succeeds cleanly for Dispatcher.
+    const calRes = await callTool('dispatcher', 'scribe_calibration_summary', {});
+    expect(calRes.isError, calRes.content[0]?.text).toBeFalsy();
+    const calBody = JSON.parse(calRes.content[0].text);
+    expect(calBody).toMatchObject({
+      applyMode: 'proposal_only',
+      autoApplied: false,
+      memoryMutated: false,
+    });
   });
 });

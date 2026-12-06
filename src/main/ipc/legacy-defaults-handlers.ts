@@ -5,6 +5,8 @@
  */
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
+import { addressFromNamespacedId } from '../../shared/agent-address';
+import { isSafeRemoteConfigId } from '../../shared/remote-legacy-defaults';
 import {
   copyIntoAgent,
   describeLegacyDefaults,
@@ -15,34 +17,108 @@ import {
 } from '../services/legacy-defaults';
 import { stringArg, withValidatedArgs } from './validation';
 
+/** Resolve a remote project reference (`remote||machine||projectId`), or null when local. */
+function remoteProjectRef(projectRef: string): { machine: string; projectId: string } | null {
+  if (!projectRef.startsWith('remote||')) return null;
+  const parsed = addressFromNamespacedId(projectRef);
+  if (!parsed?.machine || parsed.machine.length > 256 || !isSafeRemoteConfigId(parsed.agentId)) {
+    throw new Error('Invalid remote project');
+  }
+  return { machine: parsed.machine, projectId: parsed.agentId };
+}
+
+/** Resolve an agent ID (either raw or namespaced for the same remote host). */
+function resolveRemoteAgentId(machine: string, agentId: string): string {
+  if (agentId.startsWith('remote||')) {
+    const parsed = addressFromNamespacedId(agentId);
+    if (!parsed?.machine || parsed.machine !== machine || !isSafeRemoteConfigId(parsed.agentId)) {
+      throw new Error('Invalid remote agent');
+    }
+    return parsed.agentId;
+  }
+  if (!isSafeRemoteConfigId(agentId)) {
+    throw new Error('Invalid remote agent');
+  }
+  return agentId;
+}
+
 export function registerLegacyDefaultsHandlers(): void {
   ipcMain.handle(IPC.LEGACY_DEFAULTS.DESCRIBE, withValidatedArgs(
     [stringArg()],
-    async (_event, projectPath) => describeLegacyDefaults(projectPath),
+    async (_event, projectPath) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        return (await import('../services/annex-client')).remoteLegacyDefaults.describe(remote.machine, remote.projectId);
+      }
+      return describeLegacyDefaults(projectPath);
+    },
   ));
 
   ipcMain.handle(IPC.LEGACY_DEFAULTS.PREVIEW_IMPORT, withValidatedArgs(
     [stringArg()],
-    async (_event, projectPath) => previewImportAsParts(projectPath),
+    async (_event, projectPath) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        return (await import('../services/annex-client')).remoteLegacyDefaults.previewImport(remote.machine, remote.projectId);
+      }
+      return previewImportAsParts(projectPath);
+    },
   ));
 
   ipcMain.handle(IPC.LEGACY_DEFAULTS.IMPORT, withValidatedArgs(
     [stringArg()],
-    async (_event, projectPath) => importAsParts(projectPath),
+    async (_event, projectPath) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        return (await import('../services/annex-client')).remoteLegacyDefaults.importAsParts(remote.machine, remote.projectId);
+      }
+      return importAsParts(projectPath);
+    },
   ));
 
   ipcMain.handle(IPC.LEGACY_DEFAULTS.PREVIEW_COPY, withValidatedArgs(
     [stringArg(), stringArg()],
-    async (_event, projectPath, agentId) => previewCopyIntoAgent(projectPath, agentId),
+    async (_event, projectPath, agentId) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        const resolvedAgentId = resolveRemoteAgentId(remote.machine, agentId);
+        return (await import('../services/annex-client')).remoteLegacyDefaults.previewCopy(
+          remote.machine,
+          remote.projectId,
+          resolvedAgentId,
+        );
+      }
+      return previewCopyIntoAgent(projectPath, agentId);
+    },
   ));
 
   ipcMain.handle(IPC.LEGACY_DEFAULTS.COPY, withValidatedArgs(
     [stringArg(), stringArg()],
-    async (_event, projectPath, agentId) => copyIntoAgent(projectPath, agentId),
+    async (_event, projectPath, agentId) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        const resolvedAgentId = resolveRemoteAgentId(remote.machine, agentId);
+        return (await import('../services/annex-client')).remoteLegacyDefaults.copyIntoAgent(
+          remote.machine,
+          remote.projectId,
+          resolvedAgentId,
+        );
+      }
+      return copyIntoAgent(projectPath, agentId);
+    },
   ));
 
   ipcMain.handle(IPC.LEGACY_DEFAULTS.PREVIEW_COPY_NEW, withValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true })],
-    async (_event, projectPath, name, orchestrator) => previewCopyIntoNewAgent(projectPath, name, orchestrator),
+    async (_event, projectPath, name, orchestrator) => {
+      const remote = remoteProjectRef(projectPath);
+      if (remote) {
+        const client = (await import('../services/annex-client')).remoteLegacyDefaults;
+        return orchestrator === undefined
+          ? client.previewCopyNew(remote.machine, remote.projectId, name)
+          : client.previewCopyNew(remote.machine, remote.projectId, name, orchestrator);
+      }
+      return previewCopyIntoNewAgent(projectPath, name, orchestrator);
+    },
   ));
 }

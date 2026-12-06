@@ -273,3 +273,43 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
     .map(([id]) => id);
   expect(remainingAppOrLog).toEqual([]);
 });
+
+it('backs all 6 #4667 legacy-defaults channels with registered routes and telemetry templates and leaves zero unclassified legacy-defaults:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.LEGACY_DEFAULTS.DESCRIBE, 'GET', '/api/v1/projects/project/legacy-defaults', 'GET /api/v1/projects/:id/legacy-defaults'],
+    [IPC.LEGACY_DEFAULTS.PREVIEW_IMPORT, 'GET', '/api/v1/projects/project/legacy-defaults/import-preview', 'GET /api/v1/projects/:id/legacy-defaults/import-preview'],
+    [IPC.LEGACY_DEFAULTS.IMPORT, 'POST', '/api/v1/projects/project/legacy-defaults/import', 'POST /api/v1/projects/:id/legacy-defaults/import'],
+    [IPC.LEGACY_DEFAULTS.PREVIEW_COPY, 'GET', '/api/v1/projects/project/agents/agent/legacy-defaults/copy-preview', 'GET /api/v1/projects/:id/agents/:id/legacy-defaults/copy-preview'],
+    [IPC.LEGACY_DEFAULTS.COPY, 'POST', '/api/v1/projects/project/agents/agent/legacy-defaults/copy', 'POST /api/v1/projects/:id/agents/:id/legacy-defaults/copy'],
+    [IPC.LEGACY_DEFAULTS.PREVIEW_COPY_NEW, 'GET', '/api/v1/projects/project/legacy-defaults/new-agent-copy-preview', 'GET /api/v1/projects/:id/legacy-defaults/new-agent-copy-preview'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingLegacy = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('legacy-defaults:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingLegacy).toEqual([]);
+});
+
+it('backs the #4662 read-only managed-library and project inventory channels with registered host routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.MANAGED.LIST_PARTS, 'GET', '/api/v1/app/managed-library/parts', 'GET /api/v1/app/managed-library/parts'],
+    [IPC.MANAGED.GET_PART, 'GET', '/api/v1/app/managed-library/parts/part', 'GET /api/v1/app/managed-library/parts/:id'],
+    [IPC.MANAGED.CONSUMERS, 'GET', '/api/v1/app/managed-library/parts/part/consumers', 'GET /api/v1/app/managed-library/parts/:id/consumers'],
+    [IPC.MANAGED.MODEL_EFFORTS, 'GET', '/api/v1/app/managed-library/model-efforts', 'GET /api/v1/app/managed-library/model-efforts'],
+    [IPC.MANAGED.PROJECT_TEMPLATES, 'GET', '/api/v1/app/managed-library/project-templates', 'GET /api/v1/app/managed-library/project-templates'],
+    [IPC.MANAGED.PROJECT_GIT_EXCLUDES, 'GET', '/api/v1/projects/project/managed/git-excludes', 'GET /api/v1/projects/:id/managed/git-excludes'],
+    [IPC.MANAGED.PROJECT_PARTS, 'GET', '/api/v1/projects/project/managed/parts', 'GET /api/v1/projects/:id/managed/parts'],
+    [IPC.MANAGED.PREVIEW_DRAFT, 'POST', '/api/v1/projects/project/managed/preview-draft', 'POST /api/v1/projects/:id/managed/preview-draft'],
+    [IPC.MANAGED.PREVIEW, 'POST', '/api/v1/projects/project/agents/agent/managed/preview', 'POST /api/v1/projects/:id/agents/:id/managed/preview'],
+    [IPC.MANAGED.PREVIEW_UNMANAGE, 'GET', '/api/v1/projects/project/agents/agent/managed/preview-unmanage', 'GET /api/v1/projects/:id/agents/:id/managed/preview-unmanage'],
+    [IPC.MANAGED.PREVIEW_CONVERT, 'GET', '/api/v1/projects/project/agents/agent/managed/preview-convert', 'GET /api/v1/projects/:id/agents/:id/managed/preview-convert'],
+    [IPC.MANAGED.PERSONA_COPIES, 'GET', '/api/v1/projects/project/agents/agent/managed/persona-copies', 'GET /api/v1/projects/:id/agents/:id/managed/persona-copies'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});

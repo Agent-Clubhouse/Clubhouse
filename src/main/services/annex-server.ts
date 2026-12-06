@@ -6,7 +6,9 @@ import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
+import { createDefaultAnnexProjectParityHost } from './annex-project-parity';
 import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
+import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import {
   DurableConfigRouteError,
@@ -32,6 +34,7 @@ import {
 } from './annex-plugin-agent-config';
 import { AGENT_CONFIG_PARITY_LIMITS } from '../../shared/remote-agent-config-parity';
 import { PLUGIN_AGENT_CONFIG_LIMITS } from '../../shared/remote-plugin-agent-config';
+import { LEGACY_DEFAULTS_PARITY_LIMITS } from '../../shared/remote-legacy-defaults';
 import { DURABLE_CONFIG_LIMITS, isSafeRemoteConfigId } from '../../shared/remote-durable-config';
 import { withSavedAccess } from './free-agent-settings';
 import * as agentSettingsService from './agent-settings-service';
@@ -337,6 +340,7 @@ import { GROUP_SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS } from '../../shared
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } from '../../shared/remote-group-scope';
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
+import type { ManagedReadsReply } from './annex-managed-reads';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -5411,6 +5415,32 @@ function agentParityReadRoute(
 }
 
 const annexAgentParity = createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
+const annexProjectParity = createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh());
+
+const handleProjectRepoKeysRoute = agentParityReadRoute(
+  (_ctx, _match, authorized) => annexProjectParity.readRepoKeys(authorized),
+  'project_repo_keys_failed',
+);
+const handleProjectCheckGitRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexProjectParity.checkGit(match[1], authorized),
+  'project_check_git_failed',
+);
+const handleProjectGitInitRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexProjectParity.gitInit(match[1], body, authorized),
+  'project_git_init_failed',
+);
+const handleProjectReorderRoute = agentParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexProjectParity.reorderProjects(body, authorized),
+  'project_reorder_failed',
+);
+const handleProjectClubhouseFilesRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexProjectParity.listClubhouseFiles(match[1], authorized),
+  'project_clubhouse_files_failed',
+);
+const handleProjectStateApplyRoute = agentParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexProjectParity.applyProjectState(body, authorized),
+  'project_state_apply_failed',
+);
 
 const handleAgentHelpersRoute = agentParityReadRoute(
   (ctx, match, authorized) => annexAgentParity.readHelpers(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
@@ -5615,6 +5645,196 @@ function appParityWriteRoute(
   }, { privateRead: true as const });
 }
 
+let annexLegacyDefaultsHost: ReturnType<typeof createDefaultAnnexLegacyDefaultsHost> | null = null;
+function getAnnexLegacyDefaults() {
+  return (annexLegacyDefaultsHost ??= createDefaultAnnexLegacyDefaultsHost());
+}
+
+function legacyDefaultsReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<LegacyDefaultsReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('legacy_defaults_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or legacy defaults content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex legacy defaults read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function legacyDefaultsWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<LegacyDefaultsReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('legacy_defaults_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      let rawText: string;
+      try {
+        rawText = (await readCappedBody(ctx.req, LEGACY_DEFAULTS_PARITY_LIMITS.maxBodyBytes)).toString('utf8').trim();
+      } catch (error) {
+        if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
+        sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+        return;
+      }
+      if (rawText.length > 0) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length > 0) {
+          sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+          return;
+        }
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      const reply = await run(ctx, match, authorized);
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or legacy defaults content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex legacy defaults write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function decodeSafeId(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    return isSafeRemoteConfigId(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+const handleLegacyDefaultsDescribeRoute = legacyDefaultsReadRoute(async (ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  if (!projectId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().describeForRemote({ id: project.id, path: project.path }, authorized);
+}, 'legacy_defaults_describe_failed');
+
+const handleLegacyDefaultsPreviewImportRoute = legacyDefaultsReadRoute(async (ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  if (!projectId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().previewImportForRemote({ id: project.id, path: project.path }, authorized);
+}, 'legacy_defaults_preview_import_failed');
+
+const handleLegacyDefaultsImportRoute = legacyDefaultsWriteRoute(async (_ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  if (!projectId) return { status: 400, body: { error: 'invalid_id' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().importForRemote({ id: project.id, path: project.path }, authorized);
+}, 'legacy_defaults_import_failed');
+
+const handleLegacyDefaultsPreviewCopyRoute = legacyDefaultsReadRoute(async (ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  const agentId = decodeSafeId(match[2]);
+  if (!projectId || !agentId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().previewCopyForRemote({ id: project.id, path: project.path }, agentId, authorized);
+}, 'legacy_defaults_preview_copy_failed');
+
+const handleLegacyDefaultsCopyRoute = legacyDefaultsWriteRoute(async (_ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  const agentId = decodeSafeId(match[2]);
+  if (!projectId || !agentId) return { status: 400, body: { error: 'invalid_id' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().copyForRemote({ id: project.id, path: project.path }, agentId, authorized);
+}, 'legacy_defaults_copy_failed');
+
+const handleLegacyDefaultsPreviewCopyNewRoute = legacyDefaultsReadRoute(async (ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  if (!projectId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  for (const key of query.keys()) {
+    if (key !== 'name' && key !== 'orchestrator') return { status: 400, body: { error: 'invalid_query' } };
+  }
+  const names = query.getAll('name');
+  const orchestrators = query.getAll('orchestrator');
+  if (names.length !== 1 || orchestrators.length > 1) return { status: 400, body: { error: 'invalid_query' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().previewCopyNewForRemote(
+    { id: project.id, path: project.path },
+    names[0],
+    orchestrators.length === 1 ? orchestrators[0] : undefined,
+    authorized,
+  );
+}, 'legacy_defaults_preview_copy_new_failed');
+
 let annexAppParityHost: ReturnType<typeof createDefaultAnnexAppParityHost> | null = null;
 function getAnnexAppParity() {
   return (annexAppParityHost ??= createDefaultAnnexAppParityHost({
@@ -5706,6 +5926,110 @@ const handleAppSoundPackDeleteRoute = appParityWriteRoute(
 const handleAppUpdateStatusGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => getAnnexAppParity().readUpdateStatus(authorized),
   'update_status_read_failed',
+);
+
+const MANAGED_READ_BODY_MAX_BYTES = 128 * 1024;
+let annexManagedReadsHost: ReturnType<typeof import('./annex-managed-reads').createDefaultAnnexManagedReadsHost> | null = null;
+async function getAnnexManagedReads() {
+  if (!annexManagedReadsHost) {
+    const mod = await import('./annex-managed-reads');
+    annexManagedReadsHost = mod.createDefaultAnnexManagedReadsHost();
+  }
+  return annexManagedReadsHost;
+}
+
+function managedReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean, body?: unknown) => Promise<ManagedReadsReply>,
+  errorCode: string,
+  withBody = false,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('managed_read_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    if (withBody) {
+      try {
+        const raw = (await readCappedBody(ctx.req, MANAGED_READ_BODY_MAX_BYTES)).toString('utf8').trim();
+        if (raw.length > 0) body = JSON.parse(raw);
+      } catch (err) {
+        // telemetry-exempt: never log raw preview setup or settings payloads.
+        if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        sendJson(ctx.res, 400, { error: 'invalid_body' });
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    }
+    try {
+      const reply = withBody ? await run(ctx, match, authorized, body) : await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or managed part content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex managed read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleManagedPartsListRoute = managedReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexManagedReads()).listParts(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'managed_parts_list_failed',
+);
+const handleManagedPartGetRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).getPart(match[1], authorized),
+  'managed_part_read_failed',
+);
+const handleManagedPartConsumersRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).consumers(match[1], authorized),
+  'managed_part_consumers_failed',
+);
+const handleManagedModelEffortsRoute = managedReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexManagedReads()).modelEfforts(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'managed_model_efforts_failed',
+);
+const handleManagedProjectTemplatesRoute = managedReadRoute(
+  async (_ctx, _match, authorized) => (await getAnnexManagedReads()).projectTemplates(authorized),
+  'managed_project_templates_failed',
+);
+const handleManagedProjectGitExcludesRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).projectGitExcludes(match[1], authorized),
+  'managed_project_git_excludes_failed',
+);
+const handleManagedProjectPartsRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).projectParts(match[1], authorized),
+  'managed_project_parts_failed',
+);
+const handleManagedPreviewDraftRoute = managedReadRoute(
+  async (_ctx, match, authorized, body) => (await getAnnexManagedReads()).previewDraft(match[1], body, authorized),
+  'managed_preview_draft_failed',
+  true,
+);
+const handleManagedPreviewRoute = managedReadRoute(
+  async (_ctx, match, authorized, body) => (await getAnnexManagedReads()).preview(match[1], match[2], body, authorized),
+  'managed_preview_failed',
+  true,
+);
+const handleManagedPreviewUnmanageRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).previewUnmanage(match[1], match[2], authorized),
+  'managed_preview_unmanage_failed',
+);
+const handleManagedPreviewConvertRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).previewConvert(match[1], match[2], authorized),
+  'managed_preview_convert_failed',
+);
+const handleManagedPersonaCopiesRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).personaCopies(match[1], match[2], authorized),
+  'managed_persona_copies_failed',
 );
 
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -8570,6 +8894,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-skills\/([^/?]+)$/, handler: handleDeleteSourceSkillRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-agent-templates\/([^/?]+)$/, handler: handleWriteSourceAgentTemplateRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-agent-templates\/([^/?]+)$/, handler: handleDeleteSourceAgentTemplateRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults(?:\?.*)?$/, handler: handleLegacyDefaultsDescribeRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/import-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewImportRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/import$/, handler: handleLegacyDefaultsImportRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy$/, handler: handleLegacyDefaultsCopyRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/new-agent-copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyNewRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },
@@ -8585,6 +8915,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentSetGrantRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants\/reset$/, handler: handleAgentResetGrantsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup\/restore$/, handler: handleProjectAgentBackupRestoreRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/repo-keys$/, handler: handleProjectRepoKeysRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/check-git$/, handler: handleProjectCheckGitRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/git-init$/, handler: handleProjectGitInitRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/reorder$/, handler: handleProjectReorderRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/clubhouse-files$/, handler: handleProjectClubhouseFilesRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/state$/, handler: handleProjectStateApplyRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsGetRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/namespaces$/, handler: handleAppLoggingNamespacesRoute },
@@ -8606,6 +8942,18 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/sound-packs$/, handler: handleAppSoundPacksGetRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts(?:\?[^#]*)?$/, handler: handleManagedPartsListRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/consumers$/, handler: handleManagedPartConsumersRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/model-efforts(?:\?[^#]*)?$/, handler: handleManagedModelEffortsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/project-templates$/, handler: handleManagedProjectTemplatesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/git-excludes$/, handler: handleManagedProjectGitExcludesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts$/, handler: handleManagedProjectPartsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/preview-draft$/, handler: handleManagedPreviewDraftRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview$/, handler: handleManagedPreviewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-unmanage$/, handler: handleManagedPreviewUnmanageRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-convert$/, handler: handleManagedPreviewConvertRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies$/, handler: handleManagedPersonaCopiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },
