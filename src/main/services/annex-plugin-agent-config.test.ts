@@ -1,7 +1,21 @@
 import * as fs from 'node:fs/promises';
+import * as fsp from 'fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+
+const lstatState = vi.hoisted(() => ({
+  real: null as unknown as typeof import('fs/promises').lstat,
+}));
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  lstatState.real = actual.lstat;
+  return {
+    ...actual,
+    lstat: vi.fn((...args: Parameters<typeof actual.lstat>) => actual.lstat(...args)),
+  };
+});
 import { REDACTED } from '../telemetry/diag-redaction';
 import {
   PluginAgentConfigError,
@@ -220,6 +234,57 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
       ).rejects.toMatchObject({ code: 'invalid_skill_name', statusCode: 400 });
       expect(writeMock).not.toHaveBeenCalled();
     } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates EACCES errors from assertSafeSourceEntry instead of returning 400 invalid_skill_name / invalid_template_name', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-plugin-eacces-'));
+    const skillsDir = path.join(root, '.clubhouse', 'skills');
+    const templatesDir = path.join(root, '.clubhouse', 'agent-templates');
+    await fs.mkdir(skillsDir, { recursive: true });
+    await fs.mkdir(templatesDir, { recursive: true });
+
+    const writeSkillMock = vi.fn(async () => undefined);
+    const deleteSkillMock = vi.fn(async () => undefined);
+    const writeTemplateMock = vi.fn(async () => undefined);
+    const deleteTemplateMock = vi.fn(async () => undefined);
+    const deps: Partial<PluginAgentConfigHostDeps> = {
+      writeSourceSkillContent: writeSkillMock,
+      deleteSourceSkill: deleteSkillMock,
+      writeSourceAgentTemplateContent: writeTemplateMock,
+      deleteSourceAgentTemplate: deleteTemplateMock,
+    };
+
+    const eaccesTargets = new Set([
+      path.join(await fs.realpath(skillsDir), 'plugin-demo-lint'),
+      path.join(await fs.realpath(templatesDir), 'plugin-demo-bot'),
+    ]);
+    const lstatMock = vi.mocked(fsp.lstat);
+    lstatMock.mockImplementation((async (p: Parameters<typeof fsp.lstat>[0], opts?: Parameters<typeof fsp.lstat>[1]) => {
+      if (eaccesTargets.has(String(p))) {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
+      return lstatState.real(p, opts as never);
+    }) as typeof fsp.lstat);
+
+    try {
+      for (const op of [
+        () => writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-lint', '# skill'),
+        () => deleteSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-lint'),
+        () => writeSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-bot', '# bot'),
+        () => deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-bot'),
+      ]) {
+        const err = await op().catch((e: unknown) => e);
+        expect(err).not.toBeInstanceOf(PluginAgentConfigError);
+        expect((err as NodeJS.ErrnoException).code).toBe('EACCES');
+      }
+      expect(writeSkillMock).not.toHaveBeenCalled();
+      expect(deleteSkillMock).not.toHaveBeenCalled();
+      expect(writeTemplateMock).not.toHaveBeenCalled();
+      expect(deleteTemplateMock).not.toHaveBeenCalled();
+    } finally {
+      lstatMock.mockImplementation(((...args: Parameters<typeof lstatState.real>) => lstatState.real(...args)) as typeof fsp.lstat);
       await fs.rm(root, { recursive: true, force: true });
     }
   });
