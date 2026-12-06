@@ -34,6 +34,7 @@ import { helperAutoCooldown, helperQuotaRead } from '../telemetry/feature-events
 import { recordQuotaSample } from '../telemetry/helper-usage';
 import { isLoginRequiredError } from './agent-runtime/login-error';
 import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
+import { _resetQuotaPacingForTesting, observeQuotaPacingSample } from './helper-quota-pacing';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { agentRegistry } from './agent-registry';
 import { appLog } from './log-service';
@@ -131,6 +132,7 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
         delete entry.cooldowns.quota;
       }
       helperQuotaRead(providerId, projected.state, true);
+      observeQuotaPacingSample(providerId, projected, entry.calibrationPlan, now);
       recordQuotaSample(providerId, projected);
       recordQuotaHistory(providerId, entry.windows, now);
       return { startedAt, outcome: reading.kind };
@@ -443,4 +445,5 @@ export function watchSessionQuota(): () => void {
 /** For testing. */
 export function _resetProviderQuotaForTesting(): void {
   entries.clear();
+  _resetQuotaPacingForTesting();
 }

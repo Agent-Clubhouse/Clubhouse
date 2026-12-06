@@ -1,4 +1,5 @@
 import { peekQuotaCalibrationPlan } from '../services/provider-quota';
+import { observeQuotaPacingSample } from '../services/helper-quota-pacing';
 import { observePressure } from '../services/helper-burn-pressure';
 /**
  * Helper decision, outcome and usage telemetry (#2747, epic #2886).
@@ -543,8 +544,9 @@ function emitQuotaSample(provider: string, memoryKey: string, quota: QuotaView, 
  */
 export function recordQuotaSample(provider: string, quota: QuotaView): void {
   guarded(() => {
-    evaluateForecasts(provider, quota);
     const t = clock();
+    observeQuotaPacingSample(provider, quota, peekQuotaCalibrationPlan(provider, t)?.plan, t);
+    evaluateForecasts(provider, quota);
     if (provider === 'antigravity-cli' && quota.buckets?.length) {
       const groups = [...new Set(quota.buckets.map((b) => b.group))];
       for (const group of groups) {
