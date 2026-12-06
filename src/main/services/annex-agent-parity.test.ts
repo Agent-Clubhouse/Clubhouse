@@ -434,6 +434,33 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
     vi.mocked(deps.restoreFromBackup).mockRejectedValueOnce(new Error('No valid backup is available. Repair .clubhouse/agents.json before starting an agent.'));
     const failRes = await host.restoreFromBackup('proj_a', {}, () => true);
     expect(failRes.status).toBe(409);
-    expect((failRes.body as { error: string }).error).toBe('restore_refused');
+    expect(failRes.body).toEqual({
+      error: 'restore_refused',
+      message: 'No valid backup is available. Repair .clubhouse/agents.json before starting an agent.',
+    });
+  });
+
+  it('replaces unexpected filesystem errors from setAgentGrant and restoreFromBackup with fixed generic messages', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+
+    vi.mocked(deps.setAgentGrant).mockRejectedValueOnce(
+      new Error("EACCES: permission denied, open '/Users/alice/private-repo/.clubhouse/agents.json'"),
+    );
+    const grantRes = await host.setAgentGrant(
+      'proj_a',
+      'orch_1',
+      { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' },
+      () => true,
+    );
+    expect(grantRes).toEqual({ status: 400, body: { error: 'grant_refused', message: 'Grant change was refused.' } });
+    expect(JSON.stringify(grantRes.body)).not.toContain('/Users/alice');
+
+    vi.mocked(deps.restoreFromBackup).mockRejectedValueOnce(
+      new Error("ENOENT: no such file or directory, open '/Users/alice/private-repo/.clubhouse/agents.json.bak'"),
+    );
+    const restoreRes = await host.restoreFromBackup('proj_a', {}, () => true);
+    expect(restoreRes).toEqual({ status: 409, body: { error: 'restore_refused', message: 'Could not restore agent settings from backup.' } });
+    expect(JSON.stringify(restoreRes.body)).not.toContain('/Users/alice');
   });
 });

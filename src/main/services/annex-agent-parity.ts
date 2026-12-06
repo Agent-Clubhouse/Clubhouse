@@ -116,6 +116,24 @@ const DEFAULT_DEPS: AnnexAgentParityDeps = {
   broadcastSnapshotRefresh: () => {},
 };
 
+const KNOWN_GRANT_REFUSAL_MESSAGES = new Set([
+  'Not a Clubhouse permission: an action, a target, and off, ask or allow',
+  'This permission is always on.',
+  'Scribes are observe-only and can hold only agent.observe and agent.read permissions.',
+  'A wider permission for this allows it. Change that one instead.',
+  'To stop it starting or removing helpers, turn off Let this agent orchestrate.',
+  'Removing helpers asks first, which asks before starting them too. Set Delete agents and remove helpers to Allow first.',
+  'Saved grants unavailable.',
+]);
+
+const KNOWN_RESTORE_REFUSAL_MESSAGES = new Set([
+  'Agent settings have unsaved changes. Wait for them to save before restoring the backup.',
+  'No valid backup is available. Repair .clubhouse/agents.json before starting an agent.',
+]);
+
+const GENERIC_GRANT_REFUSAL = 'Grant change was refused.';
+const GENERIC_RESTORE_REFUSAL = 'Could not restore agent settings from backup.';
+
 const refuse = (status: number, error: string, message?: string): AgentParityReply => ({
   status,
   body: message !== undefined ? { error, message: redactSecretValues(message) } : { error },
@@ -551,7 +569,8 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       if (!authorized()) return revoked();
       if (err instanceof Error) {
         if (err.message === 'Agent not found') return refuse(404, 'agent_not_found');
-        return refuse(400, 'grant_refused', err.message);
+        const message = KNOWN_GRANT_REFUSAL_MESSAGES.has(err.message) ? err.message : GENERIC_GRANT_REFUSAL;
+        return refuse(400, 'grant_refused', message);
       }
       throw err;
     }
@@ -615,7 +634,10 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       };
     } catch (err) {
       if (!authorized()) return revoked();
-      if (err instanceof Error) return refuse(409, 'restore_refused', err.message);
+      if (err instanceof Error) {
+        const message = KNOWN_RESTORE_REFUSAL_MESSAGES.has(err.message) ? err.message : GENERIC_RESTORE_REFUSAL;
+        return refuse(409, 'restore_refused', message);
+      }
       throw err;
     }
   }
