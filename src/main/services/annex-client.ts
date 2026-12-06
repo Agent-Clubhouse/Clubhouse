@@ -4736,6 +4736,47 @@ export async function requestRestoreFromBackup(
   };
 }
 
+export async function requestProjectRepoKeys(fingerprint: string): Promise<Record<string, string>> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/projects/repo-keys') as { repoKeys: Record<string, string> };
+  return res.repoKeys;
+}
+
+export async function requestProjectCheckGit(fingerprint: string, projectId: string): Promise<boolean> {
+  assertParityId(projectId, 'projectId');
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/check-git`) as { isGitRepo: boolean };
+  return res.isGitRepo;
+}
+
+export async function requestProjectGitInit(fingerprint: string, projectId: string): Promise<boolean> {
+  assertParityId(projectId, 'projectId');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodeURIComponent(projectId)}/git-init`, {}) as { ok: boolean };
+  return res.ok;
+}
+
+export async function requestProjectReorder(fingerprint: string, orderedIds: string[]): Promise<import('../../shared/types').Project[]> {
+  for (const id of orderedIds) assertParityId(id, 'projectId');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/reorder', { orderedIds }) as { projects: import('../../shared/types').Project[] };
+  return res.projects;
+}
+
+export async function requestProjectClubhouseFiles(fingerprint: string, projectId: string): Promise<string[]> {
+  assertParityId(projectId, 'projectId');
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/clubhouse-files`) as { files: string[] };
+  return res.files;
+}
+
+export async function requestProjectStateApply(
+  fingerprint: string,
+  op: import('../../shared/project-state').ProjectStateOp,
+  source?: { clientId: string; seq: number },
+): Promise<import('../../shared/project-state').ProjectState> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/state', {
+    op,
+    ...(source ? { clientId: source.clientId, seq: source.seq } : {}),
+  }) as { state: import('../../shared/project-state').ProjectState };
+  return res.state;
+}
+
 // Remote app settings and logging parity (#4140, #4674)
 
 export async function requestAppLoggingSettings(fingerprint: string): Promise<RemoteLoggingSettingsResponse> {

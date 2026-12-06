@@ -6,6 +6,7 @@ import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
+import { createDefaultAnnexProjectParityHost } from './annex-project-parity';
 import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
 import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
@@ -5413,6 +5414,32 @@ function agentParityReadRoute(
 }
 
 const annexAgentParity = createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
+const annexProjectParity = createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh());
+
+const handleProjectRepoKeysRoute = agentParityReadRoute(
+  (_ctx, _match, authorized) => annexProjectParity.readRepoKeys(authorized),
+  'project_repo_keys_failed',
+);
+const handleProjectCheckGitRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexProjectParity.checkGit(match[1], authorized),
+  'project_check_git_failed',
+);
+const handleProjectGitInitRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexProjectParity.gitInit(match[1], body, authorized),
+  'project_git_init_failed',
+);
+const handleProjectReorderRoute = agentParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexProjectParity.reorderProjects(body, authorized),
+  'project_reorder_failed',
+);
+const handleProjectClubhouseFilesRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexProjectParity.listClubhouseFiles(match[1], authorized),
+  'project_clubhouse_files_failed',
+);
+const handleProjectStateApplyRoute = agentParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexProjectParity.applyProjectState(body, authorized),
+  'project_state_apply_failed',
+);
 
 const handleAgentHelpersRoute = agentParityReadRoute(
   (ctx, match, authorized) => annexAgentParity.readHelpers(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
@@ -8783,6 +8810,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentSetGrantRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants\/reset$/, handler: handleAgentResetGrantsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup\/restore$/, handler: handleProjectAgentBackupRestoreRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/repo-keys$/, handler: handleProjectRepoKeysRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/check-git$/, handler: handleProjectCheckGitRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/git-init$/, handler: handleProjectGitInitRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/reorder$/, handler: handleProjectReorderRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/clubhouse-files$/, handler: handleProjectClubhouseFilesRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/state$/, handler: handleProjectStateApplyRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsGetRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/namespaces$/, handler: handleAppLoggingNamespacesRoute },
