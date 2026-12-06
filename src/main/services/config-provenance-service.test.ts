@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as path from 'path';
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/test-app' },
@@ -9,6 +10,8 @@ vi.mock('fs/promises', () => ({
   readFile: vi.fn(() => Promise.reject(new Error('ENOENT'))),
   writeFile: vi.fn(() => Promise.resolve(undefined)),
   mkdir: vi.fn(() => Promise.resolve(undefined)),
+  lstat: vi.fn(() => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))),
+  realpath: vi.fn(async (p: unknown) => path.resolve(String(p))),
   readdir: vi.fn(() => Promise.resolve([])),
   rm: vi.fn(() => Promise.resolve(undefined)),
   access: vi.fn(() => Promise.reject(new Error('ENOENT'))),
@@ -64,6 +67,47 @@ import { withPluginParts } from '../../shared/plugin-agent-defaults';
 
 const PROJECT_PATH = '/project';
 
+function makeEnoent(p = ''): NodeJS.ErrnoException {
+  return Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+}
+
+function mockSafeFsTree(dirs: string[], files: string[] = []): void {
+  const dirSet = new Set(dirs.map((d) => path.resolve(d)));
+  const fileSet = new Set(files.map((f) => path.resolve(f)));
+  const inodes = new Map<string, bigint>();
+  let nextIno = 100n;
+  const inoFor = (p: string): bigint => {
+    const existing = inodes.get(p);
+    if (existing !== undefined) return existing;
+    const assigned = nextIno++;
+    inodes.set(p, assigned);
+    return assigned;
+  };
+  vi.mocked(fsp.lstat).mockImplementation(async (p: Parameters<typeof fsp.lstat>[0]) => {
+    const resolved = path.resolve(String(p));
+    if (fileSet.has(resolved)) {
+      return {
+        dev: 1n,
+        ino: inoFor(resolved),
+        isDirectory: () => false,
+        isFile: () => true,
+        isSymbolicLink: () => false,
+      } as never;
+    }
+    if (dirSet.has(resolved)) {
+      return {
+        dev: 1n,
+        ino: inoFor(resolved),
+        isDirectory: () => true,
+        isFile: () => false,
+        isSymbolicLink: () => false,
+      } as never;
+    }
+    throw makeEnoent(resolved);
+  });
+  vi.mocked(fsp.realpath).mockImplementation(async (p: Parameters<typeof fsp.realpath>[0]) => path.resolve(String(p)));
+}
+
 function mockSettingsFile(agentDefaults: Record<string, unknown> = {}): void {
   vi.mocked(fsp.readFile).mockImplementation(async (p: unknown) => {
     const filePath = String(p);
@@ -74,7 +118,7 @@ function mockSettingsFile(agentDefaults: Record<string, unknown> = {}): void {
         agentDefaults,
       });
     }
-    throw new Error('ENOENT');
+    throw makeEnoent(filePath);
   });
 }
 
@@ -83,7 +127,9 @@ describe('config-provenance-service', () => {
     vi.clearAllMocks();
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-    vi.mocked(fsp.readFile).mockRejectedValue(new Error('ENOENT'));
+    vi.mocked(fsp.readFile).mockRejectedValue(makeEnoent());
+    vi.mocked(fsp.lstat).mockRejectedValue(makeEnoent());
+    vi.mocked(fsp.realpath).mockImplementation(async (p: Parameters<typeof fsp.realpath>[0]) => path.resolve(String(p)));
     vi.mocked(fsp.readdir).mockResolvedValue([]);
     vi.mocked(fsp.rm).mockResolvedValue(undefined);
   });
@@ -176,16 +222,27 @@ describe('config-provenance-service', () => {
 
     it('tags skills with correct provenance', async () => {
       mockSettingsFile({});
+      mockSafeFsTree(
+        [
+          PROJECT_PATH,
+          path.join(PROJECT_PATH, '.clubhouse'),
+          path.join(PROJECT_PATH, '.clubhouse', 'skills'),
+          path.join(PROJECT_PATH, '.clubhouse', 'skills', 'mission'),
+          path.join(PROJECT_PATH, '.clubhouse', 'skills', 'plugin-hub-tools'),
+          path.join(PROJECT_PATH, '.clubhouse', 'skills', 'my-custom-skill'),
+        ],
+        [path.join(PROJECT_PATH, '.clubhouse', 'settings.json')],
+      );
 
       // Mock source skills listing (normalize path separators for Windows)
       vi.mocked(fsp.readdir).mockImplementation(async (p: unknown) => {
         const dirPath = String(p).replace(/\\/g, '/');
         if (dirPath.includes('/skills')) {
           return [
-            { name: 'mission', isDirectory: () => true },
-            { name: 'plugin-hub-tools', isDirectory: () => true },
-            { name: 'my-custom-skill', isDirectory: () => true },
-          ] as any;
+            { name: 'mission', isDirectory: () => true, isSymbolicLink: () => false },
+            { name: 'plugin-hub-tools', isDirectory: () => true, isSymbolicLink: () => false },
+            { name: 'my-custom-skill', isDirectory: () => true, isSymbolicLink: () => false },
+          ] as never;
         }
         return [];
       });
@@ -289,12 +346,24 @@ describe('config-provenance-service', () => {
 
     it('removes a skill', async () => {
       mockSettingsFile({});
+      mockSafeFsTree(
+        [
+          PROJECT_PATH,
+          path.join(PROJECT_PATH, '.clubhouse'),
+          path.join(PROJECT_PATH, '.clubhouse', 'skills'),
+          path.join(PROJECT_PATH, '.clubhouse', 'skills', 'plugin-test-tool'),
+        ],
+        [path.join(PROJECT_PATH, '.clubhouse', 'settings.json')],
+      );
 
       const result = await removePluginInjectionItem(PROJECT_PATH, 'skill:plugin-test-tool');
 
       // The delete happens via fsp.rm
       expect(result).toBe(true);
-      expect(fsp.rm).toHaveBeenCalled();
+      expect(fsp.rm).toHaveBeenCalledWith(
+        path.resolve(PROJECT_PATH, '.clubhouse', 'skills', 'plugin-test-tool'),
+        { recursive: true, force: true },
+      );
     });
 
     it('removes an MCP server', async () => {
