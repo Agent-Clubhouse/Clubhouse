@@ -254,6 +254,69 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
       },
       received: ['local-only-id'],
     })),
+    connectFeedback: vi.fn(async (_invitation, assertAuthorized) => {
+      assertAuthorized?.();
+      return {
+        connected: true,
+        status: {
+          started: true,
+          state: 'connected' as const,
+          connected: true,
+          enrolled: true,
+          canCapture: true,
+          notice: null,
+          expiresAt: '2027-01-05T00:00:00.000Z',
+          storage: { available: true as const },
+          outbox: {
+            state: 'idle',
+            pending: 0,
+            blocked: 0,
+            heldForEnrollment: 0,
+            heldBytes: 0,
+            heldUnreadable: 0,
+            heldUnreadableBytes: 0,
+            releaseToken: null,
+            clearToken: null,
+            bytes: 0,
+            maxItems: 10,
+            maxBytes: 32 * 1024 * 1024,
+          },
+          received: ['local-only-id'],
+        },
+      };
+    }),
+    disconnectFeedback: vi.fn(async (assertAuthorized) => {
+      assertAuthorized?.();
+      return {
+        forgotten: true,
+        revoked: true,
+        status: {
+          started: true,
+          state: 'disconnected' as const,
+          connected: false,
+          enrolled: false,
+          canCapture: false,
+          notice: null,
+          expiresAt: null,
+          storage: { available: true as const },
+          outbox: {
+            state: 'idle',
+            pending: 0,
+            blocked: 0,
+            heldForEnrollment: 0,
+            heldBytes: 0,
+            heldUnreadable: 0,
+            heldUnreadableBytes: 0,
+            releaseToken: null,
+            clearToken: null,
+            bytes: 0,
+            maxItems: 10,
+            maxBytes: 32 * 1024 * 1024,
+          },
+          received: ['local-only-id'],
+        },
+      };
+    }),
     releaseHeldFeedback: vi.fn(async (_token, assertAuthorized) => {
       assertAuthorized?.();
       return {
@@ -1141,6 +1204,131 @@ describe('annex-app-parity host handlers', () => {
     });
     authed = true;
     expect(await postHost.clearHeldFeedback({ clearToken: 'c'.repeat(64) }, () => authed)).toEqual({
+      status: 409,
+      body: { error: 'feedback_committed_connection_changed', committed: true },
+      committed: true,
+    });
+  });
+
+  it('handles feedback connect and disconnect with strict validation, secret/report-id redaction, commit-time auth checks, and 403/409 semantics', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+    const placeholderInvite = 'A'.repeat(43);
+
+    // Strict body keys and validation
+    expect((await host.connectFeedback({ invitation: '' }, () => true)).status).toBe(400);
+    expect((await host.connectFeedback({ invitation: '   ' }, () => true)).status).toBe(400);
+    expect((await host.connectFeedback({ invitation: 'x'.repeat(257) }, () => true)).status).toBe(400);
+    expect((await host.connectFeedback({ invitation: 'inv\nnewline' }, () => true)).status).toBe(400);
+    expect((await host.connectFeedback({ invitation: placeholderInvite, extra: 1 }, () => true)).status).toBe(400);
+    expect((await host.disconnectFeedback({ extra: 1 }, () => true)).status).toBe(400);
+    expect((await host.disconnectFeedback('invalid', () => true)).status).toBe(400);
+
+    // Stopped service refuses mutations with 409 feedback_stopped
+    const stoppedHost = createAnnexAppParityHost(makeDeps({ isFeedbackEnabled: () => false }));
+    expect(await stoppedHost.connectFeedback({ invitation: placeholderInvite }, () => true)).toMatchObject({ status: 409, body: { error: 'feedback_stopped' } });
+    expect(await stoppedHost.disconnectFeedback({}, () => true)).toMatchObject({ status: 409, body: { error: 'feedback_stopped' } });
+
+    // Happy path connect sets committed: true, returns presence/status only, never echoes invitation or report ids
+    const connectOk = await host.connectFeedback({ invitation: placeholderInvite }, () => true);
+    expect(connectOk.status).toBe(200);
+    expect(connectOk.committed).toBe(true);
+    expect(JSON.stringify(connectOk.body)).not.toContain(placeholderInvite);
+    expect((connectOk.body as { connected: boolean; status: FeedbackStatus }).connected).toBe(true);
+    expect((connectOk.body as { status: FeedbackStatus }).status.received).toEqual([]);
+
+    // Happy path disconnect sets committed: true and strips received ids
+    const disconnectOk = await host.disconnectFeedback({}, () => true);
+    expect(disconnectOk.status).toBe(200);
+    expect(disconnectOk.committed).toBe(true);
+    expect(disconnectOk.body).toMatchObject({ forgotten: true, revoked: true, status: { connected: false, received: [] } });
+
+    // Error path scrubs any accidentally echoed invitation and host path
+    const throwingHost = createAnnexAppParityHost(makeDeps({
+      connectFeedback: vi.fn(async () => {
+        throw new Error(`Rejected ${placeholderInvite} at /Users/placeholder/keychain`);
+      }),
+    }));
+    const errRes = await throwingHost.connectFeedback({ invitation: placeholderInvite }, () => true);
+    expect(errRes.status).toBe(409);
+    expect(JSON.stringify(errRes.body)).not.toContain(placeholderInvite);
+    expect(JSON.stringify(errRes.body)).not.toContain('/Users/placeholder');
+
+    // No-op disconnect (forgotten: false) does not mark committed
+    const noopHost = createAnnexAppParityHost(makeDeps({
+      connectFeedback: vi.fn(async () => ({ connected: false, status: deps.getStoppedFeedbackStatus() })),
+      disconnectFeedback: vi.fn(async () => ({ forgotten: false, revoked: false, status: deps.getStoppedFeedbackStatus() })),
+    }));
+    expect((await noopHost.connectFeedback({ invitation: 'not-valid' }, () => true)).committed).toBeUndefined();
+    expect((await noopHost.disconnectFeedback({}, () => true)).committed).toBeUndefined();
+
+    // Revocation before write -> 403
+    expect((await host.connectFeedback({ invitation: placeholderInvite }, () => false)).status).toBe(403);
+    expect((await host.disconnectFeedback({}, () => false)).status).toBe(403);
+
+    // Mid-await revocation right before commit (via assertAuthorized) -> 403, nothing committed
+    let authed = true;
+    const midHost = createAnnexAppParityHost(makeDeps({
+      connectFeedback: vi.fn(async (_inv, assertAuthorized) => {
+        authed = false;
+        assertAuthorized?.();
+        throw new Error('should not reach commit');
+      }),
+      disconnectFeedback: vi.fn(async (assertAuthorized) => {
+        authed = false;
+        assertAuthorized?.();
+        throw new Error('should not reach commit');
+      }),
+    }));
+    authed = true;
+    expect(await midHost.connectFeedback({ invitation: placeholderInvite }, () => authed)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    authed = true;
+    expect(await midHost.disconnectFeedback({}, () => authed)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+
+    // Pre-commit throw when auth drops returns 403 unless error proves commit
+    const preCommitThrowHost = createAnnexAppParityHost(makeDeps({
+      connectFeedback: vi.fn(async () => {
+        authed = false;
+        throw new Error('start failed before commit');
+      }),
+      disconnectFeedback: vi.fn(async () => {
+        authed = false;
+        throw Object.assign(new Error('partial commit'), { committed: true });
+      }),
+    }));
+    authed = true;
+    expect(await preCommitThrowHost.connectFeedback({ invitation: placeholderInvite }, () => authed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    authed = true;
+    expect(await preCommitThrowHost.disconnectFeedback({}, () => authed)).toEqual({
+      status: 409,
+      body: { error: 'feedback_committed_connection_changed', committed: true },
+      committed: true,
+    });
+
+    // Post-commit revocation -> 409 committed (never 403)
+    const postHost = createAnnexAppParityHost(makeDeps({
+      connectFeedback: vi.fn(async (_inv, assertAuthorized) => {
+        assertAuthorized?.();
+        authed = false;
+        return { connected: true, status: await deps.getFeedbackStatus() };
+      }),
+      disconnectFeedback: vi.fn(async (assertAuthorized) => {
+        assertAuthorized?.();
+        authed = false;
+        return { forgotten: true, revoked: true, status: deps.getStoppedFeedbackStatus() };
+      }),
+    }));
+    authed = true;
+    expect(await postHost.connectFeedback({ invitation: placeholderInvite }, () => authed)).toEqual({
+      status: 409,
+      body: { error: 'feedback_committed_connection_changed', committed: true },
+      committed: true,
+    });
+    authed = true;
+    expect(await postHost.disconnectFeedback({}, () => authed)).toEqual({
       status: 409,
       body: { error: 'feedback_committed_connection_changed', committed: true },
       committed: true,

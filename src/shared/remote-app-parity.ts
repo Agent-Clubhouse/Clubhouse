@@ -14,6 +14,8 @@ import type {
 import type { AccessLevel } from './agent-access';
 import type { AppUpdateFailureCategory } from './app-update';
 import type {
+  FeedbackConnectResult,
+  FeedbackDisconnectResult,
   FeedbackHeldClearResult,
   FeedbackHeldReleaseResult,
   FeedbackStatus,
@@ -34,6 +36,8 @@ export const APP_USAGE_SUMMARY_PATH = '/api/v1/app/usage-summary';
 export const APP_SOUND_PACKS_PATH = '/api/v1/app/sound-packs';
 export const APP_UPDATE_STATUS_PATH = '/api/v1/app/update-status';
 export const APP_FEEDBACK_STATUS_PATH = '/api/v1/app/feedback/status';
+export const APP_FEEDBACK_CONNECT_PATH = '/api/v1/app/feedback/connect';
+export const APP_FEEDBACK_DISCONNECT_PATH = '/api/v1/app/feedback/disconnect';
 export const APP_FEEDBACK_HELD_RELEASE_PATH = '/api/v1/app/feedback/held/release';
 export const APP_FEEDBACK_HELD_CLEAR_PATH = '/api/v1/app/feedback/held/clear';
 
@@ -61,6 +65,8 @@ export const MAX_SOUND_PACKS_RESPONSE_BYTES = 128 * 1024;
 export const MAX_AVAILABLE_THEMES_RESPONSE = 256;
 export const MAX_AVAILABLE_THEMES_RESPONSE_BYTES = 64 * 1024;
 export const MAX_FEEDBACK_HELD_TOKEN_LENGTH = 128;
+export const MAX_FEEDBACK_INVITATION_LENGTH = 256;
+export const MAX_FEEDBACK_INVITATION_BYTES = 1024;
 export const MAX_FEEDBACK_STORAGE_REASON_LENGTH = 128;
 export const VALID_LOG_RETENTIONS: readonly LogRetention[] = ['low', 'medium', 'high', 'unlimited'];
 export const VALID_LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
@@ -112,6 +118,16 @@ export function isValidFeedbackHeldToken(value: unknown): value is string {
   return typeof value === 'string'
     && value.length >= 1
     && value.length <= MAX_FEEDBACK_HELD_TOKEN_LENGTH
+    && !hasControlChar(value);
+}
+
+const utf8Encoder = new TextEncoder();
+
+export function isValidFeedbackInvitation(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.trim().length >= 1
+    && value.length <= MAX_FEEDBACK_INVITATION_LENGTH
+    && utf8Encoder.encode(value).byteLength <= MAX_FEEDBACK_INVITATION_BYTES
     && !hasControlChar(value);
 }
 
@@ -269,6 +285,10 @@ export interface RemoteDeleteSoundPackResponse {
   packId: string;
 }
 
+export interface RemoteFeedbackConnectRequest {
+  invitation: string;
+}
+
 export interface RemoteFeedbackReleaseHeldRequest {
   releaseToken: string;
 }
@@ -278,5 +298,7 @@ export interface RemoteFeedbackClearHeldRequest {
 }
 
 export type RemoteFeedbackStatusResponse = FeedbackStatus;
+export type RemoteFeedbackConnectResponse = FeedbackConnectResult;
+export type RemoteFeedbackDisconnectResponse = FeedbackDisconnectResult;
 export type RemoteFeedbackReleaseHeldResponse = FeedbackHeldReleaseResult;
 export type RemoteFeedbackClearHeldResponse = FeedbackHeldClearResult;

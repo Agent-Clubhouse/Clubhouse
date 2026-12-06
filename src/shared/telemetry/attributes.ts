@@ -1236,6 +1236,8 @@ export const ATTR = {
     'DELETE /api/v1/app/sound-packs/:id',
     'GET /api/v1/app/update-status',
     'GET /api/v1/app/feedback/status',
+    'POST /api/v1/app/feedback/connect',
+    'POST /api/v1/app/feedback/disconnect',
     'POST /api/v1/app/feedback/held/release',
     'POST /api/v1/app/feedback/held/clear',
     'GET /api/v1/app/telemetry/status',

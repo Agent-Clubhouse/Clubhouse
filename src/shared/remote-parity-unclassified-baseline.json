@@ -3,8 +3,6 @@
   "unclassified": [
     "agent:get-summary-instruction",
     "chat:stage-attachment",
-    "feedback:connect",
-    "feedback:disconnect",
     "group-project:add-member",
     "group-project:confirm-unlinked-members",
     "group-project:create-hosts",
