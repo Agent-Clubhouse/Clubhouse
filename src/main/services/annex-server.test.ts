@@ -16209,6 +16209,135 @@ describe('annex-server', () => {
         expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
       }
     });
+
+    it('serves #4674 feedback parity routes with mTLS, controlsThisMachine, body size cap, stripped received ids, and 409 on post-commit revocation', async () => {
+      const framebriar = await import('./framebriar');
+      const hostStatus = {
+        started: true,
+        state: 'connected' as const,
+        connected: true,
+        enrolled: true,
+        canCapture: true,
+        notice: null,
+        expiresAt: '2027-01-05T00:00:00.000Z',
+        storage: { available: true as const },
+        outbox: {
+          state: 'idle',
+          pending: 1,
+          blocked: 0,
+          heldForEnrollment: 1,
+          heldBytes: 1024,
+          heldUnreadable: 0,
+          heldUnreadableBytes: 0,
+          releaseToken: 'r'.repeat(64),
+          clearToken: 'c'.repeat(64),
+          bytes: 1024,
+          maxItems: 10,
+          maxBytes: 32 * 1024 * 1024,
+        },
+        received: ['local-only-id'],
+      };
+      const expectedRemoteStatus = { ...hostStatus, received: [] };
+      const fakeFeedbackService = {
+        currentStatus: vi.fn(async () => hostStatus),
+        releaseHeldReports: vi.fn(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { released: 1, remaining: 0, failed: 0, status: hostStatus };
+        }),
+        clearHeldReports: vi.fn(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { cleared: 1, remaining: 0, failed: 0, status: hostStatus };
+        }),
+      };
+      const enabledSpy = vi.spyOn(framebriar, 'isFeedbackEnabled').mockReturnValue(true);
+      const svcSpy = vi.spyOn(framebriar, 'getFeedbackService').mockReturnValue(fakeFeedbackService as never);
+      try {
+        const { port } = await startAndPair();
+
+        // Credential-bearing connect and disconnect routes are excluded (404)
+        expect((await request(port, 'POST', '/api/v1/app/feedback/connect', { invitation: 'A'.repeat(43) })).status).toBe(404);
+        expect((await request(port, 'POST', '/api/v1/app/feedback/disconnect', {})).status).toBe(404);
+
+        // Paired controller succeeds on status, release, and clear; received report ids are never returned
+        const statusRes = await request(port, 'GET', '/api/v1/app/feedback/status');
+        expect(statusRes.status).toBe(200);
+        expect(JSON.parse(statusRes.body)).toEqual(expectedRemoteStatus);
+
+        const releaseRes = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(releaseRes.status).toBe(200);
+        expect(JSON.parse(releaseRes.body)).toMatchObject({ released: 1, status: { received: [] } });
+
+        const clearRes = await request(port, 'POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) });
+        expect(clearRes.status).toBe(200);
+        expect(JSON.parse(clearRes.body)).toMatchObject({ cleared: 1, status: { received: [] } });
+
+        // Strict body key & oversized body caps
+        expect((await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64), extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'x'.repeat(200 * 1024) })).status).toBe(413);
+
+        // Post-commit revocation returns 409 committed (never 403), both inside handler and at post-run recheck
+        fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { released: 1, remaining: 0, failed: 0, status: hostStatus };
+        });
+        const postRevokeRelease = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(postRevokeRelease.status).toBe(409);
+        expect(JSON.parse(postRevokeRelease.body)).toMatchObject({ committed: true });
+
+        // Revoke right after release handler's own auth check so it returns 200 with committed: true and appParityWriteRoute post-run recheck returns 409
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          const revokingStatus = {
+            ...hostStatus,
+            get storage() {
+              vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+              return { available: true as const };
+            },
+          };
+          return { released: 1, remaining: 0, failed: 0, status: revokingStatus };
+        });
+        const postRunRevokeRelease = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(postRunRevokeRelease.status).toBe(409);
+        expect(JSON.parse(postRunRevokeRelease.body)).toEqual({ error: 'authorization_revoked_after_commit', committed: true });
+
+        // Restore pairing and test post-commit revocation on clear
+        vi.mocked(annexPeers.getPeer).mockReset();
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        fakeFeedbackService.clearHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { cleared: 1, remaining: 0, failed: 0, status: hostStatus };
+        });
+        const postRevokeClear = await request(port, 'POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) });
+        expect(postRevokeClear.status).toBe(409);
+        expect(JSON.parse(postRevokeClear.body)).toMatchObject({ committed: true });
+
+        // Unpaired callers refused with 401 on all 3 routes
+        const feedbackRoutes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/app/feedback/status', undefined],
+          ['POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) }],
+          ['POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) }],
+        ];
+        for (const [method, route, body] of feedbackRoutes) {
+          asUnpaired();
+          const res = await request(port, method, route, body);
+          expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite-only peers refused with 403 on BOTH read and write feedback routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of feedbackRoutes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `satellite ${method} ${route}`).toBe(403);
+          expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+        }
+      } finally {
+        enabledSpy.mockRestore();
+        svcSpy.mockRestore();
+      }
+    });
   });
 
   describe('remote managed-library read parity routes (#4662)', () => {

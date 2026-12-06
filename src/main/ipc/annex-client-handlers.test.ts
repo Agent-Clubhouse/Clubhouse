@@ -61,6 +61,9 @@ vi.mock('../services/annex-client', () => ({
   requestSaveAppOrchestrationSettings: vi.fn(async () => ({ settings: { globalHelperCap: 6 }, revision: 'b'.repeat(64) })),
   requestSaveAppSessionSettings: vi.fn(async () => ({ promptForName: true, projectOverridesById: {}, revision: 'b'.repeat(64) })),
   requestDeleteAppSoundPack: vi.fn(async () => ({ deleted: true, packId: 'retro' })),
+  requestAppFeedbackStatus: vi.fn(async () => ({ started: true, state: 'disconnected', connected: false, enrolled: false, canCapture: false, notice: null, expiresAt: null, storage: { available: true }, outbox: { state: 'idle', pending: 0, blocked: 0, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, bytes: 0, maxItems: 10, maxBytes: 32 * 1024 * 1024 }, received: [] })),
+  requestReleaseHeldAppFeedback: vi.fn(async () => ({ released: 1, remaining: 0, failed: 0, status: { started: true } })),
+  requestClearHeldAppFeedback: vi.fn(async () => ({ cleared: 1, remaining: 0, failed: 0, status: { started: true } })),
   requestAnnexSettings: vi.fn(async () => ({ enableServer: true, enableClient: true, deviceName: 'Mac', alias: 'Mac', icon: 'computer', color: 'indigo', autoReconnect: true })),
   requestAnnexNetworkMembers: vi.fn(async () => ({ members: [], truncated: false })),
   requestRenameAnnexDevice: vi.fn(async () => true),
@@ -1520,6 +1523,8 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_EXPERIMENTAL_SETTINGS)!(event, 'host');
     expect(annexClient.requestAppExperimentalSettings).toHaveBeenCalledWith('host');
 
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY)!(event, 'host', 1);
+    expect(annexClient.requestAppUsageSummary).toHaveBeenCalledWith('host', 1);
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY)!(event, 'host', 7, { refreshQuota: true });
     expect(annexClient.requestAppUsageSummary).toHaveBeenCalledWith('host', 7, { refreshQuota: true });
     expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY)!(event, 'host', 3)).toThrow('days must be 1 or 7');
@@ -1568,6 +1573,20 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK)!(event, 'host', 'retro');
     expect(annexClient.requestDeleteAppSoundPack).toHaveBeenCalledWith('host', 'retro');
     await expect(handlers.get(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK)!(badEvent, 'host', 'retro')).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS)!(event, 'host');
+    expect(annexClient.requestAppFeedbackStatus).toHaveBeenCalledWith('host');
+
+    const tok = 'r'.repeat(64);
+    await handlers.get(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK)!(event, 'host', tok);
+    expect(annexClient.requestReleaseHeldAppFeedback).toHaveBeenCalledWith('host', tok);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK)!(badEvent, 'host', tok)).rejects.toThrow('app_parity_human_window_required');
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK)!(event, 'host', 'x'.repeat(129))).toThrow();
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK)!(event, 'host', tok);
+    expect(annexClient.requestClearHeldAppFeedback).toHaveBeenCalledWith('host', tok);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK)!(badEvent, 'host', tok)).rejects.toThrow('app_parity_human_window_required');
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK)!(event, 'host', 'x'.repeat(129))).toThrow();
   });
 
   it('registers and forwards the #4676 Annex settings and network-member parity IPC handlers with human-window gate on rename', async () => {

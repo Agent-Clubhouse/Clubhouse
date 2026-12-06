@@ -685,7 +685,9 @@ export function registerAnnexClientHandlers(): void {
     })],
     (_event, satelliteId, days, options) => {
       if (days !== 1 && days !== 7) throw new Error('days must be 1 or 7');
-      return annexClient.requestAppUsageSummary(satelliteId, days, options);
+      return options !== undefined
+        ? annexClient.requestAppUsageSummary(satelliteId, days, options)
+        : annexClient.requestAppUsageSummary(satelliteId, days);
     },
   ));
 
@@ -765,6 +767,27 @@ export function registerAnnexClientHandlers(): void {
     async (event, satelliteId, packId) => {
       assertParityHumanWindow(event, 'app_parity_human_window_required');
       return annexClient.requestDeleteAppSoundPack(satelliteId, packId);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, withValidatedArgs(
+    [stringArg()],
+    (_event, satelliteId) => annexClient.requestAppFeedbackStatus(satelliteId),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 128 })],
+    async (event, satelliteId, releaseToken) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestReleaseHeldAppFeedback(satelliteId, releaseToken);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 128 })],
+    async (event, satelliteId, clearToken) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestClearHeldAppFeedback(satelliteId, clearToken);
     },
   ));
 
