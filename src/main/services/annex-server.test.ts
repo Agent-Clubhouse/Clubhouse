@@ -18902,6 +18902,8 @@ describe('annex-server chat status push', () => {
   }
 
   beforeEach(() => {
+    // Activity is monotonic; a previous NOW event must not mask this test's earlier event.
+    annexServer._testing.agentLastActivity.delete('chat_a');
     vi.spyOn(Date, 'now').mockReturnValue(NOW);
     detailedStatusCache.clear();
     lastChatStatusPush.clear();
@@ -18915,6 +18917,7 @@ describe('annex-server chat status push', () => {
   });
 
   afterEach(() => {
+    annexServer._testing.agentLastActivity.delete('chat_a');
     vi.mocked(Date.now).mockRestore();
     detailedStatusCache.clear();
     lastChatStatusPush.clear();
