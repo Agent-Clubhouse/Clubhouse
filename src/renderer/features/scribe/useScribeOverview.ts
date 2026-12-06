@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ScribeOverview } from '../../../shared/scribe-ui';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 
@@ -29,7 +29,12 @@ export function useScribeSettingsFocus(onFocus: () => void): void {
   }, [onFocus]);
 }
 
-/** Loads Scribe overview from main and stays in sync on `scribe:changed` broadcasts. */
+/**
+ * Loads Scribe overview from main and stays in sync on `scribe:changed` broadcasts.
+ *
+ * Uses `attemptRef` sequencing and an unmount guard so an older in-flight read
+ * can never overwrite a newer read/mutation or update state after unmount.
+ */
 export function useScribeOverview(): {
   overview: ScribeOverview | null;
   loading: boolean;
@@ -37,48 +42,55 @@ export function useScribeOverview(): {
   reload: () => Promise<void>;
   setOverview: (next: ScribeOverview) => void;
 } {
-  const [overview, setOverview] = useState<ScribeOverview | null>(null);
+  const [overview, setOverviewState] = useState<ScribeOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const attemptRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const setOverview = useCallback((next: ScribeOverview) => {
+    attemptRef.current += 1;
+    if (!mountedRef.current) return;
+    setOverviewState(next);
+    setError(null);
+    setLoading(false);
+  }, []);
+
   const reload = useCallback(async () => {
+    const attempt = ++attemptRef.current;
     try {
       const next = await window.clubhouse.scribe.getOverview();
-      setOverview(next);
+      if (!mountedRef.current || attempt !== attemptRef.current) return;
+      setOverviewState(next);
       setError(null);
     } catch (err) {
       // telemetry-exempt: background Scribe overview read; surfaced inline with a Retry control
+      if (!mountedRef.current || attempt !== attemptRef.current) return;
       setError(ipcErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && attempt === attemptRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const next = await window.clubhouse.scribe.getOverview();
-        if (alive) {
-          setOverview(next);
-          setError(null);
-        }
-      } catch (err) {
-        // telemetry-exempt: background Scribe overview read on mount/broadcast; surfaced inline with Retry
-        if (alive) setError(ipcErrorMessage(err));
-      } finally {
-        if (alive) setLoading(false);
-      }
-    };
-    void load();
+    void reload();
     const unsub = window.clubhouse.scribe.onChanged(() => {
-      void load();
+      void reload();
     });
     return () => {
-      alive = false;
       unsub();
     };
-  }, []);
+  }, [reload]);
 
   return { overview, loading, error, reload, setOverview };
 }

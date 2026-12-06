@@ -217,11 +217,12 @@ describe('scribe-handlers IPC (#4756)', () => {
     expect(overview.exampleBriefsError).toContain('unreadable');
   });
 
-  it('updates settings while preserving saved legacy keys on disk', async () => {
+  it('updates settings while preserving saved legacy keys and invalid perScribeSoftRawBytes on disk', async () => {
     const settingsPath = path.join(userDataDir, 'scribe-settings.json');
     fs.writeFileSync(settingsPath, JSON.stringify({
       rawMaxBytes: 50 * 1024 * 1024,
       episodesMaxBytes: 20 * 1024 * 1024,
+      perScribeSoftRawBytes: 512,
       legacyExperimentalFlag: 'keep-me',
     }));
     resetAllSettingsStoresForTests();
@@ -235,6 +236,8 @@ describe('scribe-handlers IPC (#4756)', () => {
     expect(updated.enabled).toBe(false);
     expect(updated.rawMaxBytes).toBe(120 * 1024 * 1024);
     expect(updated.episodesMaxBytes).toBe(20 * 1024 * 1024);
+    // Invalid saved perScribeSoftRawBytes is ignored on read...
+    expect(updated.perScribeSoftRawBytes).toBeUndefined();
     expect(updated.defaultInactivityAlert).toEqual({
       enabled: true,
       kind: 'no_progress',
@@ -242,6 +245,10 @@ describe('scribe-handlers IPC (#4756)', () => {
       notifyOnHostOffline: true,
     });
     expect(getScribeSettings().legacyExperimentalFlag).toBe('keep-me');
+    // ...but preserved verbatim on disk across saves rather than deleted.
+    const onDisk = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+    expect(onDisk.perScribeSoftRawBytes).toBe(512);
+    expect(onDisk.legacyExperimentalFlag).toBe('keep-me');
     expect(broadcastMock).toHaveBeenCalledWith(IPC.SCRIBE.CHANGED);
   });
 
@@ -315,14 +322,47 @@ describe('scribe-handlers IPC (#4756)', () => {
     expect(firstClear.deletedOpenFindings).toBe(0);
     expect(await store.getFinding(emitted.finding.id)).not.toBeNull();
 
-    // Explicit confirm deletes open findings
+    // Refused when confirmDeleteOpenFindings is true without clearing raw or episodes
+    await expect(
+      invoke(IPC.SCRIBE.CLEAR_STORAGE, {
+        raw: false,
+        episodes: false,
+        confirmDeleteOpenFindings: true,
+      }),
+    ).rejects.toThrow(/without also clearing raw or episodes/);
+    expect(await store.getFinding(emitted.finding.id)).not.toBeNull();
+
+    // Explicit confirm alongside raw/episodes clear deletes open findings across all scribes
     const secondClear = await invoke(IPC.SCRIBE.CLEAR_STORAGE, {
-      raw: false,
+      raw: true,
       episodes: false,
       confirmDeleteOpenFindings: true,
     }) as ScribeClearStorageResult;
     expect(secondClear.deletedOpenFindings).toBe(1);
     expect(await store.getFinding(emitted.finding.id)).toBeNull();
+  });
+
+  it('reports uncapped per-scribe openFindingsCount from the store when findings exceed MAX_PAGE_LIMIT', async () => {
+    const store = getScribeStore();
+    await store.registerScribe({ id: 'scribe-many', title: 'Many findings', status: 'active' });
+    for (let i = 1; i <= 105; i++) {
+      await store.emitFinding({
+        scribeId: 'scribe-many',
+        severity: 'info',
+        category: 'friction',
+        confidence: 'hypothesis',
+        sampleSize: 1,
+        title: `Finding ${i}`,
+        summary: `Summary ${i}`,
+        evidenceRefs: [{ agentId: 'a1', eventSeq: i }],
+      });
+    }
+
+    const overview = await invoke(IPC.SCRIBE.GET_OVERVIEW) as ScribeOverview;
+    const card = overview.scribes.find((s) => s.id === 'scribe-many');
+    expect(card).toBeDefined();
+    expect(card!.findings.length).toBeLessThanOrEqual(100);
+    expect(card!.openFindingsCount).toBe(105);
   });
 
   it('closes and dismisses findings and enforces enabled check on start', async () => {

@@ -19,8 +19,8 @@ function summarizeScribeCard(
 ): string {
   if (!enabled) {
     return openFindingsCount > 0
-      ? `off, ${openFindingsCount} open ${openFindingsCount === 1 ? 'finding' : 'findings'}`
-      : 'off';
+      ? `turned off, ${openFindingsCount} open ${openFindingsCount === 1 ? 'finding' : 'findings'}`
+      : 'turned off';
   }
   if (activeCount === 0 && openFindingsCount === 0) return 'none active';
   const activePart = `${activeCount} active`;
@@ -67,7 +67,7 @@ export function DispatcherScribeCard({ open, onToggle }: { open: boolean; onTogg
                 : `${overview.openFindingsCount} open`}
           </CardRow>
           {!overview.settings.enabled && (
-            <CardNote>Scribe is turned off in Settings.</CardNote>
+            <CardNote>Scribe is turned off. New scribes are blocked and active scribes are paused.</CardNote>
           )}
           {overview.settings.enabled && activeScribes.length === 0 && (
             <CardNote>No active scribes. Start one in Settings or ask the Dispatcher to watch an agent or wave.</CardNote>
@@ -78,7 +78,7 @@ export function DispatcherScribeCard({ open, onToggle }: { open: boolean; onTogg
                 <li key={item.id} className="text-xs text-ctp-text flex items-baseline justify-between gap-2">
                   <span className="truncate">{item.title}</span>
                   <span className="flex-shrink-0 text-ctp-overlay1">
-                    {formatScribeStatusLabel(item.uiStatus)}
+                    {overview.settings.enabled ? formatScribeStatusLabel(item.uiStatus) : 'Paused'}
                     {item.openFindingsCount > 0 ? ` · ${item.openFindingsCount} open` : ''}
                   </span>
                 </li>

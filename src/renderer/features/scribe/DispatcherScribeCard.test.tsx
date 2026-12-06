@@ -97,4 +97,59 @@ describe('DispatcherScribeCard (#4756)', () => {
     expect(ui.explorerTab).toBe('settings');
     expect(ui.dispatcherOpen).toBe(false);
   });
+
+  it('shows turned off and marks still-active scribes as Paused when Scribe is disabled', async () => {
+    window.clubhouse.scribe.getOverview = vi.fn(async () => ({
+      settings: {
+        enabled: false,
+        rawMaxBytes: 50 * 1024 * 1024,
+        episodesMaxBytes: 20 * 1024 * 1024,
+        defaultInactivityAlert: { enabled: false, kind: 'no_progress' as const, thresholdMinutes: 30, notifyOnHostOffline: true },
+      },
+      storage: {
+        rawBytes: 0,
+        rawMaxBytes: 50 * 1024 * 1024,
+        rawSegmentCount: 0,
+        episodesBytes: 0,
+        episodesMaxBytes: 20 * 1024 * 1024,
+        episodesSegmentCount: 0,
+        findingsBytes: 0,
+        findingsCount: 1,
+        openFindingsCount: 1,
+        activeScribesCount: 1,
+      },
+      scribes: [
+        {
+          id: 's1',
+          title: 'Overnight Watch',
+          status: 'active' as const,
+          uiStatus: 'idle' as const,
+          brief: 'Watch agents',
+          goals: [],
+          targets: [{ kind: 'all_readable' as const }],
+          targetLabels: ['All readable'],
+          inactivityAlerts: [],
+          inactivityStatus: { rules: [], activeWaits: [], lastActivityAt: null, hostOffline: [] },
+          lastPass: 2,
+          latestEpisode: null,
+          spend: { inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, reasoningTokens: null, turns: 2 },
+          findings: [],
+          openFindingsCount: 1,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ],
+      exampleBriefs: [],
+      exampleBriefsError: null,
+      targetOptions: { agents: [], projects: [], machines: [] },
+      activeScribesCount: 1,
+      openFindingsCount: 1,
+    }));
+
+    render(<DispatcherScribeCard open onToggle={() => {}} />);
+
+    expect(await screen.findByTestId('details-card-scribe-summary')).toHaveTextContent('turned off, 1 open finding');
+    expect(screen.getByTestId('dispatcher-scribe-active-list')).toHaveTextContent('Paused');
+    expect(screen.getByText(/Scribe is turned off/)).toBeInTheDocument();
+  });
 });

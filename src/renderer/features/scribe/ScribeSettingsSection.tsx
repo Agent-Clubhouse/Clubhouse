@@ -449,7 +449,7 @@ export function ScribeSettingsSection() {
           <>
             <SettingsField
               label="Enable Scribe"
-              help="Let the Dispatcher run time-bounded, observe-only scribes across local and paired agents. Scribes never take actions or change files."
+              help="Let the Dispatcher run time-bounded scribes across local and paired agents. Turning this off stops the Dispatcher from starting new scribes and pauses wake checks for existing ones. Scribes are instructed to observe and report only, and Codex runs them read-only."
             >
               <Toggle
                 aria-label="Enable Scribe"

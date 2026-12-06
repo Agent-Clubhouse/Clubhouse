@@ -48,7 +48,7 @@ import {
 } from '../services/scribe/inactivity-alerts';
 import { getScribeExampleBriefStore } from '../services/scribe/scribe-briefs';
 import { getScribeRuntime } from '../services/scribe/scribe-runtime';
-import { getScribeSettings, updateScribeSettings, type ScribeSettings } from '../services/scribe/scribe-settings';
+import { getEffectivePerScribeSoftRawBytes, getScribeSettings, updateScribeSettings, type ScribeSettings } from '../services/scribe/scribe-settings';
 import { getScribeStore, MAX_PAGE_LIMIT } from '../services/scribe/scribe-store';
 import type { ScribeRecord } from '../services/scribe/scribe-types';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
@@ -63,11 +63,12 @@ function notifyChanged(): void {
 }
 
 function toSettingsView(settings: ScribeSettings): ScribeSettingsView {
+  const effectiveSoft = getEffectivePerScribeSoftRawBytes(settings);
   return {
     enabled: settings.enabled,
     rawMaxBytes: settings.rawMaxBytes,
     episodesMaxBytes: settings.episodesMaxBytes,
-    ...(settings.perScribeSoftRawBytes !== undefined ? { perScribeSoftRawBytes: settings.perScribeSoftRawBytes } : {}),
+    ...(effectiveSoft !== undefined ? { perScribeSoftRawBytes: effectiveSoft } : {}),
     defaultInactivityAlert: { ...settings.defaultInactivityAlert },
   };
 }
@@ -302,9 +303,10 @@ async function buildScribeCardItem(
   const store = getScribeStore();
   const runtime = getScribeRuntime();
 
-  const [episodesPage, findingsPage] = await Promise.all([
+  const [episodesPage, findingsPage, openFindingsCount] = await Promise.all([
     store.readEpisodes({ scribeId: record.id, limit: 1, order: 'desc' }),
     store.listFindings({ scribeId: record.id, limit: MAX_PAGE_LIMIT }),
+    store.countOpenFindings(record.id),
   ]);
 
   const latestRaw = episodesPage.items[0];
@@ -340,7 +342,6 @@ async function buildScribeCardItem(
     ...(f.dismissedAt !== undefined ? { dismissedAt: f.dismissedAt } : {}),
   }));
 
-  const openFindingsCount = findings.filter((f) => f.status === 'open').length;
   const scribeWaits = allWaits.filter((w) => w.scribeId === record.id);
   const lastActivityCandidates: number[] = [];
   if (record.lastPassAt !== undefined) lastActivityCandidates.push(record.lastPassAt);
@@ -506,8 +507,13 @@ export function registerScribeHandlers(): void {
     async (_event, input): Promise<ScribeClearStorageResult> => {
       const raw = input.raw === true;
       const episodes = input.episodes === true;
+      // Note: `confirmDeleteOpenFindings` deletes open findings across ALL scribes.
+      // Main refuses it unless `raw` or `episodes` is also being cleared.
       const confirmDeleteOpenFindings = input.confirmDeleteOpenFindings === true;
-      if (!raw && !episodes && !confirmDeleteOpenFindings) {
+      if (confirmDeleteOpenFindings && !raw && !episodes) {
+        throw new Error('Cannot delete open findings without also clearing raw or episodes storage.');
+      }
+      if (!raw && !episodes) {
         return { deletedRawSegments: 0, deletedEpisodeSegments: 0, deletedOpenFindings: 0 };
       }
       const result = await getScribeStore().clearStorage({

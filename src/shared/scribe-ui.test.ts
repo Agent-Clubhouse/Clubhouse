@@ -46,6 +46,27 @@ describe('scribe-ui formatters', () => {
     expect(partial.cachedInput).toBe('unknown');
     expect(partial.turns).toBe('1 turn');
     expect(partial.summary).toBe('1 turn · 0 in, 350 out');
+
+    const missingTurns = formatScribeSpend({
+      inputTokens: null,
+      cachedInputTokens: null,
+      cacheWriteTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      turns: undefined,
+    });
+    expect(missingTurns.turns).toBe('unknown');
+    expect(missingTurns.summary).toBe('unknown · tokens unknown');
+
+    const zeroTurns = formatScribeSpend({
+      inputTokens: null,
+      cachedInputTokens: null,
+      cacheWriteTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      turns: 0,
+    });
+    expect(zeroTurns.turns).toBe('0 turns');
   });
 
   it('formats bytes, durations, expiry, and evidence summaries cleanly', () => {

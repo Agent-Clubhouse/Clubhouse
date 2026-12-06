@@ -210,7 +210,10 @@ export interface ScribePruneStorageResult {
 export interface ScribeClearStorageInput {
   raw?: boolean;
   episodes?: boolean;
-  /** Must be explicitly `true` to delete open findings; defaults to `false`. */
+  /**
+   * Must be explicitly `true` to delete open findings across **all scribes**;
+   * defaults to `false`. Refused by main unless `raw` or `episodes` is also true.
+   */
   confirmDeleteOpenFindings?: boolean;
 }
 
@@ -390,7 +393,9 @@ export interface FormattedScribeSpend {
  * Format a scribe's direct spend summary from `scribes.json`.
  * Absent provider figures stay `"unknown"`, never `"0"`.
  */
-export function formatScribeSpend(spend: ScribeSpendSummary | null | undefined): FormattedScribeSpend {
+export function formatScribeSpend(
+  spend: (Omit<ScribeSpendSummary, 'turns'> & { turns?: number | null }) | null | undefined,
+): FormattedScribeSpend {
   if (!spend) {
     return {
       input: 'unknown',
@@ -407,8 +412,12 @@ export function formatScribeSpend(spend: ScribeSpendSummary | null | undefined):
   const cacheWrite = formatScribeTokenCount(spend.cacheWriteTokens);
   const output = formatScribeTokenCount(spend.outputTokens);
   const reasoning = formatScribeTokenCount(spend.reasoningTokens);
-  const turnsCount = Number.isFinite(spend.turns) ? Math.max(0, Math.trunc(spend.turns)) : 0;
-  const turns = turnsCount === 1 ? '1 turn' : `${turnsCount} turns`;
+  const hasTurns = typeof spend.turns === 'number' && Number.isFinite(spend.turns) && spend.turns >= 0;
+  const turns = !hasTurns
+    ? 'unknown'
+    : Math.trunc(spend.turns as number) === 1
+      ? '1 turn'
+      : `${Math.trunc(spend.turns as number)} turns`;
   const hasAnyToken = spend.inputTokens !== null || spend.outputTokens !== null;
   const summary = hasAnyToken
     ? `${turns} · ${input} in, ${output} out`

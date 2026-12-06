@@ -52,7 +52,7 @@ import {
   type ScribePruneResult,
 } from './scribe-retention';
 import { scrubScribeText, scrubScribeValue } from './scribe-scrubber';
-import { getScribeSettings } from './scribe-settings';
+import { getEffectivePerScribeSoftRawBytes, getScribeSettings } from './scribe-settings';
 import {
   CONFIDENCE_RANK,
   emptyScribeSpend,
@@ -949,9 +949,9 @@ export class ScribeStore {
       return Math.floor(this.perScribeSoftRawBytesOverride);
     }
     const rawMax = this.getRawMaxBytes();
-    const saved = getScribeSettings().perScribeSoftRawBytes;
-    if (typeof saved === 'number' && Number.isFinite(saved) && saved > 0) {
-      return Math.min(rawMax, Math.floor(saved));
+    const saved = getEffectivePerScribeSoftRawBytes(getScribeSettings());
+    if (saved !== undefined) {
+      return Math.min(rawMax, saved);
     }
     if (activeCount <= 1) {
       return Math.max(256, Math.floor(rawMax * 0.8));
@@ -1144,7 +1144,11 @@ export class ScribeStore {
 
   /**
    * Explicit user-initiated clear of raw and/or episodes tiers (#4756).
+   *
    * Open findings are NEVER deleted unless `confirmDeleteOpenFindings === true`.
+   * When `confirmDeleteOpenFindings === true`, open findings across **all scribes**
+   * are deleted; main refuses `confirmDeleteOpenFindings` unless `raw` or
+   * `episodes` is also being cleared.
    */
   clearStorage(options: {
     raw?: boolean;
@@ -1157,6 +1161,9 @@ export class ScribeStore {
   }> {
     return this.serialize(async () => {
       await this.ensureLoaded();
+      if (options.confirmDeleteOpenFindings === true && options.raw !== true && options.episodes !== true) {
+        throw new Error('Refused to delete open findings without also clearing raw or episodes storage.');
+      }
       const root = this.getRootPath();
       let deletedRawSegments = 0;
       let deletedEpisodeSegments = 0;
@@ -1585,6 +1592,21 @@ export class ScribeStore {
       const id = validateScribeId(findingId, 'findingId');
       const found = this.findings.get(id);
       return found ? structuredClone(found) : null;
+    });
+  }
+
+  /** Uncapped count of open findings, optionally scoped to a single scribe. */
+  countOpenFindings(scribeId?: string): Promise<number> {
+    return this.serialize(async () => {
+      await this.ensureLoaded();
+      const safeId = scribeId !== undefined ? validateScribeId(scribeId, 'scribeId') : undefined;
+      let count = 0;
+      for (const f of this.findings.values()) {
+        if (f.status !== 'open') continue;
+        if (safeId !== undefined && f.scribeId !== safeId) continue;
+        count++;
+      }
+      return count;
     });
   }
 
