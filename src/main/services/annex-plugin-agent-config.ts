@@ -81,6 +81,11 @@ function assertSafeContent(content: unknown): string {
   return content;
 }
 
+function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
+  return err instanceof Error
+    && (err.message === `Invalid ${kind} name.` || err.message === `Invalid ${kind} path.`);
+}
+
 async function assertSafeSourceEntry(
   projectPath: string,
   entryName: string,
@@ -90,8 +95,11 @@ async function assertSafeSourceEntry(
   try {
     const rootSegments = await resolveSourceEntryRootSegments(projectPath, kind);
     await assertSafeExistingEntryTarget(projectPath, rootSegments, entryName, kind);
-  } catch {
-    throw new PluginAgentConfigError(code, 400);
+  } catch (err) {
+    if (isEntryValidationError(err, kind)) {
+      throw new PluginAgentConfigError(code, 400);
+    }
+    throw err;
   }
 }
 

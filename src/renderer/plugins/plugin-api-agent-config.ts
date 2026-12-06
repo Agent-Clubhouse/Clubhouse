@@ -74,16 +74,16 @@ export function resolveAgentConfigTarget(
   return isRemote ? opts.projectId : project.path;
 }
 
-/** Per-plugin serialization queue for remote bookkeeping read-modify-writes. */
-const remoteBookkeepingQueues = new Map<string, Promise<unknown>>();
+/** Per-key serialization queue for local and remote bookkeeping read-modify-writes. */
+const bookkeepingQueues = new Map<string, Promise<unknown>>();
 
-function serializeRemoteBookkeeping<T>(queueKey: string, fn: () => Promise<T>): Promise<T> {
-  const prev = remoteBookkeepingQueues.get(queueKey) ?? Promise.resolve();
+function serializeBookkeeping<T>(queueKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = bookkeepingQueues.get(queueKey) ?? Promise.resolve();
   const next = prev.catch((): undefined => undefined).then(fn);
-  remoteBookkeepingQueues.set(queueKey, next);
+  bookkeepingQueues.set(queueKey, next);
   void next.finally(() => {
-    if (remoteBookkeepingQueues.get(queueKey) === next) {
-      remoteBookkeepingQueues.delete(queueKey);
+    if (bookkeepingQueues.get(queueKey) === next) {
+      bookkeepingQueues.delete(queueKey);
     }
   });
   return next;
@@ -122,7 +122,7 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
         return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
       };
       const withRemoteQueue = <T,>(key: string, fn: () => Promise<T>): Promise<T> =>
-        serializeRemoteBookkeeping(`${pluginId}:remote-${key}`, fn);
+        serializeBookkeeping(`${pluginId}:remote-${key}`, fn);
       return {
         async read(key: string): Promise<unknown> {
           return withRemoteQueue(key, async () => {
@@ -184,19 +184,26 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
         },
       };
     }
+    const withLocalQueue = <T,>(key: string, fn: () => Promise<T>): Promise<T> =>
+      serializeBookkeeping(`${pluginId}:local:${targetProjectPath}:${key}`, fn);
     return {
       async read(key: string): Promise<unknown> {
-        return window.clubhouse.plugin.storageRead({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath });
+        return withLocalQueue(key, () =>
+          window.clubhouse.plugin.storageRead({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath }));
       },
       async write(key: string, value: unknown): Promise<void> {
-        await window.clubhouse.plugin.storageWrite({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, value, projectPath: targetProjectPath });
+        await withLocalQueue(key, () =>
+          window.clubhouse.plugin.storageWrite({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, value, projectPath: targetProjectPath }));
       },
       async update<T>(key: string, updater: (prev: T | null) => T): Promise<void> {
-        const prev = (await window.clubhouse.plugin.storageRead({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath })) as T | null;
-        await window.clubhouse.plugin.storageWrite({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, value: updater(prev), projectPath: targetProjectPath });
+        await withLocalQueue(key, async () => {
+          const prev = (await window.clubhouse.plugin.storageRead({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath })) as T | null;
+          await window.clubhouse.plugin.storageWrite({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, value: updater(prev), projectPath: targetProjectPath });
+        });
       },
       async delete(key: string): Promise<void> {
-        await window.clubhouse.plugin.storageDelete({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath });
+        await withLocalQueue(key, () =>
+          window.clubhouse.plugin.storageDelete({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath }));
       },
       async list(): Promise<string[]> {
         return window.clubhouse.plugin.storageList({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, projectPath: targetProjectPath });

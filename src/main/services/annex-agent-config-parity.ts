@@ -278,6 +278,11 @@ async function readManagedSkillNames(skillsDir: string): Promise<Set<string>> {
   }
 }
 
+function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
+  return err instanceof Error
+    && (err.message === `Invalid ${kind} name.` || err.message === `Invalid ${kind} path.`);
+}
+
 export async function deleteSkillForRemote(
   deps: AgentConfigParityHostDeps,
   project: AgentConfigParityProjectRef,
@@ -298,8 +303,11 @@ export async function deleteSkillForRemote(
     try {
       const rootSegments = splitSafeEntrySubdir(skillsFolderOf(provider.conventions), 'skill');
       canonicalSkillsDir = await assertSafeExistingEntryTarget(worktreePath, rootSegments, skillName, 'skill');
-    } catch {
-      throw new AgentConfigParityError('invalid_skill_name', 400);
+    } catch (err) {
+      if (isEntryValidationError(err, 'skill')) {
+        throw new AgentConfigParityError('invalid_skill_name', 400);
+      }
+      throw err;
     }
     if (canonicalSkillsDir) {
       const managedNames = await readManagedSkillNames(canonicalSkillsDir);
@@ -391,16 +399,22 @@ export async function removePluginInjectionItemForRemote(
     try {
       const rootSegments = await resolveSourceEntryRootSegments(project.path, 'skill');
       await assertSafeExistingEntryTarget(project.path, rootSegments, skillName, 'skill');
-    } catch {
-      throw new AgentConfigParityError('invalid_item_id', 400);
+    } catch (err) {
+      if (isEntryValidationError(err, 'skill')) {
+        throw new AgentConfigParityError('invalid_item_id', 400);
+      }
+      throw err;
     }
   } else if (itemId.startsWith('agent-template:')) {
     const templateName = itemId.slice('agent-template:'.length);
     try {
       const rootSegments = await resolveSourceEntryRootSegments(project.path, 'agent template');
       await assertSafeExistingEntryTarget(project.path, rootSegments, templateName, 'agent template');
-    } catch {
-      throw new AgentConfigParityError('invalid_item_id', 400);
+    } catch (err) {
+      if (isEntryValidationError(err, 'agent template')) {
+        throw new AgentConfigParityError('invalid_item_id', 400);
+      }
+      throw err;
     }
   }
 

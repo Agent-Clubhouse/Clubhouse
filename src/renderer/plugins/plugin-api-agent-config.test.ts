@@ -275,4 +275,32 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
     expect((await api.listInjectedSkills()).sort()).toEqual(['one', 'two']);
     expect(await api.listInjectedSkills({ projectId: 'remote||aa:bb||proj-2' })).toEqual(['other']);
   });
+
+  it('serializes concurrent local injectSkill read-modify-writes per plugin and key', async () => {
+    window.clubhouse.plugin.storageRead = vi.fn(async ({ key, projectPath }) => {
+      await new Promise((r) => setTimeout(r, 10));
+      return storageMap.get(`${projectPath ?? 'global'}:${key}`) ?? null;
+    });
+    window.clubhouse.plugin.storageWrite = vi.fn(async ({ key, value, projectPath }) => {
+      await new Promise((r) => setTimeout(r, 10));
+      storageMap.set(`${projectPath ?? 'global'}:${key}`, value);
+    });
+
+    const api = createAgentConfigAPI({
+      pluginId: 'demo-plugin',
+      pluginPath: '/plugins/demo',
+      scope: 'project',
+      projectId: 'local-p1',
+      projectPath: '/local/repo',
+      subscriptions: [],
+      settings: {} as never,
+    }, manifest);
+
+    await Promise.all([
+      api.injectSkill('one', '# 1'),
+      api.injectSkill('two', '# 2'),
+    ]);
+
+    expect((await api.listInjectedSkills()).sort()).toEqual(['one', 'two']);
+  });
 });

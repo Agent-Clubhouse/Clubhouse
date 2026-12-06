@@ -989,10 +989,12 @@ export async function assertSafeExistingEntryTarget(
       throw invalidEntryPath(kind);
     }
   } catch (err) {
-    if (!isEnoent(err)) {
-      if (err instanceof Error && err.message === `Invalid ${kind} path.`) throw err;
+    if (isEnoent(err)) return root.canonicalRoot;
+    const code = errCode(err);
+    if (code === 'ELOOP' || code === 'ENOTDIR') {
       throw invalidEntryPath(kind);
     }
+    throw err;
   }
   return root.canonicalRoot;
 }
