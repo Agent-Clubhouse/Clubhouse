@@ -823,6 +823,22 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:delete-patch-status": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/delete-with-patch/operations/epoch/intent' } }, reason: 'Original owner/ID read-only outcome reconciliation with no resubmission.' },
   "annex-client:delete-patch-read": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/delete-patch-artifacts/artifact' } }, reason: 'Original held artifact reference and owner-bound bounded GET; no destination or supplied owner authority.' },
   "annex-client:delete-patch-save": { kind: 'host-only', reason: 'Explicit native Save on the requesting original focused desktop window using only host-resolved retained bytes; cancellation/write outcome is independent of artifact and deletion disposition. Phone export is separate.' },
+  // SCRIBE (#4756, Part of #4748)
+  "scribe:get-overview": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:update-settings": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:prune-storage": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:clear-storage": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:start": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:update": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:extend": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:stop": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:update-finding": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:create-brief": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:update-brief": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:duplicate-brief": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:delete-brief": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:reset-briefs": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:changed": { kind: 'host-only', reason: 'Main-to-renderer invalidation of Scribe UI state; this IPC is not a mutation request (Part of #4748).' },
 };
 
 type ApprovalClass = GrantRequest['kind'] | Extract<keyof GrantRequest, `${string}Review`> | 'update' | `helper-${MobileHelperRequest['kind']}` | 'chat-permission' | 'chat-question';
