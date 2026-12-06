@@ -541,4 +541,35 @@ describe('remote grants and orchestration turn-off (#4666)', () => {
     await waitFor(() => expect(window.clubhouse.annexClient.agentTurnOffOrchestration).toHaveBeenLastCalledWith('sat', 'p1', 'a1', 'dispose', true));
     expect(await screen.findByText(/Saved on Studio/)).toBeInTheDocument();
   });
+
+  it('refuses turning orchestration off with live helpers when other fields are also drafted, keeping the draft intact', async () => {
+    const withOrch = { ...settings(), orchestration: { ...settings().orchestration, orchestrate: true } };
+    read.mockResolvedValue(withOrch);
+    window.clubhouse.annexClient.agentListHelpers = vi.fn(async (): Promise<HelperInProject[]> => [
+      { projectPath: '/host/p1', projectId: 'p1', config: { id: 'h1', name: 'scout', color: 'blue', createdAt: '2026-01-01T00:00:00Z', parentAgentId: 'a1' } },
+    ]);
+    window.clubhouse.annexClient.agentTurnOffOrchestration = vi.fn();
+
+    show();
+    await changeReadyControl('Name', 'Drafted name');
+    fireEvent.click(await readyControl('Let this agent manage helpers'));
+    await clickReadyButton('Save settings');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Save your other settings before turning orchestration off/);
+    expect(screen.queryByTestId('turn-off-orchestration')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Saved on Studio/)).not.toBeInTheDocument();
+    expect(command).not.toHaveBeenCalled();
+    expect(window.clubhouse.annexClient.agentTurnOffOrchestration).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Name')).toHaveValue('Drafted name');
+    expect(screen.getByLabelText('Let this agent manage helpers')).not.toBeChecked();
+
+    // Re-check Name back to baseline, change another orchestration field alongside orchestrate: false -> still refused.
+    await changeReadyControl('Name', 'Host name');
+    await changeReadyControl('Helpers at once', '6');
+    await clickReadyButton('Save settings');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Save your other settings before turning orchestration off/);
+    expect(screen.queryByTestId('turn-off-orchestration')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Helpers at once')).toHaveValue(6);
+    expect(command).not.toHaveBeenCalled();
+  });
 });

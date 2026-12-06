@@ -98,7 +98,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const [mcpDirty, setMcpDirty] = useState(false), [mcpBusy, setMcpBusy] = useState(false);
   const [permissionsDirty, setPermissionsDirty] = useState(false), [permissionsBusy, setPermissionsBusy] = useState(false);
   const [managedDirty, setManagedDirty] = useState(false), [managedBusy, setManagedBusy] = useState(false);
-  const sharedBusy = busy || instructionsBusy || skillsBusy || mcpBusy || permissionsBusy || managedBusy || managedDirty;
+  const sharedBusy = busy || !!turnOffHelpers || instructionsBusy || skillsBusy || mcpBusy || permissionsBusy || managedBusy || managedDirty;
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
   const satelliteId = address?.satelliteId;
@@ -146,6 +146,13 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
         const liveHelpers = await window.clubhouse.annexClient.agentListHelpers(satelliteId, projectId, agentId, true, false).catch((): HelperInProject[] => []);
         if (current !== generation.current || !humanCurrent()) return;
         if (Array.isArray(liveHelpers) && liveHelpers.length > 0) {
+          const hasOtherChanges =
+            Object.keys(update).some((k) => k !== 'type' && k !== 'agentId' && k !== 'orchestration') ||
+            Object.keys(policy).some((k) => k !== 'orchestrate');
+          if (hasOtherChanges) {
+            setError('Save your other settings before turning orchestration off while this agent has live helpers. Nothing was saved and your draft is still here.');
+            return;
+          }
           setTurnOffHelpers(liveHelpers);
           return;
         }
