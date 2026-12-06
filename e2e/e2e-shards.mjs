@@ -80,7 +80,6 @@ export const ANNEX_SHARDS = {
   3: [
     'annex-v2/approval-geometry-remote.spec.ts',
     'annex-v2/chat-across-desktops.spec.ts',
-    'annex-v2/minimal-test.spec.ts',
     'annex-v2/remote-control.spec.ts',
     'annex-v2/remote-pty.spec.ts',
     'annex-v2/reverse-network.spec.ts',

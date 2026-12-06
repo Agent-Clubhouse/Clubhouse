@@ -73,11 +73,19 @@ export async function getAnnexStatus(page: Page): Promise<AnnexStatusInfo> {
   });
 }
 
+/** Annex status exactly as the preload API returns it, including fields `getAnnexStatus` leaves out. */
+export async function getRawAnnexStatus(page: Page): Promise<Record<string, any>> {
+  return page.evaluate(async () => (window as any).clubhouse.annex.getStatus());
+}
+
 /**
  * Enable Annex server programmatically via the preload API (no UI interaction).
  * Also enables the experimental flag so the server actually starts.
+ *
+ * Returns the last status the poll read (advertising or not): it never throws
+ * on a timeout, so callers that don't check it behave as before.
  */
-export async function enableAnnexViaPreload(page: Page): Promise<void> {
+export async function enableAnnexViaPreload(page: Page): Promise<Record<string, any>> {
   // Enable the experimental flag first (annex is gated behind it)
   await page.evaluate(async () => {
     const w = window as any;
@@ -94,14 +102,16 @@ export async function enableAnnexViaPreload(page: Page): Promise<void> {
     }
   });
   // Poll for server to start advertising (may take a few seconds on CI)
+  let status: Record<string, any> = {};
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
-    const status = await page.evaluate(async () => {
+    status = await page.evaluate(async () => {
       return (window as any).clubhouse.annex.getStatus();
     });
     if (status.advertising) break;
     await page.waitForTimeout(500);
   }
+  return status;
 }
 
 // ---------------------------------------------------------------------------
