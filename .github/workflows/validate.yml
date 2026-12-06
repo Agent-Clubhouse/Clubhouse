@@ -525,6 +525,7 @@ jobs:
       # e2e/chat-rich runs in the e2e-chat job (Linux and Windows only).
       PLAYWRIGHT_IGNORE_CHAT_RICH: '1'
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -551,10 +552,12 @@ jobs:
           path: .webpack/
       - name: Restore owned native file-save artifact
         run: node scripts/native-file-save-artifact.js
-      - name: Run E2E tests (shard ${{ matrix.shard }}/3)
+      - id: run-e2e-non-linux
+        name: Run E2E tests (shard ${{ matrix.shard }}/3)
         if: runner.os != 'Linux'
         run: npx playwright test --config=playwright.config.ts --reporter=line,junit
-      - name: Run E2E tests (shard ${{ matrix.shard }}/3, Linux — requires virtual display)
+      - id: run-e2e-linux
+        name: Run E2E tests (shard ${{ matrix.shard }}/3, Linux — requires virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum npx playwright test --config=playwright.config.ts --reporter=line,junit
         env:
@@ -565,6 +568,10 @@ jobs:
         with:
           name: playwright-traces-${{ matrix.os }}-${{ matrix.shard }}
           path: test-results/
+      - name: Summarize E2E retries
+        if: ${{ (success() || failure()) && (steps.run-e2e-non-linux.outcome != 'skipped' || steps.run-e2e-linux.outcome != 'skipped') }}
+        continue-on-error: true
+        run: node scripts/ci/e2e-retry-summary.mjs --junit test-results/junit.xml --job "E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/3)" --step-summary --github-annotations
 
   e2e-annex:
     needs: [changes, build]
@@ -581,6 +588,7 @@ jobs:
     env:
       PLAYWRIGHT_ANNEX_SHARD: ${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -607,10 +615,12 @@ jobs:
           path: .webpack/
       - name: Restore owned native file-save artifact
         run: node scripts/native-file-save-artifact.js
-      - name: Run Annex E2E tests
+      - id: run-e2e-non-linux
+        name: Run Annex E2E tests
         if: runner.os != 'Linux'
         run: npx playwright test --reporter=line,junit
-      - name: Run Annex E2E tests (Linux — requires virtual display)
+      - id: run-e2e-linux
+        name: Run Annex E2E tests (Linux — requires virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit
         env:
@@ -621,6 +631,10 @@ jobs:
         with:
           name: annex-traces-${{ matrix.os }}-${{ matrix.shard }}
           path: test-results/
+      - name: Summarize E2E retries
+        if: ${{ (success() || failure()) && (steps.run-e2e-non-linux.outcome != 'skipped' || steps.run-e2e-linux.outcome != 'skipped') }}
+        continue-on-error: true
+        run: node scripts/ci/e2e-retry-summary.mjs --junit test-results/junit.xml --job "Annex E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/6)" --step-summary --github-annotations
 
   # Rich chat content and chat UX specs (e2e/chat-rich, #2480), plus the
   # Dispatcher spec (e2e/dispatcher.spec.ts, #2533, ~15 s), in a job of
@@ -644,6 +658,7 @@ jobs:
     env:
       PLAYWRIGHT_CHAT_SHARD: ${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -670,10 +685,12 @@ jobs:
           path: .webpack/
       - name: Restore owned native file-save artifact
         run: node scripts/native-file-save-artifact.js
-      - name: Run chat E2E tests
+      - id: run-e2e-non-linux
+        name: Run chat E2E tests
         if: runner.os != 'Linux'
         run: npx playwright test --reporter=line,junit
-      - name: Run chat E2E tests (Linux — requires virtual display)
+      - id: run-e2e-linux
+        name: Run chat E2E tests (Linux — requires virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit
         env:
@@ -684,6 +701,10 @@ jobs:
         with:
           name: chat-e2e-traces-${{ matrix.os }}-${{ matrix.shard }}
           path: test-results/
+      - name: Summarize E2E retries
+        if: ${{ (success() || failure()) && (steps.run-e2e-non-linux.outcome != 'skipped' || steps.run-e2e-linux.outcome != 'skipped') }}
+        continue-on-error: true
+        run: node scripts/ci/e2e-retry-summary.mjs --junit test-results/junit.xml --job "Chat E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/3)" --step-summary --github-annotations
 
   # A build with Preview off and on, with the saved state a beta leaves behind
   # (e2e/stable-mode.spec.ts), and which layout each saved state starts on
@@ -702,6 +723,7 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.os_lw) }}
     env:
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -728,10 +750,12 @@ jobs:
           path: .webpack/
       - name: Restore owned native file-save artifact
         run: node scripts/native-file-save-artifact.js
-      - name: Run stable-mode E2E tests
+      - id: run-e2e-non-linux
+        name: Run stable-mode E2E tests
         if: runner.os != 'Linux'
         run: npx playwright test e2e/stable-mode.spec.ts e2e/layout-default.spec.ts --reporter=line,junit
-      - name: Run stable-mode E2E tests (Linux — requires virtual display)
+      - id: run-e2e-linux
+        name: Run stable-mode E2E tests (Linux — requires virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum npx playwright test e2e/stable-mode.spec.ts e2e/layout-default.spec.ts --reporter=line,junit
         env:
@@ -742,6 +766,10 @@ jobs:
         with:
           name: stable-e2e-traces-${{ matrix.os }}
           path: test-results/
+      - name: Summarize E2E retries
+        if: ${{ (success() || failure()) && (steps.run-e2e-non-linux.outcome != 'skipped' || steps.run-e2e-linux.outcome != 'skipped') }}
+        continue-on-error: true
+        run: node scripts/ci/e2e-retry-summary.mjs --junit test-results/junit.xml --job "Stable-mode E2E Tests (${{ matrix.os }})" --step-summary --github-annotations
 
   # The classic layout (#2843): the specs for classic-only UI, and a few short
   # journeys whose navigation differs on classic. CLUBHOUSE_E2E_LAYOUT=classic
@@ -762,6 +790,7 @@ jobs:
         shard: [1]
     env:
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
       CLUBHOUSE_E2E_LAYOUT: classic
       PLAYWRIGHT_CLASSIC_SHARD: ${{ matrix.shard }}
     steps:
@@ -790,10 +819,12 @@ jobs:
           path: .webpack/
       - name: Restore owned native file-save artifact
         run: node scripts/native-file-save-artifact.js
-      - name: Run classic layout E2E tests
+      - id: run-e2e-non-linux
+        name: Run classic layout E2E tests
         if: runner.os != 'Linux'
         run: npx playwright test --reporter=line,junit
-      - name: Run classic layout E2E tests (Linux — requires virtual display)
+      - id: run-e2e-linux
+        name: Run classic layout E2E tests (Linux — requires virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit
         env:
@@ -804,6 +835,10 @@ jobs:
         with:
           name: classic-e2e-traces-${{ matrix.os }}-${{ matrix.shard }}
           path: test-results/
+      - name: Summarize E2E retries
+        if: ${{ (success() || failure()) && (steps.run-e2e-non-linux.outcome != 'skipped' || steps.run-e2e-linux.outcome != 'skipped') }}
+        continue-on-error: true
+        run: node scripts/ci/e2e-retry-summary.mjs --junit test-results/junit.xml --job "Classic layout E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/1)" --step-summary --github-annotations
 
   # Static packaging guard for the Copilot SDK on the CI matrix. The real
   # runtime handshake requires separately authorized, sandboxed QA.
@@ -914,6 +949,7 @@ jobs:
     env:
       PLAYWRIGHT_IGNORE_ANNEX: '1'
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -933,7 +969,8 @@ jobs:
           path: integration-artifact/
           retention-days: 7
           if-no-files-found: error
-      - name: E2E smoke (window chrome, Cmd shortcuts, terminal)
+      - id: run-e2e
+        name: E2E smoke (window chrome, Cmd shortcuts, terminal)
         run: >-
           npx playwright test --reporter=line,junit
           e2e/app-launch.spec.ts
@@ -948,6 +985,10 @@ jobs:
         with:
           name: macos-build-results
           path: test-results/
+      - name: Summarize E2E retries
+        if: ${{ (success() || failure()) && steps.run-e2e.outcome != 'skipped' }}
+        continue-on-error: true
+        run: node scripts/ci/e2e-retry-summary.mjs --junit test-results/junit.xml --job "macOS build + E2E smoke" --step-summary --github-annotations
 
   make-linux:
     needs: changes
