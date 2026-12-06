@@ -21,6 +21,7 @@ import { parseHelperCount, useGlobalHelperCap } from '../agents/helpers/orchestr
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
 import { errorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 
 interface OrphanRow {
@@ -67,7 +68,7 @@ function DefaultHelperTemplateSection() {
     try {
       await unwrap(managed().setHelperTemplateChoice(on));
     } catch (err) {
-      // telemetry-exempt: shown under the field, which goes back to the saved value.
+      reportChromeActionFailed('helpers_template_choice_save', err);
       setChoiceError(errorText(err));
       setChoice(previous);
     } finally {
@@ -83,7 +84,7 @@ function DefaultHelperTemplateSection() {
     try {
       await unwrap(managed().setDefaultHelperTemplate(id));
     } catch (err) {
-      // telemetry-exempt: shown under the field, which goes back to the saved value.
+      reportChromeActionFailed('helpers_default_template_save', err);
       setError(errorText(err));
       setCurrent(previous);
     } finally {
@@ -161,7 +162,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
     try {
       await window.clubhouse.app.saveOrchestrationSettings({ globalHelperCap: parsed.value });
     } catch (err) {
-      // telemetry-exempt: shown under the field, which goes back to the saved value.
+      reportChromeActionFailed('helpers_global_cap_save', err);
       setCapError(`Couldn’t save. ${err instanceof Error ? err.message : String(err)}`);
       setDraft(String(cap));
     } finally {
@@ -211,7 +212,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
       const result = await window.clubhouse.agent.removeDisposed(row.projectPath, row.config.id);
       if (!result.ok) setRemoveError(result.message);
     } catch (err) {
-      // telemetry-exempt: shown under the list.
+      reportChromeActionFailed('helpers_orphan_remove', err);
       setRemoveError(err instanceof Error ? err.message : String(err));
     }
     setNonce((n) => n + 1);
@@ -226,7 +227,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
         setRemoveError(`Couldn’t remove ${result.failed.length} of ${rows.length}. ${result.failed[0].message}`);
       }
     } catch (err) {
-      // telemetry-exempt: shown under the list.
+      reportChromeActionFailed('helpers_orphans_clear_all', err);
       setRemoveError(err instanceof Error ? err.message : String(err));
     }
     setClearing(null);
