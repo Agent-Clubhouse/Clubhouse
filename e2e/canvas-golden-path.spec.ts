@@ -150,29 +150,43 @@ test.describe('Canvas golden path', () => {
     const visibleRight = Math.min(workspaceBox.x + workspaceBox.width, viewportSize.width);
     const visibleBottom = Math.min(workspaceBox.y + workspaceBox.height, viewportSize.height);
 
-    // The zone is created at the canvas default size (600x400); the exact deltas below
+    // The zone is created at the canvas default size (600x400). The exact deltas below
     // assume the canvas's default zoom of 1 and its 20px snap grid.
     const backgroundBefore = (await zoneBackground.boundingBox())!;
     expect(Math.round(backgroundBefore.width)).toBe(600);
     expect(Math.round(backgroundBefore.height)).toBe(400);
     const cardBefore = (await zoneCard.boundingBox())!;
 
-    // 4. Drag zone up and left by (-100, -60). Moving toward the workspace's top-left
-    // leaves the SE handle forward room for step 5 whatever the window size.
+    // 4. Drag zone up and left. Background: on Windows CI (#4955) a resize attempt that
+    // really moved the pointer left from x=1020 to x=945 left the zone's width unchanged;
+    // what was under the pointer at mousedown was not observed, so the cause is unknown.
+    // This test therefore (a) proves the element under the pointer at each mousedown, and
+    // (b) needs the SE handle to have at least 20px of forward room on both axes past
+    // where the pointer ends, asserting those preconditions with the measured workspace
+    // and window size rather than assuming them. Moving the zone toward the workspace's
+    // top-left first is what makes that room; it is not guaranteed for any window size.
+    //
+    // The pointer moves by an off-grid (-93, -57); only the drop's snap to the 20px grid
+    // turns that into the committed (-100, -60). While the button is down the zone follows
+    // the raw pointer delta, so an exact committed result cannot be a live position.
+    const dragPointerDelta = { x: -93, y: -57 };
     const dragDelta = { x: -100, y: -60 };
     const dragX = cardBefore.x + 25;
     const dragY = cardBefore.y + cardBefore.height / 2;
-    expect(dragX + dragDelta.x).toBeGreaterThanOrEqual(workspaceBox.x + 20);
-    expect(dragY + dragDelta.y).toBeGreaterThanOrEqual(workspaceBox.y + 20);
+    expect(dragX + dragPointerDelta.x).toBeGreaterThanOrEqual(workspaceBox.x + 20);
+    expect(dragY + dragPointerDelta.y).toBeGreaterThanOrEqual(workspaceBox.y + 20);
 
     await window.mouse.move(dragX, dragY);
     await expectPointerOn(window, `zone-drag-handle-${zoneId}`, dragX, dragY);
     await window.mouse.down();
-    await window.mouse.move(dragX + dragDelta.x, dragY + dragDelta.y, { steps: 12 });
+    await window.mouse.move(dragX + dragPointerDelta.x, dragY + dragPointerDelta.y, { steps: 12 });
     await window.mouse.up();
 
+    // The zone survives the drop.
+    await expect(zoneCard).toBeVisible({ timeout: 3_000 });
+
     // The drop commits the snapped position: the card and the background both moved
-    // by exactly the drag, and the zone kept its size.
+    // by the snapped (-100, -60), not the raw pointer delta, and the zone kept its size.
     await expect
       .poll(async () => {
         const card = (await zoneCard.boundingBox())!;
@@ -189,20 +203,22 @@ test.describe('Canvas golden path', () => {
         size: { width: 600, height: 400 },
       });
 
-    // 5. Resize zone via the SE corner handle: grow by (+60, +40), both axes.
+    // 5. Resize zone via the SE corner handle: the pointer moves (+53, +33), which the
+    // release snaps to growing the zone by (+60, +40) on both axes.
     const backgroundAfterDrag = (await zoneBackground.boundingBox())!;
     const seBox = (await seHandle.boundingBox())!;
     const hx = seBox.x + seBox.width / 2;
     const hy = seBox.y + seBox.height / 2;
+    const resizePointerDelta = { x: 53, y: 33 };
     const resizeDelta = { x: 60, y: 40 };
     // At least 20px of room remains past where the pointer ends.
-    expect(hx + resizeDelta.x + 20).toBeLessThanOrEqual(visibleRight);
-    expect(hy + resizeDelta.y + 20).toBeLessThanOrEqual(visibleBottom);
+    expect(hx + resizePointerDelta.x + 20).toBeLessThanOrEqual(visibleRight);
+    expect(hy + resizePointerDelta.y + 20).toBeLessThanOrEqual(visibleBottom);
 
     await window.mouse.move(hx, hy);
     await expectPointerOn(window, `zone-resize-se-${zoneId}`, hx, hy);
     await window.mouse.down();
-    await window.mouse.move(hx + resizeDelta.x, hy + resizeDelta.y, { steps: 10 });
+    await window.mouse.move(hx + resizePointerDelta.x, hy + resizePointerDelta.y, { steps: 10 });
     await window.mouse.up();
 
     // The release commits the snapped size and leaves the top-left corner where it was.
