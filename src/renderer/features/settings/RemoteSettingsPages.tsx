@@ -22,6 +22,15 @@ import {
 } from '../../../shared/remote-app-parity';
 import { ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
 import type { FeedbackStatus } from '../../../shared/feedback-types';
+import {
+  extractAzureConnectionStringHost,
+  extractOtlpEndpointHost,
+  MAX_OTLP_HEADERS,
+  type RemoteTelemetryEnableResult,
+  type RemoteTelemetrySaveAcknowledgements,
+  type RemoteTelemetryStatus,
+} from '../../../shared/remote-telemetry-parity';
+import type { TelemetryAcknowledgements, TelemetryConfirmation, TelemetryDestinationKind } from '../../../shared/telemetry/settings-types';
 import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention, type SoundPackInfo, type SpawnMode } from '../../../shared/types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '../../../shared/usage-summary';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -42,6 +51,8 @@ import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 import { Recovery } from './RemotePairingRecoveryPanel';
 import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
 import { FeedbackHeldReports } from './FeedbackHeldReports';
+import { TelemetryBackfillOffer, type TelemetryBackfillApi } from './TelemetryBackfillOffer';
+import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
 import {
   SettingsBlock,
   SettingsField,
@@ -1026,6 +1037,15 @@ function describeLogRetention(tier: LogRetention): string {
   return `${retentionDays} days, up to ${Math.round(maxTotalBytes / (1024 * 1024))} MB`;
 }
 
+interface PendingRemoteTelemetryConfirm {
+  needs: TelemetryConfirmation[];
+  host?: string;
+  hosts?: string[];
+  panel: 'azure' | 'otlp';
+  retry: (ack: RemoteTelemetrySaveAcknowledgements) => Promise<RemoteTelemetryEnableResult>;
+  onSuccess: () => void;
+}
+
 export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
   const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
   const [loggingData, setLoggingData] = useState<RemoteLoggingSettingsResponse | null>(null);
@@ -1034,6 +1054,18 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
   const [savingLogging, setSavingLogging] = useState(false);
   const [loggingError, setLoggingError] = useState<string | null>(null);
   const loggingAttemptRef = useRef(0);
+
+  const [telemetryStatus, setTelemetryStatus] = useState<RemoteTelemetryStatus | null>(null);
+  const [loadingTelemetry, setLoadingTelemetry] = useState(false);
+  const [savingTelemetry, setSavingTelemetry] = useState(false);
+  const [telemetryError, setTelemetryError] = useState<{ panel: 'azure' | 'otlp'; message: string } | null>(null);
+  const [telemetryConfirm, setTelemetryConfirm] = useState<PendingRemoteTelemetryConfirm | null>(null);
+  const [azureConnectionString, setAzureConnectionString] = useState('');
+  const [replacingAzure, setReplacingAzure] = useState(false);
+  const [otlpEndpoint, setOtlpEndpoint] = useState('');
+  const [otlpHeaders, setOtlpHeaders] = useState<Array<{ name: string; value: string }>>([]);
+  const [replacingOtlp, setReplacingOtlp] = useState(false);
+  const telemetryAttemptRef = useRef(0);
 
   const loadLogging = useCallback(async () => {
     if (!connected) return;
@@ -1056,14 +1088,51 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
     }
   }, [fingerprint, hostName, connected]);
 
+  const loadTelemetry = useCallback(async () => {
+    if (!connected) return;
+    const attempt = ++telemetryAttemptRef.current;
+    setLoadingTelemetry(true);
+    try {
+      const status = await window.clubhouse.annexClient.appGetTelemetryStatus(fingerprint);
+      if (attempt !== telemetryAttemptRef.current) return;
+      setTelemetryStatus(status);
+    } catch {
+      if (attempt !== telemetryAttemptRef.current) return;
+      setTelemetryStatus(null);
+    } finally {
+      if (attempt === telemetryAttemptRef.current) setLoadingTelemetry(false);
+    }
+  }, [fingerprint, connected]);
+
   useEffect(() => {
     loggingAttemptRef.current++;
+    telemetryAttemptRef.current++;
     setLoggingData(null);
     setNamespaces([]);
     setLoggingError(null);
-    if (connected) void loadLogging();
-    return () => { loggingAttemptRef.current++; };
-  }, [fingerprint, connected, generation, loadLogging]);
+    setTelemetryStatus(null);
+    setTelemetryError(null);
+    setTelemetryConfirm(null);
+    setAzureConnectionString('');
+    setReplacingAzure(false);
+    setOtlpEndpoint('');
+    setOtlpHeaders([]);
+    setReplacingOtlp(false);
+    if (connected) {
+      void loadLogging();
+      void loadTelemetry();
+    }
+    return () => {
+      loggingAttemptRef.current++;
+      telemetryAttemptRef.current++;
+    };
+  }, [fingerprint, connected, generation, loadLogging, loadTelemetry]);
+
+  // Refresh telemetry presence/enabled status after catalog toggle changes (e.g. turning Azure/OTLP on).
+  const settingsRevision = controller.settings?.revision;
+  useEffect(() => {
+    if (connected && settingsRevision) void loadTelemetry();
+  }, [connected, settingsRevision, loadTelemetry]);
 
   const applyLoggingPatch = async (patch: Omit<RemoteLoggingSettingsPatch, 'expectedRevision'>) => {
     if (!loggingData || !connected || savingLogging) return;
@@ -1082,12 +1151,148 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
     }
   };
 
-  const busy = controller.busy || loadingLogging || savingLogging;
+  const runTelemetryMutation = async (
+    panel: 'azure' | 'otlp',
+    run: (ack?: RemoteTelemetrySaveAcknowledgements) => Promise<RemoteTelemetryEnableResult>,
+    options: { hostForConfirm?: string; ack?: RemoteTelemetrySaveAcknowledgements; onSuccess: () => void },
+  ) => {
+    if (!connected || savingTelemetry) return;
+    setSavingTelemetry(true);
+    setTelemetryError(null);
+    try {
+      const result = await run(options.ack);
+      if (result.status) setTelemetryStatus(result.status);
+      if (result.ok) {
+        options.onSuccess();
+        controller.reload();
+        return;
+      }
+      if ('needs' in result) {
+        setTelemetryConfirm({
+          needs: result.needs,
+          host: options.hostForConfirm,
+          hosts: options.hostForConfirm ? [options.hostForConfirm] : undefined,
+          panel,
+          retry: run,
+          onSuccess: options.onSuccess,
+        });
+        return;
+      }
+      const errMessage = 'message' in result && typeof result.message === 'string' && result.message
+        ? result.message
+        : `Could not update telemetry settings on ${hostName}.`;
+      setTelemetryError({ panel, message: errMessage });
+    } catch {
+      setTelemetryError({ panel, message: `Could not update telemetry settings on ${hostName}.` });
+    } finally {
+      setSavingTelemetry(false);
+    }
+  };
+
+  const handleConfirmTelemetry = (ack: TelemetryAcknowledgements) => {
+    if (!telemetryConfirm) return;
+    const pending = telemetryConfirm;
+    setTelemetryConfirm(null);
+    const saveAck: RemoteTelemetrySaveAcknowledgements = {
+      ...(typeof ack.host === 'string' && ack.host.length > 0 ? { host: ack.host } : {}),
+      ...(ack.weakStorage === true ? { weakStorage: true } : {}),
+    };
+    void runTelemetryMutation(pending.panel, pending.retry, {
+      hostForConfirm: pending.host,
+      ack: saveAck,
+      onSuccess: pending.onSuccess,
+    });
+  };
+
+  const saveRemoteAzure = () => {
+    const cs = azureConnectionString;
+    if (!cs.trim()) return;
+    const targetHost = extractAzureConnectionStringHost(cs);
+    void runTelemetryMutation(
+      'azure',
+      (ack) => (ack !== undefined
+        ? window.clubhouse.annexClient.appSaveTelemetryAzure(fingerprint, cs, ack)
+        : window.clubhouse.annexClient.appSaveTelemetryAzure(fingerprint, cs)),
+      {
+        hostForConfirm: targetHost,
+        onSuccess: () => {
+          setAzureConnectionString('');
+          setReplacingAzure(false);
+        },
+      },
+    );
+  };
+
+  const clearRemoteAzure = () => {
+    void runTelemetryMutation(
+      'azure',
+      () => window.clubhouse.annexClient.appClearTelemetryAzure(fingerprint),
+      {
+        onSuccess: () => {
+          setAzureConnectionString('');
+          setReplacingAzure(false);
+        },
+      },
+    );
+  };
+
+  const saveRemoteOtlp = () => {
+    const ep = otlpEndpoint;
+    if (!ep.trim()) return;
+    const headersPayload = otlpHeaders.map(({ name, value }) => ({ name, value }));
+    const targetHost = extractOtlpEndpointHost(ep);
+    void runTelemetryMutation(
+      'otlp',
+      (ack) => (ack !== undefined
+        ? window.clubhouse.annexClient.appSaveTelemetryOtlp(fingerprint, { endpoint: ep, headers: headersPayload }, ack)
+        : window.clubhouse.annexClient.appSaveTelemetryOtlp(fingerprint, { endpoint: ep, headers: headersPayload })),
+      {
+        hostForConfirm: targetHost,
+        onSuccess: () => {
+          setOtlpEndpoint('');
+          setOtlpHeaders([]);
+          setReplacingOtlp(false);
+        },
+      },
+    );
+  };
+
+  const clearRemoteOtlp = () => {
+    void runTelemetryMutation(
+      'otlp',
+      () => window.clubhouse.annexClient.appClearTelemetryOtlp(fingerprint),
+      {
+        onSuccess: () => {
+          setOtlpEndpoint('');
+          setOtlpHeaders([]);
+          setReplacingOtlp(false);
+        },
+      },
+    );
+  };
+
+  const remoteBackfillApi: TelemetryBackfillApi = {
+    backfillOffer: (dest) => window.clubhouse.annexClient.appGetTelemetryBackfillOffer(fingerprint, dest as TelemetryDestinationKind),
+    backfillStatus: (dest) => window.clubhouse.annexClient.appGetTelemetryBackfillStatus(fingerprint, dest as TelemetryDestinationKind),
+    backfillStart: (dest, range) => window.clubhouse.annexClient.appStartTelemetryBackfill(fingerprint, dest as TelemetryDestinationKind, range),
+    backfillCancel: (dest) => window.clubhouse.annexClient.appCancelTelemetryBackfill(fingerprint, dest as TelemetryDestinationKind),
+    backfillDismiss: (dest) => window.clubhouse.annexClient.appDismissTelemetryBackfill(fingerprint, dest as TelemetryDestinationKind),
+  };
+
+  const azureDest = telemetryStatus?.destinations.find((d) => d.id === 'azure');
+  const otlpDest = telemetryStatus?.destinations.find((d) => d.id === 'otlp');
+  const azureCatalogOn = controller.settings?.catalog.find((r) => r.key === 'telemetry.azure.enabled')?.effective === true;
+  const otlpCatalogOn = controller.settings?.catalog.find((r) => r.key === 'telemetry.otlp.enabled')?.effective === true;
+  const azureOn = azureDest?.enabled === true || azureCatalogOn;
+  const otlpOn = otlpDest?.enabled === true || otlpCatalogOn;
+  const backfillScope = `${fingerprint}:${generation}`;
+
+  const busy = controller.busy || loadingLogging || savingLogging || loadingTelemetry || savingTelemetry;
 
   return (
     <SettingsPage
       title="Logging"
-      description="Telemetry export switches and local logging settings."
+      description="Telemetry export switches, destination credentials, backfill, and local logging settings."
       actions={(
         <Button
           kind="ghost"
@@ -1095,6 +1300,7 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
           onClick={() => {
             controller.reload();
             void loadLogging();
+            void loadTelemetry();
           }}
         >
           Refresh
@@ -1105,10 +1311,203 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
       <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
 
       <SettingsSection title="Telemetry export">
+        {telemetryStatus?.secureStorage === 'unavailable' && (
+          <p className="text-xs text-ctp-warning mb-2" data-testid="remote-telemetry-storage-unavailable">
+            Secure storage is not available on {hostName}, so a connection string or header values can&apos;t be saved.
+          </p>
+        )}
+
         <RemoteCatalogField settingKey="telemetry.azure.enabled" hostName={hostName} controller={controller} connected={connected} />
+        {connected && telemetryStatus && (
+          <div className="mb-4 space-y-2" data-testid="remote-telemetry-azure-controls">
+            <TelemetryBackfillOffer
+              destinationId="azure"
+              label={azureDest?.label ?? 'Azure Application Insights'}
+              on={connected && azureOn}
+              backfillApi={remoteBackfillApi}
+              computerName={hostName}
+              scopeKey={backfillScope}
+            />
+            <label className="block text-xs text-ctp-overlay1" htmlFor="remote-telemetry-azure-cs">
+              Azure connection string
+            </label>
+            {telemetryStatus.azure.configured && !replacingAzure ? (
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-ctp-subtext1" data-testid="remote-telemetry-azure-saved">
+                  Connection string saved
+                </span>
+                <Button kind="ghost" disabled={!connected || savingTelemetry} onClick={() => { setTelemetryError(null); setReplacingAzure(true); }}>
+                  Replace
+                </Button>
+                <Button kind="ghost" disabled={!connected || savingTelemetry} onClick={clearRemoteAzure}>
+                  Clear
+                </Button>
+              </div>
+            ) : (
+              <div className="flex gap-2">
+                <input
+                  id="remote-telemetry-azure-cs"
+                  aria-label="Azure connection string"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={`${settingsInput} w-full`}
+                  placeholder="InstrumentationKey=…;IngestionEndpoint=https://…"
+                  value={azureConnectionString}
+                  disabled={!connected || savingTelemetry}
+                  onChange={(e) => setAzureConnectionString(e.target.value)}
+                />
+                <Button kind="ghost" disabled={!connected || savingTelemetry || !azureConnectionString.trim()} onClick={saveRemoteAzure}>
+                  Save
+                </Button>
+                {replacingAzure && (
+                  <Button
+                    kind="ghost"
+                    disabled={savingTelemetry}
+                    onClick={() => {
+                      setAzureConnectionString('');
+                      setReplacingAzure(false);
+                      setTelemetryError(null);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                )}
+              </div>
+            )}
+            {telemetryError?.panel === 'azure' && (
+              <p className={settingsError} role="alert" data-testid="remote-telemetry-azure-error">{telemetryError.message}</p>
+            )}
+          </div>
+        )}
+
         <RemoteCatalogField settingKey="telemetry.otlp.enabled" hostName={hostName} controller={controller} connected={connected} />
+        {connected && telemetryStatus && (
+          <div className="mb-4 space-y-2" data-testid="remote-telemetry-otlp-controls">
+            <TelemetryBackfillOffer
+              destinationId="otlp"
+              label={otlpDest?.label ?? 'OpenTelemetry (OTLP)'}
+              on={connected && otlpOn}
+              backfillApi={remoteBackfillApi}
+              computerName={hostName}
+              scopeKey={backfillScope}
+            />
+            {telemetryStatus.otlp.configured && !replacingOtlp ? (
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-ctp-subtext1" data-testid="remote-telemetry-otlp-saved">
+                  OTLP destination saved
+                </span>
+                <Button kind="ghost" disabled={!connected || savingTelemetry} onClick={() => { setTelemetryError(null); setReplacingOtlp(true); }}>
+                  Replace
+                </Button>
+                <Button kind="ghost" disabled={!connected || savingTelemetry} onClick={clearRemoteOtlp}>
+                  Clear
+                </Button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div>
+                  <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="remote-telemetry-otlp-endpoint">
+                    OTLP endpoint
+                  </label>
+                  <input
+                    id="remote-telemetry-otlp-endpoint"
+                    aria-label="OTLP endpoint"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className={`${settingsInput} w-full`}
+                    placeholder="https://…"
+                    value={otlpEndpoint}
+                    disabled={!connected || savingTelemetry}
+                    onChange={(e) => setOtlpEndpoint(e.target.value)}
+                  />
+                  <p className="text-xs text-ctp-overlay1 mt-1">
+                    HTTPS is required, except for a collector on {hostName}. Stored endpoints and headers are never re-displayed.
+                  </p>
+                </div>
+                <div>
+                  <div className="text-xs text-ctp-overlay1 mb-1">Headers</div>
+                  <div className="space-y-2">
+                    {otlpHeaders.map((h, i) => (
+                      <div key={i} className="flex gap-2">
+                        <input
+                          aria-label={`OTLP header ${i + 1} name`}
+                          className={`${settingsInput} w-full`}
+                          placeholder="x-api-key"
+                          spellCheck={false}
+                          value={h.name}
+                          disabled={!connected || savingTelemetry}
+                          onChange={(e) => setOtlpHeaders(otlpHeaders.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}
+                        />
+                        <input
+                          aria-label={`OTLP header ${i + 1} value`}
+                          type="password"
+                          autoComplete="off"
+                          className={`${settingsInput} w-full`}
+                          placeholder="value"
+                          value={h.value}
+                          disabled={!connected || savingTelemetry}
+                          onChange={(e) => setOtlpHeaders(otlpHeaders.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
+                        />
+                        <Button
+                          kind="ghost"
+                          aria-label={`Remove OTLP header ${i + 1}`}
+                          disabled={savingTelemetry}
+                          onClick={() => setOtlpHeaders(otlpHeaders.filter((_, j) => j !== i))}
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                  {otlpHeaders.length < MAX_OTLP_HEADERS && (
+                    <Button
+                      kind="ghost"
+                      disabled={!connected || savingTelemetry}
+                      onClick={() => setOtlpHeaders([...otlpHeaders, { name: '', value: '' }])}
+                    >
+                      Add header
+                    </Button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button kind="ghost" disabled={!connected || savingTelemetry || !otlpEndpoint.trim()} onClick={saveRemoteOtlp}>
+                    Save OTLP
+                  </Button>
+                  {replacingOtlp && (
+                    <Button
+                      kind="ghost"
+                      disabled={savingTelemetry}
+                      onClick={() => {
+                        setOtlpEndpoint('');
+                        setOtlpHeaders([]);
+                        setReplacingOtlp(false);
+                        setTelemetryError(null);
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+            {telemetryError?.panel === 'otlp' && (
+              <p className={settingsError} role="alert" data-testid="remote-telemetry-otlp-error">{telemetryError.message}</p>
+            )}
+          </div>
+        )}
+
         <RemoteCatalogField settingKey="telemetry.framebriar.enabled" hostName={hostName} controller={controller} connected={connected} />
       </SettingsSection>
+
+      <TelemetryConfirmDialog
+        confirm={telemetryConfirm}
+        computerName={hostName}
+        busy={savingTelemetry}
+        onCancel={() => setTelemetryConfirm(null)}
+        onConfirm={handleConfirmTelemetry}
+      />
 
       <SettingsSection title="Local logging">
         {!connected && <p role="status" className={settingsHelp}>Reconnect to {hostName} to read or change its logging settings.</p>}

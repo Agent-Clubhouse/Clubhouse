@@ -416,7 +416,42 @@ import {
 import { ANNEX_BUFFER_HEADERS, windowsPtyForHost } from '../../shared/annex-pty';
 import { unseenPtySuffix } from '../../shared/pty-seq';
 import type { WindowsPtyInfo } from '../../shared/windows-pty';
-import { ATTR } from '../../shared/telemetry/attributes';
+import { ATTR, TELEMETRY_LEVELS, type TelemetryLevel } from '../../shared/telemetry/attributes';
+import {
+  TELEMETRY_FILTER_PRESETS,
+  type BackfillOffer,
+  type BackfillRange,
+  type BackfillStatus,
+  type TelemetryConfirmation,
+  type TelemetryDestinationKind,
+} from '../../shared/telemetry/settings-types';
+import {
+  isValidBackfillRange,
+  isValidTelemetryDestinationKind,
+  MAX_AZURE_CONNECTION_STRING_BYTES,
+  MAX_OTLP_ENDPOINT_BYTES,
+  MAX_OTLP_HEADER_NAME_BYTES,
+  MAX_OTLP_HEADER_VALUE_BYTES,
+  MAX_OTLP_HEADERS,
+  MAX_TELEMETRY_ACK_HOST_BYTES,
+  TELEMETRY_CLEAR_AZURE_PATH,
+  TELEMETRY_CLEAR_OTLP_PATH,
+  TELEMETRY_SAVE_AZURE_PATH,
+  TELEMETRY_SAVE_OTLP_PATH,
+  TELEMETRY_STATUS_PATH,
+  telemetryBackfillCancelPath,
+  telemetryBackfillDismissPath,
+  telemetryBackfillOfferPath,
+  telemetryBackfillStartPath,
+  telemetryBackfillStatusPath,
+  type RemoteBackfillStartResponse,
+  type RemoteTelemetryActionResult,
+  type RemoteTelemetryDestinationStatus,
+  type RemoteTelemetryEnableResult,
+  type RemoteTelemetryOtlpConfigInput,
+  type RemoteTelemetrySaveAcknowledgements,
+  type RemoteTelemetryStatus,
+} from '../../shared/remote-telemetry-parity';
 import { currentTraceparent, tel } from '../telemetry/facade';
 import {
   connectAuthMode,
@@ -5875,6 +5910,333 @@ export async function requestClearHeldAppFeedback(
     ...(res.code !== undefined && { code: res.code as FeedbackHeldClearResult['code'] }),
     status: res.status,
   };
+}
+
+// Remote telemetry settings & backfill parity (#4665)
+
+const VALID_TELEMETRY_HEALTH_STATES = new Set(['off', 'pending', 'ok', 'failing', 'error']);
+const VALID_TELEMETRY_CONFIRMATIONS = new Set<TelemetryConfirmation>(['consent', 'destination', 'weak_storage']);
+const VALID_BACKFILL_STATES = new Set(['running', 'done', 'failed', 'cancelled']);
+
+function parseRemoteTelemetryStatusShape(value: unknown): RemoteTelemetryStatus | null {
+  if (!isPlainRecordValue(value)) return null;
+  if (
+    typeof value.exportPaused !== 'boolean'
+    || typeof value.enabled !== 'boolean'
+    || typeof value.running !== 'boolean'
+    || !Array.isArray(value.destinations)
+    || typeof value.sampleRate !== 'number'
+    || !Number.isFinite(value.sampleRate)
+    || !isPlainRecordValue(value.azure)
+    || typeof value.azure.configured !== 'boolean'
+    || !isPlainRecordValue(value.otlp)
+    || typeof value.otlp.configured !== 'boolean'
+    || (value.otlp.temporality !== 'cumulative' && value.otlp.temporality !== 'delta')
+    || typeof value.consentAccepted !== 'boolean'
+    || (value.secureStorage !== 'available' && value.secureStorage !== 'weak' && value.secureStorage !== 'unavailable')
+    || typeof value.weakStorageAccepted !== 'boolean'
+    || typeof value.offlineItems !== 'number'
+    || !Number.isSafeInteger(value.offlineItems)
+    || value.offlineItems < 0
+    || (value.installId !== undefined && typeof value.installId !== 'string')
+    || (value.lastError !== undefined && typeof value.lastError !== 'string')
+  ) {
+    return null;
+  }
+  const destinations: RemoteTelemetryDestinationStatus[] = [];
+  for (const entry of value.destinations) {
+    if (!isPlainRecordValue(entry)) return null;
+    if (
+      typeof entry.id !== 'string'
+      || !isValidTelemetryDestinationKind(entry.kind)
+      || typeof entry.label !== 'string'
+      || typeof entry.enabled !== 'boolean'
+      || typeof entry.level !== 'string'
+      || !TELEMETRY_LEVELS.includes(entry.level as TelemetryLevel)
+      || typeof entry.preset !== 'string'
+      || !(TELEMETRY_FILTER_PRESETS as readonly string[]).includes(entry.preset)
+      || typeof entry.configured !== 'boolean'
+      || typeof entry.active !== 'boolean'
+      || typeof entry.offlineQueue !== 'boolean'
+      || !isPlainRecordValue(entry.health)
+      || typeof entry.health.state !== 'string'
+      || !VALID_TELEMETRY_HEALTH_STATES.has(entry.health.state)
+      || (entry.health.lastSuccessAt !== undefined && (typeof entry.health.lastSuccessAt !== 'number' || !Number.isFinite(entry.health.lastSuccessAt)))
+      || (entry.health.lastFailureAt !== undefined && (typeof entry.health.lastFailureAt !== 'number' || !Number.isFinite(entry.health.lastFailureAt)))
+      || (entry.health.message !== undefined && typeof entry.health.message !== 'string')
+      || (entry.userOff !== undefined && typeof entry.userOff !== 'boolean')
+    ) {
+      return null;
+    }
+    destinations.push({
+      id: entry.id,
+      kind: entry.kind,
+      label: entry.label,
+      enabled: entry.enabled,
+      level: entry.level as TelemetryLevel,
+      preset: entry.preset as RemoteTelemetryDestinationStatus['preset'],
+      configured: entry.configured,
+      active: entry.active,
+      health: {
+        state: entry.health.state as RemoteTelemetryDestinationStatus['health']['state'],
+        ...(typeof entry.health.lastSuccessAt === 'number' ? { lastSuccessAt: entry.health.lastSuccessAt } : {}),
+        ...(typeof entry.health.lastFailureAt === 'number' ? { lastFailureAt: entry.health.lastFailureAt } : {}),
+        ...(typeof entry.health.message === 'string' ? { message: entry.health.message } : {}),
+      },
+      offlineQueue: entry.offlineQueue,
+      ...(typeof entry.userOff === 'boolean' ? { userOff: entry.userOff } : {}),
+    });
+  }
+  return {
+    exportPaused: value.exportPaused,
+    enabled: value.enabled,
+    running: value.running,
+    destinations,
+    sampleRate: value.sampleRate,
+    azure: { configured: value.azure.configured },
+    otlp: { configured: value.otlp.configured, temporality: value.otlp.temporality },
+    ...(typeof value.installId === 'string' ? { installId: value.installId } : {}),
+    consentAccepted: value.consentAccepted,
+    secureStorage: value.secureStorage,
+    weakStorageAccepted: value.weakStorageAccepted,
+    offlineItems: value.offlineItems,
+    ...(typeof value.lastError === 'string' ? { lastError: value.lastError } : {}),
+  };
+}
+
+function parseRemoteTelemetryActionResultShape(value: unknown): RemoteTelemetryActionResult | null {
+  if (!isPlainRecordValue(value)) return null;
+  const status = parseRemoteTelemetryStatusShape(value.status);
+  if (!status) return null;
+  if (value.ok === true) return { ok: true, status };
+  if (value.ok === false && typeof value.reason === 'string' && typeof value.message === 'string') {
+    return { ok: false, reason: value.reason, message: value.message, status };
+  }
+  return null;
+}
+
+function parseRemoteTelemetryEnableResultShape(value: unknown): RemoteTelemetryEnableResult | null {
+  if (!isPlainRecordValue(value)) return null;
+  const status = parseRemoteTelemetryStatusShape(value.status);
+  if (!status) return null;
+  if (value.ok === true) return { ok: true, status };
+  if (value.ok === false && value.reason === 'needs_confirmation' && Array.isArray(value.needs)) {
+    const needs = value.needs;
+    if (!needs.every((n) => typeof n === 'string' && VALID_TELEMETRY_CONFIRMATIONS.has(n as TelemetryConfirmation))) {
+      return null;
+    }
+    return { ok: false, reason: 'needs_confirmation', needs: needs as TelemetryConfirmation[], status };
+  }
+  return parseRemoteTelemetryActionResultShape(value);
+}
+
+function parseBackfillOfferShape(value: unknown): BackfillOffer | null | undefined {
+  if (value === null) return null;
+  if (!isPlainRecordValue(value)) return undefined;
+  if (
+    !isValidTelemetryDestinationKind(value.destinationId)
+    || typeof value.until !== 'number' || !Number.isFinite(value.until)
+    || typeof value.oldest !== 'number' || !Number.isFinite(value.oldest)
+    || typeof value.days !== 'number' || !Number.isFinite(value.days)
+    || typeof value.bytes !== 'number' || !Number.isFinite(value.bytes)
+    || (value.resuming !== undefined && typeof value.resuming !== 'boolean')
+  ) {
+    return undefined;
+  }
+  return {
+    destinationId: value.destinationId,
+    until: value.until,
+    oldest: value.oldest,
+    days: value.days,
+    bytes: value.bytes,
+    ...(value.resuming === true ? { resuming: true } : {}),
+  };
+}
+
+function parseBackfillStatusShape(value: unknown): BackfillStatus | null | undefined {
+  if (value === null) return null;
+  if (!isPlainRecordValue(value)) return undefined;
+  if (
+    !isValidTelemetryDestinationKind(value.destinationId)
+    || typeof value.state !== 'string' || !VALID_BACKFILL_STATES.has(value.state)
+    || typeof value.spans !== 'number' || !Number.isFinite(value.spans)
+    || typeof value.logs !== 'number' || !Number.isFinite(value.logs)
+    || typeof value.metricPoints !== 'number' || !Number.isFinite(value.metricPoints)
+    || typeof value.filtered !== 'number' || !Number.isFinite(value.filtered)
+    || typeof value.runsDone !== 'number' || !Number.isFinite(value.runsDone)
+    || typeof value.runsTotal !== 'number' || !Number.isFinite(value.runsTotal)
+    || (value.reason !== undefined && typeof value.reason !== 'string')
+  ) {
+    return undefined;
+  }
+  return {
+    destinationId: value.destinationId,
+    state: value.state as BackfillStatus['state'],
+    spans: value.spans,
+    logs: value.logs,
+    metricPoints: value.metricPoints,
+    filtered: value.filtered,
+    runsDone: value.runsDone,
+    runsTotal: value.runsTotal,
+    ...(typeof value.reason === 'string' ? { reason: value.reason } : {}),
+  };
+}
+
+function validateTelemetrySaveAck(ack: unknown): RemoteTelemetrySaveAcknowledgements | undefined {
+  if (ack === undefined) return undefined;
+  if (!isPlainRecordValue(ack)) throw new Error('Invalid telemetry acknowledgements');
+  const out: RemoteTelemetrySaveAcknowledgements = {};
+  for (const [k, v] of Object.entries(ack)) {
+    if (k === 'host') {
+      if (typeof v !== 'string' || v.length === 0 || Buffer.byteLength(v, 'utf8') > MAX_TELEMETRY_ACK_HOST_BYTES) {
+        throw new Error('Invalid telemetry acknowledgements');
+      }
+      out.host = v;
+    } else if (k === 'weakStorage') {
+      if (typeof v !== 'boolean') throw new Error('Invalid telemetry acknowledgements');
+      out.weakStorage = v;
+    } else {
+      throw new Error('Invalid telemetry acknowledgements');
+    }
+  }
+  return out;
+}
+
+export async function requestAppTelemetryStatus(fingerprint: string): Promise<RemoteTelemetryStatus> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', TELEMETRY_STATUS_PATH);
+  if (!isPlainRecordValue(res)) throw new Error('Invalid telemetry status response');
+  const status = parseRemoteTelemetryStatusShape(res.status);
+  if (!status) throw new Error('Invalid telemetry status response');
+  return status;
+}
+
+export async function requestAppTelemetrySaveAzure(
+  fingerprint: string,
+  connectionString: string,
+  ack?: RemoteTelemetrySaveAcknowledgements,
+): Promise<RemoteTelemetryEnableResult> {
+  if (
+    typeof connectionString !== 'string'
+    || connectionString.trim().length === 0
+    || Buffer.byteLength(connectionString, 'utf8') > MAX_AZURE_CONNECTION_STRING_BYTES
+  ) {
+    throw new Error('Invalid Azure connection string');
+  }
+  const cleanAck = validateTelemetrySaveAck(ack);
+  const body = cleanAck !== undefined ? { connectionString, ack: cleanAck } : { connectionString };
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', TELEMETRY_SAVE_AZURE_PATH, body);
+  const parsed = parseRemoteTelemetryEnableResultShape(res);
+  if (!parsed) throw new Error('Invalid telemetry save-azure response');
+  return parsed;
+}
+
+export async function requestAppTelemetryClearAzure(fingerprint: string): Promise<RemoteTelemetryActionResult> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', TELEMETRY_CLEAR_AZURE_PATH, {});
+  const parsed = parseRemoteTelemetryActionResultShape(res);
+  if (!parsed) throw new Error('Invalid telemetry clear-azure response');
+  return parsed;
+}
+
+export async function requestAppTelemetrySaveOtlp(
+  fingerprint: string,
+  input: RemoteTelemetryOtlpConfigInput,
+  ack?: RemoteTelemetrySaveAcknowledgements,
+): Promise<RemoteTelemetryEnableResult> {
+  if (
+    !isPlainRecordValue(input)
+    || typeof input.endpoint !== 'string'
+    || input.endpoint.trim().length === 0
+    || Buffer.byteLength(input.endpoint, 'utf8') > MAX_OTLP_ENDPOINT_BYTES
+    || !Array.isArray(input.headers)
+    || input.headers.length > MAX_OTLP_HEADERS
+  ) {
+    throw new Error('Invalid OTLP configuration');
+  }
+  const cleanHeaders: Array<{ name: string; value: string }> = [];
+  for (const h of input.headers) {
+    if (
+      !isPlainRecordValue(h)
+      || Object.keys(h).some((k) => k !== 'name' && k !== 'value')
+      || typeof h.name !== 'string'
+      || Buffer.byteLength(h.name, 'utf8') > MAX_OTLP_HEADER_NAME_BYTES
+      || typeof h.value !== 'string'
+      || Buffer.byteLength(h.value, 'utf8') > MAX_OTLP_HEADER_VALUE_BYTES
+    ) {
+      throw new Error('Invalid OTLP header');
+    }
+    cleanHeaders.push({ name: h.name, value: h.value });
+  }
+  const cleanAck = validateTelemetrySaveAck(ack);
+  const body = cleanAck !== undefined
+    ? { endpoint: input.endpoint, headers: cleanHeaders, ack: cleanAck }
+    : { endpoint: input.endpoint, headers: cleanHeaders };
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', TELEMETRY_SAVE_OTLP_PATH, body);
+  const parsed = parseRemoteTelemetryEnableResultShape(res);
+  if (!parsed) throw new Error('Invalid telemetry save-otlp response');
+  return parsed;
+}
+
+export async function requestAppTelemetryClearOtlp(fingerprint: string): Promise<RemoteTelemetryActionResult> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', TELEMETRY_CLEAR_OTLP_PATH, {});
+  const parsed = parseRemoteTelemetryActionResultShape(res);
+  if (!parsed) throw new Error('Invalid telemetry clear-otlp response');
+  return parsed;
+}
+
+export async function requestAppTelemetryBackfillOffer(
+  fingerprint: string,
+  destination: TelemetryDestinationKind,
+): Promise<BackfillOffer | null> {
+  if (!isValidTelemetryDestinationKind(destination)) throw new Error('Invalid telemetry destination');
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', telemetryBackfillOfferPath(destination));
+  if (!isPlainRecordValue(res)) throw new Error('Invalid telemetry backfill-offer response');
+  const offer = parseBackfillOfferShape(res.offer);
+  if (offer === undefined) throw new Error('Invalid telemetry backfill-offer response');
+  return offer;
+}
+
+export async function requestAppTelemetryBackfillStatus(
+  fingerprint: string,
+  destination: TelemetryDestinationKind,
+): Promise<BackfillStatus | null> {
+  if (!isValidTelemetryDestinationKind(destination)) throw new Error('Invalid telemetry destination');
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', telemetryBackfillStatusPath(destination));
+  if (!isPlainRecordValue(res)) throw new Error('Invalid telemetry backfill-status response');
+  const status = parseBackfillStatusShape(res.status);
+  if (status === undefined) throw new Error('Invalid telemetry backfill-status response');
+  return status;
+}
+
+export async function requestAppTelemetryBackfillStart(
+  fingerprint: string,
+  destination: TelemetryDestinationKind,
+  range: BackfillRange,
+): Promise<RemoteBackfillStartResponse> {
+  if (!isValidTelemetryDestinationKind(destination)) throw new Error('Invalid telemetry destination');
+  if (!isValidBackfillRange(range)) throw new Error('Invalid backfill range');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', telemetryBackfillStartPath(destination), { range });
+  if (!isPlainRecordValue(res) || typeof res.ok !== 'boolean' || (res.reason !== undefined && typeof res.reason !== 'string')) {
+    throw new Error('Invalid telemetry backfill-start response');
+  }
+  return res.ok ? { ok: true } : { ok: false, ...(typeof res.reason === 'string' ? { reason: res.reason } : {}) };
+}
+
+export async function requestAppTelemetryBackfillCancel(
+  fingerprint: string,
+  destination: TelemetryDestinationKind,
+): Promise<void> {
+  if (!isValidTelemetryDestinationKind(destination)) throw new Error('Invalid telemetry destination');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', telemetryBackfillCancelPath(destination), {});
+  if (!isPlainRecordValue(res) || res.ok !== true) throw new Error('Invalid telemetry backfill-cancel response');
+}
+
+export async function requestAppTelemetryBackfillDismiss(
+  fingerprint: string,
+  destination: TelemetryDestinationKind,
+): Promise<void> {
+  if (!isValidTelemetryDestinationKind(destination)) throw new Error('Invalid telemetry destination');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', telemetryBackfillDismissPath(destination), {});
+  if (!isPlainRecordValue(res) || res.ok !== true) throw new Error('Invalid telemetry backfill-dismiss response');
 }
 
 // Remote Annex settings and network-member parity (#4676)

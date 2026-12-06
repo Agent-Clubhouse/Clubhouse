@@ -16079,6 +16079,31 @@ describe('annex-server', () => {
       });
       vi.spyOn(telemetryBackfill, 'cancelBackfill').mockImplementation(() => {});
       vi.spyOn(telemetryBackfill, 'dismissBackfill').mockImplementation(() => {});
+      vi.spyOn(telemetryControl, 'saveAzureConnectionString').mockImplementation(async (_cs, _ack, preconditions) => {
+        preconditions?.secret.check();
+        preconditions?.secret.committed?.();
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'clearAzureConnectionString').mockImplementation(async (preconditions) => {
+        preconditions?.settings.check();
+        preconditions?.settings.atomicCommitted?.('{}');
+        return { ok: true, status: { ...rawStatus, azure: { configured: false } } };
+      });
+      vi.spyOn(telemetryControl, 'saveOtlpConfig').mockImplementation(async (_input, _ack, preconditions) => {
+        preconditions?.secret.check();
+        preconditions?.secret.committed?.();
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'clearOtlpConfig').mockImplementation(async (preconditions) => {
+        preconditions?.secret.check();
+        preconditions?.secret.committed?.();
+        return { ok: true, status: { ...rawStatus, otlp: { ...rawStatus.otlp, configured: false, endpoint: '', headers: [] } } };
+      });
+      vi.spyOn(telemetryBackfill, 'startBackfill').mockImplementation(async (_dest, _range, _onChange, precondition) => {
+        precondition?.check();
+        precondition?.committed?.();
+        return { ok: true };
+      });
 
       const { port } = await startAndPair();
 
@@ -16105,6 +16130,32 @@ describe('annex-server', () => {
       expect(previewRes.body).not.toContain('secret.host');
       expect(previewRes.body).not.toContain('/Users/secret');
 
+      // Credential save/clear routes store/revoke and return presence-only status without echoing submitted values.
+      const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
+      const saveAzureRes = await request(port, 'POST', '/api/v1/app/telemetry/azure', { connectionString: placeholderCs });
+      expect(saveAzureRes.status).toBe(200);
+      expect(saveAzureRes.body).not.toContain('00000000-0000-4000-8000-000000000000');
+      expect(saveAzureRes.body).not.toContain('example.applicationinsights.azure.com');
+      expect(JSON.parse(saveAzureRes.body).status.azure).toEqual({ configured: true });
+
+      const clearAzureRes = await request(port, 'POST', '/api/v1/app/telemetry/azure/clear', {});
+      expect(clearAzureRes.status).toBe(200);
+      expect(JSON.parse(clearAzureRes.body).status.azure).toEqual({ configured: false });
+
+      const saveOtlpRes = await request(port, 'POST', '/api/v1/app/telemetry/otlp', {
+        endpoint: 'https://collector.example.test:4318',
+        headers: [{ name: 'x-placeholder-header', value: 'PLACEHOLDER_OTLP_VAL' }],
+      });
+      expect(saveOtlpRes.status).toBe(200);
+      expect(saveOtlpRes.body).not.toContain('collector.example.test');
+      expect(saveOtlpRes.body).not.toContain('x-placeholder-header');
+      expect(saveOtlpRes.body).not.toContain('PLACEHOLDER_OTLP_VAL');
+      expect(JSON.parse(saveOtlpRes.body).status.otlp).toEqual({ configured: true, temporality: 'cumulative' });
+
+      const clearOtlpRes = await request(port, 'POST', '/api/v1/app/telemetry/otlp/clear', {});
+      expect(clearOtlpRes.status).toBe(200);
+      expect(JSON.parse(clearOtlpRes.body).status.otlp).toEqual({ configured: false, temporality: 'cumulative' });
+
       // Writes work and run inside withSettingsSurface.
       const filterRes = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
         destination: 'azure',
@@ -16120,6 +16171,8 @@ describe('annex-server', () => {
 
       const offerRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer');
       expect(offerRes.status).toBe(200);
+      const startBackfillRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/start', { range: 7 });
+      expect(startBackfillRes.status).toBe(200);
       const bStatusRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/status');
       expect(bStatusRes.status).toBe(200);
       const cancelRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {});
@@ -16127,7 +16180,7 @@ describe('annex-server', () => {
       const dismissRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {});
       expect(dismissRes.status).toBe(200);
 
-      // Oversized body -> 413 payload_too_large.
+      // Oversized bodies -> 413 payload_too_large.
       const res413 = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
         destination: 'azure',
         level: 'standard',
@@ -16137,10 +16190,20 @@ describe('annex-server', () => {
       expect(res413.status).toBe(413);
       expect(JSON.parse(res413.body)).toEqual({ error: 'payload_too_large' });
 
-      // All 13 routes refuse unpaired (401) and satellite (403 peer_role_not_allowed).
+      const azure413 = await request(port, 'POST', '/api/v1/app/telemetry/azure', {
+        connectionString: 'x'.repeat(40 * 1024),
+      });
+      expect(azure413.status).toBe(413);
+      expect(JSON.parse(azure413.body)).toEqual({ error: 'payload_too_large' });
+
+      // All 18 routes refuse unpaired (401) and satellite (403 peer_role_not_allowed).
       const allRoutes: Array<['GET' | 'POST', string, unknown?]> = [
         ['GET', '/api/v1/app/telemetry/status'],
         ['GET', '/api/v1/app/telemetry/preview'],
+        ['POST', '/api/v1/app/telemetry/azure', { connectionString: placeholderCs }],
+        ['POST', '/api/v1/app/telemetry/azure/clear', {}],
+        ['POST', '/api/v1/app/telemetry/otlp', { endpoint: 'https://collector.example.test', headers: [] }],
+        ['POST', '/api/v1/app/telemetry/otlp/clear', {}],
         ['POST', '/api/v1/app/telemetry/filter', { destination: 'azure', level: 'standard', preset: 'all' }],
         ['POST', '/api/v1/app/telemetry/advanced', { sampleRate: 0.5 }],
         ['POST', '/api/v1/app/telemetry/test', { destination: 'azure' }],
@@ -16149,6 +16212,7 @@ describe('annex-server', () => {
         ['POST', '/api/v1/app/telemetry/delete-local-data', {}],
         ['POST', '/api/v1/app/telemetry/resume', {}],
         ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer'],
+        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/start', { range: 7 }],
         ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/status'],
         ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {}],
         ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {}],

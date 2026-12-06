@@ -48,8 +48,13 @@ vi.mock('./settings', async (importActual) => {
 
 vi.mock('./secret-store', () => ({
   readSecrets: async () => state.secrets,
-  updateSecrets: async (fn: (s: typeof state.secrets) => typeof state.secrets) => {
+  updateSecrets: async (
+    fn: (s: typeof state.secrets) => typeof state.secrets,
+    precondition?: { check: () => void; committed?: () => void },
+  ) => {
+    precondition?.check();
     state.secrets = JSON.parse(JSON.stringify(fn(state.secrets)));
+    precondition?.committed?.();
     return state.secrets;
   },
   getSecureStorageState: async () => state.storage,
@@ -719,7 +724,29 @@ describe('commit-time preconditions (#4665)', () => {
     await expect(control.deleteLocalData(failing)).rejects.toBe(revoked);
     await expect(control.resumeExport({ optIn: failing, isPreconditionError: (e) => e === revoked })).rejects.toBe(revoked);
     await expect(control.clearOfflineQueue(() => { throw revoked; })).rejects.toBe(revoked);
+    const failingPair = { secret: { check: () => { throw revoked; } }, settings: failing };
+    await expect(control.saveAzureConnectionString(CS, undefined, failingPair)).rejects.toBe(revoked);
+    await expect(control.clearAzureConnectionString(failingPair)).rejects.toBe(revoked);
+    await expect(control.saveOtlpConfig({ endpoint: 'https://otlp.example.com', headers: [] }, undefined, failingPair)).rejects.toBe(revoked);
+    await expect(control.clearOtlpConfig(failingPair)).rejects.toBe(revoked);
     expect(JSON.stringify(state.settings)).toBe(snapshot);
+    expect(state.secrets).toEqual({});
+  });
+
+  it('does not persist weakStorageAccepted when saveOtlpConfig still requires destination host confirmation (#4665)', async () => {
+    setFramebriarTelemetrySource(null);
+    state.settings = { ...state.settings, consentVersion: 1 };
+    await control.saveOtlpConfig({ endpoint: 'https://otlp.example.com', headers: [] });
+    expect(await control.setEnabled('otlp', true, { host: 'otlp.example.com' })).toMatchObject({ ok: true });
+    state.storage = 'weak';
+
+    const needsHost = await control.saveOtlpConfig(
+      { endpoint: 'https://other.example.net', headers: [{ name: 'x-api-key', value: 'placeholder' }] },
+      { weakStorage: true },
+    );
+    expect(needsHost).toMatchObject({ ok: false, reason: 'needs_confirmation', needs: ['destination'], host: 'other.example.net' });
+    expect(state.settings.weakStorageAccepted).not.toBe(true);
+    expect(state.secrets.otlpHeaders).toBeUndefined();
   });
 });
 

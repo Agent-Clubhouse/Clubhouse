@@ -577,3 +577,45 @@ it('backs #4013 cli-config-scopes read, marks process:exec host-only, and leaves
     .map(([id]) => id);
   expect(remainingAgentOrProcess).toEqual([IPC.AGENT.GET_SUMMARY_INSTRUCTION]);
 });
+
+it('backs all 19 #4665 telemetry-settings channels and controller IPC channels with registered routes and templates and leaves zero unclassified telemetry-settings:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.TELEMETRY_SETTINGS.GET_STATUS, 'GET', '/api/v1/app/telemetry/status', 'GET /api/v1/app/telemetry/status'],
+    [IPC.TELEMETRY_SETTINGS.SAVE_AZURE, 'POST', '/api/v1/app/telemetry/azure', 'POST /api/v1/app/telemetry/azure'],
+    [IPC.TELEMETRY_SETTINGS.CLEAR_AZURE, 'POST', '/api/v1/app/telemetry/azure/clear', 'POST /api/v1/app/telemetry/azure/clear'],
+    [IPC.TELEMETRY_SETTINGS.SAVE_OTLP, 'POST', '/api/v1/app/telemetry/otlp', 'POST /api/v1/app/telemetry/otlp'],
+    [IPC.TELEMETRY_SETTINGS.CLEAR_OTLP, 'POST', '/api/v1/app/telemetry/otlp/clear', 'POST /api/v1/app/telemetry/otlp/clear'],
+    [IPC.TELEMETRY_SETTINGS.SET_ENABLED, 'PATCH', '/api/v1/app/settings', 'PATCH /api/v1/app/settings'],
+    [IPC.TELEMETRY_SETTINGS.SET_FILTER, 'POST', '/api/v1/app/telemetry/filter', 'POST /api/v1/app/telemetry/filter'],
+    [IPC.TELEMETRY_SETTINGS.SET_ADVANCED, 'POST', '/api/v1/app/telemetry/advanced', 'POST /api/v1/app/telemetry/advanced'],
+    [IPC.TELEMETRY_SETTINGS.SEND_TEST, 'POST', '/api/v1/app/telemetry/test', 'POST /api/v1/app/telemetry/test'],
+    [IPC.TELEMETRY_SETTINGS.GET_PREVIEW, 'GET', '/api/v1/app/telemetry/preview', 'GET /api/v1/app/telemetry/preview'],
+    [IPC.TELEMETRY_SETTINGS.RESET_ID, 'POST', '/api/v1/app/telemetry/reset-id', 'POST /api/v1/app/telemetry/reset-id'],
+    [IPC.TELEMETRY_SETTINGS.CLEAR_OFFLINE, 'POST', '/api/v1/app/telemetry/clear-offline', 'POST /api/v1/app/telemetry/clear-offline'],
+    [IPC.TELEMETRY_SETTINGS.DELETE_LOCAL_DATA, 'POST', '/api/v1/app/telemetry/delete-local-data', 'POST /api/v1/app/telemetry/delete-local-data'],
+    [IPC.TELEMETRY_SETTINGS.RESUME, 'POST', '/api/v1/app/telemetry/resume', 'POST /api/v1/app/telemetry/resume'],
+    [IPC.TELEMETRY_SETTINGS.BACKFILL_OFFER, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer', 'GET /api/v1/app/telemetry/destinations/:id/backfill/offer'],
+    [IPC.TELEMETRY_SETTINGS.BACKFILL_START, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/start', 'POST /api/v1/app/telemetry/destinations/:id/backfill/start'],
+    [IPC.TELEMETRY_SETTINGS.BACKFILL_CANCEL, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', 'POST /api/v1/app/telemetry/destinations/:id/backfill/cancel'],
+    [IPC.TELEMETRY_SETTINGS.BACKFILL_STATUS, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/status', 'GET /api/v1/app/telemetry/destinations/:id/backfill/status'],
+    [IPC.TELEMETRY_SETTINGS.BACKFILL_DISMISS, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', 'POST /api/v1/app/telemetry/destinations/:id/backfill/dismiss'],
+    [IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_STATUS, 'GET', '/api/v1/app/telemetry/status', 'GET /api/v1/app/telemetry/status'],
+    [IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE, 'POST', '/api/v1/app/telemetry/azure', 'POST /api/v1/app/telemetry/azure'],
+    [IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_AZURE, 'POST', '/api/v1/app/telemetry/azure/clear', 'POST /api/v1/app/telemetry/azure/clear'],
+    [IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP, 'POST', '/api/v1/app/telemetry/otlp', 'POST /api/v1/app/telemetry/otlp'],
+    [IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP, 'POST', '/api/v1/app/telemetry/otlp/clear', 'POST /api/v1/app/telemetry/otlp/clear'],
+    [IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_OFFER, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer', 'GET /api/v1/app/telemetry/destinations/:id/backfill/offer'],
+    [IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_STATUS, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/status', 'GET /api/v1/app/telemetry/destinations/:id/backfill/status'],
+    [IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/start', 'POST /api/v1/app/telemetry/destinations/:id/backfill/start'],
+    [IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', 'POST /api/v1/app/telemetry/destinations/:id/backfill/cancel'],
+    [IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', 'POST /api/v1/app/telemetry/destinations/:id/backfill/dismiss'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingTelemetry = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('telemetry-settings:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingTelemetry).toEqual([]);
+});

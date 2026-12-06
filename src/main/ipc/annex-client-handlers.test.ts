@@ -64,6 +64,28 @@ vi.mock('../services/annex-client', () => ({
   requestAppFeedbackStatus: vi.fn(async () => ({ started: true, state: 'disconnected', connected: false, enrolled: false, canCapture: false, notice: null, expiresAt: null, storage: { available: true }, outbox: { state: 'idle', pending: 0, blocked: 0, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, bytes: 0, maxItems: 10, maxBytes: 32 * 1024 * 1024 }, received: [] })),
   requestReleaseHeldAppFeedback: vi.fn(async () => ({ released: 1, remaining: 0, failed: 0, status: { started: true } })),
   requestClearHeldAppFeedback: vi.fn(async () => ({ cleared: 1, remaining: 0, failed: 0, status: { started: true } })),
+  requestAppTelemetryStatus: vi.fn(async () => ({
+    exportPaused: false,
+    enabled: false,
+    running: false,
+    destinations: [],
+    sampleRate: 1,
+    azure: { configured: false },
+    otlp: { configured: false, temporality: 'cumulative' as const },
+    consentAccepted: false,
+    secureStorage: 'available' as const,
+    weakStorageAccepted: false,
+    offlineItems: 0,
+  })),
+  requestAppTelemetrySaveAzure: vi.fn(async () => ({ ok: true, status: { azure: { configured: true } } })),
+  requestAppTelemetryClearAzure: vi.fn(async () => ({ ok: true, status: { azure: { configured: false } } })),
+  requestAppTelemetrySaveOtlp: vi.fn(async () => ({ ok: true, status: { otlp: { configured: true, temporality: 'cumulative' } } })),
+  requestAppTelemetryClearOtlp: vi.fn(async () => ({ ok: true, status: { otlp: { configured: false, temporality: 'cumulative' } } })),
+  requestAppTelemetryBackfillOffer: vi.fn(async () => null),
+  requestAppTelemetryBackfillStatus: vi.fn(async () => null),
+  requestAppTelemetryBackfillStart: vi.fn(async () => ({ ok: true })),
+  requestAppTelemetryBackfillCancel: vi.fn(async () => undefined),
+  requestAppTelemetryBackfillDismiss: vi.fn(async () => undefined),
   requestAnnexSettings: vi.fn(async () => ({ enableServer: true, enableClient: true, deviceName: 'Mac', alias: 'Mac', icon: 'computer', color: 'indigo', autoReconnect: true })),
   requestAnnexNetworkMembers: vi.fn(async () => ({ members: [], truncated: false })),
   requestRenameAnnexDevice: vi.fn(async () => true),
@@ -1608,6 +1630,55 @@ describe('annex-client-handlers', () => {
     expect(annexClient.requestClearHeldAppFeedback).toHaveBeenCalledWith('host', tok);
     await expect(handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK)!(badEvent, 'host', tok)).rejects.toThrow('app_parity_human_window_required');
     expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK)!(event, 'host', 'x'.repeat(129))).toThrow();
+
+    // Remote telemetry settings & backfill parity handlers (#4665)
+    const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
+    const otlpInput = { endpoint: 'https://collector.example.test', headers: [{ name: 'x-placeholder', value: 'PLACEHOLDER' }] };
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_STATUS)!(event, 'host');
+    expect(annexClient.requestAppTelemetryStatus).toHaveBeenCalledExactlyOnceWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE)!(event, 'host', placeholderCs);
+    expect(annexClient.requestAppTelemetrySaveAzure).toHaveBeenLastCalledWith('host', placeholderCs);
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE)!(event, 'host', placeholderCs, { host: 'example.applicationinsights.azure.com' });
+    expect(annexClient.requestAppTelemetrySaveAzure).toHaveBeenLastCalledWith('host', placeholderCs, { host: 'example.applicationinsights.azure.com' });
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE)!(badEvent, 'host', placeholderCs)).rejects.toThrow('app_parity_human_window_required');
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE)!(event, 'host', placeholderCs, { consent: true })).toThrow();
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_AZURE)!(event, 'host');
+    expect(annexClient.requestAppTelemetryClearAzure).toHaveBeenCalledExactlyOnceWith('host');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_AZURE)!(badEvent, 'host')).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP)!(event, 'host', otlpInput);
+    expect(annexClient.requestAppTelemetrySaveOtlp).toHaveBeenLastCalledWith('host', otlpInput);
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP)!(event, 'host', otlpInput, { weakStorage: true });
+    expect(annexClient.requestAppTelemetrySaveOtlp).toHaveBeenLastCalledWith('host', otlpInput, { weakStorage: true });
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP)!(badEvent, 'host', otlpInput)).rejects.toThrow('app_parity_human_window_required');
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP)!(event, 'host', { endpoint: 'https://collector.example.test', headers: [{ name: 'x-a' }] })).toThrow();
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP)!(event, 'host');
+    expect(annexClient.requestAppTelemetryClearOtlp).toHaveBeenCalledExactlyOnceWith('host');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP)!(badEvent, 'host')).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_OFFER)!(event, 'host', 'azure');
+    expect(annexClient.requestAppTelemetryBackfillOffer).toHaveBeenCalledExactlyOnceWith('host', 'azure');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_STATUS)!(event, 'host', 'azure');
+    expect(annexClient.requestAppTelemetryBackfillStatus).toHaveBeenCalledExactlyOnceWith('host', 'azure');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL)!(event, 'host', 'azure', 7);
+    expect(annexClient.requestAppTelemetryBackfillStart).toHaveBeenCalledExactlyOnceWith('host', 'azure', 7);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL)!(badEvent, 'host', 'azure', 7)).rejects.toThrow('app_parity_human_window_required');
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL)!(event, 'host', 'azure', 99)).toThrow();
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL)!(event, 'host', 'azure')).toThrow();
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL)!(event, 'host', 'azure');
+    expect(annexClient.requestAppTelemetryBackfillCancel).toHaveBeenCalledExactlyOnceWith('host', 'azure');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL)!(badEvent, 'host', 'azure')).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL)!(event, 'host', 'azure');
+    expect(annexClient.requestAppTelemetryBackfillDismiss).toHaveBeenCalledExactlyOnceWith('host', 'azure');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL)!(badEvent, 'host', 'azure')).rejects.toThrow('app_parity_human_window_required');
   });
 
   it('registers and forwards the #4676 Annex settings and network-member parity IPC handlers with human-window gate on rename', async () => {

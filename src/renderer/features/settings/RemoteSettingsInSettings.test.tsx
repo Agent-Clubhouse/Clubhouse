@@ -1143,4 +1143,130 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     await waitFor(() => expect(window.clubhouse.annexClient.appReleaseHeldFeedback).toHaveBeenCalledWith('fp-mini', 'r'.repeat(64)));
     fbView.unmount();
   });
+
+  it('manages remote telemetry credentials with password-style inputs, presence-only display, confirmation retry, and backfill controls (#4665)', async () => {
+    const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
+    const placeholderOtlp = 'https://collector.example.test:4318';
+    const baseStatus = {
+      exportPaused: false,
+      enabled: true,
+      running: true,
+      destinations: [
+        {
+          id: 'azure',
+          kind: 'azure' as const,
+          label: 'Azure Application Insights',
+          enabled: true,
+          level: 'standard' as const,
+          preset: 'all' as const,
+          configured: false,
+          active: true,
+          health: { state: 'ok' as const },
+          offlineQueue: true,
+        },
+        {
+          id: 'otlp',
+          kind: 'otlp' as const,
+          label: 'OpenTelemetry (OTLP)',
+          enabled: false,
+          level: 'standard' as const,
+          preset: 'all' as const,
+          configured: true,
+          active: false,
+          health: { state: 'off' as const },
+          offlineQueue: false,
+        },
+      ],
+      sampleRate: 1,
+      azure: { configured: false },
+      otlp: { configured: true, temporality: 'cumulative' as const },
+      consentAccepted: true,
+      secureStorage: 'available' as const,
+      weakStorageAccepted: false,
+      offlineItems: 0,
+    };
+
+    const localBackfillStart = vi.spyOn(window.clubhouse.telemetrySettings, 'backfillStart');
+    window.clubhouse.annexClient.appGetLoggingSettings = vi.fn(async () => ({
+      settings: { enabled: true, retention: 'medium' as const, minLogLevel: 'info' as const, namespaces: {} },
+      revision: rev('l'),
+    }));
+    window.clubhouse.annexClient.appGetLoggingNamespaces = vi.fn(async () => ({ namespaces: [] }));
+    window.clubhouse.annexClient.appGetTelemetryStatus = vi.fn(async () => baseStatus);
+    window.clubhouse.annexClient.appSaveTelemetryAzure = vi.fn()
+      .mockResolvedValueOnce({ ok: false as const, reason: 'needs_confirmation' as const, needs: ['destination' as const], status: baseStatus })
+      .mockResolvedValueOnce({ ok: true as const, status: { ...baseStatus, azure: { configured: true } } });
+    window.clubhouse.annexClient.appClearTelemetryAzure = vi.fn(async () => ({
+      ok: true as const,
+      status: { ...baseStatus, azure: { configured: false } },
+    }));
+    window.clubhouse.annexClient.appSaveTelemetryOtlp = vi.fn(async () => ({
+      ok: true as const,
+      status: { ...baseStatus, otlp: { configured: true, temporality: 'cumulative' as const } },
+    }));
+    window.clubhouse.annexClient.appClearTelemetryOtlp = vi.fn(async () => ({
+      ok: true as const,
+      status: { ...baseStatus, otlp: { configured: false, temporality: 'cumulative' as const } },
+    }));
+    window.clubhouse.annexClient.appGetTelemetryBackfillOffer = vi.fn(async (_fp, dest) => (
+      dest === 'azure' ? { destinationId: 'azure', until: 1_700_000_000_000, oldest: 1_699_000_000_000, days: 12, bytes: 4096 } : null
+    ));
+    window.clubhouse.annexClient.appGetTelemetryBackfillStatus = vi.fn(async () => null);
+    window.clubhouse.annexClient.appStartTelemetryBackfill = vi.fn(async () => ({ ok: true }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'logging' });
+    const view = render(<MainContentView />);
+
+    // Azure input is password-style; OTLP shows presence-only saved state (never stored endpoint/headers).
+    const azureInput = await screen.findByLabelText('Azure connection string') as HTMLInputElement;
+    expect(azureInput.type).toBe('password');
+    expect(screen.getByTestId('remote-telemetry-otlp-saved')).toHaveTextContent('OTLP destination saved');
+
+    // Backfill offer renders for active Azure destination and calls remote backfillStart (never local).
+    const backfillBox = await screen.findByTestId('telemetry-backfill-azure');
+    fireEvent.click(within(backfillBox).getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appStartTelemetryBackfill).toHaveBeenCalledWith('fp-mini', 'azure', 7));
+    expect(localBackfillStart).not.toHaveBeenCalled();
+
+    // Save Azure triggers destination confirmation using locally extracted host, then retries with ack and clears input.
+    fireEvent.change(azureInput, { target: { value: placeholderCs } });
+    fireEvent.click(within(screen.getByTestId('remote-telemetry-azure-controls')).getByRole('button', { name: 'Save' }));
+    const confirmModal = await screen.findByTestId('telemetry-confirm');
+    expect(confirmModal).toHaveTextContent('example.applicationinsights.azure.com');
+    fireEvent.click(within(confirmModal).getByRole('button', { name: 'Continue' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appSaveTelemetryAzure).toHaveBeenLastCalledWith(
+      'fp-mini',
+      placeholderCs,
+      { host: 'example.applicationinsights.azure.com' },
+    ));
+    expect(await screen.findByTestId('remote-telemetry-azure-saved')).toHaveTextContent('Connection string saved');
+
+    // Clear Azure invokes remote clear.
+    fireEvent.click(within(screen.getByTestId('remote-telemetry-azure-controls')).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appClearTelemetryAzure).toHaveBeenCalledWith('fp-mini'));
+
+    // Replace OTLP uses password-style endpoint & header value inputs and clears after save.
+    fireEvent.click(within(screen.getByTestId('remote-telemetry-otlp-controls')).getByRole('button', { name: 'Replace' }));
+    const otlpInput = screen.getByLabelText('OTLP endpoint') as HTMLInputElement;
+    expect(otlpInput.type).toBe('password');
+    expect(otlpInput.value).toBe('');
+    fireEvent.change(otlpInput, { target: { value: placeholderOtlp } });
+    fireEvent.click(within(screen.getByTestId('remote-telemetry-otlp-controls')).getByRole('button', { name: 'Add header' }));
+    const headerName = screen.getByLabelText('OTLP header 1 name') as HTMLInputElement;
+    const headerVal = screen.getByLabelText('OTLP header 1 value') as HTMLInputElement;
+    expect(headerVal.type).toBe('password');
+    fireEvent.change(headerName, { target: { value: 'x-placeholder' } });
+    fireEvent.change(headerVal, { target: { value: 'PLACEHOLDER_VAL' } });
+    fireEvent.click(within(screen.getByTestId('remote-telemetry-otlp-controls')).getByRole('button', { name: 'Save OTLP' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appSaveTelemetryOtlp).toHaveBeenCalledWith(
+      'fp-mini',
+      { endpoint: placeholderOtlp, headers: [{ name: 'x-placeholder', value: 'PLACEHOLDER_VAL' }] },
+    ));
+
+    // Clear OTLP invokes remote clear.
+    fireEvent.click(within(screen.getByTestId('remote-telemetry-otlp-controls')).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appClearTelemetryOtlp).toHaveBeenCalledWith('fp-mini'));
+
+    view.unmount();
+  });
 });

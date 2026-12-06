@@ -780,6 +780,111 @@ describe('annex-client', () => {
         await expect(annexClient.requestAppTheme(fingerprint)).rejects.toThrow('Invalid theme response');
       });
     });
+
+    it('validates inputs and response shapes for remote telemetry credential and backfill routes (#4665)', async () => {
+      const sampleStatus = {
+        exportPaused: false,
+        enabled: true,
+        running: true,
+        destinations: [
+          {
+            id: 'azure',
+            kind: 'azure' as const,
+            label: 'Azure Application Insights',
+            enabled: true,
+            level: 'standard' as const,
+            preset: 'all' as const,
+            configured: true,
+            active: true,
+            health: { state: 'ok' as const },
+            offlineQueue: true,
+          },
+        ],
+        sampleRate: 1,
+        azure: { configured: true },
+        otlp: { configured: false, temporality: 'cumulative' as const },
+        consentAccepted: true,
+        secureStorage: 'available' as const,
+        weakStorageAccepted: false,
+        offlineItems: 0,
+      };
+      const sampleOffer = { destinationId: 'azure', until: 2000, oldest: 1000, days: 1, bytes: 512 };
+      const sampleBackfillStatus = { destinationId: 'azure', state: 'running' as const, spans: 1, logs: 2, metricPoints: 0, filtered: 0, runsDone: 0, runsTotal: 1 };
+
+      let statusReply: unknown = { status: { ...sampleStatus, azure: { configured: true, ikeyLast4: 'STRIP' } } };
+      let saveAzureReply: unknown = { ok: false, reason: 'needs_confirmation', needs: ['destination'], host: 'should-be-stripped', status: sampleStatus };
+      let clearAzureReply: unknown = { ok: true, status: { ...sampleStatus, azure: { configured: false } } };
+      let saveOtlpReply: unknown = { ok: true, status: { ...sampleStatus, otlp: { configured: true, temporality: 'cumulative' } } };
+      let clearOtlpReply: unknown = { ok: true, status: sampleStatus };
+      let offerReply: unknown = { offer: sampleOffer };
+      let bStatusReply: unknown = { status: sampleBackfillStatus };
+      let startReply: unknown = { ok: true };
+      let cancelReply: unknown = { ok: true };
+      let dismissReply: unknown = { ok: true };
+
+      const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
+
+      await host((route) => {
+        if (route === '/api/v1/app/telemetry/status') return statusReply;
+        if (route === '/api/v1/app/telemetry/azure') return saveAzureReply;
+        if (route === '/api/v1/app/telemetry/azure/clear') return clearAzureReply;
+        if (route === '/api/v1/app/telemetry/otlp') return saveOtlpReply;
+        if (route === '/api/v1/app/telemetry/otlp/clear') return clearOtlpReply;
+        if (route === '/api/v1/app/telemetry/destinations/azure/backfill/offer') return offerReply;
+        if (route === '/api/v1/app/telemetry/destinations/azure/backfill/status') return bStatusReply;
+        if (route === '/api/v1/app/telemetry/destinations/azure/backfill/start') return startReply;
+        if (route === '/api/v1/app/telemetry/destinations/azure/backfill/cancel') return cancelReply;
+        if (route === '/api/v1/app/telemetry/destinations/azure/backfill/dismiss') return dismissReply;
+        return {};
+      }, async (asked) => {
+        // Strips any unexpected extra fields so presence-only invariants hold client-side too.
+        await expect(annexClient.requestAppTelemetryStatus(fingerprint)).resolves.toEqual(sampleStatus);
+        const confirmRes = await annexClient.requestAppTelemetrySaveAzure(fingerprint, placeholderCs);
+        expect(confirmRes).toEqual({ ok: false, reason: 'needs_confirmation', needs: ['destination'], status: sampleStatus });
+        expect('host' in confirmRes).toBe(false);
+        await expect(annexClient.requestAppTelemetryClearAzure(fingerprint)).resolves.toEqual({ ok: true, status: { ...sampleStatus, azure: { configured: false } } });
+        await expect(annexClient.requestAppTelemetrySaveOtlp(
+          fingerprint,
+          { endpoint: 'https://collector.example.test', headers: [{ name: 'x-placeholder', value: 'PLACEHOLDER' }] },
+          { weakStorage: true },
+        )).resolves.toEqual({ ok: true, status: { ...sampleStatus, otlp: { configured: true, temporality: 'cumulative' } } });
+        await expect(annexClient.requestAppTelemetryClearOtlp(fingerprint)).resolves.toEqual({ ok: true, status: sampleStatus });
+        await expect(annexClient.requestAppTelemetryBackfillOffer(fingerprint, 'azure')).resolves.toEqual(sampleOffer);
+        await expect(annexClient.requestAppTelemetryBackfillStatus(fingerprint, 'azure')).resolves.toEqual(sampleBackfillStatus);
+        await expect(annexClient.requestAppTelemetryBackfillStart(fingerprint, 'azure', 7)).resolves.toEqual({ ok: true });
+        await expect(annexClient.requestAppTelemetryBackfillCancel(fingerprint, 'azure')).resolves.toBeUndefined();
+        await expect(annexClient.requestAppTelemetryBackfillDismiss(fingerprint, 'azure')).resolves.toBeUndefined();
+        expect(asked).toHaveLength(10);
+
+        // Pre-dial validation rejects bad inputs without sending requests.
+        await expect(annexClient.requestAppTelemetrySaveAzure(fingerprint, '   ')).rejects.toThrow('Invalid Azure connection string');
+        await expect(annexClient.requestAppTelemetrySaveOtlp(fingerprint, { endpoint: 'https://collector.example.test', headers: [{ name: 'x-a', value: 123 as never }] })).rejects.toThrow('Invalid OTLP header');
+        await expect(annexClient.requestAppTelemetryBackfillStart(fingerprint, 'azure', 99 as never)).rejects.toThrow('Invalid backfill range');
+        expect(asked).toHaveLength(10);
+
+        // Malformed host replies are rejected.
+        statusReply = { status: { enabled: 'yes' } };
+        await expect(annexClient.requestAppTelemetryStatus(fingerprint)).rejects.toThrow('Invalid telemetry status response');
+        saveAzureReply = { ok: true, status: { bad: true } };
+        await expect(annexClient.requestAppTelemetrySaveAzure(fingerprint, placeholderCs)).rejects.toThrow('Invalid telemetry save-azure response');
+        clearAzureReply = { ok: 'yes' };
+        await expect(annexClient.requestAppTelemetryClearAzure(fingerprint)).rejects.toThrow('Invalid telemetry clear-azure response');
+        saveOtlpReply = { ok: false, reason: 'needs_confirmation', needs: ['unknown'], status: sampleStatus };
+        await expect(annexClient.requestAppTelemetrySaveOtlp(fingerprint, { endpoint: 'https://collector.example.test', headers: [] })).rejects.toThrow('Invalid telemetry save-otlp response');
+        clearOtlpReply = null;
+        await expect(annexClient.requestAppTelemetryClearOtlp(fingerprint)).rejects.toThrow('Invalid telemetry clear-otlp response');
+        offerReply = { offer: { destinationId: 'azure', until: 'bad' } };
+        await expect(annexClient.requestAppTelemetryBackfillOffer(fingerprint, 'azure')).rejects.toThrow('Invalid telemetry backfill-offer response');
+        bStatusReply = { status: { destinationId: 'azure', state: 'bogus' } };
+        await expect(annexClient.requestAppTelemetryBackfillStatus(fingerprint, 'azure')).rejects.toThrow('Invalid telemetry backfill-status response');
+        startReply = { ok: 'yes' };
+        await expect(annexClient.requestAppTelemetryBackfillStart(fingerprint, 'azure', 'all')).rejects.toThrow('Invalid telemetry backfill-start response');
+        cancelReply = { ok: false };
+        await expect(annexClient.requestAppTelemetryBackfillCancel(fingerprint, 'azure')).rejects.toThrow('Invalid telemetry backfill-cancel response');
+        dismissReply = { ok: false };
+        await expect(annexClient.requestAppTelemetryBackfillDismiss(fingerprint, 'azure')).rejects.toThrow('Invalid telemetry backfill-dismiss response');
+      });
+    });
   });
 
   describe('remaining reverse consumers', () => {

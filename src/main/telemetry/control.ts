@@ -44,7 +44,13 @@ import { getAdapter, resolveEntry } from './destinations/registry';
 import { getRuntime } from './facade';
 import { createIdentity } from './ids';
 import { countOfflineItems, deleteOfflineData, getOfflineDir } from './offline';
-import { getSecureStorageState, readSecrets, updateSecrets, type TelemetrySecrets } from './secret-store';
+import {
+  getSecureStorageState,
+  readSecrets,
+  updateSecrets,
+  type SecretCommitPrecondition,
+  type TelemetrySecrets,
+} from './secret-store';
 import {
   developerDestinationBlocker,
   enabledDestinations,
@@ -233,10 +239,17 @@ async function checkStorage(ack: TelemetryAcknowledgements | undefined, settings
 
 const BARE_IKEY_RE = /^\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s*$/i;
 
+export interface TelemetrySecretAndSettingsPreconditions {
+  secret: SecretCommitPrecondition;
+  settings: SettingsCommitPrecondition;
+}
+
 export async function saveAzureConnectionString(
   connectionString: string,
   ack?: TelemetryAcknowledgements,
+  preconditions?: TelemetrySecretAndSettingsPreconditions,
 ): Promise<TelemetryEnableResult> {
+  preconditions?.secret.check();
   const { settings } = await prepare();
   if (BARE_IKEY_RE.test(connectionString)) {
     return fail('bare_instrumentation_key', 'Paste the full connection string. Ingestion with only an instrumentation key was retired in 2025.');
@@ -257,9 +270,17 @@ export async function saveAzureConnectionString(
   if (azureActive && host && host !== azure?.confirmedHost && ack?.host !== host) {
     return { ok: false, reason: 'needs_confirmation', needs: ['destination'], host, hosts: [host], status: await getStatus() };
   }
-  await updateSecrets((s) => ({ ...s, connectionString: connectionString.trim() }));
-  if (storage === 'weak_ok') await updateTelemetrySettings((s) => ({ ...s, weakStorageAccepted: true }));
-  if (azureActive && host) await updateTelemetrySettings((s) => withDestination(s, 'azure', (d) => ({ ...d, confirmedHost: host })));
+  preconditions?.secret.check();
+  const saveSecret = (s: TelemetrySecrets) => ({ ...s, connectionString: connectionString.trim() });
+  await (preconditions ? updateSecrets(saveSecret, preconditions.secret) : updateSecrets(saveSecret));
+  if (storage === 'weak_ok') {
+    const acceptWeak = (s: TelemetrySettings) => ({ ...s, weakStorageAccepted: true });
+    await (preconditions ? updateTelemetrySettings(acceptWeak, preconditions.settings) : updateTelemetrySettings(acceptWeak));
+  }
+  if (azureActive && host) {
+    const confirmHost = (s: TelemetrySettings) => withDestination(s, 'azure', (d) => ({ ...d, confirmedHost: host }));
+    await (preconditions ? updateTelemetrySettings(confirmHost, preconditions.settings) : updateTelemetrySettings(confirmHost));
+  }
   // A new resource: nothing queued for the old one may be sent to it.
   if (isRunning() && azure?.enabled) await restartTelemetry({ clearOffline: true });
   return done();
@@ -279,10 +300,16 @@ async function dropLegacyDestination(kind: TelemetryDestinationEntry['kind']): P
   });
 }
 
-export async function clearAzureConnectionString(): Promise<TelemetryActionResult> {
+export async function clearAzureConnectionString(
+  preconditions?: TelemetrySecretAndSettingsPreconditions,
+): Promise<TelemetryActionResult> {
+  preconditions?.settings.check();
   const { settings } = await prepare();
-  await updateTelemetrySettings((s) => withFramebriarFollowing(withDestination(s, 'azure', (d) => ({ ...d, enabled: false, confirmedHost: undefined }))));
-  await updateSecrets((s) => ({ ...s, connectionString: undefined }));
+  preconditions?.settings.check();
+  const disableAzure = (s: TelemetrySettings) => withFramebriarFollowing(withDestination(s, 'azure', (d) => ({ ...d, enabled: false, confirmedHost: undefined })));
+  await (preconditions ? updateTelemetrySettings(disableAzure, preconditions.settings) : updateTelemetrySettings(disableAzure));
+  const clearSecret = (s: TelemetrySecrets): TelemetrySecrets => ({ ...s, connectionString: undefined });
+  await (preconditions ? updateSecrets(clearSecret, preconditions.secret) : updateSecrets(clearSecret));
   await dropLegacyDestination('azure');
   await applyRuntime({ clearOffline: true });
   await noteTurnedOff(settings, 'azure');
@@ -294,7 +321,12 @@ export interface OtlpConfigInput {
   headers: OtlpHeaderInput[];
 }
 
-export async function saveOtlpConfig(input: OtlpConfigInput, ack?: TelemetryAcknowledgements): Promise<TelemetryEnableResult> {
+export async function saveOtlpConfig(
+  input: OtlpConfigInput,
+  ack?: TelemetryAcknowledgements,
+  preconditions?: TelemetrySecretAndSettingsPreconditions,
+): Promise<TelemetryEnableResult> {
+  preconditions?.secret.check();
   const { settings, secrets } = await prepare();
   const entry = findDestination(settings, 'otlp');
   const names = input.headers.map((h) => h.name.trim());
@@ -318,10 +350,11 @@ export async function saveOtlpConfig(input: OtlpConfigInput, ack?: TelemetryAckn
   const reason = invalidReason(validation);
   if (reason || !('host' in validation)) return fail(reason ?? 'invalid_url', describeDestinationError(reason ?? 'invalid_url'));
 
+  let acceptWeakStorage = false;
   if (Object.keys(values).length > 0) {
     const storage = await checkStorage(ack, settings);
     if (typeof storage === 'object') return storage;
-    if (storage === 'weak_ok') await updateTelemetrySettings((s) => ({ ...s, weakStorageAccepted: true }));
+    if (storage === 'weak_ok') acceptWeakStorage = true;
   }
 
   // Changing the host of a running OTLP export needs a fresh confirmation.
@@ -331,25 +364,38 @@ export async function saveOtlpConfig(input: OtlpConfigInput, ack?: TelemetryAckn
     return { ok: false, reason: 'needs_confirmation', needs: ['destination'], host: validation.host, hosts: [validation.host], status: await getStatus() };
   }
 
-  await updateSecrets((s) => ({ ...s, otlpHeaders: Object.keys(values).length ? values : undefined }));
-  await updateTelemetrySettings((s) => withDestination(s, 'otlp', (d) => ({
-    ...d,
-    otlp: { endpoint, headerNames: names, temporality: d.otlp?.temporality ?? 'cumulative' },
-    confirmedHost: ack?.host === validation.host ? validation.host : d.confirmedHost,
-  })));
+  preconditions?.secret.check();
+  const saveHeaders = (s: TelemetrySecrets) => ({ ...s, otlpHeaders: Object.keys(values).length ? values : undefined });
+  await (preconditions ? updateSecrets(saveHeaders, preconditions.secret) : updateSecrets(saveHeaders));
+  const saveSettings = (s: TelemetrySettings) => withDestination(
+    acceptWeakStorage ? { ...s, weakStorageAccepted: true } : s,
+    'otlp',
+    (d) => ({
+      ...d,
+      otlp: { endpoint, headerNames: names, temporality: d.otlp?.temporality ?? 'cumulative' },
+      confirmedHost: ack?.host === validation.host ? validation.host : d.confirmedHost,
+    }),
+  );
+  await (preconditions ? updateTelemetrySettings(saveSettings, preconditions.settings) : updateTelemetrySettings(saveSettings));
   if (activeOtlp && isRunning()) await restartTelemetry();
   return done();
 }
 
-export async function clearOtlpConfig(): Promise<TelemetryActionResult> {
+export async function clearOtlpConfig(
+  preconditions?: TelemetrySecretAndSettingsPreconditions,
+): Promise<TelemetryActionResult> {
+  preconditions?.secret.check();
   const { settings } = await prepare();
-  await updateSecrets((s) => ({ ...s, otlpHeaders: undefined }));
-  await updateTelemetrySettings((s) => withFramebriarFollowing(withDestination(s, 'otlp', (d) => ({
+  preconditions?.secret.check();
+  const clearHeaders = (s: TelemetrySecrets): TelemetrySecrets => ({ ...s, otlpHeaders: undefined });
+  await (preconditions ? updateSecrets(clearHeaders, preconditions.secret) : updateSecrets(clearHeaders));
+  const clearSettings = (s: TelemetrySettings) => withFramebriarFollowing(withDestination(s, 'otlp', (d) => ({
     ...d,
     enabled: false,
     otlp: { endpoint: '', headerNames: [], temporality: d.otlp?.temporality ?? 'cumulative' },
     confirmedHost: undefined,
-  }))));
+  })));
+  await (preconditions ? updateTelemetrySettings(clearSettings, preconditions.settings) : updateTelemetrySettings(clearSettings));
   await dropLegacyDestination('otlp');
   await applyRuntime();
   await noteTurnedOff(settings, 'otlp');

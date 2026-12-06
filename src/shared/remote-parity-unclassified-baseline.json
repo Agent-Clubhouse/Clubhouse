@@ -35,11 +35,6 @@
     "project:reset-project",
     "project:write-default-mcps",
     "project:write-launch-wrapper",
-    "project:write-mcp-catalog",
-    "telemetry-settings:backfill-start",
-    "telemetry-settings:clear-azure",
-    "telemetry-settings:clear-otlp",
-    "telemetry-settings:save-azure",
-    "telemetry-settings:save-otlp"
+    "project:write-mcp-catalog"
   ]
 }
