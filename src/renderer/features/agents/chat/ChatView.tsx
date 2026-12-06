@@ -475,7 +475,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           commands={state.commands}
           text={draft}
           onTextChange={setDraft}
-          attachmentAgentId={agent.id}
+          attachmentAgentId={remote && !state.capabilities ? undefined : agent.id}
           attachmentSessionId={state.sessionId}
           attachments={attachments}
           onAttachmentsChange={setAttachments}

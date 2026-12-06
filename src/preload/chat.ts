@@ -27,7 +27,9 @@ export const chat = {
         const target = addressFromNamespacedId(agentId);
         if (!target?.machine || !target.agentId) throw new Error('Invalid remote image target');
         // Derive only whether the File came from the clipboard vs disk; never publish a controller path.
-        const pasted = !webUtils.getPathForFile(file);
+        let diskPath = '';
+        try { diskPath = webUtils.getPathForFile(file); } catch { diskPath = ''; }
+        const pasted = !diskPath;
         if (pasted) {
           if (opts?.imagesAllowed === false) throw new Error("This agent's chat can't take pasted images");
           if (!file.size) throw new Error('The pasted image is empty');

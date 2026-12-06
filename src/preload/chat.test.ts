@@ -55,6 +55,11 @@ describe('remote File staging', () => {
     await expect(chat.chat.stageAttachment(id, txt, { imagesAllowed: true })).rejects.toThrow(/PNG, JPEG, GIF or WebP/);
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
+  it('treats a File whose getPathForFile throws as pasted rather than aborting staging', async () => {
+    mocks.path.mockImplementationOnce(() => { throw new TypeError('not a native file'); });
+    await chat.chat.stageAttachment(id, file(), { imagesAllowed: true });
+    expect(mocks.invoke).toHaveBeenCalledWith(IPC.CHAT.STAGE_ATTACHMENT, id, { data: bytes, name: 'shot.png', pasted: true, imagesAllowed: true });
+  });
   it.each(['remote||broken', 'remote||||a', 'remote||host||'])('refuses malformed namespace without local fallback: %s', async (bad) => {
     await expect(chat.chat.stageAttachment(bad, file(), { imagesAllowed: true })).rejects.toThrow();
     expect(mocks.path).not.toHaveBeenCalled(); expect(mocks.invoke).not.toHaveBeenCalled();
