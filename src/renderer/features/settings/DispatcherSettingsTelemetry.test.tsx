@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { DispatcherState } from '../../../shared/dispatcher-types';
+import { DISPATCHER_OFF, type DispatcherState } from '../../../shared/dispatcher-types';
 import { DEFAULT_DISPATCHER_PERSONALITY } from '../../../shared/dispatcher-personality';
 import { NO_DISPATCHER_SETUP } from '../../../shared/dispatcher-setup';
 import { emptyUsageSplit } from '../../../shared/dispatcher-usage';
@@ -58,6 +58,7 @@ const cli = (id: string, displayName: string): OrchestratorInfo =>
 
 function makeState(over: Partial<DispatcherState> = {}): DispatcherState {
   return {
+    ...DISPATCHER_OFF,
     enabled: true,
     flagOn: true,
     savedOn: true,
