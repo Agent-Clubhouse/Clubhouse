@@ -135,7 +135,7 @@ function redactUnknownObjectSecrets(value: unknown): unknown {
   return out;
 }
 
-function redactMcpServerValueJson(rawJson: string): string {
+export function redactMcpServerValueJson(rawJson: string): string {
   try {
     const parsed: unknown = JSON.parse(rawJson);
     return JSON.stringify(redactUnknownObjectSecrets(parsed), null, 2);

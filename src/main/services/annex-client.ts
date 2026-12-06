@@ -116,6 +116,14 @@ import {
   writeRemoteSourceAgentTemplate,
   writeRemoteSourceSkill,
 } from './annex-plugin-agent-config-client';
+import {
+  copyRemoteLegacyDefaultsIntoAgent,
+  describeRemoteLegacyDefaults,
+  importRemoteLegacyDefaults,
+  previewRemoteLegacyDefaultsCopy,
+  previewRemoteLegacyDefaultsCopyNew,
+  previewRemoteLegacyDefaultsImport,
+} from './annex-legacy-defaults-client';
 import type { PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
 import type { PluginManagedPartsUpdate } from './plugin-parts';
 import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
@@ -4003,6 +4011,25 @@ export const remotePluginAgentConfig = {
     writeRemoteSourceAgentTemplate(requestSatelliteRaw, machine, projectId, agentName, content),
   deleteSourceAgentTemplate: (machine: string, projectId: string, agentName: string) =>
     deleteRemoteSourceAgentTemplate(requestSatelliteRaw, machine, projectId, agentName),
+};
+
+/** Legacy defaults remote operations over Annex (#4667). */
+export const remoteLegacyDefaults = {
+  describe: (machine: string, projectId: string) =>
+    describeRemoteLegacyDefaults(requestSatelliteRaw, machine, projectId),
+  previewImport: (machine: string, projectId: string) =>
+    previewRemoteLegacyDefaultsImport(requestSatelliteRaw, machine, projectId),
+  importAsParts: (machine: string, projectId: string) =>
+    importRemoteLegacyDefaults(requestSatelliteRaw, machine, projectId),
+  previewCopy: (machine: string, projectId: string, agentId: string) =>
+    previewRemoteLegacyDefaultsCopy(requestSatelliteRaw, machine, projectId, agentId),
+  copyIntoAgent: (machine: string, projectId: string, agentId: string) =>
+    copyRemoteLegacyDefaultsIntoAgent(requestSatelliteRaw, machine, projectId, agentId),
+  previewCopyNew: (machine: string, projectId: string, name: string, orchestrator?: string) => (
+    orchestrator === undefined
+      ? previewRemoteLegacyDefaultsCopyNew(requestSatelliteRaw, machine, projectId, name)
+      : previewRemoteLegacyDefaultsCopyNew(requestSatelliteRaw, machine, projectId, name, orchestrator)
+  ),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {

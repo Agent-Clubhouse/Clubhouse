@@ -273,3 +273,22 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
     .map(([id]) => id);
   expect(remainingAppOrLog).toEqual([]);
 });
+
+it('backs all 6 #4667 legacy-defaults channels with registered routes and telemetry templates and leaves zero unclassified legacy-defaults:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.LEGACY_DEFAULTS.DESCRIBE, 'GET', '/api/v1/projects/project/legacy-defaults', 'GET /api/v1/projects/:id/legacy-defaults'],
+    [IPC.LEGACY_DEFAULTS.PREVIEW_IMPORT, 'GET', '/api/v1/projects/project/legacy-defaults/import-preview', 'GET /api/v1/projects/:id/legacy-defaults/import-preview'],
+    [IPC.LEGACY_DEFAULTS.IMPORT, 'POST', '/api/v1/projects/project/legacy-defaults/import', 'POST /api/v1/projects/:id/legacy-defaults/import'],
+    [IPC.LEGACY_DEFAULTS.PREVIEW_COPY, 'GET', '/api/v1/projects/project/agents/agent/legacy-defaults/copy-preview', 'GET /api/v1/projects/:id/agents/:id/legacy-defaults/copy-preview'],
+    [IPC.LEGACY_DEFAULTS.COPY, 'POST', '/api/v1/projects/project/agents/agent/legacy-defaults/copy', 'POST /api/v1/projects/:id/agents/:id/legacy-defaults/copy'],
+    [IPC.LEGACY_DEFAULTS.PREVIEW_COPY_NEW, 'GET', '/api/v1/projects/project/legacy-defaults/new-agent-copy-preview', 'GET /api/v1/projects/:id/legacy-defaults/new-agent-copy-preview'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingLegacy = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('legacy-defaults:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingLegacy).toEqual([]);
+});

@@ -15735,6 +15735,149 @@ describe('annex-server', () => {
       }
     });
   });
+
+  describe('remote legacy-defaults parity routes (#4667)', () => {
+    it('serves all 6 legacy-defaults routes with pairing/role checks, secret redaction and non-destructive writes', async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-legacy-defaults-'));
+      const wtDir = path.join(root, '.clubhouse', 'agents', 'plain-1');
+      try {
+        await fs.promises.mkdir(wtDir, { recursive: true });
+        await fs.promises.mkdir(path.join(root, '.clubhouse'), { recursive: true });
+        await fs.promises.writeFile(
+          path.join(root, '.clubhouse', 'settings.json'),
+          JSON.stringify({
+            agentDefaults: {
+              instructions: 'Project legacy rule token=sk-secret1234567890123456',
+              permissions: { allow: ['Read(*)'], deny: ['Bash(rm -rf *)'] },
+              mcpJson: JSON.stringify({
+                mcpServers: {
+                  gh: { command: 'npx', args: ['--token', 'ghp_1234567890abcdefghij123456'], env: { API_KEY: 'super-secret-val', MODE: 'fast' } },
+                },
+              }),
+              buildCommand: 'npm run build',
+            },
+          }),
+          'utf8',
+        );
+        const savedPlain = {
+          id: 'durable-plain',
+          name: 'Plain One',
+          color: 'indigo',
+          orchestrator: 'claude-code',
+          worktreePath: wtDir,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        };
+        vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-1', name: 'Project One', path: root }] as never);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([savedPlain] as never);
+        vi.mocked(agentConfigModule.getDurableConfig).mockImplementation(async (_p, id) => (id === 'durable-plain' ? savedPlain : null) as never);
+        vi.mocked(agentConfigModule.updateDurableConfig).mockResolvedValue(savedPlain as never);
+        vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({
+          id: 'claude-code',
+          displayName: 'Claude Code',
+          conventions: {
+            configDir: '.claude',
+            localInstructionsFile: 'CLAUDE.md',
+            legacyInstructionsFile: 'CLAUDE.md',
+            localSettingsFile: 'settings.local.json',
+            mcpConfigFile: '.mcp.json',
+            skillsDir: 'skills',
+            agentTemplatesDir: 'agents',
+          },
+          writeInstructions: async (dir: string, content: string) => {
+            await fs.promises.writeFile(path.join(dir, 'CLAUDE.md'), content, 'utf8');
+          },
+        } as never);
+
+        const { port } = await startAndPair();
+
+        // Unpaired callers refused with 401 on all 6 routes
+        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/projects/proj-1/legacy-defaults', undefined],
+          ['GET', '/api/v1/projects/proj-1/legacy-defaults/import-preview', undefined],
+          ['POST', '/api/v1/projects/proj-1/legacy-defaults/import', {}],
+          ['GET', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy-preview', undefined],
+          ['POST', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy', {}],
+          ['GET', '/api/v1/projects/proj-1/legacy-defaults/new-agent-copy-preview?name=keen-heron', undefined],
+        ];
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite-only peers refused with 403 on all 6 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Invalid IDs / query / body / oversized body refused with 400 / 413
+        expect((await request(port, 'GET', '/api/v1/projects/..%2Fetc/legacy-defaults')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults?extra=1')).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/projects/proj-1/legacy-defaults/import', { extra: true })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/projects/proj-1/legacy-defaults/import', { pad: 'x'.repeat(5000) })).status).toBe(413);
+        expect((await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults/new-agent-copy-preview?name=..%2Fbad')).status).toBe(400);
+
+        // 1. Describe returns redacted summary and never leaks secrets
+        const descRes = await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults');
+        expect(descRes.status).toBe(200);
+        expect(descRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+        expect(descRes.body).not.toContain('super-secret-val');
+        expect(descRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(descRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          summary: expect.objectContaining({ hasValues: true, mcpJsonValid: true }),
+        });
+
+        // 2. Preview import (read-only)
+        const previewImportRes = await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults/import-preview');
+        expect(previewImportRes.status).toBe(200);
+        expect(JSON.parse(previewImportRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          preview: expect.objectContaining({ parts: expect.any(Array), notes: expect.any(Array) }),
+        });
+
+        // 3. Preview copy into existing plain agent (read-only)
+        const previewCopyRes = await request(port, 'GET', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy-preview');
+        expect(previewCopyRes.status).toBe(200);
+        expect(JSON.parse(previewCopyRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          agentId: 'durable-plain',
+          preview: expect.objectContaining({ agentName: 'Plain One', blocked: null }),
+        });
+
+        // 4. Preview copy into new agent (read-only)
+        const previewNewRes = await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults/new-agent-copy-preview?name=keen-heron');
+        expect(previewNewRes.status).toBe(200);
+        expect(JSON.parse(previewNewRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          preview: expect.objectContaining({ agentName: 'keen-heron', blocked: null }),
+        });
+
+        // 5. Copy into existing plain agent writes to worktree and keeps saved legacy defaults intact
+        const copyRes = await request(port, 'POST', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy', {});
+        expect(copyRes.status).toBe(200);
+        expect(JSON.parse(copyRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          agentId: 'durable-plain',
+          result: expect.objectContaining({ agentName: 'Plain One', blocked: null }),
+        });
+        // 6. Import as parts creates library parts additively and leaves saved legacy defaults untouched
+        const importRes = await request(port, 'POST', '/api/v1/projects/proj-1/legacy-defaults/import', {});
+        expect(importRes.status).toBe(200);
+        expect(JSON.parse(importRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          result: expect.objectContaining({ created: expect.any(Array), existing: expect.any(Array), notes: expect.any(Array) }),
+        });
+        const savedAfter = JSON.parse(await fs.promises.readFile(path.join(root, '.clubhouse', 'settings.json'), 'utf8'));
+        expect(savedAfter.agentDefaults.buildCommand).toBe('npm run build');
+        expect(savedAfter.agentDefaults.instructions).toContain('Project legacy rule');
+      } finally {
+        await fs.promises.rm(root, { recursive: true, force: true });
+      }
+    });
+  });
 });
 
 // #2208: a chat agent's hook status goes stale mid-turn; the snapshot follows its chat session.
