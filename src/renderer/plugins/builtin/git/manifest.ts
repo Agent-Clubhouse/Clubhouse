@@ -20,7 +20,7 @@ export const manifest: PluginManifest = {
         label: 'Git Diff',
         icon: GIT_ICON,
         defaultSize: { width: 700, height: 500 },
-        metadataKeys: ['projectId', 'worktreePath', 'agentId'],
+        metadataKeys: ['projectId', 'worktreePath', 'agentId', 'worktreeId'],
       },
     ],
     help: {

@@ -62,6 +62,8 @@ vi.mock('../services/annex-client', () => ({
   requestSaveAppSessionSettings: vi.fn(async () => ({ promptForName: true, projectOverridesById: {}, revision: 'b'.repeat(64) })),
   requestDeleteAppSoundPack: vi.fn(async () => ({ deleted: true, packId: 'retro' })),
   requestAppFeedbackStatus: vi.fn(async () => ({ started: true, state: 'disconnected', connected: false, enrolled: false, canCapture: false, notice: null, expiresAt: null, storage: { available: true }, outbox: { state: 'idle', pending: 0, blocked: 0, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, bytes: 0, maxItems: 10, maxBytes: 32 * 1024 * 1024 }, received: [] })),
+  requestConnectAppFeedback: vi.fn(async () => ({ connected: true, status: { started: true } })),
+  requestDisconnectAppFeedback: vi.fn(async () => ({ forgotten: true, revoked: true, status: { started: true } })),
   requestReleaseHeldAppFeedback: vi.fn(async () => ({ released: 1, remaining: 0, failed: 0, status: { started: true } })),
   requestClearHeldAppFeedback: vi.fn(async () => ({ cleared: 1, remaining: 0, failed: 0, status: { started: true } })),
   requestAnnexSettings: vi.fn(async () => ({ enableServer: true, enableClient: true, deviceName: 'Mac', alias: 'Mac', icon: 'computer', color: 'indigo', autoReconnect: true })),
@@ -790,6 +792,53 @@ describe('annex-client-handlers', () => {
     expect(requestRemoteShell).toHaveBeenLastCalledWith('sat', 'pty:spawn-shell', { sessionId: 'shell', projectId: 'project', agentId: 'agent' }, annexClient.sendToSatellite);
     vi.mocked(requestRemoteShell).mockRejectedValueOnce(new Error('Host refused'));
     await expect(handler({}, 'sat', 'shell', 'project', 'agent')).rejects.toThrow('Host refused');
+  });
+
+  it('gates worktreeId shell spawns and git worktree operations by assertParityHumanWindow and validates worktreeId (#4669)', async () => {
+    const validWtId = `wt_${'b'.repeat(24)}`;
+    const mainFrame = {};
+    const humanEvent = { sender: { mainFrame }, senderFrame: mainFrame };
+    const subframeEvent = { sender: { mainFrame }, senderFrame: {} };
+    const fromWebContents = vi.spyOn((await import('electron')).BrowserWindow, 'fromWebContents');
+    const gitOpSpy = vi.spyOn(annexClient, 'requestGitOperation').mockResolvedValue({ entries: [], truncated: false });
+    try {
+      fromWebContents.mockReturnValue({} as never);
+      const spawnHandler = handlers.get(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL)!;
+      const gitHandler = handlers.get(IPC.ANNEX_CLIENT.GIT_OPERATION)!;
+
+      // Subframe / non-human window is refused for worktreeId shell spawn and list-worktrees / worktreeId git ops.
+      await expect(spawnHandler(subframeEvent, 'sat', 'shell', 'project', undefined, validWtId))
+        .rejects.toThrow('worktree_parity_human_window_required');
+      await expect(gitHandler(subframeEvent, 'sat', 'project', { operation: 'list-worktrees' }))
+        .rejects.toThrow('git_parity_human_window_required');
+      await expect(gitHandler(subframeEvent, 'sat', 'project', { operation: 'info', worktreeId: validWtId }))
+        .rejects.toThrow('git_parity_human_window_required');
+
+      // Invalid or conflicting worktreeId is rejected before reaching host.
+      await expect(spawnHandler(humanEvent, 'sat', 'shell', 'project', undefined, '/raw/path'))
+        .rejects.toThrow('invalid_worktree_id');
+      await expect(spawnHandler(humanEvent, 'sat', 'shell', 'project', 'agent', validWtId))
+        .rejects.toThrow('git_target_conflict');
+      await expect(gitHandler(humanEvent, 'sat', 'project', { operation: 'info', worktreeId: '/raw/path' }))
+        .rejects.toThrow('invalid_worktree_id');
+      await expect(gitHandler(humanEvent, 'sat', 'project', { operation: 'info', worktreeId: validWtId, agentId: 'a' }))
+        .rejects.toThrow('git_target_conflict');
+
+      // Valid human main-frame window forwards worktreeId to host shell spawn and git operations.
+      vi.mocked(requestRemoteShell).mockRejectedValueOnce(Object.assign(new Error('Missing'), { code: 'session_not_found' }));
+      await spawnHandler(humanEvent, 'sat', 'shell', 'project', undefined, validWtId);
+      expect(requestRemoteShell).toHaveBeenLastCalledWith(
+        'sat', 'pty:spawn-shell', { sessionId: 'shell', projectId: 'project', worktreeId: validWtId }, annexClient.sendToSatellite,
+      );
+
+      await gitHandler(humanEvent, 'sat', 'project', { operation: 'list-worktrees' });
+      expect(gitOpSpy).toHaveBeenLastCalledWith('sat', 'project', { operation: 'list-worktrees' });
+      await gitHandler(humanEvent, 'sat', 'project', { operation: 'stage', worktreeId: validWtId, path: 'a.txt' });
+      expect(gitOpSpy).toHaveBeenLastCalledWith('sat', 'project', { operation: 'stage', worktreeId: validWtId, path: 'a.txt' });
+    } finally {
+      fromWebContents.mockRestore();
+      gitOpSpy.mockRestore();
+    }
   });
 
   it.each([IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL])('propagates host failure and success for %s', async (channel) => {
@@ -1603,6 +1652,16 @@ describe('annex-client-handlers', () => {
 
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS)!(event, 'host');
     expect(annexClient.requestAppFeedbackStatus).toHaveBeenCalledWith('host');
+
+    const placeholderInvite = 'A'.repeat(43);
+    await handlers.get(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK)!(event, 'host', placeholderInvite);
+    expect(annexClient.requestConnectAppFeedback).toHaveBeenCalledWith('host', placeholderInvite);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK)!(badEvent, 'host', placeholderInvite)).rejects.toThrow('app_parity_human_window_required');
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK)!(event, 'host', 'x'.repeat(257))).toThrow();
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK)!(event, 'host');
+    expect(annexClient.requestDisconnectAppFeedback).toHaveBeenCalledWith('host');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK)!(badEvent, 'host')).rejects.toThrow('app_parity_human_window_required');
 
     const tok = 'r'.repeat(64);
     await handlers.get(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK)!(event, 'host', tok);

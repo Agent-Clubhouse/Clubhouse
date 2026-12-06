@@ -141,6 +141,34 @@ describe('annex-handlers', () => {
     vi.mocked(annexSettings.saveSettings).mockReset();
   });
 
+  it('keeps local annex.on=false (SAVE_SETTINGS disabling server and client) behavior unchanged', async () => {
+    let current = {
+      enableServer: true,
+      enableClient: true,
+      networkEnabled: true,
+      deviceName: 'My Mac',
+      alias: 'My Mac',
+      icon: 'computer',
+      color: 'indigo',
+      autoReconnect: true,
+    } as AnnexSettings;
+    vi.mocked(annexSettings.getSettings).mockImplementation(() => current);
+    vi.mocked(annexSettings.saveSettings).mockImplementation(async (next) => { current = next; });
+
+    await handlers.get(IPC.ANNEX.SAVE_SETTINGS)!({}, { ...current, enableServer: false, enableClient: false });
+
+    expect(annexSettings.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      enableServer: false,
+      enableClient: false,
+      networkEnabled: true,
+    }));
+    expect(annexServer.stop).toHaveBeenCalledOnce();
+    expect(annexClient.stopClient).toHaveBeenCalledOnce();
+    expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX.STATUS_CHANGED, expect.anything());
+    vi.mocked(annexSettings.getSettings).mockReset().mockReturnValue({ enableServer: false, enableClient: false, deviceName: 'My Mac' } as AnnexSettings);
+    vi.mocked(annexSettings.saveSettings).mockReset();
+  });
+
   it('GET_SETTINGS delegates to annexSettings.getSettings', async () => {
     const handler = handlers.get(IPC.ANNEX.GET_SETTINGS)!;
     const result = await handler({});

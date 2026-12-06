@@ -1,6 +1,6 @@
 {
   "repo": "https://github.com/masra91/framebriar",
-  "commit": "4899ae437e59598465fd81683a87737664facd48",
+  "commit": "72af7f8aa7a8e3b9333b9b673828acccaed47c90",
   "vendoredAt": "2026-12-05",
   "files": {
     "adapters/browser/otel-exporter.mjs": "8daf0ec59417a724ab82614c83397c20f330a22978f864927cdb6459b5f1857b",

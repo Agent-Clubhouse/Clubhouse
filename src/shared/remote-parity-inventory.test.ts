@@ -274,12 +274,16 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
   expect(remainingAppOrLog).toEqual([]);
 });
 
-it('backs the non-credential #4674 feedback parity channels and keeps credential-bearing connect/disconnect legacy-unclassified', () => {
+it('backs all 5 #4674 feedback parity channels and leaves zero unclassified feedback:* channels', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
     [IPC.FEEDBACK.GET_STATUS, 'GET', '/api/v1/app/feedback/status', 'GET /api/v1/app/feedback/status'],
+    [IPC.FEEDBACK.CONNECT, 'POST', '/api/v1/app/feedback/connect', 'POST /api/v1/app/feedback/connect'],
+    [IPC.FEEDBACK.DISCONNECT, 'POST', '/api/v1/app/feedback/disconnect', 'POST /api/v1/app/feedback/disconnect'],
     [IPC.FEEDBACK.RELEASE_HELD, 'POST', '/api/v1/app/feedback/held/release', 'POST /api/v1/app/feedback/held/release'],
     [IPC.FEEDBACK.CLEAR_HELD, 'POST', '/api/v1/app/feedback/held/clear', 'POST /api/v1/app/feedback/held/clear'],
     [IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, 'GET', '/api/v1/app/feedback/status', 'GET /api/v1/app/feedback/status'],
+    [IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, 'POST', '/api/v1/app/feedback/connect', 'POST /api/v1/app/feedback/connect'],
+    [IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, 'POST', '/api/v1/app/feedback/disconnect', 'POST /api/v1/app/feedback/disconnect'],
     [IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, 'POST', '/api/v1/app/feedback/held/release', 'POST /api/v1/app/feedback/held/release'],
     [IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK, 'POST', '/api/v1/app/feedback/held/clear', 'POST /api/v1/app/feedback/held/clear'],
   ];
@@ -287,13 +291,16 @@ it('backs the non-credential #4674 feedback parity channels and keeps credential
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
-  expect(REMOTE_PARITY_INVENTORY[IPC.FEEDBACK.CONNECT]).toEqual({
-    kind: 'legacy-unclassified',
-    reason: 'credential-bearing; pending maintainer decision',
-  });
-  expect(REMOTE_PARITY_INVENTORY[IPC.FEEDBACK.DISCONNECT]).toEqual({
-    kind: 'legacy-unclassified',
-    reason: 'credential-bearing; pending maintainer decision',
+  const remainingFeedback = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('feedback:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingFeedback).toEqual([]);
+  // annex.on and annex.reset remain full remote catalog controls backing annex:purge-server-config (#4674)
+  expect(REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === 'annex.on')?.kind).toBe('boolean');
+  expect(REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === 'annex.reset')?.kind).toBe('action');
+  expect(REMOTE_PARITY_INVENTORY[IPC.ANNEX.PURGE_SERVER_CONFIG]).toMatchObject({
+    kind: 'remote',
+    equivalent: { route: { method: 'PATCH', path: '/api/v1/app/settings' } },
   });
 });
 

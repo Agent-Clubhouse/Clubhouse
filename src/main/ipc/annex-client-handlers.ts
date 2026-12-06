@@ -13,6 +13,7 @@ import { isManagedLibraryQuery } from '../../shared/remote-managed-library';
 import { parseRemoteAppSettingsPatch } from '../../shared/remote-app-settings';
 import { requestRemoteReorder } from '../services/remote-reorder-commands';
 import { requestRemoteShell } from '../services/remote-shell-commands';
+import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 /**
  * IPC handlers for the Annex V2 client (controller side).
  */
@@ -422,15 +423,32 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  // Remote parity handlers (#4666, #4669) — require local main-frame human window
+  const assertParityHumanWindow = (event: Electron.IpcMainInvokeEvent, code: string) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error(code);
+    }
+  };
+
   // PTY proxy: spawn a shell on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, withValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
-    async (_event, satelliteId, sessionId, projectId, agentId) => {
+    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
+    async (event, satelliteId, sessionId, projectId, agentId, worktreeId) => {
+      if (worktreeId !== undefined) {
+        assertParityHumanWindow(event, 'worktree_parity_human_window_required');
+        if (agentId) throw new Error('git_target_conflict');
+        if (!isValidRemoteWorktreeId(worktreeId)) throw new Error('invalid_worktree_id');
+      }
       try {
         await requestRemoteShell(satelliteId, 'pty:reattach-shell', { sessionId }, annexClient.sendToSatellite);
       } catch (error) {
         if ((error as { code?: string }).code !== 'session_not_found') throw error;
-        await requestRemoteShell(satelliteId, 'pty:spawn-shell', { sessionId, projectId, ...(agentId && { agentId }) }, annexClient.sendToSatellite);
+        await requestRemoteShell(
+          satelliteId,
+          'pty:spawn-shell',
+          { sessionId, projectId, ...(agentId && { agentId }), ...(worktreeId && { worktreeId }) },
+          annexClient.sendToSatellite,
+        );
       }
     },
   ));
@@ -447,8 +465,20 @@ export function registerAnnexClientHandlers(): void {
 
   ipcMain.handle(IPC.ANNEX_CLIENT.GIT_OPERATION, withValidatedArgs(
     [stringArg(), stringArg(), objectArg()],
-    async (_event, satelliteId, projectId, params) => {
-      return annexClient.requestGitOperation(satelliteId, projectId, params as annexClient.GitOperationParams);
+    async (event, satelliteId, projectId, params) => {
+      const gitParams = params as annexClient.GitOperationParams;
+      if (gitParams.worktreeId !== undefined || gitParams.operation === 'list-worktrees') {
+        assertParityHumanWindow(event, 'git_parity_human_window_required');
+      }
+      if (gitParams.worktreeId !== undefined) {
+        if (gitParams.agentId !== undefined || gitParams.expectedWorktreePath !== undefined) {
+          throw new Error('git_target_conflict');
+        }
+        if (!isValidRemoteWorktreeId(gitParams.worktreeId)) {
+          throw new Error('invalid_worktree_id');
+        }
+      }
+      return annexClient.requestGitOperation(satelliteId, projectId, gitParams);
     },
   ));
 
@@ -556,11 +586,6 @@ export function registerAnnexClientHandlers(): void {
   ));
 
   // Remote agent parity write handlers (#4666) — require local main-frame human window
-  const assertParityHumanWindow = (event: Electron.IpcMainInvokeEvent, code: string) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
-      throw new Error(code);
-    }
-  };
 
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 })],
@@ -773,6 +798,22 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, withValidatedArgs(
     [stringArg()],
     (_event, satelliteId) => annexClient.requestAppFeedbackStatus(satelliteId),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 256 })],
+    async (event, satelliteId, invitation) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestConnectAppFeedback(satelliteId, invitation);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, withValidatedArgs(
+    [stringArg()],
+    async (event, satelliteId) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestDisconnectAppFeedback(satelliteId);
+    },
   ));
 
   ipcMain.handle(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, withValidatedArgs(

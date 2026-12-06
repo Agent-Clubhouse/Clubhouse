@@ -3,8 +3,6 @@
   "unclassified": [
     "agent:get-summary-instruction",
     "chat:stage-attachment",
-    "feedback:connect",
-    "feedback:disconnect",
     "marketplace:add-custom",
     "marketplace:fetch-custom-registries",
     "marketplace:fetch-registry",

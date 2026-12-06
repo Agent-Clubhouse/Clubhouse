@@ -65,7 +65,7 @@ import type {
   RemoteThemeSaveRequest,
   RemoteUpdateStatusResponse,
 } from '../shared/remote-app-parity';
-import type { FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../shared/feedback-types';
+import type { FeedbackConnectResult, FeedbackDisconnectResult, FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../shared/feedback-types';
 import type { UsageSummary, UsageSummaryDays, UsageSummaryOptions } from '../shared/usage-summary';
 
 export const annexClient = {
@@ -127,8 +127,12 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_TREE, satelliteId, projectId, options),
   fileRead: (satelliteId: string, projectId: string, path: string): Promise<string> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_READ, satelliteId, projectId, path),
-  ptySpawnShell: (satelliteId: string, sessionId: string, projectId: string, agentId?: string): Promise<void> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId, agentId),
+  ptySpawnShell: (satelliteId: string, sessionId: string, projectId: string, agentId?: string, worktreeId?: string): Promise<void> =>
+    worktreeId !== undefined
+      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId, agentId, worktreeId)
+      : agentId !== undefined
+        ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId, agentId)
+        : ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId),
   ptyCloseShell: (satelliteId: string, sessionId: string): Promise<void> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, satelliteId, sessionId),
   clipboardImage: (satelliteId: string, agentId: string, base64: string, mimeType: string): Promise<void> =>
@@ -261,6 +265,10 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, satelliteId, packId),
   appGetFeedbackStatus: (satelliteId: string): Promise<FeedbackStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, satelliteId),
+  appConnectFeedback: (satelliteId: string, invitation: string): Promise<FeedbackConnectResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, satelliteId, invitation),
+  appDisconnectFeedback: (satelliteId: string): Promise<FeedbackDisconnectResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, satelliteId),
   appReleaseHeldFeedback: (satelliteId: string, releaseToken: string): Promise<FeedbackHeldReleaseResult> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, satelliteId, releaseToken),
   appClearHeldFeedback: (satelliteId: string, clearToken: string): Promise<FeedbackHeldClearResult> =>

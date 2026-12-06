@@ -162,6 +162,8 @@ export type HelperRoutingFallback = 'none' | 'builtin_preset' | 'candidate_skipp
 /** `persona` is from before personas were retired (#2901), kept so an older saved decision still reads. */
 export type HelperRoutingFieldSource = 'request' | 'persona' | 'orchestrator' | 'auto' | 'custom_mapping' | 'builtin_mapping' | 'cli_default';
 export type HelperRoutingSkip = 'cli_disabled' | 'cli_unavailable' | 'auto_disabled' | 'auto_not_supported' | 'no_valid_mapping' | 'mapping_changed' | 'cooling_down' | 'quota_near_limit' | 'quota_exhausted' | 'auto_reserve' | 'quota_incomplete' | 'auto_budget_invalid';
+export const QUOTA_COOLDOWN_CLEAR_REASONS = ['below_ceiling', 'later_reset', 'lower_usage'] as const;
+export type QuotaCooldownClearReason = (typeof QUOTA_COOLDOWN_CLEAR_REASONS)[number];
 export type { HelperAutoOffReason, HelperAutoSource } from './orchestration-policy';
 export type PresetCellState = 'valid' | 'unverified' | 'stale';
 export type PresetStaleReason = 'model_unavailable' | 'effort_unavailable';
@@ -304,6 +306,8 @@ export interface HelperRouting {
   skipped?: Record<string, HelperRoutingSkip>;
   /** For quota/reserve skips, which window held each skipped provider back (e.g. `fiveHour` or `weekly`). */
   skippedWindow?: Record<string, QuotaWindowName>;
+  /** Providers whose active quota cooldown was cleared by a fresh quota read for this decision, by reason. */
+  cooldownCleared?: Record<string, QuotaCooldownClearReason>;
 }
 
 /**
