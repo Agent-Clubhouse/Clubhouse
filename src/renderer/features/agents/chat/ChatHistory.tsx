@@ -17,7 +17,7 @@ function SavedSession({ agentId, sessionId, agentName }: { agentId: string; sess
       if (!alive) return;
       setState(foldChatEvents(undefined, agentId, events));
       setPartial(tail !== undefined && events.length >= tail);
-    }, () => { if (alive) setError(true); }); // telemetry-exempt: the archive displays the read error.
+    }, () => { if (alive) setError(true); }); // The archive displays the read error.
     return () => { alive = false; };
   }, [agentId, sessionId, tail]);
   if (error) return <p role="alert" className="p-4 text-ctp-error">Could not load this session.</p>;
@@ -52,7 +52,7 @@ export function ChatHistory({ agentId, currentSessionId, onClose }: {
       setSessions(recent);
       setSelected((id) => recent.some((s) => s.sessionId === id) ? id
         : (conversations.find((s) => s.sessionId !== currentSessionId) ?? conversations[0] ?? recent[0])?.sessionId ?? '');
-    }, () => { if (alive) setError(true); }); // telemetry-exempt: shown in the history view.
+    }, () => { if (alive) setError(true); }); // The history view shows the error.
     return () => { alive = false; };
   }, [agentId, currentSessionId]);
   const sessionOption = (s: ChatSessionSummary) => <option key={s.sessionId} value={s.sessionId}>
