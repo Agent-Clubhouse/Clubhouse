@@ -4,11 +4,16 @@ import { createAnnexDispatcherParityHost, type AnnexDispatcherParityHostDeps } f
 import {
   checkRemoteDispatcherBehavior,
   completeRemoteDispatcherSetup,
+  followRemoteDispatcherLeadAgain,
   listRemoteConnectableAgents,
+  queueRemoteMessageForLead,
   readRemoteAgentCard,
+  readRemoteDispatcherLead,
   readRemoteDispatcherTeaching,
   saveRemoteAgentCard,
+  setRemoteDispatcherLead,
   setRemoteDispatcherSetupStatus,
+  takeBackRemoteDispatcherFromLead,
   tryRemoteDispatcherPersonality,
   type DispatcherParityTransport,
 } from './annex-dispatcher-parity-client';
@@ -67,6 +72,38 @@ function makeDeps(overrides: Partial<AnnexDispatcherParityHostDeps> = {}): Annex
     })),
     completeDispatcherSetup: vi.fn(async () => SAMPLE_DISPATCHER_STATE),
     tryDispatcherPersonality: vi.fn(async () => ({ ok: true as const, text: 'Hello sk-secret1234567890123456' })),
+    getLeadState: vi.fn(() => ({
+      available: true,
+      canChoose: true,
+      role: 'follower' as const,
+      lead: { machine: 'fp-lead', name: 'Studio', self: false, online: false, dispatcherOn: true },
+      choices: [
+        { machine: 'fp-self', name: 'Laptop', self: true, online: true, dispatcherOn: true },
+        { machine: 'fp-lead', name: 'Studio', self: false, online: false, dispatcherOn: true },
+      ],
+      confirmedBy: ['Studio'],
+      waitingOn: [],
+      clearedFor: null,
+      changedByName: 'Laptop',
+      changedAt: '2026-12-06T00:00:00.000Z',
+      following: true,
+      tookBack: false,
+      leadLastSeen: '2026-12-06T00:00:00.000Z',
+      outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null },
+      localNews: { count: 0, needsUser: false },
+    })),
+    leadOutboxState: vi.fn(() => ({
+      waiting: 1,
+      oldestAt: '2026-12-06T00:00:00.000Z',
+      expired: 0,
+      failed: null,
+      held: [{ id: 'h1', machine: 'fp-old', text: 'Held sk-secret1234567890123456', queuedAt: '2026-12-06T00:00:00.000Z' }],
+    })),
+    localNewsState: vi.fn(() => ({ count: 1, needsUser: false })),
+    chooseLead: vi.fn(async () => ({ v: 1, lead: 'fp-lead', rev: 2, changedAt: '2026-12-06T00:00:00.000Z', by: 'fp-self' })),
+    takeBackFromLead: vi.fn(async () => undefined),
+    followLeadAgain: vi.fn(async () => undefined),
+    queueForLead: vi.fn(async () => ({ id: 'msg-1' })),
     ...overrides,
   };
 }
@@ -128,6 +165,17 @@ describe('annex-dispatcher-parity host (Slice 1: cards, connectable agents, teac
     expect((await host.saveAgentCardForRemote('durable-1', { owns: 'web/' }, () => false)).status).toBe(403);
     expect(deps.saveAgentCardEdit).not.toHaveBeenCalled();
 
+    // Refuses saving the redaction placeholder so read-then-save cannot overwrite a real secret (including past 600 chars before cleanCardEdit slices)
+    expect(await host.saveAgentCardForRemote('durable-1', { contactWhen: 'Ask <redacted> team' }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'card_contains_redacted_placeholder' },
+    });
+    expect(await host.saveAgentCardForRemote('durable-1', { owns: `${'x'.repeat(605)}<redacted>` }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'card_contains_redacted_placeholder' },
+    });
+    expect(deps.saveAgentCardEdit).not.toHaveBeenCalled();
+
     // Unavailable source -> 409
     vi.mocked(deps.saveAgentCardEdit).mockRejectedValueOnce(new Error(AGENT_CARDS_UNAVAILABLE));
     expect(await host.saveAgentCardForRemote('durable-1', { owns: 'web/' }, () => true)).toEqual({
@@ -165,6 +213,40 @@ describe('annex-dispatcher-parity host (Slice 1: cards, connectable agents, teac
       return { agents: [] };
     });
     expect((await host.readTeachingForRemote(() => allowed)).status).toBe(403);
+  });
+
+  it('truncates oversized connectable-agents and teaching lists with truncated=true under the 512 KiB limit', async () => {
+    const manyConnectable = Array.from({ length: 520 }, (_, idx) => ({
+      projectId: 'p1',
+      projectPath: '/host/p1',
+      projectName: 'Repo',
+      agentId: `durable-${idx}`,
+      name: `Agent ${idx}`,
+      connected: true,
+      purpose: 'P'.repeat(400),
+    }));
+    const manyTeaching = Array.from({ length: 520 }, (_, idx) => ({
+      id: `durable-${idx}`,
+      name: `Agent ${idx}`,
+      running: false,
+      purpose: 'T'.repeat(400),
+    }));
+    const host = createAnnexDispatcherParityHost(makeDeps({
+      listConnectableAgents: vi.fn(async () => manyConnectable),
+      readDispatcherTeaching: vi.fn(async () => ({ agents: manyTeaching })),
+    }));
+
+    const connRes = await host.listConnectableAgentsForRemote(() => true);
+    expect(connRes.status).toBe(200);
+    expect((connRes.body as { truncated?: boolean; agents: unknown[] }).truncated).toBe(true);
+    expect((connRes.body as { agents: unknown[] }).agents.length).toBeLessThanOrEqual(500);
+    expect(Buffer.byteLength(JSON.stringify(connRes.body), 'utf8')).toBeLessThan(512 * 1024);
+
+    const teachRes = await host.readTeachingForRemote(() => true);
+    expect(teachRes.status).toBe(200);
+    expect((teachRes.body as { truncated?: boolean; teaching: { agents: unknown[] } }).truncated).toBe(true);
+    expect((teachRes.body as { teaching: { agents: unknown[] } }).teaching.agents.length).toBeLessThanOrEqual(500);
+    expect(Buffer.byteLength(JSON.stringify(teachRes.body), 'utf8')).toBeLessThan(512 * 1024);
   });
 });
 
@@ -219,13 +301,20 @@ describe('annex-dispatcher-parity client (Slice 1)', () => {
     // Rejects mismatched agentId
     await expect(readRemoteAgentCard(okTransport({ agentId: 'other', view: null }), 'fp-1', 'a1')).rejects.toThrow('Invalid agent card');
 
-    // Surfaces committed revocation code
+    // Surfaces committed revocation code and maps card_contains_redacted_placeholder to a readable message
     const committedTransport: DispatcherParityTransport = async () => ({
       status: 409,
       body: Buffer.from(JSON.stringify({ error: 'dispatcher_parity_committed_connection_changed', committed: true })),
     });
     await expect(saveRemoteAgentCard(committedTransport, 'fp-1', 'a1', { owns: 'x' }))
       .rejects.toThrow('dispatcher_parity_committed_connection_changed');
+
+    const redactedTransport: DispatcherParityTransport = async () => ({
+      status: 400,
+      body: Buffer.from(JSON.stringify({ error: 'card_contains_redacted_placeholder' })),
+    });
+    await expect(saveRemoteAgentCard(redactedTransport, 'fp-1', 'a1', { owns: 'x' }))
+      .rejects.toThrow('Cannot save an agent card containing a redacted secret placeholder.');
   });
 });
 
@@ -265,9 +354,34 @@ describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () 
     expect((await host.completeSetupForRemote(validComplete, () => false)).status).toBe(403);
     expect(deps.completeDispatcherSetup).not.toHaveBeenCalled();
 
-    // Post-commit revocation on complete-setup -> 409 committed
+    // Revoked during queue wait before writes (1st assertCurrent call) -> 403, no writes
     let allowed = true;
-    vi.mocked(deps.completeDispatcherSetup).mockImplementationOnce(async () => {
+    vi.mocked(deps.completeDispatcherSetup).mockImplementationOnce(async (_input, options) => {
+      allowed = false;
+      options?.assertCurrent?.();
+      return SAMPLE_DISPATCHER_STATE;
+    });
+    expect(await host.completeSetupForRemote(validComplete, () => allowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+
+    // Ordinary error combined with !authorized() AFTER assertCurrent passed (writes started) -> 409 committed
+    allowed = true;
+    vi.mocked(deps.completeDispatcherSetup).mockImplementationOnce(async (_input, options) => {
+      options?.assertCurrent?.();
+      allowed = false;
+      throw new Error('disk flush failed');
+    });
+    expect(await host.completeSetupForRemote(validComplete, () => allowed)).toEqual({
+      status: 409,
+      body: { error: 'dispatcher_parity_committed_connection_changed', committed: true },
+    });
+
+    // Post-commit revocation on complete-setup -> 409 committed
+    allowed = true;
+    vi.mocked(deps.completeDispatcherSetup).mockImplementationOnce(async (_input, options) => {
+      options?.assertCurrent?.();
       allowed = false;
       return SAMPLE_DISPATCHER_STATE;
     });
@@ -276,8 +390,12 @@ describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () 
       body: { error: 'dispatcher_parity_committed_connection_changed', committed: true },
     });
 
+    // Try personality: revoked before run -> 403 and never invokes tryDispatcherPersonality
+    expect((await host.tryPersonalityForRemote(validTry, 'peer-a', () => false)).status).toBe(403);
+    expect(deps.tryDispatcherPersonality).not.toHaveBeenCalled();
+
     // Try personality redacts secrets and checks post-await revocation
-    const tryOk = await host.tryPersonalityForRemote(validTry, () => true);
+    const tryOk = await host.tryPersonalityForRemote(validTry, 'peer-a', () => true);
     expect(tryOk.status).toBe(200);
     expect(JSON.stringify(tryOk.body)).not.toContain('sk-secret1234567890123456');
 
@@ -286,7 +404,24 @@ describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () 
       allowed = false;
       return { ok: true, text: 'late secret' };
     });
-    expect((await host.tryPersonalityForRemote(validTry, () => allowed)).status).toBe(403);
+    expect((await host.tryPersonalityForRemote(validTry, 'peer-a', () => allowed)).status).toBe(403);
+
+    // Try personality concurrency: 1 run at a time per peer -> 429 try_in_progress
+    let finishFirstTry!: (result: { ok: true; text: string }) => void;
+    vi.mocked(deps.tryDispatcherPersonality).mockImplementationOnce(() => new Promise((resolve) => {
+      finishFirstTry = resolve;
+    }));
+    const inFlight = host.tryPersonalityForRemote(validTry, 'peer-a', () => true);
+    expect(await host.tryPersonalityForRemote(validTry, 'peer-a', () => true)).toEqual({
+      status: 429,
+      body: { error: 'try_in_progress' },
+    });
+    // Another peer can run concurrently
+    expect((await host.tryPersonalityForRemote(validTry, 'peer-b', () => true)).status).toBe(200);
+    finishFirstTry({ ok: true, text: 'done' });
+    expect((await inFlight).status).toBe(200);
+    // Slot released after completion
+    expect((await host.tryPersonalityForRemote(validTry, 'peer-a', () => true)).status).toBe(200);
   });
 
   it('client validates arguments, uses 70s timeout for try-personality, and rejects leaked host paths', async () => {
@@ -307,7 +442,7 @@ describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () 
         return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
       }
       if (req.path === '/api/v1/dispatcher/setup/try-personality') {
-        const res = await host.tryPersonalityForRemote(JSON.parse(req.body ?? '{}'), () => true);
+        const res = await host.tryPersonalityForRemote(JSON.parse(req.body ?? '{}'), 'peer-a', () => true);
         return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
       }
       return { status: 404, body: Buffer.from('{}') };
@@ -326,5 +461,145 @@ describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () 
     });
     await expect(setRemoteDispatcherSetupStatus(leakyTransport, 'fp-1', 'done'))
       .rejects.toThrow('Invalid Dispatcher setup state');
+  });
+});
+
+describe('annex-dispatcher-parity host & client (Slice 3: network lead and follower)', () => {
+  it('validates lead inputs, enforces following precondition, redacts secrets and checks revocation', async () => {
+    const deps = makeDeps();
+    const host = createAnnexDispatcherParityHost(deps);
+
+    const readOk = await host.readLeadForRemote(() => true);
+    expect(readOk.status).toBe(200);
+    expect(JSON.stringify(readOk.body)).not.toContain('sk-secret1234567890123456');
+
+    expect((await host.setLeadForRemote({ machine: 'a@b' }, () => true)).status).toBe(400);
+    expect((await host.setLeadForRemote({ machine: '' }, () => true)).status).toBe(400);
+    expect((await host.setLeadForRemote({ machine: 'fp-lead' }, () => false)).status).toBe(403);
+    expect(deps.chooseLead).not.toHaveBeenCalled();
+
+    // Post-commit revocation on set-lead -> 409 committed
+    let allowed = true;
+    vi.mocked(deps.chooseLead).mockImplementationOnce(async () => {
+      allowed = false;
+      return { v: 1, lead: null, rev: 3, changedAt: '2026-12-06T00:00:00.000Z', by: 'fp-self' };
+    });
+    expect(await host.setLeadForRemote({ machine: null }, () => allowed)).toEqual({
+      status: 409,
+      body: { error: 'dispatcher_parity_committed_connection_changed', committed: true },
+    });
+
+    // Take-back: pre-write revocation -> 403, never called; post-commit revocation -> 409 committed
+    expect((await host.takeBackFromLeadForRemote({}, () => false)).status).toBe(403);
+    expect(deps.takeBackFromLead).not.toHaveBeenCalled();
+    allowed = true;
+    vi.mocked(deps.takeBackFromLead).mockImplementationOnce(async () => { allowed = false; });
+    expect(await host.takeBackFromLeadForRemote({}, () => allowed)).toEqual({
+      status: 409,
+      body: { error: 'dispatcher_parity_committed_connection_changed', committed: true },
+    });
+
+    // Follow-again: pre-write revocation -> 403, never called; post-commit revocation -> 409 committed
+    expect((await host.followLeadAgainForRemote({}, () => false)).status).toBe(403);
+    expect(deps.followLeadAgain).not.toHaveBeenCalled();
+    allowed = true;
+    vi.mocked(deps.followLeadAgain).mockImplementationOnce(async () => { allowed = false; });
+    expect(await host.followLeadAgainForRemote({}, () => allowed)).toEqual({
+      status: 409,
+      body: { error: 'dispatcher_parity_committed_connection_changed', committed: true },
+    });
+
+    // Queue requires following
+    const baseLead = await deps.getLeadState();
+    vi.mocked(deps.getLeadState).mockReturnValueOnce({ ...baseLead, following: false });
+    expect((await host.queueForLeadForRemote({ text: 'hello' }, () => true)).status).toBe(409);
+    expect(deps.queueForLead).not.toHaveBeenCalled();
+
+    // Post-commit revocation on queue -> 409 committed
+    allowed = true;
+    vi.mocked(deps.queueForLead).mockImplementationOnce(async () => {
+      allowed = false;
+      return { id: 'msg-2' };
+    });
+    expect(await host.queueForLeadForRemote({ text: 'hello' }, () => allowed)).toEqual({
+      status: 409,
+      body: { error: 'dispatcher_parity_committed_connection_changed', committed: true },
+    });
+  });
+
+  it('bounds GET /dispatcher/lead held messages under the 512 KiB client limit with truncated=true for 20 max CJK messages', async () => {
+    const hugeHeld = Array.from({ length: 20 }, (_, idx) => ({
+      id: `h-${idx}`,
+      machine: 'fp-old',
+      text: '漢'.repeat(32_000),
+      queuedAt: '2026-12-06T00:00:00.000Z',
+    }));
+    const host = createAnnexDispatcherParityHost(makeDeps({
+      leadOutboxState: vi.fn(() => ({
+        waiting: 0,
+        oldestAt: null,
+        expired: 0,
+        failed: null,
+        held: hugeHeld,
+      })),
+    }));
+
+    const reply = await host.readLeadForRemote(() => true);
+    expect(reply.status).toBe(200);
+    const body = reply.body as { truncated?: boolean; lead: { outbox: { held?: unknown[] } } };
+    expect(body.truncated).toBe(true);
+    expect(body.lead.outbox.held!.length).toBeGreaterThan(0);
+    expect(body.lead.outbox.held!.length).toBeLessThan(20);
+    const wire = Buffer.from(JSON.stringify(reply.body), 'utf8');
+    expect(wire.byteLength).toBeLessThan(512 * 1024);
+
+    // Client validates and accepts the bounded response cleanly
+    const lead = await readRemoteDispatcherLead(async () => ({ status: 200, body: wire }), 'fp-1');
+    expect(lead.outbox.held?.length).toBe(body.lead.outbox.held!.length);
+  });
+
+  it('client calls all 5 lead routes and validates inputs', async () => {
+    const host = createAnnexDispatcherParityHost(makeDeps());
+    const calls: string[] = [];
+    const transport: DispatcherParityTransport = async (_machine, req) => {
+      calls.push(`${req.method} ${req.path}`);
+      if (req.method === 'GET' && req.path === '/api/v1/dispatcher/lead') {
+        const res = await host.readLeadForRemote(() => true);
+        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
+      }
+      if (req.method === 'POST' && req.path === '/api/v1/dispatcher/lead') {
+        const res = await host.setLeadForRemote(JSON.parse(req.body ?? '{}'), () => true);
+        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
+      }
+      if (req.path === '/api/v1/dispatcher/lead/take-back') {
+        const res = await host.takeBackFromLeadForRemote(JSON.parse(req.body ?? '{}'), () => true);
+        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
+      }
+      if (req.path === '/api/v1/dispatcher/lead/follow-again') {
+        const res = await host.followLeadAgainForRemote(JSON.parse(req.body ?? '{}'), () => true);
+        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
+      }
+      if (req.path === '/api/v1/dispatcher/lead/outbox') {
+        const res = await host.queueForLeadForRemote(JSON.parse(req.body ?? '{}'), () => true);
+        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
+      }
+      return { status: 404, body: Buffer.from('{}') };
+    };
+
+    expect((await readRemoteDispatcherLead(transport, 'fp-1')).role).toBe('follower');
+    expect((await setRemoteDispatcherLead(transport, 'fp-1', 'fp-lead')).role).toBe('follower');
+    expect((await takeBackRemoteDispatcherFromLead(transport, 'fp-1')).role).toBe('follower');
+    expect((await followRemoteDispatcherLeadAgain(transport, 'fp-1')).role).toBe('follower');
+    expect(await queueRemoteMessageForLead(transport, 'fp-1', 'hello')).toEqual({ id: 'msg-1' });
+    expect(calls).toEqual([
+      'GET /api/v1/dispatcher/lead',
+      'POST /api/v1/dispatcher/lead',
+      'POST /api/v1/dispatcher/lead/take-back',
+      'POST /api/v1/dispatcher/lead/follow-again',
+      'POST /api/v1/dispatcher/lead/outbox',
+    ]);
+
+    await expect(setRemoteDispatcherLead(transport, 'fp-1', 'bad@id')).rejects.toThrow('Invalid lead machine');
+    await expect(queueRemoteMessageForLead(transport, 'fp-1', '   ')).rejects.toThrow('Invalid message text');
   });
 });

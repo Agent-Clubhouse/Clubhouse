@@ -151,11 +151,16 @@ import {
 import {
   checkRemoteDispatcherBehavior,
   completeRemoteDispatcherSetup,
+  followRemoteDispatcherLeadAgain,
   listRemoteConnectableAgents,
+  queueRemoteMessageForLead,
   readRemoteAgentCard,
+  readRemoteDispatcherLead,
   readRemoteDispatcherTeaching,
   saveRemoteAgentCard,
+  setRemoteDispatcherLead,
   setRemoteDispatcherSetupStatus,
+  takeBackRemoteDispatcherFromLead,
   tryRemoteDispatcherPersonality,
 } from './annex-dispatcher-parity-client';
 import type { AgentCardFields } from '../../shared/dispatcher-agent-card';
@@ -4095,6 +4100,16 @@ export const remoteDispatcherParity = {
     completeRemoteDispatcherSetup(requestSatelliteRaw, machine, input),
   tryPersonality: (machine: string, req: TryItOutRequest) =>
     tryRemoteDispatcherPersonality(requestSatelliteRaw, machine, req),
+  getLead: (machine: string) =>
+    readRemoteDispatcherLead(requestSatelliteRaw, machine),
+  setLead: (machine: string, leadMachine: string | null) =>
+    setRemoteDispatcherLead(requestSatelliteRaw, machine, leadMachine),
+  takeBack: (machine: string) =>
+    takeBackRemoteDispatcherFromLead(requestSatelliteRaw, machine),
+  followAgain: (machine: string) =>
+    followRemoteDispatcherLeadAgain(requestSatelliteRaw, machine),
+  queueForLead: (machine: string, text: string) =>
+    queueRemoteMessageForLead(requestSatelliteRaw, machine, text),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {

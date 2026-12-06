@@ -5995,9 +5995,39 @@ const handleDispatcherCompleteSetupRoute = dispatcherParityWriteRoute(
 );
 
 const handleDispatcherTryPersonalityRoute = dispatcherParityWriteRoute(
-  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().tryPersonalityForRemote(body, authorized),
+  (ctx, _match, body, authorized) => getAnnexDispatcherParity().tryPersonalityForRemote(body, ctx.principal.fingerprint, authorized),
   'dispatcher_try_personality_failed',
   DISPATCHER_PARITY_LIMITS.maxCardBodyBytes,
+);
+
+const handleDispatcherLeadGetRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().readLeadForRemote(authorized);
+}, 'dispatcher_lead_read_failed');
+
+const handleDispatcherLeadSetRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().setLeadForRemote(body, authorized),
+  'dispatcher_lead_set_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherLeadTakeBackRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().takeBackFromLeadForRemote(body, authorized),
+  'dispatcher_lead_take_back_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherLeadFollowAgainRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().followLeadAgainForRemote(body, authorized),
+  'dispatcher_lead_follow_again_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherLeadOutboxRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().queueForLeadForRemote(body, authorized),
+  'dispatcher_lead_outbox_failed',
+  DISPATCHER_PARITY_LIMITS.maxLeadOutboxBodyBytes,
 );
 
 let annexAppParityHost: ReturnType<typeof createDefaultAnnexAppParityHost> | null = null;
@@ -9050,6 +9080,11 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/status$/, handler: handleDispatcherSetupStatusRoute },
   { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/complete$/, handler: handleDispatcherCompleteSetupRoute },
   { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/try-personality$/, handler: handleDispatcherTryPersonalityRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/lead(?:\?.*)?$/, handler: handleDispatcherLeadGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead$/, handler: handleDispatcherLeadSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead\/take-back$/, handler: handleDispatcherLeadTakeBackRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead\/follow-again$/, handler: handleDispatcherLeadFollowAgainRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead\/outbox$/, handler: handleDispatcherLeadOutboxRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(details)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(changes)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
