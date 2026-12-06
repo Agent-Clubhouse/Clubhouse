@@ -338,19 +338,22 @@ test.describe('Command Palette – Keyboard Navigation', () => {
   test('Enter executes the selected command', async () => {
     await openPalette();
 
-    // Type a query to get a specific result, e.g. "settings"
+    // Type a query to get Settings results (both "Open settings" and Settings
+    // pages such as "About" match via the "settings" keyword).
     await window.keyboard.type('>settings');
 
     await expect(paletteInput()).toHaveValue('>settings');
     await expect(window.locator('[data-testid="command-palette-mode"]')).toHaveText('Commands', { timeout: 3_000 });
-    await expect(selectedOption()).toContainText(/settings/i, { timeout: 3_000 });
+    await expect(paletteOptions().filter({ hasText: /settings/i }).first()).toBeVisible({ timeout: 3_000 });
+    await expect(selectedOption()).toBeVisible({ timeout: 3_000 });
 
     // Press Enter to execute
     await window.keyboard.press('Enter');
 
-    // The palette should close after executing
+    // The palette should close after executing and open Settings
     const overlay = window.locator('[data-testid="command-palette-overlay"]');
     await expect(overlay).not.toBeVisible({ timeout: 3_000 });
+    await expect(window.getByTestId('settings-shell')).toBeVisible({ timeout: 5_000 });
   });
 });
 
