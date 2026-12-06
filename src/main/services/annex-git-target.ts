@@ -1,21 +1,267 @@
-import { realpath } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, realpath } from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { GitWorktreeEntry } from '../../shared/types';
+import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
+import * as gitService from './git-service';
 
 export interface GitTargetSelection {
   agentId?: unknown;
   expectedWorktreePath?: unknown;
+  worktreeId?: unknown;
 }
 
 export class GitTargetError extends Error {
   constructor(public readonly status: number, message: string) { super(message); }
 }
 
-/** Resolve only host-owned registrations. The supplied path is a stale-selection guard, never authority. */
+export interface ConfinedWorktree {
+  worktreeId: string;
+  realPath: string;
+  displayPath: string;
+  label: string;
+  branch: string;
+  isBare: boolean;
+  isMain: boolean;
+}
+
+export interface WorktreeConfinementDeps {
+  listWorktrees?: (dirPath: string) => Promise<GitWorktreeEntry[]>;
+  findGitCommonDir?: (dirPath: string) => Promise<string | null>;
+  probeRepoTopLevel?: typeof gitService.probeRepoTopLevel;
+  homeDir?: () => string;
+  carryPrefix?: boolean;
+  requireExistingPrefix?: boolean;
+  maxEntries?: number;
+}
+
+export type ConfinedWorktreesResult =
+  | {
+    ok: true;
+    commonDirReal: string;
+    projectTopReal: string;
+    prefix: string;
+    entries: ConfinedWorktree[];
+  }
+  | {
+    ok: false;
+    status: number;
+    error: string;
+  };
+
+const within = (root: string, target: string) =>
+  target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+const hasInvalidPrefixSegment = (prefix: string): boolean =>
+  prefix.includes('\0')
+  || prefix.includes('\\')
+  || prefix.startsWith('/')
+  || prefix.endsWith('/')
+  || prefix.split('/').some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git');
+
+/** Verify no existing segment of `prefix` under `topReal` is a symlink or non-directory. */
+async function verifyPrefixChain(topReal: string, prefixSegments: string[]): Promise<boolean> {
+  let probe = topReal;
+  for (const seg of prefixSegments) {
+    probe = path.join(probe, seg);
+    try {
+      const st = await lstat(probe);
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return true;
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Redact the host's home directory prefix to `~` for display over Annex (#4669).
+ * Boundary-safe across POSIX and Windows path spellings so sibling directories
+ * like `/Users/alice2` are never falsely shortened.
+ */
+export function redactHomePath(rawPath: string, homeDir: string = os.homedir()): string {
+  const trimmedHome = homeDir.replace(/[\\/]+$/, '');
+  if (!trimmedHome || trimmedHome === '/') return rawPath;
+  const normHome = trimmedHome.replace(/\\/g, '/');
+  const normPath = rawPath.replace(/\\/g, '/');
+  const caseInsensitive = /^[A-Za-z]:\//.test(normHome) || /^[A-Za-z]:\//.test(normPath);
+  const cmpHome = caseInsensitive ? normHome.toLowerCase() : normHome;
+  const cmpPath = caseInsensitive ? normPath.toLowerCase() : normPath;
+  if (cmpPath === cmpHome) return '~';
+  if (cmpPath.startsWith(`${cmpHome}/`)) {
+    return `~${normPath.slice(normHome.length)}`;
+  }
+  return rawPath;
+}
+
+/**
+ * Deterministic opaque worktree selector key scoped to the repository's canonical
+ * common git dir and the worktree's canonical realpath (#4669).
+ */
+export function computeWorktreeId(commonDirReal: string, worktreeReal: string): string {
+  const norm = (p: string) => {
+    const slash = p.replace(/\\/g, '/').replace(/\/+$/, '');
+    return process.platform === 'win32' ? slash.toLowerCase() : slash;
+  };
+  const digest = createHash('sha256')
+    .update('clubhouse:worktree:v1\0')
+    .update(norm(commonDirReal))
+    .update('\0')
+    .update(norm(worktreeReal))
+    .digest('hex')
+    .slice(0, 24);
+  return `wt_${digest}`;
+}
+
+/**
+ * List a registered project's git worktrees from `git worktree list --porcelain`,
+ * resolved via realpath and confined to the registered project's repository
+ * (matching `--git-common-dir` and `--show-toplevel`, non-bare, existing directory).
+ */
+export async function listConfinedWorktrees(
+  projectPath: string,
+  deps: WorktreeConfinementDeps = {},
+): Promise<ConfinedWorktreesResult> {
+  const findCommonDir = deps.findGitCommonDir ?? gitService.findGitCommonDir;
+  const probeTopLevel = deps.probeRepoTopLevel ?? gitService.probeRepoTopLevel;
+  const listTrees = deps.listWorktrees ?? gitService.listWorktrees;
+  const homeDir = (deps.homeDir ?? os.homedir)();
+
+  const projectReal = await realpath(path.resolve(projectPath)).catch((): null => null);
+  if (!projectReal) return { ok: false, status: 403, error: 'path_traversal' };
+  const projectStat = await lstat(projectReal).catch((): null => null);
+  if (!projectStat?.isDirectory()) return { ok: false, status: 403, error: 'path_traversal' };
+
+  const topProbe = await probeTopLevel(projectReal);
+  if ('notRepo' in topProbe) return { ok: false, status: 409, error: 'not_git_repo' };
+  if ('error' in topProbe) return { ok: false, status: 500, error: 'git_scope_failed' };
+
+  const projectTopReal = await realpath(topProbe.top).catch((): null => null);
+  if (!projectTopReal || !within(projectTopReal, projectReal)) {
+    return { ok: false, status: 403, error: 'path_traversal' };
+  }
+  const prefix = projectTopReal === projectReal
+    ? ''
+    : path.relative(projectTopReal, projectReal).split(path.sep).join('/').replace(/\/+$/, '');
+  if (prefix && hasInvalidPrefixSegment(prefix)) {
+    return { ok: false, status: 403, error: 'path_traversal' };
+  }
+
+  const projectCommonDir = await findCommonDir(projectReal);
+  if (!projectCommonDir) return { ok: false, status: 409, error: 'not_git_repo' };
+
+  const rawEntries = await listTrees(projectReal);
+  const seen = new Set<string>();
+  const entries: ConfinedWorktree[] = [];
+
+  for (const entry of rawEntries) {
+    if (deps.maxEntries !== undefined && entries.length >= deps.maxEntries) break;
+    if (entry.isBare) continue;
+    const entryReal = await realpath(entry.path).catch((): null => null);
+    if (!entryReal || seen.has(entryReal)) continue;
+    const entryStat = await lstat(entryReal).catch((): null => null);
+    if (!entryStat?.isDirectory()) continue;
+
+    // Every listed worktree must belong to the registered project's repository
+    // and resolve to its own top-level worktree root.
+    const entryCommonDir = await findCommonDir(entryReal);
+    if (!entryCommonDir || entryCommonDir !== projectCommonDir) continue;
+
+    const entryTop = await probeTopLevel(entryReal);
+    if (!('top' in entryTop)) continue;
+    const entryTopReal = await realpath(entryTop.top).catch((): null => null);
+    if (!entryTopReal || entryTopReal !== entryReal) continue;
+
+    seen.add(entryReal);
+    entries.push({
+      worktreeId: computeWorktreeId(projectCommonDir, entryReal),
+      realPath: entryReal,
+      displayPath: redactHomePath(entry.path, homeDir),
+      label: entry.label,
+      branch: entry.branch,
+      isBare: false,
+      isMain: entryReal === projectTopReal,
+    });
+  }
+
+  return {
+    ok: true,
+    commonDirReal: projectCommonDir,
+    projectTopReal,
+    prefix,
+    entries,
+  };
+}
+
+/**
+ * Resolve one opaque `worktreeId` to its confined host directory for `projectPath` (#4669).
+ * Re-verifies realpath and common git dir immediately before returning to guard against swaps.
+ */
+export async function resolveConfinedWorktreeById(
+  projectPath: string,
+  worktreeId: unknown,
+  deps: WorktreeConfinementDeps = {},
+): Promise<string> {
+  if (!isValidRemoteWorktreeId(worktreeId)) {
+    throw new GitTargetError(400, 'invalid_worktree_id');
+  }
+  const listed = await listConfinedWorktrees(projectPath, deps);
+  if ('error' in listed) {
+    throw new GitTargetError(listed.status, listed.error);
+  }
+  const match = listed.entries.find((e) => e.worktreeId === worktreeId);
+  if (!match) {
+    throw new GitTargetError(404, 'worktree_not_found');
+  }
+
+  // Re-verify confinement after listing so a path swap during discovery is rejected.
+  const findCommonDir = deps.findGitCommonDir ?? gitService.findGitCommonDir;
+  const finalReal = await realpath(match.realPath).catch((): null => null);
+  const finalCommon = finalReal ? await findCommonDir(finalReal) : null;
+  if (!finalReal || finalReal !== match.realPath || finalCommon !== listed.commonDirReal) {
+    throw new GitTargetError(409, 'git_worktree_unavailable');
+  }
+
+  if (listed.prefix) {
+    const segments = listed.prefix.split('/');
+    if (!await verifyPrefixChain(finalReal, segments)) {
+      throw new GitTargetError(403, 'path_traversal');
+    }
+    if (deps.carryPrefix) {
+      const carried = path.join(finalReal, ...segments);
+      if (!within(finalReal, carried)) {
+        throw new GitTargetError(403, 'path_traversal');
+      }
+      if (deps.requireExistingPrefix) {
+        const carriedStat = await lstat(carried).catch((): null => null);
+        if (!carriedStat || carriedStat.isSymbolicLink() || !carriedStat.isDirectory()) {
+          throw new GitTargetError(409, 'git_worktree_unavailable');
+        }
+      }
+      return carried;
+    }
+  }
+
+  return finalReal;
+}
+
+/** Resolve only host-owned registrations or a confined worktree id. Never takes a raw path as authority. */
 export async function resolveGitTarget(
   projectPath: string,
   selection: GitTargetSelection,
   agents: () => Promise<Array<{ id: string; worktreePath?: string | null }>>,
   worktrees: () => Promise<Array<{ path: string }>>,
+  worktreeDeps?: WorktreeConfinementDeps,
 ): Promise<string> {
+  if (selection.worktreeId !== undefined) {
+    if (selection.agentId !== undefined || selection.expectedWorktreePath !== undefined) {
+      throw new GitTargetError(400, 'git_target_conflict');
+    }
+    return resolveConfinedWorktreeById(projectPath, selection.worktreeId, worktreeDeps);
+  }
   if (selection.agentId === undefined && selection.expectedWorktreePath === undefined) return projectPath;
   if (typeof selection.agentId !== 'string' || !selection.agentId || typeof selection.expectedWorktreePath !== 'string' || !selection.expectedWorktreePath) {
     throw new GitTargetError(400, 'git_target_required');

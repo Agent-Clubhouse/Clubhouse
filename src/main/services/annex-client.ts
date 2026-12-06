@@ -19,6 +19,7 @@ import { freshSavedPairing } from './annex-pairing-incarnation';
 import { AnnexOperationClient } from './annex-operation-client';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
+import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
@@ -4971,6 +4972,7 @@ export interface GitOperationParams {
   operation: string;
   agentId?: string;
   expectedWorktreePath?: string;
+  worktreeId?: string;
   path?: string;
   message?: string;
   branch?: string;
@@ -5029,6 +5031,9 @@ function isValidRemoteWorktreeEntry(value: unknown): value is import('../../shar
     && typeof e.label === 'string'
     && typeof e.branch === 'string'
     && typeof e.isBare === 'boolean'
+    && (e.worktreeId === undefined || isValidRemoteWorktreeId(e.worktreeId))
+    && (e.displayPath === undefined || typeof e.displayPath === 'string')
+    && (e.isMain === undefined || typeof e.isMain === 'boolean')
     && (e.agentId === undefined || typeof e.agentId === 'string')
     && (e.agentRoot === undefined || typeof e.agentRoot === 'string')
   );
@@ -5061,12 +5066,20 @@ export async function requestGitOperation(
   projectId: string,
   params: GitOperationParams,
 ): Promise<unknown> {
+  if (params.worktreeId !== undefined) {
+    if (params.agentId !== undefined || params.expectedWorktreePath !== undefined) {
+      throw new Error('git_target_conflict');
+    }
+    if (!isValidRemoteWorktreeId(params.worktreeId)) {
+      throw new Error('invalid_worktree_id');
+    }
+  }
   const encodedProjectId = encodeURIComponent(projectId);
   const { operation } = params;
   const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info', 'diff-numstat', 'head-sha', 'list-worktrees', 'github-repo'];
   if (reads.includes(operation)) {
     const qs = new URLSearchParams();
-    for (const key of ['agentId', 'expectedWorktreePath', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'pathScope', 'counts'] as const) {
+    for (const key of ['agentId', 'expectedWorktreePath', 'worktreeId', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'pathScope', 'counts'] as const) {
       if (params[key] !== undefined) qs.set(key, String(params[key]));
     }
     const q = qs.toString();
@@ -5099,6 +5112,7 @@ export async function requestGitOperation(
     branch: params.branch,
     agentId: params.agentId,
     expectedWorktreePath: params.expectedWorktreePath,
+    ...(params.worktreeId !== undefined && { worktreeId: params.worktreeId }),
     isUntracked: params.isUntracked,
     url: params.url,
   });

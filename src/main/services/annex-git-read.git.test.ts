@@ -162,52 +162,71 @@ describe('run reads for a paired controller (#4669)', () => {
     }
   });
 
-  it('lists worktrees, naming the agent that owns one, in the spelling it registered', async () => {
+  it('lists worktrees confined to the repo with stable worktreeIds, redacted home paths, and agent owners (#4669)', async () => {
     const alias = join(root, 'agent-alias');
     const reply = await readWorktrees(repo, [
       { id: 'plain' }, { id: 'missing', worktreePath: join(root, 'nope') },
       { id: 'owner', worktreePath: alias }, { id: 'second', worktreePath: join(root, 'agent-tree') },
-    ]);
-    const body = reply.body as { entries: Array<{ label: string; branch: string; agentId?: string; agentRoot?: string }>; truncated?: boolean };
+    ], { homeDir: () => root });
+    const body = reply.body as {
+      entries: Array<{ path: string; displayPath?: string; label: string; branch: string; isMain?: boolean; worktreeId?: string; agentId?: string; agentRoot?: string }>;
+      truncated?: boolean;
+    };
     expect(reply.status).toBe(200);
     expect(body.truncated).toBeUndefined();
     expect(body.entries.map((e) => [e.label, e.agentId, e.agentRoot])).toEqual(expect.arrayContaining([
       ['repo', undefined, undefined], ['agent-tree', 'owner', alias], ['loose-tree', undefined, undefined],
     ]));
     expect(body.entries).toHaveLength(3);
+    for (const entry of body.entries) {
+      expect(entry.worktreeId).toMatch(/^wt_[0-9a-f]{24}$/);
+      expect(entry.displayPath).toBe(`~/${entry.label}`);
+      expect(entry.path).toBe(`~/${entry.label}`);
+      expect(entry.path).not.toContain(root);
+    }
+    expect(body.entries.find((e) => e.label === 'repo')?.isMain).toBe(true);
+    expect(body.entries.find((e) => e.label === 'loose-tree')?.isMain).toBe(false);
+    // Non-git folder refuses with 409 not_git_repo.
+    expect(await readWorktrees(join(root, 'outside'), [])).toEqual({ status: 409, body: { error: 'not_git_repo' } });
   });
 
   it('caps readWorktrees by item count and UTF-8 JSON bytes and marks truncated (#4669)', async () => {
     const manyWorktrees = Array.from({ length: MAX_REMOTE_WORKTREES + 4 }, (_, i) => ({
-      path: `/wt/${i}`, label: `wt-${i}`, branch: `branch-${i}`, isBare: false,
+      worktreeId: `wt_${i.toString(16).padStart(24, '0')}`,
+      realPath: `/wt/${i}`,
+      displayPath: `/wt/${i}`,
+      label: `wt-${i}`,
+      branch: `branch-${i}`,
+      isBare: false,
+      isMain: i === 0,
     }));
-    const spy = vi.spyOn(gitService, 'listWorktrees').mockResolvedValueOnce(manyWorktrees);
-    try {
-      const reply = await readWorktrees(repo, []);
-      expect(reply.status).toBe(200);
-      const body = reply.body as { entries: unknown[]; truncated?: boolean };
-      expect(body.entries).toHaveLength(MAX_REMOTE_WORKTREES);
-      expect(body.truncated).toBe(true);
-      expect(Buffer.byteLength(JSON.stringify(body), 'utf-8')).toBeLessThanOrEqual(MAX_REMOTE_WORKTREES_BYTES);
-    } finally {
-      spy.mockRestore();
-    }
+    const reply = await readWorktrees(repo, [], {
+      listConfined: async () => ({ ok: true, commonDirReal: '/repo/.git', projectTopReal: '/repo', prefix: '', entries: manyWorktrees }),
+    });
+    expect(reply.status).toBe(200);
+    const body = reply.body as { entries: unknown[]; truncated?: boolean };
+    expect(body.entries).toHaveLength(MAX_REMOTE_WORKTREES);
+    expect(body.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(body), 'utf-8')).toBeLessThanOrEqual(MAX_REMOTE_WORKTREES_BYTES);
 
     const hugeWorktrees = Array.from({ length: 64 }, (_, i) => ({
-      path: `/wt/${'p'.repeat(8_000)}-${i}`, label: `wt-${i}`, branch: 'main', isBare: false,
+      worktreeId: `wt_${i.toString(16).padStart(24, '0')}`,
+      realPath: `/wt/${'p'.repeat(8_000)}-${i}`,
+      displayPath: `/wt/${'p'.repeat(8_000)}-${i}`,
+      label: `wt-${i}`,
+      branch: 'main',
+      isBare: false,
+      isMain: i === 0,
     }));
-    const byteSpy = vi.spyOn(gitService, 'listWorktrees').mockResolvedValueOnce(hugeWorktrees);
-    try {
-      const reply = await readWorktrees(repo, []);
-      expect(reply.status).toBe(200);
-      const body = reply.body as { entries: unknown[]; truncated?: boolean };
-      expect(body.entries.length).toBeGreaterThan(0);
-      expect(body.entries.length).toBeLessThan(hugeWorktrees.length);
-      expect(body.truncated).toBe(true);
-      expect(Buffer.byteLength(JSON.stringify(body), 'utf-8')).toBeLessThanOrEqual(MAX_REMOTE_WORKTREES_BYTES);
-    } finally {
-      byteSpy.mockRestore();
-    }
+    const byteReply = await readWorktrees(repo, [], {
+      listConfined: async () => ({ ok: true, commonDirReal: '/repo/.git', projectTopReal: '/repo', prefix: '', entries: hugeWorktrees }),
+    });
+    expect(byteReply.status).toBe(200);
+    const byteBody = byteReply.body as { entries: unknown[]; truncated?: boolean };
+    expect(byteBody.entries.length).toBeGreaterThan(0);
+    expect(byteBody.entries.length).toBeLessThan(hugeWorktrees.length);
+    expect(byteBody.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(byteBody), 'utf-8')).toBeLessThanOrEqual(MAX_REMOTE_WORKTREES_BYTES);
   });
 
   it('names the GitHub repository without the remote’s address', async () => {

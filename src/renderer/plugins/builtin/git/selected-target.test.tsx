@@ -5,11 +5,14 @@ const selected = vi.hoisted(() => ({ scope: { cwd: '/same', agentId: 'remote||a|
 vi.mock('./useGitScope', () => ({ useGitScope: () => selected.scope }));
 import { SidebarPanel } from './main';
 import { createMockAPI } from '../../testing';
-import { gitStateFor } from './state';
+import { gitStateFor, gitWorktreeSelection } from './state';
 
 const status = { branch: 'agent', hasGit: true, status: [{ path: 'old.txt', status: 'M', staged: false }], branches: [], log: [], ahead: 0, behind: 0, stashCount: 0 };
 describe('full Git target identity', () => {
-  beforeEach(() => { selected.scope = { cwd: '/same', agentId: 'remote||a||agent', blocked: false }; });
+  beforeEach(() => {
+    gitWorktreeSelection.reset();
+    selected.scope = { cwd: '/same', agentId: 'remote||a||agent', blocked: false };
+  });
   it('does not share status or selection between identical paths on different hosts, including late old writes', () => {
     const a = gitStateFor(JSON.stringify(['remote||a||project', 'remote||a||agent', '/same']));
     a.setGitInfo(status as never); a.setSelectedFile('old.txt');
@@ -58,6 +61,45 @@ describe('full Git target identity', () => {
     expect(window.clubhouse.annexClient.operationReceipt).toHaveBeenCalledExactlyOnceWith('a', 'git-intent');
     const writes = vi.mocked(window.clubhouse.annexClient.gitOperation).mock.calls.filter(c => c[2].operation === 'stage');
     expect(writes).toEqual([['a', 'receipt-project', { operation: 'stage', agentId: 'agent', expectedWorktreePath: '/same', path: 'old.txt' }]]);
+  });
+
+  it('offers the host worktree selector for unowned worktrees and targets reads/writes by opaque worktreeId (#4669)', async () => {
+    const mainWtId = `wt_${'1'.repeat(24)}`;
+    const unownedWtId = `wt_${'2'.repeat(24)}`;
+    const unownedStatus = { ...status, branch: 'unowned-branch', status: [{ path: 'loose.txt', status: 'M', staged: false }] };
+    window.clubhouse.annexClient.gitOperation = vi.fn(async (_host, _project, p) => {
+      if (p.operation === 'list-worktrees') {
+        return {
+          entries: [
+            { path: '~/repo', displayPath: '~/repo', label: 'repo', branch: 'main', isBare: false, isMain: true, worktreeId: mainWtId },
+            { path: '~/loose', displayPath: '~/loose', label: 'loose', branch: 'unowned-branch', isBare: false, isMain: false, worktreeId: unownedWtId },
+          ],
+          truncated: false,
+        };
+      }
+      if (p.operation === 'info') return p.worktreeId === unownedWtId ? unownedStatus : status;
+      if (p.operation === 'stage') return { ok: true };
+      return [];
+    });
+    render(<SidebarPanel api={createMockAPI({ context: { mode: 'project', projectId: 'remote||a||wt-project', projectPath: '__remote__' } })} />);
+    const selector = await screen.findByTestId('git-worktree-selector');
+    expect(Array.from(selector.querySelectorAll('option'), (o) => o.textContent)).toEqual([
+      'Project root',
+      '/ (main) [main]',
+      'loose [unowned-branch]',
+    ]);
+    // Switch to the unowned host worktree by stable worktreeId.
+    fireEvent.change(selector, { target: { value: unownedWtId } });
+    await screen.findByText('loose.txt');
+    expect(screen.getByText('unowned-branch')).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle('Stage'));
+    await waitFor(() => {
+      expect(window.clubhouse.annexClient.gitOperation).toHaveBeenCalledWith(
+        'a',
+        'wt-project',
+        { operation: 'stage', worktreeId: unownedWtId, path: 'loose.txt' },
+      );
+    });
   });
 
 });

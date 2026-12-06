@@ -149,6 +149,20 @@ describe('createGitOps', () => {
         'sat-abc', 'proj-xyz', { operation: 'commit-diff', hash: 'abc123', file: 'src/file.ts' },
       );
     });
+
+    it('targets an unowned remote worktree using opaque worktreeId without agentId or raw path (#4669)', async () => {
+      const wtId = `wt_${'c'.repeat(24)}`;
+      const git = createGitOps('__remote__', remoteProjectId, undefined, false, wtId);
+      await git.info();
+      expect(window.clubhouse.annexClient.gitOperation).toHaveBeenLastCalledWith(
+        'sat-abc', 'proj-xyz', { operation: 'info', worktreeId: wtId },
+      );
+      await git.stage('unowned.txt');
+      expect(window.clubhouse.annexClient.gitOperation).toHaveBeenLastCalledWith(
+        'sat-abc', 'proj-xyz', { operation: 'stage', worktreeId: wtId, path: 'unowned.txt' },
+      );
+      expect(() => createGitOps('__remote__', remoteProjectId, undefined, false, '/raw/path')).toThrow('Invalid remote worktree ID');
+    });
   });
 
   it('treats undefined projectId as local', async () => {

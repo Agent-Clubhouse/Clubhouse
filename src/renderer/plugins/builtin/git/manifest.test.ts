@@ -44,7 +44,7 @@ describe('git plugin manifest', () => {
     expect(widget.id).toBe('git-status');
     expect(widget.label).toBe('Git Diff');
     expect(widget.defaultSize).toEqual({ width: 700, height: 500 });
-    expect(widget.metadataKeys).toEqual(['projectId', 'worktreePath', 'agentId']);
+    expect(widget.metadataKeys).toEqual(['projectId', 'worktreePath', 'agentId', 'worktreeId']);
   });
 
   it('contributes help topics', () => {
