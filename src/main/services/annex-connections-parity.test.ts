@@ -1,4 +1,6 @@
+import * as os from 'os';
 import { describe, expect, it, vi } from 'vitest';
+import { ConnectionsAuthorizationRevokedError } from './connection-auth-fence';
 import {
   createAnnexConnectionsParityHost,
   type AnnexConnectionsParityDeps,
@@ -38,15 +40,32 @@ function makeDeps(overrides: Partial<AnnexConnectionsParityDeps> = {}): AnnexCon
       groupProjects: [],
     })),
     resolveAgentNavigationTarget: vi.fn(async () => ({
-      project: { id: 'p1', name: 'Proj', path: '/proj' },
+      project: { id: 'p1', name: 'Proj', displayName: 'Project One', path: `${os.homedir()}/secret-proj` },
       config: {
         id: 'a1',
         name: 'A1',
         color: 'indigo',
+        icon: 'rocket',
+        emoji: '🚀',
         orchestrator: 'claude-code',
+        model: 'opus',
+        parentAgentId: 'parent-1',
+        worktreePath: `${os.homedir()}/worktrees/a1`,
+        parentProjectPath: `${os.homedir()}/parent-proj`,
+        targetProjectPath: `${os.homedir()}/target-proj`,
+        sessionHistory: [{ sessionId: 's1', startedAt: '2026-01-01T00:00:00.000Z' }],
+        lastSessionId: 's1',
+        quarantinedSessionIds: ['q1'],
+        managed: { source: 'template' },
         mcpConfigs: { gh: { '--token': 'ghp_1234567890abcdefghij123456', '--mode': 'safe' } },
+        creation: {
+          state: 'failed' as const,
+          startedAt: '2026-01-01T00:00:00.000Z',
+          requestId: 'req-secret',
+          reason: `Failed in ${os.homedir()}/worktrees/a1 token=sk-secret1234567890123456`,
+        },
         createdAt: '2026-01-01T00:00:00.000Z',
-      },
+      } as unknown as import('../../shared/types').DurableAgentConfig,
     })),
     getConnectionGuidance: vi.fn(async () => ({
       agentId: 'a1',
@@ -77,6 +96,24 @@ function makeDeps(overrides: Partial<AnnexConnectionsParityDeps> = {}): AnnexCon
       readOnly: false,
       revision: 'rev-2',
     })),
+    addCardConnection: vi.fn(async () => undefined),
+    makeTwoWay: vi.fn(async () => undefined),
+    applyConnectionTools: vi.fn(async (_a, _t, tools) => tools),
+    setLocalWake: vi.fn(async () => undefined),
+    removeConnectionSource: vi.fn(async () => ({ ok: true as const, remaining: [], stillConnected: false })),
+    setToolsAcrossMachines: vi.fn(async () => undefined),
+    removeSourceAcrossMachines: vi.fn(async () => undefined),
+    bindWire: vi.fn(() => true),
+    unbindWire: vi.fn(),
+    clearBindingRemovedByUser: vi.fn(),
+    markBindingRemovedByUser: vi.fn(),
+    keepHeldBinding: vi.fn(() => false),
+    isFederationDirection: vi.fn(() => false),
+    bindToGroupProject: vi.fn(async (_gp, _agent, _cause, hooks) => { hooks.bindNow(); return undefined; }),
+    isMembershipManaged: vi.fn(async () => false),
+    excludeMember: vi.fn(async () => undefined),
+    isRemovalUnsaved: vi.fn(async () => false),
+    broadcastBindingsChanged: vi.fn(),
     auditChanged: vi.fn(),
     ...overrides,
   };
@@ -113,8 +150,36 @@ describe('annex-connections-parity host read handlers (#4664)', () => {
 
     const agentRes = await host.readAgentTarget('a1', () => true);
     expect(agentRes.status).toBe(200);
-    expect(JSON.stringify(agentRes.body)).not.toContain('ghp_1234567890abcdefghij123456');
-    expect(JSON.stringify(agentRes.body)).toContain('safe');
+    const bodyText = JSON.stringify(agentRes.body);
+    expect(bodyText).not.toContain('ghp_1234567890abcdefghij123456');
+    expect(bodyText).not.toContain('sk-secret1234567890123456');
+    expect(bodyText).not.toContain(os.homedir());
+    expect(agentRes.body).toEqual({
+      project: { id: 'p1', name: 'Proj', displayName: 'Project One' },
+      config: {
+        id: 'a1',
+        name: 'A1',
+        color: 'indigo',
+        icon: 'rocket',
+        emoji: '🚀',
+        orchestrator: 'claude-code',
+        model: 'opus',
+        parentAgentId: 'parent-1',
+        creation: {
+          state: 'failed',
+          reason: expect.stringContaining('<home>/worktrees/a1'),
+        },
+      },
+    });
+    const parsedAgent = agentRes.body as { project: Record<string, unknown>; config: Record<string, unknown> };
+    for (const forbidden of ['path']) expect(parsedAgent.project).not.toHaveProperty(forbidden);
+    for (const forbidden of [
+      'worktreePath', 'parentProjectPath', 'targetProjectPath',
+      'sessionHistory', 'lastSessionId', 'quarantinedSessionIds',
+      'managed', 'mcpConfigs', 'createdAt',
+    ]) {
+      expect(parsedAgent.config).not.toHaveProperty(forbidden);
+    }
   });
 
   it('rejects invalid ids, kinds, and path traversal project ids', async () => {
@@ -226,5 +291,259 @@ describe('annex-connections-parity host read handlers (#4664)', () => {
       status: 409,
       body: { error: 'connections_committed_connection_changed', committed: true },
     });
+  });
+
+  it('handles card connect, make-two-way, disabled-tools, local-wake and remove-source with pre/post revocation and guards', async () => {
+    const peerFp = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+    const deps = makeDeps({
+      listConnectionPickerTargets: vi.fn(async () => ({
+        targets: [
+          { id: 'gp-1', name: 'Group One', kind: 'group-project' as const },
+          { id: 'ctrl-1', name: 'Controller', kind: 'agent' as const, machineId: peerFp, controllerOf: 'disp-1' },
+        ],
+        machines: [{ id: peerFp, name: 'Peer', network: true }],
+      })),
+    });
+    const host = createAnnexConnectionsParityHost(deps);
+
+    expect(await host.addCardConnectionForRemote({
+      agentId: 'a1', targetId: 'gp-1', targetKind: 'group-project', twoWay: false, allow: [], allowBack: [],
+    }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(deps.addCardConnection).toHaveBeenCalledTimes(1);
+
+    // Remote diagnostic controller refused before addCardConnection runs
+    expect(await host.addCardConnectionForRemote({
+      agentId: 'a1', targetId: 'ctrl-1', targetKind: 'agent', machineId: peerFp, twoWay: false, allow: [], allowBack: [],
+    }, () => true)).toEqual({
+      status: 409,
+      body: { error: 'remote_controller_diagnostic_only', message: 'Remote controllers are shown for diagnostics only.' },
+    });
+    expect(deps.addCardConnection).toHaveBeenCalledTimes(1);
+
+    expect(await host.makeTwoWayForRemote({ fromAgentId: 'a1', toAgentId: 'a2' }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(await host.setDisabledToolsForRemote({
+      agentId: 'a1', targetId: 'a2', disabledTools: ['read_output'], options: { restore: true },
+    }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(deps.applyConnectionTools).toHaveBeenCalledWith(
+      'a1',
+      'a2',
+      ['read_output'],
+      expect.objectContaining({ restore: true, start: false, precondition: expect.any(Object) }),
+    );
+    expect(await host.setLocalWakeForRemote({ fromAgentId: 'a1', toAgentId: 'a2', on: false }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(await host.removeConnectionSourceForRemote({ agentId: 'a1', targetId: 'a2', kind: 'dispatcher_link' }, () => true)).toEqual({
+      status: 200,
+      body: { ok: true, remaining: [], stillConnected: false },
+    });
+
+    // Mid-request revocation between listConnectionPickerTargets and addCardConnection prevents side effect
+    let ok = true;
+    const revokingDeps = makeDeps({
+      listConnectionPickerTargets: vi.fn(async () => { ok = false; return { targets: [], machines: [] }; }),
+    });
+    const revokingHost = createAnnexConnectionsParityHost(revokingDeps);
+    expect(await revokingHost.addCardConnectionForRemote({
+      agentId: 'a1', targetId: 'gp-1', targetKind: 'group-project', twoWay: false, allow: [], allowBack: [],
+    }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(revokingDeps.addCardConnection).not.toHaveBeenCalled();
+
+    // Post-commit revocation returns 409 committed
+    ok = true;
+    const postCommitHost = createAnnexConnectionsParityHost(makeDeps({
+      makeTwoWay: vi.fn(async () => { ok = false; }),
+    }));
+    expect(await postCommitHost.makeTwoWayForRemote({ fromAgentId: 'a1', toAgentId: 'a2' }, () => ok)).toEqual({
+      status: 409,
+      body: { error: 'connections_committed_connection_changed', committed: true },
+    });
+  });
+
+  it('handles cross-machine tools/sources and wire bind/unbind with guards and mid-request revocation', async () => {
+    const peerFp = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+    const deps = makeDeps({
+      getBindingsForAgent: vi.fn((id: string) => (
+        id === 'gp-agent'
+          ? [{ agentId: 'gp-agent', targetId: 'gp-1', targetKind: 'group-project' as const, label: 'Group One' }]
+          : id === 'plug-agent'
+            ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin' as const, label: 'Plugin' }]
+            : []
+      )),
+      isMembershipManaged: vi.fn(async () => true),
+    });
+    const host = createAnnexConnectionsParityHost(deps);
+
+    expect(await host.setToolsAcrossMachinesForRemote({
+      agentId: 'a1', address: `a2@${peerFp}`, outgoing: true, disabledTools: ['read_output'],
+    }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(await host.removeRemoteSourceForRemote({
+      agentId: 'a1', address: `a2@${peerFp}`, kind: 'tool_link',
+    }, () => true)).toEqual({ status: 200, body: { ok: true } });
+
+    // Invalid remote source kind refused
+    expect(await host.removeRemoteSourceForRemote({
+      agentId: 'a1', address: `a2@${peerFp}`, kind: 'canvas',
+    }, () => true)).toEqual({ status: 400, body: { error: 'invalid_remote_source_kind' } });
+
+    // Bind browser wire + group-project wire
+    expect(await host.bindWireForRemote({
+      agentId: 'a1', target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+    }, () => true)).toEqual({ status: 200, body: { result: null } });
+    expect(await host.bindWireForRemote({
+      agentId: 'a1', target: { targetId: 'gp-1', targetKind: 'group-project', label: 'Group' }, cause: 'restore',
+    }, () => true)).toEqual({ status: 200, body: { result: null } });
+
+    // Plugin bind/unbind refused
+    expect(await host.bindWireForRemote({
+      agentId: 'a1', target: { targetId: 'p1', targetKind: 'plugin', label: 'P' },
+    }, () => true)).toEqual({ status: 403, body: { error: 'plugin_binding_forbidden' } });
+    expect(await host.unbindWireForRemote({ agentId: 'plug-agent', targetId: 'plug-1' }, () => true))
+      .toEqual({ status: 403, body: { error: 'plugin_binding_forbidden' } });
+
+    // Unbind kept on canvas-cleanup when held, and kept on federation directions
+    const keptHost = createAnnexConnectionsParityHost(makeDeps({
+      keepHeldBinding: vi.fn(() => true),
+      isFederationDirection: vi.fn(() => true),
+    }));
+    expect(await keptHost.unbindWireForRemote({ agentId: 'a1', targetId: 'a2', cause: 'canvas-cleanup' }, () => true))
+      .toEqual({ status: 200, body: { kept: true } });
+    expect(await keptHost.unbindWireForRemote({ agentId: 'a1', targetId: 'a2' }, () => true))
+      .toEqual({ status: 200, body: { kept: true } });
+
+    // Pre-unbind revocation prevents unbindWire and excludeMember
+    expect(await host.unbindWireForRemote({ agentId: 'gp-agent', targetId: 'gp-1' }, () => false))
+      .toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.unbindWire).not.toHaveBeenCalled();
+    expect(deps.excludeMember).not.toHaveBeenCalled();
+
+    // Mid-request revocation during isMembershipManaged (after unbindWire already committed) skips excludeMember and returns 409 committed
+    let ok = true;
+    const revokingDeps = makeDeps({
+      getBindingsForAgent: vi.fn(() => [{ agentId: 'gp-agent', targetId: 'gp-1', targetKind: 'group-project' as const, label: 'G' }]),
+      isMembershipManaged: vi.fn(async () => { ok = false; return true; }),
+    });
+    const revokingHost = createAnnexConnectionsParityHost(revokingDeps);
+    expect(await revokingHost.unbindWireForRemote({ agentId: 'gp-agent', targetId: 'gp-1' }, () => ok))
+      .toEqual({ status: 409, body: { error: 'connections_committed_connection_changed', committed: true } });
+    expect(revokingDeps.unbindWire).toHaveBeenCalledWith('gp-agent', 'gp-1');
+    expect(revokingDeps.markBindingRemovedByUser).toHaveBeenCalledWith('gp-agent', 'gp-1');
+    expect(revokingDeps.excludeMember).not.toHaveBeenCalled();
+
+    // Unbind matches local when group exclusion fails: unbinds & marks removed, then returns 409 with redacted message
+    const failExcludeDeps = makeDeps({
+      getBindingsForAgent: vi.fn(() => [{ agentId: 'gp-agent', targetId: 'gp-1', targetKind: 'group-project' as const, label: 'G' }]),
+      isMembershipManaged: vi.fn(async () => true),
+      excludeMember: vi.fn(async () => {
+        throw new Error(`Exclusion failed at ${os.homedir()}/group.json token=sk-secret1234567890123456`);
+      }),
+    });
+    const failExcludeHost = createAnnexConnectionsParityHost(failExcludeDeps);
+    const excludeFailRes = await failExcludeHost.unbindWireForRemote({ agentId: 'gp-agent', targetId: 'gp-1' }, () => true);
+    expect(failExcludeDeps.unbindWire).toHaveBeenCalledWith('gp-agent', 'gp-1');
+    expect(failExcludeDeps.markBindingRemovedByUser).toHaveBeenCalledWith('gp-agent', 'gp-1');
+    expect(excludeFailRes.status).toBe(409);
+    expect(excludeFailRes.body).toMatchObject({ error: 'unbind_group_exclude_failed', unbound: true });
+    expect(JSON.stringify(excludeFailRes.body)).not.toContain(os.homedir());
+    expect(JSON.stringify(excludeFailRes.body)).not.toContain('sk-secret1234567890123456');
+    expect(JSON.stringify(excludeFailRes.body)).toContain('<home>/group.json');
+
+    // Unbind managed group project calls unbindWire + markBindingRemovedByUser + excludeMember with precondition
+    expect(await host.unbindWireForRemote({ agentId: 'gp-agent', targetId: 'gp-1' }, () => true))
+      .toEqual({ status: 200, body: { kept: false } });
+    expect(deps.excludeMember).toHaveBeenCalledWith('gp-1', 'gp-agent', expect.objectContaining({ precondition: expect.any(Object) }));
+    expect(deps.unbindWire).toHaveBeenCalledWith('gp-agent', 'gp-1');
+    expect(deps.markBindingRemovedByUser).toHaveBeenCalledWith('gp-agent', 'gp-1');
+  });
+
+  it('enforces home-aware redaction, list byte caps, read error 409 mapping, key control-char rejection, and partial-commit 409 (#4664)', async () => {
+    const home = os.homedir();
+
+    // Fix 5 + Fix 6: readConnectionSources, readTargetCanvases, readAgentTarget map failures to 409 with home+secret redaction
+    const failingHost = createAnnexConnectionsParityHost(makeDeps({
+      listConnectionSources: vi.fn(async () => { throw new Error(`Failed reading ${home}/sources.json token=sk-secret1234567890123456`); }),
+      resolveTargetCanvasIndex: vi.fn(async () => { throw new Error(`Failed reading ${home}/canvas.json token=sk-secret1234567890123456`); }),
+      resolveAgentNavigationTarget: vi.fn(async () => { throw new Error(`Failed reading ${home}/agents.json token=sk-secret1234567890123456`); }),
+      removeConnectionSource: vi.fn(async () => ({ ok: false as const, error: `Failed at ${home}/store.json token=sk-secret1234567890123456` })),
+    }));
+    for (const res of [
+      await failingHost.readConnectionSources('a1', () => true),
+      await failingHost.readTargetCanvases('browser', 'v1', () => true),
+      await failingHost.readAgentTarget('a1', () => true),
+    ]) {
+      expect(res.status).toBe(409);
+      const raw = JSON.stringify(res.body);
+      expect(raw).not.toContain(home);
+      expect(raw).not.toContain('sk-secret1234567890123456');
+      expect(raw).toContain('<home>/');
+    }
+    const removeFailRes = await failingHost.removeConnectionSourceForRemote({ agentId: 'a1', targetId: 'a2', kind: 'user_link' }, () => true);
+    expect(removeFailRes.status).toBe(200);
+    const removeFailRaw = JSON.stringify(removeFailRes.body);
+    expect(removeFailRaw).not.toContain(home);
+    expect(removeFailRaw).not.toContain('sk-secret1234567890123456');
+    expect(removeFailRaw).toContain('<home>/store.json');
+
+    // Fix 6: host-side 2 MiB byte cap returns 413 response_too_large on list reads
+    const hugeLabel = 'x'.repeat(2_200_000);
+    const hugeHost = createAnnexConnectionsParityHost(makeDeps({
+      getAllBindings: vi.fn(() => [{ agentId: 'a1', targetId: 'a2', targetKind: 'agent' as const, label: hugeLabel }]),
+    }));
+    expect(await hugeHost.readBindings(() => true)).toEqual({ status: 413, body: { error: 'response_too_large' } });
+
+    // Fix 7: instruction keys with ASCII control characters rejected with 400
+    const host = createAnnexConnectionsParityHost(makeDeps());
+    for (const badKey of ['send\nmessage', 'send\x00message', 'send\tmessage']) {
+      expect(await host.previewConnectionGuidanceForRemote({
+        agentId: 'a1', targetId: 'a2', instructions: { [badKey]: 'Rule' },
+      }, () => true)).toEqual({ status: 400, body: { error: 'invalid_instructions' } });
+      expect(await host.saveConnectionGuidanceForRemote({
+        agentId: 'a1', targetId: 'a2', request: { instructions: { [badKey]: 'Rule' }, revision: 'rev-1' },
+      }, () => true)).toEqual({ status: 400, body: { error: 'invalid_guidance_request' } });
+      expect(await host.setWireInstructionsForRemote({
+        agentId: 'a1', targetId: 'a2', instructions: { [badKey]: 'Rule' },
+      }, () => true)).toEqual({ status: 400, body: { error: 'invalid_instructions' } });
+    }
+
+    // Fix 8: revoked request whose removal partly committed returns 409 committed, not 403
+    let ok = true;
+    const partialSourceHost = createAnnexConnectionsParityHost(makeDeps({
+      removeConnectionSource: vi.fn(async (_a, _t, _k, precondition) => {
+        precondition?.atomicCommitted?.('');
+        ok = false;
+        return { ok: false as const, error: 'second step failed' };
+      }),
+    }));
+    expect(await partialSourceHost.removeConnectionSourceForRemote(
+      { agentId: 'a1', targetId: 'a2', kind: 'card_link' },
+      () => ok,
+    )).toEqual({ status: 409, body: { error: 'connections_committed_connection_changed', committed: true } });
+
+    // Fix 8: partial commit followed by ConnectionsAuthorizationRevokedError returns 409 committed
+    ok = true;
+    const partialThrowHost = createAnnexConnectionsParityHost(makeDeps({
+      removeSourceAcrossMachines: vi.fn(async (_a, _addr, _k, precondition) => {
+        precondition?.atomicCommitted?.('');
+        ok = false;
+        throw new ConnectionsAuthorizationRevokedError();
+      }),
+    }));
+    const peerFp = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+    expect(await partialThrowHost.removeRemoteSourceForRemote(
+      { agentId: 'a1', address: `a2@${peerFp}`, kind: 'card_link' },
+      () => ok,
+    )).toEqual({ status: 409, body: { error: 'connections_committed_connection_changed', committed: true } });
+
+    // Revocation before any commit returns 403 authorization_revoked
+    ok = true;
+    const preCommitRevokeHost = createAnnexConnectionsParityHost(makeDeps({
+      removeConnectionSource: vi.fn(async (_a, _t, _k, precondition) => {
+        ok = false;
+        precondition?.check();
+        return { ok: true as const, remaining: [], stillConnected: false };
+      }),
+    }));
+    expect(await preCommitRevokeHost.removeConnectionSourceForRemote(
+      { agentId: 'a1', targetId: 'a2', kind: 'card_link' },
+      () => ok,
+    )).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
   });
 });

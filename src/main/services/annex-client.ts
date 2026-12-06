@@ -159,13 +159,22 @@ import {
 import {
   CONNECTIONS_PARITY_LIMITS,
   isNavigableCanvasTargetKind,
+  isValidAddCardConnection,
+  isValidBindCause,
+  isValidBindTarget,
   isValidConnectionAddress,
   isValidConnectionId,
+  isValidConnectionSourceKind,
   isValidInstructionsMap,
+  isValidRemoteSourceKind,
   isValidSafeProjectId,
   isValidSaveGuidanceRequest,
+  isValidToolNameList,
+  isValidUnbindCause,
+  remoteAddCardConnectionPath,
   remoteAgentTargetPath,
   remoteBindingsPath,
+  remoteBindWirePath,
   remoteCanvasNavigationPath,
   remoteCanvasTargetsPath,
   remoteCardTargetsPath,
@@ -173,16 +182,27 @@ import {
   remoteConnectionSourcesPath,
   remoteConnectionToolCatalogPath,
   remoteDispatcherLinksPath,
+  remoteMakeTwoWayPath,
   remotePreviewConnectionGuidancePath,
+  remoteRemoveConnectionSourcePath,
+  remoteRemoveRemoteSourcePath,
   remoteSaveConnectionGuidancePath,
+  remoteSetDisabledToolsPath,
   remoteSetInstructionsPath,
+  remoteSetLocalWakePath,
+  remoteSetToolsAcrossMachinesPath,
   remoteToolConnectionsPath,
+  remoteUnbindWirePath,
+  type RemoteAgentNavigationTarget,
+  type RemoteBindTarget,
+  type RemoteSourceRemovalKind,
 } from '../../shared/remote-connections-parity';
-import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
+import type { CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
 import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
-import type { ConnectionPickerDirectory } from '../../shared/connection-picker';
-import type { AgentConnectionSources } from '../../shared/connection-sources';
+import type { AddCardConnection, ConnectionPickerDirectory } from '../../shared/connection-picker';
+import type { AgentConnectionSources, ConnectionSourceKind, RemoveConnectionSourceResult } from '../../shared/connection-sources';
+import type { McpBindCause, McpBindResult, McpUnbindCause, McpUnbindResult } from '../../shared/mcp-unbind';
 import type { DispatcherLink } from '../../shared/types';
 import type { McpBinding } from './clubhouse-mcp';
 import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
@@ -4094,9 +4114,14 @@ export const remoteLegacyDefaults = {
   ),
 };
 
-async function requestRemoteConnectionGet<T>(machine: string, urlPath: string, label: string): Promise<T> {
+async function requestRemoteConnectionGet<T>(
+  machine: string,
+  urlPath: string,
+  label: string,
+  responseLimit: number = CONNECTIONS_PARITY_LIMITS.maxResponseBytes,
+): Promise<T> {
   if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
-  const maxResponseBytes = CONNECTIONS_PARITY_LIMITS.maxResponseBytes + 1024;
+  const maxResponseBytes = responseLimit + 1024;
   const response = await requestSatelliteRaw(machine, {
     method: 'GET',
     path: urlPath,
@@ -4105,14 +4130,14 @@ async function requestRemoteConnectionGet<T>(machine: string, urlPath: string, l
   });
   if (response.status !== 200 || response.body.byteLength > maxResponseBytes) {
     if (response.status === 409 && response.body.byteLength <= maxResponseBytes) {
+      let parsed: { message?: unknown } | null = null;
       try {
-        const parsed = JSON.parse(response.body.toString('utf8')) as { message?: unknown } | null;
-        if (typeof parsed?.message === 'string' && parsed.message.length > 0 && parsed.message.length <= 500) {
-          throw new Error(parsed.message);
-        }
-      } catch (err) {
+        parsed = JSON.parse(response.body.toString('utf8')) as { message?: unknown } | null;
+      } catch {
         // telemetry-exempt: non-JSON refusal body falls back to bounded HTTP status error.
-        if (err instanceof Error && !err.message.includes('JSON')) throw err;
+      }
+      if (typeof parsed?.message === 'string' && parsed.message.length > 0 && parsed.message.length <= 500) {
+        throw new Error(parsed.message);
       }
     }
     throw new Error(`The other computer refused reading ${label} (HTTP ${response.status})`);
@@ -4129,9 +4154,10 @@ async function requestRemoteConnectionPost<T>(
   urlPath: string,
   payload: Record<string, unknown>,
   label: string,
+  responseLimit: number = CONNECTIONS_PARITY_LIMITS.maxResponseBytes,
 ): Promise<T> {
   if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
-  const maxResponseBytes = CONNECTIONS_PARITY_LIMITS.maxResponseBytes + 1024;
+  const maxResponseBytes = responseLimit + 1024;
   const response = await requestSatelliteRaw(machine, {
     method: 'POST',
     path: urlPath,
@@ -4142,15 +4168,15 @@ async function requestRemoteConnectionPost<T>(
   });
   if (response.status !== 200 || response.body.byteLength > maxResponseBytes) {
     if (response.status === 409 && response.body.byteLength <= maxResponseBytes) {
+      let parsed: { committed?: unknown; message?: unknown } | null = null;
       try {
-        const parsed = JSON.parse(response.body.toString('utf8')) as { committed?: unknown; message?: unknown } | null;
-        if (parsed?.committed === true) throw new Error('connections_committed_connection_changed');
-        if (typeof parsed?.message === 'string' && parsed.message.length > 0 && parsed.message.length <= 500) {
-          throw new Error(parsed.message);
-        }
-      } catch (err) {
+        parsed = JSON.parse(response.body.toString('utf8')) as { committed?: unknown; message?: unknown } | null;
+      } catch {
         // telemetry-exempt: non-JSON refusal body falls back to bounded HTTP status error.
-        if (err instanceof Error && !err.message.includes('JSON')) throw err;
+      }
+      if (parsed?.committed === true) throw new Error('connections_committed_connection_changed');
+      if (typeof parsed?.message === 'string' && parsed.message.length > 0 && parsed.message.length <= 500) {
+        throw new Error(parsed.message);
       }
     }
     throw new Error(`The other computer refused ${label} (HTTP ${response.status})`);
@@ -4206,13 +4232,18 @@ export const remoteConnections = {
       : remoteCanvasNavigationPath(kind, targetId, projectId);
     return requestRemoteConnectionGet<CanvasNavigationSnapshot>(machine, urlPath, 'canvas navigation');
   },
-  resolveAgentTarget: async (machine: string, agentId: string): Promise<AgentNavigationTarget> => {
+  resolveAgentTarget: async (machine: string, agentId: string): Promise<RemoteAgentNavigationTarget> => {
     if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
-    return requestRemoteConnectionGet<AgentNavigationTarget>(machine, remoteAgentTargetPath(agentId), 'agent target');
+    return requestRemoteConnectionGet<RemoteAgentNavigationTarget>(machine, remoteAgentTargetPath(agentId), 'agent target');
   },
   getConnectionGuidance: async (machine: string, agentId: string, targetId: string): Promise<ConnectionGuidanceSnapshot> => {
     if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
-    return requestRemoteConnectionGet<ConnectionGuidanceSnapshot>(machine, remoteConnectionGuidancePath(agentId, targetId), 'connection guidance');
+    return requestRemoteConnectionGet<ConnectionGuidanceSnapshot>(
+      machine,
+      remoteConnectionGuidancePath(agentId, targetId),
+      'connection guidance',
+      CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes,
+    );
   },
   getConnectionToolCatalog: async (machine: string, agentId: string, targetId: string): Promise<ConnectionToolCatalog> => {
     if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
@@ -4231,6 +4262,7 @@ export const remoteConnections = {
       remotePreviewConnectionGuidancePath(),
       { agentId, targetId, instructions },
       'previewing connection guidance',
+      CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes,
     );
     if (!res || !res.descriptions || typeof res.descriptions !== 'object' || Array.isArray(res.descriptions)) {
       throw new Error('Invalid connection guidance preview response from the other computer');
@@ -4250,6 +4282,7 @@ export const remoteConnections = {
       remoteSaveConnectionGuidancePath(),
       { agentId, targetId, request },
       'saving connection guidance',
+      CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes,
     );
   },
   setInstructions: async (
@@ -4265,6 +4298,135 @@ export const remoteConnections = {
       remoteSetInstructionsPath(),
       { agentId, targetId, instructions },
       'restoring wire instructions',
+    );
+  },
+  addCardConnection: async (machine: string, request: AddCardConnection): Promise<void> => {
+    if (!isValidAddCardConnection(request)) throw new Error('Invalid card connection request');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteAddCardConnectionPath(),
+      { ...request },
+      'adding the connection',
+    );
+  },
+  makeTwoWay: async (machine: string, fromAgentId: string, toAgentId: string): Promise<void> => {
+    if (!isValidConnectionId(fromAgentId) || !isValidConnectionId(toAgentId)) throw new Error('Invalid connection endpoint');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteMakeTwoWayPath(),
+      { fromAgentId, toAgentId },
+      'making the connection two-way',
+    );
+  },
+  setDisabledTools: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    disabledTools: string[],
+    options?: { restore?: boolean; start?: boolean },
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidToolNameList(disabledTools)) throw new Error('Invalid disabled tools list');
+    const payload: Record<string, unknown> = { agentId, targetId, disabledTools };
+    if (options !== undefined) payload.options = options;
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetDisabledToolsPath(),
+      payload,
+      'updating connection tools',
+    );
+  },
+  setLocalWake: async (machine: string, fromAgentId: string, toAgentId: string, on: boolean): Promise<void> => {
+    if (!isValidConnectionId(fromAgentId) || !isValidConnectionId(toAgentId)) throw new Error('Invalid connection endpoint');
+    if (typeof on !== 'boolean') throw new Error('Invalid wake flag');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetLocalWakePath(),
+      { fromAgentId, toAgentId, on },
+      'updating local wake setting',
+    );
+  },
+  removeConnectionSource: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    kind: ConnectionSourceKind,
+  ): Promise<RemoveConnectionSourceResult> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidConnectionSourceKind(kind)) throw new Error('Invalid connection source kind');
+    return requestRemoteConnectionPost<RemoveConnectionSourceResult>(
+      machine,
+      remoteRemoveConnectionSourcePath(),
+      { agentId, targetId, kind },
+      'removing the connection source',
+    );
+  },
+  setToolsAcrossMachines: async (
+    machine: string,
+    agentId: string,
+    address: string,
+    outgoing: boolean,
+    disabledTools: string[],
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(address)) throw new Error('Invalid connection endpoint');
+    if (typeof outgoing !== 'boolean') throw new Error('Invalid connection direction');
+    if (!isValidToolNameList(disabledTools, 50)) throw new Error('Invalid disabled tools list');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetToolsAcrossMachinesPath(),
+      { agentId, address, outgoing, disabledTools },
+      'updating cross-computer connection tools',
+    );
+  },
+  removeRemoteSource: async (
+    machine: string,
+    agentId: string,
+    address: string,
+    kind: RemoteSourceRemovalKind,
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(address)) throw new Error('Invalid connection endpoint');
+    if (!isValidRemoteSourceKind(kind)) throw new Error('Invalid remote source kind');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteRemoveRemoteSourcePath(),
+      { agentId, address, kind },
+      'removing the cross-computer connection source',
+    );
+  },
+  bind: async (
+    machine: string,
+    agentId: string,
+    target: RemoteBindTarget,
+    cause?: McpBindCause,
+  ): Promise<McpBindResult> => {
+    if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
+    if (!isValidBindTarget(target)) throw new Error('Invalid bind target');
+    if (cause !== undefined && !isValidBindCause(cause)) throw new Error('Invalid bind cause');
+    const payload: Record<string, unknown> = { agentId, target };
+    if (cause !== undefined) payload.cause = cause;
+    const res = await requestRemoteConnectionPost<{ result?: McpBindResult | null }>(
+      machine,
+      remoteBindWirePath(),
+      payload,
+      'binding the canvas wire',
+    );
+    return res?.result ?? undefined;
+  },
+  unbind: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    cause?: McpUnbindCause,
+  ): Promise<McpUnbindResult> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (cause !== undefined && !isValidUnbindCause(cause)) throw new Error('Invalid unbind cause');
+    const payload: Record<string, unknown> = { agentId, targetId };
+    if (cause !== undefined) payload.cause = cause;
+    return requestRemoteConnectionPost<McpUnbindResult>(
+      machine,
+      remoteUnbindWirePath(),
+      payload,
+      'unbinding the canvas wire',
     );
   },
 };

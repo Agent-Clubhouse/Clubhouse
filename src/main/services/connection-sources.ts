@@ -28,7 +28,8 @@ import { saveWireRemoval } from './dispatcher-wire-source';
 import { appLog } from './log-service';
 import { connectionEnd, forgetDispatcherDirection, removeUserLink } from './connection-grants';
 import { CARD_CONNECTION_SOURCE_ID, removeCardConnection } from './connection-card';
-import { getConnectionDirection, removeAgentNetworkSources } from './connection-grants-store';
+import { getConnectionDirection, removeAgentNetworkSources, type ConnectionCommitPrecondition } from './connection-grants-store';
+import { isConnectionsAuthRevokedError } from './connection-auth-fence';
 import type { DispatcherLink } from '../../shared/types';
 import { removeStoredPair } from './orchestrator-connections';
 import { collectSourcesByPair, inspectPersistedBindingSource, isBindingRemovedByUser, markBindingRemovedByUser, markSourceRemovedByUser, persistedPairKey, rebuildPersistedBindings, releaseSourceBinding, type PersistedBinding } from './persisted-bindings';
@@ -140,41 +141,54 @@ async function pairState(agentId: string, targetId: string): Promise<{ sources: 
  * remove (canvas, helper) and for a source that doesn't hold the pair now.
  * The user's own surface: no grant check applies.
  */
-export async function removeConnectionSource(agentId: string, targetId: string, kind: ConnectionSourceKind): Promise<RemoveConnectionSourceResult> {
+export async function removeConnectionSource(
+  agentId: string,
+  targetId: string,
+  kind: ConnectionSourceKind,
+  precondition?: ConnectionCommitPrecondition,
+): Promise<RemoveConnectionSourceResult> {
   const route = removalRoute(kind);
   if (route === 'canvas') return { ok: false, error: 'Remove a canvas connection on its canvas.' };
   if (route === 'helpers') return { ok: false, error: 'A helper stays connected to its orchestrator while it exists. Delete it from the Helpers card to end it.' };
   if (route === 'none') return { ok: false, error: 'This connection’s source can’t be removed here.' };
   const before = await pairState(agentId, targetId);
   if (!before.sources.some((s) => s.kind === kind)) return { ok: false, error: 'That source no longer holds this connection. Reload to see what does.' };
+  if (precondition) { await precondition.prepare(); precondition.check(); }
   let notSaved = false;
   try {
     if (kind === 'tool_link') {
       if (before.sources.some((source) => source.sourceId === 'network-agent-connections')) {
-        await removeAgentNetworkSources(connectionEnd(agentId), connectionEnd(targetId));
+        if (precondition) await removeAgentNetworkSources(connectionEnd(agentId), connectionEnd(targetId), { precondition });
+        else await removeAgentNetworkSources(connectionEnd(agentId), connectionEnd(targetId));
         markSourceRemovedByUser('network-agent-connections', agentId, targetId);
       } else {
-        await removeStoredPair(agentId, targetId);
+        if (precondition) await removeStoredPair(agentId, targetId, precondition);
+        else await removeStoredPair(agentId, targetId);
         releaseSourceBinding(ORCHESTRATOR_CONNECTION_SOURCE_ID, agentId, targetId);
       }
     } else if (kind === 'card_link') {
-      await removeCardConnection(agentId, targetId);
+      if (precondition) await removeCardConnection(agentId, targetId, precondition);
+      else await removeCardConnection(agentId, targetId);
       markSourceRemovedByUser(CARD_CONNECTION_SOURCE_ID, agentId, targetId);
     } else if (kind === 'dispatcher_link') {
       // Dropped and tombstoned, so the Dispatcher can't draw it again.
-      await recordUserRemoval({ agentId, targetId });
+      if (precondition) await recordUserRemoval({ agentId, targetId }, precondition);
+      else await recordUserRemoval({ agentId, targetId });
       notSaved = await isRemovalUnsaved({ agentId, targetId }).catch(() => false);
       releaseSourceBinding(DISPATCHER_CONNECTION_SOURCE_ID, agentId, targetId);
     } else if (kind === 'user_link') {
-      await removeUserLink(agentId, targetId);
+      if (precondition) await removeUserLink(agentId, targetId, precondition);
+      else await removeUserLink(agentId, targetId);
     } else if (kind === 'dispatcher_auto') {
       const other = nonDispatcherEnd(agentId, targetId);
       if (!other) return { ok: false, error: 'This isn\u2019t a connection to the Dispatcher.' };
-      if (!(await saveWireRemoval(other))) return { ok: false, error: 'Couldn\u2019t find that agent to turn off Connect to Dispatcher. Nothing changed.' };
+      const saved = precondition ? await saveWireRemoval(other, precondition) : await saveWireRemoval(other);
+      if (!saved) return { ok: false, error: 'Couldn\u2019t find that agent to turn off Connect to Dispatcher. Nothing changed.' };
     }
     // Every source's view and the bindings caught up, so what's left is what holds it now.
     await rebuildPersistedBindings();
   } catch (err) {
+    if (isConnectionsAuthRevokedError(err)) throw err;
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
   appLog('core:mcp', 'info', 'Removed one source of a connection', { meta: { agentId, targetId, kind } });

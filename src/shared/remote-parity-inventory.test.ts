@@ -348,7 +348,7 @@ it('backs the #4662 read-only managed-library and project inventory channels wit
   }
 });
 
-it('backs the #4664 read-only connection inventory and canvas navigation channels with registered routes and telemetry templates', () => {
+it('backs all 22 #4664 connection management and canvas navigation channels with registered routes and telemetry templates and leaves zero unclassified channels', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
     [IPC.MCP_BINDING.GET_BINDINGS, 'GET', '/api/v1/connections/bindings', 'GET /api/v1/connections/bindings'],
     [IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, 'GET', '/api/v1/connections/tool-connections', 'GET /api/v1/connections/tool-connections'],
@@ -363,13 +363,22 @@ it('backs the #4664 read-only connection inventory and canvas navigation channel
     [IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE, 'POST', '/api/v1/connections/guidance/preview', 'POST /api/v1/connections/guidance/preview'],
     [IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE, 'POST', '/api/v1/connections/guidance', 'POST /api/v1/connections/guidance'],
     [IPC.MCP_BINDING.SET_INSTRUCTIONS, 'POST', '/api/v1/connections/instructions', 'POST /api/v1/connections/instructions'],
+    [IPC.MCP_BINDING.ADD_CARD_CONNECTION, 'POST', '/api/v1/connections/card', 'POST /api/v1/connections/card'],
+    [IPC.MCP_BINDING.MAKE_TWO_WAY, 'POST', '/api/v1/connections/make-two-way', 'POST /api/v1/connections/make-two-way'],
+    [IPC.MCP_BINDING.SET_DISABLED_TOOLS, 'POST', '/api/v1/connections/disabled-tools', 'POST /api/v1/connections/disabled-tools'],
+    [IPC.MCP_BINDING.SET_LOCAL_WAKE, 'POST', '/api/v1/connections/local-wake', 'POST /api/v1/connections/local-wake'],
+    [IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE, 'POST', '/api/v1/connections/sources/remove', 'POST /api/v1/connections/sources/remove'],
+    [IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES, 'POST', '/api/v1/connections/remote-tools', 'POST /api/v1/connections/remote-tools'],
+    [IPC.MCP_BINDING.REMOVE_REMOTE_SOURCE, 'POST', '/api/v1/connections/remote-sources/remove', 'POST /api/v1/connections/remote-sources/remove'],
+    [IPC.MCP_BINDING.BIND, 'POST', '/api/v1/connections/bind', 'POST /api/v1/connections/bind'],
+    [IPC.MCP_BINDING.UNBIND, 'POST', '/api/v1/connections/unbind', 'POST /api/v1/connections/unbind'],
   ];
   for (const [channel, method, routePath, template] of expected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
-  const remainingCanvas = Object.entries(REMOTE_PARITY_INVENTORY)
-    .filter(([id, row]) => id.startsWith('canvas-cmd:') && row.kind === 'legacy-unclassified')
+  const remainingConnections = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => (id.startsWith('canvas-cmd:') || id.startsWith('mcp-binding:')) && row.kind === 'legacy-unclassified')
     .map(([id]) => id);
-  expect(remainingCanvas).toEqual([]);
+  expect(remainingConnections).toEqual([]);
 });
