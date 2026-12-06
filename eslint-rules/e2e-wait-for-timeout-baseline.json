@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "issue": "#4528",
+  "sourceCommit": "fb187fab0e7a21a10b411e0e0948a007aadbb3a4",
+  "files": {
+    "e2e/agent-list-ui.spec.ts": 19,
+    "e2e/agent-real-cli.spec.ts": 1,
+    "e2e/annex-v2/full-demo.spec.ts": 1,
+    "e2e/annex-v2/helpers.ts": 4,
+    "e2e/annex-v2/minimal-test.spec.ts": 1,
+    "e2e/annex-v2/remote-control.spec.ts": 2,
+    "e2e/annex-v2/remote-pty.spec.ts": 2,
+    "e2e/browser-webview-guard.spec.ts": 2,
+    "e2e/canvas-card-wheel.spec.ts": 1,
+    "e2e/canvas-golden-path.spec.ts": 2,
+    "e2e/chat-rich/context-menu.spec.ts": 1,
+    "e2e/command-palette.spec.ts": 2,
+    "e2e/find-replace.spec.ts": 1,
+    "e2e/launch.ts": 2,
+    "e2e/layout-default.spec.ts": 1,
+    "e2e/navigation.spec.ts": 1,
+    "e2e/plugin-system.spec.ts": 2,
+    "e2e/popout-window.spec.ts": 5,
+    "e2e/rail-pin.spec.ts": 11,
+    "e2e/smoke-agent-lifecycle.spec.ts": 9,
+    "e2e/smoke-blank-screen.spec.ts": 12,
+    "e2e/smoke-helpers.ts": 4,
+    "e2e/stable-mode.spec.ts": 3,
+    "e2e/terminal.spec.ts": 14
+  }
+}
