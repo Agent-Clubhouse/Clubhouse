@@ -15578,6 +15578,233 @@ describe('annex-server', () => {
     });
   });
 
+  describe('Telemetry settings parity routes (#4665)', () => {
+    it('serves redacted telemetry reads/writes, enforces peer/role/size gates, withSettingsSurface, and 403/409 revocation', async () => {
+      const telemetryControl = await import('../telemetry/control');
+      const telemetryBackfill = await import('../telemetry/backfill');
+      const settingsAudit = await import('./settings-audit');
+
+      const rawStatus = {
+        exportPaused: true,
+        pausedFileCopy: '/Users/secret/experimental-settings.json.corrupt-1',
+        enabled: false,
+        running: false,
+        destinations: [
+          {
+            id: 'azure',
+            kind: 'azure' as const,
+            label: 'Azure Application Insights',
+            enabled: false,
+            level: 'standard' as const,
+            preset: 'all' as const,
+            configured: true,
+            host: 'dc.services.visualstudio.com',
+            active: false,
+            health: { state: 'off' as const },
+            offlineQueue: true,
+          },
+        ],
+        sampleRate: 1,
+        azure: { configured: true, ikeyLast4: 'FAKE', host: 'dc.services.visualstudio.com' },
+        otlp: {
+          configured: true,
+          endpoint: 'https://collector.internal:4318',
+          host: 'collector.internal:4318',
+          headers: [{ name: 'x-api-key', last4: 'FAKE' }],
+          confirmedHost: 'collector.internal:4318',
+          temporality: 'cumulative' as const,
+        },
+        installId: 'inst-1',
+        consentAccepted: false,
+        secureStorage: 'available' as const,
+        weakStorageAccepted: false,
+        offlineItems: 2,
+      };
+
+      let readSurface: unknown;
+      let writeSurface: unknown;
+      vi.spyOn(telemetryControl, 'getStatus').mockImplementation(async () => {
+        readSurface = settingsAudit.currentSettingsOrigin().surface;
+        return rawStatus;
+      });
+      vi.spyOn(telemetryControl, 'getPreview').mockReturnValue([
+        {
+          signal: 'traces',
+          destination: 'azure',
+          name: 'clubhouse.startup',
+          time: 1700000000000,
+          attributes: { leaked: 'https://secret.host/v1 /Users/secret/file' },
+        },
+      ]);
+      vi.spyOn(telemetryControl, 'setFilter').mockImplementation(async (_d, _l, _p, precondition) => {
+        writeSurface = settingsAudit.currentSettingsOrigin().surface;
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'setAdvanced').mockImplementation(async (_i, precondition) => {
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'sendTest').mockImplementation(async (_d, precondition) => {
+        precondition?.();
+        return { ok: false, message: 'Turn this destination on to send a test event.' };
+      });
+      vi.spyOn(telemetryControl, 'resetInstallId').mockImplementation(async (precondition) => {
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'clearOfflineQueue').mockImplementation(async (precondition) => {
+        precondition?.();
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'deleteLocalData').mockImplementation(async (precondition) => {
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'resumeExport').mockImplementation(async (preconditions) => {
+        preconditions?.optIn.check();
+        preconditions?.onCommitted?.();
+        return { ok: true, status: { ...rawStatus, exportPaused: false } };
+      });
+      vi.spyOn(telemetryBackfill, 'getBackfillOffer').mockResolvedValue({
+        destinationId: 'azure',
+        until: 1700005000000,
+        oldest: 1700000000000,
+        days: 1,
+        bytes: 1024,
+      });
+      vi.spyOn(telemetryBackfill, 'getBackfillStatus').mockReturnValue({
+        destinationId: 'azure',
+        state: 'done',
+        spans: 5,
+        logs: 1,
+        metricPoints: 0,
+        filtered: 0,
+        runsDone: 1,
+        runsTotal: 1,
+      });
+      vi.spyOn(telemetryBackfill, 'cancelBackfill').mockImplementation(() => {});
+      vi.spyOn(telemetryBackfill, 'dismissBackfill').mockImplementation(() => {});
+
+      const { port } = await startAndPair();
+
+      // Status & preview are served and presence-only/redacted, inside withSettingsSurface.
+      const statusRes = await request(port, 'GET', '/api/v1/app/telemetry/status');
+      expect(statusRes.status).toBe(200);
+      expect(readSurface).toBe('annex_desktop');
+      expect(statusRes.body).not.toContain('pausedFileCopy');
+      expect(statusRes.body).not.toContain('dc.services.visualstudio.com');
+      expect(statusRes.body).not.toContain('collector.internal');
+      expect(statusRes.body).not.toContain('x-api-key');
+      expect(statusRes.body).not.toContain('ikeyLast4');
+      expect(statusRes.body).not.toContain('last4');
+      expect(statusRes.body).not.toContain('FAKE');
+      const parsedStatus = JSON.parse(statusRes.body).status as Record<string, unknown>;
+      expect(parsedStatus.azure).toEqual({ configured: true });
+      expect(parsedStatus.otlp).toEqual({ configured: true, temporality: 'cumulative' });
+
+      const previewRes = await request(port, 'GET', '/api/v1/app/telemetry/preview');
+      expect(previewRes.status).toBe(200);
+      expect(previewRes.body).not.toContain('secret.host');
+      expect(previewRes.body).not.toContain('/Users/secret');
+
+      // Writes work and run inside withSettingsSurface.
+      const filterRes = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
+        destination: 'azure',
+        level: 'detailed',
+        preset: 'user_activity',
+      });
+      expect(filterRes.status).toBe(200);
+      expect(writeSurface).toBe('annex_desktop');
+
+      const testRes = await request(port, 'POST', '/api/v1/app/telemetry/test', { destination: 'azure' });
+      expect(testRes.status).toBe(200);
+      expect(JSON.parse(testRes.body)).toEqual({ ok: false, message: 'Turn this destination on to send a test event.' });
+
+      const offerRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer');
+      expect(offerRes.status).toBe(200);
+      const bStatusRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/status');
+      expect(bStatusRes.status).toBe(200);
+      const cancelRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {});
+      expect(cancelRes.status).toBe(200);
+      const dismissRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {});
+      expect(dismissRes.status).toBe(200);
+
+      // Oversized body -> 413 payload_too_large.
+      const res413 = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
+        destination: 'azure',
+        level: 'standard',
+        preset: 'all',
+        pad: 'x'.repeat(20 * 1024),
+      });
+      expect(res413.status).toBe(413);
+      expect(JSON.parse(res413.body)).toEqual({ error: 'payload_too_large' });
+
+      // All 13 routes refuse unpaired (401) and satellite (403 peer_role_not_allowed).
+      const allRoutes: Array<['GET' | 'POST', string, unknown?]> = [
+        ['GET', '/api/v1/app/telemetry/status'],
+        ['GET', '/api/v1/app/telemetry/preview'],
+        ['POST', '/api/v1/app/telemetry/filter', { destination: 'azure', level: 'standard', preset: 'all' }],
+        ['POST', '/api/v1/app/telemetry/advanced', { sampleRate: 0.5 }],
+        ['POST', '/api/v1/app/telemetry/test', { destination: 'azure' }],
+        ['POST', '/api/v1/app/telemetry/reset-id', {}],
+        ['POST', '/api/v1/app/telemetry/clear-offline', {}],
+        ['POST', '/api/v1/app/telemetry/delete-local-data', {}],
+        ['POST', '/api/v1/app/telemetry/resume', {}],
+        ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer'],
+        ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/status'],
+        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {}],
+        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {}],
+      ];
+      for (const [method, route, body] of allRoutes) {
+        asUnpaired();
+        const res = await request(port, method, route, body);
+        expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of allRoutes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `satellite ${method} ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+      }
+
+      // Mid-await revocation caught by commit precondition -> 403 authorization_revoked.
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.spyOn(telemetryControl, 'setFilter').mockImplementationOnce(async (_d, _l, _p, precondition) => {
+        await Promise.resolve();
+        asUnpaired();
+        precondition?.check();
+        return { ok: true, status: rawStatus };
+      });
+      const preRevoke = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
+        destination: 'azure',
+        level: 'errors',
+        preset: 'all',
+      });
+      expect(preRevoke.status).toBe(403);
+      expect(JSON.parse(preRevoke.body).error).toBe('authorization_revoked');
+
+      // Post-commit revocation -> 409 { committed: true }.
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.spyOn(telemetryControl, 'resetInstallId').mockImplementationOnce(async (precondition) => {
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        asUnpaired();
+        return { ok: true, status: rawStatus };
+      });
+      const postRevoke = await request(port, 'POST', '/api/v1/app/telemetry/reset-id', {});
+      expect(postRevoke.status).toBe(409);
+      expect(JSON.parse(postRevoke.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+    });
+  });
+
   describe('remote app settings and logging parity routes (#4140, #4674)', () => {
     it('serves logging and read-only app settings routes for paired controllers and refuses unpaired/satellite callers', async () => {
       const themeService = await import('./theme-service');

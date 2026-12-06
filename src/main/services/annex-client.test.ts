@@ -631,6 +631,88 @@ describe('annex-client', () => {
         await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb:cc', 'Studio Pro')).rejects.toThrow('Invalid Annex rename response');
       });
     });
+
+    it('calls #4665 telemetry parity routes, validates arguments before dialling, and checks response shapes', async () => {
+      const sampleStatus = {
+        exportPaused: false,
+        enabled: false,
+        running: false,
+        destinations: [
+          {
+            id: 'azure',
+            kind: 'azure' as const,
+            label: 'Azure Application Insights',
+            enabled: false,
+            level: 'standard' as const,
+            preset: 'all' as const,
+            configured: true,
+            active: false,
+            health: { state: 'off' as const },
+            offlineQueue: true,
+          },
+        ],
+        sampleRate: 1,
+        azure: { configured: true },
+        otlp: { configured: false, temporality: 'cumulative' as const },
+        consentAccepted: false,
+        secureStorage: 'available' as const,
+        weakStorageAccepted: false,
+        offlineItems: 0,
+      };
+      const samplePreview = [{ signal: 'traces' as const, destination: 'azure', name: 'clubhouse.startup', time: 1700000000000, attributes: {} }];
+      const sampleOffer = { destinationId: 'azure', until: 2000, oldest: 1000, days: 1, bytes: 512 };
+      const sampleBackfillStatus = { destinationId: 'azure', state: 'done' as const, spans: 2, logs: 0, metricPoints: 0, filtered: 0, runsDone: 1, runsTotal: 1 };
+
+      await host((route) => {
+        if (route === '/api/v1/app/telemetry/status') return { status: sampleStatus };
+        if (route === '/api/v1/app/telemetry/preview') return { items: samplePreview, truncated: true };
+        if (route === '/api/v1/app/telemetry/test') return { ok: true, latencyMs: 5, message: 'Accepted' };
+        if (route === '/api/v1/app/telemetry/destinations/azure/backfill/offer') return { offer: sampleOffer };
+        if (route === '/api/v1/app/telemetry/destinations/azure/backfill/status') return { status: sampleBackfillStatus };
+        if (route.endsWith('/backfill/cancel') || route.endsWith('/backfill/dismiss')) return { ok: true };
+        return { ok: true, status: sampleStatus };
+      }, async (asked) => {
+        await expect(annexClient.requestTelemetryStatus(fingerprint)).resolves.toEqual(sampleStatus);
+        await expect(annexClient.requestTelemetryPreview(fingerprint)).resolves.toEqual({ items: samplePreview, truncated: true });
+        await expect(annexClient.requestSetTelemetryFilter(fingerprint, { destination: 'azure', level: 'detailed', preset: 'user_activity' })).resolves.toEqual({ ok: true, status: sampleStatus });
+        await expect(annexClient.requestSetTelemetryAdvanced(fingerprint, { sampleRate: 0.5 })).resolves.toEqual({ ok: true, status: sampleStatus });
+        await expect(annexClient.requestSendTelemetryTest(fingerprint, 'azure')).resolves.toEqual({ ok: true, latencyMs: 5, message: 'Accepted' });
+        await expect(annexClient.requestResetTelemetryId(fingerprint)).resolves.toEqual({ ok: true, status: sampleStatus });
+        await expect(annexClient.requestClearTelemetryOffline(fingerprint)).resolves.toEqual({ ok: true, status: sampleStatus });
+        await expect(annexClient.requestDeleteTelemetryLocalData(fingerprint)).resolves.toEqual({ ok: true, status: sampleStatus });
+        await expect(annexClient.requestResumeTelemetry(fingerprint)).resolves.toEqual({ ok: true, status: sampleStatus });
+        await expect(annexClient.requestTelemetryBackfillOffer(fingerprint, 'azure')).resolves.toEqual(sampleOffer);
+        await expect(annexClient.requestTelemetryBackfillStatus(fingerprint, 'azure')).resolves.toEqual(sampleBackfillStatus);
+        await expect(annexClient.requestCancelTelemetryBackfill(fingerprint, 'azure')).resolves.toEqual({ ok: true });
+        await expect(annexClient.requestDismissTelemetryBackfill(fingerprint, 'azure')).resolves.toEqual({ ok: true });
+        expect(asked).toHaveLength(13);
+
+        // Client-side validation rejects invalid inputs before dialling.
+        await expect(annexClient.requestSetTelemetryFilter(fingerprint, { destination: 'bad' as never, level: 'standard', preset: 'all' })).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestSetTelemetryAdvanced(fingerprint, {})).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestSetTelemetryAdvanced(fingerprint, { sampleRate: 0 })).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestSendTelemetryTest(fingerprint, 'bad' as never)).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestTelemetryBackfillOffer(fingerprint, 'bad' as never)).rejects.toThrow(/invalid/i);
+        expect(asked).toHaveLength(13);
+      });
+
+      // Malformed server responses are rejected across all #4665 client helpers.
+      await host(() => ({ bad: true }), async () => {
+        await expect(annexClient.requestTelemetryStatus(fingerprint)).rejects.toThrow(/invalid telemetry status/i);
+        await expect(annexClient.requestTelemetryPreview(fingerprint)).rejects.toThrow(/invalid telemetry preview/i);
+        await expect(annexClient.requestSetTelemetryFilter(fingerprint, { destination: 'azure', level: 'standard', preset: 'all' })).rejects.toThrow(/invalid telemetry set-filter/i);
+        await expect(annexClient.requestSetTelemetryAdvanced(fingerprint, { sampleRate: 0.5 })).rejects.toThrow(/invalid telemetry set-advanced/i);
+        await expect(annexClient.requestSendTelemetryTest(fingerprint, 'azure')).rejects.toThrow(/invalid telemetry test/i);
+        await expect(annexClient.requestResetTelemetryId(fingerprint)).rejects.toThrow(/invalid telemetry reset-id/i);
+        await expect(annexClient.requestClearTelemetryOffline(fingerprint)).rejects.toThrow(/invalid telemetry clear-offline/i);
+        await expect(annexClient.requestDeleteTelemetryLocalData(fingerprint)).rejects.toThrow(/invalid telemetry delete-local-data/i);
+        await expect(annexClient.requestResumeTelemetry(fingerprint)).rejects.toThrow(/invalid telemetry resume/i);
+        await expect(annexClient.requestTelemetryBackfillOffer(fingerprint, 'azure')).rejects.toThrow(/invalid telemetry backfill-offer/i);
+        await expect(annexClient.requestTelemetryBackfillStatus(fingerprint, 'azure')).rejects.toThrow(/invalid telemetry backfill-status/i);
+        await expect(annexClient.requestCancelTelemetryBackfill(fingerprint, 'azure')).rejects.toThrow(/invalid telemetry backfill-cancel/i);
+        await expect(annexClient.requestDismissTelemetryBackfill(fingerprint, 'azure')).rejects.toThrow(/invalid telemetry backfill-dismiss/i);
+      });
+    });
   });
 
   describe('remaining reverse consumers', () => {
