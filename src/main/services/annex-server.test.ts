@@ -13166,6 +13166,7 @@ describe('annex-server', () => {
 
         const mappedCases: Array<[Error, number, string]> = [
           [Object.assign(new Error('stdout maxBuffer exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }), 413, 'git_output_too_large'],
+          [new Error('stdout maxBuffer length exceeded'), 413, 'git_output_too_large'],
           [Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), 504, 'git_timeout'],
           [Object.assign(new Error('permission denied /etc/secret'), { code: 'EACCES' }), 403, 'git_permission_denied'],
           [new Error('fatal: not a git repository: /Users/alice/secret'), 409, 'not_git_repo'],
@@ -13181,6 +13182,55 @@ describe('annex-server', () => {
             spy.mockRestore();
           }
         }
+
+        // A file named maxBuffer.ts does not falsely map to 413 git_output_too_large.
+        const maxBufNameSpy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(new Error('fatal: cannot read maxBuffer.ts'));
+        try {
+          expect(await ask('GET', route('diff-numstat'))).toMatchObject({ status: 500, body: { error: 'fatal: cannot read maxBuffer.ts' } });
+        } finally {
+          maxBufNameSpy.mockRestore();
+        }
+
+        // Redaction covers unquoted paths with spaces, backticks, paths after `{`, and boundaryless root/drive paths.
+        const edgeCases: Array<[string, string[]]> = [
+          ['fatal: cannot open /Volumes/My Drive/secret-proj/.git/FETCH_HEAD', ['My Drive', 'secret-proj', 'FETCH_HEAD']],
+          ['fatal: bad path `/var/private/my repo/file.txt` in git', ['/var/private', 'my repo', 'file.txt']],
+          ['fatal: context {/opt/secret-dir/repo}', ['/opt/secret-dir', 'repo']],
+          ['fatal: prefix/Users/alice/secret-proj/file.txt', ['alice', 'secret-proj', 'file.txt']],
+          ['fatal: prefixC:\\Users\\bob\\secret-proj\\file.txt', ['bob', 'secret-proj', 'file.txt']],
+        ];
+        for (const [message, forbidden] of edgeCases) {
+          const spy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(new Error(message));
+          try {
+            const reply = await ask('GET', route('diff-numstat'));
+            expect(reply.status).toBe(500);
+            const bodyStr = JSON.stringify(reply.body);
+            expect(bodyStr).toContain('<path>');
+            for (const needle of forbidden) expect(bodyStr, `${message} leaked ${needle}`).not.toContain(needle);
+          } finally {
+            spy.mockRestore();
+          }
+        }
+      });
+
+      it('routes non-GitTargetError failures in selectedGitCwd through formatGitFailure without leaking host paths (#4669)', async () => {
+        const { ask } = await link();
+        vi.mocked(agentConfigModule.listDurable).mockRejectedValueOnce(
+          new Error('fatal: cannot read /Volumes/My Drive/secret-proj/.clubhouse/agents.json'),
+        );
+        vi.mocked(appLog).mockClear();
+        const reply = await ask('GET', route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`));
+        expect(reply.status).toBe(500);
+        const bodyStr = JSON.stringify(reply.body);
+        expect(bodyStr).not.toContain('My Drive');
+        expect(bodyStr).not.toContain('secret-proj');
+        expect(bodyStr).not.toContain('agents.json');
+        expect(bodyStr).toContain('<path>');
+        const logStr = JSON.stringify(vi.mocked(appLog).mock.calls);
+        expect(logStr).not.toContain('secret-proj');
+        expect(vi.mocked(appLog)).toHaveBeenCalledWith('core:annex', 'warn', 'Remote git target resolution failed', {
+          meta: { fallback: 'git_target_failed', errorName: 'Error' },
+        });
       });
 
       it('rechecks live authorization before every pty:input write (text and binary) and drops+closes on mid-session revocation (#4669)', async () => {

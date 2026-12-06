@@ -4410,7 +4410,19 @@ async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string },
     }
     return cwd;
   } catch (err) {
-    (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(err instanceof GitTargetError ? err.status : 500, { error: err instanceof Error ? err.message : 'git_target_failed' });
+    const send = refuse ?? ((status: number, replyBody: unknown) => sendJson(ctx.res, status, replyBody));
+    const authorization = ctx.reauthorize();
+    if (isRefusal(authorization)) {
+      send(authorization.status, { error: authorization.error });
+      return null;
+    }
+    if (err instanceof GitTargetError) {
+      send(err.status, { error: err.message });
+      return null;
+    }
+    appLog('core:annex', 'warn', 'Remote git target resolution failed', { meta: { fallback: 'git_target_failed', ...boundedErrorMeta(err) } });
+    const failure = formatGitFailure(err, 'git_target_failed');
+    send(failure.status, failure.body);
     return null;
   }
 }
@@ -4478,15 +4490,18 @@ const MAX_GIT_ERROR_REPLY_CHARS = 256;
 function redactGitErrorMessage(raw: string): string {
   const redactor = createDiagRedactor({ homeDir: os.homedir() });
   let out = redactor.text(raw)
-    // Quoted absolute / home-anchored paths (may contain spaces).
+    // Quoted or backtick-wrapped absolute / home-anchored paths (may contain spaces).
     .replace(/'(?:<home>|\/(?!\/)|[A-Za-z]:[\\/]|\\\\)[^'\r\n]*'/gi, "'<path>'")
     .replace(/"(?:<home>|\/(?!\/)|[A-Za-z]:[\\/]|\\\\)[^"\r\n]*"/gi, '"<path>"')
-    // Unquoted home-anchored, file://, Windows/UNC, and Unix absolute paths.
-    .replace(/<home>[^\s"'`<>|;:,)}\]]*/gi, '<path>')
-    .replace(/\bfile:\/\/[^\s"'`<>|;:,)}\]]+/gi, '<path>')
-    .replace(/(?:^|(?<=[\s"'=([,:]))[A-Za-z]:[\\/][^\s"'`<>|;:,)}\]]+/g, '<path>')
-    .replace(/(?:^|(?<=[\s"'=([,:]))\\\\[^\s"'`<>|;:,)}\]]+/g, '<path>')
-    .replace(/(?:^|(?<=[\s"'=([,:]))\/(?!\/)[^\s"'`<>|;:,)}\]]+/g, '<path>')
+    .replace(/`(?:<home>|\/(?!\/)|[A-Za-z]:[\\/]|\\\\)[^`\r\n]*`/gi, '`<path>`')
+    // Unquoted paths: once matched, redact through to the next quote or end of line so spaces never leak tails.
+    .replace(/<home>[^'"`\r\n]*/gi, '<path>')
+    .replace(/\bfile:\/\/[^'"`\r\n]*/gi, '<path>')
+    .replace(/[A-Za-z]:\\[^'"`\r\n]*/g, '<path>')
+    .replace(/(?:^|(?<=[\s"'`={([,:]))[A-Za-z]:\/[^'"`\r\n]*/g, '<path>')
+    .replace(/(?:^|(?<=[\s"'`={([,:]))\\\\[^'"`\r\n]*/g, '<path>')
+    .replace(/(?<!:\/)\/(?:Users|home|Volumes|private|var|tmp|etc|opt|mnt|srv|root|Library|Applications|System|usr)\/[^'"`\r\n]*/g, '<path>')
+    .replace(/(?:^|(?<=[\s"'`={([,:]))\/(?!\/)[^'"`\r\n]+/g, '<path>')
     .replace(/\s+/g, ' ')
     .trim();
   if (out.length > MAX_GIT_ERROR_REPLY_CHARS) {
@@ -4500,7 +4515,7 @@ function formatGitFailure(err: unknown, fallback: string): gitRead.GitReadReply 
   const killed = err && typeof err === 'object' && 'killed' in err ? (err as { killed?: unknown }).killed === true : false;
   const msg = err instanceof Error ? err.message : '';
 
-  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /maxBuffer/i.test(msg)) {
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /stdout maxBuffer/i.test(msg)) {
     return { status: 413, body: { error: 'git_output_too_large' } };
   }
   if (code === 'ETIMEDOUT' || killed) {
@@ -9854,7 +9869,8 @@ function handleWsMessage(ws: WebSocket, data: string): void {
         sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
         break;
       }
-      // Recheck live mTLS + controlsThisMachine authorization immediately before each write, with no await in between (#4669).
+      // Defense-in-depth recheck (handleWsMessage is synchronous after its entry socketStillPaired check):
+      // confirm live mTLS + controlsThisMachine authorization immediately before each write, with no await in between (#4669).
       if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
         if (ws.readyState === WebSocket.OPEN) ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
         break;
