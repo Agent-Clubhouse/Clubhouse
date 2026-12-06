@@ -117,7 +117,7 @@ They show in the builder for agents in that project, and templates show under **
 
 ## Plain agents and switching
 
-A plain agent uses the instructions, skills and MCP setup in its own folder. To switch one to managed, use **Switch to managed** in its settings under **General > Setup**, or switch several at once in **Settings > Managed agents > Switch agents**. Switching keeps what the agent has now. Its instructions file becomes a block for that agent only, and its skills and MCP servers become parts.
+A plain agent uses the instructions, skills and MCP setup in its own folder. To switch one to managed, use **Switch to managed** in its settings under **General > Setup**, or switch several at once in **Settings > Managed agents > Move to managed**. Switching keeps what the agent has now. Its instructions file becomes a block for that agent only, and its skills and MCP servers become parts.
 
 **Switch to plain** in **General > Setup** goes the other way. It shows what stays and can bring back the files the agent had before it was managed.
 

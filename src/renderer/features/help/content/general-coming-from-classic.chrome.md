@@ -17,7 +17,7 @@ New pages in Settings include **Managed agents**, **Smart routing**, **Usage**, 
 
 ## Agents that used personas or Clubhouse Mode
 
-They switched to managed at their next start and kept what they had. Each one's **General > Setup** says where Clubhouse kept its earlier files. Plain agents stayed plain. Switch one later with **Switch to managed** in its **General > Setup**, or several at once in **Settings > Managed agents > Switch agents**.
+They switched to managed at their next start and kept what they had. Each one's **General > Setup** says where Clubhouse kept its earlier files. Plain agents stayed plain. Switch one later with **Switch to managed** in its **General > Setup**, or several at once in **Settings > Managed agents > Move to managed**.
 
 The Clubhouse MCP server now always runs, for every agent.
 

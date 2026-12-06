@@ -569,7 +569,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     view.unmount();
   });
 
-  it('renders Display, Switch agents, Managed library, Editor, Keyboard shortcuts, Usage, Feedback, and What\'s new with read-only inventory reasons', async () => {
+  it('renders Display, Move to managed, Managed library, Editor, Keyboard shortcuts, Usage, Feedback, and What\'s new with read-only inventory reasons', async () => {
     const pages: Array<[import('../../../shared/types').SettingsSubPage, string]> = [
       ['display', 'remote-display-settings'],
       ['repository-imports', 'repository-imports-settings'],
