@@ -516,6 +516,12 @@ export interface QuotaView {
   unreadableWindows?: QuotaWindowName[];
   /** Known applicable windows omitted because stale, expired or invalid. Never a new zero-usage reading. */
   incompleteWindows?: QuotaWindowName[];
+  /**
+   * Antigravity bucket groups whose 5-hour bucket was present in the raw reading
+   * but unusable (expired, stale, unreadable, or invalid). Preserved through
+   * projection so pacing does not mistake an unusable 5-hour read for weekly-only.
+   */
+  unusableFiveHourGroups?: string[];
   /** How long a fetch would return this same reading. */
   refreshAfterSeconds?: number;
 }
@@ -538,6 +544,15 @@ function windowView(window: QuotaWindow | undefined): QuotaWindowView | null {
   return window ? { usedPercent: window.usedPercent ?? null, resetsAt: iso(window.resetsAt), ...(window.limitReached && { limitReached: true }) } : null;
 }
 
+function isUsableFiveHourWindow(
+  w: { asOf: number; resetsAt?: number; usedPercent?: number; limitReached?: boolean },
+  now: number,
+): boolean {
+  return Number.isFinite(w.asOf) && w.asOf <= now && now - w.asOf <= QUOTA_STALE_MS
+    && w.resetsAt !== undefined && Number.isFinite(w.resetsAt) && w.resetsAt > now
+    && (Boolean(w.limitReached) || (typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100));
+}
+
 /**
  * The state a set of windows comes to, from the most constrained one that can
  * be read: the highest used percent, with the later reset breaking a tie. A limit
@@ -554,9 +569,20 @@ export function classifyQuota(windows: readonly QuotaWindow[], now: number, opti
   const incomplete = windows.filter((w) => counts(w) && (!Number.isFinite(w.asOf) || w.asOf > now || now - w.asOf > QUOTA_STALE_MS
     || (w.resetsAt !== undefined && (!Number.isFinite(w.resetsAt) || w.resetsAt <= now))
     || (w.usedPercent !== undefined && (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100)))).map((w) => wireName(w.name));
+  const agyFiveHourByGroup = new Map<string, { usable: boolean }>();
+  for (const w of windows) {
+    if (w.name !== 'agy_bucket' || !w.group || antigravityBucketWindowName(w.window ?? '') !== '5h') continue;
+    const state = agyFiveHourByGroup.get(w.group) ?? { usable: false };
+    if (isUsableFiveHourWindow(w, now)) state.usable = true;
+    agyFiveHourByGroup.set(w.group, state);
+  }
+  const unusableFiveHourGroups = [...agyFiveHourByGroup.entries()]
+    .filter(([, state]) => !state.usable)
+    .map(([group]) => group);
   const listed = {
     ...(current.some((w) => w.name === 'agy_bucket') && { buckets: current.filter((w) => w.name === 'agy_bucket').map((w) => ({ ...windowView(w)!, group: w.group!, bucket: w.bucket!, window: w.window! })) }),
     ...(incomplete.length > 0 && { incompleteWindows: incomplete }),
+    ...(unusableFiveHourGroups.length > 0 && { unusableFiveHourGroups }),
     weekly: windowView(current.find((w) => w.name === 'week')),
     fiveHour: windowView(current.find((w) => w.name === '5h')),
     ...(current.some((w) => wireName(w.name) === 'other') && {
@@ -713,10 +739,33 @@ export function antigravityAutoQuota(
       asOf,
     });
   }
+  const bucketFiveHourByGroup = new Map<string, { usable: boolean }>();
+  for (const b of allBuckets) {
+    if (antigravityBucketWindowName(b.window) !== '5h') continue;
+    const usedPercent = typeof b.usedPercent === 'number' && Number.isFinite(b.usedPercent) ? b.usedPercent : undefined;
+    const resetsAt = parseFiniteMs(b.resetsAt);
+    const state = bucketFiveHourByGroup.get(b.group) ?? { usable: false };
+    if (isUsableFiveHourWindow({ asOf, resetsAt, usedPercent, limitReached: b.limitReached }, now)) {
+      state.usable = true;
+    }
+    bucketFiveHourByGroup.set(b.group, state);
+  }
+  const unusableGroupSet = new Set<string>(quota.unusableFiveHourGroups ?? []);
+  for (const [group, state] of bucketFiveHourByGroup.entries()) {
+    if (state.usable) unusableGroupSet.delete(group);
+    else unusableGroupSet.add(group);
+  }
+  const unusableFiveHourGroups = [...unusableGroupSet];
+
   mapped.sort((a, b) => Number(!!b.limitReached) - Number(!!a.limitReached)
     || finiteOr(b.usedPercent, -1) - finiteOr(a.usedPercent, -1)
     || finiteOr(b.resetsAt, 0) - finiteOr(a.resetsAt, 0));
-  return { ...classifyQuota(mapped, now), source: quota.source, ...(quota.buckets && { buckets: quota.buckets }) };
+  return {
+    ...classifyQuota(mapped, now),
+    source: quota.source,
+    ...(quota.buckets && { buckets: quota.buckets }),
+    ...(unusableFiveHourGroups.length > 0 && { unusableFiveHourGroups }),
+  };
 }
 
 /** The least a client waits before fetching again, whatever a provider says, so a 0 can't make it spin. */

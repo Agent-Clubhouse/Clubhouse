@@ -183,14 +183,27 @@ export function primaryPacingModelGroup(provider: string, quota: QuotaView, mode
 
 /**
  * True when an Antigravity candidate's scoped bucket group carries a 5-hour bucket
- * whose reading was dropped as null, malformed, or expired by weekly-only fallback.
- * A failed or expired 5-hour read is never proof that the plan has no 5-hour window.
+ * whose reading was dropped as null, malformed, stale, or expired by `classifyQuota`
+ * or `antigravityAutoQuota`. A failed or expired 5-hour read is never proof that
+ * the plan has no 5-hour window.
  */
 export function hasUnusableAntigravityFiveHourBucket(provider: string, quota: QuotaView, model?: string): boolean {
-  if (provider !== 'antigravity-cli' || quota.fiveHour || !quota.buckets?.length) return false;
-  const targetGroup = model ? antigravityGroupForModel(model, quota.buckets) : undefined;
-  const scoped = targetGroup ? quota.buckets.filter((b) => b.group === targetGroup) : quota.buckets;
-  return scoped.some((b) => antigravityBucketWindowName(b.window) === '5h');
+  if (provider !== 'antigravity-cli') return false;
+  const unusableGroups = quota.unusableFiveHourGroups ?? [];
+  const allBuckets = quota.buckets ?? [];
+  const groupEntries = [
+    ...allBuckets.map((b) => ({ group: b.group })),
+    ...unusableGroups.map((group) => ({ group })),
+  ];
+  const targetGroup = model && groupEntries.length > 0
+    ? antigravityGroupForModel(model, groupEntries)
+    : undefined;
+  if (targetGroup) {
+    if (unusableGroups.includes(targetGroup)) return true;
+    return !quota.fiveHour && allBuckets.some((b) => b.group === targetGroup && antigravityBucketWindowName(b.window) === '5h');
+  }
+  if (unusableGroups.length > 0) return true;
+  return !quota.fiveHour && allBuckets.some((b) => antigravityBucketWindowName(b.window) === '5h');
 }
 
 export class QuotaPacingTracker {
