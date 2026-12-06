@@ -41,8 +41,6 @@ import type {
   RemoteDefaultAccessResponse,
   RemoteDeleteSoundPackResponse,
   RemoteExperimentalSettingsResponse,
-  RemoteFeedbackConnectResponse,
-  RemoteFeedbackDisconnectResponse,
   RemoteHeadlessSettingsPatch,
   RemoteHeadlessSettingsResponse,
   RemoteLoggingNamespacesResponse,
@@ -256,10 +254,6 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, satelliteId, packId),
   appGetFeedbackStatus: (satelliteId: string): Promise<FeedbackStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, satelliteId),
-  appConnectFeedback: (satelliteId: string, invitation: string): Promise<RemoteFeedbackConnectResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, satelliteId, invitation),
-  appDisconnectFeedback: (satelliteId: string): Promise<RemoteFeedbackDisconnectResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, satelliteId),
   appReleaseHeldFeedback: (satelliteId: string, releaseToken: string): Promise<FeedbackHeldReleaseResult> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, satelliteId, releaseToken),
   appClearHeldFeedback: (satelliteId: string, clearToken: string): Promise<FeedbackHeldClearResult> =>

@@ -684,11 +684,9 @@ describe('annex-client', () => {
           maxItems: 10,
           maxBytes: 32 * 1024 * 1024,
         },
-        received: ['rep-1'],
+        received: [],
       };
       let statusReply: unknown = sampleStatus;
-      let connectReply: unknown = { connected: true, status: sampleStatus };
-      let disconnectReply: unknown = { forgotten: true, revoked: true, status: sampleStatus };
       let releaseReply: unknown = { released: 1, remaining: 0, failed: 0, status: sampleStatus };
       let clearReply: unknown = { cleared: 1, remaining: 0, failed: 0, status: sampleStatus };
       let namespacesReply: unknown = { namespaces: ['core:ipc'], truncated: true };
@@ -697,8 +695,6 @@ describe('annex-client', () => {
 
       await host((route) => {
         if (route === '/api/v1/app/feedback/status') return statusReply;
-        if (route === '/api/v1/app/feedback/connect') return connectReply;
-        if (route === '/api/v1/app/feedback/disconnect') return disconnectReply;
         if (route === '/api/v1/app/feedback/held/release') return releaseReply;
         if (route === '/api/v1/app/feedback/held/clear') return clearReply;
         if (route === '/api/v1/app/logging/namespaces') return namespacesReply;
@@ -707,8 +703,6 @@ describe('annex-client', () => {
         return {};
       }, async (asked) => {
         await expect(annexClient.requestAppFeedbackStatus(fingerprint)).resolves.toEqual(sampleStatus);
-        await expect(annexClient.requestConnectAppFeedback(fingerprint, 'A'.repeat(43))).resolves.toEqual({ connected: true, status: sampleStatus });
-        await expect(annexClient.requestDisconnectAppFeedback(fingerprint)).resolves.toEqual({ forgotten: true, revoked: true, status: sampleStatus });
         await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, 'r'.repeat(64))).resolves.toEqual({ released: 1, remaining: 0, failed: 0, status: sampleStatus });
         await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'c'.repeat(64))).resolves.toEqual({ cleared: 1, remaining: 0, failed: 0, status: sampleStatus });
         await expect(annexClient.requestAppLoggingNamespaces(fingerprint)).resolves.toEqual({ namespaces: ['core:ipc'], truncated: true });
@@ -721,8 +715,6 @@ describe('annex-client', () => {
         });
         expect(asked).toEqual([
           '/api/v1/app/feedback/status',
-          '/api/v1/app/feedback/connect',
-          '/api/v1/app/feedback/disconnect',
           '/api/v1/app/feedback/held/release',
           '/api/v1/app/feedback/held/clear',
           '/api/v1/app/logging/namespaces',
@@ -731,19 +723,13 @@ describe('annex-client', () => {
         ]);
 
         // Reject invalid client arguments before dialling
-        await expect(annexClient.requestConnectAppFeedback(fingerprint, '')).rejects.toThrow('Invalid invitation');
-        await expect(annexClient.requestConnectAppFeedback(fingerprint, 'a'.repeat(257))).rejects.toThrow('Invalid invitation');
         await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, '')).rejects.toThrow('Invalid releaseToken');
         await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'tok\n')).rejects.toThrow('Invalid clearToken');
-        expect(asked).toHaveLength(8);
+        expect(asked).toHaveLength(6);
 
         // Reject malformed host replies
         statusReply = { started: 'yes' };
         await expect(annexClient.requestAppFeedbackStatus(fingerprint)).rejects.toThrow('Invalid feedback status response');
-        connectReply = { connected: 'yes', status: sampleStatus };
-        await expect(annexClient.requestConnectAppFeedback(fingerprint, 'A'.repeat(43))).rejects.toThrow('Invalid feedback connect response');
-        disconnectReply = { forgotten: true, revoked: 'bad', status: sampleStatus };
-        await expect(annexClient.requestDisconnectAppFeedback(fingerprint)).rejects.toThrow('Invalid feedback disconnect response');
         releaseReply = { released: 1, remaining: 0, failed: 0, code: 'unknown', status: sampleStatus };
         await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, 'r'.repeat(64))).rejects.toThrow('Invalid feedback release-held response');
         clearReply = { cleared: '1', remaining: 0, failed: 0, status: sampleStatus };

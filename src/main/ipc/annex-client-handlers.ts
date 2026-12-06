@@ -775,22 +775,6 @@ export function registerAnnexClientHandlers(): void {
     (_event, satelliteId) => annexClient.requestAppFeedbackStatus(satelliteId),
   ));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, withValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 256 })],
-    async (event, satelliteId, invitation) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestConnectAppFeedback(satelliteId, invitation);
-    },
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, withValidatedArgs(
-    [stringArg()],
-    async (event, satelliteId) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestDisconnectAppFeedback(satelliteId);
-    },
-  ));
-
   ipcMain.handle(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 128 })],
     async (event, satelliteId, releaseToken) => {

@@ -63,8 +63,6 @@ import { hasForbiddenAnnexDeviceNameChars, MAX_ANNEX_DEVICE_NAME_LENGTH } from '
 import {
   APP_DEFAULT_ACCESS_PATH,
   APP_EXPERIMENTAL_SETTINGS_PATH,
-  APP_FEEDBACK_CONNECT_PATH,
-  APP_FEEDBACK_DISCONNECT_PATH,
   APP_FEEDBACK_HELD_CLEAR_PATH,
   APP_FEEDBACK_HELD_RELEASE_PATH,
   APP_FEEDBACK_STATUS_PATH,
@@ -82,14 +80,11 @@ import {
   appUsageSummaryPath,
   isValidAppParityRevision,
   isValidFeedbackHeldToken,
-  isValidFeedbackInvitationInput,
   isValidSoundPackId,
   type RemoteDefaultAccessRequest,
   type RemoteDefaultAccessResponse,
   type RemoteDeleteSoundPackResponse,
   type RemoteExperimentalSettingsResponse,
-  type RemoteFeedbackConnectResponse,
-  type RemoteFeedbackDisconnectResponse,
   type RemoteHeadlessSettingsPatch,
   type RemoteHeadlessSettingsResponse,
   type RemoteLoggingNamespacesResponse,
@@ -5688,38 +5683,6 @@ export async function requestAppFeedbackStatus(fingerprint: string): Promise<Fee
     throw new Error('Invalid feedback status response');
   }
   return res;
-}
-
-export async function requestConnectAppFeedback(
-  fingerprint: string,
-  invitation: string,
-): Promise<RemoteFeedbackConnectResponse> {
-  if (!isValidFeedbackInvitationInput(invitation)) throw new Error('Invalid invitation');
-  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_CONNECT_PATH, { invitation });
-  if (
-    !isPlainRecordValue(res)
-    || typeof res.connected !== 'boolean'
-    || !isValidFeedbackStatusShape(res.status)
-  ) {
-    throw new Error('Invalid feedback connect response');
-  }
-  return { connected: res.connected, status: res.status };
-}
-
-export async function requestDisconnectAppFeedback(
-  fingerprint: string,
-): Promise<RemoteFeedbackDisconnectResponse> {
-  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_DISCONNECT_PATH, {});
-  if (
-    !isPlainRecordValue(res)
-    || typeof res.forgotten !== 'boolean'
-    || (res.revoked !== null && typeof res.revoked !== 'boolean')
-    || !isValidFeedbackStatusShape(res.status)
-  ) {
-    throw new Error('Invalid feedback disconnect response');
-  }
-  const revoked: boolean | null = res.revoked === null ? null : res.revoked === true;
-  return { forgotten: res.forgotten, revoked, status: res.status };
 }
 
 export async function requestReleaseHeldAppFeedback(

@@ -6,6 +6,8 @@
     "chat:import-local-image",
     "chat:retry-handshake",
     "chat:stage-attachment",
+    "feedback:connect",
+    "feedback:disconnect",
     "goobers:connect",
     "goobers:daemon-start",
     "goobers:daemon-stop",

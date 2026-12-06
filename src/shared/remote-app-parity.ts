@@ -34,8 +34,6 @@ export const APP_USAGE_SUMMARY_PATH = '/api/v1/app/usage-summary';
 export const APP_SOUND_PACKS_PATH = '/api/v1/app/sound-packs';
 export const APP_UPDATE_STATUS_PATH = '/api/v1/app/update-status';
 export const APP_FEEDBACK_STATUS_PATH = '/api/v1/app/feedback/status';
-export const APP_FEEDBACK_CONNECT_PATH = '/api/v1/app/feedback/connect';
-export const APP_FEEDBACK_DISCONNECT_PATH = '/api/v1/app/feedback/disconnect';
 export const APP_FEEDBACK_HELD_RELEASE_PATH = '/api/v1/app/feedback/held/release';
 export const APP_FEEDBACK_HELD_CLEAR_PATH = '/api/v1/app/feedback/held/clear';
 
@@ -62,9 +60,7 @@ export const MAX_SOUND_PACKS_RESPONSE = 128;
 export const MAX_SOUND_PACKS_RESPONSE_BYTES = 128 * 1024;
 export const MAX_AVAILABLE_THEMES_RESPONSE = 256;
 export const MAX_AVAILABLE_THEMES_RESPONSE_BYTES = 64 * 1024;
-export const MAX_FEEDBACK_INVITATION_LENGTH = 256;
 export const MAX_FEEDBACK_HELD_TOKEN_LENGTH = 128;
-export const MAX_FEEDBACK_RECEIVED_ITEMS = 20;
 export const MAX_FEEDBACK_STORAGE_REASON_LENGTH = 128;
 export const VALID_LOG_RETENTIONS: readonly LogRetention[] = ['low', 'medium', 'high', 'unlimited'];
 export const VALID_LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
@@ -110,10 +106,6 @@ export function isValidLogRetention(value: unknown): value is LogRetention {
 
 export function isValidLogLevel(value: unknown): value is LogLevel {
   return typeof value === 'string' && (VALID_LOG_LEVELS as readonly string[]).includes(value);
-}
-
-export function isValidFeedbackInvitationInput(value: unknown): value is string {
-  return typeof value === 'string' && value.length >= 1 && value.length <= MAX_FEEDBACK_INVITATION_LENGTH;
 }
 
 export function isValidFeedbackHeldToken(value: unknown): value is string {
@@ -275,21 +267,6 @@ export interface RemoteSessionSettingsPatch {
 export interface RemoteDeleteSoundPackResponse {
   deleted: true;
   packId: string;
-}
-
-export interface RemoteFeedbackConnectRequest {
-  invitation: string;
-}
-
-export interface RemoteFeedbackConnectResponse {
-  connected: boolean;
-  status: FeedbackStatus;
-}
-
-export interface RemoteFeedbackDisconnectResponse {
-  forgotten: boolean;
-  revoked: boolean | null;
-  status: FeedbackStatus;
 }
 
 export interface RemoteFeedbackReleaseHeldRequest {

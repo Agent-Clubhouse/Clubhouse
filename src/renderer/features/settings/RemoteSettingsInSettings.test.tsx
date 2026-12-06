@@ -1093,13 +1093,13 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     await waitFor(() => expect(window.clubhouse.annexClient.appDeleteSoundPack).toHaveBeenCalledWith('fp-mini', 'retro'));
     notifView.unmount();
 
-    // Remote Feedback view: status, connect, disconnect, and held-report release/clear
-    const disconnectedStatus = {
+    // Remote Feedback view: status, host-only connect/disconnect guidance, and held-report release
+    const connectedStatus = {
       started: true,
-      state: 'disconnected' as const,
-      connected: false,
-      enrolled: false,
-      canCapture: false,
+      state: 'connected' as const,
+      connected: true,
+      enrolled: true,
+      canCapture: true,
       notice: null,
       expiresAt: null,
       storage: { available: true as const },
@@ -1119,10 +1119,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       },
       received: [],
     };
-    const connectedStatus = { ...disconnectedStatus, state: 'connected' as const, connected: true, enrolled: true, canCapture: true };
-    window.clubhouse.annexClient.appGetFeedbackStatus = vi.fn(async () => disconnectedStatus);
-    window.clubhouse.annexClient.appConnectFeedback = vi.fn(async () => ({ connected: true, status: connectedStatus }));
-    window.clubhouse.annexClient.appDisconnectFeedback = vi.fn(async () => ({ forgotten: true, revoked: true, status: disconnectedStatus }));
+    window.clubhouse.annexClient.appGetFeedbackStatus = vi.fn(async () => connectedStatus);
     window.clubhouse.annexClient.appReleaseHeldFeedback = vi.fn(async () => ({
       released: 1,
       remaining: 0,
@@ -1132,11 +1129,11 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
 
     useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'feedback' });
     const fbView = render(<MainContentView />);
-    const inviteInput = await screen.findByLabelText('Invitation');
-    fireEvent.change(inviteInput, { target: { value: 'A'.repeat(43) } });
-    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
-    await waitFor(() => expect(window.clubhouse.annexClient.appConnectFeedback).toHaveBeenCalledWith('fp-mini', 'A'.repeat(43)));
     expect(await screen.findByTestId('remote-feedback-connected')).toBeInTheDocument();
+    expect(screen.getByText(/Connect or disconnect on the host computer/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Invitation')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Disconnect' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     const confirmDialog = await screen.findByTestId('feedback-held-confirm');
@@ -1144,9 +1141,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     const sendButtons = screen.getAllByRole('button', { name: 'Send' });
     fireEvent.click(sendButtons[sendButtons.length - 1]);
     await waitFor(() => expect(window.clubhouse.annexClient.appReleaseHeldFeedback).toHaveBeenCalledWith('fp-mini', 'r'.repeat(64)));
-
-    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
-    await waitFor(() => expect(window.clubhouse.annexClient.appDisconnectFeedback).toHaveBeenCalledWith('fp-mini'));
     fbView.unmount();
   });
 });

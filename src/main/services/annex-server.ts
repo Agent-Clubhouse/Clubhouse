@@ -6512,14 +6512,6 @@ const handleAppFeedbackStatusGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => getAnnexAppParity().readFeedbackStatus(authorized),
   'feedback_status_read_failed',
 );
-const handleAppFeedbackConnectRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => getAnnexAppParity().connectFeedback(body, authorized),
-  'feedback_connect_failed',
-);
-const handleAppFeedbackDisconnectRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => getAnnexAppParity().disconnectFeedback(body, authorized),
-  'feedback_disconnect_failed',
-);
 const handleAppFeedbackHeldReleaseRoute = appParityWriteRoute(
   (_ctx, _match, body, authorized) => getAnnexAppParity().releaseHeldFeedback(body, authorized),
   'feedback_release_held_failed',
@@ -9837,8 +9829,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/feedback\/status$/, handler: handleAppFeedbackStatusGetRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/connect$/, handler: handleAppFeedbackConnectRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/disconnect$/, handler: handleAppFeedbackDisconnectRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/release$/, handler: handleAppFeedbackHeldReleaseRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/clear$/, handler: handleAppFeedbackHeldClearRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts(?:\?[^#]*)?$/, handler: handleManagedPartsListRoute },

@@ -1320,8 +1320,6 @@ describe('FeedbackService commit-time authorization guard', () => {
     });
 
     const deny = () => { throw new Error('revoked_at_commit'); };
-    await expect(service.connect('A'.repeat(43), deny)).rejects.toThrow('revoked_at_commit');
-    await expect(service.disconnect(deny)).rejects.toThrow('revoked_at_commit');
     await expect(service.releaseHeldReports('r'.repeat(64), deny)).rejects.toThrow('revoked_at_commit');
     await expect(service.clearHeldReports('c'.repeat(64), deny)).rejects.toThrow('revoked_at_commit');
 

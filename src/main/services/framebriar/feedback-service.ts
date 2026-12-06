@@ -95,9 +95,6 @@ export function fitsSource(size: { width: number; height: number }, source: { wi
 const SCENE = /^[a-z][a-z0-9-]{0,39}$/;
 /** The SDK only sends invitations of this shape; anything else fails before any request. */
 const INVITATION = /^[A-Za-z0-9_-]{43}$/;
-export function isWellFormedFeedbackInvitation(invitation: string): boolean {
-  return INVITATION.test(invitation.trim());
-}
 /** A failed connect this slow may have exhausted at least one SDK access-call timeout. */
 export const LIKELY_TIMEOUT_MS = ACCESS_TIMEOUT_MS - 500;
 
@@ -417,10 +414,9 @@ export class FeedbackService {
   }
 
   /** Explicit enrollment; the SDK retries transient failures twice with the same attempt id. */
-  async connect(invitation: string, assertAuthorized?: () => void): Promise<{ connected: boolean; status: FeedbackStatus }> {
+  async connect(invitation: string): Promise<{ connected: boolean; status: FeedbackStatus }> {
     await this.start();
     await this.recheckStorage();
-    assertAuthorized?.();
     const access = this.sdk().access;
     const trimmed = invitation.trim();
     const before = access.status().state;
@@ -451,10 +447,9 @@ export class FeedbackService {
   }
 
   /** Forget locally (queued feedback stays and is delivered after a later enrollment) and revoke. */
-  async disconnect(assertAuthorized?: () => void): Promise<{ forgotten: boolean; revoked: boolean | null; status: FeedbackStatus }> {
+  async disconnect(): Promise<{ forgotten: boolean; revoked: boolean | null; status: FeedbackStatus }> {
     await this.start();
     await this.recheckStorage();
-    assertAuthorized?.();
     const result = await this.sdk().access.disconnect();
     this.log(result.forgotten ? 'info' : 'warn', 'Feedback disconnect', { forgotten: result.forgotten, revoked: result.revoked });
     return { ...result, status: this.status() };
