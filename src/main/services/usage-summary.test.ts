@@ -5,9 +5,11 @@ import * as path from 'path';
 
 vi.mock('../telemetry/local-control', () => ({ getLogDir: () => '/nonexistent-log-dir' }));
 vi.mock('./log-settings', () => ({ getSettings: () => ({ enabled: true, namespaces: {}, minLogLevel: 'info' }) }));
-vi.mock('./provider-quota', () => ({ readProviderQuota: vi.fn() }));
+vi.mock('./provider-quota', () => ({ readProviderQuota: vi.fn(), forceProviderQuota: vi.fn(), peekQuotaWindowTimes: vi.fn(() => ({})) }));
+vi.mock('./quota-history', () => ({ quotaHistory: vi.fn(() => ({})) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
+import { forceProviderQuota, readProviderQuota } from './provider-quota';
 import { readUsageRecords, readUsageSummary } from './usage-summary';
 
 const NOW = Date.parse('2026-11-24T12:00:00.000Z');
@@ -54,6 +56,37 @@ describe('readUsageSummary', () => {
   it('a quota read that fails leaves the limit unknown', async () => {
     const summary = await readUsageSummary(1, { dir, now: NOW, readQuota: vi.fn(async () => { throw new Error('boom'); }), linesRecorded: true });
     expect(summary.providers.find((p) => p.id === 'claude-code')?.quota).toBeUndefined();
+  });
+
+  it('asks each CLI now only when told to refresh', async () => {
+    vi.mocked(readProviderQuota).mockResolvedValue(quota);
+    vi.mocked(forceProviderQuota).mockResolvedValue({ quota: { ...quota, weekly: { usedPercent: 41, resetsAt: null } }, outcome: 'ok' });
+    const cached = await readUsageSummary(1, { dir, now: NOW, linesRecorded: true });
+    expect(forceProviderQuota).not.toHaveBeenCalled();
+    expect(cached.providers.find((p) => p.id === 'codex-cli')?.quota?.weekly?.usedPercent).toBe(40);
+    vi.mocked(readProviderQuota).mockClear();
+    const fresh = await readUsageSummary(1, { dir, now: NOW, refreshQuota: true, linesRecorded: true });
+    expect(readProviderQuota).not.toHaveBeenCalled();
+    expect(forceProviderQuota).toHaveBeenCalledWith('codex-cli');
+    expect(forceProviderQuota).not.toHaveBeenCalledWith('copilot-cli');
+    expect(fresh.providers.find((p) => p.id === 'codex-cli')?.quota?.weekly?.usedPercent).toBe(41);
+  });
+
+  it('adds where recent readings lead, only for a provider with enough of them', async () => {
+    const reset = NOW + 4 * 86_400_000;
+    const reading = { ...quota, weekly: { usedPercent: 50, resetsAt: new Date(reset).toISOString() } };
+    const history = (id: string) => (id === 'codex-cli' ? { weekly: [[NOW - 3_600_000, 40, reset], [NOW - 1_800_000, 45, reset], [NOW, 50, reset]] as const } : {});
+    const summary = await readUsageSummary(1, { dir, now: NOW, readQuota: vi.fn(async () => reading), history: history as never, linesRecorded: true });
+    expect(summary.providers.find((p) => p.id === 'codex-cli')?.projections?.weekly).toEqual([expect.objectContaining({ lookback: '2h', outcome: 'runs_out' })]);
+    expect(summary.providers.find((p) => p.id === 'claude-code')).not.toHaveProperty('projections');
+  });
+
+  it('says when each window it shows was read, since the reading’s own time is only the oldest', async () => {
+    const windowTimes = (id: string): Record<string, number> => (id === 'codex-cli' ? { weekly: NOW - 600_000, fiveHour: NOW } : {});
+    const summary = await readUsageSummary(1, { dir, now: NOW, readQuota: vi.fn(async () => quota), windowTimes, linesRecorded: true });
+    // Only the windows the reading lists: this one has no 5-hour window.
+    expect(summary.providers.find((p) => p.id === 'codex-cli')?.windowReadAt).toEqual({ weekly: new Date(NOW - 600_000).toISOString() });
+    expect(summary.providers.find((p) => p.id === 'claude-code')).not.toHaveProperty('windowReadAt');
   });
 
   it('skips files last written before the period and lines stamped before it', async () => {

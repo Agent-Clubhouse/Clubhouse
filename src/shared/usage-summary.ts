@@ -5,11 +5,17 @@
  * is `unknown`, never a percentage; a figure no turn reported is `null`, never 0.
  */
 import type { QuotaView } from './helper-routing';
+import type { QuotaProjection } from './quota-pace';
 import type { UsageRollupTotals } from './usage-rollup.mjs';
 
 /** Days of usage the page can ask for: today (UTC) or the last seven. */
 export const USAGE_SUMMARY_DAYS = [1, 7] as const;
 export type UsageSummaryDays = (typeof USAGE_SUMMARY_DAYS)[number];
+
+export interface UsageSummaryOptions {
+  /** Ask each CLI for its limits now, whatever is cached. */
+  refreshQuota: true;
+}
 
 export interface UsageSummaryProvider {
   id: string;
@@ -18,6 +24,10 @@ export interface UsageSummaryProvider {
   quotaKind: 'reader' | 'unknown';
   /** Absent for a provider whose limits can't be read. */
   quota?: QuotaView;
+  /** When each window of `quota` was read (ISO), by window key (quota-pace.ts): `quota.asOf` is only the oldest. */
+  windowReadAt?: Record<string, string>;
+  /** Where recent burn rates lead, by window key (quota-pace.ts). Absent with too few readings. */
+  projections?: Record<string, QuotaProjection[]>;
   /** Tokens its agents used in the period. Absent when none of its turns were logged. */
   usage?: UsageRollupTotals;
 }

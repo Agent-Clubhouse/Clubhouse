@@ -1,6 +1,6 @@
 import { setRemoteAppRestartHost } from '../services/remote-app-settings-host';
 import { readUsageSummary } from '../services/usage-summary';
-import { USAGE_SUMMARY_DAYS, type UsageSummaryDays } from '../../shared/usage-summary';
+import { USAGE_SUMMARY_DAYS, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import { execSync } from 'child_process';
 import { ACCESS_LEVELS, isAccessLevel } from '../../shared/agent-access';
 import { app, BrowserWindow, clipboard, ipcMain, nativeImage, shell } from 'electron';
@@ -269,10 +269,15 @@ export function registerAppHandlers(): void {
   ));
 
   ipcMain.handle(IPC.APP.GET_USAGE_SUMMARY, withValidatedArgs(
-    [numberArg({ integer: true, min: 1 })],
-    (_event, days) => {
+    [numberArg({ integer: true, min: 1 }), objectArg<UsageSummaryOptions>({
+      optional: true,
+      validate: (options, argName) => {
+        if (options.refreshQuota !== true || Object.keys(options).length !== 1) throw new Error(`${argName} must be { refreshQuota: true }`);
+      },
+    })],
+    (_event, days, options) => {
       if (!(USAGE_SUMMARY_DAYS as readonly number[]).includes(days)) throw new Error('days must be 1 or 7');
-      return readUsageSummary(days as UsageSummaryDays);
+      return readUsageSummary(days as UsageSummaryDays, options);
     },
   ));
 

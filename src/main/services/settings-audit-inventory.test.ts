@@ -57,6 +57,8 @@ const NOT_SETTINGS = new Set([
   'dispatcher-lead-outbox.json',
   // How far the welcome tour got (#2814): the tour's own place, never a setting.
   'welcome-tour.json',
+  // Recent plan-limit readings for the Usage page's projection (#4788): measurements, not choices.
+  'usage-quota-history.json',
 ]);
 
 /** Per-project policy stores audit their person-facing writer, without exposing the policy map. */

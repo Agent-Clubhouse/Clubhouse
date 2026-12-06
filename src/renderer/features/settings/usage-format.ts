@@ -1,29 +1,69 @@
 /**
  * Plain text for Settings › Usage. A limit the provider can't report, or a
  * figure no turn reported, reads "unknown": never a percentage, never 0.
+ * Every CLI's limits read the same way, as percent used.
  */
 import { formatTokenCount } from '../../../shared/dispatcher-settings-page';
-import type { QuotaView, QuotaWindowView } from '../../../shared/helper-routing';
+import type { QuotaBar, QuotaProjection } from '../../../shared/quota-pace';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 
-const WINDOW_NAMES: Record<string, string> = { weekly: 'weekly limit', fiveHour: '5-hour limit' };
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
 
-function day(iso: string | null | undefined): string | undefined {
-  if (!iso) return undefined;
-  const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? undefined : at.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+/** A reading from before its window's reset says nothing about the window now. */
+export function hasReset(bar: Pick<QuotaBar, 'resetsAt'>, now: number): boolean {
+  return !!bar.resetsAt && Date.parse(bar.resetsAt) <= now;
 }
 
-/** "62% of the weekly limit used, resets Mon 9:00 AM", or "unknown". */
-export function quotaText(kind: 'reader' | 'unknown', quota: QuotaView | undefined): string {
-  if (kind === 'unknown' || !quota || quota.state === 'unknown') return 'unknown';
-  if (quota.buckets?.length) return quota.buckets.map((b) => `${b.group}: ${b.bucket} (${b.window}), ${b.usedPercent === null ? 'unknown' : `${100 - b.usedPercent}% remaining`}${b.resetsAt ? `, resets ${day(b.resetsAt)}` : ''}`).join('; ');
-  const name = quota.limitingWindow;
-  const window: QuotaWindowView | null | undefined = name === 'weekly' ? quota.weekly : name === 'fiveHour' ? quota.fiveHour : undefined;
-  if (!name || !window || window.usedPercent === null) return 'unknown';
-  const used = `${Math.round(window.usedPercent)}% of the ${WINDOW_NAMES[name] ?? 'limit'} used`;
-  const resets = day(window.resetsAt ?? quota.resetsAt);
-  return `${window.limitReached ? 'Limit reached' : used}${resets ? `, resets ${resets}` : ''}`;
+/** Percent used to fill a bar with, or null when there is nothing to say. */
+export function usedFill(bar: QuotaBar, now: number): number | null {
+  if (hasReset(bar, now)) return null;
+  if (bar.limitReached) return 100;
+  return bar.usedPercent === null ? null : Math.min(100, Math.max(0, Math.round(bar.usedPercent)));
+}
+
+/** "62% used", "Limit reached" or "unknown". */
+export function usedText(bar: QuotaBar, now: number): string {
+  const used = usedFill(bar, now);
+  if (used === null) return 'unknown';
+  return bar.limitReached ? 'Limit reached' : `${used}% used`;
+}
+
+/** "Resets Mon 9:00 AM", with the date when it is more than a week away. */
+export function resetText(bar: Pick<QuotaBar, 'resetsAt'>, now: number): string | undefined {
+  if (!bar.resetsAt) return undefined;
+  const at = new Date(bar.resetsAt);
+  if (Number.isNaN(at.getTime())) return undefined;
+  if (hasReset(bar, now)) return 'Reset since this reading';
+  const far = at.getTime() - now > 7 * DAY_MS;
+  return `Resets ${at.toLocaleString(undefined, { weekday: 'short', ...(far && { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' })}`;
+}
+
+/** "as of just now", "as of 2m ago", "as of 3h ago". */
+export function asOfText(asOf: string | null, now: number): string | undefined {
+  const age = asOf ? now - Date.parse(asOf) : NaN;
+  if (Number.isNaN(age)) return undefined;
+  if (age < MINUTE_MS) return 'as of just now';
+  if (age < HOUR_MS) return `as of ${Math.floor(age / MINUTE_MS)}m ago`;
+  if (age < 2 * DAY_MS) return `as of ${Math.floor(age / HOUR_MS)}h ago`;
+  return `as of ${Math.floor(age / DAY_MS)}d ago`;
+}
+
+const plural = (n: number, unit: string): string => `${n} ${unit}${n === 1 ? '' : 's'}`;
+
+function early(ms: number): string {
+  if (ms >= 36 * HOUR_MS) return `~${plural(Math.round(ms / DAY_MS), 'day')} early`;
+  if (ms >= 90 * MINUTE_MS) return `~${plural(Math.round(ms / HOUR_MS), 'hour')} early`;
+  return `~${plural(Math.round(ms / (5 * MINUTE_MS)) * 5, 'minute')} early`;
+}
+
+/** "At the last 2 hours' rate, weekly limit reached ~2 days early". */
+export function projectionText(bar: Pick<QuotaBar, 'limitName'>, projection: QuotaProjection): string {
+  const rate = `At the last ${projection.lookback === '2h' ? '2 hours' : '24 hours'}’ rate`;
+  if (projection.outcome === 'left') return `${rate}, ~${projection.leftPercent}% left at reset`;
+  if (projection.earlyMs < 5 * MINUTE_MS) return `${rate}, ${bar.limitName} reached about when it resets`;
+  return `${rate}, ${bar.limitName} reached ${early(projection.earlyMs)}`;
 }
 
 const tokens = (n: number | null): string => (n === null ? 'unknown' : formatTokenCount(n));

@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import type { QuotaView } from './helper-routing';
+import {
+  FIVE_HOUR_WINDOW_MS, PROJECTION_LOOKBACKS, WEEKLY_WINDOW_MS, isProjectionCurrent, pacePercent, projectQuota, quotaBars, quotaProjections, quotaWindowKey, type QuotaSample,
+} from './quota-pace';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const NOW = Date.parse('2026-12-05T12:00:00.000Z');
+const [TWO_HOURS, ONE_DAY] = PROJECTION_LOOKBACKS;
+
+const view = (over: Partial<QuotaView>): QuotaView => ({ state: 'known', source: 'cli_query', asOf: new Date(NOW).toISOString(), ...over });
+/** Readings `[ago, used]` of a window that resets at `reset`. */
+const readings = (reset: number, ...points: Array<[ago: number, used: number]>): QuotaSample[] => points.map(([ago, used]) => [NOW - ago, used, reset]);
+
+describe('quotaBars', () => {
+  it('lists weekly first, then 5-hour, model and other windows, with a length only where known', () => {
+    const bars = quotaBars(view({
+      weekly: { usedPercent: 40, resetsAt: null }, fiveHour: { usedPercent: 10, resetsAt: null, limitReached: true },
+      modelWindows: [{ name: 'opus', usedPercent: 5, resetsAt: null }], otherWindows: [{ usedPercent: 1, resetsAt: null }],
+    }));
+    expect(bars.map((b) => [b.key, b.label, b.limitName, b.windowMs])).toEqual([
+      ['weekly', 'Weekly', 'weekly limit', WEEKLY_WINDOW_MS],
+      ['fiveHour', '5-hour', '5-hour limit', FIVE_HOUR_WINDOW_MS],
+      ['model:opus', 'Weekly, Opus', 'Opus weekly limit', WEEKLY_WINDOW_MS],
+      ['other:0', 'Other limit', 'limit', null],
+    ]);
+    expect(bars[1]).toMatchObject({ usedPercent: 10, limitReached: true });
+  });
+
+  it('shows a model group’s buckets by window, without repeating the bucket’s name', () => {
+    const bars = quotaBars(view({ weekly: null, buckets: [
+      { group: 'Gemini Models', bucket: 'Five Hour Limit Remaining', window: '5h', usedPercent: 2, resetsAt: null },
+      { group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 4, resetsAt: null },
+      { group: 'Other Models', bucket: 'First', window: 'monthly', usedPercent: 25, resetsAt: null },
+      { group: 'Other Models', bucket: 'Second', window: 'monthly', usedPercent: 30, resetsAt: null },
+    ] }));
+    expect(bars.map((b) => [b.group, b.label, b.windowMs, b.usedPercent])).toEqual([
+      ['Gemini Models', 'Weekly', WEEKLY_WINDOW_MS, 4],
+      ['Gemini Models', '5-hour', FIVE_HOUR_WINDOW_MS, 2],
+      ['Other Models', 'monthly, First', null, 25],
+      ['Other Models', 'monthly, Second', null, 30],
+    ]);
+  });
+
+  it('keys a raw window the same way as the bar it becomes', () => {
+    const at = { asOf: NOW };
+    expect(quotaWindowKey({ name: 'week', ...at })).toBe('weekly');
+    expect(quotaWindowKey({ name: '5h', ...at })).toBe('fiveHour');
+    expect(quotaWindowKey({ name: 'week:Fable', ...at })).toBe('model:Fable');
+    expect(quotaWindowKey({ name: 'week_opus', ...at })).toBe('model:opus');
+    expect(quotaWindowKey({ name: '90m', ...at })).toBeUndefined();
+    const bucket = { group: 'Gemini Models', bucket: 'Weekly Limit', window: 'weekly' };
+    expect(quotaWindowKey({ name: 'agy_bucket', ...bucket, ...at })).toBe(quotaBars(view({ buckets: [{ ...bucket, usedPercent: 1, resetsAt: null }] }))[0].key);
+  });
+});
+
+describe('pacePercent', () => {
+  const resetsAt = new Date(NOW + 2 * DAY).toISOString();
+
+  it('is the share of the window already gone', () => {
+    expect(pacePercent({ windowMs: WEEKLY_WINDOW_MS, resetsAt }, NOW)).toBeCloseTo((5 / 7) * 100);
+    expect(pacePercent({ windowMs: FIVE_HOUR_WINDOW_MS, resetsAt: new Date(NOW + 4 * HOUR).toISOString() }, NOW)).toBeCloseTo(20);
+  });
+
+  it('is unknown without a length or reset, past the reset, or before the window began', () => {
+    expect(pacePercent({ windowMs: null, resetsAt }, NOW)).toBeUndefined();
+    expect(pacePercent({ windowMs: WEEKLY_WINDOW_MS, resetsAt: null }, NOW)).toBeUndefined();
+    expect(pacePercent({ windowMs: WEEKLY_WINDOW_MS, resetsAt }, NOW + 2 * DAY)).toBeUndefined();
+    expect(pacePercent({ windowMs: FIVE_HOUR_WINDOW_MS, resetsAt }, NOW)).toBeUndefined();
+  });
+});
+
+describe('projectQuota', () => {
+  const reset = NOW + 4 * DAY;
+
+  it('says how early the limit is reached at the recent rate', () => {
+    // 10 points an hour from 50%: the limit in 5 hours, 4 days less 5 hours early.
+    const out = projectQuota(readings(reset, [HOUR, 40], [30 * MIN, 45], [0, 50]), reset, NOW, TWO_HOURS);
+    expect(out).toEqual({ lookback: '2h', newestAt: NOW, outcome: 'runs_out', earlyMs: 4 * DAY - 5 * HOUR });
+  });
+
+  it('says what is left at reset when the rate does not reach the limit', () => {
+    // 12 points in 24h from 32%: 48 more over 4 days, 20% left.
+    const out = projectQuota(readings(reset, [DAY, 20], [12 * HOUR, 26], [0, 32]), reset, NOW, ONE_DAY);
+    expect(out).toEqual({ lookback: '24h', newestAt: NOW, outcome: 'left', leftPercent: 20 });
+    expect(projectQuota(readings(reset, [HOUR, 32], [30 * MIN, 32], [0, 32]), reset, NOW, TWO_HOURS)).toEqual({ lookback: '2h', newestAt: NOW, outcome: 'left', leftPercent: 68 });
+  });
+
+  it('counts the time since the last reading toward the reset, from that reading', () => {
+    const out = projectQuota(readings(reset, [90 * MIN, 10], [60 * MIN, 10], [20 * MIN, 10]), reset, NOW, TWO_HOURS);
+    expect(out).toEqual({ lookback: '2h', newestAt: NOW - 20 * MIN, outcome: 'left', leftPercent: 90 });
+    expect(isProjectionCurrent(out!, NOW + 10 * MIN)).toBe(true);
+    expect(isProjectionCurrent(out!, NOW + 10 * MIN + 1)).toBe(false);
+  });
+
+  it('says nothing with too few readings, too short a span or no recent one', () => {
+    expect(projectQuota(readings(reset, [HOUR, 10], [0, 20]), reset, NOW, TWO_HOURS)).toBeUndefined();
+    expect(projectQuota(readings(reset, [29 * MIN, 10], [15 * MIN, 15], [0, 20]), reset, NOW, TWO_HOURS)).toBeUndefined();
+    expect(projectQuota(readings(reset, [5 * HOUR, 10], [3 * HOUR, 15], [0, 20]), reset, NOW, ONE_DAY)).toBeUndefined();
+    expect(projectQuota(readings(reset, [110 * MIN, 10], [80 * MIN, 15], [31 * MIN, 20]), reset, NOW, TWO_HOURS)).toBeUndefined();
+    expect(projectQuota([], reset, NOW, TWO_HOURS)).toBeUndefined();
+  });
+
+  it('ignores readings older than the lookback and from another window', () => {
+    const old = readings(reset, [3 * HOUR, 0], [150 * MIN, 1]);
+    const other = readings(reset - WEEKLY_WINDOW_MS, [100 * MIN, 2], [80 * MIN, 3]);
+    expect(projectQuota([...old, ...other, ...readings(reset, [10 * MIN, 10], [0, 11])], reset, NOW, TWO_HOURS)).toBeUndefined();
+  });
+
+  it('takes a reset time restated a few minutes apart as the same window', () => {
+    const samples: QuotaSample[] = [[NOW - HOUR, 40, reset - 2 * MIN], [NOW - 30 * MIN, 40, reset + MIN], [NOW, 40, reset]];
+    expect(projectQuota(samples, reset, NOW, TWO_HOURS)).toMatchObject({ outcome: 'left', leftPercent: 60 });
+  });
+
+  it('counts only since used last went down', () => {
+    expect(projectQuota(readings(reset, [100 * MIN, 80], [80 * MIN, 85], [40 * MIN, 10], [20 * MIN, 10], [0, 10]), reset, NOW, TWO_HOURS))
+      .toMatchObject({ outcome: 'left', leftPercent: 90 });
+    expect(projectQuota(readings(reset, [100 * MIN, 80], [80 * MIN, 85], [10 * MIN, 10], [0, 11]), reset, NOW, TWO_HOURS)).toBeUndefined();
+  });
+
+  it('says nothing for a limit already reached', () => {
+    expect(projectQuota(readings(reset, [HOUR, 90], [30 * MIN, 95], [0, 100]), reset, NOW, TWO_HOURS)).toBeUndefined();
+  });
+});
+
+describe('quotaProjections', () => {
+  const reset = NOW + 4 * DAY;
+  const bars = quotaBars(view({ weekly: { usedPercent: 32, resetsAt: new Date(reset).toISOString() }, fiveHour: { usedPercent: 5, resetsAt: null } }));
+
+  it('gives each bar every lookback that has enough readings, and nothing for the rest', () => {
+    const samples = { weekly: readings(reset, [DAY, 20], [12 * HOUR, 26], [HOUR, 31], [30 * MIN, 31.5], [0, 32]), fiveHour: readings(reset, [HOUR, 1], [30 * MIN, 2], [0, 5]) };
+    const out = quotaProjections(bars, samples, NOW);
+    expect(Object.keys(out)).toEqual(['weekly']);
+    expect(out.weekly.map((p) => p.lookback)).toEqual(['2h', '24h']);
+    expect(quotaProjections(bars, {}, NOW)).toEqual({});
+  });
+});
