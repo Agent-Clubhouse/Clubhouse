@@ -1512,4 +1512,20 @@ describe('Scribe pre-dispose helper snapshot (#4752)', () => {
     expect(snap.type === 'helper.snapshot' && snap.handoff?.note).not.toContain('ghp_1234567890abcdefghij1234567890');
     expect(snap.type === 'helper.snapshot' && snap.handoff?.note).toContain('<redacted>');
   });
+
+  it('still completes helper disposal if the snapshot hook throws unexpectedly', async () => {
+    seed([
+      agent('durable_parent'),
+      withWorktree('durable_helper_err', { dirty: 0, unpushed: 0, unmerged: 0 }, { parentAgentId: 'durable_parent' }),
+    ]);
+    const collectorMod = await import('./scribe/event-collector');
+    const spy = vi.spyOn(collectorMod, 'captureHelperSnapshotBeforeDispose').mockRejectedValueOnce(new Error('simulated collector module failure'));
+    try {
+      const result = await disposeHelper(PROJECT_PATH, 'durable_helper_err', { expectedParentId: 'durable_parent' });
+      expect(result).toMatchObject({ ok: true });
+      expect(dirs.has(worktree('durable_helper_err'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
