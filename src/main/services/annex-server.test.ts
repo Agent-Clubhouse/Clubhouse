@@ -13043,7 +13043,7 @@ describe('annex-server', () => {
         expect(await ask('GET', route(`diff?file=a.txt&staged=false&base=${start.slice(0, 9)}`)))
           .toMatchObject({ status: 200, body: { original: 'one\n', modified: 'one\ntwo\n', base: start } });
         expect(await ask('GET', route(`diff-numstat?base=${start}`)))
-          .toMatchObject({ status: 200, body: [{ path: 'a.txt', added: 1, removed: 0, binary: false }] });
+          .toMatchObject({ status: 200, body: { entries: [{ path: 'a.txt', added: 1, removed: 0, binary: false }] } });
         expect(await ask('GET', route('head-sha'))).toMatchObject({ status: 200, body: { sha: start } });
       });
 
@@ -13051,7 +13051,7 @@ describe('annex-server', () => {
         const { ask } = await link();
         vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'owner', worktreePath: folder }] as any);
         expect(await ask('GET', route('list-worktrees')))
-          .toMatchObject({ status: 200, body: [{ path: expect.any(String), agentId: 'owner', agentRoot: folder }] });
+          .toMatchObject({ status: 200, body: { entries: [{ path: expect.any(String), agentId: 'owner', agentRoot: folder }] } });
       });
 
       it('names only the project’s GitHub repository', async () => {
@@ -13148,6 +13148,196 @@ describe('annex-server', () => {
         const reply = await ask('GET', route('diff-numstat'));
         expect(JSON.stringify(reply)).not.toContain('private.txt');
         numstat.mockRestore();
+        current = MEMBER;
+      });
+
+      it('redacts host paths and secrets in git failures, maps known git errors to bounded codes, and logs only boundedErrorMeta (#4669)', async () => {
+        const { ask } = await link();
+        const home = os.homedir();
+        const secretHomePath = `${home}/secret-clubhouse-repo/.git/objects/ab`;
+        vi.mocked(appLog).mockClear();
+
+        const pathErrSpy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(
+          new Error(`fatal: unable to read ${secretHomePath} and '/var/private/my repo/file.txt' and C:\\Users\\secret\\repo\\a.txt via https://user:ghp_1234567890123456789012345@github.com/org/repo`),
+        );
+        try {
+          const reply = await ask('GET', route('diff-numstat'));
+          expect(reply.status).toBe(500);
+          const bodyStr = JSON.stringify(reply.body);
+          expect(bodyStr).not.toContain(home);
+          expect(bodyStr).not.toContain('secret-clubhouse-repo');
+          expect(bodyStr).not.toContain('/var/private');
+          expect(bodyStr).not.toContain('C:\\\\Users\\\\secret');
+          expect(bodyStr).not.toContain('ghp_1234567890123456789012345');
+          expect(bodyStr).toContain('<path>');
+          // Local log contains only boundedErrorMeta (no raw error message or host path).
+          const logStr = JSON.stringify(vi.mocked(appLog).mock.calls);
+          expect(logStr).not.toContain('secret-clubhouse-repo');
+          expect(logStr).not.toContain('/var/private');
+          expect(logStr).not.toContain('ghp_1234567890123456789012345');
+          expect(vi.mocked(appLog)).toHaveBeenCalledWith('core:annex', 'warn', 'Remote git read failed', {
+            meta: { fallback: 'git_read_failed', errorName: 'Error' },
+          });
+        } finally {
+          pathErrSpy.mockRestore();
+        }
+
+        const mappedCases: Array<[Error, number, string]> = [
+          [Object.assign(new Error('stdout maxBuffer exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }), 413, 'git_output_too_large'],
+          [new Error('stdout maxBuffer length exceeded'), 413, 'git_output_too_large'],
+          [Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), 504, 'git_timeout'],
+          [Object.assign(new Error('permission denied /etc/secret'), { code: 'EACCES' }), 403, 'git_permission_denied'],
+          [new Error('fatal: not a git repository: /Users/alice/secret'), 409, 'not_git_repo'],
+          [new Error('fatal: Unable to create /Users/alice/.git/index.lock: File exists'), 409, 'git_repo_locked'],
+          [new Error('fatal: bad object deadbeef in /Users/alice/secret'), 404, 'commit_not_found'],
+        ];
+        for (const [err, expectedStatus, expectedCode] of mappedCases) {
+          const spy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(err);
+          try {
+            const reply = await ask('GET', route('diff-numstat'));
+            expect(reply).toMatchObject({ status: expectedStatus, body: { error: expectedCode } });
+          } finally {
+            spy.mockRestore();
+          }
+        }
+
+        // A file named maxBuffer.ts does not falsely map to 413 git_output_too_large.
+        const maxBufNameSpy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(new Error('fatal: cannot read maxBuffer.ts'));
+        try {
+          expect(await ask('GET', route('diff-numstat'))).toMatchObject({ status: 500, body: { error: 'fatal: cannot read maxBuffer.ts' } });
+        } finally {
+          maxBufNameSpy.mockRestore();
+        }
+
+        // Redaction covers unquoted paths with spaces, apostrophes, backticks, paths after `{`, glued/delimiter paths, and UNC paths.
+        const edgeCases: Array<[string, string[]]> = [
+          ['fatal: cannot open /Volumes/My Drive/secret-proj/.git/FETCH_HEAD', ['My Drive', 'secret-proj', 'FETCH_HEAD']],
+          ['fatal: bad path `/var/private/my repo/file.txt` in git', ['/var/private', 'my repo', 'file.txt']],
+          ['fatal: context {/opt/secret-dir/repo}', ['/opt/secret-dir', 'repo']],
+          ['fatal: prefix/Users/alice/secret-proj/file.txt', ['alice', 'secret-proj', 'file.txt']],
+          ['fatal: prefixC:\\Users\\bob\\secret-proj\\file.txt', ['bob', 'secret-proj', 'file.txt']],
+          ["fatal: /Users/o'brien/repo", ["o'brien", 'brien', 'repo']],
+          ["fatal: C:\\Users\\bob's\\secret", ["bob's", 'secret']],
+          ["fatal: '/Users/o'brien/x'", ['brien', '/x']],
+          ['fatal: a</data/alice>', ['data', 'alice']],
+          ['fatal: a|/data/x', ['data', '/x']],
+          ['fatal: a;/data/x', ['data', '/x']],
+          ['fatal: foo/data/alice', ['data', 'alice']],
+          ['fatal: prefix\\\\server\\share\\alice', ['server', 'share', 'alice']],
+          ['fatal: //server/share/alice', ['server', 'share', 'alice']],
+        ];
+        for (const [message, forbidden] of edgeCases) {
+          const spy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(new Error(message));
+          try {
+            const reply = await ask('GET', route('diff-numstat'));
+            expect(reply.status).toBe(500);
+            const bodyStr = JSON.stringify(reply.body);
+            expect(bodyStr).toContain('<path>');
+            for (const needle of forbidden) expect(bodyStr, `${message} leaked ${needle}`).not.toContain(needle);
+          } finally {
+            spy.mockRestore();
+          }
+        }
+      });
+
+      it('routes non-GitTargetError failures in selectedGitCwd through formatGitFailure without leaking host paths (#4669)', async () => {
+        const { ask } = await link();
+        vi.mocked(agentConfigModule.listDurable).mockRejectedValueOnce(
+          new Error('fatal: cannot read /Volumes/My Drive/secret-proj/.clubhouse/agents.json'),
+        );
+        vi.mocked(appLog).mockClear();
+        const reply = await ask('GET', route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`));
+        expect(reply.status).toBe(500);
+        const bodyStr = JSON.stringify(reply.body);
+        expect(bodyStr).not.toContain('My Drive');
+        expect(bodyStr).not.toContain('secret-proj');
+        expect(bodyStr).not.toContain('agents.json');
+        expect(bodyStr).toContain('<path>');
+        const logStr = JSON.stringify(vi.mocked(appLog).mock.calls);
+        expect(logStr).not.toContain('secret-proj');
+        expect(vi.mocked(appLog)).toHaveBeenCalledWith('core:annex', 'warn', 'Remote git target resolution failed', {
+          meta: { fallback: 'git_target_failed', errorName: 'Error' },
+        });
+      });
+
+      it('returns 403 authorization_revoked when pairingId changes before selectedGitCwd catches a listDurable error (#4669)', async () => {
+        const { ask } = await link();
+        vi.mocked(agentConfigModule.listDurable).mockImplementationOnce(async () => {
+          current = { ...MEMBER, pairingId: 'repaired-pairing-id' };
+          throw new Error('fatal: private-listDurable-detail');
+        });
+        try {
+          const reply = await ask('GET', route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`));
+          expect(reply).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          expect(JSON.stringify(reply)).not.toContain('private-listDurable-detail');
+        } finally {
+          current = MEMBER;
+        }
+      });
+
+      it('passes through the refusal status when the peer is removed before selectedGitCwd catches a listDurable error (#4669)', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        const { port, token } = await startAndPair();
+        vi.mocked(agentConfigModule.listDurable).mockImplementationOnce(async () => {
+          current = undefined;
+          throw new Error('fatal: private-removed-peer-detail');
+        });
+        try {
+          const reply = await request(
+            port,
+            'GET',
+            route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`),
+            undefined,
+            authHeaders(token),
+          );
+          expect(reply.status).toBe(401);
+          expect(JSON.parse(reply.body)).toEqual({ error: 'peer_not_paired' });
+          expect(reply.body).not.toContain('private-removed-peer-detail');
+        } finally {
+          current = MEMBER;
+        }
+      });
+
+      it('refuses with 403 authorization_revoked when re-paired during a successful selectedGitCwd resolution (#4669)', async () => {
+        const { ask } = await link();
+        const numstatSpy = vi.spyOn(gitService, 'getDiffNumstat');
+        vi.mocked(agentConfigModule.listDurable).mockImplementation(async () => {
+          current = { ...MEMBER, pairingId: 'repaired-during-success' };
+          return [{ id: 'owner', worktreePath: folder }] as any;
+        });
+        try {
+          const reply = await ask('GET', route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`));
+          expect(reply).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          expect(numstatSpy).not.toHaveBeenCalled();
+        } finally {
+          numstatSpy.mockRestore();
+          vi.mocked(agentConfigModule.listDurable).mockResolvedValue([]);
+          current = MEMBER;
+        }
+      });
+
+      it('rechecks live authorization before every pty:input write (text and binary) and drops+closes on mid-session revocation (#4669)', async () => {
+        await startAndPair();
+        const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+        annexServer._testing.registerPeerSocket(ws as never, MEMBER.fingerprint, MEMBER.tlsCertificateFingerprint);
+        annexServer._testing.wss!.emit('connection', ws);
+        vi.mocked(ptyManagerModule.write).mockClear();
+        vi.mocked(ptyManagerModule.writeBinary).mockClear();
+        ws.close.mockClear();
+
+        // Frame 1 (text) and Frame 1b (binary) succeed while peer is authorized.
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 'agent-1', data: 'echo ok\r' } }));
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 'agent-1', binary: '\x1b[M !#' } }));
+        expect(ptyManagerModule.write).toHaveBeenCalledExactlyOnceWith('agent-1', 'echo ok\r');
+        expect(ptyManagerModule.writeBinary).toHaveBeenCalledExactlyOnceWith('agent-1', '\x1b[M !#');
+
+        // Revoke controlsThisMachine (demote to satellite) between frames without calling revokePeer first.
+        current = { ...MEMBER, role: 'satellite' };
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 'agent-1', data: 'rm -rf /\r' } }));
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 'agent-1', binary: '\x1b[M "#' } }));
+        expect(ptyManagerModule.write).toHaveBeenCalledTimes(1);
+        expect(ptyManagerModule.writeBinary).toHaveBeenCalledTimes(1);
+        expect(ws.close).toHaveBeenCalledWith(annexServer.PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
         current = MEMBER;
       });
     });
@@ -13358,7 +13548,7 @@ describe('annex-server', () => {
 
         const numstat = await ask('GET', route(`diff-numstat?base=${startSha}`));
         expect(numstat.status).toBe(200);
-        expect((numstat.body as Array<{ path: string }>).every((e) => e.path.startsWith('sub/'))).toBe(true);
+        expect((numstat.body as { entries: Array<{ path: string }> }).entries.every((e) => e.path.startsWith('sub/'))).toBe(true);
 
         const showMixed = await ask('GET', route(`show-commit?hash=${mixedCommit}`));
         expect(showMixed.status).toBe(200);
@@ -15681,6 +15871,252 @@ describe('annex-server', () => {
     });
   });
 
+  describe('Telemetry settings parity routes (#4665)', () => {
+    it('serves redacted telemetry reads/writes, enforces peer/role/size gates, withSettingsSurface, and 403/409 revocation', async () => {
+      const telemetryControl = await import('../telemetry/control');
+      const telemetryBackfill = await import('../telemetry/backfill');
+      const settingsAudit = await import('./settings-audit');
+
+      const rawStatus = {
+        exportPaused: true,
+        pausedFileCopy: '/Users/secret/experimental-settings.json.corrupt-1',
+        enabled: false,
+        running: false,
+        destinations: [
+          {
+            id: 'azure',
+            kind: 'azure' as const,
+            label: 'Azure Application Insights',
+            enabled: false,
+            level: 'standard' as const,
+            preset: 'all' as const,
+            configured: true,
+            host: 'dc.services.visualstudio.com',
+            active: false,
+            health: { state: 'failing' as const, message: 'Export failed: connect ETIMEDOUT 192.0.2.1:4318' },
+            offlineQueue: true,
+          },
+        ],
+        sampleRate: 1,
+        azure: { configured: true, ikeyLast4: 'FAKE', host: 'dc.services.visualstudio.com' },
+        otlp: {
+          configured: true,
+          endpoint: 'https://collector.internal:4318',
+          host: 'collector.internal:4318',
+          headers: [{ name: 'x-api-key', last4: 'FAKE' }],
+          confirmedHost: 'collector.internal:4318',
+          temporality: 'cumulative' as const,
+        },
+        installId: 'inst-1',
+        consentAccepted: false,
+        secureStorage: 'available' as const,
+        weakStorageAccepted: false,
+        offlineItems: 2,
+      };
+
+      let readSurface: unknown;
+      let writeSurface: unknown;
+      vi.spyOn(telemetryControl, 'getStatus').mockImplementation(async () => {
+        readSurface = settingsAudit.currentSettingsOrigin().surface;
+        return rawStatus;
+      });
+      vi.spyOn(telemetryControl, 'getPreview').mockReturnValue([
+        {
+          signal: 'traces',
+          destination: 'azure',
+          name: 'clubhouse.startup',
+          time: 1700000000000,
+          attributes: { leaked: 'https://secret.host/v1 /Users/secret/file' },
+        },
+      ]);
+      vi.spyOn(telemetryControl, 'setFilter').mockImplementation(async (_d, _l, _p, precondition) => {
+        writeSurface = settingsAudit.currentSettingsOrigin().surface;
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'setAdvanced').mockImplementation(async (_i, precondition) => {
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'sendTest').mockImplementation(async (_d, precondition) => {
+        precondition?.();
+        return { ok: false, message: 'Turn this destination on to send a test event.' };
+      });
+      vi.spyOn(telemetryControl, 'resetInstallId').mockImplementation(async (precondition) => {
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'clearOfflineQueue').mockImplementation(async (precondition) => {
+        precondition?.();
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'deleteLocalData').mockImplementation(async (precondition) => {
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        return { ok: true, status: rawStatus };
+      });
+      vi.spyOn(telemetryControl, 'resumeExport').mockImplementation(async (preconditions) => {
+        preconditions?.optIn.check();
+        preconditions?.onCommitted?.();
+        return { ok: true, status: { ...rawStatus, exportPaused: false } };
+      });
+      vi.spyOn(telemetryBackfill, 'getBackfillOffer').mockResolvedValue({
+        destinationId: 'azure',
+        until: 1700005000000,
+        oldest: 1700000000000,
+        days: 1,
+        bytes: 1024,
+      });
+      vi.spyOn(telemetryBackfill, 'getBackfillStatus').mockReturnValue({
+        destinationId: 'azure',
+        state: 'done',
+        spans: 5,
+        logs: 1,
+        metricPoints: 0,
+        filtered: 0,
+        runsDone: 1,
+        runsTotal: 1,
+      });
+      vi.spyOn(telemetryBackfill, 'cancelBackfill').mockImplementation(() => {});
+      vi.spyOn(telemetryBackfill, 'dismissBackfill').mockImplementation(() => {});
+
+      const { port } = await startAndPair();
+
+      // Status & preview are served and presence-only/redacted, inside withSettingsSurface.
+      const statusRes = await request(port, 'GET', '/api/v1/app/telemetry/status');
+      expect(statusRes.status).toBe(200);
+      expect(readSurface).toBe('annex_desktop');
+      expect(statusRes.body).not.toContain('pausedFileCopy');
+      expect(statusRes.body).not.toContain('dc.services.visualstudio.com');
+      expect(statusRes.body).not.toContain('collector.internal');
+      expect(statusRes.body).not.toContain('x-api-key');
+      expect(statusRes.body).not.toContain('ikeyLast4');
+      expect(statusRes.body).not.toContain('last4');
+      expect(statusRes.body).not.toContain('FAKE');
+      expect(statusRes.body).not.toContain('192.0.2.1');
+      expect(statusRes.body).not.toContain('4318');
+      const parsedStatus = JSON.parse(statusRes.body).status as Record<string, unknown>;
+      expect(parsedStatus.azure).toEqual({ configured: true });
+      expect(parsedStatus.otlp).toEqual({ configured: true, temporality: 'cumulative' });
+      expect((parsedStatus.destinations as Array<{ health: { message?: string } }>)[0].health.message).toBe('Export failed.');
+
+      const previewRes = await request(port, 'GET', '/api/v1/app/telemetry/preview');
+      expect(previewRes.status).toBe(200);
+      expect(previewRes.body).not.toContain('secret.host');
+      expect(previewRes.body).not.toContain('/Users/secret');
+
+      // Writes work and run inside withSettingsSurface.
+      const filterRes = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
+        destination: 'azure',
+        level: 'detailed',
+        preset: 'user_activity',
+      });
+      expect(filterRes.status).toBe(200);
+      expect(writeSurface).toBe('annex_desktop');
+
+      const testRes = await request(port, 'POST', '/api/v1/app/telemetry/test', { destination: 'azure' });
+      expect(testRes.status).toBe(200);
+      expect(JSON.parse(testRes.body)).toEqual({ ok: false, message: 'Turn this destination on to send a test event.' });
+
+      const offerRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer');
+      expect(offerRes.status).toBe(200);
+      const bStatusRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/status');
+      expect(bStatusRes.status).toBe(200);
+      const cancelRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {});
+      expect(cancelRes.status).toBe(200);
+      const dismissRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {});
+      expect(dismissRes.status).toBe(200);
+
+      // Oversized body -> 413 payload_too_large.
+      const res413 = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
+        destination: 'azure',
+        level: 'standard',
+        preset: 'all',
+        pad: 'x'.repeat(20 * 1024),
+      });
+      expect(res413.status).toBe(413);
+      expect(JSON.parse(res413.body)).toEqual({ error: 'payload_too_large' });
+
+      // All 13 routes refuse unpaired (401) and satellite (403 peer_role_not_allowed).
+      const allRoutes: Array<['GET' | 'POST', string, unknown?]> = [
+        ['GET', '/api/v1/app/telemetry/status'],
+        ['GET', '/api/v1/app/telemetry/preview'],
+        ['POST', '/api/v1/app/telemetry/filter', { destination: 'azure', level: 'standard', preset: 'all' }],
+        ['POST', '/api/v1/app/telemetry/advanced', { sampleRate: 0.5 }],
+        ['POST', '/api/v1/app/telemetry/test', { destination: 'azure' }],
+        ['POST', '/api/v1/app/telemetry/reset-id', {}],
+        ['POST', '/api/v1/app/telemetry/clear-offline', {}],
+        ['POST', '/api/v1/app/telemetry/delete-local-data', {}],
+        ['POST', '/api/v1/app/telemetry/resume', {}],
+        ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer'],
+        ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/status'],
+        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {}],
+        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {}],
+      ];
+      for (const [method, route, body] of allRoutes) {
+        asUnpaired();
+        const res = await request(port, method, route, body);
+        expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of allRoutes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `satellite ${method} ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+      }
+
+      // Mid-await revocation caught by commit precondition -> 403 authorization_revoked.
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.spyOn(telemetryControl, 'setFilter').mockImplementationOnce(async (_d, _l, _p, precondition) => {
+        await Promise.resolve();
+        asUnpaired();
+        precondition?.check();
+        return { ok: true, status: rawStatus };
+      });
+      const preRevoke = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
+        destination: 'azure',
+        level: 'errors',
+        preset: 'all',
+      });
+      expect(preRevoke.status).toBe(403);
+      expect(JSON.parse(preRevoke.body).error).toBe('authorization_revoked');
+
+      // Post-commit revocation -> 409 { committed: true }.
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.spyOn(telemetryControl, 'resetInstallId').mockImplementationOnce(async (precondition) => {
+        precondition?.check();
+        precondition?.atomicCommitted?.('{}');
+        asUnpaired();
+        return { ok: true, status: rawStatus };
+      });
+      const postRevoke = await request(port, 'POST', '/api/v1/app/telemetry/reset-id', {});
+      expect(postRevoke.status).toBe(409);
+      expect(JSON.parse(postRevoke.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+
+      // sendTest: once the pre-send precondition passes, a later revocation returns 409 committed
+      // even when the destination returns failure (and never leaks ETIMEDOUT IP:port).
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.spyOn(telemetryControl, 'sendTest').mockImplementationOnce(async (_d, precondition) => {
+        precondition?.();
+        asUnpaired();
+        return { ok: false, message: 'Export failed: connect ETIMEDOUT 192.0.2.1:4318' };
+      });
+      const postSendTestRevoke = await request(port, 'POST', '/api/v1/app/telemetry/test', { destination: 'azure' });
+      expect(postSendTestRevoke.status).toBe(409);
+      expect(JSON.parse(postSendTestRevoke.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+      expect(postSendTestRevoke.body).not.toContain('192.0.2.1');
+    });
+  });
+
   describe('remote app settings and logging parity routes (#4140, #4674)', () => {
     it('serves logging and read-only app settings routes for paired controllers and refuses unpaired/satellite callers', async () => {
       const themeService = await import('./theme-service');
@@ -15776,6 +16212,135 @@ describe('annex-server', () => {
         const res = await request(port, method, route, body);
         expect(res.status, `satellite ${method} ${route}`).toBe(403);
         expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+      }
+    });
+
+    it('serves #4674 feedback parity routes with mTLS, controlsThisMachine, body size cap, stripped received ids, and 409 on post-commit revocation', async () => {
+      const framebriar = await import('./framebriar');
+      const hostStatus = {
+        started: true,
+        state: 'connected' as const,
+        connected: true,
+        enrolled: true,
+        canCapture: true,
+        notice: null,
+        expiresAt: '2027-01-05T00:00:00.000Z',
+        storage: { available: true as const },
+        outbox: {
+          state: 'idle',
+          pending: 1,
+          blocked: 0,
+          heldForEnrollment: 1,
+          heldBytes: 1024,
+          heldUnreadable: 0,
+          heldUnreadableBytes: 0,
+          releaseToken: 'r'.repeat(64),
+          clearToken: 'c'.repeat(64),
+          bytes: 1024,
+          maxItems: 10,
+          maxBytes: 32 * 1024 * 1024,
+        },
+        received: ['local-only-id'],
+      };
+      const expectedRemoteStatus = { ...hostStatus, received: [] };
+      const fakeFeedbackService = {
+        currentStatus: vi.fn(async () => hostStatus),
+        releaseHeldReports: vi.fn(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { released: 1, remaining: 0, failed: 0, status: hostStatus };
+        }),
+        clearHeldReports: vi.fn(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { cleared: 1, remaining: 0, failed: 0, status: hostStatus };
+        }),
+      };
+      const enabledSpy = vi.spyOn(framebriar, 'isFeedbackEnabled').mockReturnValue(true);
+      const svcSpy = vi.spyOn(framebriar, 'getFeedbackService').mockReturnValue(fakeFeedbackService as never);
+      try {
+        const { port } = await startAndPair();
+
+        // Credential-bearing connect and disconnect routes are excluded (404)
+        expect((await request(port, 'POST', '/api/v1/app/feedback/connect', { invitation: 'A'.repeat(43) })).status).toBe(404);
+        expect((await request(port, 'POST', '/api/v1/app/feedback/disconnect', {})).status).toBe(404);
+
+        // Paired controller succeeds on status, release, and clear; received report ids are never returned
+        const statusRes = await request(port, 'GET', '/api/v1/app/feedback/status');
+        expect(statusRes.status).toBe(200);
+        expect(JSON.parse(statusRes.body)).toEqual(expectedRemoteStatus);
+
+        const releaseRes = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(releaseRes.status).toBe(200);
+        expect(JSON.parse(releaseRes.body)).toMatchObject({ released: 1, status: { received: [] } });
+
+        const clearRes = await request(port, 'POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) });
+        expect(clearRes.status).toBe(200);
+        expect(JSON.parse(clearRes.body)).toMatchObject({ cleared: 1, status: { received: [] } });
+
+        // Strict body key & oversized body caps
+        expect((await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64), extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'x'.repeat(200 * 1024) })).status).toBe(413);
+
+        // Post-commit revocation returns 409 committed (never 403), both inside handler and at post-run recheck
+        fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { released: 1, remaining: 0, failed: 0, status: hostStatus };
+        });
+        const postRevokeRelease = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(postRevokeRelease.status).toBe(409);
+        expect(JSON.parse(postRevokeRelease.body)).toMatchObject({ committed: true });
+
+        // Revoke right after release handler's own auth check so it returns 200 with committed: true and appParityWriteRoute post-run recheck returns 409
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          const revokingStatus = {
+            ...hostStatus,
+            get storage() {
+              vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+              return { available: true as const };
+            },
+          };
+          return { released: 1, remaining: 0, failed: 0, status: revokingStatus };
+        });
+        const postRunRevokeRelease = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(postRunRevokeRelease.status).toBe(409);
+        expect(JSON.parse(postRunRevokeRelease.body)).toEqual({ error: 'authorization_revoked_after_commit', committed: true });
+
+        // Restore pairing and test post-commit revocation on clear
+        vi.mocked(annexPeers.getPeer).mockReset();
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        fakeFeedbackService.clearHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { cleared: 1, remaining: 0, failed: 0, status: hostStatus };
+        });
+        const postRevokeClear = await request(port, 'POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) });
+        expect(postRevokeClear.status).toBe(409);
+        expect(JSON.parse(postRevokeClear.body)).toMatchObject({ committed: true });
+
+        // Unpaired callers refused with 401 on all 3 routes
+        const feedbackRoutes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/app/feedback/status', undefined],
+          ['POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) }],
+          ['POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) }],
+        ];
+        for (const [method, route, body] of feedbackRoutes) {
+          asUnpaired();
+          const res = await request(port, method, route, body);
+          expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite-only peers refused with 403 on BOTH read and write feedback routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of feedbackRoutes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `satellite ${method} ${route}`).toBe(403);
+          expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+        }
+      } finally {
+        enabledSpy.mockRestore();
+        svcSpy.mockRestore();
       }
     });
   });
@@ -16011,6 +16576,164 @@ describe('annex-server', () => {
       } finally {
         dismissSpy.mockRestore(); exclusiveSpy.mockRestore(); retentionSpy.mockRestore(); offerSpy.mockRestore(); reconcileSpy.mockRestore(); descMemSpy.mockRestore();
         grantSpy.mockRestore(); rolesSpy.mockRestore(); regSpy.mockRestore(); rtSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('remote Goobers parity routes (#4685)', () => {
+    it('serves all 7 Goobers parity routes with redaction, strict validation, post-commit 409, and role/auth checks', async () => {
+      const goobersMod = await import('./goobers-service');
+      const secretRoot = path.join(os.tmpdir(), 'secret-parent-dir', 'goobers-data');
+      const candidateRoot = path.join(os.tmpdir(), 'goobers-root');
+      const rawState = {
+        configured: true,
+        instanceRoot: secretRoot,
+        rootIdentity: 'inst-1234',
+        daemon: { state: 'running' as const, address: path.join(secretRoot, 'run.sock'), draining: false },
+        connection: 'connected' as const,
+        stream: 'live' as const,
+        apiCompatible: true,
+        instance: {
+          instanceId: 'inst-1234',
+          instanceRoot: secretRoot,
+          apiVersion: 1,
+          warnings: [{ code: 'warn_1', severity: 'warn', explanation: `check ${path.join(secretRoot, 'cfg.yaml')}` }],
+          storageHealth: { ok: true, path: path.join(secretRoot, 'state.db') },
+        },
+        lastError: {
+          code: 'probe_failed',
+          message: `failed reading ${path.join(secretRoot, 'secret.yaml')}`,
+          stderr: 'token=ghp_1234567890abcdefghij123456',
+          logPathHint: path.join(secretRoot, 'daemon.log'),
+        },
+        lastUpdatedAt: '2026-12-06T00:00:00.000Z',
+      };
+      // Goobers is unsupported on win32 (spec §7.8); pin isSupportedPlatform true
+      // to exercise the supported-platform route behavior on Windows CI as well,
+      // then verify the unsupported-platform envelope explicitly below.
+      const platformSpy = vi.spyOn(goobersMod.goobersService, 'isSupportedPlatform', 'get').mockReturnValue(true);
+      const subSpy = vi.spyOn(goobersMod.goobersService, 'subscribe').mockImplementation(() => () => {});
+      const stateSpy = vi.spyOn(goobersMod.goobersService, 'getState').mockReturnValue(rawState as never);
+      const validateSpy = vi.spyOn(goobersMod, 'validateInstanceRoot').mockResolvedValue({ ok: true, instanceId: 'inst-1234' });
+      const runsSpy = vi.spyOn(goobersMod.goobersService, 'listRuns').mockResolvedValue({
+        runs: [{
+          runId: 'run-1',
+          workflow: 'nightly',
+          gaggle: 'core',
+          phase: 'failed',
+          trigger: 'manual',
+          startedAt: '2026-12-06T00:00:00.000Z',
+          prUrl: 'https://github.com/org/repo/pull/42',
+          terminalReason: `failed at ${path.join(secretRoot, 'run.log')} with ghp_1234567890abcdefghij123456`,
+          operator: {
+            latestError: { message: `err at ${path.join(secretRoot, 'x')}` },
+            potentialBlockers: [`blocked by ${path.join(secretRoot, 'lock')}`],
+          },
+        }],
+      } as never);
+      const connectSpy = vi.spyOn(goobersMod.goobersService, 'connect').mockImplementation(async (beforeConnect) => {
+        beforeConnect?.();
+        return rawState as never;
+      });
+      const disconnectSpy = vi.spyOn(goobersMod.goobersService, 'disconnect').mockImplementation(() => {});
+      const startSpy = vi.spyOn(goobersMod.goobersService, 'daemonStart').mockImplementation(async (beforeSpawn) => {
+        beforeSpawn?.();
+        return { ok: true };
+      });
+      const stopSpy = vi.spyOn(goobersMod.goobersService, 'daemonStop').mockImplementation(async (beforeSpawn) => {
+        beforeSpawn?.();
+        return { ok: true };
+      });
+
+      try {
+        const { port } = await startAndPair();
+        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/goobers/state', undefined],
+          ['POST', '/api/v1/goobers/validate-root', { path: candidateRoot }],
+          ['GET', '/api/v1/goobers/runs?limit=10&phase=failed', undefined],
+          ['POST', '/api/v1/goobers/connect', {}],
+          ['POST', '/api/v1/goobers/disconnect', {}],
+          ['POST', '/api/v1/goobers/daemon/start', {}],
+          ['POST', '/api/v1/goobers/daemon/stop', {}],
+        ];
+
+        for (const [method, route, body] of routes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `paired ${method} ${route}`).toBe(200);
+          expect(res.body).not.toContain('secret-parent-dir');
+          expect(res.body).not.toContain(os.tmpdir());
+          expect(res.body).not.toContain(JSON.stringify(os.tmpdir()).slice(1, -1));
+          expect(res.body).not.toContain('ghp_1234567890abcdefghij123456');
+        }
+        // PR URL in runs response stays intact while paths/secrets are redacted.
+        const runsRes = await request(port, 'GET', '/api/v1/goobers/runs?limit=10');
+        expect(runsRes.status).toBe(200);
+        expect(JSON.parse(runsRes.body).runs[0].prUrl).toBe('https://github.com/org/repo/pull/42');
+
+        // Strict validation and UTF-8 / body caps (including JSON-escaped 4096-byte root path).
+        expect((await request(port, 'POST', '/api/v1/goobers/validate-root', { path: 'relative/path' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/goobers/validate-root', { path: '/' + '"'.repeat(4095) })).status).toBe(200);
+        expect((await request(port, 'POST', '/api/v1/goobers/validate-root', { path: '/' + 'a'.repeat(4096) })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/goobers/validate-root', { path: '/' + 'a'.repeat(33 * 1024) })).status).toBe(413);
+        expect((await request(port, 'GET', '/api/v1/goobers/runs?limit=0')).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/goobers/daemon/start', { author: 'spoof' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/goobers/connect', { extra: true })).status).toBe(400);
+
+        // On unsupported platforms (e.g. win32), all 7 routes return the unsupported-platform envelope with no side effects.
+        platformSpy.mockReturnValue(false);
+        const spyCountsBefore = [
+          subSpy.mock.calls.length,
+          validateSpy.mock.calls.length,
+          runsSpy.mock.calls.length,
+          connectSpy.mock.calls.length,
+          disconnectSpy.mock.calls.length,
+          startSpy.mock.calls.length,
+          stopSpy.mock.calls.length,
+        ];
+        for (const [method, route, body] of routes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `unsupported ${method} ${route}`).toBe(200);
+          expect(JSON.parse(res.body)).toEqual({
+            error: { code: 'unsupported-platform', message: expect.any(String) },
+          });
+        }
+        expect([
+          subSpy.mock.calls.length,
+          validateSpy.mock.calls.length,
+          runsSpy.mock.calls.length,
+          connectSpy.mock.calls.length,
+          disconnectSpy.mock.calls.length,
+          startSpy.mock.calls.length,
+          stopSpy.mock.calls.length,
+        ]).toEqual(spyCountsBefore);
+        platformSpy.mockReturnValue(true);
+
+        // Post-commit revocation returns 409 goobers_write_outcome_unknown with committed: true.
+        startSpy.mockImplementationOnce(async (beforeSpawn) => {
+          beforeSpawn?.();
+          asUnpaired();
+          return { ok: true };
+        });
+        const postCommitRes = await request(port, 'POST', '/api/v1/goobers/daemon/start', {});
+        expect(postCommitRes.status).toBe(409);
+        expect(JSON.parse(postCommitRes.body)).toEqual({ error: 'goobers_write_outcome_unknown', committed: true });
+
+        // Unpaired callers are refused on all 7 routes.
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite-only peers are refused with 403 peer_role_not_allowed on all 7 routes.
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `satellite ${method} ${route}`).toBe(403);
+          expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+        }
+      } finally {
+        platformSpy.mockRestore(); subSpy.mockRestore(); stateSpy.mockRestore(); validateSpy.mockRestore(); runsSpy.mockRestore();
+        connectSpy.mockRestore(); disconnectSpy.mockRestore(); startSpy.mockRestore(); stopSpy.mockRestore();
       }
     });
   });

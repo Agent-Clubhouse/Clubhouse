@@ -412,11 +412,49 @@ describe('annex-client', () => {
       } finally { annexClient.stopClient(); annexControl.resetControlForTests(); }
     }
 
-    it('asks the host for line counts and HEAD, and unwraps the sha', async () => {
-      await host((path) => path.includes('head-sha') ? { sha } : [], async (asked) => {
+    it('asks the host for line counts and HEAD, unwraps the sha, and carries truncated + shape checks for diff-numstat and list-worktrees (#4669)', async () => {
+      let numstatBody: unknown = { entries: [] };
+      let worktreesBody: unknown = { entries: [{ path: '/host/repo', label: 'repo', branch: 'main', isBare: false }] };
+      await host((path) => {
+        if (path.includes('head-sha')) return { sha };
+        if (path.includes('list-worktrees')) return worktreesBody;
+        return numstatBody;
+      }, async (asked) => {
         await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'head-sha' })).resolves.toBe(sha);
-        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat', base: sha, agentId: 'a', expectedWorktreePath: '/wt' })).resolves.toEqual([]);
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat', base: sha, agentId: 'a', expectedWorktreePath: '/wt' }))
+          .resolves.toEqual({ entries: [], truncated: false });
         expect(asked).toEqual(['/api/v1/projects/p/git/head-sha', `/api/v1/projects/p/git/diff-numstat?agentId=a&expectedWorktreePath=%2Fwt&base=${sha}`]);
+
+        // Carries truncated: true from capped host replies.
+        numstatBody = { entries: [{ path: 'a.ts', added: 2, removed: 1, binary: false }], truncated: true };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat', base: sha }))
+          .resolves.toEqual({ entries: [{ path: 'a.ts', added: 2, removed: 1, binary: false }], truncated: true });
+
+        // Backward-compatible with legacy bare-array replies.
+        numstatBody = [{ path: 'b.ts', added: 1, removed: 0, binary: false }];
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat' }))
+          .resolves.toEqual({ entries: [{ path: 'b.ts', added: 1, removed: 0, binary: false }], truncated: false });
+
+        // Worktrees carry truncated and optional agent owner fields.
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .resolves.toEqual({ entries: [{ path: '/host/repo', label: 'repo', branch: 'main', isBare: false }], truncated: false });
+        worktreesBody = { entries: [{ path: '/host/wt', label: 'wt', branch: 'feat', isBare: false, agentId: 'a1', agentRoot: '/host/wt' }], truncated: true };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .resolves.toEqual({ entries: [{ path: '/host/wt', label: 'wt', branch: 'feat', isBare: false, agentId: 'a1', agentRoot: '/host/wt' }], truncated: true });
+
+        // Rejects malformed reply shapes.
+        numstatBody = { entries: [{ path: 'a.ts', added: 'bad', removed: 0, binary: false }] };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat' }))
+          .rejects.toThrow('Invalid git diff-numstat response');
+        numstatBody = { entries: [], truncated: 'yes' };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat' }))
+          .rejects.toThrow('Invalid git diff-numstat response');
+        worktreesBody = { entries: [{ path: '/wt', label: 123, branch: 'main', isBare: false }] };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .rejects.toThrow('Invalid git worktrees response');
+        worktreesBody = { entries: [], truncated: 1 };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .rejects.toThrow('Invalid git worktrees response');
       });
     });
 
@@ -657,6 +695,89 @@ describe('annex-client', () => {
         await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).rejects.toThrow('Invalid Annex network members response');
         renameReply = { renamed: 'yes' };
         await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb:cc', 'Studio Pro')).rejects.toThrow('Invalid Annex rename response');
+      });
+    });
+
+    it('calls #4674 feedback parity routes, preserves truncated on app list reads, and shape-checks replies', async () => {
+      const sampleStatus = {
+        started: true,
+        state: 'connected' as const,
+        connected: true,
+        enrolled: true,
+        canCapture: true,
+        notice: null,
+        expiresAt: '2027-01-05T00:00:00.000Z',
+        storage: { available: true as const },
+        outbox: {
+          state: 'idle',
+          pending: 1,
+          blocked: 0,
+          heldForEnrollment: 1,
+          heldBytes: 1024,
+          heldUnreadable: 0,
+          heldUnreadableBytes: 0,
+          releaseToken: 'r'.repeat(64),
+          clearToken: 'c'.repeat(64),
+          bytes: 1024,
+          maxItems: 10,
+          maxBytes: 32 * 1024 * 1024,
+        },
+        received: [],
+      };
+      let statusReply: unknown = sampleStatus;
+      let releaseReply: unknown = { released: 1, remaining: 0, failed: 0, status: sampleStatus };
+      let clearReply: unknown = { cleared: 1, remaining: 0, failed: 0, status: sampleStatus };
+      let namespacesReply: unknown = { namespaces: ['core:ipc'], truncated: true };
+      let soundPacksReply: unknown = { packs: [], truncated: true };
+      let themeReply: unknown = { settings: { themeId: 'catppuccin-mocha' }, availableThemes: [], revision: 'a'.repeat(64), truncated: true };
+
+      await host((route) => {
+        if (route === '/api/v1/app/feedback/status') return statusReply;
+        if (route === '/api/v1/app/feedback/held/release') return releaseReply;
+        if (route === '/api/v1/app/feedback/held/clear') return clearReply;
+        if (route === '/api/v1/app/logging/namespaces') return namespacesReply;
+        if (route === '/api/v1/app/sound-packs') return soundPacksReply;
+        if (route === '/api/v1/app/theme') return themeReply;
+        return {};
+      }, async (asked) => {
+        await expect(annexClient.requestAppFeedbackStatus(fingerprint)).resolves.toEqual(sampleStatus);
+        await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, 'r'.repeat(64))).resolves.toEqual({ released: 1, remaining: 0, failed: 0, status: sampleStatus });
+        await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'c'.repeat(64))).resolves.toEqual({ cleared: 1, remaining: 0, failed: 0, status: sampleStatus });
+        await expect(annexClient.requestAppLoggingNamespaces(fingerprint)).resolves.toEqual({ namespaces: ['core:ipc'], truncated: true });
+        await expect(annexClient.requestAppSoundPacks(fingerprint)).resolves.toEqual({ packs: [], truncated: true });
+        await expect(annexClient.requestAppTheme(fingerprint)).resolves.toEqual({
+          settings: { themeId: 'catppuccin-mocha' },
+          availableThemes: [],
+          revision: 'a'.repeat(64),
+          truncated: true,
+        });
+        expect(asked).toEqual([
+          '/api/v1/app/feedback/status',
+          '/api/v1/app/feedback/held/release',
+          '/api/v1/app/feedback/held/clear',
+          '/api/v1/app/logging/namespaces',
+          '/api/v1/app/sound-packs',
+          '/api/v1/app/theme',
+        ]);
+
+        // Reject invalid client arguments before dialling
+        await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, '')).rejects.toThrow('Invalid releaseToken');
+        await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'tok\n')).rejects.toThrow('Invalid clearToken');
+        expect(asked).toHaveLength(6);
+
+        // Reject malformed host replies
+        statusReply = { started: 'yes' };
+        await expect(annexClient.requestAppFeedbackStatus(fingerprint)).rejects.toThrow('Invalid feedback status response');
+        releaseReply = { released: 1, remaining: 0, failed: 0, code: 'unknown', status: sampleStatus };
+        await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, 'r'.repeat(64))).rejects.toThrow('Invalid feedback release-held response');
+        clearReply = { cleared: '1', remaining: 0, failed: 0, status: sampleStatus };
+        await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'c'.repeat(64))).rejects.toThrow('Invalid feedback clear-held response');
+        namespacesReply = { namespaces: ['ok'], truncated: 'yes' };
+        await expect(annexClient.requestAppLoggingNamespaces(fingerprint)).rejects.toThrow('Invalid logging namespaces response');
+        soundPacksReply = { packs: 'not-array' };
+        await expect(annexClient.requestAppSoundPacks(fingerprint)).rejects.toThrow('Invalid sound packs response');
+        themeReply = { settings: { themeId: 123 }, availableThemes: [], revision: 'a'.repeat(64) };
+        await expect(annexClient.requestAppTheme(fingerprint)).rejects.toThrow('Invalid theme response');
       });
     });
   });
@@ -6520,6 +6641,77 @@ describe('annex-client', () => {
         answers.push({ status: 200, body: { version: 1, state: 'unavailable', reason: 'changed' }, hold: callback => { finish = callback; } });
         const pending = annexClient.requestManagedLibrary(FP, { kind: 'block' }, doc.scope), rejected = expect(pending).rejects.toThrow();
         await vi.waitFor(() => expect(finish).toBeTypeOf('function')); if (kind === 'window') doc.controller.abort(); else annexClient.disconnect(FP); finish(); await rejected;
+      });
+    });
+
+    describe('remote Goobers parity client (#4685)', () => {
+      const validState = {
+        configured: true,
+        instanceRoot: '[redacted-path]',
+        rootIdentity: 'inst-1',
+        daemon: { state: 'running', draining: false },
+        connection: 'connected',
+        stream: 'live',
+        apiCompatible: true,
+        lastUpdatedAt: '2026-12-06T00:00:00.000Z',
+      };
+
+      it('round-trips all 7 Goobers parity endpoints over pinned HTTPS', async () => {
+        answers.push(
+          { status: 200, body: validState },
+          { status: 200, body: { ok: true, instanceId: 'inst-1' } },
+          { status: 200, body: { runs: [], nextCursor: 'c2' } },
+          { status: 200, body: validState },
+          { status: 200, body: { ok: true } },
+          { status: 200, body: { ok: true } },
+          { status: 200, body: { ok: true, alreadyStopped: true } },
+        );
+
+        expect(await annexClient.requestGoobersState(FP)).toEqual(validState);
+        expect(await annexClient.requestGoobersValidateRoot(FP, '/srv/goobers')).toEqual({ ok: true, instanceId: 'inst-1' });
+        expect(await annexClient.requestGoobersListRuns(FP, { limit: 25, phase: 'running', showNoWork: false })).toEqual({ runs: [], nextCursor: 'c2' });
+        expect(await annexClient.requestGoobersConnect(FP)).toEqual(validState);
+        expect(await annexClient.requestGoobersDisconnect(FP)).toEqual({ ok: true });
+        expect(await annexClient.requestGoobersDaemonStart(FP)).toEqual({ ok: true });
+        expect(await annexClient.requestGoobersDaemonStop(FP)).toEqual({ ok: true, alreadyStopped: true });
+
+        expect(requests.map((r) => [r.method, `${new URL(r.url).pathname}${new URL(r.url).search}`])).toEqual([
+          ['GET', '/api/v1/goobers/state'],
+          ['POST', '/api/v1/goobers/validate-root'],
+          ['GET', '/api/v1/goobers/runs?limit=25&phase=running&showNoWork=false'],
+          ['POST', '/api/v1/goobers/connect'],
+          ['POST', '/api/v1/goobers/disconnect'],
+          ['POST', '/api/v1/goobers/daemon/start'],
+          ['POST', '/api/v1/goobers/daemon/stop'],
+        ]);
+        expect(requests[1].body).toEqual({ path: '/srv/goobers' });
+      });
+
+      it('rejects invalid client inputs before sending any network request', async () => {
+        await expect(annexClient.requestGoobersValidateRoot(FP, 'relative/path')).rejects.toThrow('Invalid Goobers root path');
+        await expect(annexClient.requestGoobersListRuns(FP, { limit: 0 })).rejects.toThrow('Invalid Goobers run list query');
+        await expect(annexClient.requestGoobersListRuns(FP, { extra: 'x' } as never)).rejects.toThrow('Invalid Goobers run list query');
+        expect(requests).toHaveLength(0);
+      });
+
+      it('rejects malformed server response shapes on all 7 Goobers endpoints', async () => {
+        answers.push(
+          { status: 200, body: { bogus: true } },
+          { status: 200, body: { ok: 'yes' } },
+          { status: 200, body: { runs: 'not-array' } },
+          { status: 200, body: { configured: 'yes' } },
+          { status: 200, body: { ok: false } },
+          { status: 200, body: { ok: true, holderKind: 'bogus' } },
+          { status: 200, body: { ok: true, alreadyStopped: 'nope' } },
+        );
+
+        await expect(annexClient.requestGoobersState(FP)).rejects.toThrow('Invalid Goobers state response');
+        await expect(annexClient.requestGoobersValidateRoot(FP, '/srv/goobers')).rejects.toThrow('Invalid Goobers root validation response');
+        await expect(annexClient.requestGoobersListRuns(FP)).rejects.toThrow('Invalid Goobers run list response');
+        await expect(annexClient.requestGoobersConnect(FP)).rejects.toThrow('Invalid Goobers connect response');
+        await expect(annexClient.requestGoobersDisconnect(FP)).rejects.toThrow('Invalid Goobers disconnect response');
+        await expect(annexClient.requestGoobersDaemonStart(FP)).rejects.toThrow('Invalid Goobers daemon start response');
+        await expect(annexClient.requestGoobersDaemonStop(FP)).rejects.toThrow('Invalid Goobers daemon stop response');
       });
     });
 

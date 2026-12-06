@@ -1081,8 +1081,9 @@ export class GoobersService {
 
   /** Idempotent — spec §6.1. Ensures activation and re-runs the full §7.1
    *  connection sequence against the currently configured root. */
-  async connect(): Promise<GoobersConnectionState | GoobersErrorEnvelope> {
+  async connect(beforeConnect?: () => void): Promise<GoobersConnectionState | GoobersErrorEnvelope> {
     if (!this.isSupportedPlatform) return this.unsupportedPlatform();
+    beforeConnect?.();
     this.subscribeInternal(false); // reconcile() below is the authoritative refresh
     this.lastKnownSettings = this.settings.getSettings();
     await this.reconcile(this.lastKnownSettings);
@@ -1151,17 +1152,9 @@ export class GoobersService {
     return parsed;
   }
 
-  /**
-   * `goobers:daemon-start` (§7.5). Gated on `manageDaemon`; requires a
-   * resolved `binaryPath`. Reentrancy/lock-contention handling lives in
-   * `goobers-daemon.ts`; this just wires the service's known root/binary
-   * and folds the observed result back into `state`.
-   */
-  daemonStart(): Promise<{ ok: boolean; error?: string; holderKind?: 'daemon' | 'manual'; outcome?: 'unknown' }> {
-    return daemonFlow('start', 'daemon-start-failed', () => this.daemonStartImpl());
-  }
-
-  private async daemonStartImpl(): Promise<{ ok: boolean; error?: string; holderKind?: 'daemon' | 'manual'; outcome?: 'unknown' }> {
+  private preflightDaemonControl():
+    | { ok: true; settings: GoobersSettings; instanceRoot: string; binaryPath: string }
+    | { ok: false; error: string } {
     if (!this.isSupportedPlatform) return { ok: false, error: 'unsupported-platform' };
     if (isLifecycleBusy()) return { ok: false, error: 'lifecycle-busy' };
 
@@ -1170,11 +1163,32 @@ export class GoobersService {
     if (!settings.instanceRoot) return { ok: false, error: 'not-configured' };
     if (!this.resolvedBinaryPath) return { ok: false, error: 'binary-not-found' };
 
+    return { ok: true, settings, instanceRoot: settings.instanceRoot, binaryPath: this.resolvedBinaryPath };
+  }
+
+  /**
+   * `goobers:daemon-start` (§7.5). Gated on `manageDaemon`; requires a
+   * resolved `binaryPath`. Reentrancy/lock-contention handling lives in
+   * `goobers-daemon.ts`; this just wires the service's known root/binary
+   * and folds the observed result back into `state`.
+   */
+  async daemonStart(beforeSpawn?: () => void): Promise<{ ok: boolean; error?: string; holderKind?: 'daemon' | 'manual'; outcome?: 'unknown' }> {
+    const preflight = this.preflightDaemonControl();
+    if (preflight.ok) beforeSpawn?.();
+    return daemonFlow('start', 'daemon-start-failed', () => this.daemonStartImpl(preflight));
+  }
+
+  private async daemonStartImpl(
+    preflight: { ok: true; settings: GoobersSettings; instanceRoot: string; binaryPath: string } | { ok: false; error: string },
+  ): Promise<{ ok: boolean; error?: string; holderKind?: 'daemon' | 'manual'; outcome?: 'unknown' }> {
+    if (!preflight.ok) return preflight;
+    const { settings, instanceRoot, binaryPath } = preflight;
+
     this.draining = false;
     this.state = { ...this.state, daemon: { ...this.state.daemon, state: 'starting' }, connection: 'connecting' };
     broadcastToAllWindows(IPC.GOOBERS.STATE_CHANGED, this.state);
 
-    const result: StartResult = await startDaemon(settings.instanceRoot, this.resolvedBinaryPath);
+    const result: StartResult = await startDaemon(instanceRoot, binaryPath);
 
     if (result.ok) {
       await this.refreshConnectionOnce(settings);
@@ -1225,20 +1239,19 @@ export class GoobersService {
    * stopped — enters `stopping`/`draining: true` and keeps polling liveness
    * (reusing the normal poll loop) until the API actually stops responding.
    */
-  daemonStop(): Promise<{ ok: boolean; error?: string; alreadyStopped?: boolean }> {
-    return daemonFlow('stop', 'daemon-stop-failed', () => this.daemonStopImpl());
+  async daemonStop(beforeSpawn?: () => void): Promise<{ ok: boolean; error?: string; alreadyStopped?: boolean }> {
+    const preflight = this.preflightDaemonControl();
+    if (preflight.ok) beforeSpawn?.();
+    return daemonFlow('stop', 'daemon-stop-failed', () => this.daemonStopImpl(preflight));
   }
 
-  private async daemonStopImpl(): Promise<{ ok: boolean; error?: string; alreadyStopped?: boolean }> {
-    if (!this.isSupportedPlatform) return { ok: false, error: 'unsupported-platform' };
-    if (isLifecycleBusy()) return { ok: false, error: 'lifecycle-busy' };
+  private async daemonStopImpl(
+    preflight: { ok: true; settings: GoobersSettings; instanceRoot: string; binaryPath: string } | { ok: false; error: string },
+  ): Promise<{ ok: boolean; error?: string; alreadyStopped?: boolean }> {
+    if (!preflight.ok) return preflight;
+    const { settings, instanceRoot, binaryPath } = preflight;
 
-    const settings = this.lastKnownSettings ?? this.settings.getSettings();
-    if (!settings.manageDaemon) return { ok: false, error: 'daemon-control-disabled' };
-    if (!settings.instanceRoot) return { ok: false, error: 'not-configured' };
-    if (!this.resolvedBinaryPath) return { ok: false, error: 'binary-not-found' };
-
-    const result: StopResult = await stopDaemon(settings.instanceRoot, this.resolvedBinaryPath);
+    const result: StopResult = await stopDaemon(instanceRoot, binaryPath);
 
     if (result.alreadyStopped) {
       await this.refreshConnectionOnce(settings);

@@ -11,6 +11,11 @@ import { createDefaultAnnexAgentReadsParityHost, type AgentReadsParityReply } fr
 import { createDefaultAnnexProjectParityHost, PROJECT_PARITY_WRITE_MAX_BYTES } from './annex-project-parity';
 import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
 import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
+import {
+  createDefaultAnnexTelemetryParityHost,
+  TELEMETRY_PARITY_WRITE_MAX_BYTES,
+  type TelemetryParityReply,
+} from './annex-telemetry-parity';
 import { createDefaultAnnexDispatcherParityHost, type DispatcherParityReply } from './annex-dispatcher-parity';
 import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
 import { createDefaultAnnexConnectionsParityHost, type ConnectionsParityReply } from './annex-connections-parity';
@@ -197,6 +202,7 @@ import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
 import { cachedRepoKeys } from './project-repo-keys';
 import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage, phoneMemberRecord } from '../../shared/annex-network-protocol';
 import { parseAgentAddress, routeOf } from '../../shared/agent-address';
+import { createDiagRedactor } from '../telemetry/diag-redaction';
 import * as annexEventBus from './annex-event-bus';
 import * as annexSettings from './annex-settings';
 import { annexNetworkProfile } from './annex-network-profile';
@@ -350,6 +356,8 @@ import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import type { ManagedReadsReply } from './annex-managed-reads';
 import type { GroupParityReply } from './annex-group-parity';
 import { GROUP_PARITY_INJECT_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
+import type { GoobersParityReply } from './annex-goobers-parity';
+import { GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES, GOOBERS_PARITY_VALIDATE_BODY_MAX_BYTES } from '../../shared/remote-goobers-parity';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -4402,6 +4410,8 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
 async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string }, body?: GitTargetSelection, refuse?: (status: number, body: unknown) => void): Promise<string | null> {
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   const selection = body ?? { agentId: qs.get('agentId') ?? undefined, expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined };
+  const send = refuse ?? ((status: number, replyBody: unknown) => sendJson(ctx.res, status, replyBody));
+  const pairing = ctx.principal ? humanPairings.capture(ctx.principal.fingerprint) : null;
   try {
     const cwd = await resolveGitTarget(project.path, selection, async () => {
       const durable = await agentConfig.listDurable(project.path);
@@ -4410,12 +4420,31 @@ async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string },
     }, () => gitService.listWorktrees(project.path));
     const authorization = ctx.reauthorize();
     if (isRefusal(authorization)) {
-      (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(authorization.status, { error: authorization.error });
+      send(authorization.status, { error: authorization.error });
+      return null;
+    }
+    if (pairing && !pairing.current()) {
+      send(403, { error: 'authorization_revoked' });
       return null;
     }
     return cwd;
   } catch (err) {
-    (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(err instanceof GitTargetError ? err.status : 500, { error: err instanceof Error ? err.message : 'git_target_failed' });
+    const authorization = ctx.reauthorize();
+    if (isRefusal(authorization)) {
+      send(authorization.status, { error: authorization.error });
+      return null;
+    }
+    if (pairing && !pairing.current()) {
+      send(403, { error: 'authorization_revoked' });
+      return null;
+    }
+    if (err instanceof GitTargetError) {
+      send(err.status, { error: err.message });
+      return null;
+    }
+    appLog('core:annex', 'warn', 'Remote git target resolution failed', { meta: { fallback: 'git_target_failed', ...boundedErrorMeta(err) } });
+    const failure = formatGitFailure(err, 'git_target_failed');
+    send(failure.status, failure.body);
     return null;
   }
 }
@@ -4478,9 +4507,72 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   }
 }
 
+const MAX_GIT_ERROR_REPLY_CHARS = 256;
+
+function redactGitErrorMessage(raw: string): string {
+  const redactor = createDiagRedactor({ homeDir: os.homedir() });
+  let out = redactor.text(raw)
+    // Quoted or backtick-wrapped absolute / home-anchored paths (may contain spaces).
+    .replace(/'(?:<home>|\/|[A-Za-z]:[\\/]|\\\\)[^'\r\n]*'/gi, "'<path>'")
+    .replace(/"(?:<home>|\/|[A-Za-z]:[\\/]|\\\\)[^"\r\n]*"/gi, '"<path>"')
+    .replace(/`(?:<home>|\/|[A-Za-z]:[\\/]|\\\\)[^`\r\n]*`/gi, '`<path>`')
+    // Unquoted paths: once matched, redact through to the next double-quote/backtick or end of line
+    // (apostrophes stay part of the path so /Users/o'brien/repo never leaks its tail).
+    .replace(/<home>[^"`\r\n]*/gi, '<path>')
+    .replace(/\bfile:\/\/[^"`\r\n]*/gi, '<path>')
+    .replace(/[A-Za-z]:\\[^"`\r\n]*/g, '<path>')
+    .replace(/(?<![\w.])[A-Za-z]:\/[^"`\r\n]*/g, '<path>')
+    .replace(/\\\\[^"`\r\n]*/g, '<path>')
+    .replace(/(?<!:\/)\/(?:Users|home|Volumes|private|var|tmp|etc|opt|mnt|srv|root|data|media|Library|Applications|System|usr)\/[^"`\r\n]*/g, '<path>')
+    .replace(/(?<![\w.:/])\/{1,2}[^"`\r\n]+/g, '<path>')
+    // Sweep any tail left after a single-quoted path containing an interior apostrophe (e.g. '/Users/o'brien/x').
+    .replace(/'<path>'[^\s"`]*/g, "'<path>'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (out.length > MAX_GIT_ERROR_REPLY_CHARS) {
+    out = `${out.slice(0, MAX_GIT_ERROR_REPLY_CHARS)}…`;
+  }
+  return out;
+}
+
+function formatGitFailure(err: unknown, fallback: string): gitRead.GitReadReply {
+  const code = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+  const killed = err && typeof err === 'object' && 'killed' in err ? (err as { killed?: unknown }).killed === true : false;
+  const msg = err instanceof Error ? err.message : '';
+
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /stdout maxBuffer/i.test(msg)) {
+    return { status: 413, body: { error: 'git_output_too_large' } };
+  }
+  if (code === 'ETIMEDOUT' || killed) {
+    return { status: 504, body: { error: 'git_timeout' } };
+  }
+  if (code === 'EACCES' || code === 'EPERM') {
+    return { status: 403, body: { error: 'git_permission_denied' } };
+  }
+  if (/not a git repository/i.test(msg)) {
+    return { status: 409, body: { error: 'not_git_repo' } };
+  }
+  if (/index\.lock|Unable to create .*\.lock/i.test(msg)) {
+    return { status: 409, body: { error: 'git_repo_locked' } };
+  }
+  if (/unknown revision|bad revision|bad object|not a valid object name/i.test(msg)) {
+    return { status: 404, body: { error: 'commit_not_found' } };
+  }
+  if (/ambiguous argument/i.test(msg)) {
+    return { status: 400, body: { error: 'invalid_ref' } };
+  }
+  if (code === 'ENOENT') {
+    return { status: 500, body: { error: 'git_not_available' } };
+  }
+
+  const redacted = msg ? redactGitErrorMessage(msg) : '';
+  return { status: 500, body: { error: redacted || fallback } };
+}
+
 /** A failure is answered under the same check as a result: Git's message is no more public than its output. */
 function sendGitFailure(ctx: AnnexRouteContext, err: unknown, fallback: string): void {
-  sendGitRead(ctx, { status: 500, body: { error: err instanceof Error ? err.message : fallback } });
+  appLog('core:annex', 'warn', 'Remote git read failed', { meta: { fallback, ...boundedErrorMeta(err) } });
+  sendGitRead(ctx, formatGitFailure(err, fallback));
 }
 
 /** A read that took more git after the target check answers only a peer that is still allowed. */
@@ -5755,13 +5847,18 @@ function appParityReadRoute(
     if (ctx.requireMtls()) return;
     const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
     const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
     const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
       if (!authorized()) throw new Error('app_parity_authorization_revoked');
     });
     ctx.assertRecoveryCurrent = current;
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     try {
       const reply = await run(ctx, match, authorized);
       if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
@@ -6566,6 +6663,18 @@ const handleAppUpdateStatusGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => getAnnexAppParity().readUpdateStatus(authorized),
   'update_status_read_failed',
 );
+const handleAppFeedbackStatusGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readFeedbackStatus(authorized),
+  'feedback_status_read_failed',
+);
+const handleAppFeedbackHeldReleaseRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().releaseHeldFeedback(body, authorized),
+  'feedback_release_held_failed',
+);
+const handleAppFeedbackHeldClearRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().clearHeldFeedback(body, authorized),
+  'feedback_clear_held_failed',
+);
 
 let annexSettingsParityHost: ReturnType<typeof createDefaultAnnexSettingsParityHost> | null = null;
 function getAnnexSettingsParity() {
@@ -6583,6 +6692,178 @@ const handleAnnexNetworkMembersGetRoute = appParityReadRoute(
 const handleAnnexDeviceRenameRoute = appParityWriteRoute(
   (_ctx, _match, body, authorized) => getAnnexSettingsParity().renameDevice(body, authorized),
   'annex_device_rename_failed',
+);
+
+let annexTelemetryParityHost: ReturnType<typeof createDefaultAnnexTelemetryParityHost> | null = null;
+function getAnnexTelemetryParity() {
+  return (annexTelemetryParityHost ??= createDefaultAnnexTelemetryParityHost(() => broadcastSnapshotRefresh()));
+}
+
+function telemetryParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<TelemetryParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('telemetry_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, authorized),
+      );
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw telemetry settings, paths or secrets.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex telemetry parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function telemetryParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<TelemetryParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('telemetry_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown = {};
+    try {
+      const raw = (await readCappedBody(ctx.req, TELEMETRY_PARITY_WRITE_MAX_BYTES)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (err) {
+      // telemetry-exempt: never log raw telemetry write payload.
+      if (isBodyTooLarge(err)) {
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
+        return;
+      }
+      sendJson(ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      committed = reply.committed === true;
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw telemetry settings, paths or secrets.
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      appLog('core:annex', 'warn', 'Annex telemetry parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleAppTelemetryStatusGetRoute = telemetryParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexTelemetryParity().readStatus(authorized),
+  'telemetry_status_read_failed',
+);
+const handleAppTelemetryPreviewGetRoute = telemetryParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexTelemetryParity().readPreview(authorized),
+  'telemetry_preview_read_failed',
+);
+const handleAppTelemetrySetFilterRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().setFilter(body, authorized),
+  'telemetry_set_filter_failed',
+);
+const handleAppTelemetrySetAdvancedRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().setAdvanced(body, authorized),
+  'telemetry_set_advanced_failed',
+);
+const handleAppTelemetrySendTestRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().sendTest(body, authorized),
+  'telemetry_send_test_failed',
+);
+const handleAppTelemetryResetIdRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().resetInstallId(body, authorized),
+  'telemetry_reset_id_failed',
+);
+const handleAppTelemetryClearOfflineRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().clearOfflineQueue(body, authorized),
+  'telemetry_clear_offline_failed',
+);
+const handleAppTelemetryDeleteLocalDataRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().deleteLocalData(body, authorized),
+  'telemetry_delete_local_data_failed',
+);
+const handleAppTelemetryResumeRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().resumeExport(body, authorized),
+  'telemetry_resume_failed',
+);
+const handleAppTelemetryBackfillOfferRoute = telemetryParityReadRoute(
+  (_ctx, match, authorized) => getAnnexTelemetryParity().readBackfillOffer(match[1], authorized),
+  'telemetry_backfill_offer_failed',
+);
+const handleAppTelemetryBackfillStatusRoute = telemetryParityReadRoute(
+  (_ctx, match, authorized) => getAnnexTelemetryParity().readBackfillStatus(match[1], authorized),
+  'telemetry_backfill_status_failed',
+);
+const handleAppTelemetryBackfillCancelRoute = telemetryParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexTelemetryParity().cancelBackfill(match[1], body, authorized),
+  'telemetry_backfill_cancel_failed',
+);
+const handleAppTelemetryBackfillDismissRoute = telemetryParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexTelemetryParity().dismissBackfill(match[1], body, authorized),
+  'telemetry_backfill_dismiss_failed',
 );
 
 const MANAGED_READ_BODY_MAX_BYTES = 128 * 1024;
@@ -6782,6 +7063,118 @@ const handleGroupParityCoverageRoute = groupParityReadRoute(
 const handleGroupParityRosterRoute = groupParityReadRoute(
   async (_ctx, match, authorized) => (await getAnnexGroupParity()).getRoster(match[1], authorized),
   'group_roster_read_failed',
+);
+
+let annexGoobersParityHost: ReturnType<typeof import('./annex-goobers-parity').createDefaultAnnexGoobersParityHost> | null = null;
+async function getAnnexGoobersParity() {
+  if (!annexGoobersParityHost) {
+    const mod = await import('./annex-goobers-parity');
+    annexGoobersParityHost = mod.createDefaultAnnexGoobersParityHost();
+  }
+  return annexGoobersParityHost;
+}
+
+function goobersParityRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<GoobersParityReply>,
+  errorCode: string,
+  options: { withBody?: boolean; maxBodyBytes?: number } = {},
+) {
+  const withBody = options.withBody ?? false;
+  const maxBodyBytes = options.maxBodyBytes ?? GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES;
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('goobers_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    if (withBody) {
+      try {
+        const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
+        if (raw.length > 0) body = JSON.parse(raw);
+      } catch (err) {
+        // telemetry-exempt: never log raw Goobers paths or control payloads.
+        if (err instanceof MobileUploadError && err.statusCode === 413) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        sendJson(ctx.res, 400, { error: 'invalid_body' });
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    }
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
+        committed = true;
+      }
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'goobers_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or Goobers state/stderr.
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'goobers_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      appLog('core:annex', 'warn', 'Annex Goobers parity route failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleGoobersStateRoute = goobersParityRoute(
+  async (_ctx, _match, _body, authorized) => (await getAnnexGoobersParity()).getState(authorized),
+  'goobers_state_failed',
+);
+const handleGoobersValidateRootRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).validateRoot(body, authorized),
+  'goobers_validate_root_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_VALIDATE_BODY_MAX_BYTES },
+);
+const handleGoobersListRunsRoute = goobersParityRoute(
+  async (ctx, _match, _body, authorized) => (await getAnnexGoobersParity()).listRuns(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'goobers_list_runs_failed',
+);
+const handleGoobersConnectRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).connect(body, authorized),
+  'goobers_connect_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
+);
+const handleGoobersDisconnectRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).disconnect(body, authorized),
+  'goobers_disconnect_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
+);
+const handleGoobersDaemonStartRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).daemonStart(body, authorized),
+  'goobers_daemon_start_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
+);
+const handleGoobersDaemonStopRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).daemonStop(body, authorized),
+  'goobers_daemon_stop_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
 );
 
 function groupParityWriteRoute(
@@ -9973,6 +10366,22 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/sound-packs$/, handler: handleAppSoundPacksGetRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/feedback\/status$/, handler: handleAppFeedbackStatusGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/release$/, handler: handleAppFeedbackHeldReleaseRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/clear$/, handler: handleAppFeedbackHeldClearRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/status$/, handler: handleAppTelemetryStatusGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/preview$/, handler: handleAppTelemetryPreviewGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/filter$/, handler: handleAppTelemetrySetFilterRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/advanced$/, handler: handleAppTelemetrySetAdvancedRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/test$/, handler: handleAppTelemetrySendTestRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/reset-id$/, handler: handleAppTelemetryResetIdRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/clear-offline$/, handler: handleAppTelemetryClearOfflineRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/delete-local-data$/, handler: handleAppTelemetryDeleteLocalDataRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/resume$/, handler: handleAppTelemetryResumeRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/offer$/, handler: handleAppTelemetryBackfillOfferRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/status$/, handler: handleAppTelemetryBackfillStatusRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/cancel$/, handler: handleAppTelemetryBackfillCancelRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/dismiss$/, handler: handleAppTelemetryBackfillDismissRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts(?:\?[^#]*)?$/, handler: handleManagedPartsListRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/consumers$/, handler: handleManagedPartConsumersRoute },
@@ -10000,6 +10409,13 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/retention$/, handler: handleGroupParityRetentionSaveRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/auto-join-offer$/, handler: handleGroupParityAutoJoinOfferRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/own-grants$/, handler: Object.assign(handleGroupProjectOwnGrantRoute, { privateRead: true as const }) },
+  { method: 'GET', pattern: /^\/api\/v1\/goobers\/state$/, handler: handleGoobersStateRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/validate-root$/, handler: handleGoobersValidateRootRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/goobers\/runs(?:\?[^#]*)?$/, handler: handleGoobersListRunsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/connect$/, handler: handleGoobersConnectRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/disconnect$/, handler: handleGoobersDisconnectRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/daemon\/start$/, handler: handleGoobersDaemonStartRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/daemon\/stop$/, handler: handleGoobersDaemonStopRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },
@@ -10481,7 +10897,12 @@ function socketStillPaired(ws: WebSocket): boolean {
 }
 
 function handleWsMessage(ws: WebSocket, data: string): void {
-  if (!socketStillPaired(ws)) return;
+  if (!socketStillPaired(ws)) {
+    if (wsAuthTypes.get(ws) === 'mtls' && ws.readyState === WebSocket.OPEN) {
+      ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+    }
+    return;
+  }
   // `tc`: optional W3C traceparent from a controller with telemetry on (spec §7).
   let msg: { type?: string; payload?: Record<string, unknown>; since?: number; epoch?: unknown; tc?: unknown };
   try {
@@ -10606,6 +11027,12 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       }
       if (isOtherControllersShell(ws, agentId)) {
         sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
+        break;
+      }
+      // Defense-in-depth recheck (handleWsMessage is synchronous after its entry socketStillPaired check):
+      // confirm live mTLS + controlsThisMachine authorization immediately before each write, with no await in between (#4669).
+      if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
+        if (ws.readyState === WebSocket.OPEN) ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
         break;
       }
       if (binary) ptyManager.writeBinary(agentId, inputData);

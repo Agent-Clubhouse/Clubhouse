@@ -61,10 +61,48 @@ const hasInvalidPrefixSegment = (prefix: string): boolean =>
   || prefix.endsWith('/')
   || prefix.split('/').some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git');
 
-/** The largest working copy a diff carries; a bigger reply wouldn't cross the connection. */
+/**
+ * The largest working copy a diff carries; a bigger reply wouldn't cross the connection.
+ * Kept as a closed 413 `file_too_large` refusal rather than truncating mid-file: side-by-side
+ * diffs over a partial file would fabricate deletions/additions at the cut boundary and break
+ * session-config filtering (#4669).
+ */
 const MAX_WORKING_BYTES = 32 * 1024 * 1024;
 /** Untracked branch patch size cap, matching git-service.ts. */
 const BRANCH_PATCH_MAX_BYTES = 1024 * 1024;
+/** Explicit item and UTF-8 JSON byte caps for remote diff-numstat replies (#4669). */
+export const MAX_REMOTE_NUMSTAT_ENTRIES = 2_000;
+export const MAX_REMOTE_NUMSTAT_BYTES = 512 * 1024;
+/** Explicit item and UTF-8 JSON byte caps for remote list-worktrees replies (#4669). */
+export const MAX_REMOTE_WORKTREES = 256;
+export const MAX_REMOTE_WORKTREES_BYTES = 256 * 1024;
+
+// Reserve bytes for the enclosing `{"entries":[],"truncated":true}` JSON wrapper.
+const CAPPED_LIST_ENVELOPE_BYTES = Buffer.byteLength('{"entries":[],"truncated":true}', 'utf-8');
+
+function capJsonList<T>(
+  items: readonly T[],
+  maxItems: number,
+  maxBytes: number,
+): { entries: T[]; truncated: boolean } {
+  const entries: T[] = [];
+  let bytes = CAPPED_LIST_ENVELOPE_BYTES;
+  let truncated = false;
+  for (let i = 0; i < items.length; i++) {
+    if (entries.length >= maxItems) {
+      truncated = true;
+      break;
+    }
+    const itemBytes = Buffer.byteLength(JSON.stringify(items[i]), 'utf-8') + (entries.length > 0 ? 1 : 0);
+    if (bytes + itemBytes > maxBytes) {
+      truncated = true;
+      break;
+    }
+    entries.push(items[i]);
+    bytes += itemBytes;
+  }
+  return { entries, truncated };
+}
 
 // ── Normalization (kept separate from authorization) ───────────────────────
 
@@ -658,23 +696,24 @@ export async function readNumstat(
   if (!('topReal' in scope)) {
     if (isNotGitReply(scope)) {
       if (base !== null && !/^[0-9a-f]{4,64}$/i.test(base)) return refuse(400, 'invalid_commit');
-      return { status: 200, body: [] };
+      return { status: 200, body: { entries: [] } };
     }
     return scope;
   }
   const prefix = scope.prefix || undefined;
   try {
+    let rows: Awaited<ReturnType<typeof gitService.getDiffNumstat>>;
     if (base === null) {
-      return {
-        status: 200,
-        body: prefix ? await gitService.getDiffNumstat(scope.topReal, undefined, prefix) : await gitService.getDiffNumstat(scope.topReal),
-      };
+      rows = prefix ? await gitService.getDiffNumstat(scope.topReal, undefined, prefix) : await gitService.getDiffNumstat(scope.topReal);
+    } else {
+      const commit = await requireCommit(scope.topReal, base);
+      if (!('sha' in commit)) return commit;
+      rows = prefix ? await gitService.getDiffNumstat(scope.topReal, commit.sha, prefix) : await gitService.getDiffNumstat(scope.topReal, commit.sha);
     }
-    const commit = await requireCommit(scope.topReal, base);
-    if (!('sha' in commit)) return commit;
+    const capped = capJsonList(rows, MAX_REMOTE_NUMSTAT_ENTRIES, MAX_REMOTE_NUMSTAT_BYTES);
     return {
       status: 200,
-      body: prefix ? await gitService.getDiffNumstat(scope.topReal, commit.sha, prefix) : await gitService.getDiffNumstat(scope.topReal, commit.sha),
+      body: capped.truncated ? { entries: capped.entries, truncated: true } : { entries: capped.entries },
     };
   } catch (err) {
     if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason, err.relPath);
@@ -803,8 +842,17 @@ export async function readWorktrees(cwd: string, agents: ReadonlyArray<{ id: str
     const folder = agent.worktreePath && await real(agent.worktreePath);
     if (folder && !owners.has(folder)) owners.set(folder, { agentId: agent.id, agentRoot: agent.worktreePath! });
   }
-  const entries: RemoteWorktreeEntry[] = await gitService.listWorktrees(cwd);
-  return { status: 200, body: await Promise.all(entries.map(async (entry) => ({ ...entry, ...owners.get(await real(entry.path) ?? '') }))) };
+  const rawEntries: RemoteWorktreeEntry[] = await gitService.listWorktrees(cwd);
+  const itemTruncated = rawEntries.length > MAX_REMOTE_WORKTREES;
+  const enriched = await Promise.all(
+    rawEntries.slice(0, MAX_REMOTE_WORKTREES).map(async (entry) => ({ ...entry, ...owners.get(await real(entry.path) ?? '') })),
+  );
+  const capped = capJsonList(enriched, MAX_REMOTE_WORKTREES, MAX_REMOTE_WORKTREES_BYTES);
+  const truncated = itemTruncated || capped.truncated;
+  return {
+    status: 200,
+    body: truncated ? { entries: capped.entries, truncated: true } : { entries: capped.entries },
+  };
 }
 
 /** The folder's GitHub repository as "owner/repo" only: the remote's address, and anything in it, stays here. */

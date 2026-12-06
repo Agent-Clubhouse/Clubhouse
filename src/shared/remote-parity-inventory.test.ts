@@ -274,6 +274,29 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
   expect(remainingAppOrLog).toEqual([]);
 });
 
+it('backs the non-credential #4674 feedback parity channels and keeps credential-bearing connect/disconnect legacy-unclassified', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.FEEDBACK.GET_STATUS, 'GET', '/api/v1/app/feedback/status', 'GET /api/v1/app/feedback/status'],
+    [IPC.FEEDBACK.RELEASE_HELD, 'POST', '/api/v1/app/feedback/held/release', 'POST /api/v1/app/feedback/held/release'],
+    [IPC.FEEDBACK.CLEAR_HELD, 'POST', '/api/v1/app/feedback/held/clear', 'POST /api/v1/app/feedback/held/clear'],
+    [IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, 'GET', '/api/v1/app/feedback/status', 'GET /api/v1/app/feedback/status'],
+    [IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, 'POST', '/api/v1/app/feedback/held/release', 'POST /api/v1/app/feedback/held/release'],
+    [IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK, 'POST', '/api/v1/app/feedback/held/clear', 'POST /api/v1/app/feedback/held/clear'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  expect(REMOTE_PARITY_INVENTORY[IPC.FEEDBACK.CONNECT]).toEqual({
+    kind: 'legacy-unclassified',
+    reason: 'credential-bearing; pending maintainer decision',
+  });
+  expect(REMOTE_PARITY_INVENTORY[IPC.FEEDBACK.DISCONNECT]).toEqual({
+    kind: 'legacy-unclassified',
+    reason: 'credential-bearing; pending maintainer decision',
+  });
+});
+
 it('backs all 6 #4667 legacy-defaults channels with registered routes and telemetry templates and leaves zero unclassified legacy-defaults:* channels', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
     [IPC.LEGACY_DEFAULTS.DESCRIBE, 'GET', '/api/v1/projects/project/legacy-defaults', 'GET /api/v1/projects/:id/legacy-defaults'],
@@ -467,6 +490,26 @@ it('backs #4668 chat local image import and handshake retry with registered rout
     .filter(([, row]) => row.kind === 'legacy-unclassified' && row.reason.includes('#4668'))
     .map(([id]) => id);
   expect(remaining4668).toEqual([IPC.CHAT.STAGE_ATTACHMENT]);
+});
+
+it('backs all 7 #4685 Goobers parity channels with registered routes and telemetry templates and leaves zero unclassified goobers:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.GOOBERS.GET_STATE, 'GET', '/api/v1/goobers/state', 'GET /api/v1/goobers/state'],
+    [IPC.GOOBERS.VALIDATE_ROOT, 'POST', '/api/v1/goobers/validate-root', 'POST /api/v1/goobers/validate-root'],
+    [IPC.GOOBERS.LIST_RUNS, 'GET', '/api/v1/goobers/runs', 'GET /api/v1/goobers/runs'],
+    [IPC.GOOBERS.CONNECT, 'POST', '/api/v1/goobers/connect', 'POST /api/v1/goobers/connect'],
+    [IPC.GOOBERS.DISCONNECT, 'POST', '/api/v1/goobers/disconnect', 'POST /api/v1/goobers/disconnect'],
+    [IPC.GOOBERS.DAEMON_START, 'POST', '/api/v1/goobers/daemon/start', 'POST /api/v1/goobers/daemon/start'],
+    [IPC.GOOBERS.DAEMON_STOP, 'POST', '/api/v1/goobers/daemon/stop', 'POST /api/v1/goobers/daemon/stop'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingGoobers = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('goobers:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingGoobers).toEqual([]);
 });
 
 it('backs #4013 cli-config-scopes read, marks process:exec host-only, and leaves only agent:get-summary-instruction unclassified under agent:/process:', () => {

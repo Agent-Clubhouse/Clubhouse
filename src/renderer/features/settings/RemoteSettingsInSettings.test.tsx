@@ -1092,5 +1092,55 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm delete' }));
     await waitFor(() => expect(window.clubhouse.annexClient.appDeleteSoundPack).toHaveBeenCalledWith('fp-mini', 'retro'));
     notifView.unmount();
+
+    // Remote Feedback view: status, host-only connect/disconnect guidance, and held-report release
+    const connectedStatus = {
+      started: true,
+      state: 'connected' as const,
+      connected: true,
+      enrolled: true,
+      canCapture: true,
+      notice: null,
+      expiresAt: null,
+      storage: { available: true as const },
+      outbox: {
+        state: 'idle',
+        pending: 1,
+        blocked: 0,
+        heldForEnrollment: 1,
+        heldBytes: 2048,
+        heldUnreadable: 0,
+        heldUnreadableBytes: 0,
+        releaseToken: 'r'.repeat(64),
+        clearToken: 'c'.repeat(64),
+        bytes: 2048,
+        maxItems: 10,
+        maxBytes: 32 * 1024 * 1024,
+      },
+      received: [],
+    };
+    window.clubhouse.annexClient.appGetFeedbackStatus = vi.fn(async () => connectedStatus);
+    window.clubhouse.annexClient.appReleaseHeldFeedback = vi.fn(async () => ({
+      released: 1,
+      remaining: 0,
+      failed: 0,
+      status: { ...connectedStatus, outbox: { ...connectedStatus.outbox, pending: 1, heldForEnrollment: 0, heldBytes: 0, releaseToken: null, clearToken: null } },
+    }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'feedback' });
+    const fbView = render(<MainContentView />);
+    expect(await screen.findByTestId('remote-feedback-connected')).toBeInTheDocument();
+    expect(screen.getByText(/Connect or disconnect on the host computer/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Invitation')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Disconnect' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const confirmDialog = await screen.findByTestId('feedback-held-confirm');
+    expect(confirmDialog).toBeInTheDocument();
+    const sendButtons = screen.getAllByRole('button', { name: 'Send' });
+    fireEvent.click(sendButtons[sendButtons.length - 1]);
+    await waitFor(() => expect(window.clubhouse.annexClient.appReleaseHeldFeedback).toHaveBeenCalledWith('fp-mini', 'r'.repeat(64)));
+    fbView.unmount();
   });
 });

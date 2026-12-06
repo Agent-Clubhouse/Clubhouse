@@ -2195,3 +2195,68 @@ describe('GoobersService — live stream state (M32, #1888)', () => {
     }
   });
 });
+
+describe('GoobersService — pre-effect authorization hooks (#4685)', () => {
+  it('aborts connect before subscribing when beforeConnect throws', async () => {
+    fs.writeFileSync(path.join(tmpRoot, 'instance.yaml'), 'kind: Instance\n');
+    fs.writeFileSync(path.join(tmpRoot, '.instance-id'), 'eaf74575d8de50fa5471027ba7fd15cb\n');
+    const settings = makeFakeSettings(defaultSettings({ instanceRoot: tmpRoot }));
+    const service = new GoobersService(settings);
+    const probesBefore = vi.mocked(probeLiveness).mock.calls.length;
+
+    await expect(service.connect(() => { throw new Error('revoked'); })).rejects.toThrow('revoked');
+    expect(service.isPollingForTests).toBe(false);
+    expect(vi.mocked(probeLiveness).mock.calls.length).toBe(probesBefore);
+  });
+
+  it('aborts daemonStart before startDaemon when beforeSpawn throws and skips beforeSpawn when manageDaemon is off', async () => {
+    fs.writeFileSync(path.join(tmpRoot, 'instance.yaml'), 'kind: Instance\n');
+    fs.writeFileSync(path.join(tmpRoot, '.instance-id'), 'eaf74575d8de50fa5471027ba7fd15cb\n');
+    const binaryPath = path.join(tmpRoot, 'goobers-bin');
+    mockExecutableBinaryStat(binaryPath);
+
+    const disabledSettings = makeFakeSettings(defaultSettings({ instanceRoot: tmpRoot, binaryPath, manageDaemon: false }));
+    const disabledService = new GoobersService(disabledSettings);
+    const skippedHook = vi.fn();
+    expect(await disabledService.daemonStart(skippedHook)).toEqual({ ok: false, error: 'daemon-control-disabled' });
+    expect(skippedHook).not.toHaveBeenCalled();
+
+    const enabledSettings = makeFakeSettings(defaultSettings({ instanceRoot: tmpRoot, binaryPath, manageDaemon: true }));
+    const enabledService = new GoobersService(enabledSettings);
+    enabledService.subscribe();
+    await flush();
+    const startsBefore = vi.mocked(startDaemon).mock.calls.length;
+    const { tel } = await import('../telemetry/facade');
+    const flowSpy = vi.spyOn(tel, 'flow');
+    try {
+      await expect(enabledService.daemonStart(() => { throw new Error('revoked'); })).rejects.toThrow('revoked');
+      expect(vi.mocked(startDaemon).mock.calls.length).toBe(startsBefore);
+      expect(enabledService.getState().daemon.state).not.toBe('starting');
+      expect(flowSpy).not.toHaveBeenCalled();
+    } finally {
+      flowSpy.mockRestore();
+    }
+  });
+
+  it('aborts daemonStop before stopDaemon when beforeSpawn throws without recording daemon failure telemetry', async () => {
+    fs.writeFileSync(path.join(tmpRoot, 'instance.yaml'), 'kind: Instance\n');
+    fs.writeFileSync(path.join(tmpRoot, '.instance-id'), 'eaf74575d8de50fa5471027ba7fd15cb\n');
+    const binaryPath = path.join(tmpRoot, 'goobers-bin');
+    mockExecutableBinaryStat(binaryPath);
+    const settings = makeFakeSettings(defaultSettings({ instanceRoot: tmpRoot, binaryPath, manageDaemon: true }));
+    const service = new GoobersService(settings);
+    service.subscribe();
+    await flush();
+    const stopsBefore = vi.mocked(stopDaemon).mock.calls.length;
+    const { tel } = await import('../telemetry/facade');
+    const flowSpy = vi.spyOn(tel, 'flow');
+    try {
+      await expect(service.daemonStop(() => { throw new Error('revoked'); })).rejects.toThrow('revoked');
+      expect(vi.mocked(stopDaemon).mock.calls.length).toBe(stopsBefore);
+      expect(service.getState().daemon.state).not.toBe('stopping');
+      expect(flowSpy).not.toHaveBeenCalled();
+    } finally {
+      flowSpy.mockRestore();
+    }
+  });
+});
