@@ -1197,7 +1197,7 @@ export async function openPullRequest(dirPath: string, url: string, open: (url: 
 export function ghExec(cwd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
     nodeExecFile('gh', args, { cwd, encoding: 'utf-8', timeout: 10_000, env: getShellEnvironment() }, (err, stdout) => {
-      // telemetry-exempt: gh is optional; without it (or signed out) the review offers the compare page instead.
+      // gh is optional; without it (or signed out) the review offers the compare page instead.
       if (err) resolve(null);
       else resolve((stdout as string).trim());
     });
