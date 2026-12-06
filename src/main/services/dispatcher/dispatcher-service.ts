@@ -98,8 +98,8 @@ import {
 import { onRequestsChanged, requestsUnderWay } from './dispatcher-requests';
 
 export {
-  getDispatcherPath, getDispatcherChatPath, getDispatcherNotesPath, getDispatcherNotesArchivePath, getDispatcherMemoryPath,
-  isDispatcherPath, isDispatcherChatPath, isDispatcherCoordinatorPath,
+  getDispatcherPath, getDispatcherChatPath, getDispatcherHelpersPath, getDispatcherNotesPath, getDispatcherNotesArchivePath, getDispatcherMemoryPath,
+  isDispatcherPath, isDispatcherChatPath, isDispatcherCoordinatorPath, isDispatcherHelpersPath,
 } from './dispatcher-paths';
 export { isDispatcherEnabled, DISPATCHER_FLAG } from './dispatcher-settings';
 export { getDispatcherBehavior, getDispatcherBehaviorPlan, onDispatcherBehaviorChanged } from './dispatcher-behavior';

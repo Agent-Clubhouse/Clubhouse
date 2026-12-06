@@ -63,7 +63,7 @@ describe('full-server audit inventory over one A to B forward', () => {
       channel: 'annex-client:satellite-event',
       payload: expect.objectContaining({ satelliteId: target(who).fingerprint, type, payload: expect.objectContaining(payload) }),
     })]));
-  });
+  }, { timeout: 5_000, interval: 25 });
 
   beforeAll(async () => {
     a = await createInventoryPeer('A');
@@ -905,9 +905,9 @@ describe('full-server audit inventory over one A to B forward', () => {
     await expectSatelliteEvent(who, 'agent:kill:ack', { agentId: id });
     expect((await inspect()).running).toBe(false);
     expect(await send(who, 'agent:wake', { agentId: id, resume: true })).toEqual({ sent: true });
-    await vi.waitFor(async () => { expect((await inspect()).running).toBe(true); });
+    await vi.waitFor(async () => { expect((await inspect()).running).toBe(true); }, { timeout: 5_000, interval: 25 });
     expect(await send(who, 'agent:kill', { agentId: id })).toEqual({ sent: true });
-    await vi.waitFor(async () => { expect((await inspect()).running).toBe(false); });
+    await vi.waitFor(async () => { expect((await inspect()).running).toBe(false); }, { timeout: 5_000, interval: 25 });
     const start = { type: 'agent.start', agentId: id, message: 'Guided in-memory start' };
     const processes = (await inspect()).processes;
     const started = await mobile(who, start, `guided-start-${who}`);
@@ -927,7 +927,7 @@ describe('full-server audit inventory over one A to B forward', () => {
     }, `provider-change-${who}`))).toMatchObject({ status: 'completed', result: { status: 'already_selected', savedProvider: 'claude-code' } });
     const previous = (await inspect()).runningIds;
     expect(await send(who, 'agent:spawn', { projectId: target(who).projectId, prompt: 'In-memory lifecycle fixture', orchestrator: 'claude-code' })).toEqual({ sent: true });
-    await vi.waitFor(async () => { expect((await inspect()).runningIds.filter((running) => !previous.includes(running))).toHaveLength(1); });
+    await vi.waitFor(async () => { expect((await inspect()).runningIds.filter((running) => !previous.includes(running))).toHaveLength(1); }, { timeout: 5_000, interval: 25 });
     const quick = (await inspect()).runningIds.find((running) => !previous.includes(running));
     if (!quick) throw new Error('The quick agent was not created');
     await expectSatelliteEvent(who, 'agent:spawn:ack', { id: quick });

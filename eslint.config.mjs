@@ -239,7 +239,7 @@ export default tseslint.config(
     rules: { 'clubhouse-telemetry/catch-must-report': 'warn' },
   },
   {
-    files: ['src/renderer/chrome/**/*.{ts,tsx}'],
+    files: ['src/renderer/chrome/**/*.{ts,tsx}', 'src/renderer/components/**/*.{ts,tsx}'],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { 'clubhouse-telemetry': { rules: { 'catch-must-report': catchMustReport } } },
     rules: { 'clubhouse-telemetry/catch-must-report': 'error' },

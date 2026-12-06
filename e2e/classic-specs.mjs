@@ -37,6 +37,7 @@ export const CLASSIC_SHARDS = {
     'rail-pin.spec.ts',
     'canvas-create.spec.ts',
     'mermaid-preview.spec.ts',
+    'navigation.spec.ts',
     'terminal.spec.ts',
   ],
 };

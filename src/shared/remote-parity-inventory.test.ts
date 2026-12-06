@@ -181,3 +181,35 @@ it('backs both update-settings parity claims with catalog controls and bounded t
   expect(ATTR.annexRoute('GET /api/v1/app/settings').value).toBe('GET /api/v1/app/settings');
   expect(ATTR.annexRoute('PATCH /api/v1/app/settings').value).toBe('PATCH /api/v1/app/settings');
 });
+
+it('backs the #4666 read channels with registered host routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string]> = [
+    [IPC.AGENT.LIST_HELPERS, '/api/v1/projects/project/agents/agent/helpers', 'GET /api/v1/projects/:id/agents/:id/helpers'],
+    [IPC.AGENT.GET_DISPOSE_CHECKS, '/api/v1/projects/project/agents/agent/dispose-checks', 'GET /api/v1/projects/:id/agents/:id/dispose-checks'],
+    [IPC.AGENT.RESOLVE_HELPERS_FOR_DELETE, '/api/v1/projects/project/agents/agent/delete-helpers-preview', 'GET /api/v1/projects/:id/agents/:id/delete-helpers-preview'],
+    [IPC.AGENT.RESOLVE_HELPER_ACCESS, '/api/v1/projects/project/agents/agent/helper-access', 'GET /api/v1/projects/:id/agents/:id/helper-access'],
+    [IPC.AGENT.GET_GRANTS, '/api/v1/projects/project/agents/agent/grants', 'GET /api/v1/projects/:id/agents/:id/grants'],
+    [IPC.AGENT.GET_GRANT_TOOLS, '/api/v1/app/grant-tools', 'GET /api/v1/app/grant-tools'],
+    [IPC.AGENT.GET_BACKUP_INFO, '/api/v1/projects/project/agent-backup', 'GET /api/v1/projects/:id/agent-backup'],
+  ];
+  for (const [channel, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method: 'GET', path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});
+
+it('backs the #4666 write channels with registered host routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string]> = [
+    [IPC.AGENT.REMOVE_DISPOSED, '/api/v1/projects/project/agents/agent/remove-disposed', 'POST /api/v1/projects/:id/agents/:id/remove-disposed'],
+    [IPC.AGENT.REMOVE_DISPOSED_MANY, '/api/v1/agents/remove-disposed', 'POST /api/v1/agents/remove-disposed'],
+    [IPC.AGENT.TURN_OFF_ORCHESTRATION, '/api/v1/projects/project/agents/agent/turn-off-orchestration', 'POST /api/v1/projects/:id/agents/:id/turn-off-orchestration'],
+    [IPC.AGENT.UPDATE_SESSION_NAME, '/api/v1/agents/agent/sessions/session/name', 'POST /api/v1/agents/:id/sessions/:id/name'],
+    [IPC.AGENT.SET_GRANT, '/api/v1/projects/project/agents/agent/grants', 'POST /api/v1/projects/:id/agents/:id/grants'],
+    [IPC.AGENT.RESET_GRANTS, '/api/v1/projects/project/agents/agent/grants/reset', 'POST /api/v1/projects/:id/agents/:id/grants/reset'],
+    [IPC.AGENT.RESTORE_FROM_BACKUP, '/api/v1/projects/project/agent-backup/restore', 'POST /api/v1/projects/:id/agent-backup/restore'],
+  ];
+  for (const [channel, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method: 'POST', path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});

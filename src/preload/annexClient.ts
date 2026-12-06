@@ -33,6 +33,9 @@ import type { AgentIconTarget, AgentIconView, AgentIconChange, AgentIconAdmissio
 import type { FolderSettingTarget, FolderSettingsView, FolderSettingChange, FolderSettingAdmission, FolderSettingReceipt } from '../shared/remote-folder-setting';
 
 import type { LocalTerminalDropIntent, TerminalDropManifest, LocalTerminalDropOperation, TerminalDropReceipt } from '../shared/terminal-file-drop';
+import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoveDisposedManyResult } from '../shared/types';
+import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../shared/orchestration-policy';
+import type { AgentGrantsView, GrantChange, GrantToolMap } from '../shared/agent-grant-changes';
 
 export const annexClient = {
   annexClient: {
@@ -151,6 +154,34 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_DELETE_DURABLE, satelliteId, projectId, agentId, mode, helpers),
   agentWorktreeStatus: (satelliteId: string, projectId: string, agentId: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_WORKTREE_STATUS, satelliteId, projectId, agentId),
+  agentListHelpers: (satelliteId: string, projectId: string, agentId: string, recursive?: boolean, includeDisposed?: boolean): Promise<HelperInProject[]> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_LIST_HELPERS, satelliteId, projectId, agentId, recursive, includeDisposed),
+  agentDisposeChecks: (satelliteId: string, projectId: string, agentId: string): Promise<HelperDisposeChecks> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_DISPOSE_CHECKS, satelliteId, projectId, agentId),
+  agentDeleteHelpersPreview: (satelliteId: string, projectId: string, agentId: string, choice: HelperDeleteChoice): Promise<HelperCascadeResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW, satelliteId, projectId, agentId, choice),
+  agentHelperAccess: (satelliteId: string, projectId: string, agentId: string, helperProvider?: string): Promise<HelperAccessResolution> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_ACCESS, satelliteId, projectId, agentId, helperProvider),
+  agentGetGrants: (satelliteId: string, projectId: string, agentId: string): Promise<AgentGrantsView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS, satelliteId, projectId, agentId),
+  agentGetGrantTools: (satelliteId: string): Promise<GrantToolMap> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_GET_GRANT_TOOLS, satelliteId),
+  agentBackupInfo: (satelliteId: string, projectId: string): Promise<{ backupAgents: DurableAgentConfig[]; currentCount: number; recoveryRequired?: boolean } | null> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO, satelliteId, projectId),
+  agentRemoveDisposed: (satelliteId: string, projectId: string, agentId: string): Promise<DeleteResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED, satelliteId, projectId, agentId),
+  agentRemoveDisposedMany: (satelliteId: string, entries: Array<{ projectId: string; agentId: string }>): Promise<RemoveDisposedManyResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY, satelliteId, entries),
+  agentTurnOffOrchestration: (satelliteId: string, projectId: string, agentId: string, choice: OrchestrationOffChoice, force?: boolean): Promise<TurnOffOrchestrationResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION, satelliteId, projectId, agentId, choice, force),
+  agentUpdateSessionName: (satelliteId: string, projectId: string, agentId: string, sessionId: string, friendlyName: string | null): Promise<void> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME, satelliteId, projectId, agentId, sessionId, friendlyName),
+  agentSetGrant: (satelliteId: string, projectId: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>): Promise<AgentGrantsView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_SET_GRANT, satelliteId, projectId, agentId, change),
+  agentResetGrants: (satelliteId: string, projectId: string, agentId: string): Promise<AgentGrantsView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS, satelliteId, projectId, agentId),
+  agentRestoreFromBackup: (satelliteId: string, projectId: string): Promise<{ restoredCount: number; agents: DurableAgentConfig[] }> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP, satelliteId, projectId),
   agentReorder: (satelliteId: string, projectId: string, orderedIds: string[]) =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_REORDER, satelliteId, projectId, orderedIds),
   canvasMutation: (satelliteId: string, projectId: string, canvasId: string, scope: string, mutation: unknown): Promise<void> =>

@@ -121,7 +121,9 @@ function agentInfo(agentId: string): UsageAgentInfo {
   if (!known) return { role: 'unknown' };
   const role: UsageRole = known.quick ? 'quick' : known.parentAgentId ? 'helper' : known.orchestrates ? 'orchestrator' : 'agent';
   // Typed as required, but read from saved config: a missing or odd value just leaves the project out.
-  const projectId = typeof known.projectPath === 'string' && known.projectPath ? projectIds.get(projectStore.projectPathKey(known.projectPath)) : undefined;
+  // Project-targeted controller helpers attribute to their target project id, never their store path (#4749).
+  const projectPath = known.targetProjectPath ?? known.projectPath;
+  const projectId = typeof projectPath === 'string' && projectPath ? projectIds.get(projectStore.projectPathKey(projectPath)) : undefined;
   return { role, ...(known.parentAgentId && { parentAgentId: known.parentAgentId }), ...(projectId && { projectId }) };
 }
 

@@ -5,6 +5,7 @@ import { ManagedPayloadStaging } from './managed-payload-staging';
 import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
+import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES } from '../../shared/remote-managed-mcps';
 import { createAnnexManagedTemplates } from './annex-managed-templates-host';
@@ -1567,8 +1568,8 @@ async function readSnapshotSourcesData() {
 
   // Fetch agents per project in parallel
   await Promise.all(projects.map(async (proj) => {
-    // Disposed helpers (#2224) keep a config row but are not agents to show.
-    const durables = (await agentConfig.listDurable(proj.path)).filter((d) => !isDisposedAgent(d));
+    // Disposed helpers (#2224) and controller helpers (#4749) are never exposed in regular Annex project lists.
+    const durables = (await agentConfig.listDurable(proj.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
     durablesByProject[proj.id] = durables;
     policiesByProject[proj.id] = await catalogOrchestration(proj.path, durables);
   }));
@@ -3399,7 +3400,7 @@ async function handleStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   let agentCount = 0;
   for (const p of projects) {
     const durables = await agentConfig.listDurable(p.path);
-    agentCount += durables.filter((d) => !isDisposedAgent(d)).length;
+    agentCount += durables.filter((d) => !isDisposedAgent(d) && !d.controllerHelper).length;
   }
   sendJson(res, 200, {
     version: '1',
@@ -3420,7 +3421,7 @@ async function handleProjectAgentsRoute(ctx: AnnexRouteContext, match: RegExpMat
     sendJson(ctx.res, 404, { error: 'project_not_found' });
     return;
   }
-  const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d));
+  const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
   const policies = await catalogOrchestration(project.path, durables);
   sendJson(ctx.res, 200, durables.map((d) => mapDurableAgent(d, projectId, policies, project.path)));
 }
@@ -4912,6 +4913,151 @@ async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMa
   }
 }
 
+function agentParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<AgentParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('agent_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw agent paths, grants or settings content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex agent parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const annexAgentParity = createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
+
+const handleAgentHelpersRoute = agentParityReadRoute(
+  (ctx, match, authorized) => annexAgentParity.readHelpers(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'list_helpers_failed',
+);
+const handleAgentDisposeChecksRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexAgentParity.readDisposeChecks(match[1], match[2], authorized),
+  'dispose_checks_failed',
+);
+const handleAgentDeleteHelpersPreviewRoute = agentParityReadRoute(
+  (ctx, match, authorized) => annexAgentParity.readDeleteHelpersPreview(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'delete_helpers_preview_failed',
+);
+const handleAgentHelperAccessRoute = agentParityReadRoute(
+  (ctx, match, authorized) => annexAgentParity.readHelperAccess(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'helper_access_failed',
+);
+const handleAgentGrantsReadRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexAgentParity.readAgentGrants(match[1], match[2], authorized),
+  'grants_read_failed',
+);
+const handleGrantToolsRoute = agentParityReadRoute(
+  (_ctx, _match, authorized) => annexAgentParity.readGrantTools(authorized),
+  'grant_tools_failed',
+);
+const handleProjectAgentBackupRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexAgentParity.readBackupInfo(match[1], authorized),
+  'backup_info_failed',
+);
+
+const AGENT_PARITY_WRITE_MAX_BYTES = 256 * 1024;
+
+function agentParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<AgentParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('agent_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown = {};
+    try {
+      const raw = (await readCappedBody(ctx.req, AGENT_PARITY_WRITE_MAX_BYTES)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (err) {
+      // telemetry-exempt: never log raw write payload.
+      if (err instanceof Error && err.message === 'body_too_large') {
+        sendJson(ctx.res, 413, { error: 'payload_too_large' });
+        return;
+      }
+      sendJson(ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw agent paths, grants or settings content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex agent parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleAgentRemoveDisposedRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexAgentParity.removeDisposed(match[1], match[2], body, authorized),
+  'remove_disposed_failed',
+);
+const handleAgentRemoveDisposedManyRoute = agentParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexAgentParity.removeDisposedMany(body, authorized),
+  'remove_disposed_many_failed',
+);
+const handleAgentTurnOffOrchestrationRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexAgentParity.turnOffOrchestration(match[1], match[2], body, authorized),
+  'turn_off_orchestration_failed',
+);
+const handleAgentSessionNameRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexAgentParity.updateSessionName(match[1], match[2], body, authorized),
+  'update_session_name_failed',
+);
+const handleAgentSetGrantRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexAgentParity.setAgentGrant(match[1], match[2], body, authorized),
+  'set_grant_failed',
+);
+const handleAgentResetGrantsRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexAgentParity.resetAgentGrants(match[1], match[2], body, authorized),
+  'reset_grants_failed',
+);
+const handleProjectAgentBackupRestoreRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexAgentParity.restoreFromBackup(match[1], body, authorized),
+  'restore_backup_failed',
+);
+
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.url.includes('/bulletin/')) return;
   const gpId = decodeURIComponent(match[1]);
@@ -6104,7 +6250,7 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
     const projects = await projectStore.list();
     reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
     for (const project of projects) {
-      for (const d of (await agentConfig.listDurable(project.path)).filter((a) => !isDisposedAgent(a))) {
+      for (const d of (await agentConfig.listDurable(project.path)).filter((a) => !isDisposedAgent(a) && !a.controllerHelper)) {
         agents.push({
           agentId: d.id, projectId: project.id, kind: 'durable',
           status: isAgentRunning(d.id) ? 'running' : 'sleeping',
@@ -6864,7 +7010,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
       : { type: 'setInactive', projectId: project.id, inactive: command.inactive, at: Date.now() });
     // A change refreshes the snapshot through onProjectStateChange; a no-op still confirms the state.
     if (!changed) broadcastSnapshotRefresh();
-    const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d));
+    const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
     const running = durables.some((d) => isAgentRunning(d.id))
       || [...trackedQuickAgents.values()].some((qa) => qa.projectId === project.id && qa.status === 'running');
     return { projectId: project.id, ...projectStateEntry(project.id, running ? new Set([project.id]) : new Set()) };
@@ -7756,6 +7902,20 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/durable$/, handler: handleDurableCreationRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/delete$/, handler: handleDurableDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/delete-helpers-preview(\?.*)?$/, handler: handleAgentDeleteHelpersPreviewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-access(\?.*)?$/, handler: handleAgentHelperAccessRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentGrantsReadRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/grant-tools$/, handler: handleGrantToolsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup$/, handler: handleProjectAgentBackupRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/remove-disposed$/, handler: handleAgentRemoveDisposedRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/remove-disposed$/, handler: handleAgentRemoveDisposedManyRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/turn-off-orchestration$/, handler: handleAgentTurnOffOrchestrationRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?]+)\/sessions\/([^/?]+)\/name$/, handler: handleAgentSessionNameRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentSetGrantRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants\/reset$/, handler: handleAgentResetGrantsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup\/restore$/, handler: handleProjectAgentBackupRestoreRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

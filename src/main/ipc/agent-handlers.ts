@@ -207,6 +207,9 @@ function assertCreatable(projectPath: string): void {
   if (dispatcher.isDispatcherPath(projectPath)) {
     throw tagError(new Error("The Dispatcher can't be duplicated."), 'validation');
   }
+  if (dispatcher.isDispatcherHelpersPath?.(projectPath)) {
+    throw tagError(new Error('Controller helpers cannot be created from regular project UIs.'), 'validation');
+  }
 }
 
 /** A remote agent's run (`remote||machine||agentId`), or null for a local one. Malformed remote ids are refused, never read locally. */
@@ -222,8 +225,12 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(IPC.AGENT.LIST_DURABLE, withValidatedArgs(
     [stringArg()],
     async (_event, projectPath) => {
+      // Controller helpers live in an isolated store and never appear in regular agent/project UIs (#4749).
+      if (dispatcher.isDispatcherHelpersPath?.(projectPath)) return [];
       // Access (#2761) filled in for agents saved before it, so the renderer shows the real level.
-      return (await agentConfig.listDurable(projectPath)).map((c) => withSavedAccess(c, projectPath));
+      return (await agentConfig.listDurable(projectPath))
+        .filter((c) => !c.controllerHelper)
+        .map((c) => withSavedAccess(c, projectPath));
     },
   ));
 
@@ -424,7 +431,8 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(IPC.AGENT.LIST_HELPERS, withValidatedArgs(
     [stringArg(), stringArg(), booleanArg({ optional: true }), booleanArg({ optional: true })],
     async (_event, projectPath, agentId, recursive, includeDisposed): Promise<HelperInProject[]> => {
-      const entries = await listHelpersEverywhere(projectPath, agentId, { recursive, includeDisposed });
+      const entries = (await listHelpersEverywhere(projectPath, agentId, { recursive, includeDisposed }))
+        .filter((e) => !e.controllerHelper && !e.config.controllerHelper);
       if (entries.length === 0) return [];
       // telemetry-exempt: without the project list the rows carry their paths only.
       const projects = await projectStore.list().catch((): Project[] => []);

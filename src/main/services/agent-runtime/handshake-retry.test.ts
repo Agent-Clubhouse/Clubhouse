@@ -14,7 +14,7 @@ vi.mock('../agent-config', () => ({ peekDurableConfigs: vi.fn(async () => state.
 vi.mock('../project-store', () => ({ peekProjects: vi.fn(async () => state.projects), projectRegistryMutationState: () => ({ ...state.registry }) }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => state.projects[0]?.path || '/synthetic-unregistered' }));
 vi.mock('../agent-settings-service', () => ({ projectSettingsMutationState: () => ({ ...state.defaults }) }));
-vi.mock('../dispatcher/dispatcher-paths', () => ({ isDispatcherPath: () => false }));
+vi.mock('../dispatcher/dispatcher-paths', () => ({ isDispatcherPath: () => false, isDispatcherHelpersPath: () => false }));
 vi.mock('../agent-registry', () => ({ agentRegistry: { get: () => state.active } }));
 vi.mock('../agent-system', () => ({
   resolveOrchestrator: vi.fn(async (_p: string, provider?: string) => ({ id: provider || 'codex-cli', getBinaryPath: () => state.binary }) as OrchestratorProvider),

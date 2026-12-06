@@ -129,6 +129,7 @@ vi.mock('../services/dispatcher/dispatcher-service', () => ({
   isDispatcherEnabled: vi.fn(() => true),
   getDispatcherChatPath: vi.fn(() => '/dispatcher/chat'),
   isDispatcherPath: (p: string) => p === 'dispatcher-folder',
+  isDispatcherHelpersPath: (p: string) => p === 'dispatcher-helpers-folder',
   isDispatcherAgentId: (id: string) => id === 'disp',
   isDispatcherIdentityAgentId: (id: string) => id === 'disp',
 }));
@@ -449,6 +450,25 @@ describe('agent-handlers', () => {
       expect(result).toEqual([]);
       expect(helperIndex.listHelpersEverywhere).toHaveBeenCalledWith(home, 'lead', { recursive: undefined, includeDisposed: true });
       expect(projectStore.list).not.toHaveBeenCalled();
+    });
+
+    it('filters out controller helpers from LIST_HELPERS and LIST_DURABLE (#4749)', async () => {
+      vi.mocked(helperIndex.listHelpersEverywhere).mockResolvedValueOnce([
+        { projectPath: home, config: helper('h1') },
+        { projectPath: 'dispatcher-helpers-folder', config: { ...helper('ctrl_h1'), controllerHelper: true }, controllerHelper: true },
+      ]);
+      vi.mocked(projectStore.list).mockResolvedValueOnce([{ id: 'p-home', name: 'home', path: home }]);
+      const listed = await handlers.get(IPC.AGENT.LIST_HELPERS)!({}, home, 'lead', false, false);
+      expect(listed).toEqual([{ projectId: 'p-home', projectPath: home, config: helper('h1') }]);
+
+      // LIST_DURABLE returns [] for the controller-helper store and filters controllerHelper rows in any project
+      expect(await handlers.get(IPC.AGENT.LIST_DURABLE)!({}, 'dispatcher-helpers-folder')).toEqual([]);
+      vi.mocked(agentConfig.listDurable).mockResolvedValueOnce([
+        { id: 'reg_1', name: 'reg', color: 'indigo', createdAt: 'x' },
+        { id: 'ctrl_h1', name: 'ctrl', color: 'cyan', createdAt: 'x', parentAgentId: 'disp', controllerHelper: true },
+      ] as never);
+      const durables = await handlers.get(IPC.AGENT.LIST_DURABLE)!({}, home) as Array<{ id: string }>;
+      expect(durables.map((d) => d.id)).toEqual(['reg_1']);
     });
   });
 

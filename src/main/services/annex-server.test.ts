@@ -293,7 +293,51 @@ vi.mock('./agent-config', () => {
   deleteCommitAndPush: vi.fn().mockResolvedValue({ ok: true, message: 'Committed and pushed' }),
   deleteWithCleanupBranch: vi.fn().mockResolvedValue({ ok: true, message: 'Cleanup branch created' }),
   getWorktreeStatus: vi.fn().mockResolvedValue({ isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: true }),
+  getDisposeChecks: vi.fn().mockResolvedValue({ dirty: 0, unpushed: 0, unmerged: 0 }),
+  resolveHelpersForDelete: vi.fn().mockResolvedValue({ ok: true, message: 'No helpers', helperIds: [] }),
+  getBackupInfo: vi.fn().mockResolvedValue(null),
+  restoreFromBackup: vi.fn().mockResolvedValue({ restoredCount: 0, agents: [] }),
+  updateSessionName: vi.fn().mockResolvedValue(undefined),
 };
+});
+
+vi.mock('./disposed-helper-cleanup', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./disposed-helper-cleanup')>();
+  return { ...actual, removeDisposedHelpersOf: vi.fn(async () => 0) };
+});
+
+vi.mock('./helper-index', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./helper-index')>();
+  return { ...actual, listHelpersEverywhere: vi.fn(async () => []) };
+});
+vi.mock('./orchestration-policy', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./orchestration-policy')>();
+  return {
+    ...actual,
+    resolveHelperLaunchSettings: vi.fn(async () => ({
+      freeAgentMode: false,
+      permissionMode: 'auto' as const,
+      access: 'ask' as const,
+      level: 'standard' as const,
+      ceiling: 'standard' as const,
+      ceilingAccess: 'ask' as const,
+      clamped: false,
+    })),
+    turnOffOrchestration: vi.fn(async () => ({ ok: true, message: 'Orchestration turned off', helperIds: [] })),
+  };
+});
+vi.mock('./agent-grants-service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./agent-grants-service')>();
+  return {
+    ...actual,
+    readAgentGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
+    setAgentGrant: vi.fn(),
+    resetAgentGrants: vi.fn(),
+  };
+});
+vi.mock('./clubhouse-mcp/tool-registry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./clubhouse-mcp/tool-registry')>();
+  return { ...actual, grantToolMap: vi.fn(() => ({ 'agent.read': ['read_output'] })) };
 });
 
 // The delete service (#3199): its own tests cover settling helpers and stopping the agent.
@@ -16139,6 +16183,391 @@ describe('annex-server', () => {
 
       // Verify recordFailedAttempt was called 6 times (not 7, because 7th is blocked before that)
       expect(vi.mocked(annexPeers.recordFailedAttempt)).toHaveBeenCalledTimes(6);
+    });
+  });
+
+  describe('agent parity read routes (#4666)', () => {
+    it('serves all seven read routes through the host services for a paired controller', async () => {
+      const helperIndex = await import('./helper-index');
+      const orchPolicy = await import('./orchestration-policy');
+      const grantsSvc = await import('./agent-grants-service');
+      const toolReg = await import('./clubhouse-mcp/tool-registry');
+
+      vi.mocked(projectStore.list).mockResolvedValue([
+        { id: 'proj_a', name: 'A', path: '/test/a' },
+        { id: 'proj_b', name: 'B', path: '/test/b' },
+      ] as never);
+      vi.mocked(helperIndex.listHelpersEverywhere).mockResolvedValueOnce([
+        { projectPath: '/test/b', config: { id: 'h1', name: 'h1', color: 'indigo', createdAt: '2026-01-01', disposedAt: '2026-01-02' } as never },
+      ]);
+      vi.mocked(agentConfigModule.getDisposeChecks).mockResolvedValueOnce({ dirty: 2, unpushed: 1, unmerged: 0 });
+      vi.mocked(agentConfigModule.resolveHelpersForDelete).mockResolvedValueOnce({ ok: true, message: 'Would delete 1 helper(s)', helperIds: ['h1'] });
+      vi.mocked(orchPolicy.resolveHelperLaunchSettings).mockResolvedValueOnce({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        access: 'auto_edit',
+        level: 'auto',
+        ceiling: 'auto',
+        ceilingAccess: 'auto_edit',
+        clamped: true,
+      });
+      vi.mocked(grantsSvc.readAgentGrants).mockResolvedValueOnce({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true });
+      vi.mocked(toolReg.grantToolMap).mockReturnValueOnce({ 'agent.read': ['read_output'] });
+      vi.mocked(agentConfigModule.getBackupInfo).mockResolvedValueOnce({ backupAgents: [], currentCount: 0, recoveryRequired: true });
+
+      const { port } = await startAndPair();
+
+      const helpersRes = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/helpers?recursive=false&includeDisposed=true');
+      expect(helpersRes.status).toBe(200);
+      expect(JSON.parse(helpersRes.body)).toEqual([
+        { projectId: 'proj_b', projectPath: '/test/b', config: expect.objectContaining({ id: 'h1', disposedAt: '2026-01-02' }) },
+      ]);
+      expect(helperIndex.listHelpersEverywhere).toHaveBeenCalledWith('/test/a', 'orch_1', { recursive: false, includeDisposed: true });
+
+      const checksRes = await request(port, 'GET', '/api/v1/projects/proj_a/agents/h1/dispose-checks');
+      expect(checksRes.status).toBe(200);
+      expect(JSON.parse(checksRes.body)).toEqual({ dirty: 2, unpushed: 1, unmerged: 0 });
+      expect(agentConfigModule.getDisposeChecks).toHaveBeenCalledWith('/test/a', 'h1');
+
+      const previewRes = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/delete-helpers-preview?choice=dispose');
+      expect(previewRes.status).toBe(200);
+      expect(JSON.parse(previewRes.body)).toEqual({ ok: true, message: 'Would delete 1 helper(s)', helperIds: ['h1'] });
+      expect(agentConfigModule.resolveHelpersForDelete).toHaveBeenCalledWith('/test/a', 'orch_1', 'dispose', { dryRun: true });
+
+      const accessRes = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/helper-access?helperProvider=claude-code');
+      expect(accessRes.status).toBe(200);
+      expect(JSON.parse(accessRes.body)).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        access: 'auto_edit',
+        level: 'auto',
+        ceiling: 'auto',
+        ceilingAccess: 'auto_edit',
+        clamped: true,
+      });
+      expect(orchPolicy.resolveHelperLaunchSettings).toHaveBeenCalledWith('/test/a', 'orch_1', { helperProvider: 'claude-code' });
+
+      const grantsRes = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/grants');
+      expect(grantsRes.status).toBe(200);
+      expect(JSON.parse(grantsRes.body)).toEqual({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true });
+      expect(grantsSvc.readAgentGrants).toHaveBeenCalledWith('/test/a', 'orch_1');
+
+      const toolsRes = await request(port, 'GET', '/api/v1/app/grant-tools');
+      expect(toolsRes.status).toBe(200);
+      expect(JSON.parse(toolsRes.body)).toEqual({ 'agent.read': ['read_output'] });
+
+      const backupRes = await request(port, 'GET', '/api/v1/projects/proj_a/agent-backup');
+      expect(backupRes.status).toBe(200);
+      expect(JSON.parse(backupRes.body)).toEqual({ backupAgents: [], currentCount: 0, recoveryRequired: true });
+      expect(agentConfigModule.getBackupInfo).toHaveBeenCalledWith('/test/a');
+    });
+
+    it('refuses unpaired callers on every new read route', async () => {
+      const { port } = await startAndPair();
+      const routes = [
+        '/api/v1/projects/proj_a/agents/orch_1/helpers',
+        '/api/v1/projects/proj_a/agents/h1/dispose-checks',
+        '/api/v1/projects/proj_a/agents/orch_1/delete-helpers-preview?choice=dispose',
+        '/api/v1/projects/proj_a/agents/orch_1/helper-access',
+        '/api/v1/projects/proj_a/agents/orch_1/grants',
+        '/api/v1/app/grant-tools',
+        '/api/v1/projects/proj_a/agent-backup',
+      ];
+      for (const route of routes) {
+        asUnpaired();
+        const res = await request(port, 'GET', route);
+        expect(res.status, route).toBe(401);
+      }
+    });
+
+    it('refuses satellite-only peers on every new read route', async () => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      const routes = [
+        '/api/v1/projects/proj_a/agents/orch_1/helpers',
+        '/api/v1/projects/proj_a/agents/h1/dispose-checks',
+        '/api/v1/projects/proj_a/agents/orch_1/delete-helpers-preview?choice=keep',
+        '/api/v1/projects/proj_a/agents/orch_1/helper-access',
+        '/api/v1/projects/proj_a/agents/orch_1/grants',
+        '/api/v1/app/grant-tools',
+        '/api/v1/projects/proj_a/agent-backup',
+      ];
+      for (const route of routes) {
+        const res = await request(port, 'GET', route);
+        expect(res.status, route).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+      }
+    });
+
+    it('refuses malformed ids with 400 invalid_id and invalid queries with 400 invalid_query', async () => {
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj_a', name: 'A', path: '/test/a' }] as never);
+      const { port } = await startAndPair();
+
+      for (const badPath of [
+        '/api/v1/projects/..%2Fetc/agents/orch_1/helpers',
+        '/api/v1/projects/proj_a/agents/bad%2Fid/dispose-checks',
+        '/api/v1/projects/proj_a/agents/%E0%A4%A/delete-helpers-preview?choice=dispose',
+        '/api/v1/projects/proj_a/agents/agent@other/helper-access',
+        '/api/v1/projects/proj_a/agents/..%20/grants',
+        '/api/v1/projects/..%2Fetc/agent-backup',
+      ]) {
+        const res = await request(port, 'GET', badPath);
+        expect(res.status, badPath).toBe(400);
+        expect(JSON.parse(res.body).error).toBe('invalid_id');
+      }
+
+      const badChoice = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/delete-helpers-preview?choice=invalid');
+      expect(badChoice.status).toBe(400);
+      expect(JSON.parse(badChoice.body).error).toBe('invalid_query');
+    });
+
+    it('refuses in-flight revoked peers with 403 authorization_revoked and sends no grant data', async () => {
+      const grantsSvc = await import('./agent-grants-service');
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj_a', name: 'A', path: '/test/a' }] as never);
+      const { port } = await startAndPair();
+      vi.mocked(grantsSvc.readAgentGrants).mockImplementationOnce(async () => {
+        vi.mocked(annexPeers.getPeer).mockReturnValue(null as never);
+        return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true };
+      });
+      const res = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/grants');
+      expect(res.status).toBe(403);
+      expect(JSON.parse(res.body)).toEqual({ error: 'authorization_revoked' });
+    });
+
+    it('never allows agent-call or federation dispatcher-read callers to write grants', async () => {
+      const grantsSvc = await import('./agent-grants-service');
+      vi.mocked(grantsSvc.setAgentGrant).mockClear();
+      vi.mocked(grantsSvc.resetAgentGrants).mockClear();
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'member', kind: 'desktop' } as never);
+      const agentCallRes = await request(port, 'POST', '/api/v1/network/agent-call', {
+        callerId: 'agent_remote',
+        targetId: 'orch_1',
+        tool: 'set_grant',
+        args: { action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' },
+      });
+      expect(agentCallRes.status).toBeGreaterThanOrEqual(400);
+      const fedReadRes = await request(
+        port,
+        'GET',
+        '/api/v1/network/dispatcher-read?callerId=disp&targetId=disp&tool=set_grant&args=%7B%7D&sender=s1&receiver=r1',
+      );
+      expect(fedReadRes.status).toBeGreaterThanOrEqual(400);
+      expect(grantsSvc.setAgentGrant).not.toHaveBeenCalled();
+      expect(grantsSvc.resetAgentGrants).not.toHaveBeenCalled();
+    });
+
+    it('redacts secret MCP flags and secret-looking commands in helpers and agent-backup responses', async () => {
+      const helperIndex = await import('./helper-index');
+      const secretConfig = {
+        id: 'h_secret',
+        name: 'secret-helper',
+        color: 'indigo',
+        createdAt: '2026-01-01',
+        mcpConfigs: { srv: { '--token': 'tok_secret_value_12345', '--mode': 'read' } },
+        buildCommand: 'deploy --api-key secret_build_key_999',
+        testCommand: 'TOKEN=test_secret_xyz npm test',
+        lintCommand: 'lint https://user:lintpass@example.com',
+        mission: 'Use sk-1234567890abcdef1234567890',
+        quickAgentDefaults: { systemPrompt: 'Auth Bearer secret_bearer_999' },
+      };
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj_a', name: 'A', path: '/test/a' }] as never);
+      vi.mocked(helperIndex.listHelpersEverywhere).mockResolvedValueOnce([{ projectPath: '/test/a', config: secretConfig as never }]);
+      vi.mocked(agentConfigModule.getBackupInfo).mockResolvedValueOnce({
+        backupAgents: [secretConfig as never],
+        currentCount: 0,
+        recoveryRequired: true,
+      });
+
+      const { port } = await startAndPair();
+      const helpersRes = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/helpers?includeDisposed=true');
+      expect(helpersRes.status).toBe(200);
+      expect(helpersRes.body).toContain('<redacted>');
+      for (const secret of ['tok_secret_value_12345', 'secret_build_key_999', 'test_secret_xyz', 'lintpass', 'sk-1234567890abcdef1234567890', 'secret_bearer_999']) {
+        expect(helpersRes.body).not.toContain(secret);
+      }
+      expect(JSON.parse(helpersRes.body)[0].config.mcpConfigs.srv['--token']).toBe('<redacted>');
+      expect(JSON.parse(helpersRes.body)[0].config.mcpConfigs.srv['--mode']).toBe('read');
+
+      const backupRes = await request(port, 'GET', '/api/v1/projects/proj_a/agent-backup');
+      expect(backupRes.status).toBe(200);
+      expect(backupRes.body).toContain('<redacted>');
+      for (const secret of ['tok_secret_value_12345', 'secret_build_key_999', 'test_secret_xyz', 'lintpass', 'sk-1234567890abcdef1234567890', 'secret_bearer_999']) {
+        expect(backupRes.body).not.toContain(secret);
+      }
+      expect(JSON.parse(backupRes.body).backupAgents[0].mcpConfigs.srv['--token']).toBe('<redacted>');
+      expect(JSON.parse(backupRes.body).backupAgents[0].mcpConfigs.srv['--mode']).toBe('read');
+    });
+  });
+
+  describe('agent parity write routes (#4666)', () => {
+    it('executes all seven write routes through the same host services with person audit surface', async () => {
+      const orchPolicy = await import('./orchestration-policy');
+      const grantsSvc = await import('./agent-grants-service');
+      const cleanup = await import('./disposed-helper-cleanup');
+
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj_a', name: 'A', path: '/test/a' }] as never);
+      vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue({
+        id: 'h_disp',
+        name: 'old-helper',
+        color: 'indigo',
+        createdAt: '2026-01-01',
+        disposedAt: '2026-01-02',
+      } as never);
+      vi.mocked(agentConfigModule.deleteUnregister).mockResolvedValue({ ok: true, message: 'Removed from agents list' });
+      vi.mocked(cleanup.removeDisposedHelpersOf).mockResolvedValue(1);
+      vi.mocked(orchPolicy.turnOffOrchestration).mockResolvedValueOnce({ ok: true, message: 'Orchestration turned off', helperIds: ['h1'] });
+      vi.mocked(agentConfigModule.updateSessionName).mockResolvedValueOnce(undefined);
+
+      const grantSurfaces: string[] = [];
+      vi.mocked(grantsSvc.setAgentGrant).mockImplementationOnce(async () => {
+        grantSurfaces.push(currentSettingsOrigin().surface);
+        return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true };
+      });
+      vi.mocked(grantsSvc.resetAgentGrants).mockImplementationOnce(async () => {
+        grantSurfaces.push(currentSettingsOrigin().surface);
+        return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true };
+      });
+      vi.mocked(agentConfigModule.restoreFromBackup).mockResolvedValueOnce({
+        restoredCount: 1,
+        agents: [{
+          id: 'a1',
+          name: 'a1',
+          color: 'indigo',
+          createdAt: '2026-01-01',
+          mcpConfigs: { srv: { '--token': 'restore_route_secret', '--mode': 'read' } },
+          buildCommand: 'deploy --api-key restore_cmd_secret',
+        } as never],
+      });
+
+      const { port } = await startAndPair();
+
+      const rmOne = await request(port, 'POST', '/api/v1/projects/proj_a/agents/h_disp/remove-disposed', {});
+      expect(rmOne.status).toBe(200);
+      expect(JSON.parse(rmOne.body)).toEqual({ ok: true, message: 'Removed from agents list' });
+
+      const rmMany = await request(port, 'POST', '/api/v1/agents/remove-disposed', {
+        entries: [{ projectId: 'proj_a', agentId: 'h_disp' }],
+      });
+      expect(rmMany.status).toBe(200);
+      expect(JSON.parse(rmMany.body)).toEqual({ removed: 1, failed: [] });
+
+      const turnOff = await request(port, 'POST', '/api/v1/projects/proj_a/agents/orch_1/turn-off-orchestration', { choice: 'dispose', force: true });
+      expect(turnOff.status).toBe(200);
+      expect(orchPolicy.turnOffOrchestration).toHaveBeenCalledWith('/test/a', 'orch_1', 'dispose', { force: true });
+
+      const renameSession = await request(port, 'POST', '/api/v1/agents/orch_1/sessions/sess-1/name', {
+        projectId: 'proj_a',
+        friendlyName: 'Parity work',
+      });
+      expect(renameSession.status).toBe(200);
+      expect(agentConfigModule.updateSessionName).toHaveBeenCalledWith('/test/a', 'orch_1', 'sess-1', 'Parity work');
+
+      const setGrant = await request(port, 'POST', '/api/v1/projects/proj_a/agents/orch_1/grants', {
+        action: 'agent.read',
+        target: { kind: 'any' },
+        mode: 'allow',
+      });
+      expect(setGrant.status).toBe(200);
+      expect(grantsSvc.setAgentGrant).toHaveBeenCalledWith('/test/a', 'orch_1', {
+        action: 'agent.read',
+        target: { kind: 'any' },
+        mode: 'allow',
+      });
+
+      const resetGrants = await request(port, 'POST', '/api/v1/projects/proj_a/agents/orch_1/grants/reset', {});
+      expect(resetGrants.status).toBe(200);
+      expect(grantsSvc.resetAgentGrants).toHaveBeenCalledWith('/test/a', 'orch_1');
+
+      // Both grant writes must carry a person settings surface, never an agent or default surface.
+      expect(grantSurfaces).toEqual(['annex_desktop', 'annex_desktop']);
+
+      const restore = await request(port, 'POST', '/api/v1/projects/proj_a/agent-backup/restore', {});
+      expect(restore.status).toBe(200);
+      expect(JSON.parse(restore.body).restoredCount).toBe(1);
+      expect(restore.body).not.toContain('restore_route_secret');
+      expect(restore.body).not.toContain('restore_cmd_secret');
+      expect(JSON.parse(restore.body).agents[0].mcpConfigs.srv['--token']).toBe('<redacted>');
+      expect(JSON.parse(restore.body).agents[0].mcpConfigs.srv['--mode']).toBe('read');
+    });
+
+    it('refuses unpaired callers and satellite-only peers on all seven write routes', async () => {
+      const { port } = await startAndPair();
+      const routes: Array<[string, unknown]> = [
+        ['/api/v1/projects/proj_a/agents/h1/remove-disposed', {}],
+        ['/api/v1/agents/remove-disposed', { entries: [] }],
+        ['/api/v1/projects/proj_a/agents/orch_1/turn-off-orchestration', { choice: 'keep' }],
+        ['/api/v1/agents/orch_1/sessions/sess-1/name', { projectId: 'proj_a', friendlyName: 'x' }],
+        ['/api/v1/projects/proj_a/agents/orch_1/grants', { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' }],
+        ['/api/v1/projects/proj_a/agents/orch_1/grants/reset', {}],
+        ['/api/v1/projects/proj_a/agent-backup/restore', {}],
+      ];
+      for (const [route, body] of routes) {
+        asUnpaired();
+        const res = await request(port, 'POST', route, body);
+        expect(res.status, `unpaired ${route}`).toBe(401);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [route, body] of routes) {
+        const res = await request(port, 'POST', route, body);
+        expect(res.status, `satellite ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+      }
+    });
+
+    it('refuses malformed ids and forged grant metadata on write routes without mutating', async () => {
+      const grantsSvc = await import('./agent-grants-service');
+      vi.mocked(grantsSvc.setAgentGrant).mockClear();
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj_a', name: 'A', path: '/test/a' }] as never);
+      const { port } = await startAndPair();
+
+      for (const [route, body] of [
+        ['/api/v1/projects/..%2Fetc/agents/h1/remove-disposed', {}],
+        ['/api/v1/agents/remove-disposed', { entries: [{ projectId: '../etc', agentId: 'h1' }] }],
+        ['/api/v1/projects/proj_a/agents/bad%2Fid/turn-off-orchestration', { choice: 'keep' }],
+        ['/api/v1/agents/orch_1/sessions/..%2Fevil/name', { projectId: 'proj_a', friendlyName: 'x' }],
+        ['/api/v1/projects/proj_a/agents/agent@host/grants', { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' }],
+        ['/api/v1/projects/proj_a/agents/%E0%A4%A/grants/reset', {}],
+        ['/api/v1/projects/..%2Fetc/agent-backup/restore', {}],
+      ] as Array<[string, unknown]>) {
+        const res = await request(port, 'POST', route, body);
+        expect(res.status, route).toBe(400);
+        expect(JSON.parse(res.body).error).toBe('invalid_id');
+      }
+
+      const forgedGrant = await request(port, 'POST', '/api/v1/projects/proj_a/agents/orch_1/grants', {
+        action: 'agent.read',
+        target: { kind: 'any' },
+        mode: 'allow',
+        by: 'agent',
+      });
+      expect(forgedGrant.status).toBe(400);
+      expect(JSON.parse(forgedGrant.body).error).toBe('invalid_body');
+      expect(grantsSvc.setAgentGrant).not.toHaveBeenCalled();
+    });
+
+    it('exposes no MCP tool or federation call that can write grants', async () => {
+      const toolReg = await import('./clubhouse-mcp/tool-registry');
+      const grantsSvc = await import('./agent-grants-service');
+      vi.mocked(grantsSvc.setAgentGrant).mockClear();
+      vi.mocked(grantsSvc.resetAgentGrants).mockClear();
+
+      const toolNames = toolReg.listToolGrants().map((t) => t.name);
+      expect(toolNames.some((name) => /set_grant|reset_grant|write_grant/i.test(name))).toBe(false);
+
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'member', kind: 'desktop' } as never);
+      for (const tool of ['set_grant', 'reset_grants', 'agent:set-grant', 'agent:reset-grants']) {
+        const callRes = await request(port, 'POST', '/api/v1/network/agent-call', {
+          callerId: 'agent_remote',
+          targetId: 'orch_1',
+          tool,
+          args: { action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' },
+        });
+        expect(callRes.status).toBeGreaterThanOrEqual(400);
+      }
+      expect(grantsSvc.setAgentGrant).not.toHaveBeenCalled();
+      expect(grantsSvc.resetAgentGrants).not.toHaveBeenCalled();
     });
   });
 });
