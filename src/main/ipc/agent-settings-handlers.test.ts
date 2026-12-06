@@ -251,15 +251,16 @@ describe('agent-settings-handlers', () => {
     expect(remoteSettings.getProjectConfigBreakdown).toHaveBeenCalledWith('aa:bb', 'proj-1', ['p-one']);
     expect(breakdown.orphanedPluginIds).toEqual([]);
 
-    const removed = await handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'skill:plugin-p-one-lint');
-    expect(remoteSettings.removePluginInjectionItem).toHaveBeenCalledWith('aa:bb', 'proj-1', 'skill:plugin-p-one-lint');
+    const removed = await handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'skill:plugin-p-one-lint', 'plugin-p-one-lint');
+    expect(remoteSettings.removePluginInjectionItem).toHaveBeenCalledWith('aa:bb', 'proj-1', 'skill:plugin-p-one-lint', 'plugin-p-one-lint');
     expect(removed).toBe(true);
 
     // Malformed, mismatched, or traversal remote targets are refused before any local filesystem call.
     await expect(handlers.get(IPC.AGENT.READ_MCP_CONFIG)!({}, 'remote||aa:bb||wt', 'remote||cc:dd||proj-1', 'remote||aa:bb||agent-1')).rejects.toThrow('Invalid remote');
     await expect(handlers.get(IPC.AGENT.DELETE_SKILL)!({}, 'remote||aa:bb||wt', '../evil', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1')).rejects.toThrow();
     await expect(handlers.get(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN)!({}, 'remote||aa:bb||../bad', [])).rejects.toThrow('Invalid remote');
-    await expect(handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'skill:../evil')).rejects.toThrow();
+    await expect(handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'skill:../evil', 'evil')).rejects.toThrow();
+    await expect(handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'allow-rule:0')).rejects.toThrow('Invalid expected');
     expect(agentSettings.readMcpConfig).not.toHaveBeenCalled();
     expect(agentSettings.deleteSkill).not.toHaveBeenCalled();
   });

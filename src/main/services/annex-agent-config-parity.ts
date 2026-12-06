@@ -8,12 +8,15 @@
  * Reuses the exact same host functions as local IPC handlers while enforcing
  * strict name/path validation, symlink refusal, and secret redaction.
  */
+import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import {
   AGENT_CONFIG_PARITY_LIMITS,
+  expectedRemovalValueForItem,
+  isValidRemoteRemovalExpectedValue,
   isValidRemoteRemovalItemId,
   type RemoteDeleteSkillResponse,
   type RemoteMcpServersResponse,
@@ -21,11 +24,12 @@ import {
   type RemoteRemovePluginInjectionResponse,
 } from '../../shared/remote-agent-config-parity';
 import { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
-import { skillsFolderOf } from '../../shared/skills-folder';
-import type { DurableAgentConfig, McpServerEntry, ProjectConfigBreakdown } from '../../shared/types';
+import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../shared/skills-folder';
+import type { DurableAgentConfig, McpServerEntry, ProjectConfigBreakdown, ProvenancedConfigItem } from '../../shared/types';
 import { isSecretKey, REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
 import type { SettingsConventions } from './agent-settings-service';
 import { isSecretEnvName } from './asset-catalog/validation';
+import { PluginInjectionRemovalError, type RemovePluginInjectionOptions } from './config-provenance-service';
 
 const SECRET_FLAG_RE = /^--?([A-Za-z][\w-]*)(?:=(.*))?$/;
 const SECRET_FLAG_NAME_RE = /^(?:pass|pwd|pat|cred|creds|key)$/i;
@@ -48,7 +52,7 @@ export interface AgentConfigParityHostDeps {
   readMcpConfig: (worktreePath: string, conv?: SettingsConventions) => Promise<McpServerEntry[]>;
   deleteSkill: (worktreePath: string, skillName: string, conv?: SettingsConventions) => Promise<void>;
   getProjectConfigBreakdown: (projectPath: string, knownPluginIds: string[]) => Promise<ProjectConfigBreakdown>;
-  removePluginInjectionItem: (projectPath: string, itemId: string) => Promise<boolean>;
+  removePluginInjectionItem: (projectPath: string, itemId: string, options?: RemovePluginInjectionOptions) => Promise<boolean>;
 }
 
 function isSecretFlagName(name: string): boolean {
@@ -135,7 +139,25 @@ function redactMcpServerValueJson(rawJson: string): string {
   }
 }
 
-export function redactProjectConfigBreakdownForRemote(breakdown: ProjectConfigBreakdown): ProjectConfigBreakdown {
+function toProjectRelativePath(projectPath: string | undefined, rawPath: string): string {
+  if (!rawPath) return '';
+  if (!path.isAbsolute(rawPath)) {
+    const normalized = rawPath.replace(/\\/g, '/');
+    if (normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) return '';
+    return normalized;
+  }
+  if (!projectPath) return '';
+  const rel = path.relative(path.resolve(projectPath), path.resolve(rawPath));
+  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    return '';
+  }
+  return rel.split(path.sep).join('/');
+}
+
+export function redactProjectConfigBreakdownForRemote(
+  breakdown: ProjectConfigBreakdown,
+  projectPath?: string,
+): ProjectConfigBreakdown {
   return {
     userInstructions: redactSecretValues(breakdown.userInstructions),
     pluginInstructionBlocks: breakdown.pluginInstructionBlocks.map((item) => ({
@@ -144,8 +166,14 @@ export function redactProjectConfigBreakdownForRemote(breakdown: ProjectConfigBr
     })),
     allowRules: breakdown.allowRules.map((item) => ({ ...item })),
     denyRules: breakdown.denyRules.map((item) => ({ ...item })),
-    skills: breakdown.skills.map((item) => ({ ...item })),
-    agentTemplates: breakdown.agentTemplates.map((item) => ({ ...item })),
+    skills: breakdown.skills.map((item) => ({
+      ...item,
+      value: toProjectRelativePath(projectPath, item.value),
+    })),
+    agentTemplates: breakdown.agentTemplates.map((item) => ({
+      ...item,
+      value: toProjectRelativePath(projectPath, item.value),
+    })),
     mcpServers: breakdown.mcpServers.map((item) => ({
       ...item,
       value: redactMcpServerValueJson(item.value),
@@ -161,6 +189,13 @@ export function validateRemovalItemId(itemId: unknown): string {
   return itemId;
 }
 
+export function validateRemovalExpectedValue(expectedValue: unknown): string {
+  if (!isValidRemoteRemovalExpectedValue(expectedValue)) {
+    throw new AgentConfigParityError('invalid_expected_value', 400);
+  }
+  return expectedValue;
+}
+
 export async function readMcpServersForRemote(
   deps: AgentConfigParityHostDeps,
   project: AgentConfigParityProjectRef,
@@ -173,7 +208,10 @@ export async function readMcpServersForRemote(
   const provider = await deps.resolveOrchestrator(project.path, agent.orchestrator);
   const worktreePath = agent.worktreePath || project.path;
   const rawServers = await deps.readMcpConfig(worktreePath, provider.conventions);
-  const servers = rawServers.map(redactMcpServerEntryForRemote);
+  // Match the existing remote mcp-config route policy: exclude global/managed servers.
+  const servers = rawServers
+    .filter((entry) => entry.scope === 'project')
+    .map(redactMcpServerEntryForRemote);
   const response: RemoteMcpServersResponse = {
     version: 1,
     projectId: project.id,
@@ -186,7 +224,61 @@ export async function readMcpServersForRemote(
   return response;
 }
 
-/** Verify `targetDir` stays strictly inside `parentDir` and is not a symbolic link. */
+const MANAGED_MANIFEST_MAX_BYTES = 64 * 1024;
+
+/**
+ * Read lowercase skill names listed in `.clubhouse-managed-skills.json`.
+ * Missing manifest means no managed skills; an unreadable, symlinked, or malformed
+ * manifest fails closed so managed skills are never silently deleted.
+ */
+async function readManagedSkillNames(skillsDir: string): Promise<Set<string>> {
+  const manifestPath = path.join(skillsDir, MANAGED_SKILLS_MANIFEST);
+  let stat: fs.Stats;
+  try {
+    stat = await fsp.lstat(manifestPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return new Set();
+    throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
+  }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MANAGED_MANIFEST_MAX_BYTES) {
+    throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
+  }
+  let handle: fsp.FileHandle;
+  try {
+    handle = await fsp.open(manifestPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  } catch {
+    throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
+  }
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.size > MANAGED_MANIFEST_MAX_BYTES) {
+      throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
+    }
+    const raw = (await handle.readFile({ encoding: 'utf8' }));
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
+    }
+    const skills = (parsed as { skills?: unknown }).skills;
+    if (!Array.isArray(skills) || skills.length > 4096 || !skills.every(isProviderSkillName)) {
+      throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
+    }
+    return new Set(skills.map((name) => name.toLowerCase()));
+  } catch (err) {
+    if (err instanceof AgentConfigParityError) throw err;
+    throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Verify `entryName` stays lexically inside `parentDir` and neither `parentDir` nor the
+ * leaf entry is a symbolic link. Note: this checks parent and leaf `lstat` only; full
+ * canonical-root ancestor verification and dev/ino pinning across deletion will reuse
+ * the shared helper once #4865 lands on main.
+ */
 async function assertContainedNonSymlinkTarget(parentDir: string, entryName: string, code: string): Promise<void> {
   const resolvedParent = path.resolve(parentDir);
   const resolvedTarget = path.resolve(resolvedParent, entryName);
@@ -194,15 +286,17 @@ async function assertContainedNonSymlinkTarget(parentDir: string, entryName: str
   if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || rel !== entryName) {
     throw new AgentConfigParityError(code, 400);
   }
-  try {
-    const stat = await fsp.lstat(resolvedTarget);
-    if (stat.isSymbolicLink()) {
-      throw new AgentConfigParityError(code, 400);
-    }
-  } catch (err) {
-    if (err instanceof AgentConfigParityError) throw err;
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && (err as NodeJS.ErrnoException).code !== 'ENOTDIR') {
-      throw err;
+  for (const candidate of [resolvedParent, resolvedTarget]) {
+    try {
+      const stat = await fsp.lstat(candidate);
+      if (stat.isSymbolicLink()) {
+        throw new AgentConfigParityError(code, 400);
+      }
+    } catch (err) {
+      if (err instanceof AgentConfigParityError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && (err as NodeJS.ErrnoException).code !== 'ENOTDIR') {
+        throw err;
+      }
     }
   }
 }
@@ -225,6 +319,10 @@ export async function deleteSkillForRemote(
     const worktreePath = agent.worktreePath || project.path;
     const skillsDir = path.join(worktreePath, skillsFolderOf(provider.conventions));
     await assertContainedNonSymlinkTarget(skillsDir, skillName, 'invalid_skill_name');
+    const managedNames = await readManagedSkillNames(skillsDir);
+    if (managedNames.has(skillName.toLowerCase())) {
+      throw new AgentConfigParityError('managed_skill_refused', 403);
+    }
     await deps.deleteSkill(worktreePath, skillName, provider.conventions);
     return {
       version: 1,
@@ -248,7 +346,7 @@ export async function readProjectConfigBreakdownForRemote(
     throw new AgentConfigParityError('invalid_query', 400);
   }
   const raw = await deps.getProjectConfigBreakdown(project.path, [...knownPluginIds]);
-  const breakdown = redactProjectConfigBreakdownForRemote(raw);
+  const breakdown = redactProjectConfigBreakdownForRemote(raw, project.path);
   const response: RemoteProjectConfigBreakdownResponse = {
     version: 1,
     projectId: project.id,
@@ -260,13 +358,70 @@ export async function readProjectConfigBreakdownForRemote(
   return response;
 }
 
+function findBreakdownItem(breakdown: ProjectConfigBreakdown, itemId: string): ProvenancedConfigItem | undefined {
+  if (itemId.startsWith('instructions:plugin:')) {
+    return breakdown.pluginInstructionBlocks.find((item) => item.id === itemId);
+  }
+  if (itemId.startsWith('allow-rule:')) {
+    return breakdown.allowRules.find((item) => item.id === itemId);
+  }
+  if (itemId.startsWith('deny-rule:')) {
+    return breakdown.denyRules.find((item) => item.id === itemId);
+  }
+  if (itemId.startsWith('skill:')) {
+    return breakdown.skills.find((item) => item.id === itemId);
+  }
+  if (itemId.startsWith('agent-template:')) {
+    return breakdown.agentTemplates.find((item) => item.id === itemId);
+  }
+  if (itemId.startsWith('mcp:')) {
+    return breakdown.mcpServers.find((item) => item.id === itemId);
+  }
+  return undefined;
+}
+
 export async function removePluginInjectionItemForRemote(
   deps: AgentConfigParityHostDeps,
   project: AgentConfigParityProjectRef,
   rawItemId: unknown,
+  rawExpectedValue: unknown,
 ): Promise<RemoteRemovePluginInjectionResponse> {
   const itemId = validateRemovalItemId(rawItemId);
-  const removed = await deps.removePluginInjectionItem(project.path, itemId);
+  const expectedValue = validateRemovalExpectedValue(rawExpectedValue);
+
+  // Reload live breakdown on host and refuse unless the target is plugin-owned and matches expectedValue.
+  const breakdown = await deps.getProjectConfigBreakdown(project.path, []);
+  const current = findBreakdownItem(breakdown, itemId);
+  if (!current) {
+    throw new AgentConfigParityError('breakdown_item_stale', 409);
+  }
+  if (current.provenance.source !== 'plugin') {
+    throw new AgentConfigParityError('not_plugin_item', 403);
+  }
+  if (expectedRemovalValueForItem(current) !== expectedValue) {
+    throw new AgentConfigParityError('breakdown_item_stale', 409);
+  }
+
+  if (itemId.startsWith('skill:')) {
+    const skillName = itemId.slice('skill:'.length);
+    await assertContainedNonSymlinkTarget(path.join(project.path, '.clubhouse', 'skills'), skillName, 'invalid_item_id');
+  } else if (itemId.startsWith('agent-template:')) {
+    const templateName = itemId.slice('agent-template:'.length);
+    await assertContainedNonSymlinkTarget(path.join(project.path, '.clubhouse', 'agents'), `${templateName}.md`, 'invalid_item_id');
+  }
+
+  let removed: boolean;
+  try {
+    removed = await deps.removePluginInjectionItem(project.path, itemId, { expectedValue, pluginOnly: true });
+  } catch (err) {
+    if (err instanceof PluginInjectionRemovalError) {
+      throw new AgentConfigParityError(err.code, err.code === 'not_plugin_item' ? 403 : 409);
+    }
+    throw err;
+  }
+  if (!removed) {
+    throw new AgentConfigParityError('breakdown_item_stale', 409);
+  }
   return {
     version: 1,
     projectId: project.id,

@@ -16671,12 +16671,22 @@ describe('annex-server', () => {
         const skillDir = path.join(root, '.claude', 'skills', 'review');
         await fs.promises.mkdir(skillDir, { recursive: true });
         await fs.promises.writeFile(path.join(skillDir, 'SKILL.md'), '# Review skill', 'utf8');
+        const managedSkillDir = path.join(root, '.claude', 'skills', 'managed-only');
+        await fs.promises.mkdir(managedSkillDir, { recursive: true });
+        await fs.promises.writeFile(path.join(managedSkillDir, 'SKILL.md'), '# Managed', 'utf8');
+        await fs.promises.writeFile(path.join(root, '.claude', 'skills', '.clubhouse-managed-skills.json'), JSON.stringify({ skills: ['managed-only'] }), 'utf8');
         const sourceSkillDir = path.join(root, '.clubhouse', 'skills', 'plugin-demo-lint');
         await fs.promises.mkdir(sourceSkillDir, { recursive: true });
         await fs.promises.writeFile(path.join(sourceSkillDir, 'SKILL.md'), '# Plugin lint', 'utf8');
+        const userSkillDir = path.join(root, '.clubhouse', 'skills', 'my-user-skill');
+        await fs.promises.mkdir(userSkillDir, { recursive: true });
+        await fs.promises.writeFile(path.join(userSkillDir, 'SKILL.md'), '# User skill', 'utf8');
         await fs.promises.writeFile(path.join(root, '.clubhouse', 'settings.json'), JSON.stringify({
           agentDefaults: {
             instructions: 'User rule\n\n<!-- plugin:demo:start -->\nPlugin rule\n<!-- plugin:demo:end -->',
+            permissions: {
+              deny: ['Bash(rm -rf *)'],
+            },
             mcpJson: JSON.stringify({
               mcpServers: {
                 'plugin-demo-srv': { command: 'node', env: { SECRET_TOKEN: 'hidden-project-secret', OK: '1' } },
@@ -16717,21 +16727,23 @@ describe('annex-server', () => {
         asUnpaired();
         expect([401, 403]).toContain((await request(port, 'GET', '/api/v1/projects/proj-1/config-breakdown')).status);
         asUnpaired();
-        expect([401, 403]).toContain((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint' })).status);
+        expect([401, 403]).toContain((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint', expectedValue: 'plugin-demo-lint' })).status);
 
         // Malformed IDs and traversal names refused with 400.
         expect((await request(port, 'GET', '/api/v1/projects/..%2Fetc/agents/durable-1/mcp-servers')).status).toBe(400);
         expect((await request(port, 'DELETE', '/api/v1/projects/proj-1/agents/durable-1/skills/..%2Foutside')).status).toBe(400);
         expect((await request(port, 'GET', '/api/v1/projects/..%2Fetc/config-breakdown')).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:../outside' })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'agent-template:../outside' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:../outside', expectedValue: 'outside' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'agent-template:../outside', expectedValue: 'outside' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint' })).status).toBe(400);
 
-        // 1. Parsed MCP server list returns redacted servers.
+        // 1. Parsed MCP server list returns redacted project-scoped servers only.
         const mcpRes = await request(port, 'GET', '/api/v1/projects/proj-1/agents/durable-1/mcp-servers');
         expect(mcpRes.status).toBe(200);
         expect(mcpRes.body).not.toContain('ghp_1234567890abcdefghij123456');
         expect(mcpRes.body).not.toContain('super-secret-key');
         const mcpJson = JSON.parse(mcpRes.body);
+        expect(mcpJson.servers.every((s: { scope: string }) => s.scope === 'project')).toBe(true);
         expect(mcpJson.servers).toEqual(expect.arrayContaining([
           expect.objectContaining({
             name: 'gh',
@@ -16741,27 +16753,52 @@ describe('annex-server', () => {
           }),
         ]));
 
-        // 2. Delete skill removes the valid skill folder.
+        // 2. Delete skill refuses managed skills (403) and removes ordinary skills.
+        const managedDel = await request(port, 'DELETE', '/api/v1/projects/proj-1/agents/durable-1/skills/managed-only');
+        expect(managedDel.status).toBe(403);
+        expect(JSON.parse(managedDel.body).error).toBe('managed_skill_refused');
+        await expect(fs.promises.stat(managedSkillDir)).resolves.toBeDefined();
+
         const delRes = await request(port, 'DELETE', '/api/v1/projects/proj-1/agents/durable-1/skills/review');
         expect(delRes.status).toBe(200);
         expect(JSON.parse(delRes.body)).toMatchObject({ deleted: true, skillName: 'review' });
         await expect(fs.promises.stat(skillDir)).rejects.toThrow();
 
-        // 3. Project config breakdown returns provenance with redacted MCP secrets.
+        // 3. Project config breakdown returns provenance with redacted MCP secrets and project-relative paths.
         const breakdownRes = await request(port, 'GET', '/api/v1/projects/proj-1/config-breakdown?knownPluginId=demo');
         expect(breakdownRes.status).toBe(200);
         expect(breakdownRes.body).not.toContain('hidden-project-secret');
+        expect(breakdownRes.body).not.toContain(root);
         const breakdownJson = JSON.parse(breakdownRes.body);
         expect(breakdownJson.breakdown.userInstructions).toBe('User rule');
         expect(breakdownJson.breakdown.pluginInstructionBlocks).toHaveLength(1);
-        expect(breakdownJson.breakdown.skills.map((s: { id: string }) => s.id)).toContain('skill:plugin-demo-lint');
+        expect(breakdownJson.breakdown.skills).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: 'skill:plugin-demo-lint', value: '.clubhouse/skills/plugin-demo-lint' }),
+        ]));
         expect(JSON.parse(breakdownJson.breakdown.mcpServers[0].value).env).toEqual({ SECRET_TOKEN: '<redacted>', OK: '1' });
 
-        // 4. Remove plugin injection item removes the plugin source skill.
-        const removeRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint' });
+        // 4. Remove plugin injection item refuses user-owned items (403), refuses stale values (409), and removes valid plugin items.
+        const userDenyRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'deny-rule:0', expectedValue: 'Bash(rm -rf *)' });
+        expect(userDenyRes.status).toBe(403);
+        expect(JSON.parse(userDenyRes.body).error).toBe('not_plugin_item');
+        const userSkillRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:my-user-skill', expectedValue: 'my-user-skill' });
+        expect(userSkillRes.status).toBe(403);
+        expect(JSON.parse(userSkillRes.body).error).toBe('not_plugin_item');
+        await expect(fs.promises.stat(userSkillDir)).resolves.toBeDefined();
+
+        const staleRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint', expectedValue: 'wrong-name' });
+        expect(staleRes.status).toBe(409);
+        expect(JSON.parse(staleRes.body).error).toBe('breakdown_item_stale');
+
+        const removeRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint', expectedValue: 'plugin-demo-lint' });
         expect(removeRes.status).toBe(200);
         expect(JSON.parse(removeRes.body)).toMatchObject({ removed: true, itemId: 'skill:plugin-demo-lint' });
         await expect(fs.promises.stat(sourceSkillDir)).rejects.toThrow();
+
+        // Replaying the same POST now returns 409 breakdown_item_stale.
+        const replayRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint', expectedValue: 'plugin-demo-lint' });
+        expect(replayRes.status).toBe(409);
+        expect(JSON.parse(replayRes.body).error).toBe('breakdown_item_stale');
       } finally {
         await fs.promises.rm(root, { recursive: true, force: true });
       }

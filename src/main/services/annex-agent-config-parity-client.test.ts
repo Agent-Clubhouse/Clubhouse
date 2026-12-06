@@ -56,18 +56,19 @@ describe('remote agent config parity controller client (#4667 PR 2)', () => {
     }));
   });
 
-  it('removes a plugin injection item and refuses traversal item ids before transport', async () => {
+  it('removes a plugin injection item with expectedValue and refuses traversal item ids before transport', async () => {
     const transport = reply(200, { version: 1, projectId: 'p1', itemId: 'skill:plugin-a-lint', removed: true });
-    expect(await removeRemotePluginInjectionItem(transport, 'sat-fp', 'p1', 'skill:plugin-a-lint')).toBe(true);
+    expect(await removeRemotePluginInjectionItem(transport, 'sat-fp', 'p1', 'skill:plugin-a-lint', 'plugin-a-lint')).toBe(true);
     expect(transport).toHaveBeenCalledWith('sat-fp', expect.objectContaining({
       method: 'POST',
       path: '/api/v1/projects/p1/config-breakdown/remove',
-      body: JSON.stringify({ itemId: 'skill:plugin-a-lint' }),
+      body: JSON.stringify({ itemId: 'skill:plugin-a-lint', expectedValue: 'plugin-a-lint' }),
     }));
 
     const blocked = reply(200, {});
-    await expect(removeRemotePluginInjectionItem(blocked, 'sat-fp', 'p1', 'skill:../etc')).rejects.toThrow('Invalid item');
-    await expect(removeRemotePluginInjectionItem(blocked, 'sat-fp', 'p1', 'agent-template:../etc')).rejects.toThrow('Invalid item');
+    await expect(removeRemotePluginInjectionItem(blocked, 'sat-fp', 'p1', 'skill:../etc', 'etc')).rejects.toThrow('Invalid item');
+    await expect(removeRemotePluginInjectionItem(blocked, 'sat-fp', 'p1', 'agent-template:../etc', 'etc')).rejects.toThrow('Invalid item');
+    await expect(removeRemotePluginInjectionItem(blocked, 'sat-fp', 'p1', 'allow-rule:0', '')).rejects.toThrow('Invalid expected');
     expect(blocked).not.toHaveBeenCalled();
   });
 
@@ -75,6 +76,6 @@ describe('remote agent config parity controller client (#4667 PR 2)', () => {
     await expect(readRemoteMcpServers(reply(403, { error: 'SECRET_LEAK' }), 'sat-fp', 'p1', 'a1')).rejects.not.toThrow('SECRET_LEAK');
     await expect(readRemoteMcpServers(reply(200, 'bad-json'), 'sat-fp', 'p1', 'a1')).rejects.toThrow('Invalid MCP server list');
     await expect(readRemoteProjectConfigBreakdown(reply(500, { error: 'SECRET_LEAK' }), 'sat-fp', 'p1', [])).rejects.not.toThrow('SECRET_LEAK');
-    await expect(removeRemotePluginInjectionItem(reply(400, { error: 'SECRET_LEAK' }), 'sat-fp', 'p1', 'allow-rule:0')).rejects.not.toThrow('SECRET_LEAK');
+    await expect(removeRemotePluginInjectionItem(reply(400, { error: 'SECRET_LEAK' }), 'sat-fp', 'p1', 'allow-rule:0', 'Read(**) /* plugin:p1 */')).rejects.not.toThrow('SECRET_LEAK');
   });
 });

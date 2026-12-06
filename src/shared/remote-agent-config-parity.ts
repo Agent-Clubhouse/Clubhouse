@@ -1,7 +1,7 @@
 import { isValidPluginId } from './manifest-validator';
 import { isProviderSkillName } from './remote-agent-provider-skills';
 import { isSafeRemoteConfigId } from './remote-durable-config';
-import type { McpServerEntry, ProjectConfigBreakdown } from './types';
+import type { McpServerEntry, ProjectConfigBreakdown, ProvenancedConfigItem } from './types';
 
 export const AGENT_CONFIG_PARITY_LIMITS = {
   maxResponseBytes: 512 * 1024,
@@ -9,6 +9,7 @@ export const AGENT_CONFIG_PARITY_LIMITS = {
   maxKnownPluginIds: 200,
   maxItemIdLength: 300,
   maxMcpServerNameLength: 200,
+  maxExpectedValueLength: 4096,
 } as const;
 
 export interface RemoteMcpServersResponse {
@@ -69,6 +70,31 @@ export function isValidRemoteRemovalItemId(itemId: unknown): itemId is string {
   return false;
 }
 
+export function isValidRemoteRemovalExpectedValue(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.length > 0
+    && value.length <= AGENT_CONFIG_PARITY_LIMITS.maxExpectedValueLength
+    && !value.includes('\0');
+}
+
+/**
+ * Canonical expected value for a breakdown item removal check:
+ * - Permission rules: exact stored rule text (`item.value`) so index shifts are detected.
+ * - Plugin instruction blocks: plugin id (`provenance.pluginId`).
+ * - Skills, agent templates, and MCP servers: item name (`item.label`).
+ */
+export function expectedRemovalValueForItem(item: ProvenancedConfigItem): string {
+  if (item.id.startsWith('allow-rule:') || item.id.startsWith('deny-rule:')) {
+    return item.value;
+  }
+  if (item.id.startsWith('instructions:plugin:')) {
+    return item.provenance.source === 'plugin'
+      ? item.provenance.pluginId
+      : item.id.slice('instructions:plugin:'.length);
+  }
+  return item.label;
+}
+
 export function remoteMcpServersPath(projectId: string, agentId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/mcp-servers`;
 }
@@ -96,7 +122,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 function isMcpServerEntry(v: unknown): v is McpServerEntry {
   if (!isPlainObject(v)) return false;
   if (typeof v.name !== 'string' || typeof v.command !== 'string') return false;
-  if (v.scope !== 'project' && v.scope !== 'global') return false;
+  if (v.scope !== 'project') return false;
   if (v.args !== undefined && (!Array.isArray(v.args) || !v.args.every((a) => typeof a === 'string'))) return false;
   if (v.env !== undefined && (!isPlainObject(v.env) || !Object.values(v.env).every((val) => typeof val === 'string'))) return false;
   return true;

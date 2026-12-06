@@ -5165,12 +5165,17 @@ async function handleRemovePluginInjectionItemRoute(ctx: AnnexRouteContext, matc
     try {
       rawBody = JSON.parse((await readCappedBody(ctx.req, AGENT_CONFIG_PARITY_LIMITS.maxBodyBytes)).toString('utf8'));
     } catch (error) {
-      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'invalid_item_id' }); return; }
-      sendJson(ctx.res, 400, { error: 'invalid_item_id' });
+      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'invalid_body' }); return; }
+      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
       return;
     }
-    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody) || Object.keys(rawBody).some((k) => k !== 'itemId')) {
-      sendJson(ctx.res, 400, { error: 'invalid_item_id' });
+    if (
+      !rawBody
+      || typeof rawBody !== 'object'
+      || Array.isArray(rawBody)
+      || Object.keys(rawBody).some((k) => k !== 'itemId' && k !== 'expectedValue')
+    ) {
+      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
       return;
     }
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
@@ -5181,6 +5186,7 @@ async function handleRemovePluginInjectionItemRoute(ctx: AnnexRouteContext, matc
       agentConfigParityHostDeps,
       { id: project.id, path: project.path },
       (rawBody as { itemId?: unknown }).itemId,
+      (rawBody as { expectedValue?: unknown }).expectedValue,
     );
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     sendJson(ctx.res, 200, payload);

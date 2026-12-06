@@ -137,6 +137,19 @@ export async function getProjectConfigBreakdown(
   };
 }
 
+export interface RemovePluginInjectionOptions {
+  /** Expected rule text (for allow/deny rules) or item/plugin name (for other kinds). Checked inside the write. */
+  expectedValue?: string;
+  /** When true, refuse removing any item whose current provenance is not plugin-owned. */
+  pluginOnly?: boolean;
+}
+
+export class PluginInjectionRemovalError extends Error {
+  constructor(readonly code: 'not_plugin_item' | 'breakdown_item_stale') {
+    super(code);
+  }
+}
+
 /**
  * Remove a single plugin-injected item from the project config.
  * Returns true if the item was found and removed.
@@ -144,33 +157,34 @@ export async function getProjectConfigBreakdown(
 export async function removePluginInjectionItem(
   projectPath: string,
   itemId: string,
+  options?: RemovePluginInjectionOptions,
 ): Promise<boolean> {
   const [category, ...rest] = itemId.split(':');
 
   if (category === 'instructions' && rest[0] === 'plugin') {
     const pluginId = rest.slice(1).join(':');
-    return removePluginInstructionBlock(projectPath, pluginId);
+    return removePluginInstructionBlock(projectPath, pluginId, options);
   }
 
   if (category === 'allow-rule' || category === 'deny-rule') {
     const ruleIndex = parseInt(rest[0], 10);
     const kind = category === 'allow-rule' ? 'allow' : 'deny';
-    return removePermissionRule(projectPath, kind, ruleIndex);
+    return removePermissionRule(projectPath, kind, ruleIndex, options);
   }
 
   if (category === 'skill') {
     const skillName = rest.join(':');
-    return removeSkill(projectPath, skillName);
+    return removeSkill(projectPath, skillName, options);
   }
 
   if (category === 'agent-template') {
     const templateName = rest.join(':');
-    return removeAgentTemplate(projectPath, templateName);
+    return removeAgentTemplate(projectPath, templateName, options);
   }
 
   if (category === 'mcp') {
     const serverName = rest.join(':');
-    return removeMcpServer(projectPath, serverName);
+    return removeMcpServer(projectPath, serverName, options);
   }
 
   return false;
@@ -311,15 +325,28 @@ function parsePermissionRules(
 
 // Each removal changes the defaults as they are when its turn comes (#3262).
 
-async function removePluginInstructionBlock(projectPath: string, pluginId: string): Promise<boolean> {
+async function removePluginInstructionBlock(
+  projectPath: string,
+  pluginId: string,
+  options?: RemovePluginInjectionOptions,
+): Promise<boolean> {
+  if (options?.expectedValue !== undefined && pluginId !== options.expectedValue) {
+    throw new PluginInjectionRemovalError('breakdown_item_stale');
+  }
   const escaped = pluginId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const regex = new RegExp(
     `\\n?\\n?<!-- plugin:${escaped}:start -->[\\s\\S]*?<!-- plugin:${escaped}:end -->`,
   );
   const next = await agentSettings.updateProjectAgentDefaults(projectPath, (defaults) => {
-    if (!defaults.instructions) return null;
+    if (!defaults.instructions) {
+      if (options?.expectedValue !== undefined) throw new PluginInjectionRemovalError('breakdown_item_stale');
+      return null;
+    }
     const cleaned = defaults.instructions.replace(regex, '');
-    if (cleaned === defaults.instructions) return null;
+    if (cleaned === defaults.instructions) {
+      if (options?.expectedValue !== undefined) throw new PluginInjectionRemovalError('breakdown_item_stale');
+      return null;
+    }
     return { ...defaults, instructions: cleaned.replace(/\n{3,}/g, '\n\n').trim() };
   });
   return next !== null;
@@ -329,16 +356,37 @@ async function removePermissionRule(
   projectPath: string,
   kind: 'allow' | 'deny',
   ruleIndex: number,
+  options?: RemovePluginInjectionOptions,
 ): Promise<boolean> {
   const next = await agentSettings.updateProjectAgentDefaults(projectPath, (defaults) => {
     const rules = defaults.permissions?.[kind];
-    if (!rules || ruleIndex < 0 || ruleIndex >= rules.length) return null;
+    if (!rules || ruleIndex < 0 || ruleIndex >= rules.length) {
+      if (options?.expectedValue !== undefined) throw new PluginInjectionRemovalError('breakdown_item_stale');
+      return null;
+    }
+    const currentRule = rules[ruleIndex];
+    if (options?.pluginOnly && !PLUGIN_PERM_REGEX.test(currentRule)) {
+      throw new PluginInjectionRemovalError('not_plugin_item');
+    }
+    if (options?.expectedValue !== undefined && currentRule !== options.expectedValue) {
+      throw new PluginInjectionRemovalError('breakdown_item_stale');
+    }
     return { ...defaults, permissions: { ...defaults.permissions, [kind]: rules.filter((_, i) => i !== ruleIndex) } };
   });
   return next !== null;
 }
 
-async function removeSkill(projectPath: string, skillName: string): Promise<boolean> {
+async function removeSkill(
+  projectPath: string,
+  skillName: string,
+  options?: RemovePluginInjectionOptions,
+): Promise<boolean> {
+  if (options?.pluginOnly && !parsePluginPrefix(skillName)) {
+    throw new PluginInjectionRemovalError('not_plugin_item');
+  }
+  if (options?.expectedValue !== undefined && skillName !== options.expectedValue) {
+    throw new PluginInjectionRemovalError('breakdown_item_stale');
+  }
   try {
     await agentSettings.deleteSourceSkill(projectPath, skillName);
     return true;
@@ -347,7 +395,17 @@ async function removeSkill(projectPath: string, skillName: string): Promise<bool
   }
 }
 
-async function removeAgentTemplate(projectPath: string, templateName: string): Promise<boolean> {
+async function removeAgentTemplate(
+  projectPath: string,
+  templateName: string,
+  options?: RemovePluginInjectionOptions,
+): Promise<boolean> {
+  if (options?.pluginOnly && !parsePluginPrefix(templateName)) {
+    throw new PluginInjectionRemovalError('not_plugin_item');
+  }
+  if (options?.expectedValue !== undefined && templateName !== options.expectedValue) {
+    throw new PluginInjectionRemovalError('breakdown_item_stale');
+  }
   try {
     await agentSettings.deleteSourceAgentTemplate(projectPath, templateName);
     return true;
@@ -356,16 +414,33 @@ async function removeAgentTemplate(projectPath: string, templateName: string): P
   }
 }
 
-async function removeMcpServer(projectPath: string, serverName: string): Promise<boolean> {
+async function removeMcpServer(
+  projectPath: string,
+  serverName: string,
+  options?: RemovePluginInjectionOptions,
+): Promise<boolean> {
+  if (options?.pluginOnly && !parsePluginPrefix(serverName)) {
+    throw new PluginInjectionRemovalError('not_plugin_item');
+  }
+  if (options?.expectedValue !== undefined && serverName !== options.expectedValue) {
+    throw new PluginInjectionRemovalError('breakdown_item_stale');
+  }
   const next = await agentSettings.updateProjectAgentDefaults(projectPath, (defaults) => {
-    if (!defaults.mcpJson) return null;
+    if (!defaults.mcpJson) {
+      if (options?.expectedValue !== undefined) throw new PluginInjectionRemovalError('breakdown_item_stale');
+      return null;
+    }
     try {
       const mcpConfig = JSON.parse(defaults.mcpJson) as Record<string, unknown>;
       const mcpServers = { ...((mcpConfig.mcpServers as Record<string, unknown>) || {}) };
-      if (!(serverName in mcpServers)) return null;
+      if (!(serverName in mcpServers)) {
+        if (options?.expectedValue !== undefined) throw new PluginInjectionRemovalError('breakdown_item_stale');
+        return null;
+      }
       delete mcpServers[serverName];
       return { ...defaults, mcpJson: JSON.stringify({ ...mcpConfig, mcpServers }, null, 2) };
-    } catch {
+    } catch (err) {
+      if (err instanceof PluginInjectionRemovalError) throw err;
       return null;
     }
   });

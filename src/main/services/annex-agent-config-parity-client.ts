@@ -17,6 +17,7 @@ import {
   isRemoteProjectConfigBreakdownResponse,
   isRemoteRemovePluginInjectionResponse,
   isSafeRemoteConfigId,
+  isValidRemoteRemovalExpectedValue,
   isValidRemoteRemovalItemId,
   remoteDeleteSkillPath,
   remoteMcpServersPath,
@@ -147,6 +148,7 @@ export async function removeRemotePluginInjectionItem(
   machine: string,
   projectId: string,
   itemId: string,
+  expectedValue: string,
 ): Promise<boolean> {
   assertMachine(machine);
   if (!isSafeRemoteConfigId(projectId)) {
@@ -155,10 +157,13 @@ export async function removeRemotePluginInjectionItem(
   if (!isValidRemoteRemovalItemId(itemId)) {
     throw new Error('Invalid item id');
   }
+  if (!isValidRemoteRemovalExpectedValue(expectedValue)) {
+    throw new Error('Invalid expected item value');
+  }
   const response = await request(machine, {
     method: 'POST',
     path: remoteRemovePluginInjectionPath(projectId),
-    body: JSON.stringify({ itemId }),
+    body: JSON.stringify({ itemId, expectedValue }),
     headers: { 'content-type': 'application/json' },
     timeoutMs: 15_000,
     maxResponseBytes: 16 * 1024,

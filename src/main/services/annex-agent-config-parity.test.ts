@@ -199,10 +199,159 @@ describe('annex agent config parity host service (#4667 PR 2)', () => {
     }
 
     const deps: Partial<AgentConfigParityHostDeps> = {
+      getProjectConfigBreakdown: vi.fn(async () => ({
+        userInstructions: '',
+        pluginInstructionBlocks: [],
+        allowRules: [],
+        denyRules: [],
+        skills: [{ id: 'skill:plugin-foo-bar', label: 'plugin-foo-bar', value: '/proj/.clubhouse/skills/plugin-foo-bar', provenance: { source: 'plugin' as const, pluginId: 'foo' } }],
+        agentTemplates: [],
+        mcpServers: [],
+        orphanedPluginIds: [],
+      })),
       removePluginInjectionItem: vi.fn(async () => true),
     };
-    const removed = await removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: '/proj' }, 'skill:plugin-foo-bar');
-    expect(deps.removePluginInjectionItem).toHaveBeenCalledWith('/proj', 'skill:plugin-foo-bar');
+    const removed = await removePluginInjectionItemForRemote(
+      deps as AgentConfigParityHostDeps,
+      { id: 'p1', path: '/proj' },
+      'skill:plugin-foo-bar',
+      'plugin-foo-bar',
+    );
+    expect(deps.removePluginInjectionItem).toHaveBeenCalledWith('/proj', 'skill:plugin-foo-bar', { expectedValue: 'plugin-foo-bar', pluginOnly: true });
     expect(removed).toEqual({ version: 1, projectId: 'p1', itemId: 'skill:plugin-foo-bar', removed: true });
+  });
+
+  it('refuses removing user-owned items with 403 not_plugin_item without invoking removePluginInjectionItem (#4861 finding 1)', async () => {
+    const breakdown: ProjectConfigBreakdown = {
+      userInstructions: '',
+      pluginInstructionBlocks: [],
+      allowRules: [],
+      denyRules: [{ id: 'deny-rule:0', label: 'Bash(rm -rf *)', value: 'Bash(rm -rf *)', provenance: { source: 'user' } }],
+      skills: [{ id: 'skill:user-skill', label: 'user-skill', value: '/proj/.clubhouse/skills/user-skill', provenance: { source: 'user' } }],
+      agentTemplates: [],
+      mcpServers: [],
+      orphanedPluginIds: [],
+    };
+    const removePluginInjectionItem = vi.fn(async () => true);
+    const deps: Partial<AgentConfigParityHostDeps> = {
+      getProjectConfigBreakdown: vi.fn(async () => breakdown),
+      removePluginInjectionItem,
+    };
+
+    await expect(
+      removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: '/proj' }, 'deny-rule:0', 'Bash(rm -rf *)'),
+    ).rejects.toMatchObject({ code: 'not_plugin_item', statusCode: 403 });
+
+    await expect(
+      removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: '/proj' }, 'skill:user-skill', 'user-skill'),
+    ).rejects.toMatchObject({ code: 'not_plugin_item', statusCode: 403 });
+
+    expect(removePluginInjectionItem).not.toHaveBeenCalled();
+  });
+
+  it('requires expectedValue and refuses stale or shifted rule indices with 409 breakdown_item_stale (#4861 finding 2)', async () => {
+    const breakdown: ProjectConfigBreakdown = {
+      userInstructions: '',
+      pluginInstructionBlocks: [],
+      allowRules: [
+        { id: 'allow-rule:0', label: 'Bash(other)', value: 'Bash(other) /* plugin:p2 */', provenance: { source: 'plugin', pluginId: 'p2' } },
+      ],
+      denyRules: [],
+      skills: [],
+      agentTemplates: [],
+      mcpServers: [],
+      orphanedPluginIds: [],
+    };
+    const removePluginInjectionItem = vi.fn(async () => true);
+    const deps: Partial<AgentConfigParityHostDeps> = {
+      getProjectConfigBreakdown: vi.fn(async () => breakdown),
+      removePluginInjectionItem,
+    };
+
+    // Missing expectedValue refused with 400.
+    await expect(
+      removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: '/proj' }, 'allow-rule:0', undefined),
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    // Stale rule at allow-rule:0 (shifted to different rule) refused with 409.
+    await expect(
+      removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: '/proj' }, 'allow-rule:0', 'Bash(orig) /* plugin:p1 */'),
+    ).rejects.toMatchObject({ code: 'breakdown_item_stale', statusCode: 409 });
+
+    // Missing item (already deleted / replayed POST) refused with 409.
+    await expect(
+      removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: '/proj' }, 'allow-rule:5', 'Bash(orig) /* plugin:p1 */'),
+    ).rejects.toMatchObject({ code: 'breakdown_item_stale', statusCode: 409 });
+
+    expect(removePluginInjectionItem).not.toHaveBeenCalled();
+  });
+
+  it('strips absolute host paths from breakdown skills and agentTemplates to project-relative paths (#4861 finding 3)', async () => {
+    const projectPath = '/Users/secret-host/workspace/repo';
+    const rawBreakdown: ProjectConfigBreakdown = {
+      userInstructions: '',
+      pluginInstructionBlocks: [],
+      allowRules: [],
+      denyRules: [],
+      skills: [
+        { id: 'skill:plugin-demo-lint', label: 'plugin-demo-lint', value: path.join(projectPath, '.clubhouse', 'skills', 'plugin-demo-lint'), provenance: { source: 'plugin', pluginId: 'demo' } },
+      ],
+      agentTemplates: [
+        { id: 'agent-template:plugin-demo-bot', label: 'plugin-demo-bot', value: path.join(projectPath, '.clubhouse', 'agents', 'plugin-demo-bot.md'), provenance: { source: 'plugin', pluginId: 'demo' } },
+      ],
+      mcpServers: [],
+      orphanedPluginIds: [],
+    };
+    const deps: Partial<AgentConfigParityHostDeps> = {
+      getProjectConfigBreakdown: vi.fn(async () => rawBreakdown),
+    };
+
+    const result = await readProjectConfigBreakdownForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: projectPath }, ['demo']);
+    expect(JSON.stringify(result)).not.toContain('secret-host');
+    expect(result.breakdown.skills[0].value).toBe('.clubhouse/skills/plugin-demo-lint');
+    expect(result.breakdown.agentTemplates[0].value).toBe('.clubhouse/agents/plugin-demo-bot.md');
+  });
+
+  it('filters global MCP servers out of the remote MCP server list (#4861 finding 4)', async () => {
+    const entries: McpServerEntry[] = [
+      { name: 'proj-srv', command: 'npx', args: ['-y', '@mcp/proj'], scope: 'project' },
+      { name: 'global-srv', command: 'npx', args: ['-y', '@mcp/global'], scope: 'global' },
+    ];
+    const conventions = { configDir: '.claude', localInstructionsFile: 'CLAUDE.md', localSettingsFile: 'settings.local.json', mcpConfigFile: '.mcp.json', skillsDir: 'skills', agentTemplatesDir: 'agents' };
+    const deps: Partial<AgentConfigParityHostDeps> = {
+      getDurableConfig: vi.fn(async () => makeAgent({ worktreePath: '/proj/wt' })),
+      resolveOrchestrator: vi.fn(async () => ({ id: 'claude-code', conventions })),
+      readMcpConfig: vi.fn(async () => entries),
+    };
+
+    const result = await readMcpServersForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: '/proj' }, 'agent-1');
+    expect(result.servers.map((s) => s.name)).toEqual(['proj-srv']);
+    expect(result.servers.every((s) => s.scope === 'project')).toBe(true);
+  });
+
+  it('refuses deleting skills listed in the managed-skills manifest (#4861 finding 5)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-managed-skill-'));
+    const skillsDir = path.join(root, '.claude', 'skills');
+    const managedSkill = path.join(skillsDir, 'managed-review');
+    await fs.mkdir(managedSkill, { recursive: true });
+    await fs.writeFile(path.join(managedSkill, 'SKILL.md'), '# managed', 'utf8');
+    await fs.writeFile(path.join(skillsDir, '.clubhouse-managed-skills.json'), JSON.stringify({ skills: ['managed-review'] }), 'utf8');
+
+    const conventions = { configDir: '.claude', localInstructionsFile: 'CLAUDE.md', localSettingsFile: 'settings.local.json', mcpConfigFile: '.mcp.json', skillsDir: 'skills', agentTemplatesDir: 'agents' };
+    const deps: Partial<AgentConfigParityHostDeps> = {
+      getDurableConfig: vi.fn(async () => makeAgent({ worktreePath: root })),
+      resolveOrchestrator: vi.fn(async () => ({ id: 'claude-code', conventions })),
+      withAgentTransition: async (_id, fn) => fn(),
+      deleteSkill,
+    };
+
+    try {
+      await expect(
+        deleteSkillForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: root }, 'agent-1', 'managed-review'),
+      ).rejects.toMatchObject({ code: 'managed_skill_refused', statusCode: 403 });
+      expect(await fs.readFile(path.join(managedSkill, 'SKILL.md'), 'utf8')).toBe('# managed');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

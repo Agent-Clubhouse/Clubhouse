@@ -3933,8 +3933,8 @@ export const remoteAgentSettings = {
     deleteRemoteSkill(requestSatelliteRaw, machine, projectId, agentId, skillName),
   getProjectConfigBreakdown: (machine: string, projectId: string, knownPluginIds: readonly string[]) =>
     readRemoteProjectConfigBreakdown(requestSatelliteRaw, machine, projectId, knownPluginIds),
-  removePluginInjectionItem: (machine: string, projectId: string, itemId: string) =>
-    removeRemotePluginInjectionItem(requestSatelliteRaw, machine, projectId, itemId),
+  removePluginInjectionItem: (machine: string, projectId: string, itemId: string, expectedValue: string) =>
+    removeRemotePluginInjectionItem(requestSatelliteRaw, machine, projectId, itemId, expectedValue),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {

@@ -452,5 +452,21 @@ describe('config-provenance-service', () => {
       ]);
       expect(saved()).toEqual({ helperAuto: 'off', buildCommand: 'make' });
     });
+
+    it('refuses stale rule index inside the write when rules shifted before removal (#4861 finding 2)', async () => {
+      useSettingsFile({
+        permissions: {
+          allow: ['Bash(first) /* plugin:p1 */', 'Bash(second) /* plugin:p2 */'],
+        },
+      });
+      // Attempt to remove index 0 expecting the second rule — must throw stale and leave both rules intact.
+      await expect(
+        removePluginInjectionItem(PROJECT_PATH, 'allow-rule:0', {
+          expectedValue: 'Bash(second) /* plugin:p2 */',
+          pluginOnly: true,
+        }),
+      ).rejects.toMatchObject({ code: 'breakdown_item_stale' });
+      expect(saved().permissions).toEqual({ allow: ['Bash(first) /* plugin:p1 */', 'Bash(second) /* plugin:p2 */'] });
+    });
   });
 });

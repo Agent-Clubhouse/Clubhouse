@@ -1,5 +1,5 @@
 import { addressFromNamespacedId } from '../../shared/agent-address';
-import { isProviderSkillName, isSafeRemoteConfigId, isValidRemoteRemovalItemId } from '../../shared/remote-agent-config-parity';
+import { isProviderSkillName, isSafeRemoteConfigId, isValidRemoteRemovalExpectedValue, isValidRemoteRemovalItemId } from '../../shared/remote-agent-config-parity';
 import { createLocalCodexMcpEditor, type LocalCodexMcpSelection } from '../services/local-codex-mcp';
 import { isCodexMcpChanges, CODEX_MCP_EDIT_LIMITS } from '../../shared/codex-mcp-edit';
 import { isPrivateCodexMcpValue, type CodexMcpValuesView } from '../../shared/codex-mcp-values';
@@ -466,14 +466,20 @@ export function registerAgentSettingsHandlers(): void {
   ));
 
   ipcMain.handle(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM, withValidatedArgs(
-    [stringArg(), stringArg()],
-    async (_event, projectPath: string, itemId: string) => {
+    [stringArg(), stringArg(), stringArg({ optional: true })],
+    async (_event, projectPath: string, itemId: string, expectedValue?: string) => {
       const remote = remoteProjectRef(projectPath);
       if (remote) {
         if (!isValidRemoteRemovalItemId(itemId)) throw new Error('Invalid item id');
-        return (await import('../services/annex-client')).remoteAgentSettings.removePluginInjectionItem(remote.machine, remote.projectId, itemId);
+        if (!isValidRemoteRemovalExpectedValue(expectedValue)) throw new Error('Invalid expected item value');
+        return (await import('../services/annex-client')).remoteAgentSettings.removePluginInjectionItem(
+          remote.machine,
+          remote.projectId,
+          itemId,
+          expectedValue,
+        );
       }
-      return removePluginInjectionItem(projectPath, itemId);
+      return removePluginInjectionItem(projectPath, itemId, expectedValue !== undefined ? { expectedValue } : undefined);
     },
   ));
 }
