@@ -16008,29 +16008,35 @@ describe('annex-server', () => {
   describe('remote Goobers parity routes (#4685)', () => {
     it('serves all 7 Goobers parity routes with redaction, strict validation, post-commit 409, and role/auth checks', async () => {
       const goobersMod = await import('./goobers-service');
+      const secretRoot = path.join(os.tmpdir(), 'secret-parent-dir', 'goobers-data');
+      const candidateRoot = path.join(os.tmpdir(), 'goobers-root');
       const rawState = {
         configured: true,
-        instanceRoot: '/Users/secret/goobers-data',
+        instanceRoot: secretRoot,
         rootIdentity: 'inst-1234',
-        daemon: { state: 'running' as const, address: '/Users/secret/goobers-data/run.sock', draining: false },
+        daemon: { state: 'running' as const, address: path.join(secretRoot, 'run.sock'), draining: false },
         connection: 'connected' as const,
         stream: 'live' as const,
         apiCompatible: true,
         instance: {
           instanceId: 'inst-1234',
-          instanceRoot: '/Users/secret/goobers-data',
+          instanceRoot: secretRoot,
           apiVersion: 1,
-          warnings: [{ code: 'warn_1', severity: 'warn', explanation: 'check /Users/secret/goobers-data/cfg.yaml' }],
-          storageHealth: { ok: true, path: '/Users/secret/goobers-data/state.db' },
+          warnings: [{ code: 'warn_1', severity: 'warn', explanation: `check ${path.join(secretRoot, 'cfg.yaml')}` }],
+          storageHealth: { ok: true, path: path.join(secretRoot, 'state.db') },
         },
         lastError: {
           code: 'probe_failed',
-          message: 'failed reading /Users/secret/goobers-data/secret.yaml',
+          message: `failed reading ${path.join(secretRoot, 'secret.yaml')}`,
           stderr: 'token=ghp_1234567890abcdefghij123456',
-          logPathHint: '/Users/secret/goobers-data/daemon.log',
+          logPathHint: path.join(secretRoot, 'daemon.log'),
         },
         lastUpdatedAt: '2026-12-06T00:00:00.000Z',
       };
+      // Goobers is unsupported on win32 (spec §7.8); pin isSupportedPlatform true
+      // to exercise the supported-platform route behavior on Windows CI as well,
+      // then verify the unsupported-platform envelope explicitly below.
+      const platformSpy = vi.spyOn(goobersMod.goobersService, 'isSupportedPlatform', 'get').mockReturnValue(true);
       const subSpy = vi.spyOn(goobersMod.goobersService, 'subscribe').mockImplementation(() => () => {});
       const stateSpy = vi.spyOn(goobersMod.goobersService, 'getState').mockReturnValue(rawState as never);
       const validateSpy = vi.spyOn(goobersMod, 'validateInstanceRoot').mockResolvedValue({ ok: true, instanceId: 'inst-1234' });
@@ -16043,10 +16049,10 @@ describe('annex-server', () => {
           trigger: 'manual',
           startedAt: '2026-12-06T00:00:00.000Z',
           prUrl: 'https://github.com/org/repo/pull/42',
-          terminalReason: 'failed at /Users/secret/goobers-data/run.log with ghp_1234567890abcdefghij123456',
+          terminalReason: `failed at ${path.join(secretRoot, 'run.log')} with ghp_1234567890abcdefghij123456`,
           operator: {
-            latestError: { message: 'err at /Users/secret/goobers-data/x' },
-            potentialBlockers: ['blocked by /Users/secret/goobers-data/lock'],
+            latestError: { message: `err at ${path.join(secretRoot, 'x')}` },
+            potentialBlockers: [`blocked by ${path.join(secretRoot, 'lock')}`],
           },
         }],
       } as never);
@@ -16068,7 +16074,7 @@ describe('annex-server', () => {
         const { port } = await startAndPair();
         const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
           ['GET', '/api/v1/goobers/state', undefined],
-          ['POST', '/api/v1/goobers/validate-root', { path: '/srv/goobers' }],
+          ['POST', '/api/v1/goobers/validate-root', { path: candidateRoot }],
           ['GET', '/api/v1/goobers/runs?limit=10&phase=failed', undefined],
           ['POST', '/api/v1/goobers/connect', {}],
           ['POST', '/api/v1/goobers/disconnect', {}],
@@ -16079,7 +16085,7 @@ describe('annex-server', () => {
         for (const [method, route, body] of routes) {
           const res = await request(port, method, route, body);
           expect(res.status, `paired ${method} ${route}`).toBe(200);
-          expect(res.body).not.toContain('/Users/secret/goobers-data');
+          expect(res.body).not.toContain('secret-parent-dir');
           expect(res.body).not.toContain('ghp_1234567890abcdefghij123456');
         }
         // PR URL in runs response stays intact while paths/secrets are redacted.
@@ -16095,6 +16101,21 @@ describe('annex-server', () => {
         expect((await request(port, 'GET', '/api/v1/goobers/runs?limit=0')).status).toBe(400);
         expect((await request(port, 'POST', '/api/v1/goobers/daemon/start', { author: 'spoof' })).status).toBe(400);
         expect((await request(port, 'POST', '/api/v1/goobers/connect', { extra: true })).status).toBe(400);
+
+        // On unsupported platforms (e.g. win32), all 7 routes return the unsupported-platform envelope with no side effects.
+        platformSpy.mockReturnValue(false);
+        const runsCallsBefore = runsSpy.mock.calls.length;
+        const startCallsBefore = startSpy.mock.calls.length;
+        for (const [method, route, body] of routes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `unsupported ${method} ${route}`).toBe(200);
+          expect(JSON.parse(res.body)).toEqual({
+            error: { code: 'unsupported-platform', message: expect.any(String) },
+          });
+        }
+        expect(runsSpy.mock.calls.length).toBe(runsCallsBefore);
+        expect(startSpy.mock.calls.length).toBe(startCallsBefore);
+        platformSpy.mockReturnValue(true);
 
         // Post-commit revocation returns 409 goobers_write_outcome_unknown with committed: true.
         startSpy.mockImplementationOnce(async (beforeSpawn) => {
@@ -16120,7 +16141,7 @@ describe('annex-server', () => {
           expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
         }
       } finally {
-        subSpy.mockRestore(); stateSpy.mockRestore(); validateSpy.mockRestore(); runsSpy.mockRestore();
+        platformSpy.mockRestore(); subSpy.mockRestore(); stateSpy.mockRestore(); validateSpy.mockRestore(); runsSpy.mockRestore();
         connectSpy.mockRestore(); disconnectSpy.mockRestore(); startSpy.mockRestore(); stopSpy.mockRestore();
       }
     });
