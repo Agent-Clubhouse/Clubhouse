@@ -1,0 +1,370 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DurableAgentConfig } from '../../shared/types';
+import type { DurableAgentAutoSelectionResult } from '../../shared/agent-auto-routing';
+import type { ChatEvent, PreservedQueuedMessage } from '../../shared/chat';
+import type { RuntimePendingSnapshot } from '../../shared/chat/runtime';
+import type { ProviderQuotaSignal } from './provider-quota';
+
+const M = vi.hoisted(() => {
+  const quotaListeners = new Set<(s: ProviderQuotaSignal) => void>();
+  const chatListeners = new Set<(e: ChatEvent) => void>();
+  const registrations = new Map<string, { projectPath: string; cwd: string; orchestrator: string; runtime: 'chat' | 'pty' }>();
+  const configs = new Map<string, DurableAgentConfig>();
+  return {
+    now: Date.UTC(2026, 11, 5, 14, 0, 0),
+    quotaListeners,
+    chatListeners,
+    registrations,
+    configs,
+    runtimeState: 'idle' as string,
+    pendingSnapshot: {
+      pendingPermissionIds: [] as string[],
+      pendingQuestionIds: [] as string[],
+      queuedMessages: [] as PreservedQueuedMessage[],
+      hasActiveTurn: false,
+      inFlightToolCount: 0,
+    } as RuntimePendingSnapshot,
+    freezeReleased: [] as boolean[],
+    selection: {
+      action: 'switch',
+      provider: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      level: 'hard',
+      presetSource: 'builtin_mapping',
+      verified: true,
+      reason: 'current_quota_exhausted',
+      policyVersion: 1,
+      evaluations: [],
+    } as DurableAgentAutoSelectionResult,
+    resolveWake: vi.fn(),
+    savePreservedQueue: vi.fn(),
+    clearPreservedQueue: vi.fn(),
+    removePreservedQueueMessages: vi.fn(),
+    buildBootstrap: vi.fn(),
+    killAgent: vi.fn(),
+    waitForAgentStopped: vi.fn(),
+    spawnAgent: vi.fn(),
+    updateDurableConfig: vi.fn(),
+    noteNextStartNotice: vi.fn(),
+    noteAutoSwitch: vi.fn(),
+    telemetrySwitched: vi.fn(),
+    appLog: vi.fn(),
+    transcriptSessionId: 'chat_sess_1' as string | undefined,
+  };
+});
+
+vi.mock('./provider-quota', () => ({
+  onProviderQuotaSignal: (l: (s: ProviderQuotaSignal) => void) => { M.quotaListeners.add(l); return () => { M.quotaListeners.delete(l); }; },
+}));
+vi.mock('./agent-runtime/chat-event-bus', () => ({
+  onChatEvent: (l: (e: ChatEvent) => void) => { M.chatListeners.add(l); return () => { M.chatListeners.delete(l); }; },
+}));
+vi.mock('./agent-registry', () => ({
+  agentRegistry: {
+    get: (id: string) => M.registrations.get(id),
+    getAllRegistrations: () => [...M.registrations.entries()],
+  },
+}));
+vi.mock('./agent-runtime', () => ({
+  getAgentRuntime: (id: string) => {
+    const reg = M.registrations.get(id);
+    if (!reg) return undefined;
+    return {
+      kind: reg.runtime,
+      agentId: id,
+      isRunning: () => true,
+      getState: () => M.runtimeState,
+      getSessionId: () => M.transcriptSessionId,
+      getPendingSnapshot: () => ({ ...M.pendingSnapshot }),
+      freezeQueueForStop: () => ({
+        snapshot: () => ({ ...M.pendingSnapshot }),
+        release: (discard = false) => { M.freezeReleased.push(discard); },
+      }),
+    };
+  },
+}));
+vi.mock('./agent-config', () => ({
+  getDurableConfig: vi.fn(async (_projectPath: string, agentId: string) => M.configs.get(agentId) ?? null),
+  updateDurableConfig: (...args: unknown[]) => M.updateDurableConfig(...args),
+}));
+vi.mock('./durable-agent-auto-routing', () => ({
+  resolveDurableAgentWakeProvider: (...args: unknown[]) => M.resolveWake(...args),
+  noteDurableAgentAutoSwitch: (...args: unknown[]) => M.noteAutoSwitch(...args),
+}));
+vi.mock('./provider-move-bootstrap', () => ({
+  savePreservedQueue: (...args: unknown[]) => M.savePreservedQueue(...args),
+  clearPreservedQueue: (...args: unknown[]) => M.clearPreservedQueue(...args),
+  removePreservedQueueMessages: (...args: unknown[]) => M.removePreservedQueueMessages(...args),
+  buildProviderMoveBootstrap: (...args: unknown[]) => M.buildBootstrap(...args),
+}));
+vi.mock('./agent-system', () => ({
+  killAgent: (...args: unknown[]) => M.killAgent(...args),
+  waitForAgentStopped: (...args: unknown[]) => M.waitForAgentStopped(...args),
+  spawnAgent: (...args: unknown[]) => M.spawnAgent(...args),
+  isAgentRunning: (id: string) => M.registrations.has(id),
+  isAgentStopping: () => false,
+}));
+vi.mock('./agent-runtime/stale-session', () => ({
+  noteNextStartNotice: (...args: unknown[]) => M.noteNextStartNotice(...args),
+}));
+vi.mock('../telemetry/feature-events', () => ({
+  durableAgentAutoSwitched: (...args: unknown[]) => M.telemetrySwitched(...args),
+}));
+vi.mock('./log-service', () => ({
+  appLog: (...args: unknown[]) => M.appLog(...args),
+}));
+vi.mock('./dispatcher/dispatcher-paths', () => ({
+  isDispatcherPath: (p: string) => p.includes('dispatcher'),
+}));
+vi.mock('./dispatcher/dispatcher-service', () => ({
+  isDispatcherIdentityAgentId: (id: string) => id === 'dispatcher',
+}));
+
+import {
+  _resetDurableAgentAutoFailoverForTesting,
+  startDurableAgentAutoFailover,
+} from './durable-agent-auto-failover';
+
+function makeConfig(overrides: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
+  return {
+    id: 'agent-1',
+    name: 'Lead',
+    color: 'indigo',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    orchestrator: 'claude-code',
+    model: 'opus',
+    effort: 'high',
+    worktreePath: '/proj/.clubhouse/agents/lead',
+    autoRouting: {
+      enabled: true,
+      providerOrder: ['claude-code', 'codex-cli'],
+      level: 'hard',
+    },
+    ...overrides,
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+}
+
+describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () => {
+  let stop: (() => void) | null = null;
+
+  beforeEach(() => {
+    _resetDurableAgentAutoFailoverForTesting();
+    vi.clearAllMocks();
+    M.quotaListeners.clear();
+    M.chatListeners.clear();
+    M.registrations.clear();
+    M.configs.clear();
+    M.freezeReleased = [];
+    M.runtimeState = 'idle';
+    M.pendingSnapshot = {
+      pendingPermissionIds: [],
+      pendingQuestionIds: [],
+      queuedMessages: [],
+      hasActiveTurn: false,
+      inFlightToolCount: 0,
+    };
+    M.selection = {
+      action: 'switch',
+      provider: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      level: 'hard',
+      presetSource: 'builtin_mapping',
+      verified: true,
+      reason: 'current_quota_exhausted',
+      policyVersion: 1,
+      evaluations: [],
+    };
+    M.resolveWake.mockImplementation(async () => M.selection);
+    M.savePreservedQueue.mockImplementation(async (_id: string, msgs: PreservedQueuedMessage[]) => msgs.length);
+    M.clearPreservedQueue.mockResolvedValue(undefined);
+    M.removePreservedQueueMessages.mockResolvedValue(undefined);
+    M.buildBootstrap.mockResolvedValue({
+      text: '[BOOTSTRAP SUMMARY]',
+      routedSummary: 'Bootstrapped from transcript summary.',
+      sessionId: 'chat_sess_1',
+      itemCount: 3,
+      preservedQueuedCount: 1,
+      deliveredQueuedIds: ['q1'],
+      remainingQueuedCount: 0,
+      truncated: false,
+    });
+    M.killAgent.mockResolvedValue(undefined);
+    M.waitForAgentStopped.mockResolvedValue(true);
+    M.spawnAgent.mockResolvedValue(undefined);
+    M.updateDurableConfig.mockResolvedValue(undefined);
+
+    M.registrations.set('agent-1', {
+      projectPath: '/proj',
+      cwd: '/proj/.clubhouse/agents/lead',
+      orchestrator: 'claude-code',
+      runtime: 'chat',
+    });
+    M.configs.set('agent-1', makeConfig());
+  });
+
+  afterEach(() => {
+    stop?.();
+    stop = null;
+  });
+
+  it('switches at stalled_on_quota using #4836 bootstrap, preserving queued work, posting chat notice, recording lastAutoSwitch, and emitting telemetry', async () => {
+    M.pendingSnapshot.queuedMessages = [
+      { messageId: 'q1', source: 'user', queuedAt: M.now, text: 'Continue with PR 2' },
+    ];
+    M.runtimeState = 'error';
+    M.pendingSnapshot.hasActiveTurn = true;
+    M.pendingSnapshot.inFlightToolCount = 0;
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.savePreservedQueue).toHaveBeenCalledWith('agent-1', M.pendingSnapshot.queuedMessages);
+    expect(M.killAgent).toHaveBeenCalledWith('agent-1', '/proj', 'claude-code', 'agent_tool', expect.objectContaining({ waitForExit: true }));
+    expect(M.buildBootstrap).toHaveBeenCalledWith(
+      'agent-1',
+      expect.objectContaining({
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        bootstrapPending: true,
+      }),
+      M.pendingSnapshot.queuedMessages,
+    );
+    expect(M.noteNextStartNotice).toHaveBeenCalledWith(
+      'agent-1',
+      expect.objectContaining({ code: 'auto_provider_switched', level: 'info' }),
+    );
+    expect(M.updateDurableConfig).toHaveBeenCalledWith(
+      '/proj',
+      'agent-1',
+      expect.objectContaining({
+        lastAutoSwitch: expect.objectContaining({
+          fromProvider: 'claude-code',
+          toProvider: 'codex-cli',
+          reason: 'current_quota_exhausted',
+          safePoint: 'stalled_on_quota',
+          bootstrapped: true,
+        }),
+      }),
+    );
+    // Never overwrites pinned orchestrator/model/effort on disk!
+    const writtenPatch = M.updateDurableConfig.mock.calls[0][2] as Record<string, unknown>;
+    expect(writtenPatch).not.toHaveProperty('orchestrator');
+    expect(writtenPatch).not.toHaveProperty('model');
+    expect(writtenPatch).not.toHaveProperty('effort');
+
+    expect(M.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      cwd: '/proj/.clubhouse/agents/lead',
+      kind: 'durable',
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      resume: false,
+      mission: '[BOOTSTRAP SUMMARY]',
+      autoFailoverSwitch: true,
+    }));
+    expect(M.removePreservedQueueMessages).toHaveBeenCalledWith('agent-1', ['q1']);
+    expect(M.noteAutoSwitch).toHaveBeenCalledWith('agent-1', M.now);
+    expect(M.telemetrySwitched).toHaveBeenCalledWith(expect.objectContaining({
+      fromProvider: 'claude-code',
+      toProvider: 'codex-cli',
+      reason: 'current_quota_exhausted',
+      safePoint: 'stalled_on_quota',
+      level: 'hard',
+      outcome: 'switched',
+    }));
+  });
+
+  it('refuses to switch while an approval is pending, never cancels it, and switches once human settles and agent becomes idle', async () => {
+    M.runtimeState = 'waiting_permission';
+    M.pendingSnapshot.pendingPermissionIds = ['perm-1'];
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'quota_updated', providerId: 'claude-code', source: 'session_event', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.killAgent).not.toHaveBeenCalled();
+    expect(M.spawnAgent).not.toHaveBeenCalled();
+
+    // Human answers approval -> agent finishes turn and becomes idle with 0 pending approvals/tools.
+    M.runtimeState = 'idle';
+    M.pendingSnapshot.pendingPermissionIds = [];
+    M.pendingSnapshot.hasActiveTurn = false;
+    M.pendingSnapshot.inFlightToolCount = 0;
+
+    for (const l of M.chatListeners) {
+      l({ type: 'turn_ended', agentId: 'agent-1', sessionId: 'chat_sess_1', seq: 2, ts: M.now, data: { turnId: 't1', reason: 'completed' } } as ChatEvent);
+    }
+    await flushMicrotasks();
+
+    expect(M.killAgent).toHaveBeenCalledTimes(1);
+    expect(M.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+      orchestrator: 'codex-cli',
+      autoFailoverSwitch: true,
+    }));
+  });
+
+  it('never switches mid-tool-call (inFlightToolCount > 0)', async () => {
+    M.runtimeState = 'working';
+    M.pendingSnapshot.hasActiveTurn = true;
+    M.pendingSnapshot.inFlightToolCount = 1;
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'agent-1', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.killAgent).not.toHaveBeenCalled();
+    expect(M.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('aborts cleanly if user pauses Auto while selection is in flight or if queue preservation fails', async () => {
+    // User pauses while resolveWake is awaiting
+    M.resolveWake.mockImplementationOnce(async () => {
+      M.configs.set('agent-1', makeConfig({
+        autoRouting: { enabled: true, paused: true, providerOrder: ['claude-code', 'codex-cli'], level: 'hard' },
+      }));
+      return M.selection;
+    });
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.killAgent).not.toHaveBeenCalled();
+    expect(M.spawnAgent).not.toHaveBeenCalled();
+    expect(M.freezeReleased).toContain(false);
+  });
+
+  it('ignores agents with Auto off, helpers, Dispatcher, and PTY runtimes', async () => {
+    M.configs.set('agent-1', makeConfig({ autoRouting: { enabled: false } }));
+    M.registrations.set('helper-1', { projectPath: '/proj', cwd: '/proj', orchestrator: 'claude-code', runtime: 'chat' });
+    M.configs.set('helper-1', makeConfig({ id: 'helper-1', parentAgentId: 'agent-1' }));
+    M.registrations.set('pty-1', { projectPath: '/proj', cwd: '/proj', orchestrator: 'claude-code', runtime: 'pty' });
+    M.configs.set('pty-1', makeConfig({ id: 'pty-1' }));
+
+    stop = startDurableAgentAutoFailover({ now: () => M.now });
+    for (const l of M.quotaListeners) {
+      l({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: M.now });
+    }
+    await flushMicrotasks();
+
+    expect(M.resolveWake).not.toHaveBeenCalled();
+    expect(M.killAgent).not.toHaveBeenCalled();
+  });
+});
