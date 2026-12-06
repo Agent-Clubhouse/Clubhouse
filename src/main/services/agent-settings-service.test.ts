@@ -338,6 +338,20 @@ describe('readSourceMissionContent', () => {
     expect(fsp.open).not.toHaveBeenCalled();
     expect(fsp.lstat).not.toHaveBeenCalled();
   });
+
+  it('returns empty string for invalid mission id without touching disk or leaking id', async () => {
+    expect(await readSourceMissionContent('/project', '../../secret-id')).toBe('');
+    expect(fsp.open).not.toHaveBeenCalled();
+    expect(fsp.lstat).not.toHaveBeenCalled();
+    expect(fsp.readFile).not.toHaveBeenCalled();
+    expect(appLog).toHaveBeenCalledWith(
+      'core:agent-settings',
+      'warn',
+      'Skipped invalid mission identifier',
+      { meta: { reason: 'invalid_name' } },
+    );
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('secret-id');
+  });
 });
 
 describe('readSkillContent', () => {

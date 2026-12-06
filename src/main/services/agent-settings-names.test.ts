@@ -257,14 +257,16 @@ describe('agent-settings-service name validation and containment', () => {
       }
 
       if (badName !== '') {
-        let missionErr: unknown;
-        try {
-          await readSourceMissionContent(project, badName);
-        } catch (err) {
-          missionErr = err;
-        }
-        expect(missionErr).toBeInstanceOf(Error);
-        assertNoPathOrContentLeak(missionErr, forbiddenFragments);
+        vi.clearAllMocks();
+        const missionResult = await readSourceMissionContent(project, badName);
+        expect(missionResult).toBe('');
+        expect(appLog).toHaveBeenCalledWith(
+          'core:agent-settings',
+          'warn',
+          'Skipped invalid mission identifier',
+          { meta: { reason: 'invalid_name' } },
+        );
+        assertNoPathOrContentLeak('', [...forbiddenFragments, badName]);
       }
 
       expect(snapshotTree(tmpRoot)).toEqual(beforeTmpRoot);
@@ -549,6 +551,47 @@ describe('agent-settings-service name validation and containment', () => {
       expect(await listSkills(worktree)).toEqual([]);
       expect(await listSourceSkills(project)).toEqual([]);
       expect(await listSourceAgentTemplates(project)).toEqual([]);
+      expect(snapshotTree(outsideDir)).toEqual(beforeOutside);
+    });
+
+    it('returns empty string with sanitized warning for symlinked mission leaf or mission root without disclosing content', async () => {
+      const outsideMissionFile = path.join(outsideDir, 'secret-mission.md');
+      fs.writeFileSync(outsideMissionFile, SENTINEL_CONTENT, 'utf-8');
+
+      // Case 1: symlinked mission leaf file inside real .clubhouse/missions
+      const missionsDir = path.join(project, '.clubhouse', 'missions');
+      fs.mkdirSync(missionsDir, { recursive: true });
+      if (!trySymlink(outsideMissionFile, path.join(missionsDir, 'linked-mission.md'), 'file')) {
+        return; // Skipped on Windows without symlink privileges.
+      }
+
+      const beforeOutside = snapshotTree(outsideDir);
+      vi.clearAllMocks();
+      expect(await readSourceMissionContent(project, 'linked-mission')).toBe('');
+      expect(appLog).toHaveBeenCalledWith(
+        'core:agent-settings',
+        'warn',
+        'Skipped invalid mission path',
+        { meta: { reason: 'invalid_path' } },
+      );
+      assertNoPathOrContentLeak('', [...forbiddenFragments, 'linked-mission']);
+
+      // Case 2: symlinked .clubhouse/missions root pointing to outsideDir
+      const project2 = path.join(tmpRoot, 'project-symlink-missions-root');
+      fs.mkdirSync(path.join(project2, '.clubhouse'), { recursive: true });
+      if (!trySymlink(outsideDir, path.join(project2, '.clubhouse', 'missions'), 'dir')) {
+        return; // Skipped on Windows without symlink privileges.
+      }
+
+      vi.clearAllMocks();
+      expect(await readSourceMissionContent(project2, 'secret-mission')).toBe('');
+      expect(appLog).toHaveBeenCalledWith(
+        'core:agent-settings',
+        'warn',
+        'Skipped invalid mission path',
+        { meta: { reason: 'invalid_path' } },
+      );
+      assertNoPathOrContentLeak('', [...forbiddenFragments, 'secret-mission']);
       expect(snapshotTree(outsideDir)).toEqual(beforeOutside);
     });
   });

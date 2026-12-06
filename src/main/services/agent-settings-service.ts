@@ -1027,16 +1027,25 @@ export async function deleteSourceSkill(projectPath: string, skillName: string):
  */
 export async function readSourceMissionContent(projectPath: string, missionId: string): Promise<string> {
   if (!missionId) return '';
-  assertSafeEntryName(missionId, 'mission');
-  const root = await resolveExistingRoot(projectPath, ['.clubhouse', 'missions'], 'mission');
-  if (!root) return '';
-  return readSafeLeafFile(
-    root.canonicalRoot,
-    root.witness,
-    path.join(root.canonicalRoot, `${missionId}.md`),
-    'mission',
-    'mission content',
-  );
+  if (!isProviderSkillName(missionId) || WINDOWS_RESERVED_NAME_RE.test(missionId)) {
+    appLog(LOG_NS, 'warn', 'Skipped invalid mission identifier', { meta: { reason: 'invalid_name' } });
+    return '';
+  }
+  try {
+    const root = await resolveExistingRoot(projectPath, ['.clubhouse', 'missions'], 'mission');
+    if (!root) return '';
+    return await readSafeLeafFile(
+      root.canonicalRoot,
+      root.witness,
+      path.join(root.canonicalRoot, `${missionId}.md`),
+      'mission',
+      'mission content',
+    );
+  } catch {
+    // telemetry-exempt: legacy migration treats invalid mission paths as empty without disclosing id or path.
+    appLog(LOG_NS, 'warn', 'Skipped invalid mission path', { meta: { reason: 'invalid_path' } });
+    return '';
+  }
 }
 
 /**
