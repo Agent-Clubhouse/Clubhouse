@@ -102,7 +102,7 @@ describe('readDispatcherAbilities follows the Dispatcher\'s live grants', () => 
     const after = await readDispatcherAbilities();
     expect(capabilitiesText(after)).not.toBe(capabilitiesText(before));
     const on = after.filter((g) => g.id !== 'off');
-    expect(on.flatMap((g) => g.lines).some((l) => l.actions.includes('agent.wake'))).toBe(false);
+    expect(on.flatMap((g) => g.lines).some((l) => l.actions.includes('agent.wake') && l.text.includes('connected'))).toBe(false);
     // Turned off, it's listed last as off, so the Dispatcher can say a permission would bring it back (#3238).
     expect(after[after.length - 1]).toMatchObject({ id: 'off', title: 'Turned off in your settings' });
     expect(line(after, 'off', 'Wake')).toBe('Wake agents connected to me');

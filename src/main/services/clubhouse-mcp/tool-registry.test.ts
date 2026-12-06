@@ -63,7 +63,7 @@ import {
   setOrchestrationEnabled,
   _resetOrchestrationGateForTesting,
 } from './orchestration-gate';
-import { setDispatcherAgent, setDispatcherIdLookup, _resetDispatcherGateForTesting } from './dispatcher-gate';
+import { setDispatcherAgent, setDispatcherChatAgent, setDispatcherIdLookup, _resetDispatcherGateForTesting } from './dispatcher-gate';
 import { agentRegistry } from '../agent-registry';
 import * as connectionGrants from '../connection-grants-store';
 import * as askFirstModule from './ask-first';
@@ -2012,7 +2012,7 @@ describe('ToolRegistry', () => {
       expect(refusalReasonOf(refused)).toBe('group_off');
 
       setDispatcherAgent('dispatcher', true);
-      expect(names('dispatcher')).toEqual(['test_list_agents', 'test_list_projects']);
+      expect(names('dispatcher')).toEqual(['test_list_agents', 'test_start_helper', 'test_list_projects']);
       expect((await callTool('dispatcher', 'test_list_agents', {})).isError).toBeFalsy();
       expect(handler).toHaveBeenCalledWith('dispatcher', {});
       // Another agent still gets nothing.
@@ -2141,12 +2141,19 @@ describe('ToolRegistry', () => {
       });
     });
 
-    it('never gives the Dispatcher the orchestration tools, even with orchestration open', async () => {
+    it('opens orchestration and crossProject for the Dispatcher controller only, while keeping dispatcherChat strictly blocked (#4749)', async () => {
       const handler = registerGroupedTools();
       setDispatcherAgent('dispatcher', true);
-      setOrchestrationEnabled('dispatcher', true, { crossProject: true });
-      expect(names('dispatcher')).not.toContain('test_start_helper');
-      const refused = await callTool('dispatcher', 'test_start_helper', {});
+      expect(names('dispatcher')).toContain('test_start_helper');
+      expect((await callTool('dispatcher', 'test_start_helper', {})).isError).toBeFalsy();
+      expect(handler).toHaveBeenCalledWith('dispatcher', {});
+
+      // dispatcherChat remains strictly blocked even if orchestration is enabled.
+      handler.mockClear();
+      setDispatcherChatAgent('dispatcher-chat', true);
+      setOrchestrationEnabled('dispatcher-chat', true, { crossProject: true });
+      expect(names('dispatcher-chat')).not.toContain('test_start_helper');
+      const refused = await callTool('dispatcher-chat', 'test_start_helper', {});
       expect(refused.isError).toBe(true);
       expect(handler).not.toHaveBeenCalled();
     });
@@ -2164,7 +2171,7 @@ describe('ToolRegistry', () => {
       expect(names('dispatcher')).toEqual([]);
       setDispatcherAgent('dispatcher', true);
       setDispatcherAgent('dispatcher', true);
-      expect(names('dispatcher')).toEqual(['test_list_agents', 'test_list_projects']);
+      expect(names('dispatcher')).toEqual(['test_list_agents', 'test_start_helper', 'test_list_projects']);
       setDispatcherAgent('dispatcher', false);
       off();
       expect(names('dispatcher')).toEqual([]);

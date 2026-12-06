@@ -101,8 +101,9 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  * - `crossProject` (#2512): tools that reach other projects (list_projects),
  *   on when orchestration and the agent's "Cross-project helpers" are both on.
  * - `dispatcher` (#2536): the Dispatcher's tools, on only for the running
- *   Dispatcher while it is turned on. The two groups above are never on for
- *   the Dispatcher, whatever its policy says.
+ *   Dispatcher while it is turned on. The Dispatcher controller also opens
+ *   `orchestration` and `crossProject` while turned on (#4749); `dispatcherChat`
+ *   stays strictly blocked from both groups, whatever its policy says.
  * - `agentConfiguration`: configuration writes for ordinary callers and the
  *   enabled controller, never Dispatcher chat, even with a retained grant.
  * - `dispatcherChat` (#3036): the tools of the Dispatcher's chat, on only for
@@ -152,11 +153,13 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     refusal: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.',
   },
   orchestration: {
-    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && isOrchestrationEnabled(agentId),
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId)
+      && (isDispatcherAgent(agentId) || (!isTrackedDispatcher(agentId) && isOrchestrationEnabled(agentId))),
     refusal: ORCHESTRATION_OFF_MESSAGE,
   },
   crossProject: {
-    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && isCrossProjectEnabled(agentId),
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId)
+      && (isDispatcherAgent(agentId) || (!isTrackedDispatcher(agentId) && isCrossProjectEnabled(agentId))),
     refusal: CROSS_PROJECT_OFF_MESSAGE,
   },
   dispatcher: { isEnabled: isDispatcherAgent, refusal: DISPATCHER_ONLY_MESSAGE },
@@ -585,9 +588,9 @@ export async function preflightDispatcherTool(agentId: string, name: string, arg
   const tool = wire ? toolTemplates.get(wire.targetKind)?.find(t => t.nameSuffix === name) : globalTools.get(name);
   if (!tool || wire?.disabledTools?.includes(name)) return false;
   const { grantsFromFacts } = await import('../agent-grants-service');
-  const grants = grantsFromFacts(agentId, { dispatcher: true, helper: false, orchestrates: false, crossProject: false });
+  const grants = grantsFromFacts(agentId, { dispatcher: true, helper: false, orchestrates: true, crossProject: true });
   const groups = tool.group && groupList(tool.group);
-  if (groups && !groups.some(g => ['dispatcher', 'agentConfiguration', 'annexPeerFetch', 'actions', 'agentDelivery', 'groupProjects'].includes(g)
+  if (groups && !groups.some(g => ['dispatcher', 'orchestration', 'crossProject', 'agentConfiguration', 'annexPeerFetch', 'actions', 'agentDelivery', 'groupProjects'].includes(g)
     || g === 'handoffs' && (grants.some(grant => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId))
     || g === 'connections' && grants.some(grant => grant.action === 'connection.manage')
     || g === 'fixedToolList' && keepsFirstToolList(agentId))) return false;
@@ -750,7 +753,7 @@ export function grantToolMap(): GrantToolMap {
 }
 
 /** The groups whose tools the Dispatcher can call, through its controller or its chat, as toolGroupGates opens them. */
-const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch', 'agentDelivery']);
+const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'orchestration', 'crossProject', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch', 'agentDelivery']);
 
 /**
  * The grant actions a registered tool lets the running Dispatcher use (#3238):

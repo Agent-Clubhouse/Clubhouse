@@ -12,7 +12,8 @@ const state = vi.hoisted(() => ({
   userDataDir: '',
   dispatcherEnabled: true,
   dispatcherDir: '',
-  controllerConfig: null as DurableAgentConfig | null,
+  hadDispatcherAgentsFile: false,
+  prevDispatcherAgentsContent: '' as string | null,
 }));
 
 vi.mock('electron', async (original) => {
@@ -21,7 +22,7 @@ vi.mock('electron', async (original) => {
     ...actual,
     app: {
       ...actual.app,
-      getPath: (name: string) => (name === 'userData' && state.userDataDir ? state.userDataDir : actual.app.getPath(name)),
+      getPath: (name: Parameters<typeof actual.app.getPath>[0]) => (name === 'userData' && state.userDataDir ? state.userDataDir : actual.app.getPath(name)),
     },
   };
 });
@@ -36,16 +37,6 @@ vi.mock('../dispatcher/dispatcher-service', async (original) => ({
   isDispatcherAgentId: (id: string) => id === 'dispatcher-ctrl',
   resolveDispatcherIdentity: (projectPath: string, agentId: string) => ({ projectPath, agentId }),
 }));
-vi.mock('../agent-config', async (original) => {
-  const actual = await original<typeof import('../agent-config')>();
-  return {
-    ...actual,
-    getDurableConfig: vi.fn(async (projectPath: string, agentId: string, opts?: { forLaunch?: boolean }) => {
-      if (agentId === 'dispatcher-ctrl' && state.controllerConfig) return state.controllerConfig;
-      return actual.getDurableConfig(projectPath, agentId, opts);
-    }),
-  };
-});
 
 import { callTool, dispatcherToolActions, getScopedToolList, invalidateToolListCache, _resetForTesting } from '../clubhouse-mcp/tool-registry';
 import { mcpAdapter } from '../clubhouse-mcp/mcp-adapter';
@@ -60,6 +51,7 @@ import { effectiveAgentGrants, readAgentGrants, setAgentGrant } from '../agent-g
 import { accessCeilingRefusal } from '../clubhouse-mcp/access-ceiling';
 import { isCrossProjectAllowed } from '../orchestration-policy';
 import { getDispatcherPath } from './dispatcher-paths';
+import dispatcherInstructions from './dispatcher-instructions.md';
 
 const HELPER_TOOLS = [
   'start_helper',
@@ -76,13 +68,19 @@ beforeEach(() => {
   state.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctrl-helper-gates-'));
   state.dispatcherEnabled = true;
   state.dispatcherDir = getDispatcherPath();
-  state.controllerConfig = {
+  const controllerConfig: DurableAgentConfig = {
     id: 'dispatcher-ctrl',
     name: 'Dispatcher',
     color: 'indigo',
     createdAt: '2026-12-01T00:00:00Z',
     orchestrator: 'claude-code',
   };
+  const agentsFile = path.join(state.dispatcherDir, '.clubhouse', 'agents.json');
+  state.hadDispatcherAgentsFile = fs.existsSync(agentsFile);
+  state.prevDispatcherAgentsContent = state.hadDispatcherAgentsFile ? fs.readFileSync(agentsFile, 'utf-8') : null;
+  fs.mkdirSync(path.dirname(agentsFile), { recursive: true });
+  fs.writeFileSync(agentsFile, JSON.stringify([controllerConfig], null, 2));
+
   _resetForTesting();
   mcpAdapter._resetForTesting();
   _resetMcpCallGateForTesting();
@@ -94,13 +92,13 @@ beforeEach(() => {
     projectPath: state.dispatcherDir,
     orchestrator: 'claude-code',
     runtime: 'chat',
-    launchAccess: { access: 'auto_edit' },
+    launchAccess: { access: 'auto_edit', freeAgentMode: false },
   });
   agentRegistry.register('dispatcher-chat', {
     projectPath: path.join(path.dirname(state.dispatcherDir), 'dispatcher-chat'),
     orchestrator: 'claude-code',
     runtime: 'chat',
-    launchAccess: { access: 'ask' },
+    launchAccess: { access: 'ask', freeAgentMode: false },
   });
   setMcpCaller('dispatcher-ctrl', state.dispatcherDir, {});
   setMcpCaller('dispatcher-chat', path.join(path.dirname(state.dispatcherDir), 'dispatcher-chat'), {});
@@ -114,6 +112,12 @@ afterEach(() => {
   _resetMcpCallGateForTesting();
   _resetOrchestrationGateForTesting();
   _resetDispatcherGateForTesting();
+  const agentsFile = path.join(state.dispatcherDir, '.clubhouse', 'agents.json');
+  if (state.hadDispatcherAgentsFile && state.prevDispatcherAgentsContent !== null) {
+    fs.writeFileSync(agentsFile, state.prevDispatcherAgentsContent);
+  } else if (fs.existsSync(agentsFile)) {
+    fs.rmSync(agentsFile, { force: true });
+  }
   removeTestTempDirSync(state.userDataDir);
   state.userDataDir = '';
 });
@@ -284,15 +288,11 @@ describe('PR 2: Dispatcher controller tool gates, grants, ceiling, and copy (#47
   });
 
   it('includes helper lifecycle and disposal guidance in dispatcher-instructions.md coordinated with #4723', () => {
-    const instructions = fs.readFileSync(
-      path.resolve(__dirname, 'dispatcher-instructions.md'),
-      'utf-8',
-    );
-    expect(instructions).not.toContain('Agents write code and start helpers; you don\'t.');
-    expect(instructions).toContain('start_helper');
-    expect(instructions).toContain('hand_off');
-    expect(instructions).toContain('dispose_helper');
-    expect(instructions).toMatch(/uncommitted or unpushed/i);
-    expect(instructions).toMatch(/do not pile up/i);
+    expect(dispatcherInstructions).not.toContain('Agents write code and start helpers; you don\'t.');
+    expect(dispatcherInstructions).toContain('start_helper');
+    expect(dispatcherInstructions).toContain('hand_off');
+    expect(dispatcherInstructions).toContain('dispose_helper');
+    expect(dispatcherInstructions).toMatch(/uncommitted or unpushed/i);
+    expect(dispatcherInstructions).toMatch(/do not pile up/i);
   });
 });

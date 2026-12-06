@@ -29,8 +29,8 @@ function factsOf(agentId: string, config: DurableAgentConfig) {
   const scribe = !dispatcher && config.scribe === true;
   const helper = !!config.parentAgentId;
   const policy = resolveOrchestrationPolicy(config.orchestration, { helper });
-  const orchestrates = !dispatcher && !scribe && policy.orchestrate;
-  const crossProject = orchestrates && policy.crossProjectHelpers;
+  const orchestrates = dispatcher || (!scribe && policy.orchestrate);
+  const crossProject = dispatcher || (orchestrates && policy.crossProjectHelpers);
   return {
     dispatcher,
     ...(scribe && { scribe: true }),
@@ -47,10 +47,11 @@ function factsOf(agentId: string, config: DurableAgentConfig) {
  * Starting and disposing helpers belong to the orchestrator's approval setting
  * (#2970): a change to either on this page changes that setting, so the
  * Helpers card, the tools and this page always agree. Which one, or null for
- * any other row.
+ * any other row. The Dispatcher controller manages its helper grants directly
+ * in agent-grants-store rather than via project orchestrator control (#4749).
  */
-export function controlRow(change: Pick<GrantChange, 'action' | 'target'>, facts: { orchestrates: boolean; crossProject: boolean }): 'create' | 'dispose' | null {
-  if (!facts.orchestrates) return null;
+export function controlRow(change: Pick<GrantChange, 'action' | 'target'>, facts: { dispatcher?: boolean; orchestrates: boolean; crossProject: boolean }): 'create' | 'dispose' | null {
+  if (facts.dispatcher || !facts.orchestrates) return null;
   if (change.action === 'agent.create' && change.target.kind === 'project') {
     // Starting helpers anywhere is a row only with cross-project helpers on.
     if (change.target.project === 'own' || (change.target.project === 'any' && facts.crossProject)) return 'create';
