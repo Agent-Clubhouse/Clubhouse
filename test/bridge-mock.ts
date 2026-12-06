@@ -674,6 +674,13 @@ export function createBridgeMock() {
       managedMcpsReview: async () => undefined,
       managedMcpsSubmit: async () => undefined,
       managedMcpsOutcome: async () => undefined,
+      managedCreatePart: async () => undefined,
+      managedUpdatePart: async () => undefined,
+      managedForkPart: async () => undefined,
+      managedDeletePart: async () => undefined,
+      managedRestorePartRevision: async () => undefined,
+      managedDeleteTemplate: async () => undefined,
+      managedTemplateFromAgent: async () => undefined,
     },
     groupProject: {
       onDeleted: () => noop,
