@@ -4,21 +4,23 @@ import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import type { PairingRecoveryAction, PairingRecoveryCode } from '../../../shared/annex-pairing-recovery';
 import { PAIRING_RECOVERY_UNDELIVERED } from '../../../shared/annex-pairing-recovery';
 import { AnnexPairingQr } from './AnnexPairingQr';
-import { SettingsSection } from './SettingsLayout';
+import { SettingsField, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
 
 export function RemotePairingRecoveryPanel() {
   const peers = useAnnexClientStore(state => state.satellites);
   const [host, select] = useState('');
   const lifetime = useRemoteHumanLifetime(host), peer = peers.find(value => value.fingerprint === host);
   return <SettingsSection title="Help another device pair">
-    <p>If your phone lost its pairing, use a computer that is still paired to show a new code from the host. The phone must still verify and complete secure pairing. If no paired device is available, use the host’s screen.</p>
-    <label>Computer to pair with <select aria-label="Pairing recovery computer" value={host} onChange={event => select(event.target.value)}>
-      <option value="">Choose a computer</option>
-      {peers.map(value => <option key={value.fingerprint} value={value.fingerprint}>{value.alias} ({value.fingerprint.slice(-8)})</option>)}
-    </select></label>
+    <p className={`${settingsHelp} mb-2`}>If your phone lost its pairing, use a computer that is still paired to show a new code from the host. The phone must still verify and complete secure pairing. If no paired device is available, use the host’s screen.</p>
+    <SettingsField label="Computer to pair with" htmlFor="pairing-recovery-computer">
+      <select id="pairing-recovery-computer" aria-label="Pairing recovery computer" className={settingsInput} value={host} onChange={event => select(event.target.value)}>
+        <option value="">Choose a computer</option>
+        {peers.map(value => <option key={value.fingerprint} value={value.fingerprint}>{value.alias} ({value.fingerprint.slice(-8)})</option>)}
+      </select>
+    </SettingsField>
     {peer?.state === 'connected' && !peer.needsPairing
       ? <Recovery key={host + lifetime} host={host} name={peer.alias} />
-      : host && <p>Reconnect an already paired device to this host before requesting a code.</p>}
+      : host && <p className={settingsHelp}>Reconnect an already paired device to this host before requesting a code.</p>}
   </SettingsSection>;
 }
 

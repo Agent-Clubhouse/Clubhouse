@@ -4,6 +4,7 @@ import { SOUND_PACK_IMPORT_LIMITS as LIMIT, type SoundPackImportAdmission, type 
   type SoundPackImportCatalog, type SoundPackImportInput, type SoundPackImportReceipt } from '../../../shared/remote-sound-pack-import';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
+import { SettingsField, settingsInput } from './SettingsLayout';
 
 export interface SoundPackImportPort {
   capabilities(host: string): Promise<SoundPackImportCapabilities>;
@@ -176,7 +177,12 @@ export function RemoteSoundPackImport() {
   const [host, setHost] = useState('');
   const generation = useRemoteHumanLifetime(host);
   const selected = satellites.find(s => s.fingerprint === host);
-  return <div className="mt-3"><label>Import sound files to a paired computer <select aria-label="Sound import computer" value={host} onChange={e => setHost(e.target.value)}>
-    <option value="">Choose a computer</option>{satellites.map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}</option>)}
-  </select></label>{host && <SoundPackImportPanel key={host} host={host} label={selected?.alias || 'Selected computer'} generation={generation} connected={selected?.state === 'connected' && !selected.needsPairing} />}</div>;
+  return <div className="mt-3">
+    <SettingsField label="Import sound files to a paired computer" htmlFor="remote-sound-import-computer">
+      <select id="remote-sound-import-computer" aria-label="Sound import computer" className={settingsInput} value={host} onChange={e => setHost(e.target.value)}>
+        <option value="">Choose a computer</option>{satellites.map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}</option>)}
+      </select>
+    </SettingsField>
+    {host && <SoundPackImportPanel key={host} host={host} label={selected?.alias || 'Selected computer'} generation={generation} connected={selected?.state === 'connected' && !selected.needsPairing} />}
+  </div>;
 }
