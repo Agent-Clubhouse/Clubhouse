@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ActionChatSummary } from '../../../shared/actions';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { Button } from '../../components/Button';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { settingsError } from '../settings/SettingsLayout';
@@ -20,7 +21,7 @@ export function ActionSummaryCard({ summary }: { summary: ActionChatSummary }) {
       await window.clubhouse.actions.setEnabled(summary.id, false);
       reload();
     } catch (err) {
-      // telemetry-exempt: shown on the card, with the control available to retry.
+      reportChromeActionFailed('action_toggle', err);
       setError(ipcErrorMessage(err));
     } finally {
       setBusy(false);

@@ -6,6 +6,7 @@
 
 import { useEffect, useId, useMemo, useState } from 'react';
 import { describeAction, type ActionInput, type ActionView } from '../../../shared/actions';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { Button } from '../../components/Button';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { Toggle } from '../../components/Toggle';
@@ -55,6 +56,7 @@ export const STARTERS: ReadonlyArray<{ label: string; input: Partial<ActionInput
 
 function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void }) {
   const api = useActionsApi();
+  const host = useActionsHost();
   const { names, agents } = useActionNames();
   const [error, setError] = useState<string | null>(null);
   const projectId = actionProjectId(action, (id) => agents.find((a) => a.id === id)?.projectId);
@@ -66,7 +68,10 @@ function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void 
         onChange={(on) => {
           setError(null);
           api.setEnabled(action.id, on, action).catch((err: unknown) => {
-            // telemetry-exempt: shown on the row; the switch keeps the saved state
+            // Keep remote host toggle failures inline-only pending remote telemetry consent clarification.
+            if (!host) {
+              reportChromeActionFailed('action_toggle', err);
+            }
             setError(ipcErrorMessage(err));
           });
         }} />
