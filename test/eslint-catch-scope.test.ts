@@ -29,6 +29,9 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/welcome-tour/__catch_scope_probe.ts', 2],
     ['src/renderer/features/welcome-tour/__catch_scope_probe.tsx', 2],
     ['src/renderer/features/welcome-tour/nested/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/scribe/__catch_scope_probe.ts', 2],
+    ['src/renderer/features/scribe/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/scribe/nested/__catch_scope_probe.tsx', 2],
     ['src/main/services/framebriar/__catch_scope_probe.ts', 2],
     ['src/main/services/framebriar/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/scribe/__catch_scope_probe.ts', 2],
@@ -37,6 +40,8 @@ describe('catch reporting through the actual flat config', () => {
     ['src/main/services/actions/__catch_scope_probe.ts', 1],
     ['src/renderer/features/__catch_scope_probe.tsx', 1],
     ['src/renderer/features/settings/__catch_scope_probe.tsx', 1],
+    ['src/renderer/features/scribes/__catch_scope_probe.tsx', 1],
+    ['src/renderer/features/scribe-archive/__catch_scope_probe.ts', 1],
   ] as const)('enforces %s at inherited severity %s', async (file, severity) => {
     const config = await eslint.calculateConfigForFile(path.join(root, file));
     expect(config.rules[ruleId]).toEqual([severity]);
@@ -60,6 +65,7 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/dispatcher/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { queueMicrotask(() => { throw error; }); } }'],
     ['src/main/services/framebriar/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { /* telemetry-exempt: */ } }'],
     ['src/renderer/features/welcome-tour/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/renderer/features/scribe/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/scribe/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
   ] as const)('rejects swallowed catches in newly promoted tree %s', async (file, code) => {
     expect(await lint(code, file)).toEqual([
@@ -83,6 +89,7 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/dispatcher/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { reportChromeActionFailed("probe", error); } }'],
     ['src/main/services/framebriar/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { reportMainProcessError("probe", error); } }'],
     ['src/renderer/features/welcome-tour/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
+    ['src/renderer/features/scribe/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
     ['src/main/services/scribe/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
   ] as const)('accepts existing reporters and exemption markers in newly promoted tree %s', async (file, code) => {
     expect(await lint(code, file)).toEqual([]);
@@ -96,6 +103,8 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/dispatcher/__catch_scope_probe.test.tsx',
     'src/renderer/features/welcome-tour/__catch_scope_probe.test.ts',
     'src/renderer/features/welcome-tour/nested/__catch_scope_probe.test.tsx',
+    'src/renderer/features/scribe/__catch_scope_probe.test.ts',
+    'src/renderer/features/scribe/nested/__catch_scope_probe.test.tsx',
     'src/main/services/__catch_scope_probe.test.ts',
     'src/main/services/framebriar/__catch_scope_probe.test.ts',
     'src/main/services/scribe/__catch_scope_probe.test.ts',
@@ -124,6 +133,10 @@ describe('catch reporting through the actual flat config', () => {
     'src/main/services/scribe/scribe-store.ts',
     'src/renderer/features/welcome-tour/scene-engine.ts',
     'src/renderer/features/welcome-tour/welcomeTourStore.ts',
+    'src/renderer/features/scribe/DispatcherScribeCard.tsx',
+    'src/renderer/features/scribe/ScribeCard.tsx',
+    'src/renderer/features/scribe/ScribeSettingsSection.tsx',
+    'src/renderer/features/scribe/useScribeOverview.ts',
   ])('lints representative real file in newly enforced tree without catch-rule errors: %s', async file => {
     const [result] = await eslint.lintFiles([path.join(root, file)]);
     expect(result.fatalErrorCount).toBe(0);
