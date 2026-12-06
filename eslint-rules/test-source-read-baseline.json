@@ -134,14 +134,6 @@
         "src/renderer/plugins/builtin/canvas/main.ts": 7
       }
     },
-    "src/renderer/plugins/builtin/group-project/GroupProjectCanvasWidget.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/ipc/annex-client-handlers.ts": 1,
-        "src/main/services/annex-client.ts": 2,
-        "src/main/services/annex-server.ts": 2
-      }
-    },
     "src/renderer/plugins/plugin-api-widgets-remote.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
