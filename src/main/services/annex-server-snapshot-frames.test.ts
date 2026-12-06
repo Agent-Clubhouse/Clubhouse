@@ -412,7 +412,7 @@ import * as pluginStorage from './plugin-storage';
 import * as fileServiceModule from './file-service';
 import { appLog } from './log-service';
 import { MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
-import { registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
+import { publishChatEvent } from './agent-runtime';
 
 /** Throwaway TLS credentials for the suite's server and clients (loopback only). */
 let testCredentials: { cert: string; key: string } | null = null;
@@ -1311,10 +1311,7 @@ describe('annex-server', () => {
       vi.mocked(projectStore.list).mockReturnValue([] as never);
       annexServer.start();
       await new Promise((r) => setTimeout(r, 50));
-      registerChatRuntime({ agentId: 'a', getState: () => 'idle' } as never);
     });
-
-    afterEach(() => clearChatRuntimes());
 
     function publish() {
       publishChatEvent({ agentId: 'a', type: 'turn_ended' } as never);
