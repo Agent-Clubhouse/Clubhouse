@@ -64,6 +64,13 @@ vi.mock('../services/annex-client', () => ({
   requestAnnexSettings: vi.fn(async () => ({ enableServer: true, enableClient: true, deviceName: 'Mac', alias: 'Mac', icon: 'computer', color: 'indigo', autoReconnect: true })),
   requestAnnexNetworkMembers: vi.fn(async () => ({ members: [], truncated: false })),
   requestRenameAnnexDevice: vi.fn(async () => true),
+  requestCreateManagedPart: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Block', revision: 1 })),
+  requestUpdateManagedPart: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Block', revision: 2 })),
+  requestForkManagedPart: vi.fn(async () => ({ id: 'part-2', kind: 'block', name: 'Fork', revision: 1 })),
+  requestDeleteManagedPart: vi.fn(async () => undefined),
+  requestRestoreManagedPartRevision: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Block', revision: 3 })),
+  requestDeleteManagedTemplate: vi.fn(async () => undefined),
+  requestCreateTemplateFromAgent: vi.fn(async () => ({ id: 'tmpl-1', name: 'Template', builtin: false })),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -1586,6 +1593,61 @@ describe('annex-client-handlers', () => {
     await expect(
       handlers.get(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE)!(badEvent, 'host', 'aa:bb:cc', 'Studio Pro'),
     ).rejects.toThrow('annex_parity_human_window_required');
+  });
+
+  it('registers and forwards the #4662 PR 1 managed library & template write IPC handlers behind the human-window gate', async () => {
+    const { BrowserWindow } = await import('electron');
+    const frame = {};
+    const event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const subFrameEvent = { sender: { mainFrame: frame }, senderFrame: {} };
+
+    const createInput = { name: 'Guide', description: 'Desc', content: { kind: 'block' as const, content: 'hello' } };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_CREATE_PART)!(event, 'host', createInput);
+    expect(annexClient.requestCreateManagedPart).toHaveBeenCalledExactlyOnceWith('host', createInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_CREATE_PART)!(subFrameEvent, 'host', createInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    const updateInput = { expectedRevision: 1, name: 'Guide 2' };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PART)!(event, 'host', 'part-1', updateInput);
+    expect(annexClient.requestUpdateManagedPart).toHaveBeenCalledExactlyOnceWith('host', 'part-1', updateInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PART)!(subFrameEvent, 'host', 'part-1', updateInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_FORK_PART)!(event, 'host', 'part-1');
+    expect(annexClient.requestForkManagedPart).toHaveBeenLastCalledWith('host', 'part-1');
+    const forkInput = { name: 'Forked', agent: { projectId: 'p1', agentId: 'a1' } };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_FORK_PART)!(event, 'host', 'part-1', forkInput);
+    expect(annexClient.requestForkManagedPart).toHaveBeenLastCalledWith('host', 'part-1', forkInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_FORK_PART)!(subFrameEvent, 'host', 'part-1', forkInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    const deleteInput = { expectedRevision: 2, mode: 'remove' as const };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_DELETE_PART)!(event, 'host', 'part-1', deleteInput);
+    expect(annexClient.requestDeleteManagedPart).toHaveBeenCalledExactlyOnceWith('host', 'part-1', deleteInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_DELETE_PART)!(subFrameEvent, 'host', 'part-1', deleteInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    const restoreInput = { revision: 1, expectedRevision: 2 };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_RESTORE_PART_REVISION)!(event, 'host', 'part-1', restoreInput);
+    expect(annexClient.requestRestoreManagedPartRevision).toHaveBeenCalledExactlyOnceWith('host', 'part-1', restoreInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_RESTORE_PART_REVISION)!(subFrameEvent, 'host', 'part-1', restoreInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_DELETE_TEMPLATE)!(event, 'host', 'tmpl-1');
+    expect(annexClient.requestDeleteManagedTemplate).toHaveBeenCalledExactlyOnceWith('host', 'tmpl-1');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_DELETE_TEMPLATE)!(subFrameEvent, 'host', 'tmpl-1'))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    const fromAgentInput = { name: 'Saved Template', description: 'From agent' };
+    await handlers.get(IPC.ANNEX_CLIENT.MANAGED_TEMPLATE_FROM_AGENT)!(event, 'host', 'p1', 'a1', fromAgentInput);
+    expect(annexClient.requestCreateTemplateFromAgent).toHaveBeenCalledExactlyOnceWith('host', 'p1', 'a1', fromAgentInput);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_TEMPLATE_FROM_AGENT)!(subFrameEvent, 'host', 'p1', 'a1', fromAgentInput))
+      .rejects.toThrow('managed_parity_human_window_required');
+
+    // Also verify refusal when sender has no owning BrowserWindow
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_DELETE_PART)!(event, 'host', 'part-1', deleteInput))
+      .rejects.toThrow('managed_parity_human_window_required');
   });
 
 });
