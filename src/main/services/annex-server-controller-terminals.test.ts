@@ -1,0 +1,1726 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import http from 'http';
+import https from 'https';
+import fs from 'fs';
+import Bonjour from 'bonjour-service';
+
+// Hoisted factories shared by vi.mock blocks below (no TDZ risk during module load).
+const {
+  mockBonjourService,
+  mockBonjour,
+  hostOpMock,
+  stagedHostOpMock,
+  mockBroadcastToAllWindows,
+} = vi.hoisted(() => {
+  const service = { stop: vi.fn(), on: vi.fn() };
+  const bonjour = {
+    publish: vi.fn().mockReturnValue(service),
+    destroy: vi.fn(),
+  };
+  const hostOp = () => ({ read: vi.fn(), operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() } });
+  const stagedHostOp = () => ({
+    read: vi.fn(), begin: vi.fn(), chunk: vi.fn(), append: vi.fn(), seal: vi.fn(), status: vi.fn(), discard: vi.fn(), assertStageCurrent: vi.fn(),
+    operations: { admit: vi.fn(), submit: vi.fn(), status: vi.fn() },
+  });
+  return {
+    mockBonjourService: service,
+    mockBonjour: bonjour,
+    hostOpMock: hostOp,
+    stagedHostOpMock: stagedHostOp,
+    mockBroadcastToAllWindows: vi.fn(),
+  };
+});
+
+// Mock the same main-process dependencies as annex-server.test.ts so importing
+// annex-server never starts Bonjour/mDNS, touches live stores, or broadcasts IPC.
+vi.mock('./mobile-group-create', () => ({ runMobileGroupCreate: vi.fn() }));
+vi.mock('./annex-other-app-preferences-host', () => ({ createAnnexOtherAppPreferencesRead: () => vi.fn() }));
+vi.mock('./human-group-roles', async (original) => ({
+  ...await original<typeof import('./human-group-roles')>(),
+  humanGroupRoles: { read: vi.fn(), submit: vi.fn(), outcome: vi.fn() },
+}));
+vi.mock('./annex-notification-settings-host', () => ({ createAnnexNotificationSettingsRead: () => vi.fn() }));
+vi.mock('./annex-managed-library-host', () => ({ createAnnexManagedLibraryRead: () => vi.fn() }));
+vi.mock('./annex-agent-app-defaults-host', () => ({ createAnnexAgentAppDefaultsRead: () => vi.fn() }));
+vi.mock('./mobile-handoffs', () => ({ runMobileHandoff: vi.fn() }));
+vi.mock('./mobile-handoff-reads', () => ({ listMobileHandoffs: vi.fn(), mobileHandoffTargets: vi.fn() }));
+vi.mock('./annex-agent-launch-catalog-host', () => ({ createAnnexAgentLaunchCatalog: () => ({ read: vi.fn() }) }));
+vi.mock('./annex-marketplace-host', () => ({ annexMarketplace: { catalog: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
+vi.mock('./annex-actions-host', () => ({ annexActions: { catalog: vi.fn(), admission: vi.fn(), history: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
+vi.mock('./annex-helper-settings-host', () => ({ annexHelperSettings: { read: vi.fn(), admission: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
+vi.mock('./delete-patch-artifact-host', () => ({ hostDeletePatchArtifacts: () => ({ read: vi.fn(), assertAvailable: vi.fn() }) }));
+vi.mock('./delete-patch-command-host', () => ({ hostDeletePatchCommands: vi.fn(() => ({ prepare: vi.fn(), status: vi.fn(), submit: vi.fn(), enabled: false })) }));
+vi.mock('./delete-patch-receipt', async (original) => ({
+  ...await original<typeof import('./delete-patch-receipt')>(),
+  deletePatchExecutorEnabled: () => false,
+}));
+vi.mock('./annex-terminal-file-drops', () => ({
+  createTerminalDropHost: () => ({
+    operations: { begin: vi.fn(), chunk: vi.fn(), commit: vi.fn(), status: vi.fn(), abandon: vi.fn(async () => {}) },
+    startExisting: vi.fn(async () => {}),
+    dispose: vi.fn(),
+  }),
+}));
+vi.mock('./handoff-artifact-host', () => {
+  const owner = vi.fn();
+  return {
+    artifactHost: () => ({ network: vi.fn(), transfer: vi.fn(), owner, readPreview: vi.fn(), listPreviews: vi.fn(), previewPublicationCurrent: vi.fn(), inboxPublicationCurrent: vi.fn() }),
+    artifactPeerOwner: owner,
+  };
+});
+vi.mock('./remote-agent-changes', () => ({ readRemoteAgentChanges: vi.fn() }));
+vi.mock('./remote-agent-details', () => ({ readRemoteAgentDetails: vi.fn() }));
+vi.mock('./remote-agent-settings', () => ({ readRemoteAgentSettings: vi.fn() }));
+vi.mock('./project-links-store', () => ({ hydrateProjectLinks: vi.fn(async () => ({})), projectLinksStore: () => ({ groups: vi.fn(() => []), onChange: () => () => {} }) }));
+vi.mock('./project-links-network', () => ({ projectLinksCapabilities: () => ({ version: 1, maxRecords: 200 }), receiveProjectLinks: vi.fn(async () => ({ version: 1, records: [] })) }));
+vi.mock('./agent-runtime/chat-sent-files', async (original) => ({
+  ...await original<typeof import('./agent-runtime/chat-sent-files')>(),
+  readSentFile: vi.fn(),
+}));
+vi.mock('./group-project-network', () => ({
+  receiveGroupProjectSync: vi.fn(async () => ({ v: 1, projects: [], unchanged: [], tombstones: [] })),
+  receiveGroupProjectWrites: vi.fn(async () => ({ v: 1, results: [] })),
+  receiveGroupProjectChanged: vi.fn(),
+  groupWriteIncarnation: vi.fn(() => 'test-group-write'),
+}));
+vi.mock('./handoff-capacity-host', () => ({ receiveCapacityProbe: vi.fn() }));
+vi.mock('./handoff-host', () => ({ receiveNetworkHandoff: vi.fn(), receiveHandoffTransfer: vi.fn() }));
+vi.mock('./group-project-host', async () =>
+  (await import('./__tests__/group-project-host-passthrough')).passthroughHostModule());
+vi.mock('./clubhouse-mcp/tools/annex-network-tools', () => ({ setAnnexNetworkToolHost: vi.fn() }));
+vi.mock('./annex-client', () => ({ getSatellites: vi.fn(() => []), scan: vi.fn(), startClient: vi.fn(), stopClient: vi.fn(), connect: vi.fn(), forgetSatellite: vi.fn(), retry: vi.fn() }));
+vi.mock('./annex-devices', () => ({ listDevices: () => [], removeDevice: () => false }));
+vi.mock('./annex-chat-content', () => ({ readMobileChatContent: vi.fn() }));
+vi.mock('./agent-runtime/chat-files', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./agent-runtime/chat-files')>(),
+  agentFolders: vi.fn(async () => ['/test/project/.clubhouse/agents/a', '/test/project']),
+}));
+vi.mock('./mobile-helper-requests', () => ({
+  buildMobileHelperRequests: vi.fn(() => []),
+  runHelperCommand: vi.fn(async () => ({ requestId: 'hstart_1', kind: 'start', declined: true })),
+}));
+vi.mock('./experimental-settings', () => {
+  const getSettings = vi.fn((): Record<string, boolean> => ({}));
+  const savedSettingsUnreadable = vi.fn(() => false);
+  return {
+    getSettings,
+    savedSettingsUnreadable,
+    isGraduatedFeatureOn: (key: string) => !savedSettingsUnreadable() && getSettings()[key] !== false,
+    saveSettings: vi.fn(),
+  };
+});
+vi.mock('./project-state-store', async () => {
+  const shared = await import('../../shared/project-state');
+  let state = shared.DEFAULT_PROJECT_STATE;
+  const listeners = new Set<(change: unknown) => void>();
+  return {
+    isProjectStateReady: vi.fn(() => false),
+    getProjectState: () => state,
+    onProjectStateChange: (listener: (change: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    applyProjectStateChange: vi.fn((op: import('../../shared/project-state').ProjectStateOp) => {
+      const next = shared.applyProjectStateOp(state, op);
+      if (next === state) return false;
+      state = next;
+      for (const listener of listeners) listener({ state, acked: {} });
+      return true;
+    }),
+    setForTests: (next: import('../../shared/project-state').ProjectState) => { state = next; },
+  };
+});
+vi.mock('./finished-quick-agents-store', async () => {
+  const shared = await import('../../shared/finished-quick-agents');
+  let state: import('../../shared/finished-quick-agents').FinishedQuickAgents = {};
+  const listeners = new Set<(change: unknown) => void>();
+  return {
+    isFinishedQuickAgentsReady: vi.fn(() => false),
+    getFinishedQuickAgents: () => state,
+    onFinishedQuickAgentsChange: (listener: (change: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    applyFinishedQuickAgentChange: vi.fn((op: import('../../shared/finished-quick-agents').FinishedQuickAgentOp) => {
+      const next = shared.applyFinishedQuickAgentOp(state, op);
+      if (next === state) return false;
+      state = next;
+      for (const listener of listeners) listener({ state, acked: {} });
+      return true;
+    }),
+    setForTests: (next: import('../../shared/finished-quick-agents').FinishedQuickAgents) => { state = next; },
+  };
+});
+vi.mock('./mobile-agents', () => ({
+  buildCreateOptions: vi.fn(async (project: { id: string }) => ({ projectId: project.id, orchestrators: [], suggestedName: 'brave-otter' })),
+  buildAgentSettings: vi.fn(async (project: { id: string }, config: { id: string }, live?: string) => ({ agentId: config.id, projectId: project.id, state: live ?? 'sleeping', settings: {} })),
+  buildAgentSettingsOptions: vi.fn(async () => ({ orchestrators: [], idleSleep: { minutes: [15, 30, 60, 240], appMinutes: 30 } })),
+  buildAgentDetails: vi.fn(async () => ({ branch: 'agent/standby', worktreePath: null, worktree: null, mcpIds: [], changes: null })),
+  createMobileAgent: vi.fn(async () => ({ agentId: 'durable_new', state: 'creating' })),
+  updateMobileAgent: vi.fn(async () => ({ agentId: 'a', settings: { name: { value: 'calm-otter' }, color: { value: 'rose' }, emoji: { value: null },
+    model: { value: 'default' }, orchestrator: { value: 'codex-cli' }, freeAgentMode: { value: true }, access: { value: 'auto' } } })),
+  mobileOrchestration: vi.fn(({ orchestrate, access, control, maxHelpers }: Record<string, unknown>) => ({ orchestrate, access, control, maxHelpers })),
+}));
+vi.mock('./annex-network-membership', () => ({
+  unknownPeerReason: vi.fn(() => 'unknown'),
+  initNetworkMembership: vi.fn(),
+  noteLocalJoin: vi.fn(),
+  ownPairing: vi.fn(() => undefined),
+  readPairing: (v: { id?: unknown; joinedAt?: unknown } | null | undefined) => (v && typeof v.id === 'string' && typeof v.joinedAt === 'string' ? { id: v.id, joinedAt: v.joinedAt } : undefined),
+  pairingForJoiner: vi.fn((_fp: string, offered?: { id: string; joinedAt: string }) => offered ?? { id: '6f1c2a3e-0000-4000-8000-00000000a001', joinedAt: '2026-11-08T10:00:00.000Z' }),
+  ensureOwnPairing: vi.fn(() => ({ id: '6f1c2a3e-0000-4000-8000-00000000aaaa', joinedAt: '2026-11-01T09:00:00.000Z' })),
+  adoptOwnPairing: vi.fn(),
+  noteLocalRemoval: vi.fn(),
+  currentView: vi.fn(() => ({ members: [], removals: [] })),
+  vouchFromPhone: vi.fn(() => ({ added: [], skipped: [] })),
+  onMembershipChanged: vi.fn(() => () => {}),
+}));
+vi.mock('./annex-network-profile', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./annex-network-profile')>();
+  return { ...actual, annexNetworkProfile: vi.fn(() => ({ host: '127.0.0.1', advertise: true })) };
+});
+vi.mock('bonjour-service', () => ({
+  default: vi.fn().mockImplementation(() => mockBonjour),
+}));
+vi.mock('./log-service', () => ({
+  appLog: vi.fn(),
+}));
+vi.mock('./project-store', async (original) => ({
+  peekProjectsChecked: (await original<typeof import('./project-store')>()).peekProjectsChecked,
+  projectRegistryMutationState: vi.fn(() => ({ generation: 0, pending: false })),
+  list: vi.fn().mockReturnValue([]),
+  readIconData: vi.fn().mockReturnValue(null),
+  iconFilePath: vi.fn(),
+  onProjectsChanged: vi.fn(() => () => {}),
+}));
+vi.mock('./agent-config', () => {
+  const listDurable = vi.fn().mockReturnValue([]);
+  return {
+    listDurable,
+    reorderDurable: vi.fn(async () => []),
+    updateDurableConfig: vi.fn(),
+    peekDurableConfigsChecked: vi.fn(),
+    onAgentConfigChanged: vi.fn(() => () => {}),
+    agentConfigGeneration: vi.fn(() => 0),
+    getDurableConfig: vi.fn(),
+    peekDurableConfigs: async (projectPath: string) => listDurable(projectPath),
+    peekCachedDurableConfig: (_projectPath: string, id: string) => listDurable(_projectPath).find((config: { id: string }) => config.id === id) ?? null,
+    readDurableRegistrationLease: async (projectPath: string, id: string, createdAt: string) => ({
+      isCurrent: () => listDurable(projectPath).some((config: { id: string; createdAt: string; disposedAt?: string }) =>
+        config.id === id && config.createdAt === createdAt && !config.disposedAt),
+      close: async () => {},
+    }),
+    readAgentIconData: vi.fn().mockReturnValue(null),
+    agentIconFilePath: vi.fn(),
+    createDurable: vi.fn().mockResolvedValue({ id: 'durable_new', name: 'test-agent', color: 'indigo', createdAt: '2025-01-01' }),
+    deleteForce: vi.fn().mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree' }),
+    deleteUnregister: vi.fn().mockResolvedValue({ ok: true, message: 'Removed from agents list' }),
+    deleteCommitAndPush: vi.fn().mockResolvedValue({ ok: true, message: 'Committed and pushed' }),
+    deleteWithCleanupBranch: vi.fn().mockResolvedValue({ ok: true, message: 'Cleanup branch created' }),
+    getWorktreeStatus: vi.fn().mockResolvedValue({ isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: true }),
+  };
+});
+vi.mock('./agent-delete', () => ({
+  deleteAgent: vi.fn(),
+  isAgentDeleteMode: (v: unknown) => ['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'].includes(v as string),
+}));
+vi.mock('./pty-manager', () => ({
+  getBuffer: vi.fn().mockReturnValue(''),
+  getSerializedBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),
+  isRunning: vi.fn().mockReturnValue(false),
+  isStopping: vi.fn().mockReturnValue(false),
+  processIdentity: vi.fn(),
+  getShellCwd: vi.fn(),
+  write: vi.fn(),
+  writeBinary: vi.fn(),
+  isShellBusy: vi.fn().mockReturnValue(false),
+  resize: vi.fn(),
+  spawnShell: vi.fn().mockResolvedValue(undefined),
+  killShell: vi.fn().mockReturnValue(true),
+  unknownBufferSnapshot: vi.fn().mockReturnValue({ data: '', seq: 0 }),
+}));
+vi.mock('./file-service', () => ({
+  readTree: vi.fn().mockResolvedValue([]),
+  readFile: vi.fn().mockResolvedValue(''),
+}));
+vi.mock('./annex-identity', () => ({
+  getIdentity: vi.fn().mockReturnValue(null),
+  getOrCreateIdentity: vi.fn().mockReturnValue({
+    publicKey: 'fake-public-key',
+    privateKey: 'fake-private-key',
+    fingerprint: 'AA:BB:CC:DD',
+    createdAt: '2025-01-01T00:00:00.000Z',
+  }),
+  getPublicIdentity: vi.fn().mockReturnValue({
+    publicKey: 'fake-public-key',
+    fingerprint: 'AA:BB:CC:DD',
+  }),
+  computeFingerprint: vi.fn().mockReturnValue('dd:ee:ff'),
+}));
+vi.mock('./annex-tls', () => ({
+  createTlsServerOptions: vi.fn(),
+  extractPeerFingerprint: vi.fn().mockReturnValue(null),
+  extractPeerCertificateFingerprint: vi.fn().mockReturnValue(undefined),
+  extractPeerCertificateDer: vi.fn().mockReturnValue(undefined),
+  verifyCertBinding: vi.fn().mockReturnValue(false),
+  getCertificateFingerprint: vi.fn().mockReturnValue(undefined),
+  certificatePemFromDer: (der: Buffer) => `-----BEGIN CERTIFICATE-----\n${der.toString('base64')}\n-----END CERTIFICATE-----\n`,
+  sameCertificateFingerprint: (a?: string, b?: string) => {
+    const norm = (v?: string) => v?.replace(/[:\s]/g, '').toLowerCase() ?? '';
+    return /^[0-9a-f]{64}$/.test(norm(a)) && norm(a) === norm(b);
+  },
+}));
+vi.mock('./annex-peers', async (importOriginal) => ({
+  withSavedRoutes: (await importOriginal<typeof import('./annex-peers')>()).withSavedRoutes,
+  trustOf: (await importOriginal<typeof import('./annex-peers')>()).trustOf,
+  controlsThisMachine: (p?: { role?: string; networkPending?: boolean } | null) => !p?.networkPending && (p?.role === 'controller' || p?.role === 'member'),
+  controlledFromHere: (p?: { role?: string; kind?: string } | null) => p?.role === 'satellite' || (p?.role === 'member' && p.kind !== 'phone'),
+  checkBruteForce: vi.fn().mockReturnValue({ allowed: true, delayMs: 0, locked: false, attemptsRemaining: 3 }),
+  recordFailedAttempt: vi.fn(),
+  recordSuccessfulAttempt: vi.fn(),
+  forgiveFailedAttempt: vi.fn(),
+  addPeer: vi.fn(),
+  getPeer: vi.fn().mockReturnValue(null),
+  updateLastSeen: vi.fn(),
+  recordClientInfo: vi.fn(),
+  readClientInfo: vi.fn(() => null),
+  recordLastSeen: vi.fn(),
+  listPeers: vi.fn().mockReturnValue([]),
+  listPeersForDisplay: vi.fn().mockReturnValue([]),
+  removePeer: vi.fn(),
+  removeAllPeers: vi.fn(),
+  assertPairingStoreWritable: vi.fn(),
+  assertSavedPairingCurrent: vi.fn(),
+  removePeerIfCurrent: vi.fn().mockReturnValue('not-removed'),
+  unlockPairing: vi.fn(),
+  peerNeedsPairing: (peer: { role?: string; tlsCertificateFingerprint?: string; tlsCertificatePem?: string }) =>
+    !peer.role || !peer.tlsCertificateFingerprint || (peer.role === 'satellite' && !peer.tlsCertificatePem),
+}));
+vi.mock('./annex-event-bus', () => ({
+  setActive: vi.fn(),
+  onPtyData: vi.fn().mockReturnValue(() => {}),
+  onHookEvent: vi.fn().mockReturnValue(() => {}),
+  onPtyExit: vi.fn().mockReturnValue(() => {}),
+  onAgentSpawned: vi.fn().mockReturnValue(() => {}),
+  onGroupProjectChanged: vi.fn().mockReturnValue(() => {}),
+  onBulletinMessage: vi.fn().mockReturnValue(() => {}),
+  emitGroupProjectChanged: vi.fn(),
+  emitBulletinMessage: vi.fn(),
+}));
+vi.mock('./group-project-registry', () => ({
+  groupProjectRegistry: {
+    list: vi.fn().mockResolvedValue([]),
+    get: vi.fn().mockResolvedValue(null),
+    update: vi.fn().mockResolvedValue(null),
+    onChange: vi.fn().mockReturnValue(() => {}),
+  },
+}));
+vi.mock('./group-project-bulletin', () => ({
+  getBulletinBoard: vi.fn().mockReturnValue({
+    getDigest: vi.fn().mockResolvedValue([]),
+    getTopicMessages: vi.fn().mockResolvedValue([]),
+    getAllMessages: vi.fn().mockResolvedValue([]),
+    postMessage: vi.fn().mockResolvedValue({ id: 'msg_1', sender: 'test', topic: 'test', body: 'test', timestamp: new Date().toISOString() }),
+  }),
+}));
+vi.mock('./group-project-roles', async (original) => ({
+  ...await original<typeof import('./group-project-roles')>(),
+  describeGroupProjectRoles: vi.fn(async () => ({ groupProjectId: 'gp_1', own: { deliver: 'allow', wake: 'off', actions: 'allow' }, holders: [{ agentId: 'a1', lead: 'allow', admin: 'off' }] })),
+  grantGroupProjectRole: vi.fn(async () => undefined),
+}));
+vi.mock('./clubhouse-mcp/binding-manager', () => ({
+  bindingManager: {
+    getAllBindings: vi.fn().mockReturnValue([]),
+    getBindingsForAgent: vi.fn(() => []),
+    getVersion: vi.fn(() => 0),
+  },
+}));
+vi.mock('./theme-service', () => ({
+  getActiveThemeId: vi.fn().mockReturnValue('catppuccin-mocha'),
+  getSettings: vi.fn().mockReturnValue({ themeId: 'catppuccin-mocha' }),
+}));
+vi.mock('./annex-settings', async (original) => ({
+  settingsFromPrimary: (await original<typeof import('./annex-settings')>()).settingsFromPrimary,
+  peekStatusSettings: () => null,
+  networkEnabled: (s?: { networkEnabled?: boolean }) => s?.networkEnabled !== false,
+  getSettings: vi.fn().mockReturnValue({ enableServer: false, enableClient: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false }),
+  saveSettings: vi.fn(),
+  updateSettings: vi.fn(),
+  getLastPorts: vi.fn().mockReturnValue({ mainPort: 0, pairingPort: 0 }),
+  saveLastPorts: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('./plugin-manifest-registry', () => ({
+  listAllManifests: vi.fn().mockReturnValue([]),
+}));
+vi.mock('./plugin-storage', () => ({
+  readKey: vi.fn().mockResolvedValue(null),
+  writeKey: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('./agent-system', () => ({
+  getAvailableOrchestrators: vi.fn().mockReturnValue([]),
+  resolveOrchestrator: vi.fn(),
+  spawnAgent: vi.fn().mockResolvedValue(undefined),
+  killAgent: vi.fn().mockResolvedValue(undefined),
+  waitForAgentStopped: vi.fn().mockResolvedValue(true),
+  isHeadlessAgent: vi.fn().mockReturnValue(false),
+}));
+vi.mock('../../shared/name-generator', async (original) => ({
+  ...await original<typeof import('../../shared/name-generator')>(),
+  generateQuickName: vi.fn().mockReturnValue('swift-fox'),
+}));
+vi.mock('../../shared/agent-id', () => ({
+  generateQuickAgentId: vi.fn().mockImplementation(() => `quick_${Date.now()}_test`),
+}));
+vi.mock('../util/ipc-broadcast', () => ({
+  onWindowBroadcast: vi.fn(() => vi.fn()),
+  broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
+}));
+vi.mock('./annex-project-files', async (original) => ({
+  ...await original<typeof import('./annex-project-files')>(),
+  projectFileOperation: vi.fn(),
+}));
+vi.mock('./sound-pack-import-host', () => {
+  const ops = { capabilities: vi.fn(), catalog: vi.fn(), review: vi.fn(), commit: vi.fn(), status: vi.fn(), requireSupported: vi.fn(), receive: vi.fn() };
+  return { soundPackImportHost: () => ({ ...ops, operations: ops }) };
+});
+vi.mock('./annex-agent-helper-template-host', () => ({
+  annexAgentHelperTemplates: { read: vi.fn(), admit: vi.fn(), submit: vi.fn(), status: vi.fn() },
+}));
+vi.mock('./annex-agent-icon-host', () => ({ createAnnexAgentIcons: () => hostOpMock() }));
+vi.mock('./annex-folder-setting-host', () => ({ createAnnexFolderSettings: () => hostOpMock() }));
+vi.mock('./annex-checkpoint-host', () => ({ createAnnexCheckpoints: () => hostOpMock() }));
+vi.mock('./annex-agent-instructions-host', () => ({ createAnnexAgentInstructions: () => hostOpMock() }));
+vi.mock('./annex-managed-templates-host', () => ({ createAnnexManagedTemplates: () => hostOpMock() }));
+vi.mock('./annex-managed-skills-host', () => ({ createAnnexManagedSkills: () => stagedHostOpMock() }));
+vi.mock('./annex-managed-mcps-host', () => ({ createAnnexManagedMcps: () => stagedHostOpMock() }));
+vi.mock('./annex-managed-parts-host', () => ({ createAnnexManagedParts: () => hostOpMock() }));
+vi.mock('./annex-managed-setup-host', () => ({ createAnnexManagedSetup: () => hostOpMock() }));
+vi.mock('./annex-agent-provider-skills-host', () => ({ createAnnexAgentProviderSkills: () => ({ inventory: vi.fn(), ...hostOpMock() }) }));
+vi.mock('./annex-agent-provider-mcp-host', () => ({ createAnnexAgentProviderMcp: () => hostOpMock() }));
+vi.mock('./annex-agent-permissions-host', () => ({ createAnnexAgentPermissions: () => hostOpMock() }));
+vi.mock('./annex-group-board-host', () => ({ createAnnexGroupBoard: () => hostOpMock() }));
+vi.mock('./annex-group-scope-host', () => ({ createAnnexGroupScope: () => ({ read: vi.fn() }) }));
+vi.mock('./annex-group-delete-host', () => ({ createAnnexGroupDelete: () => hostOpMock() }));
+vi.mock('./annex-group-scope-apply-host', () => ({ createAnnexGroupScopeApply: () => hostOpMock() }));
+vi.mock('./host-availability-host', () => ({ hostAvailability: { read: vi.fn() }, changeHostAvailability: vi.fn() }));
+
+import * as annexServer from './annex-server';
+import * as annexSettings from './annex-settings';
+import * as annexIdentity from './annex-identity';
+import * as annexTls from './annex-tls';
+import { TEST_CONTROLLER, authHeaders, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
+import { annexNetworkProfile } from './annex-network-profile';
+import * as annexPeers from './annex-peers';
+import * as annexEventBus from './annex-event-bus';
+import * as projectStore from './project-store';
+import * as agentConfigModule from './agent-config';
+import * as ptyManagerModule from './pty-manager';
+import * as agentSystem from './agent-system';
+import { agentRegistry } from './agent-registry';
+import * as agentIdModule from '../../shared/agent-id';
+import { generateQuickName } from '../../shared/name-generator';
+import { IPC } from '../../shared/ipc-channels';
+import * as _eventReplay from './annex-event-replay';
+import * as permissionQueue from './annex-permission-queue';
+import * as pluginStorage from './plugin-storage';
+import * as fileServiceModule from './file-service';
+import { appLog } from './log-service';
+import { registerChatRuntime, clearChatRuntimes } from './agent-runtime';
+import { getSettings as getExperimentalSettings, savedSettingsUnreadable } from './experimental-settings';
+import { freshSavedPairing } from './annex-pairing-incarnation';
+
+const { suiteCredentials, request, startAndPair } = createAnnexServerTestHarness({
+  annexServer,
+  annexSettings,
+  annexTls,
+});
+
+describe('annex-server', () => {
+  beforeEach(() => {
+    vi.mocked(annexNetworkProfile).mockImplementation((_env, loopbackOnly) => ({ host: '127.0.0.1', advertise: !loopbackOnly }));
+    vi.mocked(agentSystem.waitForAgentStopped).mockResolvedValue(true);
+    // Re-apply mock return values after mockReset clears them
+    vi.mocked(annexSettings.getSettings).mockReturnValue({
+      enableServer: false, enableClient: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false,
+    });
+    vi.mocked(annexSettings.getLastPorts).mockReturnValue({ mainPort: 0, pairingPort: 0 });
+    vi.mocked(annexSettings.saveLastPorts).mockResolvedValue(undefined);
+    vi.mocked(annexIdentity.getOrCreateIdentity).mockReturnValue({
+      publicKey: 'fake-public-key',
+      privateKey: 'fake-private-key',
+      fingerprint: 'AA:BB:CC:DD',
+      createdAt: '2025-01-01T00:00:00.000Z',
+    });
+    vi.mocked(annexIdentity.getPublicIdentity).mockReturnValue({
+      publicKey: 'fake-public-key',
+      fingerprint: 'AA:BB:CC:DD',
+    });
+    vi.mocked(annexIdentity.computeFingerprint).mockReturnValue('dd:ee:ff');
+    vi.mocked(annexPeers.recordFailedAttempt).mockReturnValue(undefined);
+    vi.mocked(annexPeers.recordSuccessfulAttempt).mockReturnValue(undefined);
+    vi.mocked(projectStore.list).mockReturnValue([] as never);
+    vi.mocked(agentConfigModule.listDurable).mockReturnValue([] as never);
+    vi.mocked(ptyManagerModule.getBuffer).mockReturnValue('');
+    vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false);
+    vi.mocked(fileServiceModule.readTree).mockResolvedValue([]);
+    vi.mocked(fileServiceModule.readFile).mockResolvedValue('');
+    vi.mocked(agentSystem.isHeadlessAgent).mockReturnValue(false);
+    vi.mocked(agentSystem.spawnAgent).mockResolvedValue(undefined);
+    vi.mocked(agentSystem.getAvailableOrchestrators).mockReturnValue([]);
+    vi.mocked(pluginStorage.readKey).mockResolvedValue(null);
+    vi.mocked(generateQuickName).mockReturnValue('swift-fox');
+    mockBonjour.publish.mockReturnValue(mockBonjourService);
+    vi.mocked(Bonjour).mockImplementation(function () { return mockBonjour as never; });
+    vi.mocked(annexTls.createTlsServerOptions).mockImplementation(() => ({ ...suiteCredentials(), requestCert: true, rejectUnauthorized: false }));
+    vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+    vi.mocked(annexTls.extractPeerCertificateFingerprint).mockReturnValue(TEST_CONTROLLER.tlsCertificateFingerprint);
+    vi.mocked(annexPeers.getPeer).mockImplementation((fp: string) => (fp === TEST_CONTROLLER.fingerprint ? { ...TEST_CONTROLLER } : undefined) as never);
+    vi.mocked(annexPeers.checkBruteForce).mockReturnValue({ allowed: true, delayMs: 0, locked: false, attemptsRemaining: 3 } as never);
+    vi.mocked(annexPeers.listPeers).mockReturnValue([]);
+    vi.mocked(annexEventBus.setActive).mockReturnValue(undefined);
+    vi.mocked(annexEventBus.onPtyData).mockReturnValue(() => {});
+    vi.mocked(annexEventBus.onHookEvent).mockReturnValue(() => {});
+    vi.mocked(annexEventBus.onPtyExit).mockReturnValue(() => {});
+    vi.mocked(annexEventBus.onAgentSpawned).mockReturnValue(() => {});
+  });
+
+  afterEach(() => {
+    annexServer.stop();
+    permissionQueue.reset(); // Test isolation; transport shutdown deliberately preserves live requests.
+    annexServer._testing.setPinReusable(false);
+  });
+
+  describe('controller terminals (#2476)', () => {
+    const project = { id: 'p', name: 'Project', path: '/project' };
+    beforeEach(() => {
+      clearChatRuntimes();
+      annexServer._testing.shellOwners.clear();
+      vi.mocked(projectStore.list).mockReturnValue([project] as any);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
+        { id: 'durable-wt', name: 'Worktree', worktreePath: '/project/.clubhouse/agents/wt' },
+        { id: 'durable-root', name: 'Rooted' },
+      ] as any);
+      vi.mocked(ptyManagerModule.spawnShell).mockResolvedValue(undefined);
+      vi.mocked(ptyManagerModule.killShell).mockReturnValue(true);
+      vi.mocked(ptyManagerModule.getShellCwd).mockReturnValue(undefined);
+    });
+    afterEach(() => {
+      clearChatRuntimes();
+      agentRegistry.untrack('quick-1');
+      agentRegistry.untrack('quick-other');
+    });
+
+    async function connect(auth: 'mtls' | 'bearer' = 'mtls') {
+      const { EventEmitter } = await import('events');
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn() });
+      annexServer._testing.wsAuthTypes.set(ws as any, auth);
+      if (auth === 'mtls') annexServer._testing.registerPeerSocket(ws as any, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint);
+      annexServer._testing.wss!.emit('connection', ws);
+      await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+      ws.send.mockClear();
+      return ws;
+    }
+
+    const sent = (ws: { send: ReturnType<typeof vi.fn> }) => ws.send.mock.calls.map((c) => JSON.parse(c[0] as string));
+
+    async function spawn(ws: Awaited<ReturnType<typeof connect>>, payload: object) {
+      ws.emit('message', JSON.stringify({ type: 'pty:spawn-shell', payload }));
+      await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+      const reply = sent(ws).at(-1);
+      ws.send.mockClear();
+      return reply;
+    }
+
+    it.each([
+      ['the project root without an agent', undefined, '/project'],
+      ['a durable agent\'s worktree', 'durable-wt', '/project/.clubhouse/agents/wt'],
+      ['the project root for a durable agent without a worktree', 'durable-root', '/project'],
+      ['a quick agent\'s working folder', 'quick-1', '/project/.clubhouse/agents/wt'],
+    ])('opens %s', async (_label, agentId, cwd) => {
+      agentRegistry.register('quick-1', { projectPath: '/project', cwd: '/project/.clubhouse/agents/wt', orchestrator: 'claude-code', runtime: 'pty' });
+      await startAndPair();
+      const ws = await connect();
+      const reply = await spawn(ws, { sessionId: 's1', projectId: 'p', ...(agentId && { agentId }) });
+      expect(reply).toEqual({ type: 'pty:spawn-shell:ack', payload: { sessionId: 's1', cwd } });
+      expect(ptyManagerModule.spawnShell).toHaveBeenCalledWith('s1', cwd, { beforeSpawn: expect.any(Function) });
+    });
+
+    it('rejects unknown agents, agents of another project, and unknown projects', async () => {
+      agentRegistry.register('quick-other', { projectPath: '/elsewhere', orchestrator: 'claude-code', runtime: 'pty' });
+      await startAndPair();
+      const ws = await connect();
+      expect(await spawn(ws, { sessionId: 's1', projectId: 'p', agentId: 'nope' }))
+        .toEqual({ type: 'error', payload: { message: 'agent_not_found', op: 'pty:spawn-shell', sessionId: 's1' } });
+      expect(await spawn(ws, { sessionId: 's1', projectId: 'p', agentId: 'quick-other' }))
+        .toMatchObject({ payload: { message: 'agent_not_found', sessionId: 's1' } });
+      expect(await spawn(ws, { sessionId: 's1', projectId: 'missing' }))
+        .toMatchObject({ payload: { message: 'project_not_found', sessionId: 's1' } });
+      expect(await spawn(ws, { projectId: 'p' })).toMatchObject({ payload: { message: 'invalid_session_id', op: 'pty:spawn-shell' } });
+      expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
+      expect(annexServer._testing.shellOwners.size).toBe(0);
+    });
+
+    it('reports a failed spawn with its session and forgets it', async () => {
+      vi.mocked(ptyManagerModule.spawnShell).mockRejectedValue(new Error('cwd_invalid'));
+      await startAndPair();
+      const ws = await connect();
+      expect(await spawn(ws, { sessionId: 's1', projectId: 'p' }))
+        .toEqual({ type: 'error', payload: { message: 'cwd_invalid', op: 'pty:spawn-shell', sessionId: 's1' } });
+      expect(annexServer._testing.shellOwners.size).toBe(0);
+    });
+
+    it('never spawns over an agent or another controller\'s shell', async () => {
+      await startAndPair();
+      const a = await connect();
+      const b = await connect();
+      await spawn(a, { sessionId: 's1', projectId: 'p' });
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 's1' || id === 'agent-pty');
+      expect(await spawn(b, { sessionId: 's1', projectId: 'p' })).toMatchObject({ payload: { message: 'session_in_use', sessionId: 's1' } });
+      expect(await spawn(b, { sessionId: 'agent-pty', projectId: 'p' })).toMatchObject({ payload: { message: 'session_in_use' } });
+      // Its own shell, a controller may replace.
+      expect(await spawn(a, { sessionId: 's1', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+      expect(ptyManagerModule.spawnShell).toHaveBeenCalledTimes(2);
+    });
+
+    it('answers a failed project lookup with internal_error', async () => {
+      await startAndPair();
+      const ws = await connect();
+      vi.mocked(projectStore.list).mockRejectedValue(new Error('disk gone'));
+      expect(await spawn(ws, { sessionId: 's1', projectId: 'p' }))
+        .toEqual({ type: 'error', payload: { message: 'internal_error', op: 'pty:spawn-shell', sessionId: 's1' } });
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'pty:spawn-shell failed', expect.anything());
+    });
+
+    describe('shared handler hardening, direct path (#3613 P5 QA)', () => {
+      describe('shell ownership while a spawn is starting, direct (P5 QA)', () => {
+      /**
+       * spawnShell as the real leaf runs it (pty-manager.test.ts pins that order against the real one):
+       * its cwd check (the first call's held open), then the fence, then it replaces whatever runs under
+       * the id and starts the new shell.
+       */
+      function shellLeaf() {
+        const acted: string[] = [];
+        let release!: () => void;
+        let holdNext = true;
+        vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (id: string, _cwd: string, opts?: { beforeSpawn?: () => void }) => {
+          if (holdNext) { holdNext = false; await new Promise<void>((resolve) => { release = resolve; }); }
+          opts?.beforeSpawn?.();
+          acted.push(`replace-and-spawn:${id}`);
+        }) as never);
+        return { acted, release: () => release() };
+      }
+
+        it('A disconnects mid-spawn and B starts the same id: A\'s spawn never replaces B\'s shell', async () => {
+          await startAndPair();
+          const a = await connect();
+          const b = await connect();
+          const leaf = shellLeaf();
+          a.emit('message', JSON.stringify({ type: 'pty:spawn-shell', payload: { sessionId: 'X', projectId: 'p' } }));
+          await vi.waitFor(() => expect(ptyManagerModule.spawnShell).toHaveBeenCalledTimes(1));
+          a.readyState = 3;
+          a.emit('close');
+          b.emit('message', JSON.stringify({ type: 'pty:spawn-shell', payload: { sessionId: 'X', projectId: 'p' } }));
+          await vi.waitFor(() => expect(sent(b).some((f) => f.type === 'pty:spawn-shell:ack')).toBe(true));
+          leaf.release();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(leaf.acted).toEqual(['replace-and-spawn:X']);
+          expect(annexServer._testing.shellOwners.get('X')).toBe(b);
+          const onData = vi.mocked(annexEventBus.onPtyData).mock.calls.at(-1)![0];
+          b.send.mockClear();
+          onData('X', 'only for b', 1);
+          expect(sent(b)).toEqual([{ type: 'pty:data', payload: { agentId: 'X', data: 'only for b', outputSeq: 1 } }]);
+        });
+
+        it('a stale spawn never acts on the same controller\'s newer claim of that id', async () => {
+          await startAndPair();
+          const a = await connect();
+          const leaf = shellLeaf();
+          a.emit('message', JSON.stringify({ type: 'pty:spawn-shell', payload: { sessionId: 'X', projectId: 'p' } }));
+          await vi.waitFor(() => expect(ptyManagerModule.spawnShell).toHaveBeenCalledTimes(1));
+          a.emit('message', JSON.stringify({ type: 'pty:close', payload: { sessionId: 'X' } }));
+          a.emit('message', JSON.stringify({ type: 'pty:spawn-shell', payload: { sessionId: 'X', projectId: 'p' } }));
+          await vi.waitFor(() => expect(sent(a).some((f) => f.type === 'pty:spawn-shell:ack')).toBe(true));
+          leaf.release();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(leaf.acted).toEqual(['replace-and-spawn:X']);
+          expect(annexServer._testing.shellOwners.get('X')).toBe(a);
+        });
+      });
+
+      describe('revocation inside the services\' own awaits, direct (P5 QA b)', () => {
+        function modelServices() {
+          const acted: string[] = [];
+          let releaseKill!: () => void;
+          let releaseSpawn!: () => void;
+          const killAwait = new Promise<void>((resolve) => { releaseKill = resolve; });
+          const spawnAwait = new Promise<void>((resolve) => { releaseSpawn = resolve; });
+          vi.mocked(agentSystem.killAgent).mockImplementation((async (agentId: string, _p: string, _o: unknown, _t: unknown, opts?: { beforeStop?: () => void }) => {
+            await killAwait;
+            opts?.beforeStop?.();
+            acted.push(`gracefulKill:${agentId}`);
+          }) as never);
+          vi.mocked(agentSystem.spawnAgent).mockImplementation((async (params: { agentId: string; beforeCreate?: () => void }) => {
+            await spawnAwait;
+            params.beforeCreate?.();
+            acted.push(`created:${params.agentId}`);
+          }) as never);
+          return { acted, releaseKill, releaseSpawn };
+        }
+
+        it('a controller removed while the stop awaits its orchestrator: nothing is stopped', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const services = modelServices();
+          vi.mocked(ptyManagerModule.getShellCwd).mockImplementation((id) => (id === 'k1' ? '/project' : undefined));
+          ws.emit('message', JSON.stringify({ type: 'agent:kill', payload: { agentId: 'k1' } }));
+          await vi.waitFor(() => expect(agentSystem.killAgent).toHaveBeenCalled());
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          services.releaseKill();
+          await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'authorization_revoked' } }));
+          expect(services.acted).toEqual([]);
+        });
+
+        it('a controller removed while the spawn checks its provider: nothing is created', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const services = modelServices();
+          vi.mocked(agentIdModule.generateQuickAgentId).mockReturnValue('quick-fenced-direct');
+          ws.emit('message', JSON.stringify({ type: 'agent:spawn', payload: { projectId: 'p', prompt: 'hi' } }));
+          await vi.waitFor(() => expect(agentSystem.spawnAgent).toHaveBeenCalled());
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          services.releaseSpawn();
+          await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'spawn_failed' } }));
+          expect(services.acted).toEqual([]);
+          agentRegistry.untrack('quick-fenced-direct');
+        });
+
+        /**
+         * Models the reorder and the canvas storage write with their own awaits (the read, the
+         * write barrier and its preparation), running the caller's commit check where they do:
+         * after those awaits, right before anything is accepted.
+         */
+        function heldCommits() {
+          const committed: string[] = [];
+          let releaseReorder!: () => void;
+          let releaseStorage!: () => void;
+          const reorderHeld = new Promise<void>((resolve) => { releaseReorder = resolve; });
+          const storageHeld = new Promise<void>((resolve) => { releaseStorage = resolve; });
+          vi.mocked(agentConfigModule.reorderDurable).mockImplementation((async (_path: string, ids: string[], beforeCommit?: () => void) => {
+            await reorderHeld;
+            beforeCommit?.();
+            committed.push(`reorder:${ids.join(',')}`);
+            return [];
+          }) as never);
+          vi.mocked(pluginStorage.writeKey).mockImplementation((async (req: { key: string }, options?: { beforeCommit?: () => void }) => {
+            await storageHeld;
+            options?.beforeCommit?.();
+            committed.push(`write:${req.key}`);
+          }) as never);
+          return { committed, releaseReorder, releaseStorage };
+        }
+        afterEach(() => {
+          vi.mocked(pluginStorage.writeKey).mockReset().mockResolvedValue(undefined);
+          vi.mocked(agentConfigModule.reorderDurable).mockReset().mockResolvedValue([] as never);
+        });
+        const rendererSyncs = () => mockBroadcastToAllWindows.mock.calls.filter(([channel]) => channel === IPC.WINDOW.REQUEST_CANVAS_MUTATION);
+        const removeCanvas = { type: 'canvas:mutation', payload: { projectId: 'p', canvasId: 'c1', mutation: { type: 'removeCanvas', canvasId: 'c1' } } };
+
+        it('a controller removed while the reorder reads its agents: nothing is reordered', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const held = heldCommits();
+          ws.emit('message', JSON.stringify({ type: 'agent:reorder', payload: { projectId: 'p', orderedIds: ['b', 'a'] } }));
+          await vi.waitFor(() => expect(agentConfigModule.reorderDurable).toHaveBeenCalled());
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          held.releaseReorder();
+          await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'authorization_revoked' } }));
+          expect(held.committed).toEqual([]);
+        });
+
+        it('a controller removed while the canvas write waits for storage: nothing is written and the renderer is not synced', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const held = heldCommits();
+          mockBroadcastToAllWindows.mockClear();
+          ws.emit('message', JSON.stringify(removeCanvas));
+          await vi.waitFor(() => expect(pluginStorage.writeKey).toHaveBeenCalled());
+          expect(rendererSyncs()).toEqual([]);
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          held.releaseStorage();
+          await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'canvas:mutation:error', payload: { message: 'authorization_revoked' } }));
+          expect(held.committed).toEqual([]);
+          expect(rendererSyncs()).toEqual([]);
+        });
+
+        it('a canvas mutation whose canvas list was written completes its active canvas too, and then syncs the renderer', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const committed: string[] = [];
+          let releaseSecond!: () => void;
+          const secondHeld = new Promise<void>((resolve) => { releaseSecond = resolve; });
+          vi.mocked(pluginStorage.writeKey).mockImplementation((async (req: { key: string }, options?: { beforeCommit?: () => void }) => {
+            if (req.key === 'canvas-active-id') await secondHeld;
+            options?.beforeCommit?.();
+            committed.push(req.key);
+          }) as never);
+          mockBroadcastToAllWindows.mockClear();
+          ws.emit('message', JSON.stringify(removeCanvas));
+          await vi.waitFor(() => expect(committed).toEqual(['canvas-instances']));
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          releaseSecond();
+          await vi.waitFor(() => expect(committed).toEqual(['canvas-instances', 'canvas-active-id']));
+          await vi.waitFor(() => expect(rendererSyncs()).toHaveLength(1));
+        });
+
+        it('a direct controller that only disconnected: the reorder and the canvas write still complete, as before', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const held = heldCommits();
+          mockBroadcastToAllWindows.mockClear();
+          ws.emit('message', JSON.stringify({ type: 'agent:reorder', payload: { projectId: 'p', orderedIds: ['b', 'a'] } }));
+          ws.emit('message', JSON.stringify(removeCanvas));
+          await vi.waitFor(() => expect(pluginStorage.writeKey).toHaveBeenCalled());
+          ws.readyState = 3;
+          held.releaseReorder();
+          held.releaseStorage();
+          await vi.waitFor(() => expect(held.committed).toEqual(expect.arrayContaining(['reorder:b,a', 'write:canvas-instances', 'write:canvas-active-id'])));
+          await vi.waitFor(() => expect(rendererSyncs()).toHaveLength(1));
+        });
+
+        it('the same certificate paired again while the stop and the spawn await: neither acts', async () => {
+          await startAndPair();
+          let row = freshSavedPairing({ ...TEST_CONTROLLER });
+          vi.mocked(annexPeers.getPeer).mockImplementation((fp: string) => (fp === TEST_CONTROLLER.fingerprint ? row : undefined) as never);
+          const ws = await connect();
+          const services = modelServices();
+          vi.mocked(ptyManagerModule.getShellCwd).mockImplementation((id) => (id === 'k1' ? '/project' : undefined));
+          vi.mocked(agentIdModule.generateQuickAgentId).mockReturnValue('quick-fenced-repair');
+          ws.emit('message', JSON.stringify({ type: 'agent:kill', payload: { agentId: 'k1' } }));
+          ws.emit('message', JSON.stringify({ type: 'agent:spawn', payload: { projectId: 'p', prompt: 'hi' } }));
+          await vi.waitFor(() => expect(agentSystem.killAgent).toHaveBeenCalled());
+          await vi.waitFor(() => expect(agentSystem.spawnAgent).toHaveBeenCalled());
+          row = freshSavedPairing({ ...TEST_CONTROLLER }); // same fingerprint, same certificate, a new saved pairing
+          services.releaseKill();
+          services.releaseSpawn();
+          await vi.waitFor(() => expect(sent(ws).filter((f) => f.type === 'error').length).toBeGreaterThanOrEqual(2));
+          expect(services.acted).toEqual([]);
+          agentRegistry.untrack('quick-fenced-repair');
+        });
+
+        it('a direct controller that only disconnected: the stop and the spawn still complete, as before', async () => {
+          await startAndPair();
+          const ws = await connect();
+          const services = modelServices();
+          vi.mocked(ptyManagerModule.getShellCwd).mockImplementation((id) => (id === 'k1' ? '/project' : undefined));
+          vi.mocked(agentIdModule.generateQuickAgentId).mockReturnValue('quick-after-disconnect');
+          ws.emit('message', JSON.stringify({ type: 'agent:kill', payload: { agentId: 'k1' } }));
+          ws.emit('message', JSON.stringify({ type: 'agent:spawn', payload: { projectId: 'p', prompt: 'hi' } }));
+          await vi.waitFor(() => expect(agentSystem.killAgent).toHaveBeenCalled());
+          await vi.waitFor(() => expect(agentSystem.spawnAgent).toHaveBeenCalled());
+          ws.readyState = 3;
+          services.releaseKill();
+          services.releaseSpawn();
+          await vi.waitFor(() => expect(services.acted.sort()).toEqual(['created:quick-after-disconnect', 'gracefulKill:k1']));
+          agentRegistry.untrack('quick-after-disconnect');
+        });
+      });
+
+      it('clipboard:image cannot paste into another controller\'s shell', async () => {
+        await startAndPair();
+        const a = await connect();
+        const b = await connect();
+        await spawn(a, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(ptyManagerModule.write).mockClear();
+        const writeFile = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+        try {
+          b.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
+          expect(ptyManagerModule.write).not.toHaveBeenCalled();
+          expect(writeFile).not.toHaveBeenCalled();
+          expect(sent(b).at(-1)).toMatchObject({ type: 'error', payload: { message: 'session_not_found', op: 'clipboard:image' } });
+        } finally { writeFile.mockRestore(); }
+      });
+
+      it('agent:kill cannot stop another controller\'s shell, and its own still stops', async () => {
+        await startAndPair();
+        const a = await connect();
+        const b = await connect();
+        await spawn(a, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(ptyManagerModule.getShellCwd).mockImplementation((id) => (id === 's1' ? '/project' : undefined));
+        vi.mocked(agentSystem.killAgent).mockClear();
+        b.emit('message', JSON.stringify({ type: 'agent:kill', payload: { agentId: 's1' } }));
+        await vi.waitFor(() => expect(b.send).toHaveBeenCalled());
+        b.emit('message', JSON.stringify({ type: 'agent:kill', payload: { agentId: 'no-such-agent' } }));
+        await vi.waitFor(() => expect(b.send).toHaveBeenCalledTimes(2));
+        // Exactly what an unknown id gets, so the answer says nothing about the shell (#3843).
+        expect(b.send.mock.calls[0][0]).toBe(JSON.stringify({ type: 'error', payload: { message: 'agent_not_found' } }));
+        expect(b.send.mock.calls[1][0]).toBe(b.send.mock.calls[0][0]);
+        expect(agentSystem.killAgent).not.toHaveBeenCalled();
+        a.emit('message', JSON.stringify({ type: 'agent:kill', payload: { agentId: 's1' } }));
+        await vi.waitFor(() => expect(agentSystem.killAgent).toHaveBeenCalledTimes(1));
+      });
+
+      it('concurrent shell spawns for distinct ids stay within the cap', async () => {
+        await startAndPair();
+        const ws = await connect();
+        vi.mocked(ptyManagerModule.spawnShell).mockClear();
+        for (let i = 0; i < 10; i++) ws.emit('message', JSON.stringify({ type: 'pty:spawn-shell', payload: { sessionId: `burst-${i}`, projectId: 'p' } }));
+        await vi.waitFor(() => expect(sent(ws)).toHaveLength(10));
+        expect(ptyManagerModule.spawnShell).toHaveBeenCalledTimes(8);
+        expect(sent(ws).filter((f) => f.payload?.message === 'too_many_shells')).toHaveLength(2);
+      });
+
+      it('lifecycle bursts are bounded per connection: the rest are answered busy', async () => {
+        await startAndPair();
+        const ws = await connect();
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => { finish = resolve; });
+        let serial = 0;
+        vi.mocked(agentIdModule.generateQuickAgentId).mockImplementation(() => `direct-burst-${++serial}`);
+        vi.mocked(agentSystem.spawnAgent).mockClear();
+        vi.mocked(agentSystem.spawnAgent).mockImplementation(() => pending as never);
+        try {
+          for (let i = 0; i < 20; i++) ws.emit('message', JSON.stringify({ type: 'agent:spawn', payload: { projectId: 'p', prompt: 'hi' } }));
+          await vi.waitFor(() => expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(16));
+          expect(sent(ws).filter((f) => f.payload?.message === 'busy')).toHaveLength(4);
+        } finally {
+          finish();
+          for (let i = 1; i <= serial; i++) agentRegistry.untrack(`direct-burst-${i}`);
+        }
+      });
+
+      it('a controller removed while its spawn looks up the project starts nothing', async () => {
+        await startAndPair();
+        const ws = await connect();
+        let finishList!: (projects: unknown) => void;
+        vi.mocked(projectStore.list).mockImplementationOnce(() => new Promise((resolve) => { finishList = resolve; }) as never);
+        vi.mocked(agentSystem.spawnAgent).mockClear();
+        ws.emit('message', JSON.stringify({ type: 'agent:spawn', payload: { projectId: 'p', prompt: 'hi' } }));
+        vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        finishList([project]);
+        await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'error', payload: { message: 'authorization_revoked' } }));
+        expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+      });
+
+      it('a direct controller that only disconnected still gets its spawn, as before', async () => {
+        await startAndPair();
+        const ws = await connect();
+        let finishList!: (projects: unknown) => void;
+        vi.mocked(projectStore.list).mockImplementationOnce(() => new Promise((resolve) => { finishList = resolve; }) as never);
+        vi.mocked(agentIdModule.generateQuickAgentId).mockReturnValue('quick-disconnected');
+        vi.mocked(agentSystem.spawnAgent).mockClear();
+        ws.emit('message', JSON.stringify({ type: 'agent:spawn', payload: { projectId: 'p', prompt: 'hi' } }));
+        ws.readyState = 3;
+        finishList([project]);
+        await vi.waitFor(() => expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1));
+        agentRegistry.untrack('quick-disconnected');
+      });
+    });
+
+    it('caps shells per connection', async () => {
+      await startAndPair();
+      const ws = await connect();
+      for (let i = 0; i < 8; i++) expect(await spawn(ws, { sessionId: `s${i}`, projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+      expect(await spawn(ws, { sessionId: 's8', projectId: 'p' })).toMatchObject({ payload: { message: 'too_many_shells' } });
+    });
+
+    it('sends shell output and exit only to the controller that spawned it, outside replay', async () => {
+      await startAndPair();
+      const a = await connect();
+      const b = await connect();
+      await spawn(a, { sessionId: 's1', projectId: 'p' });
+      const onData = vi.mocked(annexEventBus.onPtyData).mock.calls.at(-1)![0];
+      const onExit = vi.mocked(annexEventBus.onPtyExit).mock.calls.at(-1)![0];
+      const before = _eventReplay.getLastSeq();
+
+      onData('s1', 'secret', 6);
+      onExit('s1', 0);
+
+      expect(sent(a)).toEqual([
+        { type: 'pty:data', payload: { agentId: 's1', data: 'secret', outputSeq: 6 } },
+        { type: 'pty:exit', payload: { agentId: 's1', exitCode: 0 } },
+      ]);
+      expect(b.send).not.toHaveBeenCalled();
+      expect(_eventReplay.getLastSeq()).toBe(before);
+      expect(annexServer._testing.shellOwners.has('s1')).toBe(false);
+
+      // Agent output is still broadcast, through replay.
+      onData('agent-1', 'hello', 5);
+      expect(_eventReplay.getEventsSince(before)?.map((e) => e.payload)).toEqual([{ agentId: 'agent-1', data: 'hello', outputSeq: 5 }]);
+    });
+
+    it('says a durable agent is asleep when it exits, and replay keeps that', async () => {
+      await startAndPair();
+      const onExit = vi.mocked(annexEventBus.onPtyExit).mock.calls.at(-1)![0];
+      const before = _eventReplay.pushEvent('test:marker', null);
+      // Its chat's end is dropped when it exits (clearForAgent), so the status is what a reconnecting phone replays.
+      _eventReplay.pushEvent('chat:event', { agentId: 'durable-1', event: { type: 'session_ended' } });
+
+      onExit('durable-1', 0);
+
+      expect(_eventReplay.getEventsSince(before)?.map(({ type, payload }) => ({ type, payload }))).toEqual([
+        { type: 'pty:exit', payload: { agentId: 'durable-1', exitCode: 0 } },
+        { type: 'agent:status', payload: { id: 'durable-1', agentId: 'durable-1', kind: 'durable', status: 'sleeping', detailedStatus: null, lastActivityAt: expect.any(Number) } },
+      ]);
+    });
+
+    it('keeps another controller\'s shell input and size private', async () => {
+      await startAndPair();
+      const a = await connect();
+      const b = await connect();
+      await spawn(a, { sessionId: 's1', projectId: 'p' });
+      b.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'rm -rf ~\r' } }));
+      b.emit('message', JSON.stringify({ type: 'pty:resize', payload: { agentId: 's1', cols: 10, rows: 5 } }));
+      expect(sent(b)).toEqual([
+        { type: 'error', payload: { message: 'session_not_found', op: 'pty:input', agentId: 's1' } },
+        { type: 'error', payload: { message: 'session_not_found', op: 'pty:resize', agentId: 's1' } },
+      ]);
+      a.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'ls\r' } }));
+      a.emit('message', JSON.stringify({ type: 'pty:resize', payload: { agentId: 's1', cols: 80, rows: 24 } }));
+      expect(ptyManagerModule.write).toHaveBeenCalledTimes(1);
+      expect(ptyManagerModule.write).toHaveBeenCalledWith('s1', 'ls\r');
+      expect(ptyManagerModule.resize).toHaveBeenCalledWith('s1', 80, 24);
+    });
+
+    it('writes binary input unconverted, under the same rules as text input (#4669)', async () => {
+      await startAndPair();
+      const a = await connect();
+      const b = await connect();
+      await spawn(a, { sessionId: 's1', projectId: 'p' });
+      vi.mocked(ptyManagerModule.write).mockClear();
+      vi.mocked(ptyManagerModule.writeBinary).mockClear();
+      const send = (ws: typeof a, payload: object) => ws.emit('message', JSON.stringify({ type: 'pty:input', payload }));
+      const report = `\x1b[M ${String.fromCharCode(0xe8, 0xff)}`;
+
+      send(a, { agentId: 's1', binary: report });
+      expect(vi.mocked(ptyManagerModule.writeBinary).mock.calls).toEqual([['s1', report]]);
+      expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      vi.mocked(ptyManagerModule.writeBinary).mockClear();
+
+      // Not one byte per character, or not a string: nothing is written, truncated or converted.
+      for (const binary of ['\u0100', 'ok\u2603', 7, null]) send(a, { agentId: 's1', binary });
+      send(b, { agentId: 's1', binary: report });
+      send(a, { agentId: 's1', binary: 'x'.repeat(64 * 1024 + 1) });
+      expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
+      expect(ptyManagerModule.write).not.toHaveBeenCalled();
+      expect(sent(b)).toEqual([{ type: 'error', payload: { message: 'session_not_found', op: 'pty:input', agentId: 's1' } }]);
+      expect(sent(a).at(-1)).toEqual({ type: 'error', payload: { message: 'pty:input data exceeds 64KB limit', op: 'pty:input', agentId: 's1' } });
+
+      send(a, { agentId: 's1', data: 'text', binary: report });
+      expect(vi.mocked(ptyManagerModule.write).mock.calls).toEqual([['s1', 'text']]);
+      expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
+    });
+
+    it('closes a shell on pty:close and only for its owner', async () => {
+      await startAndPair();
+      const a = await connect();
+      const b = await connect();
+      await spawn(a, { sessionId: 's1', projectId: 'p' });
+      b.emit('message', JSON.stringify({ type: 'pty:close', payload: { sessionId: 's1' } }));
+      expect(sent(b)).toEqual([{ type: 'error', payload: { message: 'session_not_found', op: 'pty:close', sessionId: 's1' } }]);
+      expect(ptyManagerModule.killShell).not.toHaveBeenCalled();
+      a.emit('message', JSON.stringify({ type: 'pty:close', payload: { sessionId: 's1' } }));
+      expect(sent(a)).toEqual([{ type: 'pty:close:ack', payload: { sessionId: 's1' } }]);
+      expect(ptyManagerModule.killShell).toHaveBeenCalledWith('s1');
+      expect(annexServer._testing.shellOwners.size).toBe(0);
+    });
+
+    it('ends a controller\'s shells when it disconnects, and only its own', async () => {
+      await startAndPair();
+      const a = await connect();
+      const b = await connect();
+      await spawn(a, { sessionId: 's1', projectId: 'p' });
+      await spawn(a, { sessionId: 's2', projectId: 'p' });
+      await spawn(b, { sessionId: 's3', projectId: 'p' });
+      a.emit('close', 1000, Buffer.from(''));
+      expect(vi.mocked(ptyManagerModule.killShell).mock.calls.map((c) => c[0]).sort()).toEqual(['s1', 's2']);
+      expect([...annexServer._testing.shellOwners.keys()]).toEqual(['s3']);
+    });
+
+    it('ends a shell that started after its controller left', async () => {
+      await startAndPair();
+      const ws = await connect();
+      let finish!: () => void;
+      vi.mocked(ptyManagerModule.spawnShell).mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+      ws.emit('message', JSON.stringify({ type: 'pty:spawn-shell', payload: { sessionId: 's1', projectId: 'p' } }));
+      await vi.waitFor(() => expect(ptyManagerModule.spawnShell).toHaveBeenCalled());
+      ws.readyState = 3;
+      ws.emit('close', 1006, Buffer.from(''));
+      vi.mocked(ptyManagerModule.killShell).mockClear();
+      finish();
+      await vi.waitFor(() => expect(ptyManagerModule.killShell).toHaveBeenCalledWith('s1'));
+      expect(annexServer._testing.shellOwners.size).toBe(0);
+      expect(ws.send).not.toHaveBeenCalled();
+    });
+
+    it('attaches to a terminal-mode agent with its screen and output seq', async () => {
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 'agent-1');
+      vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: 'screen', seq: 42, cols: 120, rows: 40 });
+      await startAndPair();
+      const ws = await connect();
+      ws.emit('message', JSON.stringify({ type: 'pty:attach', payload: { agentId: 'agent-1' } }));
+      await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+      expect(sent(ws)).toEqual([{ type: 'pty:attach:ack', payload: { agentId: 'agent-1', buffer: 'screen', outputSeq: 42, cols: 120, rows: 40 } }]);
+      expect(ptyManagerModule.getSerializedBufferSnapshot).toHaveBeenCalledWith('agent-1', { maxEncodedBytes: expect.any(Number) });
+    });
+
+    it('refuses to attach to chat agents, stopped agents and shells', async () => {
+      registerChatRuntime({ agentId: 'chat-1', kind: 'chat', isRunning: () => true } as never);
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 'desk-shell');
+      vi.mocked(ptyManagerModule.getShellCwd).mockImplementation((id) => (id === 'desk-shell' ? '/project' : undefined));
+      await startAndPair();
+      const ws = await connect();
+      for (const agentId of ['chat-1', 'sleeping', 'desk-shell']) {
+        ws.emit('message', JSON.stringify({ type: 'pty:attach', payload: { agentId } }));
+      }
+      await vi.waitFor(() => expect(ws.send).toHaveBeenCalledTimes(3));
+      expect(sent(ws).map((m) => m.payload)).toEqual([
+        { message: 'agent_not_terminal', op: 'pty:attach', agentId: 'chat-1' },
+        { message: 'agent_not_running', op: 'pty:attach', agentId: 'sleeping' },
+        { message: 'agent_not_running', op: 'pty:attach', agentId: 'desk-shell' },
+      ]);
+    });
+
+    it('requires mTLS for every terminal message', async () => {
+      await startAndPair();
+      const ws = await connect('bearer');
+      for (const type of ['pty:spawn-shell', 'pty:close', 'pty:attach']) {
+        ws.emit('message', JSON.stringify({ type, payload: { sessionId: 's1', projectId: 'p', agentId: 'agent-1' } }));
+      }
+      expect(sent(ws).map((m) => m.payload.message)).toEqual(Array(3).fill('Control messages require mTLS authentication'));
+      expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
+    });
+
+    it('advertises rich content unless the flag is saved off', async () => {
+      const { port, token } = await startAndPair();
+      const capabilities = async () => JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
+      expect((await capabilities()).richContent.enabled).toBe(true);
+      vi.mocked(getExperimentalSettings).mockReturnValue({ richChatContent: false } as any);
+      try {
+        expect((await capabilities()).richContent.enabled).toBe(false);
+      } finally { vi.mocked(getExperimentalSettings).mockReturnValue({} as any); }
+    });
+
+    it('advertises no rich content while the settings file can\'t be read', async () => {
+      const { port, token } = await startAndPair();
+      vi.mocked(savedSettingsUnreadable).mockReturnValue(true);
+      try {
+        const body = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
+        expect(body.richContent.enabled).toBe(false);
+      } finally { vi.mocked(savedSettingsUnreadable).mockReturnValue(false); }
+    });
+
+    it('advertises the terminal capability', async () => {
+      const { port, token } = await startAndPair();
+      const body = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
+      expect(body.terminal).toEqual({ version: 1, projectShell: true, agentShell: true, agentAttach: true, maxShellsPerConnection: 8, maxInputLength: 65536 });
+    });
+
+    describe('shell reattach after a dropped connection (#3843)', () => {
+      const PHONE = TEST_CONTROLLER;
+      const OTHER_PHONE = { ...TEST_CONTROLLER, fingerprint: 'f0:f0:f0:f0', alias: 'Other Phone', tlsCertificateFingerprint: '99:88:77:66' };
+      const AUTH_PROMPT = '$ cloud-cli login\r\nOpen https://login.example.test/device?code=FAKE-1234 in a browser\r\nPaste the code here: ';
+      let peers: Map<string, typeof TEST_CONTROLLER>;
+
+      /**
+       * The PTY leaf as annex-server sees it, with real process identity: each spawn is a new
+       * process with a new pid, printing a synthetic login prompt and then waiting for input.
+       */
+      function fakeShells() {
+        const procs = new Map<string, { pid: number; screen: string; seq: number; inputs: string[]; cwd: string }>();
+        let nextPid = 4100;
+        let holdSnapshot: Promise<void> | null = null;
+        const onData = () => vi.mocked(annexEventBus.onPtyData).mock.calls.at(-1)![0];
+        const onExit = () => vi.mocked(annexEventBus.onPtyExit).mock.calls.at(-1)![0];
+        const print = (id: string, text: string) => {
+          const p = procs.get(id)!;
+          p.screen += text;
+          p.seq += text.length;
+          onData()(id, text, p.seq);
+        };
+        vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (id: string, cwd: string, opts?: { beforeSpawn?: () => void }) => {
+          opts?.beforeSpawn?.();
+          procs.set(id, { pid: nextPid++, screen: '', seq: 0, inputs: [], cwd });
+          print(id, AUTH_PROMPT);
+        }) as never);
+        vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => procs.has(id));
+        vi.mocked(ptyManagerModule.killShell).mockImplementation((id) => procs.delete(id));
+        vi.mocked(ptyManagerModule.getShellCwd).mockImplementation((id) => procs.get(id)?.cwd);
+        vi.mocked(ptyManagerModule.write).mockImplementation((id, data) => { procs.get(id)?.inputs.push(data); });
+        vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockImplementation(async (id) => {
+          if (holdSnapshot) await holdSnapshot;
+          const p = procs.get(id);
+          return { data: p?.screen ?? '', seq: p?.seq ?? 0, cols: 120, rows: 30 };
+        });
+        return {
+          procs,
+          print,
+          exit: (id: string, code: number) => { procs.delete(id); onExit()(id, code); },
+          /** Holds every snapshot read until the returned release is called. */
+          hold() { let release!: () => void; holdSnapshot = new Promise<void>((r) => { release = r; }); return () => { holdSnapshot = null; release(); }; },
+        };
+      }
+
+      async function connectAs(peer: { fingerprint: string; tlsCertificateFingerprint: string }) {
+        const { EventEmitter } = await import('events');
+        const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+        annexServer._testing.wsAuthTypes.set(ws as never, 'mtls');
+        annexServer._testing.registerPeerSocket(ws as never, peer.fingerprint, peer.tlsCertificateFingerprint);
+        annexServer._testing.wss!.emit('connection', ws);
+        await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+        ws.send.mockClear();
+        return ws;
+      }
+
+      type Sock = Awaited<ReturnType<typeof connectAs>>;
+      const drop = (ws: Sock, code = 1006) => { ws.readyState = 3; ws.emit('close', code, Buffer.from('')); };
+      const frame = (type: string, payload: object) => JSON.stringify({ type, payload });
+
+      async function reattach(ws: Sock, payload: object) {
+        ws.send.mockClear();
+        ws.emit('message', frame('pty:reattach-shell', payload));
+        await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+        const reply = sent(ws).at(-1);
+        ws.send.mockClear();
+        return reply;
+      }
+      const refusal = (code: string, sessionId: string, extra: object = {}) =>
+        ({ type: 'error', payload: { message: code, code, op: 'pty:reattach-shell', sessionId, ...extra } });
+
+      // Tolerant of a build without reattach, so the fail-before run fails on behaviour, not setup.
+      const reattachState = () => annexServer._testing as Partial<typeof annexServer._testing>;
+      beforeEach(() => {
+        reattachState().detachedShells?.clear();
+        reattachState().shellTombstones?.clear();
+        peers = new Map([[PHONE.fingerprint, { ...PHONE }], [OTHER_PHONE.fingerprint, { ...OTHER_PHONE }]]);
+        vi.mocked(annexPeers.getPeer).mockImplementation((fp: string) => peers.get(fp) as never);
+        vi.mocked(annexPeers.removePeer).mockImplementation((fp: string) => peers.delete(fp));
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+        for (const d of reattachState().detachedShells?.values() ?? []) clearTimeout(d.timer);
+        reattachState().detachedShells?.clear();
+      });
+
+      it('advertises shellReattach version 1 with its grace, top level, terminal unchanged', async () => {
+        const { port, token } = await startAndPair();
+        const body = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
+        expect(body.shellReattach).toEqual({ version: 1, graceSeconds: 300 });
+        expect(body.terminal).toEqual({ version: 1, projectShell: true, agentShell: true, agentAttach: true, maxShellsPerConnection: 8, maxInputLength: 65536 });
+      });
+
+      it('PROOF: a login prompt survives the phone leaving for the browser; the same PID takes the pasted code', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const before = await connectAs(PHONE);
+        expect(await spawn(before, { sessionId: 'login', projectId: 'p' })).toEqual({ type: 'pty:spawn-shell:ack', payload: { sessionId: 'login', cwd: '/project' } });
+        const pid = shells.procs.get('login')!.pid;
+        // The phone backgrounds to open the URL: its connection drops.
+        drop(before);
+        expect(ptyManagerModule.killShell).not.toHaveBeenCalled();
+        expect(annexServer._testing.detachedShells.has('login')).toBe(true);
+        // Output while it's away goes nowhere live: not to any socket, not to replay.
+        const bystander = await connectAs(OTHER_PHONE);
+        const replaySeq = _eventReplay.getLastSeq();
+        shells.print('login', '\r\n(waiting...)');
+        expect(bystander.send).not.toHaveBeenCalled();
+        expect(_eventReplay.getLastSeq()).toBe(replaySeq);
+
+        const after = await connectAs(PHONE);
+        const ack = await reattach(after, { sessionId: 'login', cols: 80, rows: 40 });
+        expect(ack).toEqual({ type: 'pty:reattach-shell:ack', payload: {
+          sessionId: 'login', cwd: '/project', buffer: AUTH_PROMPT + '\r\n(waiting...)', outputSeq: shells.procs.get('login')!.seq, cols: 120, rows: 30,
+        } });
+        // The same process, still waiting for input, never respawned.
+        expect(shells.procs.get('login')).toMatchObject({ pid, inputs: [] });
+        expect(ptyManagerModule.spawnShell).toHaveBeenCalledTimes(1);
+        expect(ptyManagerModule.resize).toHaveBeenCalledWith('login', 80, 40);
+        // The synthetic paste reaches that process, and its output comes back to the new socket only.
+        after.emit('message', frame('pty:input', { agentId: 'login', data: 'FAKE-1234\r' }));
+        expect(shells.procs.get('login')).toMatchObject({ pid, inputs: ['FAKE-1234\r'] });
+        shells.print('login', '\r\nLogged in.');
+        expect(sent(after)).toEqual([{ type: 'pty:data', payload: { agentId: 'login', data: '\r\nLogged in.', outputSeq: shells.procs.get('login')!.seq } }]);
+        expect(bystander.send).not.toHaveBeenCalled();
+        expect(annexServer._testing.shellOwners.get('login')).toBe(after);
+      });
+
+      it('answers every non-owner with one indistinguishable session_not_found', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const owner = await connectAs(PHONE);
+        await spawn(owner, { sessionId: 'live', projectId: 'p' });
+        await spawn(owner, { sessionId: 'parked', projectId: 'p' });
+        const second = await connectAs(PHONE);
+        await spawn(second, { sessionId: 'kept', projectId: 'p' });
+        drop(owner);
+        // A desktop terminal and an agent PTY: running, nobody's shell over Annex.
+        shells.procs.set('desk-term', { pid: 1, screen: 'desk', seq: 4, inputs: [], cwd: '/project' });
+        shells.procs.set('agent-pty', { pid: 2, screen: 'agent', seq: 5, inputs: [], cwd: '/project' });
+        shells.procs.set('expired', { pid: 3, screen: '', seq: 0, inputs: [], cwd: '/project' });
+        annexServer._testing.shellTombstones.set(`${PHONE.fingerprint}\nexpired`, { device: { fingerprint: PHONE.fingerprint, pin: PHONE.tlsCertificateFingerprint }, code: 'session_expired', at: Date.now() });
+        shells.procs.delete('expired');
+
+        const other = await connectAs(OTHER_PHONE);
+        // The same device re-paired with a new certificate is not the same device.
+        peers.set(PHONE.fingerprint, { ...PHONE, tlsCertificateFingerprint: 'NE:W0:CE:RT' });
+        const repaired = await connectAs({ fingerprint: PHONE.fingerprint, tlsCertificateFingerprint: 'NE:W0:CE:RT' });
+        for (const ws of [other, repaired]) {
+          for (const id of ['parked', 'kept', 'desk-term', 'agent-pty', 'expired', 'never-existed']) {
+            expect(await reattach(ws, { sessionId: id })).toEqual(refusal('session_not_found', id));
+          }
+        }
+        expect(ptyManagerModule.spawnShell).toHaveBeenCalledTimes(3);
+        expect(annexServer._testing.detachedShells.has('parked')).toBe(true);
+        expect(annexServer._testing.shellOwners.get('kept')).toBe(second);
+        expect(shells.procs.get('desk-term')!.inputs).toEqual([]);
+      });
+
+      it('never spawns: an unknown id, a lost spawn ack, an expiry and an exit are each told honestly', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const ws = await connectAs(PHONE);
+        // A spawn whose ack never went out (the socket closed as it started) is not the phone's to reattach.
+        let finish!: () => void;
+        const realSpawn = vi.mocked(ptyManagerModule.spawnShell).getMockImplementation()!;
+        vi.mocked(ptyManagerModule.spawnShell).mockImplementationOnce(async (...args) => { await new Promise<void>((r) => { finish = r; }); return realSpawn(...args); });
+        ws.emit('message', frame('pty:spawn-shell', { sessionId: 'lost-ack', projectId: 'p' }));
+        await vi.waitFor(() => expect(ptyManagerModule.spawnShell).toHaveBeenCalled());
+        const a = await connectAs(PHONE);
+        await spawn(a, { sessionId: 'ttl', projectId: 'p' });
+        await spawn(a, { sessionId: 'exits', projectId: 'p' });
+        drop(ws);
+        finish();
+        await vi.waitFor(() => expect(vi.mocked(ptyManagerModule.spawnShell).mock.settledResults[0]?.type).toBe('rejected'));
+        expect(shells.procs.has('lost-ack')).toBe(false);
+        expect(annexServer._testing.detachedShells.has('lost-ack')).toBe(false);
+        // Fake Date with the timers: detachShell reads Date.now() twice (the deadline, then the delay to it),
+        // so a real clock that ticks between the reads arms the timer a millisecond short of the grace.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        drop(a);
+        shells.exit('exits', 130);
+        expect(annexServer._testing.detachedShells.has('exits')).toBe(false);
+        vi.advanceTimersByTime(annexServer._testing.SHELL_REATTACH_GRACE_MS - 1);
+        expect(shells.procs.has('ttl')).toBe(true);
+        vi.advanceTimersByTime(1);
+        expect(shells.procs.has('ttl')).toBe(false);
+        vi.useRealTimers();
+
+        const b = await connectAs(PHONE);
+        const spawned = vi.mocked(ptyManagerModule.spawnShell).mock.calls.length;
+        expect(await reattach(b, { sessionId: 'never-existed' })).toEqual(refusal('session_not_found', 'never-existed'));
+        expect(await reattach(b, { sessionId: 'lost-ack' })).toEqual(refusal('session_not_found', 'lost-ack'));
+        expect(await reattach(b, { sessionId: 'ttl' })).toEqual(refusal('session_expired', 'ttl'));
+        expect(await reattach(b, { sessionId: 'exits' })).toEqual(refusal('session_exited', 'exits', { exitCode: 130 }));
+        expect(vi.mocked(ptyManagerModule.spawnShell).mock.calls.length).toBe(spawned);
+        expect(shells.procs.size).toBe(0);
+      });
+
+      it('two reattaches race: the later claim wins and the earlier is never acked', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const a = await connectAs(PHONE);
+        await spawn(a, { sessionId: 's', projectId: 'p' });
+        drop(a);
+        const b = await connectAs(PHONE);
+        const c = await connectAs(PHONE);
+        const release = shells.hold();
+        b.emit('message', frame('pty:reattach-shell', { sessionId: 's' }));
+        c.emit('message', frame('pty:reattach-shell', { sessionId: 's' }));
+        await vi.waitFor(() => expect(ptyManagerModule.getSerializedBufferSnapshot).toHaveBeenCalledTimes(2));
+        release();
+        await vi.waitFor(() => expect(b.send).toHaveBeenCalled());
+        await vi.waitFor(() => expect(c.send).toHaveBeenCalled());
+        expect(sent(b)).toEqual([refusal('session_in_use', 's')]);
+        expect(sent(c)).toEqual([expect.objectContaining({ type: 'pty:reattach-shell:ack' })]);
+        expect(annexServer._testing.shellOwners.get('s')).toBe(c);
+        b.send.mockClear(); c.send.mockClear();
+        shells.print('s', 'more');
+        expect(b.send).not.toHaveBeenCalled();
+        expect(sent(c)).toHaveLength(1);
+      });
+
+      it('a superseded socket is told, gets no output, cannot type, resize or close, and its late close kills nothing', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const stale = await connectAs(PHONE);
+        await spawn(stale, { sessionId: 's', projectId: 'p' });
+        const pid = shells.procs.get('s')!.pid;
+        // The desktop hasn't seen the old connection drop yet (half-open) when the phone comes back.
+        const fresh = await connectAs(PHONE);
+        stale.send.mockClear();
+        expect(await reattach(fresh, { sessionId: 's' })).toMatchObject({ type: 'pty:reattach-shell:ack' });
+        expect(sent(stale)).toEqual([refusal('session_in_use', 's')]);
+        stale.send.mockClear();
+        shells.print('s', 'x');
+        expect(stale.send).not.toHaveBeenCalled();
+        stale.emit('message', frame('pty:input', { agentId: 's', data: 'evil\r' }));
+        stale.emit('message', frame('pty:resize', { agentId: 's', cols: 1, rows: 1 }));
+        stale.emit('message', frame('pty:close', { sessionId: 's' }));
+        expect(sent(stale).map((f) => f.payload.message)).toEqual(['session_not_found', 'session_not_found', 'session_not_found']);
+        expect(shells.procs.get('s')!.inputs).toEqual([]);
+        expect(ptyManagerModule.resize).not.toHaveBeenCalledWith('s', 1, 1);
+        // The stale socket finally closes: the reattached shell lives on.
+        drop(stale);
+        expect(shells.procs.get('s')!.pid).toBe(pid);
+        expect(annexServer._testing.shellOwners.get('s')).toBe(fresh);
+        expect(annexServer._testing.detachedShells.has('s')).toBe(false);
+      });
+
+      it('revocation after the claim but before the ack kills the shell and sends no ack', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const a = await connectAs(PHONE);
+        await spawn(a, { sessionId: 's', projectId: 'p' });
+        drop(a);
+        const b = await connectAs(PHONE);
+        const release = shells.hold();
+        b.emit('message', frame('pty:reattach-shell', { sessionId: 's' }));
+        await vi.waitFor(() => expect(ptyManagerModule.getSerializedBufferSnapshot).toHaveBeenCalled());
+        annexServer.revokePeer(PHONE.fingerprint);
+        release();
+        await vi.waitFor(() => expect(sent(b).some((f) => f.type === 'error')).toBe(true));
+        expect(sent(b).filter((f) => f.type === 'pty:reattach-shell:ack' || f.payload?.op === 'pty:reattach-shell')).toEqual([refusal('authorization_revoked', 's')]);
+        expect(shells.procs.has('s')).toBe(false);
+        expect(annexServer._testing.shellOwners.has('s')).toBe(false);
+        expect(annexServer._testing.detachedShells.has('s')).toBe(false);
+      });
+
+      it('a snapshot that cannot be sent rolls back to detached, alive, and a retry succeeds', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const a = await connectAs(PHONE);
+        await spawn(a, { sessionId: 's', projectId: 'p' });
+        drop(a);
+        const deadline = annexServer._testing.detachedShells.get('s')!.deadline;
+        const b = await connectAs(PHONE);
+        vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValueOnce({ data: 'x'.repeat(9 * 1024 * 1024), seq: 1 });
+        expect(await reattach(b, { sessionId: 's' })).toEqual(refusal('terminal_unavailable', 's'));
+        expect(annexServer._testing.detachedShells.get('s')!.deadline).toBe(deadline);
+        expect(annexServer._testing.shellOwners.has('s')).toBe(false);
+        vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockRejectedValueOnce(new Error('mirror gone'));
+        expect(await reattach(b, { sessionId: 's' })).toEqual(refusal('internal_error', 's'));
+        expect(annexServer._testing.detachedShells.has('s')).toBe(true);
+        expect(shells.procs.has('s')).toBe(true);
+        expect(await reattach(b, { sessionId: 's' })).toMatchObject({ type: 'pty:reattach-shell:ack', payload: { buffer: AUTH_PROMPT } });
+      });
+
+      it('ends detached shells at once on revoke, forget, desktop disconnect, revoked close, phone close and stop', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const park = async (id: string) => { const ws = await connectAs(PHONE); await spawn(ws, { sessionId: id, projectId: 'p' }); drop(ws); expect(annexServer._testing.detachedShells.has(id)).toBe(true); };
+
+        await park('by-phone-close');
+        const ws = await connectAs(PHONE);
+        ws.emit('message', frame('pty:close', { sessionId: 'by-phone-close' }));
+        expect(sent(ws)).toEqual([{ type: 'pty:close:ack', payload: { sessionId: 'by-phone-close' } }]);
+        expect(shells.procs.has('by-phone-close')).toBe(false);
+        // Another device can't close it.
+        await park('not-yours');
+        const other = await connectAs(OTHER_PHONE);
+        other.emit('message', frame('pty:close', { sessionId: 'not-yours' }));
+        expect(sent(other).at(-1)!.payload.message).toBe('session_not_found');
+        expect(shells.procs.has('not-yours')).toBe(true);
+
+        annexServer.disconnectPeer(PHONE.fingerprint);
+        expect(shells.procs.has('not-yours')).toBe(false);
+
+        await park('by-forget');
+        peers.delete(PHONE.fingerprint);
+        annexServer.closeSocketsUnlessController(PHONE.fingerprint);
+        expect(shells.procs.has('by-forget')).toBe(false);
+        peers.set(PHONE.fingerprint, { ...PHONE });
+
+        await park('by-revoke');
+        const live = await connectAs(PHONE);
+        await spawn(live, { sessionId: 'live-at-revoke', projectId: 'p' });
+        annexServer.revokePeer(PHONE.fingerprint);
+        expect(shells.procs.has('by-revoke')).toBe(false);
+        expect(shells.procs.has('live-at-revoke')).toBe(false);
+        peers.set(PHONE.fingerprint, { ...PHONE });
+
+        const closedRevoked = await connectAs(PHONE);
+        await spawn(closedRevoked, { sessionId: 'closed-4401', projectId: 'p' });
+        drop(closedRevoked, annexServer.PEER_REVOKED_CLOSE_CODE);
+        expect(shells.procs.has('closed-4401')).toBe(false);
+        expect(annexServer._testing.detachedShells.has('closed-4401')).toBe(false);
+
+        await park('by-stop');
+        annexServer.stop();
+        expect(shells.procs.has('by-stop')).toBe(false);
+        expect(annexServer._testing.detachedShells.size).toBe(0);
+      });
+
+      it('counts detached shells in the cap, and a same-device spawn replaces a detached one', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const a = await connectAs(PHONE);
+        for (let i = 0; i < 8; i++) await spawn(a, { sessionId: `s${i}`, projectId: 'p' });
+        drop(a);
+        expect(annexServer._testing.detachedShells.size).toBe(8);
+        const b = await connectAs(PHONE);
+        expect(await spawn(b, { sessionId: 'extra', projectId: 'p' })).toMatchObject({ payload: { message: 'too_many_shells', sessionId: 'extra' } });
+        // An old phone respawns its id after reconnecting: it gets a new shell in place of the detached one.
+        const oldPid = shells.procs.get('s0')!.pid;
+        expect(await spawn(b, { sessionId: 's0', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        expect(shells.procs.get('s0')!.pid).not.toBe(oldPid);
+        expect(annexServer._testing.detachedShells.has('s0')).toBe(false);
+        // Another device's spawn over a detached id is refused, as over any shell of another controller.
+        const other = await connectAs(OTHER_PHONE);
+        expect(await spawn(other, { sessionId: 's1', projectId: 'p' })).toMatchObject({ payload: { message: 'session_in_use', sessionId: 's1' } });
+        expect(annexServer._testing.detachedShells.has('s1')).toBe(true);
+        // Input and attach can't reach a detached shell from anyone.
+        b.send.mockClear();
+        b.emit('message', frame('pty:input', { agentId: 's1', data: 'x' }));
+        expect(sent(b)).toEqual([{ type: 'error', payload: { message: 'session_not_found', op: 'pty:input', agentId: 's1' } }]);
+        expect(shells.procs.get('s1')!.inputs).toEqual([]);
+      });
+
+      it('evicts the oldest detached shell past the device cap, telling its reattach session_expired', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const a = await connectAs(PHONE);
+        for (let i = 0; i < 8; i++) await spawn(a, { sessionId: `a${i}`, projectId: 'p' });
+        const b = await connectAs(PHONE);
+        // b's own count is 0 live + 0 detached while a is still connected.
+        await spawn(b, { sessionId: 'b0', projectId: 'p' });
+        drop(a);
+        drop(b);
+        expect(annexServer._testing.detachedShells.size).toBe(8);
+        expect(shells.procs.has('a0')).toBe(false);
+        const c = await connectAs(PHONE);
+        expect(await reattach(c, { sessionId: 'a0' })).toEqual(refusal('session_expired', 'a0'));
+        expect(await reattach(c, { sessionId: 'b0' })).toMatchObject({ type: 'pty:reattach-shell:ack' });
+      });
+
+      it('a busy refusal carries the code and sessionId too', async () => {
+        fakeShells();
+        await startAndPair();
+        const ws = await connectAs(PHONE);
+        const waiting: Array<() => void> = [];
+        vi.mocked(projectStore.list).mockImplementation(() => new Promise((res) => { waiting.push(() => res([project] as never)); }) as never);
+        const release = () => { for (const r of waiting) r(); };
+        for (let i = 0; i < 16; i++) ws.emit('message', frame('pty:spawn-shell', { sessionId: `hold-${i}`, projectId: 'p' }));
+        ws.send.mockClear();
+        ws.emit('message', frame('pty:reattach-shell', { sessionId: 'r' }));
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'busy', code: 'busy', op: 'pty:reattach-shell', sessionId: 'r' } }]);
+        release();
+      });
+
+      it('SECURITY: the buffer route serves no other device\'s shell, answering as for an unknown id (R1)', async () => {
+        const shells = fakeShells();
+        // An unknown id's answer as the real pty-manager gives it: nothing, at the output high water.
+        const unknown = () => ({ data: '', seq: 777 });
+        const realSnapshot = vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).getMockImplementation()!;
+        vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockImplementation(async (id, limit) => (shells.procs.has(id) ? realSnapshot(id, limit) : unknown()));
+        vi.mocked(ptyManagerModule.unknownBufferSnapshot).mockImplementation(unknown);
+        const { port, token } = await startAndPair();
+        const read = async (id: string) => {
+          const res = await new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }>((resolve, reject) => {
+            https.get({ hostname: '127.0.0.1', port, ...suiteCredentials(), rejectUnauthorized: false, agent: false, path: `/api/v1/agents/${id}/buffer`, headers: authHeaders(token) }, (r) => {
+              let body = '';
+              r.on('data', (c) => { body += c; });
+              r.on('end', () => resolve({ status: r.statusCode!, headers: r.headers, body }));
+            }).on('error', reject);
+          });
+          const { date: _date, ...headers } = res.headers;
+          return { status: res.status, headers, body: res.body };
+        };
+        // Every REST request here comes from TEST_CONTROLLER (PHONE). The shells belong to OTHER_PHONE.
+        const other = await connectAs(OTHER_PHONE);
+        await spawn(other, { sessionId: 'other-live', projectId: 'p' });
+        const leaving = await connectAs(OTHER_PHONE);
+        await spawn(leaving, { sessionId: 'other-detached', projectId: 'p' });
+        drop(leaving);
+        shells.print('other-detached', 'secret typed while away');
+        shells.procs.set('desk-term', { pid: 9, screen: 'desktop secret', seq: 14, inputs: [], cwd: '/project' });
+        shells.procs.set('agent-pty', { pid: 10, screen: 'agent screen', seq: 12, inputs: [], cwd: '' });
+        vi.mocked(ptyManagerModule.getShellCwd).mockImplementation((id) => (id === 'agent-pty' ? undefined : shells.procs.get(id)?.cwd));
+
+        const expected = await read('never-existed');
+        expect(expected).toMatchObject({ status: 200, body: '' });
+        vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockClear();
+        for (const id of ['other-live', 'other-detached']) expect(await read(id)).toEqual(expected);
+        expect(ptyManagerModule.getSerializedBufferSnapshot).not.toHaveBeenCalled();
+        // An agent's terminal is still served, and so is a desktop terminal: every controller already gets its
+        // output as broadcast pty:data and may type into it, and a desktop controller redraws it from here.
+        expect(await read('agent-pty')).toMatchObject({ status: 200, body: 'agent screen' });
+        expect(await read('desk-term')).toMatchObject({ status: 200, body: 'desktop secret' });
+        // So is a device's own shell, attached or detached: a desktop controller redraws its remote terminal from it.
+        const mine = await connectAs(PHONE);
+        await spawn(mine, { sessionId: 'mine', projectId: 'p' });
+        expect(await read('mine')).toMatchObject({ status: 200, body: AUTH_PROMPT });
+        drop(mine);
+        expect(await read('mine')).toMatchObject({ status: 200, body: AUTH_PROMPT });
+      });
+
+      it('reports whether a shell is running a command, to whoever may read it (#4669)', async () => {
+        const shells = fakeShells();
+        vi.mocked(ptyManagerModule.isShellBusy).mockImplementation((id) => shells.procs.has(id) && id !== 'idle');
+        const { port, token } = await startAndPair();
+        const read = async (id: string) => {
+          const res = await request(port, 'GET', `/api/v1/agents/${encodeURIComponent(id)}/shell-busy`, undefined, authHeaders(token));
+          return { status: res.status, body: JSON.parse(res.body) };
+        };
+        const mine = await connectAs(PHONE);
+        await spawn(mine, { sessionId: 'plugin:terminal:running', projectId: 'p' });
+        await spawn(mine, { sessionId: 'idle', projectId: 'p' });
+        const other = await connectAs(OTHER_PHONE);
+        await spawn(other, { sessionId: 'other-live', projectId: 'p' });
+        const leaving = await connectAs(OTHER_PHONE);
+        await spawn(leaving, { sessionId: 'other-detached', projectId: 'p' });
+        drop(leaving);
+
+        expect(await read('plugin:terminal:running')).toEqual({ status: 200, body: { busy: true } });
+        expect(await read('idle')).toEqual({ status: 200, body: { busy: false } });
+        vi.mocked(ptyManagerModule.isShellBusy).mockClear();
+        // Another device's shell, attached or detached, reads as an id with no terminal.
+        for (const id of ['other-live', 'other-detached']) expect(await read(id)).toEqual({ status: 200, body: { busy: false } });
+        expect(ptyManagerModule.isShellBusy).not.toHaveBeenCalled();
+        expect(await read('never-existed')).toEqual({ status: 200, body: { busy: false } });
+        drop(mine);
+        expect(await read('plugin:terminal:running')).toEqual({ status: 200, body: { busy: true } });
+
+        peers.delete(PHONE.fingerprint);
+        vi.mocked(ptyManagerModule.isShellBusy).mockClear();
+        expect((await request(port, 'GET', '/api/v1/agents/idle/shell-busy', undefined, authHeaders(token))).status).not.toBe(200);
+        expect(ptyManagerModule.isShellBusy).not.toHaveBeenCalled();
+      });
+
+      it('ends a detached shell on the heartbeat once its device is no longer allowed, with no revoke or close', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const mine = await connectAs(PHONE);
+        await spawn(mine, { sessionId: 'mine', projectId: 'p' });
+        const theirs = await connectAs(OTHER_PHONE);
+        await spawn(theirs, { sessionId: 'theirs', projectId: 'p' });
+        drop(mine);
+        drop(theirs);
+        annexServer._testing.endUnauthorizedDetachedShells();
+        expect([...annexServer._testing.detachedShells.keys()].sort()).toEqual(['mine', 'theirs']);
+        // The pairing record changes under it (here its pinned certificate), without revokePeer or a socket close.
+        peers.set(PHONE.fingerprint, { ...PHONE, tlsCertificateFingerprint: 'RE:PI:NN:ED' });
+        annexServer._testing.endUnauthorizedDetachedShells();
+        expect(shells.procs.has('mine')).toBe(false);
+        expect(annexServer._testing.detachedShells.has('mine')).toBe(false);
+        expect(shells.procs.has('theirs')).toBe(true);
+      });
+
+      it('never treats two unknown pins as the same device', () => {
+        const { sameDevice } = annexServer._testing;
+        expect(sameDevice({ fingerprint: 'f', pin: 'p' }, { fingerprint: 'f', pin: 'p' })).toBe(true);
+        expect(sameDevice({ fingerprint: 'f', pin: undefined }, { fingerprint: 'f', pin: undefined })).toBe(false);
+        expect(sameDevice({ fingerprint: 'f', pin: '' }, { fingerprint: 'f', pin: '' })).toBe(false);
+        expect(sameDevice({ fingerprint: 'f', pin: 'p' }, { fingerprint: 'f', pin: undefined })).toBe(false);
+        expect(sameDevice({ fingerprint: '', pin: 'p' }, { fingerprint: '', pin: 'p' })).toBe(false);
+        expect(sameDevice(null, null)).toBe(false);
+      });
+
+      it('a pinless socket never takes a pinless record\'s shell', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const a = await connectAs(PHONE);
+        await spawn(a, { sessionId: 'pinless', projectId: 'p' });
+        drop(a);
+        // Its record says no pin: a socket with no pin must not match it.
+        annexServer._testing.detachedShells.get('pinless')!.device.pin = undefined;
+        const b = await connectAs(PHONE);
+        annexServer._testing.wsPeerPins.delete(b as never);
+        b.send.mockClear();
+        b.emit('message', frame('pty:reattach-shell', { sessionId: 'pinless' }));
+        await new Promise((r) => setTimeout(r, 50));
+        expect(sent(b).some((f) => f.type === 'pty:reattach-shell:ack')).toBe(false);
+        expect(annexServer._testing.detachedShells.has('pinless')).toBe(true);
+        expect(annexServer._testing.shellOwners.has('pinless')).toBe(false);
+        expect(shells.procs.has('pinless')).toBe(true);
+      });
+
+      it('a throwing detached-shell sweep never skips the heartbeat\'s dead-client sweep', async () => {
+        fakeShells();
+        const intervals = vi.spyOn(globalThis, 'setInterval');
+        try {
+          await startAndPair();
+          const tick = intervals.mock.calls.find((c) => c[1] === annexServer._testing.SERVER_HEARTBEAT_INTERVAL_MS)![0] as () => void;
+          const a = await connectAs(PHONE);
+          await spawn(a, { sessionId: 'swept', projectId: 'p' });
+          drop(a);
+          const dead = { readyState: 1, terminate: vi.fn(), ping: vi.fn() };
+          annexServer._testing.wss!.clients.add(dead as never);
+          annexServer._testing.wsAlive.set(dead as never, false);
+          vi.mocked(annexPeers.getPeer).mockImplementation(() => { throw new Error('peer store unreadable'); });
+          expect(() => tick()).not.toThrow();
+          expect(dead.terminate).toHaveBeenCalled();
+          annexServer._testing.wss!.clients.delete(dead as never);
+        } finally { intervals.mockRestore(); }
+      });
+
+      it('caps tombstones per device: one device\'s churn never evicts another\'s', () => {
+        const { addShellTombstone, shellTombstones, MAX_SHELL_TOMBSTONES_PER_DEVICE: cap } = annexServer._testing;
+        const phone = { fingerprint: PHONE.fingerprint, pin: PHONE.tlsCertificateFingerprint };
+        const other = { fingerprint: OTHER_PHONE.fingerprint, pin: OTHER_PHONE.tlsCertificateFingerprint };
+        const now = Date.now();
+        addShellTombstone('kept', { device: phone, code: 'session_expired', at: now });
+        for (let i = 0; i < cap + 50; i++) addShellTombstone(`churn-${i}`, { device: other, code: 'session_expired', at: now });
+        const count = (fp: string) => [...shellTombstones.values()].filter((t) => t.device.fingerprint === fp).length;
+        expect(count(other.fingerprint)).toBe(cap);
+        expect(shellTombstones.has(`${phone.fingerprint}\nkept`)).toBe(true);
+        // The other device kept its newest.
+        expect(shellTombstones.has(`${other.fingerprint}\nchurn-${cap + 49}`)).toBe(true);
+        expect(shellTombstones.has(`${other.fingerprint}\nchurn-0`)).toBe(false);
+        // Past their hour they go, whoever adds next.
+        addShellTombstone('later', { device: other, code: 'session_expired', at: now + 60 * 60_000 });
+        expect(shellTombstones.has(`${phone.fingerprint}\nkept`)).toBe(false);
+      });
+
+      it('every reattach error has message === code, a stable code and the sessionId', async () => {
+        const shells = fakeShells();
+        await startAndPair();
+        const errors: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        const a = await connectAs(PHONE);
+        for (let i = 0; i < 4; i++) await spawn(a, { sessionId: `s${i}`, projectId: 'p' });
+        drop(a);
+        const b = await connectAs(PHONE);
+        errors.push(await reattach(b, { sessionId: 'x'.repeat(129) }));
+        errors.push(await reattach(b, { sessionId: 'nope' }));
+        annexServer._testing.shellTombstones.set(`${PHONE.fingerprint}\ngone`, { device: { fingerprint: PHONE.fingerprint, pin: PHONE.tlsCertificateFingerprint }, code: 'session_expired', at: Date.now() });
+        annexServer._testing.shellTombstones.set(`${PHONE.fingerprint}\nended`, { device: { fingerprint: PHONE.fingerprint, pin: PHONE.tlsCertificateFingerprint }, code: 'session_exited', exitCode: 1, at: Date.now() });
+        errors.push(await reattach(b, { sessionId: 'gone' }));
+        errors.push(await reattach(b, { sessionId: 'ended' }));
+        // P holds 4 live beside 4 detached; then Q's 4 detach too, and P is over the device's cap.
+        const p = await connectAs(PHONE);
+        for (let i = 0; i < 4; i++) expect(await spawn(p, { sessionId: `p${i}`, projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        const q = await connectAs(PHONE);
+        for (let i = 0; i < 4; i++) expect(await spawn(q, { sessionId: `q${i}`, projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        drop(q);
+        errors.push(await reattach(p, { sessionId: 's0' }));
+        vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValueOnce({ data: 'x'.repeat(9 * 1024 * 1024), seq: 1 });
+        errors.push(await reattach(b, { sessionId: 's1' }));
+        vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockRejectedValueOnce(new Error('boom'));
+        errors.push(await reattach(b, { sessionId: 's1' }));
+        const c = await connectAs(PHONE);
+        const release = shells.hold();
+        b.emit('message', frame('pty:reattach-shell', { sessionId: 's2' }));
+        c.emit('message', frame('pty:reattach-shell', { sessionId: 's2' }));
+        await vi.waitFor(() => expect(ptyManagerModule.getSerializedBufferSnapshot).toHaveBeenCalledTimes(4));
+        b.send.mockClear();
+        release();
+        await vi.waitFor(() => expect(b.send).toHaveBeenCalled());
+        errors.push(sent(b).at(-1));
+        // Revoked after its claim (an unpaired socket's frames are refused before any handler runs).
+        const releaseAgain = shells.hold();
+        c.send.mockClear();
+        c.emit('message', frame('pty:reattach-shell', { sessionId: 's3' }));
+        await vi.waitFor(() => expect(ptyManagerModule.getSerializedBufferSnapshot).toHaveBeenCalledTimes(5));
+        peers.delete(PHONE.fingerprint);
+        releaseAgain();
+        await vi.waitFor(() => expect(sent(c).some((f) => f.payload?.op === 'pty:reattach-shell')).toBe(true));
+        errors.push(sent(c).find((f) => f.payload?.op === 'pty:reattach-shell'));
+
+        expect(errors.map((e) => e.payload.code)).toEqual([
+          'invalid_session_id', 'session_not_found', 'session_expired', 'session_exited', 'too_many_shells',
+          'terminal_unavailable', 'internal_error', 'session_in_use', 'authorization_revoked',
+        ]);
+        for (const e of errors) {
+          expect(e.type).toBe('error');
+          expect(e.payload.op).toBe('pty:reattach-shell');
+          expect(e.payload.message).toBe(e.payload.code);
+          expect(e.payload.code).toMatch(/^[a-z_]+$/);
+          expect(typeof e.payload.sessionId).toBe('string');
+        }
+        expect(shells.procs.has('nope')).toBe(false);
+      });
+    });
+  });
+});
