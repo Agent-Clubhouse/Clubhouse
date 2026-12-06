@@ -45,6 +45,7 @@ import { checkToolGrant } from '../grant-check';
 import { registerClubhouseMcpTools } from './register-all';
 import { _resetScribeStoreForTesting, getScribeStore } from '../../scribe/scribe-store';
 import { _resetScribeRuntimeForTesting } from '../../scribe/scribe-runtime';
+import { _resetScribeJudgeEngineForTesting } from '../../scribe/scribe-judge';
 import { getScribeSettings, isScribeEnabled } from '../../scribe/scribe-settings';
 import { _resetScribeEventCollectorForTesting } from '../../scribe/event-collector';
 import { _resetScribeInactivityEngineForTesting, createInactivityWaitStorage } from '../../scribe/inactivity-alerts';
@@ -79,6 +80,7 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     env.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scribe-tools-ud-'));
     resetAllSettingsStoresForTests();
     _resetScribeRuntimeForTesting();
+    _resetScribeJudgeEngineForTesting();
     _resetScribeInactivityEngineForTesting();
     _resetScribeEventCollectorForTesting();
     _resetScribeStoreForTesting();
@@ -107,6 +109,7 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
   afterEach(async () => {
     for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
     _resetScribeRuntimeForTesting();
+    _resetScribeJudgeEngineForTesting();
     _resetScribeInactivityEngineForTesting();
     _resetScribeEventCollectorForTesting();
     await getScribeStore().flush().catch((): void => undefined);
@@ -415,18 +418,35 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     );
   });
 
-  it('exposes zero-token scribe_calibration_summary exclusively to the Dispatcher controller (#4758 PR A)', async () => {
-    const dispNames = new Set(getScopedToolList('dispatcher').map((t) => t.name));
-    expect(dispNames.has('scribe_calibration_summary')).toBe(true);
-    // Token-spending synthesis/shadow tools are NOT shipped in PR A.
-    expect(dispNames.has('scribe_run_synthesis')).toBe(false);
-    expect(dispNames.has('scribe_run_shadow')).toBe(false);
+  it('exposes Tier 2 calibration, synthesis, and shadow tools exclusively to the Dispatcher and refuses spending when toggles are off even if initiatedBy:user is passed (#4758 PR B)', async () => {
+    const dispTools = getScopedToolList('dispatcher');
+    const dispByName = new Map(dispTools.map((t) => [t.name, t]));
+    expect(dispByName.has('scribe_calibration_summary')).toBe(true);
+    expect(dispByName.has('scribe_run_synthesis')).toBe(true);
+    expect(dispByName.has('scribe_run_shadow')).toBe(true);
+
+    // Neither spending tool schema may expose a model-supplied initiatedBy argument or no-op maxTurns.
+    const synthProps = (dispByName.get('scribe_run_synthesis')?.inputSchema?.properties ?? {}) as Record<string, unknown>;
+    const shadowProps = (dispByName.get('scribe_run_shadow')?.inputSchema?.properties ?? {}) as Record<string, unknown>;
+    expect(synthProps).not.toHaveProperty('initiatedBy');
+    expect(shadowProps).not.toHaveProperty('initiatedBy');
+    const synthBudgetProps = ((synthProps.budget as { properties?: Record<string, unknown> })?.properties) ?? {};
+    expect(synthBudgetProps).not.toHaveProperty('maxTurns');
 
     for (const nonController of ['chat', 'plain', 'scribe-helper'] as const) {
       const names = new Set(getScopedToolList(nonController).map((t) => t.name));
-      expect(names.has('scribe_calibration_summary'), `${nonController} must not see scribe_calibration_summary`).toBe(false);
-      const refused = await callTool(nonController, 'scribe_calibration_summary', {});
-      expect(refused.isError).toBe(true);
+      for (const toolName of ['scribe_calibration_summary', 'scribe_run_synthesis', 'scribe_run_shadow']) {
+        expect(names.has(toolName), `${nonController} must not see ${toolName}`).toBe(false);
+      }
+      expect((await callTool(nonController, 'scribe_calibration_summary', {})).isError).toBe(true);
+      expect((await callTool(nonController, 'scribe_run_synthesis', {})).isError).toBe(true);
+      expect(
+        (await callTool(nonController, 'scribe_run_shadow', {
+          hypothesis: 'Unauthorized shadow call',
+          candidateA: { provider: 'codex-cli', model: 'gpt-5.4' },
+          candidateB: { provider: 'claude-code', model: 'claude-sonnet-4-6' },
+        })).isError,
+      ).toBe(true);
     }
 
     // Zero-token calibration summary succeeds cleanly for Dispatcher.
@@ -438,5 +458,45 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
       autoApplied: false,
       memoryMutated: false,
     });
+
+    // Spending toggles are OFF by default: even if Dispatcher passes initiatedBy:'user', BOTH MUST refuse!
+    const refusedSynth = await callTool('dispatcher', 'scribe_run_synthesis', {
+      initiatedBy: 'user',
+    });
+    expect(refusedSynth.isError).toBe(true);
+    expect(JSON.parse(refusedSynth.content[0].text).error.code, refusedSynth.content[0].text).toBe('synthesis_disabled');
+
+    const refusedShadow = await callTool('dispatcher', 'scribe_run_shadow', {
+      initiatedBy: 'user',
+      hypothesis: 'Compare codex-cli/gpt-5.4 against claude-code/claude-sonnet-4-6',
+      candidateA: { provider: 'codex-cli', model: 'gpt-5.4' },
+      candidateB: { provider: 'claude-code', model: 'claude-sonnet-4-6' },
+    });
+    expect(refusedShadow.isError).toBe(true);
+    expect(JSON.parse(refusedShadow.content[0].text).error.code).toBe('shadow_runs_disabled');
+
+    // Even when Settings toggles are turned ON, Ask first on agent.create for my_helpers refuses up front without prompting!
+    const settingsFile = path.join(env.userDataDir, 'scribe-settings.json');
+    fs.writeFileSync(
+      settingsFile,
+      JSON.stringify({ enabled: true, synthesisEnabled: true, shadowRunsEnabled: true }),
+      'utf8',
+    );
+    resetAllSettingsStoresForTests();
+    await updateAgentGrantChanges('dispatcher', () => ({
+      changes: [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'ask' }],
+    }));
+
+    const refusedSynthAsk = await callTool('dispatcher', 'scribe_run_synthesis', {});
+    expect(refusedSynthAsk.isError).toBe(true);
+    expect(JSON.parse(refusedSynthAsk.content[0].text).error.code).toBe('not_allowed');
+
+    const refusedShadowAsk = await callTool('dispatcher', 'scribe_run_shadow', {
+      hypothesis: 'Compare two candidates',
+      candidateA: { provider: 'codex-cli', model: 'gpt-5.4' },
+      candidateB: { provider: 'claude-code', model: 'claude-sonnet-4-6' },
+    });
+    expect(refusedShadowAsk.isError).toBe(true);
+    expect(JSON.parse(refusedShadowAsk.content[0].text).error.code).toBe('not_allowed');
   });
 });

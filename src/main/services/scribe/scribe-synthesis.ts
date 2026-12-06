@@ -71,6 +71,26 @@ export interface BlindingAliasMapping {
 export interface BlindingAgentMapping {
   alias: string;
   agentId: string;
+  displayName?: string;
+}
+
+export interface BlindedCrossScribeDenominators {
+  totalScribes: number;
+  totalPasses: number;
+  totalRawEvents: number;
+  totalTurns: number;
+  completedTurns: number;
+  failedTurns: number;
+  waitingEvents: number;
+  errorEvents: number;
+  stallEvents: number;
+  helperSnapshots: number;
+  totalFindings: number;
+  openFindings: number;
+  confirmedFindings: number;
+  hypothesisFindings: number;
+  byProject: Record<string, { turns: number; failures: number; errors: number; waiting: number }>;
+  byAgent: Record<string, { turns: number; failures: number; errors: number; waiting: number }>;
 }
 
 export interface CrossScribeDenominators {
@@ -358,10 +378,11 @@ function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Known provider/model family tokens scrubbed from blinded prose even before explicit registration. */
+/** Known provider and bare model-family tokens scrubbed from blinded prose even before explicit registration. */
 const GENERIC_PROVIDER_PATTERNS: ReadonlyArray<RegExp> = [
-  /\b(?:claude-code|codex-cli|github-copilot|anthropic|openai|copilot)\b/gi,
+  /\b(?:claude-code|codex-cli|github-copilot|anthropic|openai|copilot|antigravity)\b/gi,
   /\b(?:claude-[a-z0-9._-]+|gpt-[0-9][a-z0-9._-]*|o[134]-[a-z0-9._-]+|gemini-[a-z0-9._-]+)\b/gi,
+  /\b(?:sonnet|opus|haiku|codex|gemini|gpt|claude|o1|o3|o4)\b/gi,
 ];
 
 export class ScribeBlindingSession {
@@ -370,9 +391,19 @@ export class ScribeBlindingSession {
   private readonly tokenToAlias = new Map<string, string>();
   private readonly agentIdToAlias = new Map<string, string>();
   private readonly aliasToAgentId = new Map<string, string>();
+  private readonly agentDisplayNames = new Map<string, string>();
+  private readonly scribeIdToAlias = new Map<string, string>();
+  private readonly aliasToScribeId = new Map<string, string>();
+  private readonly projectIdToAlias = new Map<string, string>();
+  private readonly aliasToProjectId = new Map<string, string>();
+  private readonly eventIdToAlias = new Map<string, string>();
+  private readonly aliasToEventId = new Map<string, string>();
   private readonly refOriginals = new Map<string, { effort?: string | null; contextWindow?: string | null }>();
   private nextCandidateIndex = 0;
   private nextAgentIndex = 1;
+  private nextScribeIndex = 1;
+  private nextProjectIndex = 1;
+  private nextEventIndex = 1;
 
   private normalizedKey(identity: {
     provider?: string | null;
@@ -411,13 +442,69 @@ export class ScribeBlindingSession {
     return alias;
   }
 
-  agentAliasFor(agentId: string): string {
+  agentAliasFor(agentId: string, displayName?: string): string {
     const trimmed = agentId.trim();
-    const existing = this.agentIdToAlias.get(trimmed);
+    let alias = this.agentIdToAlias.get(trimmed);
+    if (!alias) {
+      alias = `Agent ${this.nextAgentIndex++}`;
+      this.agentIdToAlias.set(trimmed, alias);
+      this.aliasToAgentId.set(alias, trimmed);
+      if (trimmed.length >= 2 && !this.tokenToAlias.has(trimmed.toLowerCase())) {
+        this.tokenToAlias.set(trimmed.toLowerCase(), alias);
+      }
+    }
+    if (displayName) {
+      this.registerAgentDisplayName(trimmed, displayName);
+    }
+    return alias;
+  }
+
+  /** Register an agent's human display name so prose mentions are blinded to the same `Agent N` alias. */
+  registerAgentDisplayName(agentId: string, displayName: string): string {
+    const alias = this.agentAliasFor(agentId);
+    const cleanName = displayName.trim();
+    if (cleanName.length >= 2) {
+      this.agentDisplayNames.set(agentId.trim(), cleanName);
+      if (!this.tokenToAlias.has(cleanName.toLowerCase())) {
+        this.tokenToAlias.set(cleanName.toLowerCase(), alias);
+      }
+    }
+    return alias;
+  }
+
+  scribeAliasFor(scribeId: string): string {
+    const trimmed = scribeId.trim();
+    const existing = this.scribeIdToAlias.get(trimmed);
     if (existing) return existing;
-    const alias = `Agent ${this.nextAgentIndex++}`;
-    this.agentIdToAlias.set(trimmed, alias);
-    this.aliasToAgentId.set(alias, trimmed);
+    const alias = `Scribe ${this.nextScribeIndex++}`;
+    this.scribeIdToAlias.set(trimmed, alias);
+    this.aliasToScribeId.set(alias, trimmed);
+    if (trimmed.length >= 2 && !this.tokenToAlias.has(trimmed.toLowerCase())) {
+      this.tokenToAlias.set(trimmed.toLowerCase(), alias);
+    }
+    return alias;
+  }
+
+  projectAliasFor(projectId: string): string {
+    const trimmed = projectId.trim();
+    const existing = this.projectIdToAlias.get(trimmed);
+    if (existing) return existing;
+    const alias = `Project ${this.nextProjectIndex++}`;
+    this.projectIdToAlias.set(trimmed, alias);
+    this.aliasToProjectId.set(alias, trimmed);
+    if (trimmed.length >= 2 && !this.tokenToAlias.has(trimmed.toLowerCase())) {
+      this.tokenToAlias.set(trimmed.toLowerCase(), alias);
+    }
+    return alias;
+  }
+
+  eventAliasFor(eventId: string): string {
+    const trimmed = eventId.trim();
+    const existing = this.eventIdToAlias.get(trimmed);
+    if (existing) return existing;
+    const alias = `Event ${this.nextEventIndex++}`;
+    this.eventIdToAlias.set(trimmed, alias);
+    this.aliasToEventId.set(alias, trimmed);
     if (trimmed.length >= 2 && !this.tokenToAlias.has(trimmed.toLowerCase())) {
       this.tokenToAlias.set(trimmed.toLowerCase(), alias);
     }
@@ -447,7 +534,7 @@ export class ScribeBlindingSession {
   /**
    * Strip or alias every identifying field from an evidence ref:
    * provider -> Candidate X, model -> null, effort -> null, contextWindow -> null,
-   * agentId -> Agent N, and blind excerpt prose.
+   * agentId -> Agent N, projectId -> Project N, eventId -> Event N, and blind excerpt prose.
    */
   blindEvidenceRef(ref: ScribeEvidenceRef): ScribeEvidenceRef {
     const hasModelIdentity = Boolean(ref.provider || ref.model);
@@ -455,6 +542,8 @@ export class ScribeBlindingSession {
       ? this.aliasFor({ provider: ref.provider, model: ref.model })
       : undefined;
     const agentAlias = ref.agentId ? this.agentAliasFor(ref.agentId) : undefined;
+    const projectAlias = ref.projectId ? this.projectAliasFor(ref.projectId) : undefined;
+    const eventAlias = ref.eventId ? this.eventAliasFor(ref.eventId) : undefined;
 
     if (ref.eventSeq !== undefined && (ref.effort || ref.contextWindow)) {
       const refKey = `${ref.eventSeq}:${candidateAlias ?? ''}:${agentAlias ?? ''}`;
@@ -463,11 +552,11 @@ export class ScribeBlindingSession {
 
     const out: ScribeEvidenceRef = {
       ...(ref.eventSeq !== undefined ? { eventSeq: ref.eventSeq } : {}),
-      ...(ref.eventId ? { eventId: ref.eventId } : {}),
+      ...(eventAlias ? { eventId: eventAlias } : {}),
       ...(ref.episodeId ? { episodeId: ref.episodeId } : {}),
       ...(ref.ts !== undefined ? { ts: ref.ts } : {}),
       ...(agentAlias ? { agentId: agentAlias } : {}),
-      ...(ref.projectId ? { projectId: ref.projectId } : {}),
+      ...(projectAlias ? { projectId: projectAlias } : {}),
       ...(candidateAlias ? { provider: candidateAlias } : {}),
       model: null,
       effort: null,
@@ -505,14 +594,15 @@ export class ScribeBlindingSession {
     };
   }
 
-  /** Blind an episode completely: scrubs secrets and strips/aliases identifying fields and prose. */
+  /** Blind an episode completely: scrubs secrets and aliases scribeId/projectId/eventId/agentId/provider/model. */
   blindEpisode(ep: ScribeEpisode): BlindedScribeEpisode {
     const scrubbed = scrubScribeValue(ep).value;
-    // Register refs first so agent/provider/model tokens inside summary/openThreads get aliased cleanly.
+    const scribeAlias = this.scribeAliasFor(scrubbed.scribeId);
+    // Register refs first so agent/provider/model/project/event tokens inside summary/openThreads get aliased cleanly.
     const evidenceRefs = scrubbed.evidenceRefs.map((r) => this.blindEvidenceRef(r));
     return {
       id: scrubbed.id,
-      scribeId: scrubbed.scribeId,
+      scribeId: scribeAlias,
       pass: scrubbed.pass,
       ts: scrubbed.ts,
       cursorFrom: scrubbed.cursorFrom,
@@ -525,13 +615,14 @@ export class ScribeBlindingSession {
     };
   }
 
-  /** Blind a finding completely: scrubs secrets and strips/aliases identifying fields and prose. */
+  /** Blind a finding completely: scrubs secrets and aliases scribeId/projectId/eventId/agentId/provider/model. */
   blindFinding(finding: ScribeFinding): BlindedScribeFinding {
     const scrubbed = scrubScribeValue(finding).value;
+    const scribeAlias = this.scribeAliasFor(scrubbed.scribeId);
     const evidenceRefs = scrubbed.evidenceRefs.map((r) => this.blindEvidenceRef(r));
     return {
       id: scrubbed.id,
-      scribeId: scrubbed.scribeId,
+      scribeId: scribeAlias,
       status: scrubbed.status,
       severity: scrubbed.severity,
       category: scrubbed.category,
@@ -561,7 +652,24 @@ export class ScribeBlindingSession {
     };
   }
 
-  /** Restore real provider/model and agent identities strictly on the host. */
+  /** Blind denominator maps so real projectIds and agentIds never leak in `byProject` / `byAgent`. */
+  blindDenominators(denominators: CrossScribeDenominators): BlindedCrossScribeDenominators {
+    const byProject: Record<string, { turns: number; failures: number; errors: number; waiting: number }> = {};
+    for (const [projectId, counts] of Object.entries(denominators.byProject)) {
+      byProject[this.projectAliasFor(projectId)] = { ...counts };
+    }
+    const byAgent: Record<string, { turns: number; failures: number; errors: number; waiting: number }> = {};
+    for (const [agentId, counts] of Object.entries(denominators.byAgent)) {
+      byAgent[this.agentAliasFor(agentId)] = { ...counts };
+    }
+    return {
+      ...denominators,
+      byProject,
+      byAgent,
+    };
+  }
+
+  /** Restore real provider/model, agent, scribe, project, and event identities strictly on the host. */
   unblindText(text: string): string {
     if (!text) return text;
     let out = text;
@@ -576,11 +684,12 @@ export class ScribeBlindingSession {
         out = out.replace(re, realLabel);
       }
     }
-    if (this.aliasToAgentId.size > 0) {
-      const agentEntries = [...this.aliasToAgentId.entries()].sort((a, b) => b[0].length - a[0].length);
-      for (const [alias, realAgentId] of agentEntries) {
+    for (const map of [this.aliasToAgentId, this.aliasToScribeId, this.aliasToProjectId, this.aliasToEventId]) {
+      if (map.size === 0) continue;
+      const entries = [...map.entries()].sort((a, b) => b[0].length - a[0].length);
+      for (const [alias, realValue] of entries) {
         const re = new RegExp(`\\b${escapeRegExp(alias)}\\b`, 'g');
-        out = out.replace(re, realAgentId);
+        out = out.replace(re, realValue);
       }
     }
     return out;
@@ -590,6 +699,8 @@ export class ScribeBlindingSession {
     return refs.map((ref) => {
       const modelMapping = ref.provider ? this.aliasToMapping.get(ref.provider) : undefined;
       const realAgentId = ref.agentId ? (this.aliasToAgentId.get(ref.agentId) ?? ref.agentId) : undefined;
+      const realProjectId = ref.projectId ? (this.aliasToProjectId.get(ref.projectId) ?? ref.projectId) : undefined;
+      const realEventId = ref.eventId ? (this.aliasToEventId.get(ref.eventId) ?? ref.eventId) : undefined;
       const origMeta = ref.eventSeq !== undefined
         ? this.refOriginals.get(`${ref.eventSeq}:${ref.provider ?? ''}:${ref.agentId ?? ''}`)
         : undefined;
@@ -597,6 +708,8 @@ export class ScribeBlindingSession {
       return {
         ...ref,
         ...(realAgentId ? { agentId: realAgentId } : {}),
+        ...(realProjectId ? { projectId: realProjectId } : {}),
+        ...(realEventId ? { eventId: realEventId } : {}),
         ...(modelMapping
           ? {
               provider: modelMapping.provider,
@@ -615,7 +728,11 @@ export class ScribeBlindingSession {
   }
 
   agentMapping(): BlindingAgentMapping[] {
-    return [...this.aliasToAgentId.entries()].map(([alias, agentId]) => ({ alias, agentId }));
+    return [...this.aliasToAgentId.entries()].map(([alias, agentId]) => ({
+      alias,
+      agentId,
+      ...(this.agentDisplayNames.has(agentId) ? { displayName: this.agentDisplayNames.get(agentId) } : {}),
+    }));
   }
 }
 
