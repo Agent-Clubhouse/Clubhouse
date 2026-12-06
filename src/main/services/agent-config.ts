@@ -5763,8 +5763,12 @@ export async function disposeHelper(
     };
   }
   try {
-    const { captureHelperSnapshotBeforeDispose } = await import('./scribe/event-collector');
-    await captureHelperSnapshotBeforeDispose(projectPath, agent, checks);
+    try {
+      const { captureHelperSnapshotBeforeDispose } = await import('./scribe/event-collector');
+      await captureHelperSnapshotBeforeDispose(projectPath, agent, checks);
+    } catch {
+      // telemetry-exempt: snapshot module load or capture failure must never block helper disposal
+    }
     await disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId });
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed result

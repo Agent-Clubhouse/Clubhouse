@@ -17,6 +17,8 @@
  */
 
 import * as path from 'path';
+import { parseAgentAddress } from '../../../shared/agent-address';
+import type { GrantCallTarget } from '../../../shared/agent-grants';
 import type { ChatEvent, SessionEndReason } from '../../../shared/chat';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { HelperRoutingMode, HelperRoutingReason } from '../../../shared/helper-routing';
@@ -40,7 +42,27 @@ import {
 import { getIdentity } from '../annex-identity';
 import { onAppEvent, type AppEvent, type TurnVia } from '../app-event-bus';
 import { knownAgent } from '../app-event-sources';
+import * as grantCheck from '../clubhouse-mcp/grant-check';
+import type { McpToolResult } from '../clubhouse-mcp/types';
 import * as projectStore from '../project-store';
+import {
+  normalizeAnnexDeliveryState,
+  normalizeLocalQueueState,
+  onAnnexDeliveryTransition,
+  onLocalQueueTransition,
+  type AnnexDeliveryTransition,
+  type LocalQueueTransition,
+  type ScribeQueueObservationState,
+} from './queue-telemetry';
+import {
+  createDefaultRemoteObserverDeps,
+  ScribeRemoteObserver,
+  type RemoteObservedEvent,
+  type ScribeRemoteObserverDeps,
+} from './remote-observer';
+
+export { SCRIBE_QUEUE_STATES, type ScribeQueueObservationState } from './queue-telemetry';
+export type { RemoteObservedEvent, ScribeRemoteObserverDeps } from './remote-observer';
 
 // ── Bounds ───────────────────────────────────────────────────────────────────
 
@@ -164,6 +186,48 @@ export type ScribeHelperFinishedEvent = ScribeEventBase & {
   usage: ScribeUsageFigures;
 };
 
+export type ScribeMessageQueueEvent = ScribeEventBase & {
+  type: 'message.queue';
+  transport: 'local_chat' | 'annex';
+  state: ScribeQueueObservationState;
+  messageId: string;
+  senderAgentId: string | null;
+  source: string | null;
+  queuedAt: number | null;
+  waitedMs: number | null;
+  queueDepth: number | null;
+  messageCount: number | null;
+  attempts: number | null;
+  reason: string | null;
+  usage: null;
+};
+
+export type ScribeGitEvent = Omit<ScribeEventBase, 'agentId'> & {
+  agentId: string | null;
+  usage: null;
+} & (
+  | { type: 'git.commit'; branch: string }
+  | { type: 'git.branch_switched'; branch: string; previousBranch: string | null }
+  | { type: 'git.remote_updated'; branch: string; remote: string }
+);
+
+export type ScribeDeviceEvent = Omit<ScribeEventBase, 'agentId'> & {
+  agentId: null;
+  type: 'device.online' | 'device.offline';
+  deviceName: string;
+  deviceKind: 'computer' | 'phone';
+  usage: null;
+};
+
+export type ScribeGroupProjectEvent = Omit<ScribeEventBase, 'agentId'> & {
+  agentId: string | null;
+  groupProjectId: string;
+  usage: null;
+} & (
+  | { type: 'group_project.message_posted'; topic: string }
+  | { type: 'group_project.member_joined' | 'group_project.member_left'; memberAddress: string }
+);
+
 export type ScribeCollectedEvent =
   | (ScribeEventBase & { type: 'agent.awake'; usage: null })
   | (ScribeEventBase & { type: 'agent.asleep'; exitCode: number | null; sleepReason: AgentSleepInfo['reason'] | null; usage: ScribeUsageFigures | null })
@@ -190,7 +254,11 @@ export type ScribeCollectedEvent =
       usage: ScribeUsageFigures;
     })
   | ScribeHelperFinishedEvent
-  | ScribeHelperSnapshotEvent;
+  | ScribeHelperSnapshotEvent
+  | ScribeMessageQueueEvent
+  | ScribeGitEvent
+  | ScribeDeviceEvent
+  | ScribeGroupProjectEvent;
 
 export type ScribeCollectedEventType = ScribeCollectedEvent['type'];
 
@@ -214,6 +282,7 @@ export interface ReadScribeEventsResult {
 
 export interface ScribeCollectorOptions {
   ringCapacity?: number;
+  remotePollIntervalMs?: number;
 }
 
 export interface ScribeCollectorDeps {
@@ -233,6 +302,7 @@ export interface ScribeCollectorDeps {
   getDisposeChecks(projectPath: string, agentId: string): Promise<HelperDisposeChecks>;
   transcriptExists(agentId: string): boolean;
   readChatTranscriptTail(agentId: string, tail: number): Promise<ChatEvent[]>;
+  remoteObserverDeps?: ScribeRemoteObserverDeps;
 }
 
 // ── Internal State Types ─────────────────────────────────────────────────────
@@ -530,10 +600,22 @@ function createDefaultDeps(): ScribeCollectorDeps {
     },
     knownAgent,
     getRegistration: (id) => {
-      const reg = agentRegistry.get(id);
-      return reg ? { projectPath: reg.projectPath, orchestrator: reg.orchestrator, runtime: reg.runtime } : undefined;
+      try {
+        const reg = typeof agentRegistry.get === 'function' ? agentRegistry.get(id) : undefined;
+        return reg ? { projectPath: reg.projectPath, orchestrator: reg.orchestrator, runtime: reg.runtime } : undefined;
+      } catch {
+        // telemetry-exempt: partial mocks of agent-registry return undefined
+        return undefined;
+      }
     },
-    registeredAt: (id) => agentRegistry.registeredAt(id),
+    registeredAt: (id) => {
+      try {
+        return typeof agentRegistry.registeredAt === 'function' ? agentRegistry.registeredAt(id) : null;
+      } catch {
+        // telemetry-exempt: partial mocks of agent-registry return null
+        return null;
+      }
+    },
     peekDurableConfig: (projectPath, id) => {
       try {
         return typeof agentConfig.peekCachedDurableConfig === 'function'
@@ -590,10 +672,17 @@ export class ScribeEventCollector {
   private projectsLoaded = false;
 
   private stopListening: (() => void) | null = null;
+  private readonly remoteObserver: ScribeRemoteObserver;
 
   constructor(deps: ScribeCollectorDeps = createDefaultDeps(), options: ScribeCollectorOptions = {}) {
     this.deps = deps;
     this.ringCapacity = clampInt(options.ringCapacity, DEFAULT_RING_CAPACITY, 1, MAX_RING_CAPACITY);
+    const remoteDeps = deps.remoteObserverDeps ?? createDefaultRemoteObserverDeps(() => this.currentMachineId());
+    this.remoteObserver = new ScribeRemoteObserver(
+      remoteDeps,
+      (event) => this.ingestRemoteObservedEvent(event),
+      { pollIntervalMs: options.remotePollIntervalMs },
+    );
   }
 
   // ── Registration API ───────────────────────────────────────────────────────
@@ -630,6 +719,7 @@ export class ScribeEventCollector {
       targets: Object.freeze(normalized),
     });
     this.ensureListening();
+    this.remoteObserver.syncTargets([...this.registrations.values()]);
 
     let active = true;
     return () => {
@@ -642,6 +732,7 @@ export class ScribeEventCollector {
   unregisterTargets(id: string): boolean {
     const cleanId = boundPlainString(id, MAX_ID_CHARS);
     const removed = this.registrations.delete(cleanId);
+    this.remoteObserver.syncTargets([...this.registrations.values()]);
     if (this.registrations.size === 0) {
       this.teardownListening();
     }
@@ -765,6 +856,77 @@ export class ScribeEventCollector {
     }
   }
 
+  /** Runs a single bounded read-only remote poll pass for covered connected satellites. */
+  async pollRemoteTargetsNow(): Promise<void> {
+    await this.remoteObserver.pollNow();
+  }
+
+  /**
+   * Ingests a normalized remote observation event (from ScribeRemoteObserver or
+   * future #3667 machine-qualified remote Action event sources).
+   */
+  ingestRemoteObservedEvent(event: RemoteObservedEvent): void {
+    if (this.registrations.size === 0 || event.matchedRegistrationIds.length === 0) return;
+    const base: Omit<ScribeEventBase, 'seq'> = {
+      ts: event.ts,
+      agentId: boundPlainString(event.agentId, MAX_ID_CHARS),
+      parentAgentId: nonEmptyOrNull(event.parentAgentId, MAX_ID_CHARS),
+      projectId: nonEmptyOrNull(event.projectId, MAX_ID_CHARS),
+      machineId: normalizeMachineId(event.machineId),
+      metadata: cloneMetadata(event.metadata),
+      matchedRegistrationIds: event.matchedRegistrationIds.slice(0, MAX_MATCHED_REGISTRATIONS),
+    };
+    switch (event.type) {
+      case 'agent.awake':
+        this.pushEvent({ ...base, type: 'agent.awake', usage: null });
+        return;
+      case 'agent.asleep':
+        this.pushEvent({
+          ...base,
+          type: 'agent.asleep',
+          exitCode: finiteIntegerOrNull(event.exitCode),
+          sleepReason: event.sleepReason ?? null,
+          usage: null,
+        });
+        return;
+      case 'agent.created':
+        this.pushEvent({ ...base, type: 'agent.created', name: event.name ? scrubAndBound(event.name, MAX_NAME_CHARS, scrubInteractionText).text : null, usage: null });
+        return;
+      case 'agent.deleted':
+        this.pushEvent({ ...base, type: 'agent.deleted', name: event.name ? scrubAndBound(event.name, MAX_NAME_CHARS, scrubInteractionText).text : null, usage: null });
+        return;
+      case 'turn.started':
+        this.pushEvent({ ...base, type: 'turn.started', via: event.via ?? 'chat', usage: null });
+        return;
+      case 'turn.ended':
+        this.pushEvent({ ...base, type: 'turn.ended', via: event.via ?? 'chat', outcome: event.outcome ?? 'completed', usage: emptyUsage() });
+        return;
+      case 'agent.waiting':
+        this.pushEvent({
+          ...base,
+          type: 'agent.waiting',
+          via: event.via ?? 'chat',
+          reason: event.reason ?? 'question',
+          pendingQuestion: event.pendingQuestion ?? null,
+          pendingPermission: event.pendingPermission ?? null,
+          usage: null,
+        });
+        return;
+      case 'agent.error': {
+        const clean = scrubAndBound(event.message ?? '', MAX_ERROR_CHARS, scrubStructuredDetail);
+        this.pushEvent({
+          ...base,
+          type: 'agent.error',
+          via: event.via ?? 'chat',
+          message: clean.text,
+          ...(clean.truncated ? { messageTruncated: true as const } : {}),
+          usage: null,
+        });
+        return;
+      }
+    }
+  }
+
   /** Awaits any in-flight async sleep snapshots (primarily for deterministic tests). */
   async flushPendingSnapshots(): Promise<void> {
     while (this.pendingSnapshots.size > 0) {
@@ -774,6 +936,7 @@ export class ScribeEventCollector {
 
   reset(): void {
     this.registrations.clear();
+    this.remoteObserver.reset();
     this.teardownListening();
     this.ring.length = 0;
     this.seq = 0;
@@ -793,7 +956,11 @@ export class ScribeEventCollector {
     });
     const stopChat = this.deps.onChatEvent((event) => this.handleChatEvent(event));
     const stopApp = this.deps.onAppEvent((event) => this.handleAppEvent(event));
+    const stopLocalQueue = onLocalQueueTransition((transition) => this.handleLocalQueueTransition(transition));
+    const stopAnnexDelivery = onAnnexDeliveryTransition((transition) => this.handleAnnexDeliveryTransition(transition));
     this.stopListening = () => {
+      stopAnnexDelivery();
+      stopLocalQueue();
       stopApp();
       stopChat();
       stopProjects();
@@ -803,6 +970,7 @@ export class ScribeEventCollector {
   private teardownListening(): void {
     this.stopListening?.();
     this.stopListening = null;
+    this.remoteObserver.reset();
     this.chatSessions.clear();
     this.rememberedAgents.clear();
     this.pendingSleepInfo.clear();
@@ -1193,12 +1361,266 @@ export class ScribeEventCollector {
     }
   }
 
+  // ── Message Queue & Pickup Telemetry ──────────────────────────────────────
+
+  private handleLocalQueueTransition(transition: LocalQueueTransition): void {
+    if (this.registrations.size === 0) return;
+    const identity = this.resolveIdentity(transition.agentId);
+    const machineId = this.currentMachineId();
+    const matchedRegistrationIds = this.matchTargets({
+      agentId: transition.agentId,
+      parentAgentId: identity.parentAgentId,
+      projectId: identity.projectId,
+      machineId,
+      includeParentMatch: false,
+    });
+    if (matchedRegistrationIds.length === 0) return;
+
+    const state = normalizeLocalQueueState(transition.status, transition.reason);
+    const metadata = this.resolveHostMetadata(transition.agentId, identity.durableConfig);
+    this.pushEvent({
+      ts: transition.at,
+      type: 'message.queue',
+      transport: 'local_chat',
+      state,
+      agentId: boundPlainString(transition.agentId, MAX_ID_CHARS),
+      parentAgentId: identity.parentAgentId,
+      projectId: identity.projectId,
+      machineId,
+      metadata: cloneMetadata(metadata),
+      matchedRegistrationIds,
+      messageId: boundPlainString(transition.messageId, MAX_ID_CHARS),
+      senderAgentId: null,
+      source: nonEmptyOrNull(transition.source, 64),
+      queuedAt: finiteNonNegativeOrNull(transition.queuedAt),
+      waitedMs: finiteNonNegativeOrNull(transition.waitedMs),
+      queueDepth: finiteNonNegativeOrNull(transition.queueDepth),
+      messageCount: finiteNonNegativeOrNull(transition.messageCount),
+      attempts: null,
+      reason: transition.reason ? scrubAndBound(transition.reason, MAX_ERROR_CHARS, scrubStructuredDetail).text : null,
+      usage: null,
+    });
+  }
+
+  private handleAnnexDeliveryTransition(transition: AnnexDeliveryTransition): void {
+    if (this.registrations.size === 0) return;
+    const state = normalizeAnnexDeliveryState(transition.state);
+    if (!state) return;
+
+    const parsedTarget = parseAgentAddress(transition.targetId);
+    const localMachine = this.currentMachineId();
+    let rawTargetAgent = parsedTarget.agentId || transition.targetId;
+    let rawTargetMachine = parsedTarget.machine;
+    if (!rawTargetMachine) {
+      const atIdx = transition.targetId.lastIndexOf('@');
+      if (atIdx > 0 && atIdx < transition.targetId.length - 1) {
+        rawTargetAgent = transition.targetId.slice(0, atIdx);
+        rawTargetMachine = transition.targetId.slice(atIdx + 1);
+      }
+    }
+    const targetAgentId = boundPlainString(rawTargetAgent, MAX_ID_CHARS);
+    const targetMachine = rawTargetMachine ? normalizeMachineId(rawTargetMachine) : localMachine;
+    const senderIdentity = this.resolveIdentity(transition.callerId);
+
+    const targetMatches = this.matchTargets({
+      agentId: targetAgentId,
+      parentAgentId: null,
+      projectId: null,
+      machineId: targetMachine,
+      includeParentMatch: false,
+    });
+    const senderMatches = this.matchTargets({
+      agentId: transition.callerId,
+      parentAgentId: senderIdentity.parentAgentId,
+      projectId: senderIdentity.projectId,
+      machineId: localMachine,
+      includeParentMatch: false,
+    });
+    const matchedRegistrationIds = [...new Set([...targetMatches, ...senderMatches])].slice(0, MAX_MATCHED_REGISTRATIONS);
+    if (matchedRegistrationIds.length === 0) return;
+
+    const metadata = this.resolveHostMetadata(transition.callerId, senderIdentity.durableConfig);
+    this.pushEvent({
+      ts: transition.at,
+      type: 'message.queue',
+      transport: 'annex',
+      state,
+      agentId: targetAgentId,
+      parentAgentId: null,
+      projectId: senderIdentity.projectId,
+      machineId: targetMachine,
+      metadata: cloneMetadata(metadata),
+      matchedRegistrationIds,
+      messageId: boundPlainString(transition.callId, MAX_ID_CHARS),
+      senderAgentId: nonEmptyOrNull(transition.callerId, MAX_ID_CHARS),
+      source: nonEmptyOrNull(transition.tool, 64),
+      queuedAt: finiteNonNegativeOrNull(transition.queuedAt),
+      waitedMs: finiteNonNegativeOrNull(transition.waitedMs),
+      queueDepth: null,
+      messageCount: 1,
+      attempts: finiteNonNegativeOrNull(transition.attempts),
+      reason: transition.reason ? scrubAndBound(transition.reason, MAX_ERROR_CHARS, scrubStructuredDetail).text : null,
+      usage: null,
+    });
+  }
+
   // ── App Event Bus Ingestion ────────────────────────────────────────────────
+
+  private emptyHostMetadata(): ScribeHostMetadata {
+    return {
+      provider: null,
+      model: null,
+      canonicalModelId: null,
+      effort: null,
+      contextWindow: { choice: null, usableTokens: null, compactAtTokens: null, usedTokens: null },
+      routingMode: null,
+      routingReason: null,
+    };
+  }
+
+  private matchDeviceTargets(deviceMachineId: string): string[] {
+    if (this.registrations.size === 0) return [];
+    const matched: string[] = [];
+    for (const reg of this.registrations.values()) {
+      if (matched.length >= MAX_MATCHED_REGISTRATIONS) break;
+      const covers = reg.targets.some((t) => {
+        if (t.kind === 'all_readable') return !t.machineId || t.machineId === deviceMachineId;
+        if (t.kind === 'machine') return t.machineId === deviceMachineId;
+        return t.machineId === deviceMachineId;
+      });
+      if (covers) matched.push(reg.id);
+    }
+    return matched;
+  }
+
+  private handleNonAgentAppEvent(
+    event: Extract<
+      AppEvent,
+      | { type: 'git.commit' | 'git.branch_switched' | 'git.remote_updated' }
+      | { type: 'device.online' | 'device.offline' }
+      | { type: 'group_project.message_posted' | 'group_project.member_joined' | 'group_project.member_left' }
+    >,
+  ): void {
+    const localMachine = this.currentMachineId();
+    switch (event.type) {
+      case 'git.commit':
+      case 'git.branch_switched':
+      case 'git.remote_updated': {
+        const projectId = this.projectIdForPath(event.repoPath);
+        const agentId = nonEmptyOrNull(event.agentId, MAX_ID_CHARS);
+        const identity = agentId ? this.resolveIdentity(agentId, { projectPath: event.repoPath }) : null;
+        const matched = this.matchTargets({
+          agentId: agentId ?? '',
+          parentAgentId: identity?.parentAgentId ?? null,
+          projectId,
+          machineId: localMachine,
+          includeParentMatch: false,
+        });
+        if (matched.length === 0) return;
+        const metadata = agentId && identity
+          ? this.resolveHostMetadata(agentId, identity.durableConfig)
+          : this.emptyHostMetadata();
+        const base = {
+          ts: event.at,
+          agentId,
+          parentAgentId: identity?.parentAgentId ?? null,
+          projectId,
+          machineId: localMachine,
+          metadata: cloneMetadata(metadata),
+          matchedRegistrationIds: matched,
+          usage: null as null,
+        };
+        const branch = scrubAndBound(event.branch ?? '', MAX_NAME_CHARS, scrubInteractionText).text;
+        if (event.type === 'git.commit') {
+          this.pushEvent({ ...base, type: 'git.commit', branch });
+        } else if (event.type === 'git.branch_switched') {
+          const prev = event.previousBranch ? scrubAndBound(event.previousBranch, MAX_NAME_CHARS, scrubInteractionText).text : null;
+          this.pushEvent({ ...base, type: 'git.branch_switched', branch, previousBranch: prev });
+        } else {
+          const remote = scrubAndBound(event.remote ?? '', MAX_NAME_CHARS, scrubInteractionText).text;
+          this.pushEvent({ ...base, type: 'git.remote_updated', branch, remote });
+        }
+        return;
+      }
+
+      case 'device.online':
+      case 'device.offline': {
+        const deviceMachineId = normalizeMachineId(event.device.id);
+        const matched = this.matchDeviceTargets(deviceMachineId);
+        if (matched.length === 0) return;
+        this.pushEvent({
+          ts: event.at,
+          type: event.type,
+          agentId: null,
+          parentAgentId: null,
+          projectId: null,
+          machineId: deviceMachineId,
+          metadata: this.emptyHostMetadata(),
+          matchedRegistrationIds: matched,
+          deviceName: scrubAndBound(event.device.name ?? '', MAX_NAME_CHARS, scrubInteractionText).text,
+          deviceKind: event.device.kind,
+          usage: null,
+        });
+        return;
+      }
+
+      case 'group_project.message_posted':
+      case 'group_project.member_joined':
+      case 'group_project.member_left': {
+        const parsedMember = 'memberAddress' in event ? parseAgentAddress(event.memberAddress) : null;
+        const memberAgentId = parsedMember ? nonEmptyOrNull(parsedMember.agentId, MAX_ID_CHARS) : null;
+        const memberMachine = parsedMember?.machine ? normalizeMachineId(parsedMember.machine) : localMachine;
+        const matched = this.matchTargets({
+          agentId: memberAgentId ?? '',
+          parentAgentId: null,
+          projectId: null,
+          machineId: memberMachine,
+          includeParentMatch: false,
+        });
+        if (matched.length === 0) return;
+        const base = {
+          ts: event.at,
+          agentId: memberAgentId,
+          parentAgentId: null as string | null,
+          projectId: null as string | null,
+          machineId: memberMachine,
+          metadata: this.emptyHostMetadata(),
+          matchedRegistrationIds: matched,
+          groupProjectId: boundPlainString(event.groupProjectId, MAX_ID_CHARS),
+          usage: null as null,
+        };
+        if (event.type === 'group_project.message_posted') {
+          this.pushEvent({
+            ...base,
+            type: 'group_project.message_posted',
+            topic: scrubAndBound(event.topic ?? '', MAX_NAME_CHARS, scrubStructuredDetail).text,
+          });
+        } else {
+          this.pushEvent({
+            ...base,
+            type: event.type,
+            memberAddress: scrubAndBound(event.memberAddress ?? '', MAX_ID_CHARS, scrubInteractionText).text,
+          });
+        }
+        return;
+      }
+    }
+  }
 
   private handleAppEvent(event: AppEvent): void {
     if (this.registrations.size === 0) return;
 
     switch (event.type) {
+      case 'git.commit':
+      case 'git.branch_switched':
+      case 'git.remote_updated':
+      case 'device.online':
+      case 'device.offline':
+      case 'group_project.message_posted':
+      case 'group_project.member_joined':
+      case 'group_project.member_left':
+        this.handleNonAgentAppEvent(event);
+        return;
       case 'agent.awake':
       case 'agent.asleep':
       case 'agent.created':
@@ -1616,6 +2038,48 @@ export function listScribeRegistrations(): ScribeTargetRegistration[] {
 
 export function readScribeEvents(options?: ReadScribeEventsOptions): ReadScribeEventsResult {
   return getScribeEventCollector().readEvents(options);
+}
+
+/**
+ * Target-scoped read helper shared by local and remote `agent.observe` callers
+ * to guarantee identical read-only result parity with zero side effects.
+ */
+export function readScopedObservedEvents(
+  target: GrantCallTarget,
+  options: ReadScribeEventsOptions = {},
+): ReadScribeEventsResult {
+  const scoped: ReadScribeEventsOptions = { ...options };
+  if (target.kind === 'agent' && target.agentId) {
+    scoped.agentId = target.agentId;
+  }
+  return readScribeEvents(scoped);
+}
+
+/**
+ * Local read-only observation entry point under `agent.observe` grant checks.
+ * Returns the exact same bounded JSON contract as `readObservedEventsForRemoteCaller`.
+ */
+export function readObservedEventsForCaller(
+  callerId: string,
+  target: GrantCallTarget,
+  options: ReadScribeEventsOptions & { isDispatcher?: boolean } = {},
+): McpToolResult {
+  const { isDispatcher, ...readOpts } = options;
+  const decision = grantCheck.decideGrant(callerId, 'agent.observe', target, isDispatcher);
+  if (decision.outcome !== 'allow') {
+    return {
+      content: [{ type: 'text', text: 'This host does not allow agent.observe on that target.' }],
+      isError: true,
+    };
+  }
+  return {
+    content: [{ type: 'text', text: JSON.stringify(readScopedObservedEvents(target, readOpts)) }],
+  };
+}
+
+export async function pollScribeRemoteTargetsNow(): Promise<void> {
+  if (!singleton) return;
+  await singleton.pollRemoteTargetsNow();
 }
 
 export function onScribeCollectedEvent(listener: (event: ScribeCollectedEvent) => void): () => void {

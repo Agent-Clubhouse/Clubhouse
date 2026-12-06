@@ -206,7 +206,7 @@ describe('Scribe message queue & pickup telemetry (#4752 PR 2)', () => {
       rec.state = 'refused';
       rec.reason = 'should_not_emit';
       rec.updatedAt = new Date(t1).toISOString();
-    }, t1, { check: () => { throw new Error('revoked'); } })).rejects.toThrow('revoked');
+    }, t1, { prepare: async () => {}, check: () => { throw new Error('revoked'); } })).rejects.toThrow('revoked');
 
     // 3. Committed retry_later and then delivered
     await store.update((file) => {
