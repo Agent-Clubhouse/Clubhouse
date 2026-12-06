@@ -23,6 +23,7 @@ import {
   type JsoncNode,
 } from '../orchestrators/antigravity/profile-reads';
 import { isCopilotClubhouseHookEntry } from '../orchestrators/copilot-hooks-document';
+import { isClubhouseHookCommand } from './clubhouse-owned-files';
 import { ANTIGRAVITY_STATUS_HOOK_NAME } from '../../shared/providers/antigravity';
 
 /**
@@ -196,14 +197,20 @@ function isLiteralEnvMappingValue(value: unknown): boolean {
 
 // ── Strict hook matching ──────────────────────────────────────────────────
 
+function isStrictHookCurlCommand(command: string): boolean {
+  return isClubhouseHookCommand(command)
+    || POSIX_HOOK_CURL_RE.test(command)
+    || WIN_HOOK_CURL_RE.test(command);
+}
+
 function isStrictHookCommand(command: string): boolean {
-  if (POSIX_HOOK_CURL_RE.test(command) || WIN_HOOK_CURL_RE.test(command)) return true;
+  if (isStrictHookCurlCommand(command)) return true;
   const wrapped = ANTIGRAVITY_WRAPPER_RE.exec(command);
-  return wrapped !== null && POSIX_HOOK_CURL_RE.test(wrapped[1]);
+  return wrapped !== null && isStrictHookCurlCommand(wrapped[1]);
 }
 
 function isStrictPowerShellHookCommand(command: string): boolean {
-  return WIN_HOOK_CURL_RE.test(command) || POWERSHELL_IRM_RE.test(command);
+  return isStrictHookCurlCommand(command) || POWERSHELL_IRM_RE.test(command);
 }
 
 function isStrictExecHook(exec: string, args: unknown): boolean {

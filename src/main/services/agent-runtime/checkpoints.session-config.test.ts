@@ -122,7 +122,7 @@ function createRawCommit(files: Record<string, string | null>, message: string):
     const head = git('rev-parse', 'HEAD');
     return gitWithEnv(env, 'commit-tree', tree, '-p', head, '-m', message);
   } finally {
-    fs.rmSync(tempIndex, { force: true });
+    fs.rmSync(tempIndex, { force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -148,6 +148,7 @@ beforeEach(() => {
   fs.writeFileSync(noGlobalIgnores, '');
   git('init', '-q', '-b', 'main');
   git('config', 'core.autocrlf', 'false');
+  git('config', 'gc.auto', '0');
   git('config', 'core.excludesFile', noGlobalIgnores);
   git('config', 'user.email', 'dev@example.com');
   git('config', 'user.name', 'Dev');
@@ -157,8 +158,8 @@ beforeEach(() => {
   git('commit', '-q', '-m', 'init');
 });
 
-afterEach(() => {
-  fs.rmSync(tempRoot, { recursive: true, force: true });
+afterEach(async () => {
+  await fsp.rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe('checkpoint session config filtering and restore', { timeout: 30_000 }, () => {

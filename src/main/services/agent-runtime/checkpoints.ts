@@ -454,7 +454,8 @@ async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
 /** Inspect a tree and associated refs in the same queue used by restore operations. */
 export function inspectCheckpointTree<T>(root: string, inspect: (tree: CheckpointTreeWitness, changeBound: (from: string, to: string) => Promise<{ filesCount: number; resultBytesBound: number; maxPathLength: number }>) => Promise<T>): Promise<T> {
   return inRepo(root, async () => inspect(await snapshotTree(root), async (from, to) => {
-    const [cleanFrom, cleanTo] = await Promise.all([sanitizeTree(root, from), sanitizeTree(root, to)]);
+    const cleanFrom = await sanitizeTree(root, from);
+    const cleanTo = await sanitizeTree(root, to);
     const paths = [...new Set(await changedPaths(root, cleanFrom, cleanTo))];
     // RevertResult partitions these unique paths among three arrays. Include their
     // JSON escaping and UTF-8 bytes, plus keys, brackets and optional undoable.
@@ -755,7 +756,8 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
     // Once admitted, finish the operation or restore its backup, even if its
     // admission expires or authority changes while filesystem writes are running.
     const rollbackEffect = async () => () => { opts.onEffect?.(); };
-    const [cleanStart, cleanEnd] = await Promise.all([sanitizeTree(root, start), sanitizeTree(root, end)]);
+    const cleanStart = await sanitizeTree(root, start);
+    const cleanEnd = await sanitizeTree(root, end);
     const paths = await changedPaths(root, cleanStart, cleanEnd);
     if (!paths.length && !opts.beforeApply && !opts.deleteRefsOnSuccess?.length) return { reverted: [], conflicts: [], skipped: [] };
 

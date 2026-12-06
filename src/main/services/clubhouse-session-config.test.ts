@@ -143,6 +143,69 @@ describe('clubhouse-session-config', () => {
     });
   });
 
+  it('recognizes builder-emitted hooks across both darwin and win32 platforms', () => {
+    const originalPlatform = process.platform;
+    const withPlatform = (platform: NodeJS.Platform, fn: () => void) => {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      try {
+        fn();
+      } finally {
+        Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      }
+    };
+
+    for (const platform of ['darwin', 'win32'] as const) {
+      withPlatform(platform, () => {
+        const agyOnly = JSON.stringify({
+          'clubhouse-status': buildAntigravityStatusHook('http://127.0.0.1:49152/hook'),
+        });
+        expect(sanitizeSessionConfig('.agents/hooks.json', agyOnly)).toEqual({ kind: 'omit' });
+
+        const agyMixed = JSON.stringify({
+          'clubhouse-status': buildAntigravityStatusHook('http://127.0.0.1:49152/hook'),
+          'user-hook': { Stop: [{ type: 'command', command: 'echo done', timeout: 5 }] },
+        });
+        const agyResult = sanitizeSessionConfig('.agents/hooks.json', agyMixed);
+        expect(agyResult.kind).toBe('replace');
+        if (agyResult.kind === 'replace') {
+          expect(JSON.parse(agyResult.content)).toEqual({
+            'user-hook': { Stop: [{ type: 'command', command: 'echo done', timeout: 5 }] },
+          });
+        }
+
+        const claudeOnly = JSON.stringify({
+          hooks: {
+            PreToolUse: [{ hooks: [{ type: 'command', command: buildHookCurlCommand('http://127.0.0.1:49152/hook'), async: true, timeout: 5 }] }],
+          },
+        });
+        expect(sanitizeSessionConfig('.claude/settings.local.json', claudeOnly)).toEqual({ kind: 'omit' });
+
+        const copilotOnly = JSON.stringify({
+          version: 1,
+          hooks: {
+            preToolUse: [{ type: 'command', bash: buildHookCurlCommand('http://127.0.0.1:49152/hook', '/preToolUse'), timeoutSec: 5 }],
+          },
+        });
+        expect(sanitizeSessionConfig('.github/hooks/hooks.json', copilotOnly)).toEqual({ kind: 'omit' });
+      });
+    }
+
+    // Wrapped unknown callback carrying a literal header still refuses.
+    const badWrapped = JSON.stringify({
+      'clubhouse-status': {
+        Stop: [{
+          type: 'command',
+          command: `{ custom-tool -H "X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}"; } >/dev/null 2>&1; printf '%s\\n' '{}'`,
+          timeout: 5,
+        }],
+      },
+    });
+    expect(sanitizeSessionConfig('.agents/hooks.json', badWrapped)).toEqual({
+      kind: 'refuse',
+      reason: 'unrecognized_hook_callback',
+    });
+  });
+
   it('matches session config paths case-insensitively across platforms', () => {
     expect(isSessionConfigPath('.MCP.json')).toBe(true);
     expect(isSessionConfigPath('.Github/MCP.JSON')).toBe(true);

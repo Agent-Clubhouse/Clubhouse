@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { readOnlyRepositoryChanges } from './read-only-repository-changes';
@@ -72,6 +73,7 @@ beforeEach(() => {
   fs.mkdirSync(stagingRoot);
   git('init', '-q', '-b', 'main');
   git('config', 'core.autocrlf', 'false');
+  git('config', 'gc.auto', '0');
   git('config', 'user.email', 'dev@example.com');
   git('config', 'user.name', 'Dev');
   write('src/app.ts', 'export const x = 1;\n');
@@ -79,8 +81,8 @@ beforeEach(() => {
   git('commit', '-q', '-m', 'init');
 });
 
-afterEach(() => {
-  fs.rmSync(tempRoot, { recursive: true, force: true });
+afterEach(async () => {
+  await fsp.rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe('worktree exports exclude app-managed session config', { timeout: 30_000 }, () => {
