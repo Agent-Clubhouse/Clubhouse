@@ -172,10 +172,10 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
         await api.annex.ptySpawnShell(
           remote.satelliteId, sessionId, remote.originalProjectId, agentId,
         );
-        setReplayVersion((version) => version + 1);
       } else {
         await window.clubhouse.pty.spawnShell(sessionId, dir);
       }
+      setReplayVersion((version) => version + 1);
       setStatus('running');
     } catch (err) {
       useToastStore.getState().addToast(`Could not open terminal: ${err instanceof Error ? err.message : String(err)}`, 'error');
