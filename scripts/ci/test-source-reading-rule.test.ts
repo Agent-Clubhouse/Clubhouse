@@ -1,9 +1,12 @@
 import { ESLint, Linter } from 'eslint';
 import tseslint from 'typescript-eslint';
 import path from 'node:path';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, promises as fs } from 'node:fs';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { removeTestTempDir } from '../../test/temp-dir';
 import { expect, it } from 'vitest';
-import { createSourceReadRule, approvedSourceReadBaseline, loadSourceReadBaseline } from '../../eslint-rules/no-production-source-read.mjs';
+import { createSourceReadRule, approvedSourceReadBaseline, loadSourceReadBaseline, hashProductionPaths, sourceReadInventoryHash } from '../../eslint-rules/no-production-source-read.mjs';
 
 const fixtureRoot = path.resolve('/source-read-rule-fixture');
 const repoRoot = path.resolve(__dirname, '../..');
@@ -11,12 +14,12 @@ const ruleId = 'clubhouse-tests/no-production-source-read';
 const planted = 'src/main/planted.test.ts';
 const production = 'src/main/production.ts';
 const files = new Set([production, 'src/renderer/Panel.tsx', 'src/main/__fixtures__/production.ts', 'src/main/production.test.ts']);
-function lint(code: string, baseline: Record<string, Record<string, number>> = {}, filename = planted) {
+function lint(code: string, baseline: Record<string, Record<string, number>> = {}, filename = planted, productionInventoryHash = hashProductionPaths(files)) {
   return new Linter({ cwd: fixtureRoot }).verify(code, [{
     files: ['**/*.{ts,tsx}'],
     languageOptions: { parser: tseslint.parser, ecmaVersion: 'latest', sourceType: 'module' },
     plugins: { 'clubhouse-tests': { rules: { 'no-production-source-read': createSourceReadRule({ root: fixtureRoot, productionFiles: files }) } } },
-    rules: { [ruleId]: ['error', { baseline }] },
+    rules: { [ruleId]: ['error', { baseline, productionInventoryHash }] },
   }], { filename: path.join(fixtureRoot, filename) });
 }
 
@@ -108,6 +111,8 @@ it('refuses growth in the baseline data itself and preserves auditable existing 
 
 it('plants a src test through the actual flat config without losing existing JSX selectors', async () => {
   const eslint = new ESLint({ cwd: repoRoot, overrideConfigFile: path.join(repoRoot, 'eslint.config.mjs') });
+  const config = await eslint.calculateConfigForFile(path.join(repoRoot, 'src/main/__planted_source_read.test.ts'));
+  expect(config.rules[ruleId][1].productionInventoryHash).toBe(sourceReadInventoryHash(repoRoot));
   const [source] = await eslint.lintText(`// eslint-disable no-restricted-syntax
     import fs from 'fs'; fs.readFileSync('src/main/index.ts', 'utf8');`, {
     filePath: path.join(repoRoot, 'src/main/__planted_source_read.test.ts'),
@@ -124,4 +129,87 @@ it('plants a src test through the actual flat config without losing existing JSX
     filePath: path.join(repoRoot, 'src/renderer/__planted_selectors.test.tsx'),
   });
   expect(jsx.messages.filter(message => message.ruleId === 'no-restricted-syntax')).toHaveLength(2);
+});
+
+it.each([
+  String.raw`import fs from 'fs'; fs.readFileSync('src\\main\\production.ts');`,
+  String.raw`import fs from 'fs'; import path from 'path'; fs.readFileSync(path.join(__dirname, '..\\main\\production.ts'));`,
+  `import fs from 'fs'; fs.readFileSync(new URL('./production.ts', new URL('./', import.meta.url)));`,
+  `import fs from 'fs'; import { URL as FileURL } from 'url'; const base = new FileURL('./', import.meta.url); fs.readFileSync(new FileURL('./production.ts', base));`,
+  `import fs from 'fs'; import path from 'path'; fs.readFileSync(path.join(import.meta.dirname, 'production.ts'));`,
+  `import fs from 'fs'; import path from 'path'; fs.readFileSync(path.join(path.dirname(import.meta.filename), 'production.ts'));`,
+  `import fs from 'fs'; import path from 'path'; fs.readFileSync(path.posix.join(__dirname, 'production.ts'));`,
+  `import fs from 'fs'; import path from 'path'; fs.readFileSync(path.win32.join(__dirname, 'production.ts'));`,
+  `import fs from 'fs'; import { posix as paths } from 'path'; fs.readFileSync(paths.join(__dirname, 'production.ts'));`,
+  `import fs from 'fs'; import paths from 'node:path/win32'; fs.readFileSync(paths.resolve(__dirname, 'production.ts'));`,
+])('rejects portable separators and additional static path forms (%s)', code => {
+  expect(lint(code)).toEqual([expect.objectContaining({ ruleId, messageId: 'sourceRead', severity: 2 })]);
+});
+
+it.each([
+  String.raw`import fs from 'fs'; fs.readFileSync('test\\fixtures\\production.ts');`,
+  `import fs from 'fs'; fs.readFileSync(new URL('./production.ts', new URL('file:///tmp/owned/')));`,
+  `import fs from 'fs'; import path from 'path'; fs.readFileSync(path.win32.join('/tmp/owned', 'production.ts'));`,
+  `import fs from 'fs'; import path from 'path'; fs.readFileSync(path.posix.join('/tmp/owned', 'production.ts'));`,
+  `import fs from 'fs'; import path from 'path'; function run(path: { posix: { join(...parts: string[]): string } }) { fs.readFileSync(path.posix.join(__dirname, 'production.ts')); }`,
+  `import fs from 'fs'; function run(URL: new (...parts: unknown[]) => string) { fs.readFileSync(new URL('./production.ts', import.meta.url)); }`,
+  `import fs from 'fs'; function run(base: URL) { fs.readFileSync(new URL('./production.ts', base)); }`,
+  `import fs from 'fs'; import path from 'path'; fs.readFileSync(path.join(import.meta.dirname, '__fixtures__', 'production.ts'));`,
+])('keeps temp, fixture, shadowed and dynamic alternatives allowed (%s)', code => {
+  expect(lint(code)).toEqual([]);
+});
+
+it('validates the inventory-hash option schema', () => {
+  expect(() => lint(`import fs from 'fs'; fs.readFileSync('src/main/production.ts');`, {}, planted, 'not-a-sha256')).toThrow(/pattern/);
+});
+
+it('invalidates a warm content cache when a formerly permitted target becomes tracked', async () => {
+  const owned = await fs.mkdtemp(path.join(os.tmpdir(), 'source-read-cache-'));
+  try {
+    const root = await fs.realpath(owned);
+    const empty = path.join(root, 'empty-config'); await fs.writeFile(empty, '');
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+    Object.assign(env, { GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_SYSTEM: empty, GIT_CONFIG_NOSYSTEM: '1' });
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env });
+    git('init', '--template=', '-b', 'main');
+    await fs.mkdir(path.join(root, 'src/main'), { recursive: true });
+    const probe = path.join(root, 'src/main/probe.test.ts');
+    const target = path.join(root, production);
+    await fs.writeFile(probe, `import fs from 'fs'; fs.readFileSync('src/main/production.ts');`);
+    await fs.writeFile(target, 'export const value = 1;');
+    git('add', '--', 'src/main/probe.test.ts');
+    const location = path.join(root, '.eslintcache');
+    // A fresh CLI config load recomputes this option before each lint invocation.
+    const phase = async (cache: boolean, inventoryHash: string) => {
+      const eslint = new ESLint({
+        cwd: root, cache, cacheStrategy: 'content', cacheLocation: location, overrideConfigFile: true,
+        overrideConfig: [{
+          files: ['**/*.ts'], languageOptions: { parser: tseslint.parser },
+          plugins: { 'clubhouse-tests': { rules: { 'no-production-source-read': createSourceReadRule({ root }) } } },
+          rules: { [ruleId]: ['error', { productionInventoryHash: inventoryHash }] },
+        }],
+      });
+      return (await eslint.lintFiles([probe]))[0].messages;
+    };
+    const before = sourceReadInventoryHash(root);
+    expect(await phase(true, before)).toEqual([]);
+    expect(existsSync(location)).toBe(true);
+    expect(await phase(true, sourceReadInventoryHash(root))).toEqual([]);
+    await fs.writeFile(target, 'export const value = 2;');
+    expect(sourceReadInventoryHash(root)).toBe(before); // Untracked bytes are not a config dependency.
+    git('add', '--', production);
+    const after = sourceReadInventoryHash(root);
+    expect(after).not.toBe(before);
+    const warm = await phase(true, after);
+    const cold = await phase(false, sourceReadInventoryHash(root));
+    expect(warm).toEqual(cold);
+    expect(warm).toEqual([expect.objectContaining({ ruleId, messageId: 'sourceRead', severity: 2 })]);
+    await fs.writeFile(target, 'export const value = 3;');
+    expect(sourceReadInventoryHash(root)).toBe(after); // Only tracked path membership matters.
+    git('add', '--', production);
+    git('rm', '--cached', '--', production);
+    expect(sourceReadInventoryHash(root)).toBe(before);
+  } finally {
+    await removeTestTempDir(owned);
+  }
 });

@@ -27,31 +27,46 @@ export function isProductionSource(file) {
   return file.startsWith('src/') && !/\.(test|spec|qa|fixture)\.[cm]?[jt]sx?$/.test(file)
     && !/(^|\/)(__tests__|__fixtures__|__mocks__|fixtures|test-fixtures|test)(\/|$)/.test(file);
 }
-function productionInventory(root) {
-  if (!inventories.has(root)) {
-    const files = execFileSync('git', ['ls-files', '-z', '--', 'src'], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-    inventories.set(root, new Set(files.split('\0').filter(isProductionSource)));
-  }
-  return inventories.get(root);
+export function hashProductionPaths(files) {
+  return createHash('sha256').update([...files].filter(isProductionSource).sort().join('\0')).digest('hex');
 }
+// Recomputed at each CLI config load; the hash is part of ESLint's per-file
+// config cache key, so adding/removing tracked targets invalidates warm hits.
+export function sourceReadInventoryHash(root = ROOT) {
+  const paths = execFileSync('git', ['ls-files', '-z', '--', 'src'], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const files = new Set(paths.split('\0').filter(isProductionSource));
+  const hash = hashProductionPaths(files);
+  inventories.set(root, { hash, files });
+  return hash;
+}
+function productionInventory(root, expectedHash) {
+  if (inventories.get(root)?.hash !== expectedHash) sourceReadInventoryHash(root);
+  const inventory = inventories.get(root);
+  if (inventory.hash !== expectedHash) throw new Error('Production path inventory changed during lint.');
+  return inventory.files;
+}
+const portablePath = value => value.replace(/\\/g, '/');
 const unwrap = node => node && ['TSAsExpression', 'TSTypeAssertion', 'TSNonNullExpression', 'ChainExpression'].includes(node.type) ? unwrap(node.expression) : node;
-const tag = kind => ({ kind });
+const tag = (kind, flavor = 'native') => ({ kind, flavor });
 function moduleValue(name) {
   if (name === 'fs' || name === 'node:fs') return tag('fs');
   if (name === 'fs/promises' || name === 'node:fs/promises') return tag('fsp');
   if (name === 'path' || name === 'node:path') return tag('path');
+  if (name === 'path/posix' || name === 'node:path/posix') return tag('path', 'posix');
+  if (name === 'path/win32' || name === 'node:path/win32') return tag('path', 'win32');
   if (name === 'url' || name === 'node:url') return tag('url');
 }
 function property(value, name) {
   if (value?.kind === 'fs' && name === 'promises') return tag('fsp');
   if (['fs', 'fsp'].includes(value?.kind) && ['readFile', 'readFileSync'].includes(name)) return tag('read');
-  if (value?.kind === 'path' && ['join', 'resolve', 'dirname'].includes(name)) return tag(name);
+  if (value?.kind === 'path' && ['posix', 'win32'].includes(name)) return tag('path', name);
+  if (value?.kind === 'path' && ['join', 'resolve', 'dirname'].includes(name)) return tag(name, value.flavor);
   if (value?.kind === 'url' && name === 'fileURLToPath') return tag('fileURLToPath');
   if (value?.kind === 'url' && name === 'URL') return tag('URL');
 }
 
 // Pure static analysis shared with the inventory tool. No test/source code is
-// evaluated. Unknown paths, mutable aliases and interprocedural reads are left
+// evaluated. Unknown paths, reassigned bindings and interprocedural reads are left
 // alone; this guard does not claim to find every possible source-reading test.
 export function sourceReadAnalyzer({ filename, root, scopeManager, productionFiles }) {
   const references = new WeakMap();
@@ -102,27 +117,34 @@ export function sourceReadAnalyzer({ filename, root, scopeManager, productionFil
       return typeof left === 'string' && typeof right === 'string' ? left + right : undefined;
     }
     if (node.type === 'MemberExpression') {
-      if (node.object.type === 'MetaProperty' && node.object.meta.name === 'import' && key(node) === 'url') return pathToFileURL(filename).href;
+      if (node.object.type === 'MetaProperty' && node.object.meta.name === 'import') {
+        if (key(node) === 'url') return pathToFileURL(filename).href;
+        if (key(node) === 'dirname') return path.dirname(filename);
+        if (key(node) === 'filename') return filename;
+      }
       return property(value(node.object), key(node));
     }
     if (node.type === 'NewExpression' && (globalName(node.callee, 'URL') || value(node.callee)?.kind === 'URL')) {
       const args = node.arguments.map(value);
-      if (args.every(arg => typeof arg === 'string')) {
+      if ((args.length === 1 || args.length === 2) && typeof args[0] === 'string'
+        && (args.length === 1 || typeof args[1] === 'string' || args[1] instanceof URL)) {
         try { return new URL(...args); } catch { return undefined; }
       }
     }
     if (node.type !== 'CallExpression') return undefined;
     if (globalName(node.callee, 'require') && node.arguments.length === 1) return moduleValue(value(node.arguments[0]));
     if (node.callee.type === 'MemberExpression' && globalName(node.callee.object, 'process') && key(node.callee) === 'cwd' && !node.arguments.length) return root;
-    const method = value(node.callee)?.kind;
+    const method = value(node.callee);
+    const api = method?.flavor === 'posix' ? path.posix : method?.flavor === 'win32' ? path.win32 : path;
     const args = node.arguments.map(value);
-    if (method === 'fileURLToPath' && args.length === 1) {
+    if (method?.kind === 'fileURLToPath' && args.length === 1) {
       try { return fileURLToPath(args[0]); } catch { return undefined; }
     }
     if (!args.every(arg => typeof arg === 'string')) return undefined;
-    if (method === 'join' && args.length) return path.join(...args);
-    if (method === 'resolve') return path.resolve(root, ...args);
-    if (method === 'dirname' && args.length === 1) return path.dirname(args[0]);
+    const paths = args.map(portablePath);
+    if (method?.kind === 'join' && paths.length) return api.join(...paths);
+    if (method?.kind === 'resolve') return api.resolve(portablePath(root), ...paths);
+    if (method?.kind === 'dirname' && paths.length === 1) return api.dirname(paths[0]);
   }
   function value(input) {
     const node = unwrap(input);
@@ -141,7 +163,7 @@ export function sourceReadAnalyzer({ filename, root, scopeManager, productionFil
       try { target = fileURLToPath(target); } catch { return undefined; }
     }
     if (typeof target !== 'string') return undefined;
-    const relative = path.relative(root, path.resolve(root, target)).split(path.sep).join('/');
+    const relative = path.relative(root, path.resolve(root, portablePath(target))).split(path.sep).join('/');
     return productionFiles.has(relative) && isProductionSource(relative) ? relative : undefined;
   };
 }
@@ -153,7 +175,8 @@ export function createSourceReadRule({ root = ROOT, productionFiles } = {}) {
   return {
     meta: {
       type: 'problem',
-      schema: [{ type: 'object', additionalProperties: false, properties: {
+      schema: [{ type: 'object', additionalProperties: false, required: ['productionInventoryHash'], properties: {
+        productionInventoryHash: { type: 'string', pattern: '^[a-f0-9]{64}$' },
         baseline: { type: 'object', additionalProperties: { type: 'object', additionalProperties: { type: 'integer', minimum: 1 } } },
       } }],
       messages: {
@@ -168,7 +191,7 @@ export function createSourceReadRule({ root = ROOT, productionFiles } = {}) {
       const allowance = context.options[0]?.baseline?.[relative] ?? {};
       let inspect;
       try {
-        inspect = sourceReadAnalyzer({ filename, root, scopeManager: context.sourceCode.scopeManager, productionFiles: productionFiles ?? productionInventory(root) });
+        inspect = sourceReadAnalyzer({ filename, root, scopeManager: context.sourceCode.scopeManager, productionFiles: productionFiles ?? productionInventory(root, context.options[0].productionInventoryHash) });
       } catch {
         return { Program(node) { context.report({ node, messageId: 'inventory' }); } };
       }
