@@ -156,13 +156,18 @@ async function historyFiles(since: number, until: number): Promise<RecordFile[]>
 /** How recent a successful live export must be for Azure to count as reachable. */
 export const AZURE_REACHABLE_WITHIN_MS = 10 * 60 * 1000;
 
+export interface BackfillStartPrecondition {
+  check(): void;
+  committed?(): void;
+}
+
 /**
  * Azure Monitor's exporter keeps batches it can't send in its own disk queue and
  * reports success (spec §6.12), so a backfill to it would fill that queue rather
  * than stop. Reachable means: a live export succeeded in the last ten minutes,
  * none failed since, and the offline queue is empty (nothing is waiting to retry).
  */
-async function azureReachable(destinationId: string, probe = false): Promise<boolean> {
+async function azureReachable(destinationId: string, probe = false, beforeProbe?: () => void): Promise<boolean> {
   const recent = () => {
     const health = getRuntime()?.destinationHealth()[destinationId];
     return !!health?.lastSuccessAt && Date.now() - health.lastSuccessAt <= AZURE_REACHABLE_WITHIN_MS
@@ -172,6 +177,7 @@ async function azureReachable(destinationId: string, probe = false): Promise<boo
   if (recent()) return true;
   // Just turned on, nothing exported yet: one test event, as "Send test event" sends, settles it.
   if (!probe) return false;
+  beforeProbe?.();
   const test = await sendTestEvent(destinationId).catch(() => ({ ok: false }));
   return test.ok && recent() && (await queuedOffline()) === 0;
 }
@@ -258,10 +264,16 @@ function afterProgress(lines: Parsed[], progress: Progress): Parsed[] {
  * each confirmed slice the kind's progress mark moves past it. After a failure or
  * a cancel the offer stays, and starting again resumes after the marks.
  */
-export async function startBackfill(destinationId: string, range: BackfillRange, onChange?: (status: BackfillStatus) => void): Promise<{ ok: boolean; reason?: string }> {
+export async function startBackfill(
+  destinationId: string,
+  range: BackfillRange,
+  onChange?: (status: BackfillStatus) => void,
+  precondition?: BackfillStartPrecondition,
+): Promise<{ ok: boolean; reason?: string }> {
   const pending = enabledAt.get(destinationId);
   if (!pending) return { ok: false, reason: 'no_offer' };
   if (running.has(destinationId)) return { ok: false, reason: 'already_running' };
+  precondition?.check();
   const azure = entryOf(destinationId)?.kind === 'azure';
   // Claimed before the first wait, so a second start (a double click) is refused.
   const abort = new AbortController();
@@ -269,25 +281,39 @@ export async function startBackfill(destinationId: string, range: BackfillRange,
   running.set(destinationId, { abort, status });
   const changed = () => { try { onChange?.({ ...status }); } catch { /* a listener must never stop the send */ } };
 
-  if (azure && !await azureReachable(destinationId, true)) {
-    // Refused before anything started: an earlier stopped send's status stays.
-    running.delete(destinationId);
-    return { ok: false, reason: 'not_reachable' };
-  }
-  finished.delete(destinationId);
-  const until = pending.until;
-  // A resume keeps the window of the first send, so nothing between its marks and a narrower new window is lost.
-  pending.from ??= range === 'all' ? 0 : until - range * DAY_MS;
-  const from = Math.max(pending.from, floorFor(destinationId));
+  let until: number;
+  let from: number;
   let files: RecordFile[];
+  let runs: string[];
   try {
-    files = (await historyFiles(from, until)).reverse();
-  } catch {
-    files = [];
+    if (azure && !await azureReachable(destinationId, true, () => {
+      precondition?.check();
+      precondition?.committed?.();
+    })) {
+      // Refused before anything started: an earlier stopped send's status stays.
+      running.delete(destinationId);
+      return { ok: false, reason: 'not_reachable' };
+    }
+    until = pending.until;
+    // A resume keeps the window of the first send, so nothing between its marks and a narrower new window is lost.
+    const candidateFrom = pending.from ?? (range === 'all' ? 0 : until - range * DAY_MS);
+    from = Math.max(candidateFrom, floorFor(destinationId));
+    try {
+      files = (await historyFiles(from, until)).reverse();
+    } catch {
+      files = [];
+    }
+    precondition?.check();
+    finished.delete(destinationId);
+    pending.from = candidateFrom;
+    precondition?.committed?.();
+    runs = [...new Set(files.map((f) => f.run))];
+    status.runsTotal = runs.length;
+    changed();
+  } catch (err) {
+    running.delete(destinationId);
+    throw err;
   }
-  const runs = [...new Set(files.map((f) => f.run))];
-  status.runsTotal = runs.length;
-  changed();
 
   void (async () => {
     try {

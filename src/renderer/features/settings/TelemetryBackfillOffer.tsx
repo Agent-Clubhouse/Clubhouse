@@ -12,6 +12,14 @@ import type { BackfillOffer, BackfillRange, BackfillStatus } from '../../../shar
 
 const api = () => window.clubhouse.telemetrySettings;
 
+export interface TelemetryBackfillApi {
+  backfillOffer: (destinationId: string) => Promise<BackfillOffer | null>;
+  backfillStatus: (destinationId: string) => Promise<BackfillStatus | null>;
+  backfillStart: (destinationId: string, range: BackfillRange) => Promise<{ ok: boolean; reason?: string }>;
+  backfillCancel: (destinationId: string) => Promise<void>;
+  backfillDismiss: (destinationId: string) => Promise<void>;
+}
+
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -65,7 +73,21 @@ function statusText(s: BackfillStatus | null, label: string): string {
   return 'Sending stopped before the end. What was sent stays sent.';
 }
 
-export function TelemetryBackfillOffer({ destinationId, label, on }: { destinationId: string; label: string; on: boolean }) {
+export function TelemetryBackfillOffer({
+  destinationId,
+  label,
+  on,
+  backfillApi,
+  computerName,
+  scopeKey,
+}: {
+  destinationId: string;
+  label: string;
+  on: boolean;
+  backfillApi?: TelemetryBackfillApi;
+  computerName?: string;
+  scopeKey?: string;
+}) {
   const [offer, setOffer] = useState<BackfillOffer | null>(null);
   const [range, setRange] = useState<BackfillRange>(7);
   const [status, setStatus] = useState<BackfillStatus | null>(null);
@@ -73,15 +95,23 @@ export function TelemetryBackfillOffer({ destinationId, label, on }: { destinati
   // A reply that arrives after the destination was turned off is ignored.
   const onRef = useRef(on);
   onRef.current = on;
+  const apiRef = useRef<TelemetryBackfillApi | undefined>(backfillApi);
+  apiRef.current = backfillApi;
+  const getApi = () => apiRef.current ?? api();
+  const scopeRef = useRef(scopeKey);
+  scopeRef.current = scopeKey;
 
   const refresh = useCallback(async () => {
+    const activeScope = scopeRef.current;
     try {
-      const [next, current] = await Promise.all([api().backfillOffer(destinationId), api().backfillStatus(destinationId)]);
-      if (!onRef.current) return;
+      const targetApi = getApi();
+      const [next, current] = await Promise.all([targetApi.backfillOffer(destinationId), targetApi.backfillStatus(destinationId)]);
+      if (!onRef.current || scopeRef.current !== activeScope) return;
       setStatus(current);
       setOffer(next);
       if (next) setRange((r) => (rangeChoices(next).some((c) => c.id === r) ? r : defaultRange(next)));
     } catch {
+      if (scopeRef.current !== activeScope) return;
       setOffer(null);
     }
   }, [destinationId]);
@@ -89,37 +119,46 @@ export function TelemetryBackfillOffer({ destinationId, label, on }: { destinati
   // Asked when the destination is on; main answers null unless the user just turned it on.
   useEffect(() => {
     if (!on) { setOffer(null); setStatus(null); setError(null); return; }
+    setOffer(null);
+    setStatus(null);
+    setError(null);
     void refresh();
-  }, [on, refresh]);
+  }, [on, scopeKey, refresh]);
 
   // While a send runs, follow it.
   useEffect(() => {
     if (!on || status?.state !== 'running') return;
+    const activeScope = scopeKey;
     const timer = setInterval(() => {
-      api().backfillStatus(destinationId).then((s) => {
-        if (!onRef.current) return;
+      getApi().backfillStatus(destinationId).then((s) => {
+        if (!onRef.current || scopeRef.current !== activeScope) return;
         setStatus(s);
         if (s?.state !== 'running') void refresh();
       }).catch(() => {});
     }, 1000);
     return () => clearInterval(timer);
-  }, [on, status?.state, destinationId, refresh]);
+  }, [on, status?.state, destinationId, scopeKey, refresh]);
 
   const send = async () => {
     setError(null);
+    const activeScope = scopeRef.current;
     try {
-      const result = await api().backfillStart(destinationId, range);
+      const targetApi = getApi();
+      const result = await targetApi.backfillStart(destinationId, range);
+      if (scopeRef.current !== activeScope) return;
       if (!result.ok) {
         setError(result.reason === 'not_reachable'
           ? `${label} isn't reachable right now, so nothing was sent. Try again once it's receiving live data.`
           : "Couldn't start sending. Try again.");
         return;
       }
-      const s = await api().backfillStatus(destinationId);
+      const s = await targetApi.backfillStatus(destinationId);
+      if (scopeRef.current !== activeScope) return;
       setStatus(s);
       // Finished at once (nothing in the window): show what's true now.
       if (s?.state !== 'running') await refresh();
     } catch {
+      if (scopeRef.current !== activeScope) return;
       setError("Couldn't start sending. Try again.");
     }
   };
@@ -127,7 +166,7 @@ export function TelemetryBackfillOffer({ destinationId, label, on }: { destinati
   const notNow = async () => {
     setError(null);
     try {
-      await api().backfillDismiss(destinationId);
+      await getApi().backfillDismiss(destinationId);
     } catch {
       // Gone from view either way; main offers nothing new until the destination is turned on again.
     }
@@ -139,6 +178,7 @@ export function TelemetryBackfillOffer({ destinationId, label, on }: { destinati
   const running = status?.state === 'running';
   const resuming = !!offer?.resuming;
   const message = statusText(status, label);
+  const hostPhrase = computerName ?? 'this computer';
   if (!message && !offer && !error) return null;
   return (
     <div className="flex flex-col gap-2" data-testid={`telemetry-backfill-${destinationId}`}>
@@ -146,7 +186,7 @@ export function TelemetryBackfillOffer({ destinationId, label, on }: { destinati
       <p className="text-xs text-ctp-subtext1" role="status" aria-atomic="true">{message}</p>
       {running && (
         <div>
-          <Button kind="ghost" onClick={() => void api().backfillCancel(destinationId)}>Cancel</Button>
+          <Button kind="ghost" onClick={() => void getApi().backfillCancel(destinationId)}>Cancel</Button>
         </div>
       )}
       {!running && offer && (
@@ -154,7 +194,7 @@ export function TelemetryBackfillOffer({ destinationId, label, on }: { destinati
           <p className="text-xs text-ctp-subtext1">
             {resuming
               ? `Send the rest of the history to ${label}? It picks up after what was already sent, in the same window as before.`
-              : `Send recent history to ${label}? Clubhouse has kept ${historyAmount(offer)} of telemetry on this computer. You can send it now, within the limit you choose. It goes through this destination's detail level and filters, and diagnostic log lines never leave this computer.`}
+              : `Send recent history to ${label}? Clubhouse has kept ${historyAmount(offer)} of telemetry on ${hostPhrase}. You can send it now, within the limit you choose. It goes through this destination's detail level and filters, and diagnostic log lines never leave ${hostPhrase}.`}
           </p>
           <div className="flex items-center gap-3">
             {!resuming && rangeChoices(offer).length > 1 && (

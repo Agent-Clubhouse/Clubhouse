@@ -201,4 +201,33 @@ describe('telemetry secret store, moving from the sync to the async API', () => 
     expect(await readSecrets()).toEqual({});
     await expect(writeSecrets({ connectionString: 'cs' })).rejects.toThrow(/unavailable/);
   });
+
+  it('enforces commit-time preconditions on atomic write and delete without leaving partial writes (#4665)', async () => {
+    storage.current = asyncOnlySafeStorage(chain);
+    await writeSecrets({ connectionString: 'original-placeholder' });
+
+    // Pre-commit throw aborts before rename and preserves the prior secret file.
+    const revoked = new Error('revoked_before_commit');
+    const committed = vi.fn();
+    await expect(
+      updateSecrets(
+        () => ({ connectionString: 'new-placeholder' }),
+        { check: () => { throw revoked; }, committed },
+      ),
+    ).rejects.toBe(revoked);
+    expect(committed).not.toHaveBeenCalled();
+    expect(await readSecrets()).toEqual({ connectionString: 'original-placeholder' });
+
+    // Successful atomic write fires committed once.
+    await updateSecrets(() => ({ connectionString: 'updated-placeholder' }), { check: () => {}, committed });
+    expect(committed).toHaveBeenCalledTimes(1);
+    expect(await readSecrets()).toEqual({ connectionString: 'updated-placeholder' });
+
+    // Deleting an existing file fires committed once; deleting an already-absent file does not.
+    const deleteCommitted = vi.fn();
+    await updateSecrets(() => ({}), { check: () => {}, committed: deleteCommitted });
+    expect(deleteCommitted).toHaveBeenCalledTimes(1);
+    await updateSecrets(() => ({}), { check: () => {}, committed: deleteCommitted });
+    expect(deleteCommitted).toHaveBeenCalledTimes(1);
+  });
 });

@@ -346,5 +346,31 @@ describe('backfill on connect (#2920)', { timeout: 30_000 }, () => {
     await until(() => getBackfillStatus('otlp')?.state === 'done');
     expect(state.sent.flatMap((x) => x.lines.slice(1).map((l) => JSON.parse(l).name))).toEqual(['ten-days-ago', 'ten-days-later']);
   });
+
+  it('enforces commit-time precondition before launching replay and cleans up running state on revocation (#4665)', async () => {
+    writeRun(NOW - 2 * DAY, [session(NOW - 2 * DAY), event(NOW - 2 * DAY + 1000)]);
+    noteDestinationEnabled('otlp', 'otlp', NOW);
+    const revoked = new Error('revoked_before_backfill');
+    let checks = 0;
+    const committed = vi.fn();
+
+    // Fails on the second check (after historyFiles scan, right before background replay launch).
+    await expect(
+      startBackfill('otlp', 7, undefined, {
+        check: () => {
+          checks += 1;
+          if (checks >= 2) throw revoked;
+        },
+        committed,
+      }),
+    ).rejects.toBe(revoked);
+    expect(committed).not.toHaveBeenCalled();
+    expect(state.sent).toEqual([]);
+    expect(getBackfillStatus('otlp')).toBeNull();
+    // Subsequent authorized start still succeeds cleanly (no stale running lock).
+    expect(await startBackfill('otlp', 7, undefined, { check: () => {}, committed })).toEqual({ ok: true });
+    expect(committed).toHaveBeenCalledTimes(1);
+    await until(() => getBackfillStatus('otlp')?.state === 'done');
+  });
 });
 
