@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { QuotaView } from '../../shared/helper-routing';
+import { antigravityAutoQuota, classifyQuota, type QuotaView } from '../../shared/helper-routing';
 import {
   AUTO_FIVE_HOUR_MS,
   DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK,
@@ -260,5 +260,31 @@ describe('computePacingAssessment (#4770)', () => {
       ],
     };
     expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', trueWeeklyOnly, 'gemini-3-pro')).toBe(false);
+
+    // Real classifyQuota drops an expired 5h agy_bucket from `buckets`, but per-group provenance survives through antigravityAutoQuota.
+    const classifiedExpired = classifyQuota([
+      { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 35, resetsAt: T0 + 10 * HOUR, asOf: T0 },
+      { name: 'agy_bucket', group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: 95, resetsAt: T0 - 1, asOf: T0 },
+      { name: 'agy_bucket', group: 'Partner Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 10, resetsAt: T0 + 10 * HOUR, asOf: T0 },
+      { name: 'agy_bucket', group: 'Partner Models', bucket: '5-hour limit', window: '5h', usedPercent: 20, resetsAt: T0 + 4 * HOUR, asOf: T0 },
+    ], T0);
+    const geminiProjected = antigravityAutoQuota('antigravity-cli', { ...classifiedExpired, source: 'cli_query' }, T0, { model: 'gemini-3-pro' });
+    expect(geminiProjected.fiveHour).toBeNull();
+    expect(geminiProjected.incompleteWindows).toBeUndefined();
+    expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', geminiProjected, 'gemini-3-pro')).toBe(true);
+    // Unmapped model falls back across groups and still sees Gemini Models' unusable 5h.
+    const unmappedProjected = antigravityAutoQuota('antigravity-cli', { ...classifiedExpired, source: 'cli_query' }, T0);
+    expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', unmappedProjected)).toBe(true);
+    // An unrelated group's expired 5h does not poison Partner Models, whose own 5h is valid.
+    const partnerProjected = antigravityAutoQuota('antigravity-cli', { ...classifiedExpired, source: 'cli_query' }, T0, { model: 'partner-model' });
+    expect(partnerProjected.fiveHour).toMatchObject({ usedPercent: 20 });
+    expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', partnerProjected, 'partner-model')).toBe(false);
+
+    // Genuinely weekly-only raw windows through real classifyQuota + antigravityAutoQuota carry no unusable 5h marker.
+    const classifiedWeeklyOnly = classifyQuota([
+      { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 35, resetsAt: T0 + 10 * HOUR, asOf: T0 },
+    ], T0);
+    const weeklyOnlyProjected = antigravityAutoQuota('antigravity-cli', { ...classifiedWeeklyOnly, source: 'cli_query' }, T0, { model: 'gemini-3-pro' });
+    expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', weeklyOnlyProjected, 'gemini-3-pro')).toBe(false);
   });
 });

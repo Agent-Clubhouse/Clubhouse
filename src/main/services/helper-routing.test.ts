@@ -1308,6 +1308,24 @@ describe('Auto (#2671)', () => {
     expect(unreadable5h.routing.reason).not.toBe('pacing_end_of_week');
   });
 
+  it('QA does not promote an expired Antigravity 5h bucket lost by the real classifier', async () => {
+    const now = Date.parse('2027-01-15T08:00:00.000Z');
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    W.enabled = ['claude-code', 'antigravity-cli'];
+    W.copilotAuto = false;
+    W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' })]), fetchedAt: now });
+    W.quota.set('claude-code', { ...known, asOf: new Date(now).toISOString(), weekly: { usedPercent: 20, resetsAt: new Date(now + 5 * 86_400_000).toISOString() }, fiveHour: null });
+    const raw = classifyQuota([
+      { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 35, resetsAt: now + 10 * 3_600_000, asOf: now },
+      { name: 'agy_bucket', group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: 95, resetsAt: now - 1, asOf: now },
+    ], now);
+    expect(raw.buckets).toHaveLength(1);
+    W.quota.set('antigravity-cli', { ...raw, source: 'cli_query' });
+    const result = await decided();
+    expect(result.routing.reason).not.toBe('pacing_end_of_week');
+    expect(result.provider).toBe('claude-code');
+  });
+
   it('uses calendar urgency on the real fresh start path while rechecking quota and saved Copilot opt-out under lock', async () => {
     const now = 1_800_000_000_000;
     vi.spyOn(Date, 'now').mockReturnValue(now);
