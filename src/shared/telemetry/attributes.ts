@@ -649,6 +649,18 @@ export const ATTR = {
   helperPresetsAction: enumAttr('clubhouse.helper_presets.action', ['set', 'toggle', 'reset_cell', 'reset_provider', 'reset_all']),
   helperPresetsSurface: enumAttr('clubhouse.helper_presets.surface', ['ui', 'mcp', 'mobile', 'annex_desktop', 'dispatcher', 'persona', 'cli', 'system']),
 
+  // Durable-agent opt-in Auto routing switches (#4766). Closed enums only; never prompts, transcripts or secrets.
+  durableAutoFromProvider: enumAttr('clubhouse.durable_auto.from_provider', [...PROVIDER_TELEMETRY_CODES, 'other', 'none']),
+  durableAutoToProvider: enumAttr('clubhouse.durable_auto.to_provider', [...PROVIDER_TELEMETRY_CODES, 'other']),
+  durableAutoReason: enumAttr('clubhouse.durable_auto.reason', [
+    'current_unavailable', 'current_cooling_down', 'current_quota_exhausted', 'current_quota_near_limit',
+    'current_quota_low', 'higher_preference_recovered', 'initial_selection',
+  ]),
+  durableAutoSafePoint: enumAttr('clubhouse.durable_auto.safe_point', ['fresh_wake', 'turn_boundary', 'idle', 'stalled_on_quota']),
+  durableAutoLevel: enumAttr('clubhouse.durable_auto.level', ['minimum', 'easy', 'medium', 'hard', 'maximum']),
+  durableAutoOutcome: enumAttr('clubhouse.durable_auto.outcome', ['switched', 'deferred_unsafe', 'failed']),
+  durableAutoPolicyVersion: intAttr('clubhouse.durable_auto.policy_version'),
+
   // Helper decisions, outcomes and usage (#2747). Local recording only (EventOptions.localOnly): ids are hashed, models are hashes plus a family,
   // percentages are basis points, times are epoch ms. An absent attribute is unavailable; 0 is a reported zero.
   helperSchemaVersion: intAttr('clubhouse.helper_telemetry.schema_version'),
@@ -2043,6 +2055,8 @@ export const EVENTS = {
    * effort, preset, config source, reason, fallback and policy version.
    */
   'clubhouse.helper.routed': { level: 'standard' },
+  /** Durable-agent opt-in Auto routing provider switch (#4766). Local-only, closed enums only; never prompts or secrets. */
+  'clubhouse.agent.auto_routed': { level: 'standard' },
   // Helper decisions, outcomes and usage (#2747). Recorded locally at the default level and written with `localOnly`: never exported.
   /** One routing decision, accepted or refused. Attributes: decision and agent id hashes, mode, orchestrator, model hash and family, effort, task profile, mapping hashes, thresholds, counts, tie fields. */
   'clubhouse.helper.decision': { level: 'standard' },

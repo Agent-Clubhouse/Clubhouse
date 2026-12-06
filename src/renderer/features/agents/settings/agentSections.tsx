@@ -12,6 +12,7 @@ import { HandshakeRetry } from '../HandshakeRetry';
 import { McpJsonSection } from '../McpJsonSection';
 import { GeneralPage } from './GeneralPage';
 import { LaunchWrapperSection } from './LaunchWrapperSection';
+import { AutoRoutingSection } from './AutoRoutingSection';
 import { RuntimeFields, type RuntimeSession } from './RuntimeFields';
 import type { AgentCli } from './useAgentCli';
 import type { AgentIdentitySettings } from './useAgentIdentity';
@@ -29,21 +30,33 @@ export function AgentRuntimeFields({ agent, projectPath, cli, runtime, managed, 
   session: RuntimeSession | undefined;
 }) {
   const remote = isRemoteProjectId(agent.projectId);
+  const showAutoRouting = !remote && !!projectPath && !isDispatcherAgent(agent) && !agent.parentAgentId;
   return (
-    <RuntimeFields
-      runtime={runtime}
-      cli={cli}
-      isRunning={agent.status === 'running'}
-      managed={managed}
-      remote={remote}
-      session={session}
-      effortField={managed && projectPath
-        ? <ManagedEffortField projectPath={projectPath} agentId={agent.id} orchestrator={cli.id} model={runtime.savedModel} />
-        : null}
-      handshakeRetry={runtime.viewOffered && projectPath && !remote
-        ? <HandshakeRetry projectPath={projectPath} agentId={agent.id} provider={cli.id} runtime={runtime.view} />
-        : null}
-    />
+    <>
+      <RuntimeFields
+        runtime={runtime}
+        cli={cli}
+        isRunning={agent.status === 'running'}
+        managed={managed}
+        remote={remote}
+        session={session}
+        effortField={managed && projectPath
+          ? <ManagedEffortField projectPath={projectPath} agentId={agent.id} orchestrator={cli.id} model={runtime.savedModel} />
+          : null}
+        handshakeRetry={runtime.viewOffered && projectPath && !remote
+          ? <HandshakeRetry projectPath={projectPath} agentId={agent.id} provider={cli.id} runtime={runtime.view} />
+          : null}
+      />
+      {showAutoRouting && (
+        <AutoRoutingSection
+          config={runtime.autoRouting}
+          lastSwitch={runtime.lastAutoSwitch}
+          onUpdate={runtime.saveAutoRouting}
+          currentProvider={cli.id}
+          providerOptions={cli.options}
+        />
+      )}
+    </>
   );
 }
 

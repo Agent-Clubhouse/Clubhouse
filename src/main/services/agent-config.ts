@@ -2385,6 +2385,7 @@ const AGENT_AUDIT_KEYS: Record<keyof DurableConfigUpdates, AuditKeyFormat | 'boo
   providerTransition: 'changed',
   providerMove: 'bookkeeping',
   autoRouting: 'changed',
+  lastAutoSwitch: 'bookkeeping',
   model: 'value',
   contextWindow: 'value',
   freeAgentMode: 'value',
@@ -2551,6 +2552,11 @@ async function updateDurableConfigInner(
     delete agent.autoRouting;
   } else if (updates.autoRouting !== undefined) {
     agent.autoRouting = structuredClone(updates.autoRouting);
+  }
+  if (updates.lastAutoSwitch === null) {
+    delete agent.lastAutoSwitch;
+  } else if (updates.lastAutoSwitch !== undefined) {
+    agent.lastAutoSwitch = structuredClone(updates.lastAutoSwitch);
   }
   if (updates.model !== undefined) {
     const modelBefore = agent.model;

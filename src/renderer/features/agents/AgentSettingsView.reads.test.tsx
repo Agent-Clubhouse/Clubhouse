@@ -31,7 +31,10 @@ const agent: Agent = {
   worktreePath: '/project/.clubhouse/agents/bold-falcon', model: 'sonnet',
 };
 const other: Agent = { ...agent, id: 'agent-2', name: 'quiet-otter', status: 'sleeping' };
-const saved = { id: 'agent-1', model: 'sonnet', contextWindow: '500000', access: 'auto', runtimeMode: 'terminal', mcpIds: ['fs'] };
+const saved = {
+  id: 'agent-1', model: 'sonnet', contextWindow: '500000', access: 'auto', runtimeMode: 'terminal', mcpIds: ['fs'],
+  autoRouting: { enabled: true, level: 'hard', providerOrder: ['claude-code'] },
+};
 const chat = {
   agentId: 'agent-1', sessionId: 's1', level: 'ask', provider: 'claude-code', cliVersion: '1.0.0',
   driver: null, nativeSessionId: null, lastSeq: {}, items: [],
@@ -95,6 +98,8 @@ describe('AgentSettingsView config reads (#4352)', () => {
     expect(screen.getByLabelText('View')).toHaveValue('terminal');
     expect(screen.getByLabelText('Model', { selector: '#agent-settings-model' })).toHaveValue('sonnet');
     expect(screen.getByRole('checkbox', { name: 'Filesystem' })).toBeChecked();
+    expect(screen.getByLabelText('Auto provider routing', { selector: '#agent-settings-auto-routing-enabled' })).toBeChecked();
+    expect(screen.getByLabelText('Preset level', { selector: '#agent-settings-auto-routing-level' })).toHaveValue('hard');
   });
 
   it('reads once more for a Reload, and once for a managed change', async () => {

@@ -6,7 +6,8 @@
  */
 import { ATTR, BUILTIN_THEME_IDS, SETTINGS_KEYS, countBucket } from '../../shared/telemetry/attributes';
 import { tel } from './facade';
-import type { HelperRouting } from '../../shared/helper-routing';
+import type { HelperRouting, AutoLevel } from '../../shared/helper-routing';
+import type { DurableAutoSwitchPoint, DurableAutoSwitchReason } from '../../shared/agent-auto-routing';
 import { modelFamily } from './spawn-telemetry';
 import { providerTelemetryCode, type ProviderTelemetryCode } from '../../shared/providers/descriptors';
 
@@ -92,6 +93,31 @@ export function helperPresetsChanged(
 /** A read of a CLI's plan limits. The state and outcome, never a percent or anything from the login. */
 export function helperQuotaRead(provider: string, state: 'known' | 'low' | 'near_limit' | 'exhausted' | 'unknown', ok: boolean): void {
   tel.event('clubhouse.helper_quota.read', [ATTR.orchestrator(knownCli(provider)), ATTR.helperQuotaState(state), ATTR.outcome(ok ? 'ok' : 'error')]);
+}
+
+/** Durable-agent opt-in Auto provider switch (#4766). Local-only, closed enums, never prompts or secrets. */
+export function durableAgentAutoSwitched(args: {
+  fromProvider: string | null;
+  toProvider: string;
+  reason: DurableAutoSwitchReason;
+  safePoint: DurableAutoSwitchPoint;
+  level: AutoLevel;
+  outcome: 'switched' | 'deferred_unsafe' | 'failed';
+  policyVersion: number;
+}): void {
+  tel.event(
+    'clubhouse.agent.auto_routed',
+    [
+      ATTR.durableAutoFromProvider(args.fromProvider ? knownCli(args.fromProvider) : 'none'),
+      ATTR.durableAutoToProvider(knownCli(args.toProvider)),
+      ATTR.durableAutoReason(args.reason),
+      ATTR.durableAutoSafePoint(args.safePoint),
+      ATTR.durableAutoLevel(args.level),
+      ATTR.durableAutoOutcome(args.outcome),
+      ATTR.durableAutoPolicyVersion(args.policyVersion),
+    ],
+    { localOnly: true },
+  );
 }
 
 const builtinThemes = new Set<string>(BUILTIN_THEME_IDS);

@@ -358,6 +358,8 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   providerMove?: ProviderMoveProvenance;
   /** Opt-in per-agent Auto provider routing policy (#4766). Absent or enabled=false leaves the pinned provider unchanged. */
   autoRouting?: import('./agent-auto-routing').DurableAgentAutoRouting;
+  /** Operational record of the most recent Auto provider switch (#4766). Read-only visibility metadata. */
+  lastAutoSwitch?: import('./agent-auto-routing').DurableAgentAutoSwitchRecord;
   freeAgentMode?: boolean;
   /** Access (#2761): the level its CLI starts at. `freeAgentMode` is still written beside it, derived, for older phones and a rollback. */
   access?: import('./agent-access').AccessLevel;
@@ -838,6 +840,8 @@ export interface DurableConfigUpdates {
   providerMove?: ProviderMoveProvenance | null;
   /** Opt-in per-agent Auto provider routing policy (#4766); null clears it. Never overwrites saved provider/model/effort/legacy fields. */
   autoRouting?: import('./agent-auto-routing').DurableAgentAutoRouting | null;
+  /** Operational record of the most recent Auto provider switch (#4766); null clears it. */
+  lastAutoSwitch?: import('./agent-auto-routing').DurableAgentAutoSwitchRecord | null;
   /** Explicit Codex launch overrides; null returns this axis to its existing level default. */
   sandbox?: import('./execution-policy').AgentSandbox | null;
   approvalPolicy?: import('./execution-policy').AgentApprovalPolicy | null;

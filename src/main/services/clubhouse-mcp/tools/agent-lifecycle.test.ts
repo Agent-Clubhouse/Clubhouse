@@ -590,6 +590,64 @@ describe('agent-lifecycle', () => {
       expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
       expect(parsed(result)).toMatchObject({ status: 'running', preservedQueuedDelivered: 1 });
     });
+
+    it('delivers preserved queue and continuity bootstrap on wake_agent after a failed auto_failover switch without changing saved orchestrator (#4766)', async () => {
+      running = false;
+      const move = {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'auto_failover:current_quota_exhausted',
+        movedAt: '2026-12-06T02:00:00Z',
+        transcriptSessionId: 'sess-prev',
+        bootstrapPending: true,
+      };
+      // Note: saved orchestrator remains 'claude-code' (pinned value untouched by Auto failover),
+      // and lastSessionId may still be populated from the stopped session.
+      mocks.listDurable.mockResolvedValue([{
+        id: 'target',
+        name: 'boss',
+        orchestrator: 'claude-code',
+        lastSessionId: 'sess-prev',
+        worktreePath: '/proj/wt',
+        freeAgentMode: false,
+        autoRouting: { enabled: true },
+        providerMove: move,
+      }]);
+      const preserved = [{ messageId: 'q1', source: 'user', queuedAt: 100, text: 'Must survive failed spawn' }];
+      mocks.readPreservedQueue.mockResolvedValue(preserved);
+      mocks.buildProviderMoveBootstrap.mockResolvedValue({
+        text: '[PROVIDER MOVE CONTINUITY BOOTSTRAP]\n- [user] Must survive failed spawn',
+        routedSummary: 'Provider moved from claude-code to codex-cli.',
+        sessionId: 'sess-prev',
+        itemCount: 2,
+        preservedQueuedCount: 1,
+        deliveredQueuedIds: ['q1'],
+        remainingQueuedCount: 0,
+        truncated: false,
+      });
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+
+      const ok = await wakeWiredAgent(request);
+      expect(ok.isError).toBeFalsy();
+      expect(mocks.buildProviderMoveBootstrap).toHaveBeenCalledWith('target', move, preserved);
+      expect(system.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        orchestrator: 'claude-code',
+        resume: false,
+        mission: expect.stringContaining('Must survive failed spawn'),
+      }));
+      expect(mocks.updateDurableConfig).toHaveBeenCalledWith('/proj', 'target', {
+        providerMove: { ...move, bootstrapPending: false },
+      });
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
+      expect(parsed(ok)).toMatchObject({
+        status: 'running',
+        resumed: false,
+        bootstrapDelivered: true,
+      });
+    });
   });
 
   describe('sleepAgent pending work and approval/question handling (#4765)', () => {

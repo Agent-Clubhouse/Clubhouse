@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
 import { isAccessLevel, isLegacyFreeAgent, type AccessLevel, type AccessRuntime } from '../../../../shared/agent-access';
+import {
+  normalizeDurableAgentAutoRouting,
+  type DurableAgentAutoRouting,
+  type DurableAgentAutoSwitchRecord,
+} from '../../../../shared/agent-auto-routing';
 import type { AgentRuntimeMode } from '../../../../shared/chat';
 import type { ExecutionPolicy } from '../../../../shared/execution-policy';
 import { isGraduatedFlagOn } from '../../../../shared/graduated-flags';
@@ -107,6 +112,8 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
   // Access (#2761): the level the agent starts at. A record without one reads as Ask first until its config loads.
   const [access, setAccess] = useState<AccessLevel>(agent.access ?? 'ask');
   const [executionPolicy, setExecutionPolicy] = useState<ExecutionPolicy>({});
+  const [autoRouting, setAutoRouting] = useState<DurableAgentAutoRouting | null>(null);
+  const [lastAutoSwitch, setLastAutoSwitch] = useState<DurableAgentAutoSwitchRecord | null>(null);
 
   // The saved next-start choice (#2660). Main can clear it on a new model or CLI, so it's read back after those.
   const [contextWindow, setContextWindow] = useState<string | undefined>();
@@ -138,6 +145,8 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
         if (fresh('contextWindow')) {
           setContextWindow(config.contextWindow); setContextWindowNotice(config.contextWindowNotice);
         }
+        setAutoRouting(normalizeDurableAgentAutoRouting(config.autoRouting));
+        setLastAutoSwitch(config.lastAutoSwitch ?? null);
       }).catch(() => { /* telemetry-exempt: retain the last confirmed values on refresh failure. */ });
     };
     const off = window.clubhouse.managed?.onChanged?.(read);
@@ -211,6 +220,8 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
         if (fresh('model')) setSavedModel(config?.model || 'default');
         if (fresh('executionPolicy')) setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
         if (fresh('access')) setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
+        setAutoRouting(normalizeDurableAgentAutoRouting(config?.autoRouting));
+        setLastAutoSwitch(config?.lastAutoSwitch ?? null);
       } catch {
         // telemetry-exempt: the rows keep what they show; saving still validates in main.
       }
@@ -268,6 +279,17 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
     if (trimmed) saveModel(trimmed);
   };
 
+  const saveAutoRouting = async (next: DurableAgentAutoRouting): Promise<void> => {
+    const prev = autoRouting;
+    setAutoRouting(next);
+    try {
+      await writeConfig({ autoRouting: next });
+    } catch (err) {
+      setAutoRouting(prev);
+      throw err;
+    }
+  };
+
   // The levels offered are the runtime's when one is saved; with the provider default, either runtime's.
   const accessRuntime: AccessRuntime | undefined = viewOffered && view ? view : undefined;
 
@@ -296,6 +318,9 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
     chooseAccess,
     executionPolicy,
     changeExecutionPolicy,
+    autoRouting,
+    lastAutoSwitch,
+    saveAutoRouting,
     persona,
     modelStatus: saves.status('model'),
     contextWindowStatus: saves.status('contextWindow'),

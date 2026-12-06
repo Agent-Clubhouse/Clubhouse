@@ -4,8 +4,9 @@ import { getProviderRecovery, noteProviderRecovery, retireProviderAttempt } from
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
 import { takeHookSessionId } from './hook-session-ids';
 import { assertExecutionPolicy, validateStoredExecutionPolicy, helperExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
-import type { DurableAgentAutoSelectionResult } from '../../shared/agent-auto-routing';
+import { formatAutoSwitchNotice, type DurableAgentAutoSelectionResult } from '../../shared/agent-auto-routing';
 import { noteDurableAgentAutoSwitch, resolveDurableAgentWakeProvider } from './durable-agent-auto-routing';
+import { durableAgentAutoSwitched } from '../telemetry/feature-events';
 import { activateLocalCausalInput, withLocalCausalInput } from './dispatcher-federation-local-work';
 import { captureFederationInputs, prepareFederationInputs } from './dispatcher-federation-context';
 import { redactSpawnArgs } from '../../shared/log-redaction';
@@ -179,6 +180,8 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   beforeInput?: () => void;
   /** Told where the start ended up and whether it resumed, once the runtime has started (#4619). */
   onOutcome?: (outcome: SpawnOutcome) => void;
+  /** Main-only: marks a safe-point Auto failover wake so saved CLI model/effort/context are not bled across providers (#4766). */
+  autoFailoverSwitch?: boolean;
 }
 
 /** Why a start that asked to resume began a new session instead (#4619). */
@@ -589,8 +592,11 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
   // Opt-in durable-agent Auto routing (#4766): runs only on fresh durable wakes
   // when explicitly enabled, never for helpers, Dispatcher, resumes, guarded v2
   // transitions, or pending providerMove bootstraps. Never mutates saved config.
-  let durableAutoSwitched = false;
+  let durableAutoSwitched = params.autoFailoverSwitch === true;
+  let freshAutoDecision: Extract<DurableAgentAutoSelectionResult, { action: 'switch' }> | undefined;
+  let freshAutoFromProvider: OrchestratorId | null = null;
   const isFreshDurableAutoWake = params.kind === 'durable'
+    && !params.autoFailoverSwitch
     && !!firstConfig
     && !isDispatcherPath(params.projectPath)
     && !firstConfig.parentAgentId
@@ -616,6 +622,21 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       const applied = withDurableAutoWakeSelection(params, autoDecision);
       params = applied.params;
       durableAutoSwitched = applied.autoSwitched;
+      freshAutoDecision = autoDecision;
+      freshAutoFromProvider = currentResolved;
+      if (currentResolved) {
+        noteNextStartNotice(params.agentId, {
+          level: 'info',
+          code: 'auto_provider_switched',
+          message: formatAutoSwitchNotice({
+            fromProvider: currentResolved,
+            toProvider: autoDecision.provider,
+            reason: autoDecision.reason,
+            safePoint: 'fresh_wake',
+            bootstrapped: false,
+          }),
+        });
+      }
       appLog('core:agent', 'info', 'Durable agent Auto routing selected provider on fresh wake', {
         meta: {
           agentId: params.agentId,
@@ -1010,7 +1031,18 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       return;
     }
     if (chatStart === 'chat') {
-      if (durableAutoSwitched) noteDurableAgentAutoSwitch(params.agentId);
+      if (durableAutoSwitched && !params.autoFailoverSwitch) noteDurableAgentAutoSwitch(params.agentId);
+      if (freshAutoDecision) {
+        durableAgentAutoSwitched({
+          fromProvider: freshAutoFromProvider,
+          toProvider: freshAutoDecision.provider,
+          reason: freshAutoDecision.reason,
+          safePoint: 'fresh_wake',
+          level: freshAutoDecision.level,
+          outcome: 'switched',
+          policyVersion: freshAutoDecision.policyVersion,
+        });
+      }
       facts.runtime = 'chat';
       announceAwake(params.agentId);
       // A driver that opened a new session although a resume was asked for didn't resume.
@@ -1175,7 +1207,18 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     }
     await spawnPtyAgent(params, provider, allowedTools, commandPrefix, wrapperConfig, resolvedMcpIds, resolvedMcpConfigs, facts, quickManaged,
       quickRun ? (identity) => observeQuickRuntime(() => !!identity && ptyManager.processIdentity(params.agentId) === identity) : undefined, recoveryAttempt);
-    if (durableAutoSwitched) noteDurableAgentAutoSwitch(params.agentId);
+    if (durableAutoSwitched && !params.autoFailoverSwitch) noteDurableAgentAutoSwitch(params.agentId);
+    if (freshAutoDecision) {
+      durableAgentAutoSwitched({
+        fromProvider: freshAutoFromProvider,
+        toProvider: freshAutoDecision.provider,
+        reason: freshAutoDecision.reason,
+        safePoint: 'fresh_wake',
+        level: freshAutoDecision.level,
+        outcome: 'switched',
+        policyVersion: freshAutoDecision.policyVersion,
+      });
+    }
     announceAwake(params.agentId);
     reportOutcome('terminal', { ...(terminalFallback && { terminalFallback }) });
   } catch (err) {

@@ -35,6 +35,7 @@ import {
   accessLabel as levelLabel, isLegacyFreeAgent, startableAccess, type AccessLevel, type AccessRuntime,
 } from '../../../../shared/agent-access';
 import { AutoSleepRow, SELECT_CLASS } from './AutoSleepRow';
+import { AutoRoutingDetailsRow } from './AutoRoutingDetailsRow';
 import { CardNote, CardRow, DetailsCard } from './DetailsCard';
 import { useAgentDetailsStore } from './detailsStore';
 import { useAutoSleep } from './useAutoSleep';
@@ -456,6 +457,7 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
         );
       })}
       {saved?.contextWindowNotice && <CardNote><span data-testid="details-settings-context-notice">{saved.contextWindowNotice}</span></CardNote>}
+      {local && <AutoRoutingDetailsRow config={saved} onUpdate={update} />}
       {anyLocked && <CardNote><span id={hintId} data-testid="details-settings-locked-hint">{LOCKED_HINT}</span></CardNote>}
       {unreadable && <CardNote><span data-testid="details-settings-unreadable">Couldn’t read this agent’s settings. Try All settings.</span></CardNote>}
       {anyControl && <CardNote><span data-testid="details-settings-next-wake">{NEXT_WAKE_NOTE}</span></CardNote>}

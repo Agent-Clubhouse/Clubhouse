@@ -21,6 +21,7 @@ import { openAgentSettingsOn } from '../agentSettingsPages';
 import { CardNote, CardRow, DetailsCard } from './DetailsCard';
 import { useAgentDetailsStore } from './detailsStore';
 import { AutoSleepRow } from './AutoSleepRow';
+import { AutoRoutingDetailsRow } from './AutoRoutingDetailsRow';
 import type { useAutoSleep } from './useAutoSleep';
 
 export const SETUP_WAITING_NOTE = 'Applies when it restarts or next wakes.';
@@ -141,6 +142,7 @@ export function SetupCard({ agent, projectPath, setup, runsOn, context = null, a
     <DetailsCard id="settings" title="Settings" summary={summary} open={open} onToggle={() => setOpen(!open)}>
       <SetupRows setup={setup} templateName={templateName} templateChange={templateChange} runsOn={runsOn} context={context} changes={changes} />
       {autoSleep?.showAutoSleep && <AutoSleepRow idle={autoSleep.idle} onChange={autoSleep.onChange} />}
+      <AutoRoutingDetailsRow config={autoSleep?.config} onUpdate={autoSleep?.update} />
       {setup.updatedBy && <CardNote><span data-testid="details-setup-changed">{changedLine(setup.updatedAt, setup.updatedBy)}</span></CardNote>}
       <span role="status" className="sr-only" data-testid="details-setup-live">{pending ? PENDING_RESTART_NOTE : waiting ? SETUP_WAITING_NOTE : ''}</span>
       {(waiting || pending) && <CardNote><span data-testid="details-setup-note">{pending ? PENDING_RESTART_NOTE : SETUP_WAITING_NOTE}</span></CardNote>}

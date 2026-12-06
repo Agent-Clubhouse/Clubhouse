@@ -17,6 +17,7 @@ import {
   type QuotaState,
   type QuotaUnknownReason,
 } from './helper-routing';
+import { providerDescriptor } from './providers/descriptors';
 import type { OrchestratorId } from './types';
 
 export const DURABLE_AUTO_POLICY_VERSION = 1;
@@ -577,4 +578,146 @@ export function selectDurableAgentProvider(
   }
 
   return stayResult(currentProvider, 'current_healthy', evaluations);
+}
+
+// ── Safe-point classification & human-readable labels (#4766 PR 2) ─────────
+
+export const DURABLE_AUTO_SAFE_POINTS = ['turn_boundary', 'idle', 'stalled_on_quota'] as const;
+export type DurableAutoSafePointKind = (typeof DURABLE_AUTO_SAFE_POINTS)[number];
+
+export type DurableAutoSwitchPoint = 'fresh_wake' | DurableAutoSafePointKind;
+
+export type DurableAutoUnsafeReason =
+  | 'terminal_runtime_unverified'
+  | 'pending_approvals_or_questions'
+  | 'in_flight_tool_call'
+  | 'active_turn';
+
+export interface DurableAutoSafePointInput {
+  runtimeKind: 'chat' | 'pty';
+  runtimeState: string;
+  pendingPermissionsCount: number;
+  pendingQuestionsCount: number;
+  hasActiveTurn: boolean;
+  inFlightToolsCount: number;
+  atTurnBoundary?: boolean;
+  stalledOnQuota?: boolean;
+}
+
+export type DurableAutoSafePointVerdict =
+  | { safe: true; safePoint: DurableAutoSafePointKind }
+  | { safe: false; reason: DurableAutoUnsafeReason };
+
+/**
+ * Operational record of the most recent Auto provider switch for a durable agent.
+ * Read-only visibility metadata for Agent Details and Settings; never overrides
+ * saved provider/model/effort preferences.
+ */
+export interface DurableAgentAutoSwitchRecord {
+  fromProvider: OrchestratorId;
+  toProvider: OrchestratorId;
+  reason: DurableAutoSwitchReason;
+  safePoint: DurableAutoSwitchPoint;
+  switchedAt: string;
+  level: AutoLevel;
+  bootstrapped: boolean;
+  preservedQueuedCount?: number;
+}
+
+/**
+ * Pure safe-point verifier for live durable-agent Auto failover (#4766).
+ *
+ * Fail-closed boundaries:
+ * - Never switches on terminal/PTY runtimes (tool/approval state cannot be proven).
+ * - Never switches with any unsettled approval or open question (only a human click
+ *   answers approvals; never auto-answer or cancel them).
+ * - Never switches while any tool call is in flight (never mid-tool-call or mid-write).
+ * - Switches only at `stalled_on_quota`, `turn_boundary`, or `idle`.
+ */
+export function evaluateAutoFailoverSafePoint(
+  input: DurableAutoSafePointInput,
+): DurableAutoSafePointVerdict {
+  if (input.runtimeKind !== 'chat') {
+    return { safe: false, reason: 'terminal_runtime_unverified' };
+  }
+  if (
+    input.pendingPermissionsCount > 0
+    || input.pendingQuestionsCount > 0
+    || input.runtimeState === 'waiting_permission'
+  ) {
+    return { safe: false, reason: 'pending_approvals_or_questions' };
+  }
+  if (input.inFlightToolsCount > 0) {
+    return { safe: false, reason: 'in_flight_tool_call' };
+  }
+  if (input.stalledOnQuota) {
+    return { safe: true, safePoint: 'stalled_on_quota' };
+  }
+  if (input.atTurnBoundary && !input.hasActiveTurn) {
+    return { safe: true, safePoint: 'turn_boundary' };
+  }
+  if (input.runtimeState === 'idle' && !input.hasActiveTurn) {
+    return { safe: true, safePoint: 'idle' };
+  }
+  return { safe: false, reason: 'active_turn' };
+}
+
+function providerName(providerId: string): string {
+  return providerDescriptor(providerId)?.displayName ?? providerId;
+}
+
+const AUTO_SWITCH_REASON_LABELS: Readonly<Record<DurableAutoSwitchReason, string>> = {
+  current_quota_exhausted: 'reached its plan limit',
+  current_quota_near_limit: 'was close to its plan limit',
+  current_quota_low: 'had low remaining quota headroom',
+  current_cooling_down: 'is cooling down after a recent error or limit',
+  current_unavailable: 'was unavailable',
+  higher_preference_recovered: 'preferred provider recovered with sufficient headroom',
+  initial_selection: 'selected from Auto preference order',
+};
+
+const AUTO_SAFE_POINT_LABELS: Readonly<Record<DurableAutoSwitchPoint, string>> = {
+  fresh_wake: 'fresh wake',
+  turn_boundary: 'turn boundary',
+  idle: 'idle',
+  stalled_on_quota: 'quota stall',
+};
+
+export function formatAutoSwitchReason(reason: DurableAutoSwitchReason): string {
+  return AUTO_SWITCH_REASON_LABELS[reason] ?? 'provider routing policy';
+}
+
+export function formatAutoSafePointLabel(safePoint: DurableAutoSwitchPoint): string {
+  return AUTO_SAFE_POINT_LABELS[safePoint] ?? safePoint;
+}
+
+/** Plain, secret-free chat notice posted on the new session after an Auto switch. */
+export function formatAutoSwitchNotice(args: {
+  fromProvider: string;
+  toProvider: string;
+  reason: DurableAutoSwitchReason;
+  safePoint: DurableAutoSwitchPoint;
+  bootstrapped: boolean;
+}): string {
+  const from = providerName(args.fromProvider);
+  const to = providerName(args.toProvider);
+  const why = args.reason === 'higher_preference_recovered' || args.reason === 'initial_selection'
+    ? formatAutoSwitchReason(args.reason)
+    : `${from} ${formatAutoSwitchReason(args.reason)}`;
+  const prefix = args.safePoint === 'fresh_wake'
+    ? `Auto routing started this session on ${to} instead of ${from}: ${why}.`
+    : `Auto routing switched from ${from} to ${to} at a safe point (${formatAutoSafePointLabel(args.safePoint)}): ${why}.`;
+  return args.bootstrapped
+    ? `${prefix} Session continuity was bootstrapped from a transcript summary.`
+    : prefix;
+}
+
+/** One-line plain summary for Agent Details and Settings. */
+export function formatAutoSwitchSummary(record: DurableAgentAutoSwitchRecord): string {
+  const from = providerName(record.fromProvider);
+  const to = providerName(record.toProvider);
+  const why = record.reason === 'higher_preference_recovered' || record.reason === 'initial_selection'
+    ? formatAutoSwitchReason(record.reason)
+    : `${from} ${formatAutoSwitchReason(record.reason)}`;
+  return `Switched from ${from} to ${to} (${formatAutoSafePointLabel(record.safePoint)}): ${why}.`;
 }

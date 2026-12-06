@@ -361,6 +361,13 @@ app.on('ready', async () => {
     } catch (err) {
       appLog('core:scribe', 'warn', 'The Scribe inactivity engine did not start', { meta: { code: codeOf(err) } });
     }
+    // Opt-in durable-agent safe-point Auto failover (#4766, Stage 3 of #4763).
+    try {
+      const { startDurableAgentAutoFailover } = await import('./services/durable-agent-auto-failover');
+      if (!startupLifetime.signal.aborted) stopDurableAutoFailover = startDurableAgentAutoFailover();
+    } catch (err) {
+      appLog('core:agent', 'warn', 'The durable-agent Auto failover monitor did not start', { meta: { code: codeOf(err) } });
+    }
     startDevicePresence();
     publishAppStarted();
   }).catch((err) => {
@@ -585,6 +592,7 @@ app.on('activate', async () => {
 // this is what it stops first, before the agents.
 let stopQuotaStallMonitor: (() => void) | null = null;
 let stopScribeInactivityEngine: (() => void) | null = null;
+let stopDurableAutoFailover: (() => void) | null = null;
 setShutdownBegin(() => {
   startupCanCreateWindow = false;
   startupLifetime.abort();
@@ -593,6 +601,8 @@ setShutdownBegin(() => {
   stopQuotaStallMonitor = null;
   stopScribeInactivityEngine?.();
   stopScribeInactivityEngine = null;
+  stopDurableAutoFailover?.();
+  stopDurableAutoFailover = null;
   stopDevicePresence();
   stopUpdateChecks();
   stopPeriodicPluginUpdateChecks();
