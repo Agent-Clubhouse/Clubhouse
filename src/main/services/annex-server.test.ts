@@ -263,6 +263,7 @@ vi.mock('./project-store', async (original) => ({
   peekProjectsChecked: (await original<typeof import('./project-store')>()).peekProjectsChecked,
   projectRegistryMutationState: vi.fn(() => ({ generation: 0, pending: false })),
   list: vi.fn().mockReturnValue([]),
+  reorder: vi.fn(async () => []),
   readIconData: vi.fn().mockReturnValue(null),
   iconFilePath: vi.fn(),
   onProjectsChanged: vi.fn(() => () => {}),
@@ -15335,6 +15336,116 @@ describe('annex-server', () => {
     });
   });
 
+  describe('project parity routes (#4675)', () => {
+    it('serves repo-keys, check-git, git-init, reorder, clubhouse-files and project state for a paired controller', async () => {
+      const repoKeysSvc = await import('./project-repo-keys');
+      const stateStore = await import('./project-state-store');
+      const pathSandbox = await import('./path-sandbox');
+      const gitSvc = await import('./git-service');
+      vi.spyOn(repoKeysSvc, 'repoKeysFor').mockResolvedValueOnce({ proj_a: 'github.com/org/alpha' });
+      vi.spyOn(pathSandbox, 'assertAllowedPath').mockResolvedValue(undefined);
+      vi.spyOn(gitSvc, 'isInsideGitRepo').mockResolvedValueOnce(true);
+      vi.mocked(stateStore.isProjectStateReady).mockReturnValue(true);
+      vi.mocked(projectStore.list).mockResolvedValue([
+        { id: 'proj_a', name: 'Alpha', path: '/test/a' },
+        { id: 'proj_b', name: 'Beta', path: '/test/b' },
+      ] as never);
+      vi.mocked(projectStore.reorder).mockResolvedValueOnce([
+        { id: 'proj_b', name: 'Beta', path: '/test/b' },
+        { id: 'proj_a', name: 'Alpha', path: '/test/a' },
+      ] as never);
+
+      const { port } = await startAndPair();
+
+      const repoKeysRes = await request(port, 'GET', '/api/v1/projects/repo-keys');
+      expect(repoKeysRes.status).toBe(200);
+      expect(JSON.parse(repoKeysRes.body)).toEqual({ repoKeys: { proj_a: 'github.com/org/alpha' } });
+
+      const checkGitRes = await request(port, 'GET', '/api/v1/projects/proj_a/check-git');
+      expect(checkGitRes.status).toBe(200);
+      expect(JSON.parse(checkGitRes.body)).toEqual({ isGitRepo: true });
+
+      const reorderRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_b', 'proj_a'] });
+      expect(reorderRes.status).toBe(200);
+      expect(JSON.parse(reorderRes.body).projects.map((p: { id: string }) => p.id)).toEqual(['proj_b', 'proj_a']);
+
+      const filesRes = await request(port, 'GET', '/api/v1/projects/proj_a/clubhouse-files');
+      expect(filesRes.status).toBe(200);
+      expect(Array.isArray(JSON.parse(filesRes.body).files)).toBe(true);
+
+      const stateRes = await request(port, 'POST', '/api/v1/projects/state', {
+        op: { type: 'setIdleDays', days: 14 },
+      });
+      expect(stateRes.status).toBe(200);
+      expect(JSON.parse(stateRes.body).state.idleDays).toBe(14);
+    });
+
+    it('refuses unpaired callers, satellite peers, and malformed ids on #4675 project parity routes', async () => {
+      const { port } = await startAndPair();
+      const routes: Array<['GET' | 'POST', string, unknown?]> = [
+        ['GET', '/api/v1/projects/repo-keys'],
+        ['GET', '/api/v1/projects/proj_a/check-git'],
+        ['POST', '/api/v1/projects/proj_a/git-init', {}],
+        ['POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] }],
+        ['GET', '/api/v1/projects/proj_a/clubhouse-files'],
+        ['POST', '/api/v1/projects/state', { op: { type: 'setIdleDays', days: 7 } }],
+      ];
+      for (const [method, route, body] of routes) {
+        asUnpaired();
+        const res = await request(port, method, route, body);
+        expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of routes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `satellite ${method} ${route}`).toBe(403);
+      }
+
+      // Non-controller peer role is also refused on all routes.
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'observer' } as never);
+      for (const [method, route, body] of routes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `non-controller ${method} ${route}`).toBe(403);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      for (const [method, route, body] of [
+        ['GET', '/api/v1/projects/..%2Fetc/check-git'],
+        ['POST', '/api/v1/projects/..%2Fetc/git-init', {}],
+        ['GET', '/api/v1/projects/..%2Fetc/clubhouse-files'],
+        ['POST', '/api/v1/projects/reorder', { orderedIds: ['../etc'] }],
+      ] as Array<['GET' | 'POST', string, unknown?]>) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `bad id ${route}`).toBe(400);
+        expect(JSON.parse(res.body).error).toBe('invalid_id');
+      }
+    });
+
+    it('returns 403 authorization_revoked when peer authorization is revoked mid-request on project writes', async () => {
+      const pathSandbox = await import('./path-sandbox');
+      const { port } = await startAndPair();
+      vi.mocked(projectStore.list).mockResolvedValue([
+        { id: 'proj_a', name: 'Alpha', path: '/test/alpha' },
+      ] as never);
+      vi.spyOn(pathSandbox, 'assertAllowedPath').mockImplementationOnce(async () => {
+        asUnpaired();
+      });
+
+      const gitInitRes = await request(port, 'POST', '/api/v1/projects/proj_a/git-init', {});
+      expect(gitInitRes.status).toBe(403);
+      expect(JSON.parse(gitInitRes.body).error).toBe('authorization_revoked');
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.mocked(projectStore.reorder).mockImplementationOnce(async () => {
+        asUnpaired();
+        return [{ id: 'proj_a', name: 'Alpha', path: '/test/alpha' }] as never;
+      });
+      const reorderRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] });
+      expect(reorderRes.status).toBe(403);
+      expect(JSON.parse(reorderRes.body).error).toBe('authorization_revoked');
+    });
+  });
+
   describe('remote app settings and logging parity routes (#4140, #4674)', () => {
     it('serves logging and read-only app settings routes for paired controllers and refuses unpaired/satellite callers', async () => {
       const themeService = await import('./theme-service');
@@ -15430,6 +15541,105 @@ describe('annex-server', () => {
         const res = await request(port, method, route, body);
         expect(res.status, `satellite ${method} ${route}`).toBe(403);
         expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+      }
+    });
+  });
+
+  describe('remote managed-library read parity routes (#4662)', () => {
+    it('serves library and project inventory read routes for paired controllers and refuses unpaired callers', async () => {
+      const proj = { id: 'proj-managed-1', name: 'Repo', path: '/tmp/managed-repo' };
+      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
+      const fakePart = {
+        id: 'part-1', kind: 'block' as const, name: 'Guide', description: 'Desc', builtin: false,
+        revision: 1, updatedAt: '2026-12-06T00:00:00.000Z',
+        usedBy: [{ projectPath: proj.path, projectName: proj.name, agentId: 'a1', agentName: 'A1', color: 'indigo', running: false }],
+        templates: [], preview: 'Hello', content: { kind: 'block' as const, content: 'Hello' },
+      };
+      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({
+        listParts: vi.fn(async () => [fakePart]),
+        getPart: vi.fn(async () => fakePart),
+        consumers: vi.fn(async () => fakePart.usedBy),
+      } as never);
+      const excludesSpy = vi.spyOn(await import('./managed-agents/git-excludes'), 'managedRootExcludesInEffect').mockResolvedValue(['/CLAUDE.md']);
+      const partsSpy = vi.spyOn(await import('./managed-agents/project-parts'), 'projectPartsInventory').mockResolvedValue({
+        projectId: proj.id, projectName: proj.name, items: [], gone: [], notes: [],
+      });
+      const templatesSpy = vi.spyOn(await import('./managed-agents/project-templates'), 'allProjectTemplates').mockResolvedValue([
+        { projectPath: proj.path, projectId: proj.id, projectName: proj.name, items: [], gone: [], notes: [] },
+      ]);
+      try {
+        const { port } = await startAndPair();
+        const routes = [
+          '/api/v1/app/managed-library/parts?kind=block',
+          '/api/v1/app/managed-library/parts/part-1',
+          '/api/v1/app/managed-library/parts/part-1/consumers',
+          '/api/v1/app/managed-library/model-efforts?cli=unknown-cli',
+          '/api/v1/app/managed-library/project-templates',
+          `/api/v1/projects/${proj.id}/managed/git-excludes`,
+          `/api/v1/projects/${proj.id}/managed/parts`,
+        ];
+        for (const route of routes) {
+          const res = await request(port, 'GET', route);
+          expect(res.status, `paired GET ${route}`).toBe(200);
+          expect(res.body).not.toContain(proj.path);
+        }
+        expect((await request(port, 'GET', '/api/v1/app/managed-library/parts?kind=bad')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/app/managed-library/parts/..%2Fbad')).status).toBe(400);
+        for (const route of routes) {
+          asUnpaired();
+          expect((await request(port, 'GET', route)).status, `unpaired GET ${route}`).toBe(401);
+        }
+      } finally {
+        svcSpy.mockRestore();
+        excludesSpy.mockRestore();
+        partsSpy.mockRestore();
+        templatesSpy.mockRestore();
+      }
+    });
+
+    it('serves agent preview and persona-copies read routes for paired controllers and refuses unpaired callers', async () => {
+      const proj = { id: 'proj-managed-2', name: 'Repo', path: '/tmp/managed-repo-2' };
+      const agent = { id: 'agent-m2', name: 'Builder', color: 'indigo', createdAt: '2026-12-06T00:00:00.000Z', orchestrator: 'claude-code' };
+      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
+      vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue(agent as never);
+      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({
+        personaCopies: vi.fn(async () => []),
+      } as never);
+      const previewSpy = vi.spyOn(await import('./managed-agents/delivery'), 'previewManagedSetup').mockResolvedValue({
+        instructions: 'ok', blocks: [], skills: [], mcps: [], missing: [],
+      });
+      const runningSpy = vi.spyOn(managedAgentService, 'runningSnapshotFor').mockResolvedValue(null);
+      const plainSpy = vi.spyOn(managedAgentService, 'previewPlain').mockResolvedValue({
+        instructions: { file: 'CLAUDE.md', exists: true, changedSince: false, addedLines: 0, before: null },
+        mcp: null, skills: [], excludesAdded: 0, token: 'a'.repeat(32),
+      });
+      const convertSpy = vi.spyOn(await import('./managed-agents/agents'), 'previewConvert').mockResolvedValue({
+        blocks: [], skills: [], mcps: [], notes: [],
+      });
+      try {
+        const { port } = await startAndPair();
+        const cases: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['POST', `/api/v1/projects/${proj.id}/managed/preview-draft`, { name: 'Draft', setup: { blocks: [], skills: [], mcps: [] } }],
+          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview`, {}],
+          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview-unmanage`, undefined],
+          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview-convert`, undefined],
+          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/persona-copies`, undefined],
+        ];
+        for (const [method, route, body] of cases) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `paired ${method} ${route}`).toBe(200);
+        }
+        expect((await request(port, 'POST', `/api/v1/projects/${proj.id}/managed/preview-draft`, { name: '' })).status).toBe(400);
+        for (const [method, route, body] of cases) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+      } finally {
+        svcSpy.mockRestore();
+        previewSpy.mockRestore();
+        runningSpy.mockRestore();
+        plainSpy.mockRestore();
+        convertSpy.mockRestore();
       }
     });
   });

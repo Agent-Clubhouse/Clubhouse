@@ -35,6 +35,13 @@ function select(name = 'Alpha', section: string | null = 'Details') {
   if (section) fireEvent.click(screen.getByRole('button', { name: section }));
 }
 
+/** Navigate from the main hub into the legacy scope review list. */
+function openLegacyReview() {
+  const back = screen.queryByRole('button', { name: /^Back to/ });
+  if (back) fireEvent.click(back);
+  fireEvent.click(within(screen.getByTestId('group-projects-legacy-row')).getByRole('button', { name: 'Review' }));
+}
+
 describe('GroupProjectsSettingsView', () => {
   beforeEach(() => {
     useGroupProjectStore.setState({ projects: [], loaded: false, loadError: null });
@@ -46,6 +53,7 @@ describe('GroupProjectsSettingsView', () => {
   it('opens a group project from a row in its workspace, in place, on Details when asked', async () => {
     render(<GroupProjectsSettingsView />);
     await screen.findByRole('button', { name: 'Alpha' });
+    openLegacyReview();
     select('Beta');
     expect(await screen.findByLabelText('Name')).toHaveValue('Beta');
     // Settings keeps the group in the page: the main pane's route is untouched.
@@ -67,6 +75,7 @@ describe('GroupProjectsSettingsView', () => {
   it('shows notification configuration without a manual migration action', async () => {
     render(<GroupProjectsSettingsView />);
     await screen.findByRole('button', { name: 'Alpha' });
+    openLegacyReview();
     select('Beta', 'Permissions');
     expect(await screen.findByRole('status', { name: 'Post notifications' })).toHaveTextContent('Post notifications: On');
     expect(screen.queryByRole('button', { name: 'Use post notifications' })).not.toBeInTheDocument();
@@ -76,6 +85,7 @@ describe('GroupProjectsSettingsView', () => {
     const setOwnGrant = vi.spyOn(window.clubhouse.groupProject, 'setOwnGrant');
     render(<GroupProjectsSettingsView />);
     await screen.findByRole('button', { name: 'Alpha' });
+    openLegacyReview();
     select('Beta', 'Permissions');
     const wake = await screen.findByLabelText('Wake sleeping members');
     fireEvent.change(wake, { target: { value: 'allow' } });
@@ -116,23 +126,24 @@ describe('GroupProjectsSettingsView', () => {
 
   it('lists every local registry record without a Canvas, and leaves legacy scope unresolved', async () => {
     render(<GroupProjectsSettingsView />);
-    // One list per section: Alpha is app-wide, Beta has no scope yet and waits for review.
+    // Alpha is in App-wide as a one-line row; Beta has no scope yet and is collapsed into the legacy review row.
     expect(await screen.findByRole('list', { name: 'App-wide group projects' })).toHaveTextContent('Alpha');
-    expect(screen.getByRole('list', { name: 'Needs scope review group projects' })).toHaveTextContent('Beta');
     expect(screen.getByText('Alpha')).toBeInTheDocument();
-    expect(screen.getByText('Beta')).toBeInTheDocument();
-    expect(await screen.findAllByText('0 members')).toHaveLength(2);
-    expect(screen.getAllByText('Computer: This computer')).toHaveLength(2);
-    expect(screen.getAllByText('Post notifications: On')).toHaveLength(2);
-    // The hub row says a legacy scope is unresolved in its own words.
-    expect(screen.getByText('Scope unresolved. Existing members kept.')).toBeInTheDocument();
+    expect(await screen.findByText('0 members')).toBeInTheDocument();
+    expect(screen.queryByText('Computer: This computer')).not.toBeInTheDocument();
+    expect(screen.queryByText('Post notifications: On')).not.toBeInTheDocument();
+    const legacyRow = screen.getByTestId('group-projects-legacy-row');
+    expect(legacyRow).toHaveTextContent('1 group needs a scope');
     expect(screen.getByText(/including network copies/)).toBeInTheDocument();
     // Network reach is disabled, with its reason, in creation (#3355) and then in the scope editor.
     openCreate();
     await waitFor(() => expect(screen.getAllByText(/Network reach needs Annex Network/)).toHaveLength(1));
+    fireEvent.click(within(legacyRow).getByRole('button', { name: 'Review' }));
+    expect(screen.getByRole('list', { name: 'Needs scope review group projects' })).toHaveTextContent('Beta');
     select('Beta');
     expect(screen.getByLabelText('Name')).toHaveValue('Beta');
     expect(screen.getAllByText(/Scope unresolved: legacy or missing scope/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Computer: This computer/).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.getAllByText(/Network reach needs Annex Network/)).toHaveLength(1));
   });
 
@@ -210,7 +221,10 @@ describe('GroupProjectsSettingsView', () => {
     });
     expect(result.current.project).toEqual(next);
     expect(useGroupProjectStore.getState().projects[0].metadata).toEqual(alpha.metadata);
+    openLegacyReview();
     select('Beta');
+    fireEvent.click(screen.getByRole('button', { name: /^Back to/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'All groups' }));
     select('Renamed');
     expect(screen.getByLabelText('Instructions')).toHaveValue(next.instructions);
   });
@@ -268,6 +282,7 @@ describe('GroupProjectsSettingsView', () => {
     fireEvent.click(button);
     fireEvent.click(button);
     expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled();
+    openLegacyReview();
     select('Beta');
     fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Beta unsaved draft' } });
     await act(async () => {
@@ -342,6 +357,7 @@ describe('GroupProjectsSettingsView', () => {
       vi.spyOn(window.clubhouse.groupProject, 'setScope').mockRejectedValue(new Error('The members who would leave have changed.'));
       render(<GroupProjectsSettingsView />);
       await screen.findByRole('button', { name: 'Alpha' });
+      openLegacyReview();
       select('Beta');
       const editor = screen.getByRole('region', { name: 'Scope' });
       fireEvent.click(within(editor).getByRole('button', { name: 'Review change' }));
@@ -396,8 +412,11 @@ describe('GroupProjectsSettingsView', () => {
       vi.spyOn(window.clubhouse.groupProject, 'list').mockResolvedValue([alpha, copy]);
       render(<GroupProjectsSettingsView />);
       await screen.findByRole('button', { name: 'Alpha' });
-      expect(screen.getByText('Computer: Desk, offline. Showing a saved copy, 2 changes wait for it.')).toBeInTheDocument();
-      expect(screen.getByText('Computer: This computer')).toBeInTheDocument();
+      const launchRow = screen.getByRole('button', { name: 'Launch' });
+      expect(launchRow).toHaveTextContent('Offline, 2 waiting');
+      expect(screen.queryByText(/aa:aa/)).not.toBeInTheDocument();
+      select('Launch', null);
+      expect(await screen.findByTestId('group-project-workspace-summary')).toHaveTextContent('Computer: Desk, offline. Showing a saved copy, 2 changes wait for it.');
       expect(screen.queryByText(/aa:aa/)).not.toBeInTheDocument();
     });
 

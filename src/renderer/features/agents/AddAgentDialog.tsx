@@ -86,7 +86,6 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
           </div>
         )}
         <form onSubmit={handleSubmit}>
-          {/* Name */}
           <label className="block mb-3">
             <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Name</span>
             <div className="flex gap-2 mt-1">
@@ -115,7 +114,6 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             )}
           </label>
 
-          {/* Color */}
           <label className="block mb-3">
             <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Color</span>
             <div className="flex gap-2 mt-1.5">
@@ -134,7 +132,6 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             </div>
           </label>
 
-          {/* Model */}
           <label className="block mb-3">
             <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Model</span>
             {modelsLoading ? (
@@ -157,7 +154,6 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             )}
           </label>
 
-          {/* Orchestrator */}
           <label className="block mb-3">
             <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Runs on</span>
             <select
@@ -179,7 +175,6 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             )}
           </label>
 
-          {/* Use Worktree */}
           <label className="flex items-center gap-2 mb-3 cursor-pointer">
             <input
               type="checkbox"
@@ -213,7 +208,6 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             </div>
           )}
 
-          {/* Access */}
           <div className="block mb-4">
             <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Access</span>
             <AccessSelect
@@ -230,7 +224,6 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             </p>
           </div>
 
-          {/* MCPs (only when catalog is available) */}
           {mcpCatalog.length > 0 && (
             <div className="mb-4">
               <span className="text-xs text-ctp-subtext0 uppercase tracking-wider block mb-1.5">MCPs</span>
@@ -256,7 +249,6 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             </div>
           )}
 
-          {/* Actions */}
           <div className="flex justify-end gap-2">
             <button
               type="button"

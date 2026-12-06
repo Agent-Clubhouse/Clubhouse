@@ -2,11 +2,11 @@ import { create } from 'zustand';
 import type { GroupWorkspaceRoute } from './groupProjectRoute';
 
 /**
- * What the Group Projects hub shows: every group known here, or one project's
- * view (groups verified to cover it, plus app-wide groups). Changing the view
- * never changes a group's membership or scope.
+ * What the Group Projects hub shows: every group known here, one project's
+ * view (groups verified to cover it, plus app-wide groups), or legacy groups
+ * that need a scope. Changing the view never changes a group's membership or scope.
  */
-export type GroupProjectsView = { kind: 'all' } | { kind: 'project'; projectId: string };
+export type GroupProjectsView = { kind: 'all' } | { kind: 'project'; projectId: string } | { kind: 'review' };
 
 interface GroupProjectsNavState {
   /** The open group, or null for the hub. */

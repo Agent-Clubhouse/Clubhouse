@@ -672,7 +672,6 @@ export function CanvasWorkspace({
       onClick={handleDismissContextMenu}
       data-testid="canvas-workspace"
     >
-      {/* Transform container */}
       <div
         style={{
           transform: `scale(${viewport.zoom}) translate(${viewport.panX}px, ${viewport.panY}px)`,
@@ -772,7 +771,6 @@ export function CanvasWorkspace({
           />
         ))}
 
-        {/* Lasso selection rectangle */}
         {selectionRect && (
           <div
             className="absolute border-2 border-ctp-accent/60 bg-ctp-accent/10 rounded-sm pointer-events-none"
@@ -806,7 +804,6 @@ export function CanvasWorkspace({
         })()}
       </div>
 
-      {/* Satellite pause overlay */}
       {isAnySatellitePaused && (
         <div
           className="absolute inset-0 flex items-center justify-center bg-ctp-crust/80 backdrop-blur-sm"
@@ -826,7 +823,6 @@ export function CanvasWorkspace({
         </div>
       )}
 
-      {/* Minimap */}
       {views.length > 0 && !zoomedView && (
         <CanvasMinimap
           views={views}
@@ -841,7 +837,6 @@ export function CanvasWorkspace({
         />
       )}
 
-      {/* Zoomed view overlay */}
       {zoomedView && (
         <ZoomedViewOverlay
           view={zoomedView}
@@ -854,7 +849,6 @@ export function CanvasWorkspace({
         />
       )}
 
-      {/* Off-screen attention indicators */}
       <CanvasAttentionIndicators
         indicators={offScreenIndicators}
         onNavigate={handleSearchSelect}
@@ -895,7 +889,6 @@ export function CanvasWorkspace({
         />
       )}
 
-      {/* Context menu */}
       {contextMenu && (
         <CanvasContextMenu
           x={contextMenu.x}
@@ -905,7 +898,6 @@ export function CanvasWorkspace({
         />
       )}
 
-      {/* View context menu */}
       {viewContextMenu && (
         <PopupMenu
           label="Card"
@@ -938,7 +930,6 @@ export function CanvasWorkspace({
 
       {deleteGroup && <CanvasGroupProjectDeleteDialog id={deleteGroup.id} name={deleteGroup.name} onClose={() => setDeleteGroup(null)} />}
 
-      {/* Wire config popover */}
       {wirePopover && (
         <WireConfigPopover
           binding={wirePopover.binding}
@@ -952,7 +943,6 @@ export function CanvasWorkspace({
         />
       )}
 
-      {/* Zone delete confirmation dialog */}
       {zoneDeleteDialog && (
         <ZoneDeleteDialog
           zoneName={zoneDeleteDialog.zoneName}

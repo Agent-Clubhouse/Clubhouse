@@ -234,6 +234,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     : target.kind === 'project' ? 'project root' : null;
 
   const [status, setStatus] = useState<TerminalStatus>('starting');
+  const [spawnGeneration, setSpawnGeneration] = useState(0);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
   const [capNotice, setCapNotice] = useState('');
@@ -246,7 +247,11 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     try {
       if (remote && target.agentId) await api.terminal.spawn(sid, dir, target.agentId);
       else await api.terminal.spawn(sid, dir);
-      if (current()) setStatus('running');
+      if (current()) {
+        if (!remote) spawnedSessionsRef.current.add(sid);
+        setSpawnGeneration((generation) => generation + 1);
+        setStatus('running');
+      }
     } catch (error) {
       logTerminalFailure('open', remote, terminalFailureClass(error));
       if (current()) {
@@ -349,9 +354,10 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       }
       return;
     }
+    const current = () => currentRemoteLife.current === remoteLife;
     spawnedSessionsRef.current.delete(sessionId);
     await api.terminal.kill(sessionId);
-    spawnTerminal(sessionId, cwd);
+    if (current()) await spawnTerminal(sessionId, cwd, current);
   }, [api, sessionId, cwd, spawnTerminal, remote, remoteLife]);
 
   useEffect(() => {
@@ -422,7 +428,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     // Terminal body
     React.createElement('div', { className: 'flex-1 min-h-0' },
       status !== 'starting'
-        ? React.createElement(ShellTerminal, { sessionId, focused: true })
+        ? React.createElement(ShellTerminal, { key: `${sessionId}:${spawnGeneration}`, sessionId, focused: true })
         : React.createElement('div', { className: 'flex items-center justify-center h-full text-ctp-overlay1 text-xs' }, 'Starting terminal'),
     ),
   );
