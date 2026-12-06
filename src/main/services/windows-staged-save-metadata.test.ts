@@ -283,4 +283,25 @@ describe('Windows metadata restoration through handle syscalls', () => {
   it.each(['C:\\project\\..\\original', 'C:\\project\\original:stream', 'C:\\project\\trailing.', '\\\\?\\C:\\project\\original', 'relative'])('rejects ambiguous path %s before opening handles', async name => {
     const sys = new FakeWindows(); await expect(new WindowsStagedSaveMetadata(sys).inspect(name)).rejects.toThrow('unsupported_windows_noncanonical_path'); expect(sys.handles.size).toBe(0);
   });
+  it('matches the Node Number(nodeIno) read witness when a 64-bit NTFS MFT nodeIno exceeds MAX_SAFE_INTEGER (#4596)', async () => {
+    const { sys, backend, source, replacement } = await fixture();
+    // NTFS MFT sequence number >= 32 produces a 64-bit nodeIno above 2^53 - 1 where String(Number(ino)) !== ino.
+    const highNtfsIno = ((33n << 48n) | 12345n).toString();
+    expect(String(Number(highNtfsIno))).not.toBe(highNtfsIno);
+    source.stat.nodeIno = highNtfsIno;
+    const metadata = await backend.inspect(original);
+    const wireOriginalVersion = createHash('sha256')
+      .update(`${Number(source.stat.nodeDev)}:${Number(source.stat.nodeIno)}:${source.stat.size}:${source.stat.mtimeMs}:${source.stat.ctimeMs}`)
+      .digest('hex');
+    const expected = { metadata, originalVersion: wireOriginalVersion, stage: { dev: replacement.stat.nodeDev, ino: replacement.stat.nodeIno } };
+
+    await backend.prepare(original, stage, expected);
+    expect(replacement.security).toEqual(source.security);
+    expect(sys.handles.size).toBe(0);
+
+    // Real drift on the same high-nodeIno file is still refused via the exact 128-bit identity and witness.
+    sys.hook = (op, name) => { if (op === 'setSecurity' && name === stage) source.stat.times.change += '1'; };
+    await expect(backend.prepare(original, stage, expected)).rejects.toThrow('changed_since_read');
+    expect(sys.handles.size).toBe(0);
+  });
 });
