@@ -54,13 +54,16 @@ export function registerRemoteDispatcherTools(): void {
   for (const change of [false, true]) {
     registerGlobalTool(change ? 'change_remote_agent_provider' : 'preview_remote_agent_provider', {
       description: change
-        ? 'Save the previewed CLI for a sleeping agent on another computer. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called change_provider itself. Requires expectedState from preview_remote_agent_provider. Never stops or wakes the agent.'
-        : 'Preview a CLI change for an agent on another computer. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called preview_provider itself, and returns an expectedState token for change_remote_agent_provider. Sleep the agent first.',
+        ? 'Save the previewed CLI (and optional v2 model/effort) for a sleeping connected agent on another computer. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called change_provider itself. Requires expectedState from preview_remote_agent_provider with the same options. Never stops or wakes the agent.'
+        : 'Preview a CLI change for a connected agent on another computer. That computer\'s Dispatcher uses its own connection to the agent, under its own permission and approval, as if it had called preview_provider itself, and returns an expectedState token for change_remote_agent_provider. Pass contractVersion: 2 (or optional target model/effort) for v2 managed instruction preparation and model/effort selection. Sleep the agent first.',
       inputSchema: { type: 'object', properties: {
         machine: { type: 'string', description: 'The computer, from list_other_dispatchers.' },
         agent: { type: 'string', description: 'The agent\'s id or name on that computer.' },
         provider: { type: 'string' },
-        ...(change && { expectedState: { type: 'string', description: 'From preview_remote_agent_provider for the same agent and provider.' } }),
+        ...(change && { expectedState: { type: 'string', description: 'From preview_remote_agent_provider for the same agent, provider and options.' } }),
+        contractVersion: { type: 'number', minimum: 2, maximum: 2, description: 'Pass 2 to opt into v2 provider control (managed instruction preparation on macOS/Linux and v2 receipt). Automatically enabled when model or effort is provided.' },
+        model: { anyOf: [{ type: 'string', minLength: 1, maxLength: 256 }, { type: 'null' }], description: 'Optional target model id from list_models (not "default"), or null for provider default. Enables v2 provider control.' },
+        effort: { anyOf: [{ type: 'string', minLength: 1, maxLength: 64 }, { type: 'null' }], description: 'Optional target reasoning effort from list_models, or null for provider default. Enables v2 provider control.' },
         idempotency_key: REMOTE_MANAGEMENT_PROPERTIES.idempotency_key,
       }, required: ['machine', 'agent', 'provider', ...(change ? ['expectedState'] : [])] },
     }, async () => text(`This works on another computer. Locally, use that agent's own ${change ? 'change_provider' : 'preview_provider'} connection tool.`),

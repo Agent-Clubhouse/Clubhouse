@@ -30,6 +30,8 @@ export interface ProviderControlActor {
   assertCommitAuthorized?: () => void;
   /** Opt-in final fence for a recipient control using the unchanged v1 proposal. */
   assertLegacyCommitAuthorized?: (agent: DurableAgentConfig | null) => void;
+  /** Invoked once durable persistence is acknowledged, before post-commit next-wake verification. */
+  onCommitted?: (agent: DurableAgentConfig) => void;
 }
 /** Main-only witness, never serialized in a preview receipt. */
 export interface ProviderPreviewWitness { catalogFingerprint?: string; markerStale?: boolean; assertCurrent?: (agent: DurableAgentConfig) => void }
@@ -263,7 +265,7 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
           if (currentCatalog.blocked || currentCatalog.fingerprint !== previewWitness.catalogFingerprint) return fail('stale_state');
           assertFilesCurrent?.(agent);
           mutationAdmitted = true;
-        } }, (committed) => { commitReceipt.received = true; commitReceipt.saved = committed; });
+        } }, (committed) => { commitReceipt.received = true; commitReceipt.saved = committed; actor.onCommitted?.(committed); });
       } else if (actor.assertLegacyCommitAuthorized) {
         await updateDurableConfig(projectPath, agentId, updates, beforeCommit, {
           prepare: async () => {},

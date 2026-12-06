@@ -3,6 +3,7 @@ import { federationTurnInputs, prepareFederationInputs } from '../../dispatcher-
 import { LogRedactor } from '../../../../shared/log-redaction';
 import { federationMessageDirection } from '../../dispatcher-federation-policy';
 import { dispatcherProviderControl } from '../../dispatcher-provider-control';
+import { MobileControlError } from '../../mobile-control';
 import { captureRecipientDispatcherControl } from '../../annex-recipient-control';
 /**
  * Agent-to-Agent MCP Tools — allows linked agents to communicate.
@@ -165,10 +166,16 @@ export function registerAgentTools(): void {
       label: change ? 'Change Provider' : 'Preview Provider',
       mcp: { targetKind: 'agent', nameSuffix: change ? 'change_provider' : 'preview_provider', group: 'dispatcher', grant: { actions: ['agent.configure'], target: 'bound' } },
       description: change
-        ? 'Save the previewed provider for this sleeping connected orchestrator. Requires expectedState from preview_provider. Never stops, wakes, resumes across providers, or changes access/model policy. Old sessions remain in history.'
-        : 'Preview a provider change for this connected orchestrator: active versus saved provider, local CLI availability, instruction compatibility, reset settings and an expectedState token. Sleep separately first; unavailable or incompatible targets are blocked.',
+        ? 'Save the previewed provider (and optional v2 model/effort) for this sleeping connected agent. Requires expectedState from preview_provider with the same options. With contractVersion: 2 (or model/effort), prepares a missing managed target instruction file on supported platforms. Never stops, wakes, or resumes across providers. Old sessions remain in history.'
+        : 'Preview a provider change for this connected agent: active versus saved provider, local CLI availability, instruction compatibility, reset settings and an expectedState token. Pass contractVersion: 2 (or optional target model/effort) for v2 managed instruction preparation and catalog-validated model/effort selection. Sleep separately first; unavailable or incompatible targets are blocked.',
       inputSchema: { type: 'object', additionalProperties: false,
-        properties: { provider: { type: 'string' }, ...(change ? { expectedState: { type: 'string' } } : {}) },
+        properties: {
+          provider: { type: 'string', description: 'Target CLI provider id.' },
+          ...(change ? { expectedState: { type: 'string', description: 'From preview_provider for the same target and options.' } } : {}),
+          contractVersion: { type: 'number', minimum: 2, maximum: 2, description: 'Pass 2 to opt into v2 provider control (managed instruction preparation on macOS/Linux and v2 receipt). Automatically enabled when model or effort is provided.' },
+          model: { anyOf: [{ type: 'string', minLength: 1, maxLength: 256 }, { type: 'null' }], description: 'Optional target model id from list_models (not "default"), or null for provider default. Enables v2 provider control.' },
+          effort: { anyOf: [{ type: 'string', minLength: 1, maxLength: 64 }, { type: 'null' }], description: 'Optional target reasoning effort from list_models, or null for provider default. Enables v2 provider control.' },
+        },
         required: change ? ['provider', 'expectedState'] : ['provider'] },
       handler: async (targetId, callerId, args) => {
         try {
@@ -177,7 +184,15 @@ export function registerAgentTools(): void {
             : await dispatcherProviderControl(callerId, targetId, change, args);
           return { content: [{ type: 'text', text: JSON.stringify(result) }] };
         }
-        catch (err) { return { content: [{ type: 'text', text: JSON.stringify({ status: 'blocked', code: (err as { code?: string }).code ?? 'provider_control_failed' }) }], isError: true }; }
+        catch (err) {
+          const extra = err instanceof MobileControlError ? err.extra : undefined;
+          return { content: [{ type: 'text', text: JSON.stringify({
+            status: 'blocked',
+            code: (err as { code?: string }).code ?? 'provider_control_failed',
+            ...(extra?.transition !== undefined && { transition: extra.transition }),
+            ...(extra?.managedPlatform !== undefined && { managedPlatform: extra.managedPlatform }),
+          }) }], isError: true };
+        }
       },
     });
   }

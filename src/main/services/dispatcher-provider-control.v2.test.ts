@@ -93,8 +93,8 @@ vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => (id =
 vi.mock('./session-capture-barrier', () => ({ sessionCaptureFor: () => undefined, hasSessionCaptureFailure: () => false, noteSessionCaptureFailure: () => {} }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ isDispatcherPath: (p: string) => p === '/dispatcher' }));
 vi.mock('./dispatcher/dispatcher-models', () => ({ modelsChosenByHand: () => false }));
-vi.mock('./clubhouse-mcp/dispatcher-gate', () => ({ isDispatcherAgent: () => true }));
-vi.mock('./clubhouse-mcp/mcp-call-gate', () => ({ mcpCallAccess: () => 'open' }));
+vi.mock('./clubhouse-mcp/dispatcher-gate', async (original) => ({ ...await original<typeof import('./clubhouse-mcp/dispatcher-gate')>(), isDispatcherAgent: () => true }));
+vi.mock('./clubhouse-mcp/mcp-call-gate', async (original) => ({ ...await original<typeof import('./clubhouse-mcp/mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({
   bindingManager: { getBindingsForAgent: () => [{ targetId: 'worker-1', targetKind: 'agent', disabledTools: state.disabled }] },
 }));
