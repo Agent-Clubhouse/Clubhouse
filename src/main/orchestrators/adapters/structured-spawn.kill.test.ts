@@ -391,11 +391,75 @@ describe('killStructuredChild', () => {
       });
       expect(mockExecFile.mock.calls.filter(([file]) => file === 'powershell.exe')).toHaveLength(2);
       expect(JSON.stringify(treeCleanupDiagnostics(error))).not.toContain('PRIVATE');
-      // A subsequent observer after failure settles must receive the same failure without restarting discovery.
-      const secondError = await killStructuredChild(asChild(child), { processGroup: true }).catch((e: unknown) => e);
-      expect(secondError).toBe(error);
-      expect(mockExecFile.mock.calls.filter(([file]) => file === 'powershell.exe')).toHaveLength(2);
+      expect(treeCleanupDiagnostics(emitted.mock.calls[0]?.[0])).toEqual(treeCleanupDiagnostics(error));
     } finally { vi.useRealTimers(); }
+  });
+
+  it('starts a fresh walk on a subsequent killStructuredChild after a failed exit-time walk and can succeed', async () => {
+    setPlatform('win32');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    try {
+      const child = fakeChild();
+      child.on('error', () => {});
+      const now = Date.now();
+      ownStructuredChildTree(asChild(child), now - 1000);
+      const descendant = { ProcessId: 5150, ParentProcessId: 4242, CreationDate: new Date(now - 500).toISOString() };
+      let discoveryCalls = 0;
+      mockExecFile.mockImplementation(((_file: string, _args: string[], opts: { timeout: number }, cb: (e: Error | null, out?: string) => void) => {
+        if (_file === 'powershell.exe') {
+          discoveryCalls++;
+          if (discoveryCalls <= 2) {
+            setTimeout(() => cb(Object.assign(new Error('timeout'), { killed: true })), opts.timeout);
+          } else {
+            setTimeout(() => cb(null, JSON.stringify([descendant])), 50);
+          }
+          return {} as ReturnType<typeof execFile>;
+        }
+        setTimeout(() => cb(null, ''), 5);
+        return {} as ReturnType<typeof execFile>;
+      }) as unknown as typeof execFile);
+
+      child.exitCode = 0;
+      child.emit('exit', 0, null);
+      const firstWalk = killStructuredChild(asChild(child), { processGroup: true }).then(() => undefined, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(WINDOWS_TREE_DISCOVERY_TIMEOUT_MS * 2 + 100);
+      const firstError = await firstWalk;
+      expect(treeCleanupDiagnostics(firstError)).toEqual({
+        cleanupStep: 'discovery',
+        cleanupOutcome: 'timeout',
+        cleanupElapsedMs: WINDOWS_TREE_DISCOVERY_TIMEOUT_MS,
+        cleanupAttempt: 2,
+        cleanupNodeIndex: 0,
+      });
+
+      // After pending settles, an explicit Stop or force-kill call runs a fresh walk and kills the surviving child.
+      const secondWalk = killStructuredChild(asChild(child), { processGroup: true, force: true }).then(() => ({ ok: true }), (error: unknown) => ({ ok: false, error }));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await secondWalk).toEqual({ ok: true });
+      expect(mockExecFile.mock.calls.filter(([file]) => file === 'powershell.exe')).toHaveLength(4);
+      expect(mockExecFile).toHaveBeenCalledWith('taskkill', ['/PID', '5150', '/T', '/F'], expect.anything(), expect.any(Function));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('maps null WMI metadata fields to invalid_metadata instead of throwing a non-zero PowerShell exit', async () => {
+    setPlatform('win32');
+    const child = fakeChild();
+    child.on('error', () => {});
+    ownStructuredChildTree(asChild(child), Date.now() - 1000);
+    mockExecFile.mockImplementationOnce(((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => cb(null, '[null]')) as unknown as typeof execFile);
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    const error = await killStructuredChild(asChild(child), { processGroup: true }).catch((e: unknown) => e);
+    expect(treeCleanupDiagnostics(error)).toEqual({
+      cleanupStep: 'discovery',
+      cleanupOutcome: 'invalid_metadata',
+      cleanupElapsedMs: expect.any(Number),
+      cleanupAttempt: 1,
+      cleanupNodeIndex: 0,
+    });
+    const script = mockExecFile.mock.calls[0]?.[1]?.at(-1) ?? '';
+    expect(script).toContain("{'null'}else{");
+    expect(script).not.toContain("throw 'invalid'");
   });
 
   it('does not spend a second retry when a later descendant discovery call also times out', async () => {

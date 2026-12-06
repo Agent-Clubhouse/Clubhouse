@@ -170,7 +170,6 @@ interface OwnedTree {
   startedAt: number;
   exitedAt?: number;
   cleanedAfterExit?: boolean;
-  afterExitFailure?: unknown;
   pending?: Promise<void>;
 }
 const ownedTrees = new WeakMap<ChildProcess, OwnedTree>();
@@ -230,7 +229,7 @@ async function windowsTreeMetadata(
     '$q=[char]34',
     `$s=[wmisearcher]'SELECT ProcessId,ParentProcessId,CreationDate FROM Win32_Process WHERE ProcessId = ${pid} OR ParentProcessId = ${pid}'`,
     '$s.Options.Rewindable=$false',
-    "try{$m=$s.Get();try{$r=@(foreach($p in $m){try{$id=$p.GetPropertyValue('ProcessId');$pp=$p.GetPropertyValue('ParentProcessId');$cd=$p.GetPropertyValue('CreationDate');if($null -eq $id -or $null -eq $pp -or [string]::IsNullOrEmpty([string]$cd)){throw 'invalid'};$c=[System.Management.ManagementDateTimeConverter]::ToDateTime([string]$cd).ToUniversalTime().ToString('o',[cultureinfo]::InvariantCulture);'{'+$q+'ProcessId'+$q+':'+[uint32]$id+','+$q+'ParentProcessId'+$q+':'+[uint32]$pp+','+$q+'CreationDate'+$q+':'+$q+$c+$q+'}'}finally{$p.Dispose()}});'['+($r -join ',')+']'}finally{$m.Dispose()}}finally{$s.Dispose()}",
+    "try{$m=$s.Get();try{$r=@(foreach($p in $m){try{$id=$p.GetPropertyValue('ProcessId');$pp=$p.GetPropertyValue('ParentProcessId');$cd=$p.GetPropertyValue('CreationDate');if($null -eq $id -or $null -eq $pp -or [string]::IsNullOrEmpty([string]$cd)){'null'}else{$c=[System.Management.ManagementDateTimeConverter]::ToDateTime([string]$cd).ToUniversalTime().ToString('o',[cultureinfo]::InvariantCulture);'{'+$q+'ProcessId'+$q+':'+[uint32]$id+','+$q+'ParentProcessId'+$q+':'+[uint32]$pp+','+$q+'CreationDate'+$q+':'+$q+$c+$q+'}'}}finally{$p.Dispose()}});'['+($r -join ',')+']'}finally{$m.Dispose()}}finally{$s.Dispose()}",
   ].join('; ');
   const stdout = await new Promise<string>((resolve, reject) => {
     try {
@@ -357,17 +356,11 @@ async function verifyTreePipesClosed(child: ChildProcess): Promise<void> {
 
 function killOwnedWindowsTree(child: ChildProcess, tree: OwnedTree): Promise<void> {
   if (tree.cleanedAfterExit) return Promise.resolve();
-  if (tree.afterExitFailure !== undefined) return Promise.reject(tree.afterExitFailure);
   if (tree.pending) return tree.pending;
   const afterExit = async () => {
-    try {
-      await killExitedWindowsTree(tree);
-      await verifyTreePipesClosed(child);
-      tree.cleanedAfterExit = true;
-    } catch (error) {
-      tree.afterExitFailure = error;
-      throw error;
-    }
+    await killExitedWindowsTree(tree);
+    await verifyTreePipesClosed(child);
+    tree.cleanedAfterExit = true;
   };
   const cleanup = async () => {
     if (hasExited(child) || tree.exitedAt !== undefined) return afterExit();
