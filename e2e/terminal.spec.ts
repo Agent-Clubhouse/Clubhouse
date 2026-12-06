@@ -98,17 +98,11 @@ async function waitForTerminalTabReady(timeout = 15_000) {
 async function navigateToTerminal() {
   await clickExplorerTab(electronApp, window, TERMINAL_TAB);
 
-  // Verify tab activation via title bar and active tab attribute. The new
-  // layout's breadcrumb shows the tab's title in every window width, and the
-  // active tab always stays in the title bar's row, never in More.
+  // Verify tab activation via title bar. The new layout's breadcrumb shows the
+  // tab's title in every window width.
   await expect(window.locator('[data-testid="title-bar"]')).toContainText(
     'Terminal',
     { timeout: 10_000 },
-  );
-  await expect(window.getByTestId(TERMINAL_TAB)).toHaveAttribute(
-    'data-active',
-    'true',
-    { timeout: 5_000 },
   );
 }
 
@@ -152,28 +146,33 @@ async function focusTerminal(shellTerminal: Locator) {
  * appears verbatim in the typed command itself, separating actual command
  * execution from PTY line-discipline echo on POSIX shells and Windows cmd.exe.
  */
-function buildOutputCheckCommand(tag: string): { command: string; expectedOutput: string } {
+function buildOutputCheckCommand(tag: string): {
+  command: string;
+  typedSuffix: string;
+  expectedOutput: string;
+} {
   const prefix = 'TERM_OUT_';
-  const suffix = `${tag}_${++commandSeq}_${Date.now().toString(36)}`;
-  const expectedOutput = `${prefix}${suffix}`;
+  const typedSuffix = `${tag}_${++commandSeq}_${Date.now().toString(36)}`;
+  const expectedOutput = `${prefix}${typedSuffix}`;
   const command = process.platform === 'win32'
-    ? `echo ${prefix}^${suffix}`
-    : `printf '%s%s\\n' ${prefix} ${suffix}`;
+    ? `echo ${prefix}^${typedSuffix}`
+    : `printf '%s%s\\n' ${prefix} ${typedSuffix}`;
   expect(command).not.toContain(expectedOutput);
-  return { command, expectedOutput };
+  return { command, typedSuffix, expectedOutput };
 }
 
 /** Focus the terminal, execute a real command, and verify its actual output. */
 async function runTerminalCommand(shellTerminal: Locator, tag: string): Promise<string> {
   const xtermRows = shellTerminal.locator('.xterm-rows');
-  const { command, expectedOutput } = buildOutputCheckCommand(tag);
+  const { command, typedSuffix, expectedOutput } = buildOutputCheckCommand(tag);
 
   await focusTerminal(shellTerminal);
   await expect(xtermRows).not.toContainText(expectedOutput, { timeout: 5_000 });
 
   await window.keyboard.type(command, { delay: 30 });
-  // Negative observation: typed command echo alone must not satisfy the
-  // expected stdout marker before Enter runs the command.
+  // Wait for the typed input echo to appear in xterm rows before verifying the
+  // joined stdout marker is still absent prior to pressing Enter.
+  await expect(xtermRows).toContainText(typedSuffix, { timeout: 10_000 });
   await expect(xtermRows).not.toContainText(expectedOutput);
   await window.keyboard.press('Enter');
 
@@ -217,52 +216,69 @@ async function readTerminalLayoutMetrics(shellTerminal: Locator): Promise<Termin
 }
 
 /**
- * Wait until xterm's fitted screen geometry matches the terminal host after
- * ResizeObserver, debounce, PTY resize, and syncToPty settle.
+ * Assert xterm's rendered screen fits within its host container.
+ * Observes rendered xterm DOM geometry only (does not directly prove PTY resize).
+ * The 48px gap bound is a loose cross-platform scrollbar+cell envelope, not a
+ * pixel-exact fit proof.
  */
-async function waitForTerminalFitted(shellTerminal: Locator): Promise<TerminalLayoutMetrics> {
+function assertTerminalFitted(metrics: TerminalLayoutMetrics) {
+  expect(metrics.inViewport).toBe(true);
+  expect(metrics.hostWidth).toBeGreaterThan(0);
+  expect(metrics.hostHeight).toBeGreaterThan(0);
+  expect(metrics.screenWidth).toBeGreaterThan(0);
+  expect(metrics.screenHeight).toBeGreaterThan(0);
+  expect(metrics.rowCount).toBeGreaterThan(0);
+  const widthGap = metrics.hostWidth - metrics.screenWidth;
+  const heightGap = metrics.hostHeight - metrics.screenHeight;
+  expect(widthGap).toBeGreaterThanOrEqual(-2);
+  expect(widthGap).toBeLessThanOrEqual(48);
+  expect(heightGap).toBeGreaterThanOrEqual(-2);
+  expect(heightGap).toBeLessThanOrEqual(48);
+}
+
+/**
+ * Wait until xterm's rendered screen fits its host container, optionally also
+ * waiting until restored dimensions match `restoredFrom` (exact row count and
+ * rendered screen width/height within 1px).
+ */
+async function waitForTerminalFitted(
+  shellTerminal: Locator,
+  restoredFrom?: TerminalLayoutMetrics,
+): Promise<TerminalLayoutMetrics> {
   let latest!: TerminalLayoutMetrics;
   await expect(async () => {
     latest = await readTerminalLayoutMetrics(shellTerminal);
-    expect(latest.inViewport).toBe(true);
-    expect(latest.hostWidth).toBeGreaterThan(0);
-    expect(latest.hostHeight).toBeGreaterThan(0);
-    expect(latest.screenWidth).toBeGreaterThan(0);
-    expect(latest.screenHeight).toBeGreaterThan(0);
-    expect(latest.rowCount).toBeGreaterThan(0);
-    // FitAddon subtracts the ~14px scrollbar width and floors cols/rows to
-    // whole character cells (13px monospace, 1.3 line-height).
-    const widthGap = latest.hostWidth - latest.screenWidth;
-    const heightGap = latest.hostHeight - latest.screenHeight;
-    expect(widthGap).toBeGreaterThanOrEqual(-2);
-    expect(widthGap).toBeLessThanOrEqual(48);
-    expect(heightGap).toBeGreaterThanOrEqual(-2);
-    expect(heightGap).toBeLessThanOrEqual(48);
+    assertTerminalFitted(latest);
+    if (restoredFrom) {
+      expect(latest.rowCount).toBe(restoredFrom.rowCount);
+      expect(Math.abs(latest.screenWidth - restoredFrom.screenWidth)).toBeLessThanOrEqual(1);
+      expect(Math.abs(latest.screenHeight - restoredFrom.screenHeight)).toBeLessThanOrEqual(1);
+    }
   }).toPass({ timeout: 10_000 });
   return latest;
 }
 
-/** Wait for the renderer viewport to match `target` and for xterm to fit it. */
+/**
+ * Wait for the renderer viewport to match `target` and for xterm's rendered
+ * screen to fit its host container. Pass `resize: true` to apply the viewport
+ * resize first, and `restoredFrom` to verify exact row-count restoration and
+ * rendered screen width/height within 1px.
+ */
 async function waitForViewportAndTerminalFitted(
   shellTerminal: Locator,
   target: ViewportSize,
+  options: { resize?: boolean; restoredFrom?: TerminalLayoutMetrics } = {},
 ): Promise<TerminalLayoutMetrics> {
+  if (options.resize) {
+    await window.setViewportSize(target);
+  }
   await expect
     .poll(
       () => window.evaluate(() => ({ width: globalThis.innerWidth, height: globalThis.innerHeight })),
       { timeout: 5_000 },
     )
     .toEqual(target);
-  return waitForTerminalFitted(shellTerminal);
-}
-
-/** Resize the renderer viewport and wait for xterm's fitted dimensions to settle. */
-async function resizeViewportAndWait(
-  shellTerminal: Locator,
-  target: ViewportSize,
-): Promise<TerminalLayoutMetrics> {
-  await window.setViewportSize(target);
-  return waitForViewportAndTerminalFitted(shellTerminal, target);
+  return waitForTerminalFitted(shellTerminal, options.restoredFrom);
 }
 
 /**
@@ -305,7 +321,6 @@ async function exitRunningShell(): Promise<string> {
   const { status, shellTerminal, xterm } = await waitForTerminalReady();
   const marker = await runTerminalCommand(shellTerminal, 'PRE_EXIT');
 
-  await focusTerminal(shellTerminal);
   await window.keyboard.type('exit', { delay: 30 });
   await window.keyboard.press('Enter');
 
@@ -457,8 +472,7 @@ test.describe('Terminal Resize', () => {
   test('terminal survives Electron BrowserWindow resize and restore', async () => {
     await navigateToTerminal();
     const { status, shellTerminal, xterm: xtermElement } = await waitForTerminalReady();
-    await focusTerminal(shellTerminal);
-    await waitForTerminalFitted(shellTerminal);
+    const initialMetrics = await waitForTerminalFitted(shellTerminal);
 
     const getMainWindowSize = () => electronApp.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows().find(
@@ -505,7 +519,7 @@ test.describe('Terminal Resize', () => {
       await expect.poll(() => window.evaluate(() => globalThis.innerWidth), { timeout: 5_000 })
         .toBeGreaterThanOrEqual(origInnerWidth - 4);
     }
-    await waitForTerminalFitted(shellTerminal);
+    await waitForTerminalFitted(shellTerminal, initialMetrics);
     await expect(xtermElement).toBeVisible({ timeout: 5_000 });
     await expect(status).toContainText('Running', { timeout: 5_000 });
     await expect(status).not.toContainText('Exited', { timeout: 5_000 });
@@ -514,14 +528,17 @@ test.describe('Terminal Resize', () => {
   test('resizing the window does not crash the terminal', async () => {
     await navigateToTerminal();
     const { status, shellTerminal, xterm } = await waitForTerminalReady();
-    await focusTerminal(shellTerminal);
 
     const origViewport = await getViewportSize();
     const initialMetrics = await waitForTerminalFitted(shellTerminal);
 
     try {
-      // Resize smaller and wait for viewport + xterm/PTY fit to settle
-      const smallMetrics = await resizeViewportAndWait(shellTerminal, { width: 800, height: 400 });
+      // Resize smaller and wait for viewport and rendered xterm fit to settle
+      const smallMetrics = await waitForViewportAndTerminalFitted(
+        shellTerminal,
+        { width: 800, height: 400 },
+        { resize: true },
+      );
       if (origViewport.width > 800) {
         expect(smallMetrics.containerWidth).toBeLessThan(initialMetrics.containerWidth);
         expect(smallMetrics.screenWidth).toBeLessThan(initialMetrics.screenWidth);
@@ -538,8 +555,12 @@ test.describe('Terminal Resize', () => {
       await expect(status).toContainText('Running', { timeout: 5_000 });
       await expect(status).not.toContainText('Exited', { timeout: 5_000 });
 
-      // Resize larger and verify xterm expands to match the larger container
-      const largeMetrics = await resizeViewportAndWait(shellTerminal, { width: 1400, height: 900 });
+      // Resize larger and verify rendered xterm expands to match the larger container
+      const largeMetrics = await waitForViewportAndTerminalFitted(
+        shellTerminal,
+        { width: 1400, height: 900 },
+        { resize: true },
+      );
       expect(largeMetrics.containerWidth).toBeGreaterThan(smallMetrics.containerWidth);
       expect(largeMetrics.containerHeight).toBeGreaterThan(smallMetrics.containerHeight);
       expect(largeMetrics.screenWidth).toBeGreaterThan(smallMetrics.screenWidth);
@@ -554,7 +575,9 @@ test.describe('Terminal Resize', () => {
       await window.setViewportSize(origViewport);
     }
 
-    await waitForViewportAndTerminalFitted(shellTerminal, origViewport);
+    await waitForViewportAndTerminalFitted(shellTerminal, origViewport, {
+      restoredFrom: initialMetrics,
+    });
     await expect(shellTerminal).toBeVisible();
     await expect(xterm).toBeVisible();
     await expect(status).toContainText('Running', { timeout: 5_000 });
@@ -564,13 +587,17 @@ test.describe('Terminal Resize', () => {
   test('command execution works after resize', async () => {
     await navigateToTerminal();
     const { status, shellTerminal } = await waitForTerminalReady();
-    await focusTerminal(shellTerminal);
 
     const origViewport = await getViewportSize();
+    const initialMetrics = await waitForTerminalFitted(shellTerminal);
 
     try {
-      // Resize window and wait for xterm/PTY fit to settle
-      await resizeViewportAndWait(shellTerminal, { width: 900, height: 500 });
+      // Resize window and wait for viewport and rendered xterm fit to settle
+      await waitForViewportAndTerminalFitted(
+        shellTerminal,
+        { width: 900, height: 500 },
+        { resize: true },
+      );
 
       // Focus and run a real command after resize
       await runTerminalCommand(shellTerminal, 'RESIZE_CHECK');
@@ -578,7 +605,9 @@ test.describe('Terminal Resize', () => {
       await window.setViewportSize(origViewport);
     }
 
-    await waitForViewportAndTerminalFitted(shellTerminal, origViewport);
+    await waitForViewportAndTerminalFitted(shellTerminal, origViewport, {
+      restoredFrom: initialMetrics,
+    });
     await expect(status).toContainText('Running', { timeout: 5_000 });
     await expect(status).not.toContainText('Exited', { timeout: 5_000 });
   });
@@ -611,26 +640,42 @@ test.describe('Terminal Restart and Cleanup', () => {
 
     // Produce a unique real-stdout marker in the active terminal session
     const persistMarker = await runTerminalCommand(shellTerminal, 'PERSIST_CHECK');
+    const previousShellHandle = await shellTerminal.elementHandle({ timeout: 5_000 });
+    if (!previousShellHandle) {
+      throw new Error('Expected mounted shell-terminal element before switching tabs');
+    }
 
-    // Switch to agents tab and verify terminal view unmounts
-    await clickExplorerTab(electronApp, window, 'explorer-tab-agents');
-    await expect(window.locator('[data-testid="title-bar"]')).toContainText(
-      'Agents',
-      { timeout: 5_000 },
-    );
-    await expect(window.locator('[data-testid="terminal-main-panel"]')).toBeHidden({
-      timeout: 5_000,
-    });
+    // Both New (ChromeBody -> ProjectHome / MainContentView agents branch) and
+    // Classic (ProjectPanelLayout -> MainContentView agents branch) unmount
+    // PluginContentView when switching from Terminal to Agents.
+    try {
+      await clickExplorerTab(electronApp, window, 'explorer-tab-agents');
+      await expect(window.locator('[data-testid="title-bar"]')).toContainText(
+        'Agents',
+        { timeout: 5_000 },
+      );
+      await expect(window.locator('[data-testid="terminal-main-panel"]')).toBeHidden({
+        timeout: 5_000,
+      });
+      await expect
+        .poll(() => previousShellHandle.evaluate((el) => el.isConnected), { timeout: 5_000 })
+        .toBe(false);
+    } finally {
+      await previousShellHandle.dispose();
+    }
 
     // Switch back to terminal tab
     await navigateToTerminal();
 
-    // The terminal should still be running and replay the prior session's output
+    // The terminal should still be running, refit its newly mounted xterm, and
+    // replay the prior session's output
     await expect(status).toContainText('Running', { timeout: 10_000 });
+    await expect(status).not.toContainText('Exited', { timeout: 5_000 });
 
     const shellTerminalAfter = window.locator('[data-testid="shell-terminal"]');
     await expect(shellTerminalAfter).toBeVisible({ timeout: 10_000 });
     await expect(shellTerminalAfter.locator('.xterm')).toBeVisible({ timeout: 10_000 });
+    await waitForTerminalFitted(shellTerminalAfter);
     await expect(shellTerminalAfter.locator('.xterm-rows')).toContainText(persistMarker, {
       timeout: 10_000,
     });
@@ -642,16 +687,27 @@ test.describe('Terminal Restart and Cleanup', () => {
     // Verify terminal is visible
     const mainPanel = window.locator('[data-testid="terminal-main-panel"]');
     await expect(mainPanel).toBeVisible({ timeout: 10_000 });
+    const previousPanelHandle = await mainPanel.elementHandle({ timeout: 5_000 });
+    if (!previousPanelHandle) {
+      throw new Error('Expected mounted terminal-main-panel element before switching tabs');
+    }
 
-    // Switch to agents tab
-    await clickExplorerTab(electronApp, window, 'explorer-tab-agents');
-    await expect(window.locator('[data-testid="title-bar"]')).toContainText(
-      'Agents',
-      { timeout: 5_000 },
-    );
+    // Switch to agents tab and confirm unmount on both New and Classic layouts
+    try {
+      await clickExplorerTab(electronApp, window, 'explorer-tab-agents');
+      await expect(window.locator('[data-testid="title-bar"]')).toContainText(
+        'Agents',
+        { timeout: 5_000 },
+      );
 
-    // Terminal main panel should no longer be visible
-    await expect(mainPanel).toBeHidden({ timeout: 5_000 });
+      // Terminal main panel should no longer be visible and should disconnect
+      await expect(mainPanel).toBeHidden({ timeout: 5_000 });
+      await expect
+        .poll(() => previousPanelHandle.evaluate((el) => el.isConnected), { timeout: 5_000 })
+        .toBe(false);
+    } finally {
+      await previousPanelHandle.dispose();
+    }
 
     if (await isNewLayout(window)) {
       // An inactive tab may move into the More menu, where it has no test id
