@@ -176,7 +176,7 @@ function PersonalityField({ personality }: { personality: DispatcherPersonality 
       // Main broadcasts the new state, which this field then shows.
       await window.clubhouse.dispatcher.setPersonality(draft);
     } catch (err) {
-      // telemetry-exempt: shown under the field, which keeps the draft.
+      reportChromeActionFailed('dispatcher_personality_save', err);
       setError(`Couldn’t save. ${ipcErrorMessage(err)}`);
     } finally {
       setSaving(false);
@@ -350,7 +350,7 @@ export function BehaviorField({ behavior, modelsByHand = false }: { behavior: Di
     try {
       await window.clubhouse.dispatcher.setBehavior(value);
     } catch (err) {
-      // telemetry-exempt: shown under the field, which keeps the saved level.
+      reportChromeActionFailed('dispatcher_behavior_save', err);
       setError(`Couldn’t change it. ${ipcErrorMessage(err)}`);
     } finally {
       setSaving(false);
@@ -399,7 +399,7 @@ function useModelsSave() {
     try {
       await window.clubhouse.dispatcher.setModels(update);
     } catch (err) {
-      // telemetry-exempt: shown under the row, which keeps the saved pick.
+      reportChromeActionFailed('dispatcher_models_save', err);
       setError(`Couldn’t save. ${ipcErrorMessage(err)}`);
     } finally {
       setSaving(false);
@@ -706,7 +706,7 @@ function ResetSection({ state }: { state: DispatcherState }) {
       await window.clubhouse.dispatcher.forgetEverything();
       setDone(true);
     } catch (err) {
-      // telemetry-exempt: shown under the button; memory is as it was or partly cleared, and trying again finishes it.
+      reportChromeActionFailed('dispatcher_forget', err);
       setError(`Couldn’t forget everything. ${ipcErrorMessage(err)}`);
     } finally {
       setBusy(false);
@@ -748,7 +748,7 @@ export function DispatcherSettingsView() {
     try {
       await window.clubhouse.dispatcher.setEnabled(on);
     } catch (err) {
-      // telemetry-exempt: shown under the switch, which keeps the saved value.
+      reportChromeActionFailed('dispatcher_toggle', err);
       setSwitchError(`Couldn’t turn it ${on ? 'on' : 'off'}. ${ipcErrorMessage(err)}`);
     } finally {
       setSwitching(false);
