@@ -4397,6 +4397,7 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
 async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string }, body?: GitTargetSelection, refuse?: (status: number, body: unknown) => void): Promise<string | null> {
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   const selection = body ?? { agentId: qs.get('agentId') ?? undefined, expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined };
+  const initialPairing = ctx.principal ? findPairedPeer(ctx.principal.fingerprint)?.pairingId : undefined;
   try {
     const cwd = await resolveGitTarget(project.path, selection, async () => {
       const durable = await agentConfig.listDurable(project.path);
@@ -4404,16 +4405,22 @@ async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string },
       return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
     }, () => gitService.listWorktrees(project.path));
     const authorization = ctx.reauthorize();
+    const currentPairing = ctx.principal ? findPairedPeer(ctx.principal.fingerprint)?.pairingId : undefined;
     if (isRefusal(authorization)) {
       (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(authorization.status, { error: authorization.error });
+      return null;
+    }
+    if (currentPairing !== initialPairing) {
+      (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(403, { error: 'authorization_revoked' });
       return null;
     }
     return cwd;
   } catch (err) {
     const send = refuse ?? ((status: number, replyBody: unknown) => sendJson(ctx.res, status, replyBody));
     const authorization = ctx.reauthorize();
-    if (isRefusal(authorization)) {
-      send(authorization.status, { error: authorization.error });
+    const currentPairing = ctx.principal ? findPairedPeer(ctx.principal.fingerprint)?.pairingId : undefined;
+    if (isRefusal(authorization) || currentPairing !== initialPairing) {
+      send(403, { error: 'authorization_revoked' });
       return null;
     }
     if (err instanceof GitTargetError) {
@@ -4491,17 +4498,20 @@ function redactGitErrorMessage(raw: string): string {
   const redactor = createDiagRedactor({ homeDir: os.homedir() });
   let out = redactor.text(raw)
     // Quoted or backtick-wrapped absolute / home-anchored paths (may contain spaces).
-    .replace(/'(?:<home>|\/(?!\/)|[A-Za-z]:[\\/]|\\\\)[^'\r\n]*'/gi, "'<path>'")
-    .replace(/"(?:<home>|\/(?!\/)|[A-Za-z]:[\\/]|\\\\)[^"\r\n]*"/gi, '"<path>"')
-    .replace(/`(?:<home>|\/(?!\/)|[A-Za-z]:[\\/]|\\\\)[^`\r\n]*`/gi, '`<path>`')
-    // Unquoted paths: once matched, redact through to the next quote or end of line so spaces never leak tails.
-    .replace(/<home>[^'"`\r\n]*/gi, '<path>')
-    .replace(/\bfile:\/\/[^'"`\r\n]*/gi, '<path>')
-    .replace(/[A-Za-z]:\\[^'"`\r\n]*/g, '<path>')
-    .replace(/(?:^|(?<=[\s"'`={([,:]))[A-Za-z]:\/[^'"`\r\n]*/g, '<path>')
-    .replace(/(?:^|(?<=[\s"'`={([,:]))\\\\[^'"`\r\n]*/g, '<path>')
-    .replace(/(?<!:\/)\/(?:Users|home|Volumes|private|var|tmp|etc|opt|mnt|srv|root|Library|Applications|System|usr)\/[^'"`\r\n]*/g, '<path>')
-    .replace(/(?:^|(?<=[\s"'`={([,:]))\/(?!\/)[^'"`\r\n]+/g, '<path>')
+    .replace(/'(?:<home>|\/|[A-Za-z]:[\\/]|\\\\)[^'\r\n]*'/gi, "'<path>'")
+    .replace(/"(?:<home>|\/|[A-Za-z]:[\\/]|\\\\)[^"\r\n]*"/gi, '"<path>"')
+    .replace(/`(?:<home>|\/|[A-Za-z]:[\\/]|\\\\)[^`\r\n]*`/gi, '`<path>`')
+    // Unquoted paths: once matched, redact through to the next double-quote/backtick or end of line
+    // (apostrophes stay part of the path so /Users/o'brien/repo never leaks its tail).
+    .replace(/<home>[^"`\r\n]*/gi, '<path>')
+    .replace(/\bfile:\/\/[^"`\r\n]*/gi, '<path>')
+    .replace(/[A-Za-z]:\\[^"`\r\n]*/g, '<path>')
+    .replace(/(?<![\w.])[A-Za-z]:\/[^"`\r\n]*/g, '<path>')
+    .replace(/\\\\[^"`\r\n]*/g, '<path>')
+    .replace(/(?<!:\/)\/(?:Users|home|Volumes|private|var|tmp|etc|opt|mnt|srv|root|data|media|Library|Applications|System|usr)\/[^"`\r\n]*/g, '<path>')
+    .replace(/(?<![\w.:/])\/{1,2}[^"`\r\n]+/g, '<path>')
+    // Sweep any tail left after a single-quoted path containing an interior apostrophe (e.g. '/Users/o'brien/x').
+    .replace(/'<path>'[^\s"`]*/g, "'<path>'")
     .replace(/\s+/g, ' ')
     .trim();
   if (out.length > MAX_GIT_ERROR_REPLY_CHARS) {

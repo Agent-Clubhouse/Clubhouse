@@ -13191,13 +13191,22 @@ describe('annex-server', () => {
           maxBufNameSpy.mockRestore();
         }
 
-        // Redaction covers unquoted paths with spaces, backticks, paths after `{`, and boundaryless root/drive paths.
+        // Redaction covers unquoted paths with spaces, apostrophes, backticks, paths after `{`, glued/delimiter paths, and UNC paths.
         const edgeCases: Array<[string, string[]]> = [
           ['fatal: cannot open /Volumes/My Drive/secret-proj/.git/FETCH_HEAD', ['My Drive', 'secret-proj', 'FETCH_HEAD']],
           ['fatal: bad path `/var/private/my repo/file.txt` in git', ['/var/private', 'my repo', 'file.txt']],
           ['fatal: context {/opt/secret-dir/repo}', ['/opt/secret-dir', 'repo']],
           ['fatal: prefix/Users/alice/secret-proj/file.txt', ['alice', 'secret-proj', 'file.txt']],
           ['fatal: prefixC:\\Users\\bob\\secret-proj\\file.txt', ['bob', 'secret-proj', 'file.txt']],
+          ["fatal: /Users/o'brien/repo", ["o'brien", 'brien', 'repo']],
+          ["fatal: C:\\Users\\bob's\\secret", ["bob's", 'secret']],
+          ["fatal: '/Users/o'brien/x'", ['brien', '/x']],
+          ['fatal: a</data/alice>', ['data', 'alice']],
+          ['fatal: a|/data/x', ['data', '/x']],
+          ['fatal: a;/data/x', ['data', '/x']],
+          ['fatal: foo/data/alice', ['data', 'alice']],
+          ['fatal: prefix\\\\server\\share\\alice', ['server', 'share', 'alice']],
+          ['fatal: //server/share/alice', ['server', 'share', 'alice']],
         ];
         for (const [message, forbidden] of edgeCases) {
           const spy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(new Error(message));
@@ -13231,6 +13240,21 @@ describe('annex-server', () => {
         expect(vi.mocked(appLog)).toHaveBeenCalledWith('core:annex', 'warn', 'Remote git target resolution failed', {
           meta: { fallback: 'git_target_failed', errorName: 'Error' },
         });
+      });
+
+      it('returns 403 authorization_revoked when pairingId changes before selectedGitCwd catches a listDurable error (#4669)', async () => {
+        const { ask } = await link();
+        vi.mocked(agentConfigModule.listDurable).mockImplementationOnce(async () => {
+          current = { ...MEMBER, pairingId: 'repaired-pairing-id' };
+          throw new Error('fatal: private-listDurable-detail');
+        });
+        try {
+          const reply = await ask('GET', route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`));
+          expect(reply).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          expect(JSON.stringify(reply)).not.toContain('private-listDurable-detail');
+        } finally {
+          current = MEMBER;
+        }
       });
 
       it('rechecks live authorization before every pty:input write (text and binary) and drops+closes on mid-session revocation (#4669)', async () => {
