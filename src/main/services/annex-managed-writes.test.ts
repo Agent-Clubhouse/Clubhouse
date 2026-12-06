@@ -8,15 +8,15 @@ import type { DurableAgentConfig, Project } from '../../shared/types';
 import { CLUBHOUSE_MCP_PART_ID, type ManagedAgentSetup } from '../../shared/managed-agents-types';
 
 const realEnv = vi.hoisted(() => ({
-  userData: os.tmpdir(),
-  stateDir: os.tmpdir(),
+  userData: '',
+  stateDir: '',
   service: null as unknown as import('./managed-agents/service').ManagedAgentsService,
 }));
 
 vi.mock('electron', () => ({
   app: {
     isPackaged: false,
-    getPath: () => realEnv.userData,
+    getPath: () => realEnv.userData || os.tmpdir(),
   },
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -543,6 +543,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       onChanged: () => { onServiceChanged?.(); },
     });
     realEnv.service = realService;
+    await realService.ensureBuiltins();
 
     const plainDeps: PlainDeps = {
       service: realService,
@@ -610,10 +611,11 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       // 1b. createAgent real 403 mid-create (revoked right after git worktree add, before final ready commit): cleans up worktree + record
       let create403Allowed = true;
       let revokedWorktreePath: string | undefined;
-      const unsub403 = agentConfig.onAgentConfigChanged(() => {
-        const creating = agentConfig.peekCachedDurableConfigs(realRepo).find((a) => a.name === 'RevokedMidWorktree');
-        if (creating?.creation?.stage === 'worktree_added') {
-          revokedWorktreePath = creating.worktreePath;
+      let worktreeExistedBeforeRevoke = false;
+      const unsub403 = agentConfig.onDurableCreationEvent((ev) => {
+        if (ev.stage === 'worktree_added' && ev.config?.name === 'RevokedMidWorktree') {
+          revokedWorktreePath = ev.config.worktreePath;
+          worktreeExistedBeforeRevoke = !!revokedWorktreePath && fs.existsSync(revokedWorktreePath);
           create403Allowed = false;
         }
       });
@@ -621,19 +623,23 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
         const create403Res = await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
           name: 'RevokedMidWorktree',
           color: 'rose',
+          creationRequestId: 'req-revoke-mid',
         }, () => create403Allowed));
         expect(create403Res).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
       } finally {
         unsub403();
       }
       expect(revokedWorktreePath).toBeTruthy();
+      expect(worktreeExistedBeforeRevoke).toBe(true);
       expect(fs.existsSync(revokedWorktreePath!)).toBe(false);
       expect((await agentConfig.listDurable(realRepo)).some((a) => a.name === 'RevokedMidWorktree')).toBe(false);
 
       // 1c. createAgent real 409 post-commit (revoked right after durable ready commit, before saveSetup): finishes setup & returns 409 committed
       let create409Allowed = true;
       const unsub409 = agentConfig.onAgentConfigChanged(() => {
-        const created = agentConfig.peekCachedDurableConfigs(realRepo).find((a) => a.name === 'RevokedAfterCommit');
+        const snap = agentConfig.peekCachedDurableConfigs(realRepo);
+        if (snap.state !== 'loaded') return;
+        const created = snap.agents.find((a) => a.name === 'RevokedAfterCommit');
         if (created && !created.creation && !created.managed) {
           create409Allowed = false;
         }
@@ -780,7 +786,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       let cf409Allowed = true;
       const unsubCf409 = agentConfig.onAgentConfigChanged(() => {
         const current = agentConfig.peekCachedDurableConfig(realRepo, plainTwo.id);
-        if (current?.clubhouseFeatures === true) cf409Allowed = false;
+        if (current && current.clubhouseFeatures !== false) cf409Allowed = false;
       });
       try {
         expect(await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-real', plainTwo.id, { on: true }, () => cf409Allowed)))
