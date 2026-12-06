@@ -11626,7 +11626,7 @@ describe('annex-server', () => {
     it('notifySessionPause tracks sessionPaused state (structural)', () => {
       const fs = require('fs');
       const path = require('path');
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       const source = fs.readFileSync(
         path.resolve(__dirname, 'annex-server.ts'),
         'utf-8',
@@ -11643,7 +11643,7 @@ describe('annex-server', () => {
     it('buildSnapshot includes sessionPaused in payload (structural)', () => {
       const fs = require('fs');
       const path = require('path');
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       const source = fs.readFileSync(
         path.resolve(__dirname, 'annex-server.ts'),
         'utf-8',
@@ -11658,7 +11658,7 @@ describe('annex-server', () => {
     it('resets sessionPaused when last mTLS controller disconnects (structural)', () => {
       const fs = require('fs');
       const path = require('path');
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       const source = fs.readFileSync(
         path.resolve(__dirname, 'annex-server.ts'),
         'utf-8',
@@ -11682,7 +11682,7 @@ describe('annex-server', () => {
       // This structural test reads the source to confirm the fix is in place.
       const fs = require('fs');
       const path = require('path');
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       const source = fs.readFileSync(
         path.resolve(__dirname, 'annex-server.ts'),
         'utf-8',
@@ -11708,7 +11708,7 @@ describe('annex-server', () => {
     it('canvas:mutation handler calls broadcastSnapshotRefresh on success (structural)', () => {
       const fs = require('fs');
       const path = require('path');
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       const source = fs.readFileSync(
         path.resolve(__dirname, 'annex-server.ts'),
         'utf-8',
@@ -11739,7 +11739,7 @@ describe('annex-server', () => {
     beforeAll(() => {
       const fs = require('fs');
       const path = require('path');
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       source = fs.readFileSync(
         path.resolve(__dirname, 'annex-server.ts'),
         'utf-8',
@@ -12127,7 +12127,7 @@ describe('annex-server', () => {
 
   describe('theme broadcast includes terminal colors', () => {
     it('snapshot includes terminalColors field', async () => {
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       const source = await import('fs').then(fs => fs.readFileSync(
         path.join(__dirname, 'annex-server.ts'), 'utf-8',
       ));
@@ -12136,7 +12136,7 @@ describe('annex-server', () => {
     });
 
     it('broadcastThemeChanged includes terminalColors', async () => {
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       const source = await import('fs').then(fs => fs.readFileSync(
         path.join(__dirname, 'annex-server.ts'), 'utf-8',
       ));
@@ -12151,7 +12151,7 @@ describe('annex-server', () => {
 
     beforeAll(() => {
       const fs = require('fs');
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       source = fs.readFileSync(
         path.resolve(__dirname, 'annex-server.ts'),
         'utf-8',
@@ -12331,7 +12331,7 @@ describe('annex-server', () => {
       // handles wireDefinitions. Full behavioral tests exist in
       // remote-canvas-wire-sync.test.ts (5 tests covering restore, non-overwrite,
       // and replacement). This ensures the contract is stable.
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       const source = await import('fs').then(fs => fs.readFileSync(
         path.join(__dirname, '../../renderer/plugins/builtin/canvas/canvas-store.ts'), 'utf-8',
       ));
@@ -12352,7 +12352,7 @@ describe('annex-server', () => {
     beforeAll(() => {
       const fs = require('fs');
       const path = require('path');
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       source = fs.readFileSync(
         path.resolve(__dirname, 'annex-server.ts'),
         'utf-8',
@@ -12396,7 +12396,7 @@ describe('annex-server', () => {
     it('handleWakeAgentWs calls waitForAgentRunning before broadcastSnapshotRefresh', () => {
       const fs = require('fs');
       const path = require('path');
-      // eslint-disable-next-line no-restricted-syntax -- TODO(TC-CRIT-03): structural test pending behavioral conversion
+      // TODO(TC-CRIT-03): structural test pending behavioral conversion
       const source = fs.readFileSync(
         path.resolve(__dirname, 'annex-server.ts'),
         'utf-8',

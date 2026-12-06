@@ -112,6 +112,9 @@ export default tseslint.config(
       'src/main/vendor/framebriar/**',
     ],
   },
+  {
+    linterOptions: { reportUnusedDisableDirectives: 'error' },
+  },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   {

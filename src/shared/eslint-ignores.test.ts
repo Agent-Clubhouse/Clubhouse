@@ -1,4 +1,4 @@
-/* eslint-disable no-restricted-syntax -- TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
+/* TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
 /**
  * Validates that eslint.config.mjs ignores generated output directories,
  * including those inside agent worktrees (.clubhouse/agents/**).
@@ -84,5 +84,42 @@ describe('eslint comment guard configuration', () => {
 
   it('allows explanatory prose that mentions a warning word away from the comment start', async () => {
     expect(await messages('// This preserves a workaround without introducing a TODO.\nexport const value = 1;', 'src/shared/comment-guard-probe.ts', 'no-warning-comments')).toEqual([]);
+  });
+});
+
+describe('unused eslint disable directives', () => {
+  async function lint(code: string) {
+    const [result] = await eslint.lintText(code, {
+      filePath: path.join(root, 'src/shared/unused-disable-probe.test.ts'),
+    });
+    expect(result.fatalErrorCount).toBe(0);
+    return result;
+  }
+
+  it('reports a planted unused directive as an error through the actual config', async () => {
+    const result = await lint('// eslint-disable-next-line no-unused-vars -- planted stale directive\nexport const value = 1;');
+    expect(result.messages).toEqual([
+      expect.objectContaining({ ruleId: null, severity: 2, message: expect.stringContaining('Unused eslint-disable directive') }),
+    ]);
+    expect(result.errorCount).toBe(1);
+  });
+
+  it('preserves a necessary directive and its explanation', async () => {
+    const result = await lint('// eslint-disable-next-line @typescript-eslint/no-unused-vars -- deliberately unused fixture value\nconst unused = 1;\nexport {};');
+    expect(result.messages).toEqual([]);
+    expect(result.suppressedMessages).toEqual([
+      expect.objectContaining({
+        ruleId: '@typescript-eslint/no-unused-vars',
+        suppressions: [{ kind: 'directive', justification: 'deliberately unused fixture value' }],
+      }),
+    ]);
+  });
+
+  it('reports only the unused rule in a mixed directive', async () => {
+    const result = await lint('// eslint-disable-next-line @typescript-eslint/no-unused-vars, no-control-regex -- mixed fixture\nconst unused = 1;\nexport {};');
+    expect(result.messages).toEqual([
+      expect.objectContaining({ ruleId: null, severity: 2, message: expect.stringContaining("no problems were reported from 'no-control-regex'") }),
+    ]);
+    expect(result.suppressedMessages.map(message => message.ruleId)).toEqual(['@typescript-eslint/no-unused-vars']);
   });
 });

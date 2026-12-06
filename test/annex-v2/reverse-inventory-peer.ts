@@ -865,7 +865,7 @@ export async function createInventoryPeer(alias: string) {
         head: git(['rev-parse', 'HEAD']), branch: git(['branch', '--show-current']),
         staged: git(['diff', '--cached', '--name-only']).split('\n').filter(Boolean),
         stashes: git(['stash', 'list']).split('\n').filter(Boolean).length,
-        // eslint-disable-next-line no-restricted-syntax -- Read disposable Git output, not repository source.
+        // Read disposable Git output, not repository source.
         content: fs.readFileSync(path.join(gitRoot, 'tracked.txt'), 'utf8'),
         remoteHead: git(['--git-dir', gitRemote, 'rev-parse', 'refs/heads/main']),
       };
