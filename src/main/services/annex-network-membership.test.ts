@@ -607,7 +607,7 @@ describe('Annex Network membership (#3061)', () => {
     expect(peers.get(B.toLowerCase())?.alias).toBe('Travel laptop');
   });
 
-  it('rejects control, bidi override/isolate, zero-width, lone-surrogate, empty, and oversized device names consistently (#4676)', () => {
+  it('rejects control, bidi, zero-width space/BOM, line/paragraph separator, lone-surrogate, empty, and oversized device names consistently (#4676)', () => {
     open = [A];
     const beforeAlias = peers.get(B.toLowerCase())?.alias;
     const beforeBroadcasts = broadcasts.length;
@@ -619,12 +619,16 @@ describe('Annex Network membership (#3061)', () => {
       'Studio\nMac',
       'Studio\x7fMac',
       'Studio\u0085Mac',
+      'Studio\u061cMac',
+      'Studio\u200bMac',
+      'Studio\u200eMac',
+      'Studio\u200fMac',
+      'Studio\u2028Mac',
+      'Studio\u2029Mac',
       'Studio\u202aMac',
       'Studio\u202eMac',
       'Studio\u2066Mac',
       'Studio\u2069Mac',
-      'Studio\u200bMac',
-      'Studio\u200dMac',
       'Studio\ufeffMac',
       'Studio\ud800Mac',
       'Studio\udfffMac',
@@ -634,6 +638,21 @@ describe('Annex Network membership (#3061)', () => {
     }
     expect(peers.get(B.toLowerCase())?.alias).toBe(beforeAlias);
     expect(broadcasts).toHaveLength(beforeBroadcasts);
+  });
+
+  it('accepts ZWJ emoji sequences and Persian ZWNJ device names (#4676)', () => {
+    open = [A];
+    const goodNames = [
+      '👨‍👩‍👧 Family Mac',
+      '👩‍💻 Work Mac',
+      '🏳️‍🌈 Pride Mac',
+      'مک\u200cبوک',
+    ];
+    for (const good of goodNames) {
+      expect(membership.renameMember(B, good), JSON.stringify(good)).toBe(true);
+      expect(peers.get(B.toLowerCase())?.alias).toBe(good);
+      expect(broadcasts.at(-1)!.message).toMatchObject({ type: 'member-renamed', fingerprint: B, name: good });
+    }
   });
 
   it('does nothing while Annex Network is off here', () => {

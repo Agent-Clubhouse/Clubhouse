@@ -2,9 +2,11 @@
  * Shared validation and sanitization for Annex device and network-member names (#4676).
  *
  * Rejects or strips ASCII/C1 control characters (U+0000-001F, U+007F-009F),
- * bidi overrides/isolates (U+202A-202E, U+2066-2069), zero-width characters
- * (U+200B-200D, U+FEFF), and unpaired UTF-16 surrogates so local and remote
- * rename paths enforce the exact same name rules.
+ * bidi direction marks/overrides/isolates (U+061C, U+200E-200F, U+202A-202E, U+2066-2069),
+ * zero-width space/BOM (U+200B, U+FEFF), Unicode line/paragraph separators
+ * (U+2028-2029), and unpaired UTF-16 surrogates so local and remote rename paths
+ * enforce the exact same name rules. Preserves U+200C (ZWNJ) and U+200D (ZWJ)
+ * for Persian/Indic scripts and emoji sequences.
  */
 export const MAX_ANNEX_DEVICE_NAME_LENGTH = 200;
 
@@ -12,7 +14,12 @@ export function isForbiddenAnnexDeviceNameCode(code: number): boolean {
   return (
     code < 0x20
     || (code >= 0x7f && code <= 0x9f)
-    || (code >= 0x200b && code <= 0x200d)
+    || code === 0x061c
+    || code === 0x200b
+    || code === 0x200e
+    || code === 0x200f
+    || code === 0x2028
+    || code === 0x2029
     || (code >= 0x202a && code <= 0x202e)
     || (code >= 0x2066 && code <= 0x2069)
     || code === 0xfeff
@@ -36,7 +43,8 @@ export function hasForbiddenAnnexDeviceNameChars(value: string): boolean {
 /**
  * Validates and trims a device name consistently across local and remote rename paths.
  * Returns null when the input is non-string, empty/whitespace-only, over 200 characters,
- * or contains control, bidi override/isolate, zero-width, or lone-surrogate characters.
+ * or contains control, bidi direction/override/isolate, zero-width space/BOM,
+ * line/paragraph separator, or lone-surrogate characters.
  */
 export function normalizeAnnexDeviceName(value: unknown): string | null {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_ANNEX_DEVICE_NAME_LENGTH) {
@@ -49,8 +57,9 @@ export function normalizeAnnexDeviceName(value: unknown): string | null {
 
 /**
  * Sanitizes a self-reported network-member name for projection by stripping
- * control, bidi override/isolate, zero-width, and lone-surrogate characters
- * while preserving valid surrogate pairs up to MAX_ANNEX_DEVICE_NAME_LENGTH.
+ * control, bidi direction/override/isolate, zero-width space/BOM,
+ * line/paragraph separator, and lone-surrogate characters while preserving
+ * ZWNJ/ZWJ and valid surrogate pairs up to MAX_ANNEX_DEVICE_NAME_LENGTH.
  */
 export function sanitizeAnnexDeviceName(value: unknown): string {
   if (typeof value !== 'string') return '';

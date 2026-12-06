@@ -70,6 +70,20 @@ describe('See devices and Manage devices (#3068)', () => {
     expect(host.rename).toHaveBeenCalledTimes(2);
   });
 
+  it('distinguishes forbidden-character names from missing devices and accepts ZWJ/ZWNJ names', async () => {
+    const forbidden = await call('rename_device', { id: 'aa:bb', name: 'Studio\u200bMac' });
+    expect(forbidden).toEqual({ text: "That name has characters that can't be used.", isError: true });
+    expect(host.rename).not.toHaveBeenCalled();
+
+    for (const good of ['👨‍👩‍👧 Family Mac', '👩‍💻 Work Mac', '🏳️‍🌈 Pride Mac', 'مک\u200cبوک']) {
+      expect(await call('rename_device', { id: 'aa:bb', name: good })).toEqual({
+        text: `Renamed it to ${good}.`,
+        isError: false,
+      });
+      expect(host.rename).toHaveBeenLastCalledWith('aa:bb', good);
+    }
+  });
+
   it('reconnects only a computer this one connects to, and never pairs one again', async () => {
     expect((await call('reconnect_device', { id: 'ee:ff' })).text).toBe('Trying to connect now.');
     expect(host.reconnect).toHaveBeenCalledWith('ee:ff');

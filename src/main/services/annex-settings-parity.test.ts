@@ -121,12 +121,12 @@ describe('annex-settings-parity (#4676)', () => {
       });
     });
 
-    it('strips control, bidi override/isolate, zero-width, and lone-surrogate characters from self-reported member names', async () => {
+    it('strips control, bidi, zero-width space/BOM, separator, and lone-surrogate characters from self-reported member names', async () => {
       const host = createAnnexSettingsParityHost(makeDeps({
         listNetworkMembers: vi.fn(() => [
           {
             fingerprint: 'aa:bb:cc',
-            name: '\ufeff\u202eLap\x00top\u0085 \u200b\u2066Pro\u2069\ud800 🚀',
+            name: '\ufeff\u202e\u061cLap\x00top\u0085\u200e \u200b\u200f\u2028\u2029\u2066Pro\u2069\ud800 🚀',
             kind: 'desktop' as const,
             connected: true,
             memberCount: 2,
@@ -137,6 +137,54 @@ describe('annex-settings-parity (#4676)', () => {
       const reply = await host.listNetworkMembers(() => true);
       expect(reply.status).toBe(200);
       expect((reply.body as { members: AnnexNetworkMemberListing[] }).members[0].name).toBe('Laptop Pro 🚀');
+    });
+
+    it('preserves ZWJ emoji sequences and Persian ZWNJ names when sanitizing member listings', async () => {
+      const host = createAnnexSettingsParityHost(makeDeps({
+        listNetworkMembers: vi.fn<() => AnnexNetworkMemberListing[]>(() => [
+          {
+            fingerprint: 'fp-family',
+            name: '👨‍👩‍👧 Family Mac',
+            kind: 'desktop',
+            connected: true,
+            memberCount: 4,
+            lastHeard: '2026-12-06T00:00:00.000Z',
+          },
+          {
+            fingerprint: 'fp-work',
+            name: '\u200b👩‍💻 Work Mac\u202e',
+            kind: 'desktop',
+            connected: true,
+            memberCount: 4,
+            lastHeard: '2026-12-06T00:00:00.000Z',
+          },
+          {
+            fingerprint: 'fp-flag',
+            name: '🏳️‍🌈 Pride Mac',
+            kind: 'phone',
+            connected: true,
+            memberCount: 4,
+            lastHeard: '2026-12-06T00:00:00.000Z',
+          },
+          {
+            fingerprint: 'fp-persian',
+            name: '\u200eمک\u200cبوک\u2028',
+            kind: 'desktop',
+            connected: true,
+            memberCount: 4,
+            lastHeard: '2026-12-06T00:00:00.000Z',
+          },
+        ]),
+      }));
+      const reply = await host.listNetworkMembers(() => true);
+      expect(reply.status).toBe(200);
+      const names = (reply.body as { members: AnnexNetworkMemberListing[] }).members.map((m) => m.name);
+      expect(names).toEqual([
+        '👨‍👩‍👧 Family Mac',
+        '👩‍💻 Work Mac',
+        '🏳️‍🌈 Pride Mac',
+        'مک\u200cبوک',
+      ]);
     });
 
     it('enforces the list size cap and marks truncated when exceeding MAX_NETWORK_MEMBERS_PARITY', async () => {
@@ -196,6 +244,24 @@ describe('annex-settings-parity (#4676)', () => {
       });
     });
 
+    it('accepts ZWJ emoji sequences and Persian ZWNJ names on renameDevice', async () => {
+      const goodNames = [
+        '👨‍👩‍👧 Family Mac',
+        '👩‍💻 Work Mac',
+        '🏳️‍🌈 Pride Mac',
+        'مک\u200cبوک',
+      ];
+      for (const name of goodNames) {
+        const deps = makeDeps();
+        const host = createAnnexSettingsParityHost(deps);
+        expect(await host.renameDevice({ fingerprint: 'aa:bb:cc', name }, () => true)).toEqual({
+          status: 200,
+          body: { renamed: true },
+        });
+        expect(deps.renameMember).toHaveBeenCalledExactlyOnceWith('aa:bb:cc', name);
+      }
+    });
+
     it('refuses malformed bodies, extra keys, prototype keys, control characters, and oversized strings', async () => {
       const deps = makeDeps();
       const host = createAnnexSettingsParityHost(deps);
@@ -212,12 +278,16 @@ describe('annex-settings-parity (#4676)', () => {
         { fingerprint: 'fp\n', name: 'Studio' },
         { fingerprint: 'fp', name: 'Studio\x00' },
         { fingerprint: 'fp', name: 'Studio\u0085' },
+        { fingerprint: 'fp', name: 'Studio\u061c' },
+        { fingerprint: 'fp', name: 'Studio\u200b' },
+        { fingerprint: 'fp', name: 'Studio\u200e' },
+        { fingerprint: 'fp', name: 'Studio\u200f' },
+        { fingerprint: 'fp', name: 'Studio\u2028' },
+        { fingerprint: 'fp', name: 'Studio\u2029' },
         { fingerprint: 'fp', name: 'Studio\u202a' },
         { fingerprint: 'fp', name: 'Studio\u202e' },
         { fingerprint: 'fp', name: 'Studio\u2066' },
         { fingerprint: 'fp', name: 'Studio\u2069' },
-        { fingerprint: 'fp', name: 'Studio\u200b' },
-        { fingerprint: 'fp', name: 'Studio\u200d' },
         { fingerprint: 'fp', name: 'Studio\ufeff' },
         { fingerprint: 'fp', name: 'Studio\ud800' },
         { fingerprint: 'fp', name: 'Studio', extra: true },
