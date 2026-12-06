@@ -61,6 +61,7 @@ Every PR must include tests. See [Principle 2](PRINCIPLES.md#principle-2-extreme
 
 ```bash
 npm test                 # All unit + component tests (Vitest)
+npm run test:changed      # Related tests for staged, unstaged and untracked changes
 npm run test:unit        # Main + shared unit tests
 npm run test:components  # React component tests (jsdom)
 npm run test:e2e         # Playwright E2E tests (requires packaged app)
@@ -69,6 +70,12 @@ npm run typecheck:tests  # Tests too, against the baseline of known errors (docs
 npm run lint             # ESLint
 npm run validate         # Full pipeline: typecheck → test → make → e2e
 ```
+
+Use `npm run test:changed` as a pre-push first check. To include committed branch changes, run
+`npm run test:changed -- --base origin/main`; this compares against the merge base with `HEAD`
+and also includes working-tree changes. Fetch the base ref first if needed. A clean selection
+skips Vitest. Related tests follow static imports and can miss source-by-path reads, deleted
+dependencies and mock-only dependencies; run `npm test` before merging. Full hosted gates remain unchanged.
 
 **E2E tests** run Playwright against the packaged Electron app. You need to `npm run package` first, or use `npm run validate` which handles the full sequence.
 
