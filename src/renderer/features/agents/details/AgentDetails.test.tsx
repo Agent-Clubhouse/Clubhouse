@@ -230,6 +230,7 @@ describe('AgentDetails for the Dispatcher', () => {
     };
     await renderSettled(<AgentDetails agent={dispatcher} chat={chat} />);
     expect(screen.getByTestId('details-card-actions')).toBeInTheDocument();
+    expect(screen.getByTestId('details-card-scribe')).toBeInTheDocument();
     for (const card of ['changes', 'subagents', 'canvases', 'context', 'mcp', 'provider-skills', 'session']) {
       expect(screen.queryByTestId(`details-card-${card}`)).not.toBeInTheDocument();
     }

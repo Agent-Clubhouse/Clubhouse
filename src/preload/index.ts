@@ -32,6 +32,7 @@ import { parseWindowsPtyArg } from '../shared/windows-pty';
 import { chat } from './chat';
 import { dispatcher } from './dispatcher';
 import { actions } from './actions';
+import { scribe } from './scribe';
 import { htmlPreview } from './html-preview';
 
 export const api = {
@@ -83,6 +84,7 @@ export const api = {
   ...chat,
   ...dispatcher,
   ...actions,
+  ...scribe,
   htmlPreview,
 };
 

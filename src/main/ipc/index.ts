@@ -28,6 +28,7 @@ import { registerTelemetrySettingsHandlers } from './telemetry-settings-handlers
 import { registerFeedbackHandlers } from './feedback-handlers';
 import { registerDispatcherHandlers } from './dispatcher-handlers';
 import { registerActionsHandlers } from './actions-handlers';
+import { registerScribeHandlers } from './scribe-handlers';
 import * as hookServer from '../services/hook-server';
 import { publishCliEndpoint } from '../services/cli-endpoint';
 import { refreshInstalledCli } from '../services/cli-install';
@@ -105,6 +106,7 @@ export function registerAllHandlers(): void {
   registerCanvasIndexHandlers();
   registerDispatcherHandlers();
   registerActionsHandlers();
+  registerScribeHandlers();
   // After the group-project lifecycle listener is attached, so restored
   // group-project wires post their joins and start polling.
   restorePersistedBindings();

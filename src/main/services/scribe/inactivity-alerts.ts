@@ -814,6 +814,14 @@ export class ScribeInactivityEngine {
     return [...this.waits.values()].map((w) => ({ ...w }));
   }
 
+  listOfflineMachines(): Record<string, OfflineMachineRecord> {
+    const out: Record<string, OfflineMachineRecord> = {};
+    for (const [machineId, rec] of this.offlineMachines.entries()) {
+      out[machineId] = { ...rec, notifiedRuleIds: [...rec.notifiedRuleIds] };
+    }
+    return out;
+  }
+
   hasActiveRules(): boolean {
     return this.rules.size > 0;
   }
@@ -2105,6 +2113,10 @@ export function listScribeInactivityRules(): ScribeInactivityRule[] {
 
 export function listPersistedScribeInactivityWaits(): PersistedInactivityWait[] {
   return singleton ? singleton.listWaits() : [];
+}
+
+export function listScribeOfflineMachines(): Record<string, OfflineMachineRecord> {
+  return singleton ? singleton.listOfflineMachines() : {};
 }
 
 /** Called from Electron `powerMonitor.on('resume')` in `src/main/index.ts`. No-op if idle. */
