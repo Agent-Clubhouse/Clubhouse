@@ -977,4 +977,32 @@ describe('durable directional connection guidance', () => {
     expect(fs.existsSync(path.join(userData.dir, 'connection-instructions.json'))).toBe(false);
     expect(binding()?.instructions).toEqual({ '*': 'Initial' });
   });
+
+  it('rejects ASCII control-character instruction keys on new local writes/previews while preserving saved legacy keys on read (#4664)', async () => {
+    applyPersistedBinding(wire({}));
+    const before = await getConnectionGuidance('a', 'b');
+
+    expect(() => previewConnectionGuidance('a', 'b', { 'bad\nkey': 'Rule' })).toThrow('tool names');
+    await expect(saveConnectionGuidance('a', 'b', {
+      instructions: { 'bad\x00key': 'Rule' },
+      revision: before.revision,
+    })).rejects.toThrow('tool names');
+
+    // A pre-existing legacy file with a control-character key stays readable and is never silently deleted.
+    const { directionKey } = await import('../../shared/connection-grants');
+    const file = path.join(userData.dir, 'connection-instructions.json');
+    const legacyRaw = JSON.stringify({
+      version: 1,
+      entries: [{
+        key: `agent:${directionKey({ agentId: 'a' }, { agentId: 'b' })}`,
+        instructions: { 'legacy\tkey': 'Keep reading me' },
+        revision: 'legacy-rev',
+        sourceRevision: 'src-rev',
+      }],
+    });
+    fs.writeFileSync(file, legacyRaw);
+    const read = await getConnectionGuidance('a', 'b');
+    expect(read.instructions).toEqual({ 'legacy\tkey': 'Keep reading me' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(legacyRaw);
+  });
 });

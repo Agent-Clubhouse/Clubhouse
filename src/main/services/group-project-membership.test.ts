@@ -1490,5 +1490,30 @@ describe('members on another computer added under a pairing that has since ended
     expect(bindReadSpy).toHaveBeenCalled();
     expect(bindRevokedRes).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
     expect(await getMembership('gp_linked')).toEqual(beforeBind);
+
+    // S2: Revocation firing after reserve/tmp-write/fsync and right before rename aborts writeMembershipFile before replacing disk state.
+    const nodeFs = await import('node:fs');
+    authorized = true;
+    const beforeRename = await getMembership('gp_linked');
+    const origOpen = nodeFs.promises.open.bind(nodeFs.promises);
+    let flippedAtSync = false;
+    const openSpy = vi.spyOn(nodeFs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await origOpen(...args);
+      const origSync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => {
+        await origSync();
+        authorized = false;
+        flippedAtSync = true;
+      });
+      return handle;
+    });
+    const renameRevokedRes = await withSettingsSurface('annex_desktop', REMOTE, () => host.bindWireForRemote({
+      agentId: remoteAddress('remote-helper'),
+      target: { targetId: 'gp_linked', targetKind: 'group-project', label: 'Linked' },
+    }, () => authorized));
+    openSpy.mockRestore();
+    expect(flippedAtSync).toBe(true);
+    expect(renameRevokedRes).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(await getMembership('gp_linked')).toEqual(beforeRename);
   });
 });

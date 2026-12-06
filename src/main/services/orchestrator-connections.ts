@@ -161,7 +161,7 @@ async function loadStore(projectPath: string, strict = false): Promise<StoreStat
 }
 
 /** Write atomically: a temp file, then a rename, so a crash never leaves a torn store. */
-async function saveStore(projectPath: string, state: StoreState): Promise<void> {
+async function saveStore(projectPath: string, state: StoreState, precondition?: SettingsCommitPrecondition): Promise<void> {
   if (!state.writable) {
     throw new Error('The orchestrator connections file was written by a newer version of Clubhouse, so this version leaves it unchanged.');
   }
@@ -171,7 +171,12 @@ async function saveStore(projectPath: string, state: StoreState): Promise<void> 
   const body = JSON.stringify({ version: CONNECTION_STORE_VERSION, connections: [...state.connections, ...state.unknown] }, null, 2);
   try {
     await fsp.writeFile(tmp, body, 'utf-8');
+    if (precondition) {
+      await precondition.prepare();
+      precondition.check();
+    }
     await fsp.rename(tmp, file);
+    precondition?.atomicCommitted?.(body);
   } catch (err) {
     await fsp.rm(tmp, { force: true }).catch((): void => undefined);
     throw err;
@@ -254,8 +259,9 @@ export async function removeStoredPair(
       const hits = state.connections.filter(match);
       if (hits.length > 0) {
         if (precondition) { await precondition.prepare(); precondition.check(); }
-        await saveStore(project.path, { ...state, connections: state.connections.filter((c) => !match(c)) });
-        precondition?.atomicCommitted?.('');
+        const nextState = { ...state, connections: state.connections.filter((c) => !match(c)) };
+        if (precondition) await saveStore(project.path, nextState, precondition);
+        else await saveStore(project.path, nextState);
       }
       return hits.length;
     });

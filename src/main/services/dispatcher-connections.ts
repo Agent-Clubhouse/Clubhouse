@@ -185,12 +185,17 @@ async function readStoreFile(options: { strict?: boolean } = {}): Promise<StoreS
   };
 }
 
-async function writeFileAtomically(file: string, body: string): Promise<void> {
+async function writeFileAtomically(file: string, body: string, precondition?: SettingsCommitPrecondition): Promise<void> {
   await fsp.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
   try {
     await fsp.writeFile(tmp, body, 'utf-8');
+    if (precondition) {
+      await precondition.prepare();
+      precondition.check();
+    }
     await fsp.rename(tmp, file);
+    precondition?.atomicCommitted?.(body);
   } catch (err) {
     await fsp.rm(tmp, { force: true }).catch((): void => undefined);
     throw err;
@@ -348,15 +353,17 @@ async function loadStore(): Promise<StoreState> {
 }
 
 /** Takes state from loadStore, so a save carries every pending removal with it. */
-async function saveStore(state: StoreState, requirePendingCleanup = false): Promise<void> {
+async function saveStore(state: StoreState, requirePendingCleanup = false, precondition?: SettingsCommitPrecondition): Promise<void> {
   if (!state.writable) {
     throw new Error('The Dispatcher connections file was written by a newer version of Clubhouse, so this version leaves it unchanged.');
   }
-  await writeFileAtomically(dispatcherConnectionsPath(), JSON.stringify({
+  const body = JSON.stringify({
     version: DISPATCHER_CONNECTION_STORE_VERSION,
     connections: state.connections,
     removedByUser: state.removedByUser,
-  }, null, 2));
+  }, null, 2);
+  if (precondition) await writeFileAtomically(dispatcherConnectionsPath(), body, precondition);
+  else await writeFileAtomically(dispatcherConnectionsPath(), body);
   writesProven = true;
   writesBlocked = false;
   await clearPendingRemovals(requirePendingCleanup);
@@ -438,7 +445,7 @@ export function recordUserRemoval(pair: Pair, precondition?: SettingsCommitPreco
       entry = state.connections.find((c) => samePair(c, pair));
       if (!entry) return false;
       if (precondition) { await precondition.prepare(); precondition.check(); }
-      await saveStore({
+      const nextState: StoreState = {
         ...state,
         connections: state.connections.filter((c) => c !== entry),
         removedByUser: [...state.removedByUser.filter((r) => !samePair(r, pair)), {
@@ -448,8 +455,9 @@ export function recordUserRemoval(pair: Pair, precondition?: SettingsCommitPreco
           targetProjectPath: entry.targetProjectPath,
           removedAt,
         }],
-      });
-      precondition?.atomicCommitted?.('');
+      };
+      if (precondition) await saveStore(nextState, false, precondition);
+      else await saveStore(nextState);
       return true;
     } catch (err) {
       if (isConnectionsAuthRevokedError(err)) throw err;

@@ -407,7 +407,7 @@ async function migrateLegacyGroupProjects(): Promise<void> {
     // Only the host gives a group project its record (#3363).
     if (isReplica(gp) || await isMembershipManaged(gp.id)) continue;
     if (!isNewGroupProject(gp)) wires ??= await readCanvasWiresStrictly();
-    await adopt(gp, inventory, wires ?? []);
+    await adopt(gp, inventory, { canvasWires: wires ?? [] });
   }
   // Also repair missing admissions in groups already managed before this launch.
   await reconcileMembership();
@@ -456,10 +456,9 @@ async function readCanvasWiresStrictly(): Promise<PersistedBinding[]> {
 async function adopt(
   gp: GroupProject,
   inventory: Inventory,
-  canvasWires?: PersistedBinding[],
-  precondition?: SettingsCommitPrecondition,
+  options?: { canvasWires?: PersistedBinding[]; precondition?: SettingsCommitPrecondition },
 ): Promise<void> {
-  const membershipOptions = precondition ? { precondition } : undefined;
+  const membershipOptions = options?.precondition ? { precondition: options.precondition } : undefined;
   if (isNewGroupProject(gp)) {
     const init = (draft: GroupProjectMembership) => {
       draft.autoJoin = gp.scope?.level === 'project';
@@ -471,7 +470,7 @@ async function adopt(
     appLog('core:group-project', 'info', 'New group project membership initialized', { meta: { groupProjectId: gp.id } });
     return;
   }
-  const wires = (canvasWires ?? await readCanvasWiresStrictly()).filter((w) => w.targetKind === 'group-project' && w.targetId === gp.id);
+  const wires = (options?.canvasWires ?? await readCanvasWiresStrictly()).filter((w) => w.targetKind === 'group-project' && w.targetId === gp.id);
   const live = bindingManager.getAllBindings().filter((b) => b.targetKind === 'group-project' && b.targetId === gp.id);
   const pairs = new Map<string, { name?: string; disabledTools?: string[]; instructions?: Record<string, string> }>();
   for (const w of wires) {
@@ -812,8 +811,13 @@ export async function addMember(
   const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
   const replica = isReplica(gp);
   if (!replica && !(await isMembershipManaged(gp.id))) {
-    if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
-    await adopt(gp, inventory, undefined, options.precondition);
+    if (options.precondition) {
+      await options.precondition.prepare();
+      options.precondition.check();
+      await adopt(gp, inventory, { precondition: options.precondition });
+    } else {
+      await adopt(gp, inventory);
+    }
   }
   if (!replica && groupProjectHost.localAgentId(gp, agentId) === null) {
     const linked = await linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine));
@@ -885,8 +889,13 @@ export async function excludeMember(
   const gp = await requireGroupProject(groupProjectId);
   const inventory = await readInventory();
   if (!isReplica(gp) && !(await isMembershipManaged(gp.id))) {
-    if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
-    await adopt(gp, inventory, undefined, options.precondition);
+    if (options.precondition) {
+      await options.precondition.prepare();
+      options.precondition.check();
+      await adopt(gp, inventory, { precondition: options.precondition });
+    } else {
+      await adopt(gp, inventory);
+    }
   }
   const agent = inventory.agents.get(agentId);
   const quick = await liveQuickAgents();

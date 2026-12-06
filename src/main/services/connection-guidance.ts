@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'crypto';
+import { hasAsciiControl } from '../../shared/ascii-control';
 import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
 import { directionKey } from '../../shared/connection-grants';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
@@ -34,12 +35,12 @@ let writeQueue: Promise<unknown> = Promise.resolve();
 const bindingRevisions = new WeakMap<McpBinding, string>();
 let reportedReadError = false;
 
-function instructionsOf(raw: unknown): Record<string, string> {
+function instructionsOf(raw: unknown, options?: { allowLegacyControlKeys?: boolean }): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Connection instructions must be a tool-to-text object.');
   const entries: Array<[string, unknown]> = Object.entries(raw);
   if (entries.length > 256) throw new Error('Connection instructions must contain at most 256 tool names.');
   const cleaned = entries.flatMap(([key, value]): Array<[string, string]> => {
-    if (!key || key.length > 200 || typeof value !== 'string' || value.length > 64_000) {
+    if (!key || key.length > 200 || (!options?.allowLegacyControlKeys && hasAsciiControl(key)) || typeof value !== 'string' || value.length > 64_000) {
       throw new Error('Connection instructions must have tool names and text values of at most 64,000 characters.');
     }
     return value.trim() ? [[key, value]] : [];
@@ -59,7 +60,7 @@ function parsedEntry(raw: unknown): GuidanceEntry {
     || !('instructions' in raw)) {
     throw new Error('Saved connection guidance could not be read. Repair connection-instructions.json before editing it.');
   }
-  return { key: raw.key, revision: raw.revision, sourceRevision: raw.sourceRevision, instructions: instructionsOf(raw.instructions) };
+  return { key: raw.key, revision: raw.revision, sourceRevision: raw.sourceRevision, instructions: instructionsOf(raw.instructions, { allowLegacyControlKeys: true }) };
 }
 
 /** Never read the settings store's optimistic cache, including during an atomic rename. */
@@ -113,7 +114,7 @@ async function snapshotOf(binding: McpBinding): Promise<{ snapshot: ConnectionGu
   if (!sameBinding(binding, kind) || sourceVersion !== getConnectionGuidanceSourceVersion(binding.agentId, binding.targetId)) {
     throw new Error('Connection guidance ownership changed. Reload before editing; your draft has not been applied.');
   }
-  const originals = sources.map((source) => ({ ...source, instructions: instructionsOf(source.instructions) }))
+  const originals = sources.map((source) => ({ ...source, instructions: instructionsOf(source.instructions, { allowLegacyControlKeys: true }) }))
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
   const file = committedFile();
   const saved = entryOf(file, guidanceKey(binding.agentId, binding.targetId, binding.targetKind));
@@ -134,7 +135,7 @@ async function snapshotOf(binding: McpBinding): Promise<{ snapshot: ConnectionGu
     sourceVersion,
     snapshot: {
       agentId: binding.agentId, targetId: binding.targetId,
-      instructions: instructionsOf(instructions ?? {}),
+      instructions: instructionsOf(instructions ?? {}, { allowLegacyControlKeys: true }),
       hasOverride: saved !== undefined,
       sources: originals, unreadable,
       conflictingSources: new Set(originals.filter((s) => Object.keys(s.instructions).length > 0).map((s) => JSON.stringify(s.instructions))).size > 1,
@@ -159,7 +160,7 @@ export async function getConnectionGuidance(agentId: string, targetId: string): 
   if (offlineKinds.length !== 1 || sources.length === 0) {
     throw new Error('A unique saved connection source and endpoint kind could not be proved. Reload Connections before inspecting guidance.');
   }
-  const originals = sources.map((source) => ({ ...source, instructions: instructionsOf(source.instructions) }))
+  const originals = sources.map((source) => ({ ...source, instructions: instructionsOf(source.instructions, { allowLegacyControlKeys: true }) }))
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
   const sourceRevision = hash({ sources: originals, unreadable });
   const file = committedFile();
@@ -172,7 +173,7 @@ export async function getConnectionGuidance(agentId: string, targetId: string): 
   const notice = 'Saved guidance only: this direction is not connected. Editing and tool-description previews are unavailable until it reconnects. No session or tool client was started.'
     + (!ownership.managed && !saved && conflictingSources ? ' Original source guidance conflicts; no combined guidance is selected. Inspect each retained original.' : '');
   return {
-    agentId, targetId, instructions: instructionsOf(instructions ?? {}), hasOverride: saved !== undefined,
+    agentId, targetId, instructions: instructionsOf(instructions ?? {}, { allowLegacyControlKeys: true }), hasOverride: saved !== undefined,
     sources: originals, unreadable, conflictingSources, needsSourceConfirmation: false,
     readOnly: true, offline: true, readOnlyReason: notice, notice,
     revision: hash(['offline', saved?.revision, sourceRevision, sourceVersion]),
@@ -336,7 +337,7 @@ export function startConnectionGuidance(): void {
       const ownership = connectionGuidanceOwnership(binding.agentId, binding.targetId);
       const instructions = ownership.managed ? ownership.instructions : resolve(binding.agentId, binding.targetId, binding.targetKind);
       if (instructions !== undefined && sameBinding(binding, kind)
-        && hash(instructionsOf(instructions)) !== hash(instructionsOf(binding.instructions ?? {}))) {
+        && hash(instructionsOf(instructions, { allowLegacyControlKeys: true })) !== hash(instructionsOf(binding.instructions ?? {}, { allowLegacyControlKeys: true }))) {
         bindingManager.setInstructions(binding.agentId, binding.targetId, instructions);
       }
     }

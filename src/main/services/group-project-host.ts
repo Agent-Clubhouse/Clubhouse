@@ -800,11 +800,16 @@ class GroupProjectHostService {
       // Only a person in a window on this computer may remove or change a switched-off member's row.
       const next = personInLocalWindow() ? changed : validateMembership(keepInactiveMembers(id, current, changed), hostMachine);
       if (sameJson(current, next)) return { membership: current, seq: await this.seqOf(id) };
+      const currentCheck = options.precondition
+        ? () => { options.precondition!.check(); return true; }
+        : undefined;
       if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
       const seq = await reserve();
+      if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
       // Fails closed: a member on another computer that can't be bound to the pairing with it now is not added.
       bindMembershipChange(id, current, next);
-      await writeMembershipFile(id, next);
+      if (currentCheck) await writeMembershipFile(id, next, currentCheck);
+      else await writeMembershipFile(id, next);
       options.precondition?.atomicCommitted?.('');
       const candidates = confirmedDepartures(current, next);
       departed.push(...candidates);

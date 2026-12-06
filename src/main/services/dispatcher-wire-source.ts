@@ -208,9 +208,26 @@ export async function saveWireRemoval(agentId: string, precondition?: SettingsCo
     if (isDispatcherPath(path)) continue;
     const agent = (await listDurable(path)).find((a) => a.id === agentId);
     if (!agent) continue;
-    if (precondition) { await precondition.prepare(); precondition.check(); }
-    await setOrchestrationPolicy(path, agentId, { connectToDispatcher: false });
-    precondition?.atomicCommitted?.('');
+    if (precondition) {
+      let preWritePassed = false;
+      const gated: SettingsCommitPrecondition = {
+        prepare: async () => {
+          if (!preWritePassed) await precondition.prepare();
+        },
+        check: () => {
+          if (!preWritePassed) {
+            precondition.check();
+            preWritePassed = true;
+          } else {
+            precondition.atomicCommitted?.('');
+          }
+        },
+      };
+      const result = await setOrchestrationPolicy(path, agentId, { connectToDispatcher: false }, { commitPrecondition: gated });
+      if (result.ok) precondition.atomicCommitted?.('');
+    } else {
+      await setOrchestrationPolicy(path, agentId, { connectToDispatcher: false });
+    }
     return true;
   }
   return false;

@@ -166,8 +166,21 @@ export async function applyConnectionTools(
     if (options.precondition) {
       await options.precondition.prepare();
       options.precondition.check();
-      if (!saved) await recordMemberDisabledTools(targetId, agentId, tools, { precondition: options.precondition });
-      options.precondition.check();
+      if (!saved) {
+        let diskCommitted = false;
+        const wrapped: ConnectionCommitPrecondition = {
+          ...options.precondition,
+          atomicCommitted: (body: string) => {
+            diskCommitted = true;
+            options.precondition!.atomicCommitted?.(body);
+          },
+        };
+        await recordMemberDisabledTools(targetId, agentId, tools, { precondition: wrapped });
+        if (!diskCommitted) {
+          // Unmanaged group project (no disk write occurred): recheck after async lookup before updating live binding.
+          options.precondition.check();
+        }
+      }
       bindingManager.setDisabledTools(agentId, targetId, tools);
       options.precondition.atomicCommitted?.('');
       return tools;
@@ -192,9 +205,28 @@ export async function applyConnectionTools(
       return saved;
     }
     if (!binding) return disabledTools; // kind unknown: nothing is written
-    if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
+    if (options.precondition) {
+      const controller = federationDirection(connectionEnd(agentId), connectionEnd(targetId));
+      if (controller) {
+        await options.precondition.prepare();
+        options.precondition.check();
+        bindingManager.setDisabledTools(agentId, targetId, controller.disabledTools, []);
+        options.precondition.atomicCommitted?.('');
+        return disabledTools;
+      }
+      if (connectionFileIsNewer()) {
+        await options.precondition.prepare();
+        options.precondition.check();
+        bindingManager.setDisabledTools(agentId, targetId, disabledTools);
+        options.precondition.atomicCommitted?.('');
+        return disabledTools;
+      }
+      await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, undefined, options.precondition);
+      bindingManager.setDisabledTools(agentId, targetId, disabledTools);
+      recordConnectionChange({ fromAgentId: agentId, toAgentId: targetId, disabledTools, migrated: true });
+      return disabledTools;
+    }
     restoreTools(agentId, targetId, 'agent', disabledTools);
-    options.precondition?.atomicCommitted?.('');
     return disabledTools;
   }
   // An edit (the canvas popover, the Connections card), or a sleeping agent's wire: the store, then the binding follows.
@@ -442,22 +474,31 @@ export async function removeSourceAcrossMachines(
   const other = connectionEnd(address);
   if (!other.machineId) throw new Error('That agent is on this computer.');
   const changed: Array<readonly [AgentAddress, AgentAddress]> = [];
-  for (const [from, to] of [[local(agentId), other], [other, local(agentId)]] as const) {
-    const direction = getConnectionDirection(from, to);
-    if ((kind === 'user_link' && direction?.link) || (kind === 'card_link' && direction?.cardLink) || (kind === 'tool_link' && activeAgentLinks(direction).length)) changed.push([from, to]);
-    if (kind === 'user_link' && direction?.link) {
-      if (precondition) await setConnectionLink(from, to, false, [], precondition);
-      else await setConnectionLink(from, to, false);
+  let wroteAny = false;
+  try {
+    for (const [from, to] of [[local(agentId), other], [other, local(agentId)]] as const) {
+      const direction = getConnectionDirection(from, to);
+      if ((kind === 'user_link' && direction?.link) || (kind === 'card_link' && direction?.cardLink) || (kind === 'tool_link' && activeAgentLinks(direction).length)) changed.push([from, to]);
+      if (kind === 'user_link' && direction?.link) {
+        if (precondition) await setConnectionLink(from, to, false, [], precondition);
+        else await setConnectionLink(from, to, false);
+        wroteAny = true;
+      }
+      if (kind === 'card_link' && direction?.cardLink) {
+        if (precondition) await removeCardDirection(from, to, precondition);
+        else await removeCardDirection(from, to);
+        wroteAny = true;
+      }
+      if (kind === 'tool_link' && activeAgentLinks(direction).length) {
+        if (precondition) await removeAgentNetworkSources(from, to, { precondition });
+        else await removeAgentNetworkSources(from, to);
+        wroteAny = true;
+        markSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, bindingTargetOf(from), bindingTargetOf(to));
+      }
     }
-    if (kind === 'card_link' && direction?.cardLink) {
-      if (precondition) await removeCardDirection(from, to, precondition);
-      else await removeCardDirection(from, to);
-    }
-    if (kind === 'tool_link' && activeAgentLinks(direction).length) {
-      if (precondition) await removeAgentNetworkSources(from, to, { precondition });
-      else await removeAgentNetworkSources(from, to);
-      markSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, bindingTargetOf(from), bindingTargetOf(to));
-    }
+  } catch (err) {
+    if (wroteAny) await rebuildPersistedBindings();
+    throw err;
   }
   await rebuildPersistedBindings();
   const { bySource, failed } = await collectSourcesByPair();
@@ -523,7 +564,6 @@ export async function removeUserLink(fromAgentId: string, toAgentId: string, pre
   const hadLink = !!getConnectionDirection(connectionEnd(fromAgentId), connectionEnd(toAgentId))?.link;
   if (precondition) await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false, [], precondition);
   else await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false);
-  precondition?.check();
   if (hadLink) recordConnectionChange({ fromAgentId, toAgentId, disabledTools: getConnectionDirection(connectionEnd(fromAgentId), connectionEnd(toAgentId))?.disabledTools ?? [], link: false });
   await rebuildPersistedBindings();
 }

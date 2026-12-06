@@ -175,3 +175,36 @@ it('separates #4066 ordinary-agent restriction from commit preconditions and blo
   )).rejects.toThrow(ConnectionsAuthorizationRevokedError);
   expect(getConnectionDirection({ agentId: 'a' }, { agentId: 'b' })).toBeUndefined();
 });
+
+it('finishes in-memory follow-through (clearBindingRemovedByUser and rebuildPersistedBindings) if revocation fires after commit (#4664)', async () => {
+  const persisted = await import('./persisted-bindings');
+  vi.mocked(persisted.clearBindingRemovedByUser).mockClear();
+  vi.mocked(persisted.rebuildPersistedBindings).mockClear();
+
+  let authorized = true;
+  let committed = false;
+  const precondition = {
+    prepare: async () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+    check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+    committed: () => {
+      committed = true;
+      authorized = false;
+    },
+  };
+
+  await addCardConnection(
+    { agentId: 'a', targetId: 'b', targetKind: 'agent', twoWay: false, allow: ['send_message'], allowBack: [] },
+    precondition,
+  );
+  expect(committed).toBe(true);
+  expect(getConnectionDirection({ agentId: 'a' }, { agentId: 'b' })?.cardLink).toBeDefined();
+  expect(persisted.clearBindingRemovedByUser).toHaveBeenCalledWith('a', 'b');
+  expect(persisted.rebuildPersistedBindings).toHaveBeenCalledTimes(1);
+
+  authorized = true;
+  committed = false;
+  await removeCardConnection('a', 'b', precondition);
+  expect(committed).toBe(true);
+  expect(getConnectionDirection({ agentId: 'a' }, { agentId: 'b' })?.cardLink).toBeUndefined();
+  expect(persisted.rebuildPersistedBindings).toHaveBeenCalledTimes(2);
+});

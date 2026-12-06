@@ -155,7 +155,6 @@ export class HostRelationshipDependencies implements RelationshipDependencies {
           expected.set(key(direction.from.agentId, direction.to.agentId), structuredClone(normalized));
         }
         committed = true;
-        this.check(original, true); fence.check();
       },
     };
     if (action.kind === 'connect') {
@@ -170,6 +169,10 @@ export class HostRelationshipDependencies implements RelationshipDependencies {
       await setConnectionTools({ agentId: action.fromId }, { agentId: action.toId }, disabled, enabled, guarded);
     } else if (action.source === 'card_link') await removeCardConnection(action.fromId, action.toId, guarded, { restrictToCardDirections: true });
     else await removeUserLink(action.fromId, action.toId, guarded);
+    if (committed) {
+      this.check(original, true);
+      fence.check();
+    }
     return { changed: committed };
   }
 }

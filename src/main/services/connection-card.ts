@@ -227,7 +227,6 @@ export async function addCardConnection(
       }
       throw new Error('A newer removal canceled this connection.');
     }
-    precondition?.check();
     clearBindingRemovedByUser(caller.id, targetId);
     if (request.twoWay) clearBindingRemovedByUser(targetId, caller.id);
   }
@@ -258,6 +257,5 @@ export async function removeCardConnection(
       else await excludeGroupMember(targetId, agentId);
     }
   }
-  precondition?.check();
   await rebuildPersistedBindings();
 }
