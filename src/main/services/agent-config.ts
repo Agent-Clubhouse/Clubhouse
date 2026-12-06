@@ -3122,10 +3122,12 @@ export interface DurableCreationRunOptions {
   copyLegacyDefaults?: boolean;
   /** MCP creation stays unconnected from its first record until bootstrap is approved. */
   connectToDispatcher?: false;
+  /** Optional commit-time fence checked before initial record creation, during worktree setup, and at the final ready commit. */
+  writePrecondition?: AgentConfigWritePrecondition;
 }
 
 /** The creation options a createDurable caller can set. */
-export type DurableCreationCopyOptions = Pick<DurableCreationRunOptions, 'copyLegacyDefaults' | 'creationRequestId' | 'connectToDispatcher' | 'contextWindow'>;
+export type DurableCreationCopyOptions = Pick<DurableCreationRunOptions, 'copyLegacyDefaults' | 'creationRequestId' | 'connectToDispatcher' | 'contextWindow' | 'writePrecondition'>;
 
 export interface DurableCreationHandle {
   /** The new agent's record, in the 'creating' state. */
@@ -3224,7 +3226,7 @@ async function mutateAgentRecord(
   projectPath: string,
   agentId: string,
   fn: (agent: DurableAgentConfig) => void,
-  { flush = false }: { flush?: boolean } = {},
+  { flush = false, writePrecondition }: { flush?: boolean; writePrecondition?: AgentConfigWritePrecondition } = {},
 ): Promise<DurableAgentConfig | null> {
   const scope = currentCreationGit();
   // Import preparation can invalidate a clean cache; load the mutation snapshot afterward.
@@ -3238,7 +3240,18 @@ async function mutateAgentRecord(
   assertAgentMutationAuthority();
   const before = scope ? cloneAgent(agent) : undefined;
   fn(agent);
-  await writeCreationMutation(projectPath, agents, agent, before, activeCreations.get(agentId)?.deferWritesUntilReady);
+  await writeCreationMutation(
+    projectPath,
+    agents,
+    agent,
+    before,
+    activeCreations.get(agentId)?.deferWritesUntilReady,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    writePrecondition,
+  );
   if (flush) await flushAgentConfig(projectPath);
   return cloneAgent(agent);
 }
@@ -3604,7 +3617,12 @@ export async function beginDurableCreation(
   activeCreations.set(id, active);
   agents.push(config);
   try {
-    await writeAgents(projectPath, agents);
+    if (options.writePrecondition) {
+      const preCheck: AgentConfigWritePrecondition = { check: () => options.writePrecondition!.check() };
+      await writeAgents(projectPath, agents, false, undefined, undefined, undefined, preCheck);
+    } else {
+      await writeAgents(projectPath, agents);
+    }
     // With a worktree to make, the record must be on disk before git starts,
     // so a quit mid-create is found on the next launch. Without one there is
     // nothing to clean up, so the usual debounced write is enough.
@@ -3676,11 +3694,12 @@ async function runDurableCreation(
   };
   const checkCancelled = () => {
     assertAgentMutationAuthority();
+    options.writePrecondition?.check();
     if (signal.aborted) throw new DurableCreationCancelledError();
   };
   /** Update the record; a missing record means it was removed mid-create. */
-  const update = async (fn: (agent: DurableAgentConfig) => void, flush = false) => {
-    const updated = await mutateAgentRecord(projectPath, id, fn, { flush });
+  const update = async (fn: (agent: DurableAgentConfig) => void, flush = false, writePrecondition?: AgentConfigWritePrecondition) => {
+    const updated = await mutateAgentRecord(projectPath, id, fn, writePrecondition ? { flush, writePrecondition } : { flush });
     if (!updated) throw new DurableCreationCancelledError();
     return updated;
   };
@@ -3838,7 +3857,7 @@ async function runDurableCreation(
 
     checkCancelled();
     // Flushed when a worktree was made, so a quit right after ready is not mistaken for an interrupted creation.
-    const ready = await update((agent) => { delete agent.creation; }, !!plan);
+    const ready = await update((agent) => { delete agent.creation; }, !!plan, options.writePrecondition);
     emit('ready', ready);
     return ready;
   } catch (err) {
@@ -5554,15 +5573,18 @@ function managedAuditFields(agent: DurableAgentConfig): Record<string, unknown> 
  * Unmanaged agents (#2893): false turns off Clubhouse hooks (status,
  * permission prompts). The Clubhouse MCP always runs, so it stays on.
  */
-async function setClubhouseFeaturesInner(projectPath: string, agentId: string, on: boolean): Promise<void> {
+async function setClubhouseFeaturesInner(projectPath: string, agentId: string, on: boolean, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
+  if (precondition) await precondition.prepare();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
   if (!agent) throw new Error('Agent not found');
   if (agent.managed) throw new Error('Clubhouse features are part of a managed agent\'s setup');
+  precondition?.check(agent);
   const before = { clubhouseFeatures: agent.clubhouseFeatures };
   if (on) delete agent.clubhouseFeatures;
   else agent.clubhouseFeatures = false;
   await writeAgents(projectPath, agents);
+  precondition?.accepted?.(cloneAgent(agent));
   await auditChanges('agent', 'agent', agentId, before, { clubhouseFeatures: agent.clubhouseFeatures }, { clubhouseFeatures: 'value' });
 }
 
@@ -6269,8 +6291,8 @@ export async function setManagedMigration(...args: Parameters<typeof setManagedM
   return withAgentActivity(args[1], () => setManagedMigrationInner(...args));
 }
 
-export async function setClubhouseFeatures(projectPath: string, agentId: string, on: boolean): Promise<void> {
-  return withAgentActivity(agentId, () => setClubhouseFeaturesInner(projectPath, agentId, on));
+export async function setClubhouseFeatures(projectPath: string, agentId: string, on: boolean, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
+  return withAgentActivity(agentId, () => (precondition ? setClubhouseFeaturesInner(projectPath, agentId, on, precondition) : setClubhouseFeaturesInner(projectPath, agentId, on)));
 }
 
 export async function setHelperStartFields(projectPath: string, agentId: string, fields: HelperStartFields): Promise<void> {

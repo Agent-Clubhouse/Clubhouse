@@ -353,6 +353,8 @@ import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } f
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import type { ManagedReadsReply } from './annex-managed-reads';
+import type { ManagedWritesReply } from './annex-managed-writes';
+import { MANAGED_WRITES_LIMITS } from '../../shared/remote-managed-writes';
 import type { GroupParityReply } from './annex-group-parity';
 import { GROUP_PARITY_INJECT_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
 import type { GoobersParityReply } from './annex-goobers-parity';
@@ -6908,6 +6910,167 @@ const handleManagedPersonaCopiesRoute = managedReadRoute(
   'managed_persona_copies_failed',
 );
 
+let annexManagedWritesHost: ReturnType<typeof import('./annex-managed-writes').createDefaultAnnexManagedWritesHost> | null = null;
+async function getAnnexManagedWrites() {
+  if (!annexManagedWritesHost) {
+    const mod = await import('./annex-managed-writes');
+    annexManagedWritesHost = mod.createDefaultAnnexManagedWritesHost();
+  }
+  return annexManagedWritesHost;
+}
+
+function managedWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean, peerFingerprint: string) => Promise<ManagedWritesReply>,
+  errorCode: string,
+  maxBodyBytes: number = MANAGED_WRITES_LIMITS.maxWriteBodyBytes,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const initialPeer = findPairedPeer(principal.fingerprint);
+    if (!initialPeer || !annexPeers.controlsThisMachine(initialPeer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('managed_write_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    try {
+      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (err) {
+      // telemetry-exempt: never log raw managed part, template or agent write payloads.
+      if (isBodyTooLarge(err)) {
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
+        return;
+      }
+      sendJson(ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized, principal.fingerprint),
+      );
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or managed part content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex managed write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleManagedPartCreateRoute = managedWriteRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexManagedWrites()).createPart(body, authorized),
+  'managed_part_create_failed',
+  MANAGED_WRITES_LIMITS.maxPartWriteBodyBytes,
+);
+const handleManagedPartUpdateRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).updatePart(match[1], body, authorized),
+  'managed_part_update_failed',
+  MANAGED_WRITES_LIMITS.maxPartWriteBodyBytes,
+);
+const handleManagedPartForkRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).forkPart(match[1], body, authorized),
+  'managed_part_fork_failed',
+);
+const handleManagedPartDeleteRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).deletePart(match[1], body, authorized),
+  'managed_part_delete_failed',
+);
+const handleManagedPartRestoreRevisionRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).restorePartRevision(match[1], body, authorized),
+  'managed_part_restore_failed',
+);
+const handleManagedTemplateDeleteRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).deleteTemplate(match[1], body, authorized),
+  'managed_template_delete_failed',
+  MANAGED_WRITES_LIMITS.maxEmptyBodyBytes,
+);
+const handleManagedTemplateFromAgentRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).templateFromAgent(match[1], match[2], body, authorized),
+  'managed_template_from_agent_failed',
+);
+const handleManagedAgentCreateRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized, peerFingerprint) => (await getAnnexManagedWrites()).createAgent(match[1], body, authorized, peerFingerprint),
+  'managed_agent_create_failed',
+);
+const handleManagedAgentConvertRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).convertAgent(match[1], match[2], body, authorized),
+  'managed_agent_convert_failed',
+);
+const handleManagedAgentUnmanageRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).unmanageAgent(match[1], match[2], body, authorized),
+  'managed_agent_unmanage_failed',
+);
+const handleManagedAgentApplySettingsRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).applySettings(match[1], match[2], body, authorized),
+  'managed_agent_apply_settings_failed',
+);
+const handleManagedAgentClubhouseFeaturesRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).setClubhouseFeatures(match[1], match[2], body, authorized),
+  'managed_agent_clubhouse_features_failed',
+);
+const handleManagedAgentRemovePersonaCopiesRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).removePersonaCopies(match[1], match[2], body, authorized),
+  'managed_agent_remove_persona_copies_failed',
+);
+const handleManagedProjectPartReviewRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).reviewProjectPart(match[1], body, authorized),
+  'managed_project_part_review_failed',
+);
+const handleManagedProjectPartAddRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).addProjectPart(match[1], body, authorized),
+  'managed_project_part_add_failed',
+);
+const handleManagedProjectPartUpdateRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).updateProjectPart(match[1], match[2], body, authorized),
+  'managed_project_part_update_failed',
+);
+const handleManagedProjectPartKeepRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).keepProjectPart(match[1], match[2], body, authorized),
+  'managed_project_part_keep_failed',
+);
+const handleManagedProjectTemplateReviewRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).reviewProjectTemplate(match[1], body, authorized),
+  'managed_project_template_review_failed',
+);
+const handleManagedProjectTemplateAddRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).addProjectTemplate(match[1], body, authorized),
+  'managed_project_template_add_failed',
+);
+const handleManagedProjectTemplateUpdateRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).updateProjectTemplate(match[1], match[2], body, authorized),
+  'managed_project_template_update_failed',
+);
+const handleManagedProjectTemplateKeepRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).keepProjectTemplate(match[1], match[2], body, authorized),
+  'managed_project_template_keep_failed',
+);
+
 const GROUP_PARITY_BODY_MAX_BYTES = 128 * 1024;
 let annexGroupParityHost: ReturnType<typeof import('./annex-group-parity').createDefaultAnnexGroupParityHost> | null = null;
 async function getAnnexGroupParity() {
@@ -10320,17 +10483,38 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/cancel$/, handler: handleAppTelemetryBackfillCancelRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/dismiss$/, handler: handleAppTelemetryBackfillDismissRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts(?:\?[^#]*)?$/, handler: handleManagedPartsListRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-library\/parts$/, handler: handleManagedPartCreateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartUpdateRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/fork$/, handler: handleManagedPartForkRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/delete$/, handler: handleManagedPartDeleteRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/restore-revision$/, handler: handleManagedPartRestoreRevisionRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/consumers$/, handler: handleManagedPartConsumersRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/app\/managed-library\/templates\/([^/?]+)$/, handler: handleManagedTemplateDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/model-efforts(?:\?[^#]*)?$/, handler: handleManagedModelEffortsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/project-templates$/, handler: handleManagedProjectTemplatesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/git-excludes$/, handler: handleManagedProjectGitExcludesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts$/, handler: handleManagedProjectPartsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts\/review$/, handler: handleManagedProjectPartReviewRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts\/add$/, handler: handleManagedProjectPartAddRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts\/([^/?]+)\/update$/, handler: handleManagedProjectPartUpdateRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts\/([^/?]+)\/keep$/, handler: handleManagedProjectPartKeepRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/templates\/review$/, handler: handleManagedProjectTemplateReviewRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/templates\/add$/, handler: handleManagedProjectTemplateAddRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/templates\/([^/?]+)\/update$/, handler: handleManagedProjectTemplateUpdateRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/templates\/([^/?]+)\/keep$/, handler: handleManagedProjectTemplateKeepRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/preview-draft$/, handler: handleManagedPreviewDraftRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/agents$/, handler: handleManagedAgentCreateRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview$/, handler: handleManagedPreviewRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-unmanage$/, handler: handleManagedPreviewUnmanageRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/unmanage$/, handler: handleManagedAgentUnmanageRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-convert$/, handler: handleManagedPreviewConvertRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/convert$/, handler: handleManagedAgentConvertRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/settings$/, handler: handleManagedAgentApplySettingsRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/clubhouse-features$/, handler: handleManagedAgentClubhouseFeaturesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies$/, handler: handleManagedPersonaCopiesRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies\/remove$/, handler: handleManagedAgentRemovePersonaCopiesRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/template-from-agent$/, handler: handleManagedTemplateFromAgentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/host-views(?:\?[^#]*)?$/, handler: handleGroupParityListRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/scope-options$/, handler: handleGroupParityScopeOptionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/coverage(?:\?[^#]*)?$/, handler: handleGroupParityCoverageRoute },
