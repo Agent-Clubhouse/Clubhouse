@@ -58,28 +58,30 @@ const integrationAliases = {
 // project (#4526) while keeping main's exact aliases, setupFiles and timeouts.
 export const ioProjectInclude = ['src/main/**/*.git.test.ts'];
 
-const heavyTransferFiles = [
+const heavyTransferMainFiles = [
   'src/main/services/agent-runtime/checkpoints.test.ts',
   'src/main/services/annex-agent-calls.test.ts',
   'src/main/services/framebriar/feedback-service.sdk.test.ts',
   'src/main/services/group-project-network.sim.test.ts',
-  'src/main/services/handoff-apply.test.ts',
-  'src/main/services/handoff-host-transfer.test.ts',
-  'src/main/services/handoff-preparations.test.ts',
-  'src/main/services/handoff-snapshot.test.ts',
   'src/main/services/read-only-repository-changes.test.ts',
+];
+const heavyTransferIoFiles = [
+  'src/main/services/handoff-apply.git.test.ts',
+  'src/main/services/handoff-host-transfer.git.test.ts',
+  'src/main/services/handoff-preparations.git.test.ts',
+  'src/main/services/handoff-snapshot.git.test.ts',
 ];
 const heavyProducerMainFiles = [
   'src/main/services/annex-server.test.ts',
   'src/main/services/clubhouse-mcp/tools/project-import-tools.test.ts',
   'src/main/services/git-service.branch.test.ts',
-  'src/main/services/handoff-git-bundle.test.ts',
-  'src/main/services/handoff-git-receive.test.ts',
-  'src/main/services/handoff-transfer-integration.test.ts',
   'src/main/services/project-import/service.test.ts',
 ];
 const heavyProducerIoFiles = [
   'src/main/services/git-watcher.git.test.ts',
+  'src/main/services/handoff-git-bundle.git.test.ts',
+  'src/main/services/handoff-git-receive.git.test.ts',
+  'src/main/services/handoff-transfer-integration.git.test.ts',
 ];
 const producerAdmissionFile = 'test/annex-v2/handoff-producer-admission.test.ts';
 
@@ -103,12 +105,12 @@ export const createUnitTestConfig = (mode = 'test') => defineConfig({
         test: {
           name: 'main',
           ...sharedTestConfig,
-          include: mode === 'unit-heavy-transfer' ? heavyTransferFiles
+          include: mode === 'unit-heavy-transfer' ? heavyTransferMainFiles
             : mode === 'unit-heavy-producer' ? heavyProducerMainFiles : ['src/main/**/*.test.ts', 'scripts/**/*.test.ts'],
           exclude: [
             ...configDefaults.exclude,
             ...(mode === 'unit-heavy-transfer' || mode === 'unit-heavy-producer' ? [] : ioProjectInclude),
-            ...(mode === 'unit-pool' ? [...heavyTransferFiles, ...heavyProducerMainFiles] : []),
+            ...(mode === 'unit-pool' ? [...heavyTransferMainFiles, ...heavyProducerMainFiles] : []),
           ],
           setupFiles: ['./test/standard-runtime-boundary.ts'],
           environment: 'node',
@@ -121,8 +123,9 @@ export const createUnitTestConfig = (mode = 'test') => defineConfig({
         test: {
           name: 'io',
           ...sharedTestConfig,
-          include: mode === 'unit-heavy-producer' ? heavyProducerIoFiles : ioProjectInclude,
-          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? heavyProducerIoFiles : [])],
+          include: mode === 'unit-heavy-transfer' ? heavyTransferIoFiles
+            : mode === 'unit-heavy-producer' ? heavyProducerIoFiles : ioProjectInclude,
+          exclude: [...configDefaults.exclude, ...(mode === 'unit-pool' ? [...heavyTransferIoFiles, ...heavyProducerIoFiles] : [])],
           setupFiles: ['./test/standard-runtime-boundary.ts'],
           environment: 'node',
         },
@@ -173,7 +176,7 @@ export const createUnitTestConfig = (mode = 'test') => defineConfig({
         },
         resolve: { alias: integrationAliases },
       },
-    ].filter(project => mode === 'unit-heavy-transfer' ? project.test.name === 'main'
+    ].filter(project => mode === 'unit-heavy-transfer' ? ['main', 'io'].includes(project.test.name)
       : mode === 'unit-heavy-producer' ? ['main', 'io', 'integration'].includes(project.test.name) : true),
   },
   resolve: { alias: aliases },
