@@ -39,7 +39,7 @@ vi.mock('../telemetry/helper-usage', () => ({
 }));
 
 import {
-  QUOTA_CACHE_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, noteProviderFailure, peekProviderQuota, peekQuotaCalibrationPlan, providerStartWarning, readProviderQuota, watchSessionQuota,
+  QUOTA_CACHE_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, noteProviderFailure, peekProviderQuota, peekQuotaCalibrationPlan, peekQuotaWindowTimes, providerStartWarning, readProviderQuota, watchSessionQuota,
 } from './provider-quota';
 import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
 import { antigravityAutoQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
@@ -698,4 +698,18 @@ it('keeps each read and each session report for the burn-rate projection (#4788)
   W.read = async () => { throw new Error('offline'); };
   await forceProviderQuota('claude-code');
   expect(W.history).toEqual([]);
+});
+
+it('says when each cached window was read, by window key, without reading (#4788)', async () => {
+  watchSessionQuota();
+  W.registrations.set('c-1', { projectPath: '/p', orchestrator: 'claude-code' });
+  W.read = async () => ({ kind: 'windows', windows: [
+    { name: 'week', usedPercent: 10, resetsAt: NOW + 86_400_000, asOf: NOW },
+    { name: '5h', usedPercent: 3, resetsAt: NOW + 3_600_000, asOf: NOW },
+  ] });
+  expect(peekQuotaWindowTimes('claude-code')).toEqual({});
+  await readProviderQuota('claude-code');
+  await vi.advanceTimersByTimeAsync(60_000);
+  W.chat!({ type: 'usage', agentId: 'c-1', data: { scope: 'session', limits: [{ window: '5h', utilization: 0.2 }] } });
+  expect(peekQuotaWindowTimes('claude-code')).toEqual({ weekly: NOW, fiveHour: NOW + 60_000 });
 });

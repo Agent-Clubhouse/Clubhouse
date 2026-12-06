@@ -5,11 +5,12 @@
  */
 import type { QuotaView } from '../../../shared/helper-routing';
 import { quotaBars, type QuotaBar, type QuotaProjection } from '../../../shared/quota-pace';
+import type { UsageSummaryProvider } from '../../../shared/usage-summary';
 
 export const USAGE_QUOTA_CACHE_KEY = 'clubhouse-usage-quota-v1';
 
 export type ShownBar = QuotaBar & {
-  /** The reading time of the answer this window came from. */
+  /** When this window was read. */
   asOf: string | null;
   /** Where recent rates led, as of that answer. Never saved. */
   projections?: QuotaProjection[];
@@ -20,7 +21,7 @@ export interface ShownQuota {
   bars: ShownBar[];
   /** The oldest reading behind the bars. */
   asOf: string | null;
-  /** The reading time of the newest answer taken, so an older one can be told apart. */
+  /** The newest reading in any answer taken, so an older answer can be told apart. */
   latest: string | null;
 }
 
@@ -90,18 +91,21 @@ function shownFrom(bars: ShownBar[], latest: string | null): ShownQuota {
  * newer one settled. Undefined: nothing known yet.
  */
 export function nextShownQuota(
-  shown: ShownQuota | undefined, quota: QuotaView | undefined, now: number, projections: Record<string, QuotaProjection[]> = {},
+  shown: ShownQuota | undefined, quota: QuotaView | undefined, now: number,
+  { windowReadAt = {}, projections = {} }: Pick<UsageSummaryProvider, 'windowReadAt' | 'projections'> = {},
 ): ShownQuota | undefined {
   if (!quota || !isQuotaAnswer(quota)) return shown;
-  const at = quota.asOf;
+  // A window with no time of its own takes the answer's, which is its oldest.
+  const read: ShownBar[] = quotaBars(quota).map((bar) => ({ ...bar, asOf: windowReadAt[bar.key] ?? quota.asOf, ...(projections[bar.key] && { projections: projections[bar.key] }) }));
+  // The answer as a whole is as new as the newest thing in it.
+  const at = [quota.asOf, ...read.map((b) => b.asOf)].filter((t): t is string => !!t).sort().pop() ?? null;
   const late = readAfter(shown?.latest, at, now);
-  const read: ShownBar[] = quotaBars(quota).map((bar) => ({ ...bar, asOf: at, ...(projections[bar.key] && { projections: projections[bar.key] }) }));
   // No plan limits: that answer only counts if nothing newer has been taken.
   if (!read.some(hasReading)) return late ? shown : shownFrom([], at ?? shown?.latest ?? null);
   const before = shown?.bars ?? [];
   const bars = before.flatMap((old) => {
     const next = read.find((b) => b.key === old.key);
-    if (next) return [readAfter(old.asOf, at, now) ? old : next];
+    if (next) return [readAfter(old.asOf, next.asOf, now) ? old : next];
     if (late) return [old];
     // A window left out as too old to count keeps its last reading until it resets.
     return quota.incompleteWindows?.length && old.resetsAt && Date.parse(old.resetsAt) > now ? [old] : [];

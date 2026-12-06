@@ -85,7 +85,7 @@ function usePlanLimits() {
     setQuotas((before) => {
       const next = { ...before };
       for (const p of answered) {
-        const shown = nextShownQuota(before[p.id], p.quota, now, p.projections);
+        const shown = nextShownQuota(before[p.id], p.quota, now, p);
         if (shown) next[p.id] = shown;
       }
       return next;

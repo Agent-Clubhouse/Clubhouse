@@ -15,7 +15,7 @@ import type { UsageSummary, UsageSummaryDays, UsageSummaryProvider } from '../..
 import { getLogDir } from '../telemetry/local-control';
 import { appLog } from './log-service';
 import * as logSettings from './log-settings';
-import { forceProviderQuota, readProviderQuota } from './provider-quota';
+import { forceProviderQuota, peekQuotaWindowTimes, readProviderQuota } from './provider-quota';
 import { quotaHistory } from './quota-history';
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -68,7 +68,7 @@ export async function readUsageRecords(dir: string, since?: string): Promise<unk
   return out;
 }
 
-export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: string; now?: number; refreshQuota?: boolean; readQuota?: typeof readProviderQuota; history?: typeof quotaHistory; linesRecorded?: boolean } = {}): Promise<UsageSummary> {
+export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: string; now?: number; refreshQuota?: boolean; readQuota?: typeof readProviderQuota; windowTimes?: typeof peekQuotaWindowTimes; history?: typeof quotaHistory; linesRecorded?: boolean } = {}): Promise<UsageSummary> {
   const now = deps.now ?? Date.now();
   const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
   const records = await readUsageRecords(deps.dir ?? getLogDir(), since);
@@ -78,6 +78,7 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
   // `refreshQuota` is the page just opened: ask each CLI now, and wait longer for the answer.
   const readQuota = deps.readQuota ?? (deps.refreshQuota ? async (id: string) => (await forceProviderQuota(id)).quota : readProviderQuota);
   const history = deps.history ?? quotaHistory;
+  const windowTimes = deps.windowTimes ?? peekQuotaWindowTimes;
   const known = new Set<string>();
   const providers: UsageSummaryProvider[] = await Promise.all(Object.values(PROVIDER_DESCRIPTORS).map(async (d) => {
     known.add(d.id);
@@ -85,9 +86,18 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
     const quotaKind = d.helperRouting.quota;
     const quota = quotaKind === 'reader' ? await readQuota(d.id).catch((): undefined => undefined) : undefined;
     const { provider: _p, ...usage } = row ?? {};
+    const bars = quotaBars(quota);
+    // Taken straight after the read, so they are the times of the windows it answered with.
+    const times = quota ? windowTimes(d.id) : {};
+    const windowReadAt = Object.fromEntries(bars.flatMap((b) => (times[b.key] === undefined ? [] : [[b.key, new Date(times[b.key]).toISOString()]])));
     // Timed after the read, which may just have added a reading.
-    const projections = quota ? quotaProjections(quotaBars(quota), history(d.id), deps.now ?? Date.now()) : {};
-    return { id: d.id, name: d.displayName, quotaKind, ...(quota && { quota }), ...(Object.keys(projections).length > 0 && { projections }), ...(row && { usage: usage as UsageSummaryProvider['usage'] }) };
+    const projections = quota ? quotaProjections(bars, history(d.id), deps.now ?? Date.now()) : {};
+    return {
+      id: d.id, name: d.displayName, quotaKind, ...(quota && { quota }),
+      ...(Object.keys(windowReadAt).length > 0 && { windowReadAt }),
+      ...(Object.keys(projections).length > 0 && { projections }),
+      ...(row && { usage: usage as UsageSummaryProvider['usage'] }),
+    };
   }));
   const otherProviders = byProvider.rows.filter((r) => !known.has(r.provider ?? '')).map(({ provider, ...t }) => ({ provider: provider ?? 'unknown', ...t }));
   const roles = roleRows.map(({ role, ...t }) => ({ role: role ?? 'unknown', ...t }));

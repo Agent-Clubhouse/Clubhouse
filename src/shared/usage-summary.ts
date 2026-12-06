@@ -24,6 +24,8 @@ export interface UsageSummaryProvider {
   quotaKind: 'reader' | 'unknown';
   /** Absent for a provider whose limits can't be read. */
   quota?: QuotaView;
+  /** When each window of `quota` was read (ISO), by window key (quota-pace.ts): `quota.asOf` is only the oldest. */
+  windowReadAt?: Record<string, string>;
   /** Where recent burn rates lead, by window key (quota-pace.ts). Absent with too few readings. */
   projections?: Record<string, QuotaProjection[]>;
   /** Tokens its agents used in the period. Absent when none of its turns were logged. */

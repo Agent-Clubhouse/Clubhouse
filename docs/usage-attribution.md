@@ -70,7 +70,8 @@ process reads them from the local log through the same aggregator
   - **On opening.** The page shows the limits it last showed, with their age
     ("as of 2m ago"), and asks each CLI again. A read that fails keeps them. A
     login that reports no plan limits clears them. Each window is compared by
-    its reading time, so an older answer arriving late changes nothing newer.
+    its own reading time, so an older answer arriving late changes nothing
+    newer. The age shown is the oldest window's.
     This cache is in the window's local storage: window names, percentages and
     times.
   - **Projection.** From the readings of the last 2 hours and the last 24

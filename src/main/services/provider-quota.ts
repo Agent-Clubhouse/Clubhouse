@@ -38,6 +38,7 @@ import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { agentRegistry } from './agent-registry';
 import { appLog } from './log-service';
 import { recordQuotaHistory } from './quota-history';
+import { quotaWindowKey } from '../../shared/quota-pace';
 
 /** These are tunable starting proposals, not measured values. */
 export const QUOTA_CACHE_MS = 5 * 60_000;
@@ -177,6 +178,14 @@ function viewOf(entry: QuotaEntry, now: number, model?: string): QuotaView {
     source: entry.source,
     refreshAfterSeconds,
   };
+}
+
+/** When each cached window of a provider's limits was read (epoch ms), by window key (quota-pace.ts). Never probes. */
+export function peekQuotaWindowTimes(providerId: string): Record<string, number> {
+  return Object.fromEntries((entries.get(providerId)?.windows ?? []).flatMap((w) => {
+    const key = quotaWindowKey(w);
+    return key && Number.isFinite(w.asOf) ? [[key, w.asOf] as const] : [];
+  }));
 }
 
 /** Reclassify cached evidence at decision time without starting or waiting for a provider read. */

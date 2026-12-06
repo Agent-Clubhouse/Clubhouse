@@ -45,6 +45,18 @@ describe('nextShownQuota', () => {
     expect(windows(nextShownQuota(late, used(1, 1, iso(-7 * MIN)), NOW))).toEqual(windows(late));
   });
 
+  it('judges each window by its own time, not by the oldest one in the answer', () => {
+    // Weekly still counts but is older than the 5-hour window, so the answer’s own `asOf` is the weekly one.
+    const windowReadAt = { weekly: iso(-10 * MIN), fiveHour: iso(0) };
+    const projections = { fiveHour: [{ lookback: '2h' as const, newestAt: NOW, outcome: 'left' as const, leftPercent: 7 }] };
+    const fresh = nextShownQuota(undefined, used(40, 20, iso(-10 * MIN)), NOW, { windowReadAt, projections })!;
+    expect(fresh).toMatchObject({ asOf: iso(-10 * MIN), latest: iso(0) });
+    const late = nextShownQuota(fresh, used(45, 10, iso(-MIN)), NOW, { windowReadAt: { weekly: iso(-MIN), fiveHour: iso(-MIN) } })!;
+    expect(windows(late)).toEqual([['weekly', 45, iso(-MIN)], ['fiveHour', 20, iso(0)]]);
+    expect(late.bars[1].projections).toEqual(projections.fiveHour);
+    expect(nextShownQuota(fresh, noPlan(iso(-5 * MIN)), NOW)).toBe(fresh);
+  });
+
   it('neither removes nor brings back a window on a late answer', () => {
     const weeklyOnly = nextShownQuota(shown(), view({ asOf: iso(0), fiveHour: null }), NOW)!;
     expect(weeklyOnly.bars.map((b) => b.key)).toEqual(['weekly']);
@@ -80,7 +92,7 @@ describe('nextShownQuota', () => {
 
 describe('saved quotas', () => {
   it('come back as saved, without projections or a provider with nothing to show', () => {
-    const projected = nextShownQuota(undefined, view({}), NOW, { weekly: [{ lookback: '2h', newestAt: NOW, outcome: 'left', leftPercent: 1 }] })!;
+    const projected = nextShownQuota(undefined, view({}), NOW, { projections: { weekly: [{ lookback: '2h', newestAt: NOW, outcome: 'left', leftPercent: 1 }] } })!;
     expect(projected.bars[0].projections).toHaveLength(1);
     saveShownQuotas({ 'codex-cli': projected, 'claude-code': { bars: [], asOf: null, latest: iso(0) } });
     expect(loadShownQuotas()).toEqual({ 'codex-cli': nextShownQuota(undefined, view({}), NOW) });

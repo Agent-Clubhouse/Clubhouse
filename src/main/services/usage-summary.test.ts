@@ -5,7 +5,7 @@ import * as path from 'path';
 
 vi.mock('../telemetry/local-control', () => ({ getLogDir: () => '/nonexistent-log-dir' }));
 vi.mock('./log-settings', () => ({ getSettings: () => ({ enabled: true, namespaces: {}, minLogLevel: 'info' }) }));
-vi.mock('./provider-quota', () => ({ readProviderQuota: vi.fn(), forceProviderQuota: vi.fn() }));
+vi.mock('./provider-quota', () => ({ readProviderQuota: vi.fn(), forceProviderQuota: vi.fn(), peekQuotaWindowTimes: vi.fn(() => ({})) }));
 vi.mock('./quota-history', () => ({ quotaHistory: vi.fn(() => ({})) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
@@ -79,6 +79,14 @@ describe('readUsageSummary', () => {
     const summary = await readUsageSummary(1, { dir, now: NOW, readQuota: vi.fn(async () => reading), history: history as never, linesRecorded: true });
     expect(summary.providers.find((p) => p.id === 'codex-cli')?.projections?.weekly).toEqual([expect.objectContaining({ lookback: '2h', outcome: 'runs_out' })]);
     expect(summary.providers.find((p) => p.id === 'claude-code')).not.toHaveProperty('projections');
+  });
+
+  it('says when each window it shows was read, since the reading’s own time is only the oldest', async () => {
+    const windowTimes = (id: string): Record<string, number> => (id === 'codex-cli' ? { weekly: NOW - 600_000, fiveHour: NOW } : {});
+    const summary = await readUsageSummary(1, { dir, now: NOW, readQuota: vi.fn(async () => quota), windowTimes, linesRecorded: true });
+    // Only the windows the reading lists: this one has no 5-hour window.
+    expect(summary.providers.find((p) => p.id === 'codex-cli')?.windowReadAt).toEqual({ weekly: new Date(NOW - 600_000).toISOString() });
+    expect(summary.providers.find((p) => p.id === 'claude-code')).not.toHaveProperty('windowReadAt');
   });
 
   it('skips files last written before the period and lines stamped before it', async () => {

@@ -154,17 +154,34 @@ describe('UsageSettingsView', () => {
       expect(row().textContent).toContain('as of just now');
     });
 
+    it('keeps a newer window when a late answer is newer only than the oldest window of the refreshed one', async () => {
+      const both = (weekly: number, fiveHour: number, read: [weekly: number, fiveHour: number]) => codex(
+        weekly, { asOf: iso(-read[0]), fiveHour: { usedPercent: fiveHour, resetsAt: iso(3_600_000) } },
+        { windowReadAt: { weekly: iso(-read[0]), fiveHour: iso(-read[1]) } },
+      );
+      const answers: Array<(summary: UsageSummary) => void> = [];
+      mount((_days, options) => new Promise<UsageSummary>((resolve) => { answers[options ? 0 : 1] = resolve; }));
+      await act(async () => { answers[0](both(31, 20, [10 * MIN, 0])); });
+      await act(async () => { answers[1](both(32, 10, [3.5 * MIN, 3.5 * MIN])); });
+      expect(screen.getByRole('meter', { name: 'Codex 5-hour limit' })).toHaveAttribute('aria-valuenow', '20');
+      expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '32');
+      expect(row().textContent).toContain('as of 3m ago');
+    });
+
     it('stops saying where a rate leads once its newest reading is over 30 minutes old, while the page stays open', async () => {
       vi.useFakeTimers({ now: Date.parse('2026-12-05T12:00:00.000Z') });
       try {
-        mount(async () => codex(40, {}, { projections: { weekly: [{ lookback: '2h', newestAt: Date.now() - 5 * MIN, outcome: 'left', leftPercent: 20 }] } }));
+        const get = mount(async () => codex(40, {}, { projections: { weekly: [{ lookback: '2h', newestAt: Date.now() - 5 * MIN, outcome: 'left', leftPercent: 20 }] } }));
         await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const asked = get.mock.calls.length;
         expect(row().textContent).toContain('~20% left at reset');
         await act(async () => { await vi.advanceTimersByTimeAsync(24 * MIN); });
         expect(row().textContent).toContain('~20% left at reset');
         await act(async () => { await vi.advanceTimersByTimeAsync(2 * MIN); });
         expect(row().textContent).not.toContain('left at reset');
         expect(row().textContent).toContain('40% used');
+        // The page's own clock does it: nothing is read again.
+        expect(get).toHaveBeenCalledTimes(asked);
       } finally {
         vi.useRealTimers();
       }
