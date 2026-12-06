@@ -18,6 +18,41 @@ export function isValidHelperProvider(value: unknown): value is string {
 }
 
 export const GRANT_TOOLS_PATH = '/api/v1/app/grant-tools';
+export const REMOVE_DISPOSED_MANY_PATH = '/api/v1/agents/remove-disposed';
+
+/** Valid session id for session-name updates, matching agent-session-resume's validSelectedSessionId. */
+export function isValidParitySessionId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 1024
+    && value !== '.' && value !== '..' && !/[\\/]/.test(value)
+    && !Array.from(value).some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
+}
+
+/** Valid friendly session name (null clears it, string up to 200 chars with no control chars). */
+export function isValidFriendlySessionName(value: unknown): value is string | null {
+  if (value === null) return true;
+  return typeof value === 'string' && value.length <= 200
+    && !Array.from(value).some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
+}
+
+export function agentRemoveDisposedPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/remove-disposed`;
+}
+
+export function agentTurnOffOrchestrationPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/turn-off-orchestration`;
+}
+
+export function agentSessionNamePath(agentId: string, sessionId: string): string {
+  return `/api/v1/agents/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/name`;
+}
+
+export function agentGrantsResetPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/grants/reset`;
+}
+
+export function agentBackupRestorePath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agent-backup/restore`;
+}
 
 export function agentHelpersPath(
   projectId: string,

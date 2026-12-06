@@ -544,6 +544,76 @@ export function registerAnnexClientHandlers(): void {
     (_event, satelliteId, projectId) => annexClient.requestAgentBackupInfo(satelliteId, projectId),
   ));
 
+  // Remote agent parity write handlers (#4666) — require local main-frame human window
+  const assertParityHumanWindow = (event: Electron.IpcMainInvokeEvent, code: string) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error(code);
+    }
+  };
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 })],
+    async (event, satelliteId, projectId, agentId) => {
+      assertParityHumanWindow(event, 'agent_parity_human_window_required');
+      return annexClient.requestRemoveDisposed(satelliteId, projectId, agentId);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY, withValidatedArgs(
+    [stringArg(), arrayArg(objectArg<{ projectId: string; agentId: string }>({
+      validate: (v, name) => {
+        if (typeof v.projectId !== 'string' || typeof v.agentId !== 'string' || !v.projectId || !v.agentId) {
+          throw new Error(`${name} needs a projectId and an agentId`);
+        }
+      },
+    }), { maxLength: 5000 })],
+    async (event, satelliteId, entries) => {
+      assertParityHumanWindow(event, 'agent_parity_human_window_required');
+      return annexClient.requestRemoveDisposedMany(satelliteId, entries);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg(), booleanArg({ optional: true })],
+    async (event, satelliteId, projectId, agentId, choice, force) => {
+      assertParityHumanWindow(event, 'agent_parity_human_window_required');
+      if (choice !== 'keep' && choice !== 'dispose' && choice !== 'cancel') throw new Error(`Unknown choice: ${choice}`);
+      return annexClient.requestTurnOffOrchestration(satelliteId, projectId, agentId, choice, force);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg({ maxLength: 1024 }), stringArg({ optional: true, maxLength: 200 })],
+    async (event, satelliteId, projectId, agentId, sessionId, friendlyName) => {
+      assertParityHumanWindow(event, 'agent_parity_human_window_required');
+      return annexClient.requestUpdateSessionName(satelliteId, projectId, agentId, sessionId, friendlyName ?? null);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_SET_GRANT, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<Omit<import('../../shared/agent-grant-changes').GrantChange, 'by' | 'at'>>()],
+    async (event, satelliteId, projectId, agentId, change) => {
+      assertParityHumanWindow(event, 'agent_grants_human_window_required');
+      return annexClient.requestSetAgentGrant(satelliteId, projectId, agentId, change);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 })],
+    async (event, satelliteId, projectId, agentId) => {
+      assertParityHumanWindow(event, 'agent_grants_human_window_required');
+      return annexClient.requestResetAgentGrants(satelliteId, projectId, agentId);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 })],
+    async (event, satelliteId, projectId) => {
+      assertParityHumanWindow(event, 'agent_parity_human_window_required');
+      return annexClient.requestRestoreFromBackup(satelliteId, projectId);
+    },
+  ));
+
   // Proxy IPC: reorder durable agents on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],

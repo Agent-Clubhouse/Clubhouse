@@ -9,19 +9,33 @@
  */
 import * as path from 'path';
 import type {
+  DeleteResult,
   DurableAgentConfig,
   HelperCascadeResult,
   HelperDeleteChoice,
   HelperDisposeChecks,
   HelperInProject,
   Project,
+  RemoveDisposedManyResult,
 } from '../../shared/types';
-import type { HelperAccessResolution } from '../../shared/orchestration-policy';
-import type { AgentGrantsView, GrantToolMap } from '../../shared/agent-grant-changes';
-import { isValidHelperProvider, isValidParityId } from '../../shared/remote-agent-parity';
+import type {
+  HelperAccessResolution,
+  OrchestrationOffChoice,
+  TurnOffOrchestrationResult,
+} from '../../shared/orchestration-policy';
+import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
+import { isDisposedAgent } from '../../shared/agent-helpers';
+import {
+  isValidFriendlySessionName,
+  isValidHelperProvider,
+  isValidParityId,
+  isValidParitySessionId,
+} from '../../shared/remote-agent-parity';
 import * as agentConfig from './agent-config';
-import { readAgentGrants } from './agent-grants-service';
+import { readAgentGrants, resetAgentGrants, setAgentGrant } from './agent-grants-service';
 import { grantToolMap } from './clubhouse-mcp/tool-registry';
+import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
+import { removeDisposedHelpersOf } from './disposed-helper-cleanup';
 import { listHelpersEverywhere, type HelperEntry } from './helper-index';
 import { dispatcherFolderProject } from './mobile-dispatcher';
 import * as orchestrationPolicy from './orchestration-policy';
@@ -59,6 +73,21 @@ export interface AnnexAgentParityDeps {
   getBackupInfo: (
     projectPath: string,
   ) => Promise<{ backupAgents: DurableAgentConfig[]; currentCount: number; recoveryRequired?: boolean } | null>;
+  getDurableConfig: (projectPath: string, agentId: string) => Promise<DurableAgentConfig | null>;
+  deleteUnregister: (projectPath: string, agentId: string) => Promise<DeleteResult>;
+  removeDisposedHelpersOf: (projectPath: string, orchestratorId: string) => Promise<number>;
+  isDispatcherAgent: (projectPath: string, agentId: string) => boolean;
+  turnOffOrchestration: (
+    projectPath: string,
+    agentId: string,
+    choice: OrchestrationOffChoice,
+    options?: { force?: boolean },
+  ) => Promise<TurnOffOrchestrationResult>;
+  updateSessionName: (projectPath: string, agentId: string, sessionId: string, friendlyName: string | null) => Promise<void>;
+  setAgentGrant: (projectPath: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>) => Promise<AgentGrantsView>;
+  resetAgentGrants: (projectPath: string, agentId: string) => Promise<AgentGrantsView>;
+  restoreFromBackup: (projectPath: string) => Promise<{ restoredCount: number; agents: DurableAgentConfig[] }>;
+  broadcastSnapshotRefresh: () => void;
 }
 
 const DEFAULT_DEPS: AnnexAgentParityDeps = {
@@ -73,10 +102,66 @@ const DEFAULT_DEPS: AnnexAgentParityDeps = {
   readAgentGrants: (projectPath, agentId) => readAgentGrants(projectPath, agentId),
   grantToolMap: () => grantToolMap(),
   getBackupInfo: (projectPath) => agentConfig.getBackupInfo(projectPath),
+  getDurableConfig: (projectPath, agentId) => agentConfig.getDurableConfig(projectPath, agentId),
+  deleteUnregister: (projectPath, agentId) => agentConfig.deleteUnregister(projectPath, agentId),
+  removeDisposedHelpersOf: (projectPath, orchestratorId) => removeDisposedHelpersOf(projectPath, orchestratorId),
+  isDispatcherAgent: (projectPath, agentId) => isDispatcherPath(projectPath) || isDispatcherIdentityAgentId(agentId),
+  turnOffOrchestration: (projectPath, agentId, choice, options) =>
+    orchestrationPolicy.turnOffOrchestration(projectPath, agentId, choice, options),
+  updateSessionName: (projectPath, agentId, sessionId, friendlyName) =>
+    agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName),
+  setAgentGrant: (projectPath, agentId, change) => setAgentGrant(projectPath, agentId, change),
+  resetAgentGrants: (projectPath, agentId) => resetAgentGrants(projectPath, agentId),
+  restoreFromBackup: (projectPath) => agentConfig.restoreFromBackup(projectPath),
+  broadcastSnapshotRefresh: () => {},
 };
 
-const refuse = (status: number, error: string): AgentParityReply => ({ status, body: { error } });
+const KNOWN_GRANT_REFUSAL_MESSAGES = new Set([
+  'Not a Clubhouse permission: an action, a target, and off, ask or allow',
+  'This permission is always on.',
+  'Scribes are observe-only and can hold only agent.observe and agent.read permissions.',
+  'A wider permission for this allows it. Change that one instead.',
+  'To stop it starting or removing helpers, turn off Let this agent orchestrate.',
+  'Removing helpers asks first, which asks before starting them too. Set Delete agents and remove helpers to Allow first.',
+  'Saved grants unavailable.',
+]);
+
+const KNOWN_RESTORE_REFUSAL_MESSAGES = new Set([
+  'Agent settings have unsaved changes. Wait for them to save before restoring the backup.',
+  'No valid backup is available. Repair .clubhouse/agents.json before starting an agent.',
+]);
+
+const GENERIC_GRANT_REFUSAL = 'Grant change was refused.';
+const GENERIC_RESTORE_REFUSAL = 'Could not restore agent settings from backup.';
+
+const refuse = (status: number, error: string, message?: string): AgentParityReply => ({
+  status,
+  body: message !== undefined ? { error, message: redactSecretValues(message) } : { error },
+});
 const revoked = (): AgentParityReply => refuse(403, 'authorization_revoked');
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_REMOVE_DISPOSED_MANY = 5000;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(body).every((k) => allowed.has(k) && !FORBIDDEN_KEYS.has(k));
+}
+
+function decodeParitySessionId(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    return isValidParitySessionId(decoded) ? decoded : null;
+  } catch {
+    // telemetry-exempt: malformed percent-encoding is answered as invalid_id.
+    return null;
+  }
+}
 
 export function decodeParityId(raw: string): string | null {
   try {
@@ -288,6 +373,275 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     return { status: 200, body };
   }
 
+  async function removeDisposed(
+    projectIdRaw: string,
+    agentIdRaw: string,
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<AgentParityReply> {
+    if (!authorized()) return revoked();
+    const projectId = decodeParityId(projectIdRaw);
+    const agentId = decodeParityId(agentIdRaw);
+    if (!projectId || !agentId) return refuse(400, 'invalid_id');
+    if (rawBody !== undefined && (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0)) {
+      return refuse(400, 'invalid_body');
+    }
+
+    const project = await resolveProject(projectId, true);
+    if (!authorized()) return revoked();
+    if (!project) return refuse(404, 'project_not_found');
+
+    const config = await deps.getDurableConfig(project.path, agentId);
+    if (!authorized()) return revoked();
+    if (!config) return { status: 200, body: { ok: true, message: 'Already removed' } };
+    if (!isDisposedAgent(config)) {
+      return { status: 200, body: { ok: false, message: redactSecretValues(`${config.name} isn't deleted`) } };
+    }
+    const result = await deps.deleteUnregister(project.path, agentId);
+    if (result.ok) {
+      await deps.removeDisposedHelpersOf(project.path, agentId);
+      deps.broadcastSnapshotRefresh();
+    }
+    if (!authorized()) return revoked();
+    return { status: 200, body: { ok: result.ok, message: redactSecretValues(result.message) } };
+  }
+
+  async function removeDisposedMany(
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<AgentParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['entries'])) || !Array.isArray(rawBody.entries)) {
+      return refuse(400, 'invalid_body');
+    }
+    if (rawBody.entries.length > MAX_REMOVE_DISPOSED_MANY) return refuse(400, 'invalid_body');
+
+    const parsed: Array<{ projectId: string; agentId: string }> = [];
+    for (const item of rawBody.entries) {
+      if (!isPlainRecord(item) || !hasOnlyBodyKeys(item, new Set(['projectId', 'agentId']))
+        || typeof item.projectId !== 'string' || typeof item.agentId !== 'string') {
+        return refuse(400, 'invalid_body');
+      }
+      if (!isValidParityId(item.projectId) || !isValidParityId(item.agentId)) {
+        return refuse(400, 'invalid_id');
+      }
+      parsed.push({ projectId: item.projectId, agentId: item.agentId });
+    }
+
+    let removed = 0;
+    const failed: RemoveDisposedManyResult['failed'] = [];
+    for (const { projectId, agentId } of parsed) {
+      if (!authorized()) return revoked();
+      const project = await resolveProject(projectId, true);
+      if (!authorized()) return revoked();
+      if (!project) {
+        failed.push({ agentId, message: 'Project not found' });
+        continue;
+      }
+      const config = await deps.getDurableConfig(project.path, agentId);
+      if (!config) continue;
+      if (!isDisposedAgent(config)) {
+        failed.push({ agentId, message: redactSecretValues(`${config.name} isn't deleted`) });
+        continue;
+      }
+      const result = await deps.deleteUnregister(project.path, agentId);
+      if (!result.ok) {
+        failed.push({ agentId, message: redactSecretValues(result.message) });
+        continue;
+      }
+      removed++;
+      await deps.removeDisposedHelpersOf(project.path, agentId);
+    }
+    if (removed > 0) deps.broadcastSnapshotRefresh();
+    if (!authorized()) return revoked();
+    return { status: 200, body: { removed, failed } satisfies RemoveDisposedManyResult };
+  }
+
+  async function turnOffOrchestrationRoute(
+    projectIdRaw: string,
+    agentIdRaw: string,
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<AgentParityReply> {
+    if (!authorized()) return revoked();
+    const projectId = decodeParityId(projectIdRaw);
+    const agentId = decodeParityId(agentIdRaw);
+    if (!projectId || !agentId) return refuse(400, 'invalid_id');
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['choice', 'force']))) {
+      return refuse(400, 'invalid_body');
+    }
+    const { choice, force } = rawBody;
+    if (choice !== 'keep' && choice !== 'dispose' && choice !== 'cancel') {
+      return refuse(400, 'invalid_body');
+    }
+    if (force !== undefined && typeof force !== 'boolean') {
+      return refuse(400, 'invalid_body');
+    }
+    const forceOpt = typeof force === 'boolean' ? force : undefined;
+
+    const project = await resolveProject(projectId, true);
+    if (!authorized()) return revoked();
+    if (!project) return refuse(404, 'project_not_found');
+
+    if (deps.isDispatcherAgent(project.path, agentId)) {
+      return refuse(400, 'dispatcher_not_allowed', "The Dispatcher can't be given orchestration settings.");
+    }
+
+    const result = await deps.turnOffOrchestration(project.path, agentId, choice, { force: forceOpt });
+    if (result.ok && !result.cancelled) deps.broadcastSnapshotRefresh();
+    if (!authorized()) return revoked();
+    const body: TurnOffOrchestrationResult = {
+      ...result,
+      message: redactSecretValues(result.message),
+      ...(result.blocked && {
+        blocked: result.blocked.map((b) => ({
+          ...b,
+          checks: b.checks.error !== undefined ? { ...b.checks, error: redactSecretValues(b.checks.error) } : b.checks,
+        })),
+      }),
+      ...(result.failed && {
+        failed: result.failed.map((f) => ({
+          ...f,
+          reason: redactSecretValues(f.reason),
+        })),
+      }),
+    };
+    return { status: 200, body };
+  }
+
+  async function updateSessionNameRoute(
+    agentIdRaw: string,
+    sessionIdRaw: string,
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<AgentParityReply> {
+    if (!authorized()) return revoked();
+    const agentId = decodeParityId(agentIdRaw);
+    const sessionId = decodeParitySessionId(sessionIdRaw);
+    if (!agentId || !sessionId) return refuse(400, 'invalid_id');
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['projectId', 'friendlyName']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (typeof rawBody.projectId !== 'string') return refuse(400, 'invalid_body');
+    if (!isValidParityId(rawBody.projectId)) return refuse(400, 'invalid_id');
+    if (!isValidFriendlySessionName(rawBody.friendlyName)) return refuse(400, 'invalid_body');
+
+    const project = await resolveProject(rawBody.projectId, true);
+    if (!authorized()) return revoked();
+    if (!project) return refuse(404, 'project_not_found');
+
+    await deps.updateSessionName(project.path, agentId, sessionId, rawBody.friendlyName);
+    if (!authorized()) return revoked();
+    return { status: 200, body: { ok: true } };
+  }
+
+  async function setAgentGrantRoute(
+    projectIdRaw: string,
+    agentIdRaw: string,
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<AgentParityReply> {
+    if (!authorized()) return revoked();
+    const projectId = decodeParityId(projectIdRaw);
+    const agentId = decodeParityId(agentIdRaw);
+    if (!projectId || !agentId) return refuse(400, 'invalid_id');
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['action', 'target', 'mode']))) {
+      return refuse(400, 'invalid_body');
+    }
+
+    const project = await resolveProject(projectId, true);
+    if (!authorized()) return revoked();
+    if (!project) return refuse(404, 'project_not_found');
+
+    try {
+      const view = await deps.setAgentGrant(
+        project.path,
+        agentId,
+        {
+          action: rawBody.action,
+          target: rawBody.target,
+          mode: rawBody.mode,
+        } as Omit<GrantChange, 'by' | 'at'>,
+      );
+      if (!authorized()) return revoked();
+      return { status: 200, body: view };
+    } catch (err) {
+      if (!authorized()) return revoked();
+      if (err instanceof Error) {
+        if (err.message === 'Agent not found') return refuse(404, 'agent_not_found');
+        const message = KNOWN_GRANT_REFUSAL_MESSAGES.has(err.message) ? err.message : GENERIC_GRANT_REFUSAL;
+        return refuse(400, 'grant_refused', message);
+      }
+      throw err;
+    }
+  }
+
+  async function resetAgentGrantsRoute(
+    projectIdRaw: string,
+    agentIdRaw: string,
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<AgentParityReply> {
+    if (!authorized()) return revoked();
+    const projectId = decodeParityId(projectIdRaw);
+    const agentId = decodeParityId(agentIdRaw);
+    if (!projectId || !agentId) return refuse(400, 'invalid_id');
+    if (rawBody !== undefined && (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0)) {
+      return refuse(400, 'invalid_body');
+    }
+
+    const project = await resolveProject(projectId, true);
+    if (!authorized()) return revoked();
+    if (!project) return refuse(404, 'project_not_found');
+
+    try {
+      const view = await deps.resetAgentGrants(project.path, agentId);
+      if (!authorized()) return revoked();
+      return { status: 200, body: view };
+    } catch (err) {
+      if (!authorized()) return revoked();
+      if (err instanceof Error && err.message === 'Agent not found') return refuse(404, 'agent_not_found');
+      throw err;
+    }
+  }
+
+  async function restoreFromBackupRoute(
+    projectIdRaw: string,
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<AgentParityReply> {
+    if (!authorized()) return revoked();
+    const projectId = decodeParityId(projectIdRaw);
+    if (!projectId) return refuse(400, 'invalid_id');
+    if (rawBody !== undefined && (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0)) {
+      return refuse(400, 'invalid_body');
+    }
+
+    const project = await resolveProject(projectId, false);
+    if (!authorized()) return revoked();
+    if (!project) return refuse(404, 'project_not_found');
+
+    try {
+      const result = await deps.restoreFromBackup(project.path);
+      if (result.restoredCount > 0) deps.broadcastSnapshotRefresh();
+      if (!authorized()) return revoked();
+      return {
+        status: 200,
+        body: {
+          restoredCount: result.restoredCount,
+          agents: result.agents.map(redactDurableConfigForRemote),
+        },
+      };
+    } catch (err) {
+      if (!authorized()) return revoked();
+      if (err instanceof Error) {
+        const message = KNOWN_RESTORE_REFUSAL_MESSAGES.has(err.message) ? err.message : GENERIC_RESTORE_REFUSAL;
+        return refuse(409, 'restore_refused', message);
+      }
+      throw err;
+    }
+  }
+
   return {
     readHelpers,
     readDisposeChecks,
@@ -296,7 +650,18 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     readAgentGrants: readAgentGrantsRoute,
     readGrantTools,
     readBackupInfo,
+    removeDisposed,
+    removeDisposedMany,
+    turnOffOrchestration: turnOffOrchestrationRoute,
+    updateSessionName: updateSessionNameRoute,
+    setAgentGrant: setAgentGrantRoute,
+    resetAgentGrants: resetAgentGrantsRoute,
+    restoreFromBackup: restoreFromBackupRoute,
   };
+}
+
+export function createDefaultAnnexAgentParityHost(broadcastSnapshotRefresh: () => void) {
+  return createAnnexAgentParityHost({ ...DEFAULT_DEPS, broadcastSnapshotRefresh });
 }
 
 export const annexAgentParity = createAnnexAgentParityHost();
