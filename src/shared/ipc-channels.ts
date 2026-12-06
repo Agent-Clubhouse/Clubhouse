@@ -708,6 +708,13 @@ export const IPC = {
     ANNEX_GET_SETTINGS: 'annex-client:annex-get-settings',
     ANNEX_LIST_NETWORK_MEMBERS: 'annex-client:annex-list-network-members',
     ANNEX_RENAME_DEVICE: 'annex-client:annex-rename-device',
+    MANAGED_CREATE_PART: 'annex-client:managed-create-part',
+    MANAGED_UPDATE_PART: 'annex-client:managed-update-part',
+    MANAGED_FORK_PART: 'annex-client:managed-fork-part',
+    MANAGED_DELETE_PART: 'annex-client:managed-delete-part',
+    MANAGED_RESTORE_PART_REVISION: 'annex-client:managed-restore-part-revision',
+    MANAGED_DELETE_TEMPLATE: 'annex-client:managed-delete-template',
+    MANAGED_TEMPLATE_FROM_AGENT: 'annex-client:managed-template-from-agent',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

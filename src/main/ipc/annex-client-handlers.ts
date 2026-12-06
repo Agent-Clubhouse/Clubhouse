@@ -787,6 +787,65 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  // Remote managed library & template write parity (#4662) — require local main-frame human window
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_CREATE_PART, withValidatedArgs(
+    [stringArg(), objectArg<import('../../shared/remote-managed-writes').RemoteCreateManagedPartInput>()],
+    async (event, satelliteId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestCreateManagedPart(satelliteId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PART, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteUpdateManagedPartInput>()],
+    async (event, satelliteId, partId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestUpdateManagedPart(satelliteId, partId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_FORK_PART, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteForkManagedPartInput>({ optional: true })],
+    async (event, satelliteId, partId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return input !== undefined
+        ? annexClient.requestForkManagedPart(satelliteId, partId, input)
+        : annexClient.requestForkManagedPart(satelliteId, partId);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_DELETE_PART, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteDeleteManagedPartInput>()],
+    async (event, satelliteId, partId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestDeleteManagedPart(satelliteId, partId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_RESTORE_PART_REVISION, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteRestorePartRevisionInput>()],
+    async (event, satelliteId, partId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestRestoreManagedPartRevision(satelliteId, partId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_DELETE_TEMPLATE, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 128 })],
+    async (event, satelliteId, templateId) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestDeleteManagedTemplate(satelliteId, templateId);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_TEMPLATE_FROM_AGENT, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteTemplateFromAgentInput>()],
+    async (event, satelliteId, projectId, agentId, input) => {
+      assertParityHumanWindow(event, 'managed_parity_human_window_required');
+      return annexClient.requestCreateTemplateFromAgent(satelliteId, projectId, agentId, input);
+    },
+  ));
+
   // Proxy IPC: reorder durable agents on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],
