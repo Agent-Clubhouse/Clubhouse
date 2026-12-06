@@ -344,8 +344,9 @@ jobs:
       - run: npm run typecheck:tests -- --tsbuildinfo .cache/tsc/tests.tsbuildinfo
       # The renderer tests' preload bridge mock must match ClubhouseAPI (#4462).
       - run: npm run typecheck:test-setup
-      # Baseline: 20 marker-bearing test files tracked by #1594.
-      - run: npm run check:test-coverage-ratchet
+      # Counts grandfathered TODO markers (limit: 29), not code coverage.
+      - name: Check grandfathered test TODO marker budget
+        run: npm run check:test-marker-ratchet
       # The plugin-API compatibility gate, independent of the broader test suite.
       - run: npx vitest run --project renderer plugin-api-version-contracts
       - name: Check plugin-types changes

@@ -344,7 +344,7 @@ describe('typecheck baseline (#4508)', () => {
       // Every existing typecheck / API-surface gate remains intact.
       expect(job).toContain('npm run typecheck:test-matchers');
       expect(job).toContain('npm run typecheck:test-setup');
-      expect(job).toContain('npm run check:test-coverage-ratchet');
+      expect(job).toContain('npm run check:test-marker-ratchet');
       expect(job).toContain('npx vitest run --project renderer plugin-api-version-contracts');
       expect(job).toContain('Check plugin-types changes');
 
