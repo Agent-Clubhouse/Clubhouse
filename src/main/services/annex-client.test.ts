@@ -527,6 +527,36 @@ describe('annex-client', () => {
         expect(asked).toHaveLength(7);
       });
     });
+
+    it('calls #4675 project parity routes and refuses malformed project ids before dialling', async () => {
+      await host((route) => {
+        if (route === '/api/v1/projects/repo-keys') return { repoKeys: { p1: 'github.com/org/repo' } };
+        if (route === '/api/v1/projects/p1/check-git') return { isGitRepo: true };
+        if (route === '/api/v1/projects/p1/git-init') return { ok: true };
+        if (route === '/api/v1/projects/reorder') return { projects: [{ id: 'p1', name: 'P1', path: '/p1' }] };
+        if (route === '/api/v1/projects/p1/clubhouse-files') return { files: ['agents.json'] };
+        if (route === '/api/v1/projects/state') return { state: { pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays: 14 } };
+        return {};
+      }, async (asked) => {
+        await expect(annexClient.requestProjectRepoKeys(fingerprint)).resolves.toEqual({ p1: 'github.com/org/repo' });
+        await expect(annexClient.requestProjectCheckGit(fingerprint, 'p1')).resolves.toBe(true);
+        await expect(annexClient.requestProjectGitInit(fingerprint, 'p1')).resolves.toBe(true);
+        await expect(annexClient.requestProjectReorder(fingerprint, ['p1'])).resolves.toEqual([{ id: 'p1', name: 'P1', path: '/p1' }]);
+        await expect(annexClient.requestProjectClubhouseFiles(fingerprint, 'p1')).resolves.toEqual(['agents.json']);
+        await expect(annexClient.requestProjectStateApply(fingerprint, { type: 'setIdleDays', days: 14 })).resolves.toMatchObject({ idleDays: 14 });
+        expect(asked).toEqual([
+          '/api/v1/projects/repo-keys',
+          '/api/v1/projects/p1/check-git',
+          '/api/v1/projects/p1/git-init',
+          '/api/v1/projects/reorder',
+          '/api/v1/projects/p1/clubhouse-files',
+          '/api/v1/projects/state',
+        ]);
+        await expect(annexClient.requestProjectCheckGit(fingerprint, '../bad')).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestProjectReorder(fingerprint, ['../bad'])).rejects.toThrow(/invalid/i);
+        expect(asked).toHaveLength(6);
+      });
+    });
   });
 
   describe('remaining reverse consumers', () => {
