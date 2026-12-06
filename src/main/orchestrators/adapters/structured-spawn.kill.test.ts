@@ -104,8 +104,9 @@ describe('killStructuredChild', () => {
     expect(mockExecFile).toHaveBeenCalledWith('taskkill', ['/PID', '5150', '/T', '/F'], expect.anything(), expect.any(Function));
     const query = mockExecFile.mock.calls[0];
     expect(query[0]).toBe('powershell.exe');
-    expect(query[1]?.join(' ')).toContain('-Property ProcessId,ParentProcessId,CreationDate');
-    expect(query[1]?.join(' ')).not.toMatch(/CommandLine|environment/i);
+    expect(query[1]?.join(' ')).toContain('SELECT ProcessId,ParentProcessId,CreationDate FROM Win32_Process WHERE ProcessId = 4242 OR ParentProcessId = 4242');
+    expect(query[1]?.join(' ')).toContain('[wmisearcher]');
+    expect(query[1]?.join(' ')).not.toMatch(/Get-CimInstance|ConvertTo-Json|CommandLine|environment/i);
   });
 
   it.each([3000, 5500])('gives each Windows discovery call its bounded budget with %ims cold queries', async (queryMs) => {
@@ -245,7 +246,13 @@ describe('killStructuredChild', () => {
       const completion = killStructuredChild(asChild(child), { processGroup: true }).then(() => undefined, (error: unknown) => error);
       await vi.advanceTimersByTimeAsync(WINDOWS_TREE_CLEANUP_TIMEOUT_MS + 100);
       const error = await completion;
-      expect(treeCleanupDiagnostics(error)).toEqual({ cleanupStep: 'discovery', cleanupOutcome: 'timeout' });
+      expect(treeCleanupDiagnostics(error)).toEqual({
+        cleanupStep: 'discovery',
+        cleanupOutcome: 'timeout',
+        cleanupElapsedMs: 3000,
+        cleanupAttempt: 1,
+        cleanupNodeIndex: 3,
+      });
       expect(mockExecFile.mock.calls.map(([, , opts]) => (opts as { timeout: number }).timeout)).toEqual([10000, 10000, 10000, 3000]);
       expect(mockExecFile.mock.calls.every(([file]) => file === 'powershell.exe')).toBe(true);
       expect(JSON.stringify(treeCleanupDiagnostics(structuredTreeCleanupError(error)))).not.toContain('PRIVATE');
@@ -286,7 +293,14 @@ describe('killStructuredChild', () => {
     child.emit('exit', 0, null);
     const error = await killStructuredChild(asChild(child), { processGroup: true }).catch((error: unknown) => error);
     expect(error).toBeInstanceOf(WindowsTreeCleanupError);
-    expect(treeCleanupDiagnostics(error)).toEqual({ cleanupStep: 'taskkill', cleanupOutcome: 'exit', cleanupExitCode: 128 });
+    expect(treeCleanupDiagnostics(error)).toEqual({
+      cleanupStep: 'taskkill',
+      cleanupOutcome: 'exit',
+      cleanupExitCode: 128,
+      cleanupElapsedMs: expect.any(Number),
+      cleanupAttempt: 1,
+      cleanupNodeIndex: 2,
+    });
     expect(treeCleanupDiagnostics(emitted.mock.calls[0]?.[0])).toEqual(treeCleanupDiagnostics(error));
     expect(JSON.stringify(error)).not.toContain('PRIVATE');
     expect(mockExecFile.mock.calls.filter(([file]) => file === 'taskkill')).toHaveLength(2);
@@ -305,7 +319,185 @@ describe('killStructuredChild', () => {
     child.exitCode = 0;
     child.emit('exit', 0, null);
     const error = await killStructuredChild(asChild(child), { processGroup: true }).catch((error: unknown) => error);
-    expect(treeCleanupDiagnostics(error)).toEqual({ cleanupStep: 'discovery', cleanupOutcome: 'timeout' });
+    expect(treeCleanupDiagnostics(error)).toEqual({
+      cleanupStep: 'discovery',
+      cleanupOutcome: 'timeout',
+      cleanupElapsedMs: expect.any(Number),
+      cleanupAttempt: 1,
+      cleanupNodeIndex: 1,
+    });
+  });
+
+  it('retries one timed-out Windows discovery call within the existing 30s cap and kills the discovered child', async () => {
+    setPlatform('win32');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    try {
+      const child = fakeChild();
+      child.on('error', () => {});
+      const now = Date.now();
+      ownStructuredChildTree(asChild(child), now - 1000);
+      const descendant = { ProcessId: 5150, ParentProcessId: 4242, CreationDate: new Date(now - 500).toISOString() };
+      let discoveryCalls = 0;
+      mockExecFile.mockImplementation(((_file: string, _args: string[], opts: { timeout: number }, cb: (e: Error | null, out?: string) => void) => {
+        if (_file === 'powershell.exe') {
+          discoveryCalls++;
+          if (discoveryCalls === 1) {
+            setTimeout(() => cb(Object.assign(new Error('cold start timeout'), { killed: true })), opts.timeout);
+            return {} as ReturnType<typeof execFile>;
+          }
+          setTimeout(() => cb(null, JSON.stringify([descendant])), 500);
+          return {} as ReturnType<typeof execFile>;
+        }
+        setTimeout(() => cb(null, ''), 5);
+        return {} as ReturnType<typeof execFile>;
+      }) as unknown as typeof execFile);
+
+      child.exitCode = 0;
+      child.emit('exit', 0, null);
+      const completion = killStructuredChild(asChild(child), { processGroup: true }).then(() => ({ ok: true }), (error: unknown) => ({ ok: false, error }));
+      await vi.advanceTimersByTimeAsync(WINDOWS_TREE_DISCOVERY_TIMEOUT_MS + 2000);
+      expect(await completion).toEqual({ ok: true });
+      const discoveryTimeouts = mockExecFile.mock.calls.filter(([file]) => file === 'powershell.exe').map(([, , opts]) => (opts as { timeout: number }).timeout);
+      expect(discoveryTimeouts).toEqual([WINDOWS_TREE_DISCOVERY_TIMEOUT_MS, WINDOWS_TREE_DISCOVERY_TIMEOUT_MS, WINDOWS_TREE_DISCOVERY_TIMEOUT_MS]);
+      expect(mockExecFile).toHaveBeenCalledWith('taskkill', ['/PID', '5150', '/T', '/F'], expect.anything(), expect.any(Function));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('stops after one discovery timeout retry and reports root nodeIndex, attempt 2, and elapsedMs', async () => {
+    setPlatform('win32');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    try {
+      const child = fakeChild();
+      const emitted = vi.fn();
+      child.on('error', emitted);
+      ownStructuredChildTree(asChild(child), Date.now() - 1000);
+      mockExecFile.mockImplementation(((_file: string, _args: string[], opts: { timeout: number }, cb: (e: Error | null) => void) => {
+        setTimeout(() => cb(Object.assign(new Error('PRIVATE stderr and command'), { killed: true })), opts.timeout);
+        return {} as ReturnType<typeof execFile>;
+      }) as unknown as typeof execFile);
+
+      child.exitCode = 0;
+      child.emit('exit', 0, null);
+      const completion = killStructuredChild(asChild(child), { processGroup: true }).then(() => undefined, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(WINDOWS_TREE_DISCOVERY_TIMEOUT_MS * 2 + 100);
+      const error = await completion;
+      expect(error).toBeInstanceOf(WindowsTreeCleanupError);
+      expect(treeCleanupDiagnostics(error)).toEqual({
+        cleanupStep: 'discovery',
+        cleanupOutcome: 'timeout',
+        cleanupElapsedMs: WINDOWS_TREE_DISCOVERY_TIMEOUT_MS,
+        cleanupAttempt: 2,
+        cleanupNodeIndex: 0,
+      });
+      expect(mockExecFile.mock.calls.filter(([file]) => file === 'powershell.exe')).toHaveLength(2);
+      expect(JSON.stringify(treeCleanupDiagnostics(error))).not.toContain('PRIVATE');
+      expect(treeCleanupDiagnostics(emitted.mock.calls[0]?.[0])).toEqual(treeCleanupDiagnostics(error));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('starts a fresh walk on a subsequent killStructuredChild after a failed exit-time walk and can succeed', async () => {
+    setPlatform('win32');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    try {
+      const child = fakeChild();
+      child.on('error', () => {});
+      const now = Date.now();
+      ownStructuredChildTree(asChild(child), now - 1000);
+      const descendant = { ProcessId: 5150, ParentProcessId: 4242, CreationDate: new Date(now - 500).toISOString() };
+      let discoveryCalls = 0;
+      mockExecFile.mockImplementation(((_file: string, _args: string[], opts: { timeout: number }, cb: (e: Error | null, out?: string) => void) => {
+        if (_file === 'powershell.exe') {
+          discoveryCalls++;
+          if (discoveryCalls <= 2) {
+            setTimeout(() => cb(Object.assign(new Error('timeout'), { killed: true })), opts.timeout);
+          } else {
+            setTimeout(() => cb(null, JSON.stringify([descendant])), 50);
+          }
+          return {} as ReturnType<typeof execFile>;
+        }
+        setTimeout(() => cb(null, ''), 5);
+        return {} as ReturnType<typeof execFile>;
+      }) as unknown as typeof execFile);
+
+      child.exitCode = 0;
+      child.emit('exit', 0, null);
+      const firstWalk = killStructuredChild(asChild(child), { processGroup: true }).then(() => undefined, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(WINDOWS_TREE_DISCOVERY_TIMEOUT_MS * 2 + 100);
+      const firstError = await firstWalk;
+      expect(treeCleanupDiagnostics(firstError)).toEqual({
+        cleanupStep: 'discovery',
+        cleanupOutcome: 'timeout',
+        cleanupElapsedMs: WINDOWS_TREE_DISCOVERY_TIMEOUT_MS,
+        cleanupAttempt: 2,
+        cleanupNodeIndex: 0,
+      });
+
+      // After pending settles, an explicit Stop or force-kill call runs a fresh walk and kills the surviving child.
+      const secondWalk = killStructuredChild(asChild(child), { processGroup: true, force: true }).then(() => ({ ok: true }), (error: unknown) => ({ ok: false, error }));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await secondWalk).toEqual({ ok: true });
+      expect(mockExecFile.mock.calls.filter(([file]) => file === 'powershell.exe')).toHaveLength(4);
+      expect(mockExecFile).toHaveBeenCalledWith('taskkill', ['/PID', '5150', '/T', '/F'], expect.anything(), expect.any(Function));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('maps null WMI metadata fields to invalid_metadata instead of throwing a non-zero PowerShell exit', async () => {
+    setPlatform('win32');
+    const child = fakeChild();
+    child.on('error', () => {});
+    ownStructuredChildTree(asChild(child), Date.now() - 1000);
+    mockExecFile.mockImplementationOnce(((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => cb(null, '[null]')) as unknown as typeof execFile);
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    const error = await killStructuredChild(asChild(child), { processGroup: true }).catch((e: unknown) => e);
+    expect(treeCleanupDiagnostics(error)).toEqual({
+      cleanupStep: 'discovery',
+      cleanupOutcome: 'invalid_metadata',
+      cleanupElapsedMs: expect.any(Number),
+      cleanupAttempt: 1,
+      cleanupNodeIndex: 0,
+    });
+    const script = mockExecFile.mock.calls[0]?.[1]?.at(-1) ?? '';
+    expect(script).toContain("{'null'}else{");
+    expect(script).not.toContain("throw 'invalid'");
+  });
+
+  it('does not spend a second retry when a later descendant discovery call also times out', async () => {
+    setPlatform('win32');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    try {
+      const child = fakeChild();
+      child.on('error', () => {});
+      const now = Date.now();
+      ownStructuredChildTree(asChild(child), now - 1000);
+      const descendant = { ProcessId: 5150, ParentProcessId: 4242, CreationDate: new Date(now - 500).toISOString() };
+      let call = 0;
+      mockExecFile.mockImplementation(((_file: string, _args: string[], opts: { timeout: number }, cb: (e: Error | null, out?: string) => void) => {
+        call++;
+        if (call === 1) {
+          setTimeout(() => cb(Object.assign(new Error('first timeout'), { killed: true })), opts.timeout);
+        } else if (call === 2) {
+          setTimeout(() => cb(null, JSON.stringify([descendant])), 500);
+        } else {
+          setTimeout(() => cb(Object.assign(new Error('descendant timeout'), { killed: true })), opts.timeout);
+        }
+        return {} as ReturnType<typeof execFile>;
+      }) as unknown as typeof execFile);
+
+      child.exitCode = 0;
+      child.emit('exit', 0, null);
+      const completion = killStructuredChild(asChild(child), { processGroup: true }).then(() => undefined, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(WINDOWS_TREE_DISCOVERY_TIMEOUT_MS * 3);
+      const error = await completion;
+      expect(treeCleanupDiagnostics(error)).toEqual({
+        cleanupStep: 'discovery',
+        cleanupOutcome: 'timeout',
+        cleanupElapsedMs: WINDOWS_TREE_DISCOVERY_TIMEOUT_MS,
+        cleanupAttempt: 1,
+        cleanupNodeIndex: 1,
+      });
+      expect(mockExecFile.mock.calls.filter(([file]) => file === 'powershell.exe')).toHaveLength(3);
+    } finally { vi.useRealTimers(); }
   });
 
   it.each(['stdout', 'stderr'] as const)('reports an unlinked background process when %s stays open after root exit', async (pipe) => {
