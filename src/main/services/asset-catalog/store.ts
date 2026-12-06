@@ -546,7 +546,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     },
 
     /** Delete an asset. A revision a copy's origin names stays readable; the rest of its payloads go. */
-    deleteAsset(input: { assetId: string; expectedRevision: number }): Promise<void> {
+    deleteAsset(input: { assetId: string; expectedRevision: number }, precondition?: AssetCatalogWritePrecondition): Promise<void> {
       return guarded({ scope: 'app', key: 'assetCatalog.delete', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
         const index = await loadIndex();
         const entry = getLiveEntry(index, input.assetId);
@@ -556,7 +556,9 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
         }
         // A copy going can free what its origin kept for it, so tombstones are looked at again.
         const next = pruneTombstones(tombstoned(index, entry, now()));
-        await commitIndex(next);
+        if (precondition) await commitIndex(next, undefined, precondition);
+        else await commitIndex(next);
+        noteCatalogCommit(precondition, entry);
         await auditCommitted('app', `assetCatalog.${entry.kind}.deleted`, entry.id);
         await sweepAfterCommit(next);
       }));

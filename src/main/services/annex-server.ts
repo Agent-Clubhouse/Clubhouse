@@ -342,6 +342,8 @@ import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } f
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import type { ManagedReadsReply } from './annex-managed-reads';
+import type { ManagedWritesReply } from './annex-managed-writes';
+import { MANAGED_WRITES_LIMITS } from '../../shared/remote-managed-writes';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -6051,6 +6053,111 @@ const handleManagedPersonaCopiesRoute = managedReadRoute(
   'managed_persona_copies_failed',
 );
 
+let annexManagedWritesHost: ReturnType<typeof import('./annex-managed-writes').createDefaultAnnexManagedWritesHost> | null = null;
+async function getAnnexManagedWrites() {
+  if (!annexManagedWritesHost) {
+    const mod = await import('./annex-managed-writes');
+    annexManagedWritesHost = mod.createDefaultAnnexManagedWritesHost();
+  }
+  return annexManagedWritesHost;
+}
+
+function managedWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<ManagedWritesReply>,
+  errorCode: string,
+  maxBodyBytes: number = MANAGED_WRITES_LIMITS.maxWriteBodyBytes,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const initialPeer = findPairedPeer(principal.fingerprint);
+    if (!initialPeer || !annexPeers.controlsThisMachine(initialPeer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('managed_write_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    try {
+      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (err) {
+      // telemetry-exempt: never log raw managed part, template or agent write payloads.
+      if (isBodyTooLarge(err)) {
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
+        return;
+      }
+      sendJson(ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or managed part content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex managed write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleManagedPartCreateRoute = managedWriteRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexManagedWrites()).createPart(body, authorized),
+  'managed_part_create_failed',
+  MANAGED_WRITES_LIMITS.maxPartWriteBodyBytes,
+);
+const handleManagedPartUpdateRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).updatePart(match[1], body, authorized),
+  'managed_part_update_failed',
+  MANAGED_WRITES_LIMITS.maxPartWriteBodyBytes,
+);
+const handleManagedPartForkRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).forkPart(match[1], body, authorized),
+  'managed_part_fork_failed',
+);
+const handleManagedPartDeleteRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).deletePart(match[1], body, authorized),
+  'managed_part_delete_failed',
+);
+const handleManagedPartRestoreRevisionRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).restorePartRevision(match[1], body, authorized),
+  'managed_part_restore_failed',
+);
+const handleManagedTemplateDeleteRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).deleteTemplate(match[1], body, authorized),
+  'managed_template_delete_failed',
+  MANAGED_WRITES_LIMITS.maxEmptyBodyBytes,
+);
+const handleManagedTemplateFromAgentRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).templateFromAgent(match[1], match[2], body, authorized),
+  'managed_template_from_agent_failed',
+);
+
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.url.includes('/bulletin/')) return;
   const gpId = decodeURIComponent(match[1]);
@@ -8965,8 +9072,14 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts(?:\?[^#]*)?$/, handler: handleManagedPartsListRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-library\/parts$/, handler: handleManagedPartCreateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartUpdateRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/fork$/, handler: handleManagedPartForkRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/delete$/, handler: handleManagedPartDeleteRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/restore-revision$/, handler: handleManagedPartRestoreRevisionRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/consumers$/, handler: handleManagedPartConsumersRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/app\/managed-library\/templates\/([^/?]+)$/, handler: handleManagedTemplateDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/model-efforts(?:\?[^#]*)?$/, handler: handleManagedModelEffortsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/project-templates$/, handler: handleManagedProjectTemplatesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/git-excludes$/, handler: handleManagedProjectGitExcludesRoute },
@@ -8976,6 +9089,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-unmanage$/, handler: handleManagedPreviewUnmanageRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-convert$/, handler: handleManagedPreviewConvertRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies$/, handler: handleManagedPersonaCopiesRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/template-from-agent$/, handler: handleManagedTemplateFromAgentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

@@ -347,3 +347,19 @@ it('backs the #4662 read-only managed-library and project inventory channels wit
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
 });
+
+it('backs the #4662 managed-library and template write channels with registered host routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.MANAGED.CREATE_PART, 'POST', '/api/v1/app/managed-library/parts', 'POST /api/v1/app/managed-library/parts'],
+    [IPC.MANAGED.UPDATE_PART, 'PATCH', '/api/v1/app/managed-library/parts/part', 'PATCH /api/v1/app/managed-library/parts/:id'],
+    [IPC.MANAGED.FORK_PART, 'POST', '/api/v1/app/managed-library/parts/part/fork', 'POST /api/v1/app/managed-library/parts/:id/fork'],
+    [IPC.MANAGED.DELETE_PART, 'POST', '/api/v1/app/managed-library/parts/part/delete', 'POST /api/v1/app/managed-library/parts/:id/delete'],
+    [IPC.MANAGED.RESTORE_PART_REVISION, 'POST', '/api/v1/app/managed-library/parts/part/restore-revision', 'POST /api/v1/app/managed-library/parts/:id/restore-revision'],
+    [IPC.MANAGED.DELETE_TEMPLATE, 'DELETE', '/api/v1/app/managed-library/templates/template', 'DELETE /api/v1/app/managed-library/templates/:id'],
+    [IPC.MANAGED.TEMPLATE_FROM_AGENT, 'POST', '/api/v1/projects/project/agents/agent/managed/template-from-agent', 'POST /api/v1/projects/:id/agents/:id/managed/template-from-agent'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});
