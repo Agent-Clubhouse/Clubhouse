@@ -113,3 +113,43 @@ it('preserves a fully published worktree when recovery cannot know whether its m
   expect(await recoverPendingHandoffApply(receiver, options.id, { projectId: 'registered', stagingId: options.id, worktree: result.worktree, branch: result.branch })).toBe('published');
   expect((await git(result.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(result.commit);
 }, 60_000);
+
+it('preserves unstaged CRLF worktree edits while the index and HEAD keep LF with Windows autocrlf enabled', async () => {
+  // Restore one representative of the inherited Windows configuration without
+  // changing the shared seed or any global/system/user Git configuration.
+  for (const repo of [sender, receiver]) {
+    await git(repo, 'config', '--local', 'core.autocrlf', 'true');
+    expect((await git(repo, 'config', '--local', 'core.autocrlf')).stdout.trim()).toBe('true');
+  }
+  const name = 'line-endings.txt';
+  const baseLF = 'first\nsecond\n';
+  const baseCRLF = Buffer.from('first\r\nsecond\r\n');
+  fs.writeFileSync(path.join(sender, name), baseCRLF);
+  await git(sender, 'add', '--', name);
+  await git(sender, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'commit', '-qm', 'CRLF base');
+  const base = (await git(sender, 'rev-parse', 'HEAD')).stdout.trim();
+  expect((await git(sender, 'show', `:${name}`)).stdout).toBe(baseLF);
+  expect((await git(sender, 'show', `HEAD:${name}`)).stdout).toBe(baseLF);
+  // Force a real Git checkout from the LF index, not just a fixture write.
+  fs.unlinkSync(path.join(sender, name));
+  await git(sender, 'checkout-index', '--force', '--', name);
+  expect(fs.readFileSync(path.join(sender, name))).toEqual(baseCRLF);
+  expect((await git(sender, 'status', '--porcelain')).stdout).toBe('');
+
+  const edited = Buffer.from('first\r\nchanged second\r\n');
+  fs.writeFileSync(path.join(sender, name), edited);
+  expect((await git(sender, 'status', '--porcelain', '-z')).stdout).toBe(` M ${name}\0`);
+  expect((await git(sender, 'show', `:${name}`)).stdout).toBe(baseLF);
+  const options = await prepare();
+  expect(options.snapshot.manifest.repo.base).toBe(base);
+  expect(options.snapshot.manifest.files).toContainEqual(expect.objectContaining({
+    path: name, size: edited.length, sha256: createHash('sha256').update(edited).digest('hex'),
+  }));
+  const result = await applyHandoffSnapshot(options);
+  expect(fs.readFileSync(path.join(result.worktree, name))).toEqual(edited);
+  expect((await git(result.worktree, 'show', `:${name}`)).stdout).toBe(baseLF);
+  expect((await git(result.worktree, 'show', `HEAD:${name}`)).stdout).toBe(baseLF);
+  expect((await git(result.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(base);
+  expect((await git(result.worktree, 'status', '--porcelain', '-z')).stdout).toBe(` M ${name}\0`);
+  expect((await git(sender, 'status', '--porcelain', '-z')).stdout).toBe(` M ${name}\0`);
+}, 60_000);
