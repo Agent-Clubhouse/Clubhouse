@@ -236,8 +236,8 @@ function countedWindowsAtLimit(projected: QuotaView): boolean {
 function quotaCooldownClearReason(cooldown: Cooldown, projected: QuotaView): QuotaCooldownClearReason | undefined {
   if (projected.state === 'unknown' || projected.state === 'exhausted') return undefined;
   if (countedWindowsAtLimit(projected)) return undefined;
-  const limiting = windowForWireName(projected, cooldown.limitingWindow ?? projected.limitingWindow);
-  if (cooldown.anchoredReset !== undefined && cooldown.limitingWindow !== undefined && limiting?.resetsAt) {
+  const limiting = cooldown.limitingWindow ? windowForWireName(projected, cooldown.limitingWindow) : undefined;
+  if (cooldown.anchoredReset !== undefined && limiting?.resetsAt) {
     const resetMs = Date.parse(limiting.resetsAt);
     if (Number.isFinite(resetMs) && resetMs > cooldown.anchoredReset) return 'later_reset';
   }
@@ -273,11 +273,19 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       }
       const view = viewOf(entry, now);
       const projected = antigravityAutoQuota(providerId, view, now);
-      // A fresh authoritative read started strictly after a quota cooldown was set clears it
-      // once the limiting window has room again (below ceiling, later reset, or lower usage).
+      // Prune an already-expired quota cooldown without logging a clear; otherwise
+      // a fresh authoritative read started strictly after an active quota cooldown
+      // clears it once the limiting window has room again.
       const quotaCooldown = entry.cooldowns.quota;
-      const clearedQuotaCooldownReason = reading.kind === 'windows' && quotaCooldown && quotaCooldown.at < startedAt
-        ? quotaCooldownClearReason(quotaCooldown, projected)
+      if (quotaCooldown && quotaCooldown.until <= now) {
+        delete entry.cooldowns.quota;
+      }
+      const activeQuotaCooldown = entry.cooldowns.quota;
+      const clearedQuotaCooldownReason = reading.kind === 'windows'
+        && activeQuotaCooldown
+        && activeQuotaCooldown.until > now
+        && activeQuotaCooldown.at < startedAt
+        ? quotaCooldownClearReason(activeQuotaCooldown, projected)
         : undefined;
       if (clearedQuotaCooldownReason) {
         delete entry.cooldowns.quota;
@@ -504,25 +512,40 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         Number(!!b.limitReached) - Number(!!a.limitReached)
         || (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
         || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0];
-      const prev = entry.cooldowns.quota;
+      const prev = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
       const nextUntil = Math.max(prev?.until ?? 0, until);
-      const realTargetReset = target && !target.syntheticReset && target.resetsAt !== undefined && target.resetsAt > now
+      const targetIsFresh = target !== undefined && Number.isFinite(target.asOf) && now - target.asOf <= QUOTA_STALE_MS;
+      const targetReset = targetIsFresh
+        && !target.syntheticReset
+        && target.resetsAt !== undefined
+        && target.resetsAt > now
+        && (resetsAt === undefined || target.resetsAt === resetsAt)
         ? target.resetsAt
         : undefined;
-      const currentAnchoredReset = knownReset && knownReset > now ? knownReset : realTargetReset;
-      const anchoredReset = prev && prev.until > until && prev.anchoredReset !== undefined
-        ? prev.anchoredReset
-        : currentAnchoredReset ?? prev?.anchoredReset;
-      const limitingWindow = target ? windowWireName(target) : prev?.limitingWindow;
-      const usedPercent = typeof target?.usedPercent === 'number' && Number.isFinite(target.usedPercent)
+      const targetUsed = targetIsFresh && typeof target.usedPercent === 'number' && Number.isFinite(target.usedPercent)
         ? target.usedPercent
-        : prev?.usedPercent;
+        : undefined;
+      const currentAnchor = targetIsFresh && (targetReset !== undefined || targetUsed !== undefined)
+        ? {
+          limitingWindow: windowWireName(target),
+          ...(targetReset !== undefined && { anchoredReset: targetReset }),
+          ...(targetUsed !== undefined && { usedPercent: targetUsed }),
+        }
+        : undefined;
+      const prevAnchor = prev?.limitingWindow !== undefined
+        ? {
+          limitingWindow: prev.limitingWindow,
+          ...(prev.anchoredReset !== undefined && { anchoredReset: prev.anchoredReset }),
+          ...(prev.usedPercent !== undefined && { usedPercent: prev.usedPercent }),
+        }
+        : undefined;
+      // Keep (limitingWindow, anchoredReset, usedPercent) taken together from one window;
+      // never inherit an expired cooldown or mix fields from different windows.
+      const anchor = prev && prev.until > until ? prevAnchor : currentAnchor;
       entry.cooldowns.quota = {
         until: nextUntil,
         at: now,
-        ...(anchoredReset !== undefined && { anchoredReset }),
-        ...(limitingWindow !== undefined && { limitingWindow }),
-        ...(usedPercent !== undefined && { usedPercent }),
+        ...(anchor ?? {}),
       };
       if (target) {
         const { syntheticReset: _prevSynthetic, ...rest } = target;
