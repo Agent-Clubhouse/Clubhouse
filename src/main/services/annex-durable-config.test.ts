@@ -9,10 +9,15 @@ import {
   mergeDurableConfigPatch,
   readDurableConfigForRemote,
   redactDurableConfigForRemote,
+  redactMcpConfigsForRemote,
   updateDurableConfigForRemote,
   validateRemoteDurableConfigPatch,
   type DurableConfigHostDeps,
 } from './annex-durable-config';
+import {
+  redactDurableConfigForRemote as sharedRedactDurableConfigForRemote,
+  redactMcpConfigsForRemote as sharedRedactMcpConfigsForRemote,
+} from './remote-durable-config-redaction';
 import { clearAgentConfigCache, getDurableConfig, updateDurableConfig } from './agent-config';
 
 function makeAgent(overrides: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
@@ -109,6 +114,11 @@ describe('annex durable config host service (#4667)', () => {
     expect(redacted.quickAgentDefaults?.systemPrompt).toBe(`Use key ${REDACTED} carefully.`);
     expect(JSON.stringify(redacted)).not.toContain('my-secret-123');
     expect(JSON.stringify(redacted)).not.toContain('sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA');
+  });
+
+  it('reuses the shared remote durable-config redaction helpers directly', () => {
+    expect(redactDurableConfigForRemote).toBe(sharedRedactDurableConfigForRemote);
+    expect(redactMcpConfigsForRemote).toBe(sharedRedactMcpConfigsForRemote);
   });
 
   it('refuses unknown or protected patch fields without calling updateDurableConfig', () => {
