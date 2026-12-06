@@ -1460,7 +1460,7 @@ describe('members on another computer added under a pairing that has since ended
     let authorized = true;
     const beforeExclude = await getMembership('gp_linked');
     const origGet = groupProjectHost.get.bind(groupProjectHost);
-    vi.spyOn(groupProjectHost, 'get').mockImplementationOnce(async (id) => {
+    const excludeReadSpy = vi.spyOn(groupProjectHost, 'get').mockImplementationOnce(async (id) => {
       authorized = false;
       return origGet(id);
     });
@@ -1468,6 +1468,7 @@ describe('members on another computer added under a pairing that has since ended
       agentId: remoteAddress('remote'),
       targetId: 'gp_linked',
     }, () => authorized));
+    expect(excludeReadSpy).toHaveBeenCalled();
     expect(unbindRes).toEqual({
       status: 409,
       body: { error: 'connections_committed_connection_changed', committed: true },
@@ -1477,14 +1478,16 @@ describe('members on another computer added under a pairing that has since ended
     // Fix 1: Revocation firing inside bindToGroupProject/addMember's own async read prevents writing to the membership file.
     authorized = true;
     const beforeBind = await getMembership('gp_linked');
-    vi.spyOn(groupProjectHost, 'get').mockImplementationOnce(async (id) => {
+    const origGetMembership = groupProjectHost.getMembership.bind(groupProjectHost);
+    const bindReadSpy = vi.spyOn(groupProjectHost, 'getMembership').mockImplementationOnce(async (id) => {
       authorized = false;
-      return origGet(id);
+      return origGetMembership(id);
     });
     const bindRevokedRes = await withSettingsSurface('annex_desktop', REMOTE, () => host.bindWireForRemote({
-      agentId: 'local_agent',
+      agentId: remoteAddress('remote-helper'),
       target: { targetId: 'gp_linked', targetKind: 'group-project', label: 'Linked' },
     }, () => authorized));
+    expect(bindReadSpy).toHaveBeenCalled();
     expect(bindRevokedRes).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
     expect(await getMembership('gp_linked')).toEqual(beforeBind);
   });
