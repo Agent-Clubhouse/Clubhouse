@@ -15,15 +15,23 @@ import type {
   GroupProjectMembershipOptions,
   GroupProjectMembershipView,
   GroupProjectOperations,
+  GroupProjectRolesView,
   GroupProjectScope,
   GroupProjectScopeOptions,
 } from '../../shared/group-project-types';
+import type { PasteSubmitTiming } from '../orchestrators';
+import type { WriteAuthor } from '../../shared/group-project-network';
 import {
   GROUP_PARITY_MAX_LIST_LIMIT,
+  GROUP_PARITY_MAX_MESSAGE_BYTES,
   GROUP_PARITY_MAX_RESPONSE_BYTES,
+  isGroupParityOwnGrant,
+  isGroupParityOwnGrantMode,
   isValidGroupMembershipOptionsInput,
   isValidGroupParityId,
   isValidGroupScopeInput,
+  type GroupParityOwnGrant,
+  type GroupParityOwnGrantMode,
 } from '../../shared/remote-group-parity';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 
@@ -33,10 +41,24 @@ const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
 const EMBEDDED_POSIX_PATH_RE = /(^|[\s('"`])((?:\/[A-Za-z0-9._@-]+){2,}\/?)/g;
 const EMBEDDED_WIN_PATH_RE = /(^|[\s('"`])([A-Za-z]:\\(?:[^\s'"`),;:]+))/g;
 
+export interface GroupParityRuntimeHandle {
+  kind: 'pty' | 'structured' | string;
+  sendMessage: (message: string, options?: { source?: string }) => Promise<unknown>;
+}
+
+const DEFAULT_PASTE_SUBMIT_TIMING: PasteSubmitTiming = {
+  initialDelayMs: 350,
+  retryDelayMs: 300,
+  finalCheckDelayMs: 250,
+  chunkSize: 512,
+  chunkDelayMs: 30,
+};
+
 export interface AnnexGroupParityDeps {
   listGroups: () => Promise<GroupProject[]>;
   getGroup: (id: string) => Promise<GroupProject | null>;
   getRegistryGroup: (id: string) => Promise<GroupProject | null>;
+  touchRegistry: () => Promise<void>;
   scopeOptions: () => Promise<GroupProjectScopeOptions>;
   operations: (id: string) => Promise<GroupProjectOperations>;
   estimateTrim: (id: string, maxPerTopic: number, maxTotal: number) => Promise<number>;
@@ -44,6 +66,15 @@ export interface AnnexGroupParityDeps {
   previewAutoJoin: (scope: GroupProjectScope, options?: GroupProjectMembershipOptions) => Promise<AutoJoinPreview>;
   listCoverage: (groupProjectId?: string) => Promise<GroupProjectCoverage[]>;
   describeRoster: (id: string) => Promise<GroupProjectRosterView>;
+  dismissRefusals: (id: string) => Promise<void>;
+  setRetention: (id: string, maxPerTopic: number, maxTotal: number) => Promise<number>;
+  answerAutoJoinOffer: (id: string, accept: boolean) => Promise<GroupProjectMembershipView>;
+  setOwnGrant: (id: string, grant: GroupParityOwnGrant, mode: GroupParityOwnGrantMode, options: { author: WriteAuthor }) => Promise<void>;
+  describeRoles: (id: string) => Promise<GroupProjectRolesView>;
+  getAgentRegistration: (agentId: string) => Promise<{ orchestrator: string; runtime: string } | null>;
+  getAgentRuntime: (agentId: string) => Promise<GroupParityRuntimeHandle | null>;
+  getPasteSubmitTiming: (orchestrator: string) => Promise<PasteSubmitTiming | undefined>;
+  injectPtyText: (agentId: string, message: string, timing: PasteSubmitTiming) => Promise<void>;
   maxResponseBytes?: number;
 }
 
@@ -52,6 +83,7 @@ function getDefaultDeps(): AnnexGroupParityDeps {
     listGroups: async () => (await import('./group-project-host')).groupProjectHost.list(),
     getGroup: async (id) => (await import('./group-project-host')).groupProjectHost.get(id),
     getRegistryGroup: async (id) => (await import('./group-project-registry')).groupProjectRegistry.get(id),
+    touchRegistry: async () => { (await import('./group-project-registry')).groupProjectRegistry.touch?.(); },
     scopeOptions: async () => (await import('./group-project-host')).groupProjectHost.scopeOptions(),
     operations: async (id) => (await import('./group-project-host')).groupProjectHost.operations(id),
     estimateTrim: async (id, maxPerTopic, maxTotal) => (await import('./group-project-host')).groupProjectHost.estimateTrim(id, maxPerTopic, maxTotal),
@@ -65,6 +97,20 @@ function getDefaultDeps(): AnnexGroupParityDeps {
       return groupProjectId !== undefined ? mod.listCoverage(groupProjectId) : mod.listCoverage();
     },
     describeRoster: async (id) => (await import('./group-project-roster')).groupProjectRoster.describe(id),
+    dismissRefusals: async (id) => (await import('./group-project-host')).groupProjectHost.dismissRefusals(id),
+    setRetention: async (id, maxPerTopic, maxTotal) => (await import('./group-project-host')).groupProjectHost.setRetention(id, maxPerTopic, maxTotal),
+    answerAutoJoinOffer: async (id, accept) => (await import('./group-project-membership')).answerAutoJoinOffer(id, accept),
+    setOwnGrant: async (id, grant, mode, options) => {
+      await (await import('./group-project-roles')).setOwnGrant(id, grant, mode, options);
+    },
+    describeRoles: async (id) => (await import('./group-project-roles')).describeGroupProjectRoles(id),
+    getAgentRegistration: async (agentId) => {
+      const reg = (await import('./agent-registry')).agentRegistry.get(agentId);
+      return reg ? { orchestrator: reg.orchestrator, runtime: reg.runtime } : null;
+    },
+    getAgentRuntime: async (agentId) => (await import('./agent-runtime')).getAgentRuntime(agentId) ?? null,
+    getPasteSubmitTiming: async (orchestrator) => (await import('../orchestrators')).getProvider(orchestrator)?.getPasteSubmitTiming(),
+    injectPtyText: async (agentId, message, timing) => (await import('./agent-runtime/pty-input')).injectPtyText(agentId, message, timing),
   };
 }
 
@@ -354,6 +400,107 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     }
   }
 
+  async function dismissRefusals(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    const id = decodeSegment(idRaw);
+    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
+    if (body !== undefined && (!isRecord(body) || Object.keys(body).length > 0)) return refuse(400, 'invalid_body');
+    if (!authorized()) return revoked();
+    try {
+      await deps.dismissRefusals(id);
+      if (!authorized()) return revoked();
+      return cappedOk({ dismissed: true });
+    } catch (err) {
+      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapGroupError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function saveRetention(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    const id = decodeSegment(idRaw);
+    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
+    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'maxPerTopic' && k !== 'maxTotal')) return refuse(400, 'invalid_body');
+    const { maxPerTopic, maxTotal } = body;
+    if (typeof maxPerTopic !== 'number' || !Number.isSafeInteger(maxPerTopic) || maxPerTopic < 1
+      || typeof maxTotal !== 'number' || !Number.isSafeInteger(maxTotal) || maxTotal < 1) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!authorized()) return revoked();
+    try {
+      const trimmed = await deps.setRetention(id, maxPerTopic, maxTotal);
+      await deps.touchRegistry();
+      if (!authorized()) return revoked();
+      return cappedOk({ saved: true, trimmed });
+    } catch (err) {
+      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapGroupError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function injectMessage(body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'agentId' && k !== 'message')) return refuse(400, 'invalid_body');
+    const { agentId, message } = body;
+    if (!isValidGroupParityId(agentId) || typeof message !== 'string') return refuse(400, 'invalid_body');
+    if (Buffer.byteLength(message, 'utf8') > GROUP_PARITY_MAX_MESSAGE_BYTES) return refuse(413, 'payload_too_large');
+    const reg = await deps.getAgentRegistration(agentId);
+    if (!authorized()) return revoked();
+    if (!reg) return refuse(404, 'agent_not_found');
+    const runtime = await deps.getAgentRuntime(agentId);
+    if (!authorized()) return revoked();
+    if (!runtime) return refuse(409, 'runtime_unsupported');
+    if (runtime.kind === 'pty') {
+      const timing = (await deps.getPasteSubmitTiming(reg.orchestrator)) ?? DEFAULT_PASTE_SUBMIT_TIMING;
+      if (!authorized()) return revoked();
+      await deps.injectPtyText(agentId, message, timing);
+    } else {
+      if (!authorized()) return revoked();
+      await runtime.sendMessage(message, { source: 'group_project' });
+    }
+    if (!authorized()) return revoked();
+    return cappedOk({ injected: true });
+  }
+
+  async function answerAutoJoinOffer(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    const id = decodeSegment(idRaw);
+    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
+    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'accept') || typeof body.accept !== 'boolean') return refuse(400, 'invalid_body');
+    if (!authorized()) return revoked();
+    try {
+      const membership = await deps.answerAutoJoinOffer(id, body.accept);
+      if (!authorized()) return revoked();
+      return cappedOk({ membership: sanitizeMembership(membership) });
+    } catch (err) {
+      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapGroupError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function setOwnGrant(
+    idRaw: string,
+    body: unknown,
+    author: WriteAuthor,
+    authorized: () => boolean,
+  ): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    const id = decodeSegment(idRaw);
+    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
+    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'grant' && k !== 'mode')) return refuse(400, 'invalid_body');
+    if (!isGroupParityOwnGrant(body.grant) || !isGroupParityOwnGrantMode(body.mode)) return refuse(400, 'invalid_body');
+    if (!authorized()) return revoked();
+    try {
+      await deps.setOwnGrant(id, body.grant, body.mode, { author });
+      const roles = await deps.describeRoles(id);
+      if (!authorized()) return revoked();
+      return cappedOk({ roles });
+    } catch (err) {
+      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapGroupError(err) ?? (() => { throw err; })();
+    }
+  }
+
   return {
     listGroups,
     getGroup,
@@ -365,6 +512,11 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     previewAutoJoin,
     getCoverage,
     getRoster,
+    dismissRefusals,
+    saveRetention,
+    injectMessage,
+    answerAutoJoinOffer,
+    setOwnGrant,
   };
 }
 

@@ -332,3 +332,32 @@ it('backs the #4677 read-only group-project parity channels with registered rout
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
 });
+
+it('backs the #4677 group-project write parity channels and classifies host-only waivers with zero unclassified group-project channels left', () => {
+  const remoteWrites: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.GROUP_PROJECT.DISMISS_REFUSALS, 'POST', '/api/v1/group-projects/gp/dismiss-refusals', 'POST /api/v1/group-projects/:id/dismiss-refusals'],
+    [IPC.GROUP_PROJECT.SAVE_RETENTION_CONFIG, 'POST', '/api/v1/group-projects/gp/retention', 'POST /api/v1/group-projects/:id/retention'],
+    [IPC.GROUP_PROJECT.INJECT_MESSAGE, 'POST', '/api/v1/group-projects/inject-message', 'POST /api/v1/group-projects/inject-message'],
+    [IPC.GROUP_PROJECT.ANSWER_AUTO_JOIN_OFFER, 'POST', '/api/v1/group-projects/gp/auto-join-offer', 'POST /api/v1/group-projects/:id/auto-join-offer'],
+    [IPC.GROUP_PROJECT.SET_OWN_GRANT, 'POST', '/api/v1/group-projects/gp/own-grants', 'POST /api/v1/group-projects/:id/own-grants'],
+  ];
+  for (const [channel, method, routePath, template] of remoteWrites) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const hostOnly = [
+    IPC.GROUP_PROJECT.ADD_MEMBER,
+    IPC.GROUP_PROJECT.EXCLUDE_MEMBER,
+    IPC.GROUP_PROJECT.CONFIRM_UNLINKED_MEMBERS,
+    IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP,
+    IPC.GROUP_PROJECT.CREATE_ON_HOST,
+    IPC.GROUP_PROJECT.CREATE_HOSTS,
+  ];
+  for (const channel of hostOnly) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'host-only' });
+  }
+  const remaining = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('group-project:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remaining).toEqual([]);
+});

@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GroupProjectRosterView } from '../../shared/group-project-roster';
-import type { AutoJoinPreview, GroupProject, GroupProjectCoverage, GroupProjectMembershipView, GroupProjectOperations } from '../../shared/group-project-types';
+import type {
+  AutoJoinPreview,
+  GroupProject,
+  GroupProjectCoverage,
+  GroupProjectMembershipView,
+  GroupProjectOperations,
+  GroupProjectRolesView,
+} from '../../shared/group-project-types';
 import { createAnnexGroupParityHost, createDefaultAnnexGroupParityHost, type AnnexGroupParityDeps } from './annex-group-parity';
 
 const FAKE_TOKEN = 'sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890';
@@ -32,6 +39,7 @@ function makeDeps(overrides: Partial<AnnexGroupParityDeps> = {}) {
     listGroups: vi.fn(async () => [gp, makeProject({ id: 'gp_2', name: 'Ops' })]),
     getGroup: vi.fn(async (id) => (id === 'gp_1' ? gp : null)),
     getRegistryGroup: vi.fn(async (id) => (id === 'gp_1' ? gp : null)),
+    touchRegistry: vi.fn(async () => undefined),
     scopeOptions: vi.fn(async () => ({ network: { available: true } })),
     operations: vi.fn(async (): Promise<GroupProjectOperations> => ({
       operations: [{ id: 'op1', groupProjectId: 'gp_1', op: 'update', section: 'details', author: { label: 'user' }, since: '2026-12-06T00:00:00.000Z', outcome: { status: 'refused', reason: `Failed ${FAKE_TOKEN} in /etc/private/cfg` } }],
@@ -69,6 +77,31 @@ function makeDeps(overrides: Partial<AnnexGroupParityDeps> = {}) {
       copiesCut: false,
       complete: true,
     })),
+    dismissRefusals: vi.fn(async () => undefined),
+    setRetention: vi.fn(async () => 7),
+    answerAutoJoinOffer: vi.fn(async (): Promise<GroupProjectMembershipView> => ({
+      groupProjectId: 'gp_1',
+      managed: true,
+      autoJoin: true,
+      includeLinkedComputers: false,
+      autoJoinOffer: { state: 'accepted', wouldJoin: [] },
+      members: [{ agentId: 'a1', name: `Builder ${FAKE_TOKEN}`, kind: 'durable', via: 'auto' }],
+      excluded: [],
+    })),
+    setOwnGrant: vi.fn(async () => undefined),
+    describeRoles: vi.fn(async (): Promise<GroupProjectRolesView> => ({
+      groupProjectId: 'gp_1',
+      own: { deliver: 'allow', wake: 'off', actions: 'off' },
+      holders: [],
+    })),
+    getAgentRegistration: vi.fn(async (agentId) => (agentId === 'a1' || agentId === 'a2' ? { orchestrator: 'claude-code', runtime: 'pty' } : null)),
+    getAgentRuntime: vi.fn(async (agentId) => {
+      if (agentId === 'a1') return { kind: 'pty', sendMessage: vi.fn(async () => undefined) };
+      if (agentId === 'a2') return { kind: 'structured', sendMessage: vi.fn(async () => undefined) };
+      return null;
+    }),
+    getPasteSubmitTiming: vi.fn(async () => ({ initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10 })),
+    injectPtyText: vi.fn(async () => undefined),
     ...overrides,
   };
   return { deps, host: createAnnexGroupParityHost(deps) };
@@ -183,5 +216,88 @@ describe('annex-group-parity (PR 1: read-only group-project routes)', () => {
     ok = true;
     vi.mocked(deps.getGroup).mockImplementationOnce(async () => { ok = false; return makeProject(); });
     expect(await host.getGroup('gp_1', () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+  });
+});
+
+describe('annex-group-parity (PR 2: guarded write routes)', () => {
+  it('dismisses refusals and saves arbitrary positive integer retention limits without clamping', async () => {
+    const { host, deps } = makeDeps();
+    expect(await host.dismissRefusals('gp_1', {}, () => true)).toEqual({ status: 200, body: { dismissed: true } });
+    expect(deps.dismissRefusals).toHaveBeenCalledWith('gp_1');
+    expect((await host.dismissRefusals('gp_1', { author: 'spoof' }, () => true)).status).toBe(400);
+
+    expect(await host.saveRetention('gp_1', { maxPerTopic: 2_500_000, maxTotal: 5_000_000 }, () => true)).toEqual({
+      status: 200,
+      body: { saved: true, trimmed: 7 },
+    });
+    expect(deps.setRetention).toHaveBeenCalledWith('gp_1', 2_500_000, 5_000_000);
+    expect(deps.touchRegistry).toHaveBeenCalledTimes(1);
+    expect((await host.saveRetention('gp_1', { maxPerTopic: 0, maxTotal: 10 }, () => true)).status).toBe(400);
+    expect((await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 10, extra: true }, () => true)).status).toBe(400);
+  });
+
+  it('injects messages with provider PTY paste timing or hardcoded group_project source and rejects spoofed fields', async () => {
+    const sendMessage = vi.fn(async () => undefined);
+    const { host, deps } = makeDeps({
+      getAgentRuntime: vi.fn(async (agentId) => {
+        if (agentId === 'a1') return { kind: 'pty', sendMessage };
+        if (agentId === 'a2') return { kind: 'structured', sendMessage };
+        return null;
+      }),
+    });
+
+    expect(await host.injectMessage({ agentId: 'a1', message: 'hello pty' }, () => true)).toEqual({ status: 200, body: { injected: true } });
+    expect(deps.injectPtyText).toHaveBeenCalledWith('a1', 'hello pty', {
+      initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10,
+    });
+
+    expect(await host.injectMessage({ agentId: 'a2', message: 'hello structured' }, () => true)).toEqual({ status: 200, body: { injected: true } });
+    expect(sendMessage).toHaveBeenCalledWith('hello structured', { source: 'group_project' });
+
+    expect((await host.injectMessage({ agentId: 'a2', message: 'spoof', source: 'user' }, () => true)).status).toBe(400);
+    expect((await host.injectMessage({ agentId: 'missing', message: 'hi' }, () => true)).status).toBe(404);
+  });
+
+  it('answers auto-join offers and sets own grants with sanitized responses and strict validation', async () => {
+    const { host, deps } = makeDeps();
+    const offer = await host.answerAutoJoinOffer('gp_1', { accept: true }, () => true);
+    expect(offer.status).toBe(200);
+    expect(deps.answerAutoJoinOffer).toHaveBeenCalledWith('gp_1', true);
+    expect(JSON.stringify(offer.body)).not.toContain(FAKE_TOKEN);
+    expect((await host.answerAutoJoinOffer('gp_1', { accept: 'yes' }, () => true)).status).toBe(400);
+
+    const grant = await host.setOwnGrant('gp_1', { grant: 'deliver', mode: 'allow' }, { label: 'user' }, () => true);
+    expect(grant.status).toBe(200);
+    expect(deps.setOwnGrant).toHaveBeenCalledWith('gp_1', 'deliver', 'allow', { author: { label: 'user' } });
+    expect(deps.describeRoles).toHaveBeenCalledWith('gp_1');
+    expect((await host.setOwnGrant('gp_1', { grant: 'admin', mode: 'allow' }, { label: 'user' }, () => true)).status).toBe(400);
+    expect((await host.setOwnGrant('gp_1', { grant: 'deliver', mode: 'ask' }, { label: 'user' }, () => true)).status).toBe(400);
+  });
+
+  it('rechecks authorization immediately before every write side effect', async () => {
+    let ok = true;
+    const { host, deps } = makeDeps({
+      getAgentRegistration: vi.fn(async () => { ok = false; return { orchestrator: 'claude-code', runtime: 'pty' }; }),
+    });
+    expect(await host.injectMessage({ agentId: 'a1', message: 'blocked' }, () => ok)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(deps.injectPtyText).not.toHaveBeenCalled();
+
+    expect(await host.dismissRefusals('gp_1', {}, () => false)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.dismissRefusals).not.toHaveBeenCalled();
+
+    expect(await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 20 }, () => false)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.setRetention).not.toHaveBeenCalled();
+
+    expect(await host.answerAutoJoinOffer('gp_1', { accept: true }, () => false)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.answerAutoJoinOffer).not.toHaveBeenCalled();
+
+    expect(await host.setOwnGrant('gp_1', { grant: 'wake', mode: 'allow' }, { label: 'user' }, () => false)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(deps.setOwnGrant).not.toHaveBeenCalled();
   });
 });
