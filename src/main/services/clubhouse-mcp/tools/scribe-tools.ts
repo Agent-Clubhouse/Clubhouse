@@ -21,6 +21,7 @@ import { appLog } from '../../log-service';
 import type { ScribeTarget } from '../../scribe/event-collector';
 import type { ScribeInactivityAlert } from '../../scribe/inactivity-alerts';
 import { getScribeRuntime, ScribeDisabledError, ScribeNotAllowedError } from '../../scribe/scribe-runtime';
+import { getScribeCalibrationSummary } from '../../scribe/scribe-synthesis';
 import {
   getScribeStore,
   type FindingRouteEvent,
@@ -817,6 +818,48 @@ export function registerScribeTools(): void {
       } catch (err) {
         // telemetry-exempt: validation and runtime errors are returned as structured MCP results
         return handleToolError(agentId, 'list_scribes', err);
+      }
+    },
+    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+  );
+
+  // ── Tier 2 Zero-Token Observational Calibration Tool (#4758 PR A) ─────────
+
+  registerGlobalTool(
+    'scribe_calibration_summary',
+    {
+      description:
+        'Compute a deterministic, zero-token cross-scribe observational calibration and recurring proposal summary from host-stamped metadata. ' +
+        'Reports complete denominators, absent spend as unknown (never 0), and 2+ recurrence proposal candidates without spawning a model or mutating memory/presets.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to include.' },
+          projectId: { type: 'string', description: 'Optional project filter.' },
+          targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
+          machineId: { type: 'string', description: 'Optional machine filter.' },
+          fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
+          toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
+        },
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const scribeIds = Array.isArray(args.scribeIds)
+          ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : undefined;
+        const summary = await getScribeCalibrationSummary({
+          ...(scribeIds && scribeIds.length > 0 ? { scribeIds } : {}),
+          projectId: optionalString(args, 'projectId'),
+          targetAgentId: optionalString(args, 'targetAgentId'),
+          machineId: optionalString(args, 'machineId'),
+          fromTs: optionalNumber(args, 'fromTs'),
+          toTs: optionalNumber(args, 'toTs'),
+        });
+        return jsonResult(summary);
+      } catch (err) {
+        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
+        return handleToolError(agentId, 'scribe_calibration_summary', err);
       }
     },
     { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
