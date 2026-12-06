@@ -22,6 +22,7 @@ import { freshSavedPairing } from './annex-pairing-incarnation';
 import { AnnexOperationClient } from './annex-operation-client';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
+import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
@@ -66,6 +67,8 @@ import { hasForbiddenAnnexDeviceNameChars, MAX_ANNEX_DEVICE_NAME_LENGTH } from '
 import {
   APP_DEFAULT_ACCESS_PATH,
   APP_EXPERIMENTAL_SETTINGS_PATH,
+  APP_FEEDBACK_CONNECT_PATH,
+  APP_FEEDBACK_DISCONNECT_PATH,
   APP_FEEDBACK_HELD_CLEAR_PATH,
   APP_FEEDBACK_HELD_RELEASE_PATH,
   APP_FEEDBACK_STATUS_PATH,
@@ -83,6 +86,7 @@ import {
   appUsageSummaryPath,
   isValidAppParityRevision,
   isValidFeedbackHeldToken,
+  isValidFeedbackInvitation,
   isValidSoundPackId,
   type RemoteDefaultAccessRequest,
   type RemoteDefaultAccessResponse,
@@ -106,6 +110,8 @@ import {
   type RemoteUpdateStatusResponse,
 } from '../../shared/remote-app-parity';
 import type {
+  FeedbackConnectResult,
+  FeedbackDisconnectResult,
   FeedbackHeldClearResult,
   FeedbackHeldReleaseResult,
   FeedbackStatus,
@@ -4974,6 +4980,7 @@ export interface GitOperationParams {
   operation: string;
   agentId?: string;
   expectedWorktreePath?: string;
+  worktreeId?: string;
   path?: string;
   message?: string;
   branch?: string;
@@ -5032,6 +5039,9 @@ function isValidRemoteWorktreeEntry(value: unknown): value is import('../../shar
     && typeof e.label === 'string'
     && typeof e.branch === 'string'
     && typeof e.isBare === 'boolean'
+    && (e.worktreeId === undefined || isValidRemoteWorktreeId(e.worktreeId))
+    && (e.displayPath === undefined || typeof e.displayPath === 'string')
+    && (e.isMain === undefined || typeof e.isMain === 'boolean')
     && (e.agentId === undefined || typeof e.agentId === 'string')
     && (e.agentRoot === undefined || typeof e.agentRoot === 'string')
   );
@@ -5064,12 +5074,20 @@ export async function requestGitOperation(
   projectId: string,
   params: GitOperationParams,
 ): Promise<unknown> {
+  if (params.worktreeId !== undefined) {
+    if (params.agentId !== undefined || params.expectedWorktreePath !== undefined) {
+      throw new Error('git_target_conflict');
+    }
+    if (!isValidRemoteWorktreeId(params.worktreeId)) {
+      throw new Error('invalid_worktree_id');
+    }
+  }
   const encodedProjectId = encodeURIComponent(projectId);
   const { operation } = params;
   const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info', 'diff-numstat', 'head-sha', 'list-worktrees', 'github-repo'];
   if (reads.includes(operation)) {
     const qs = new URLSearchParams();
-    for (const key of ['agentId', 'expectedWorktreePath', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'pathScope', 'counts'] as const) {
+    for (const key of ['agentId', 'expectedWorktreePath', 'worktreeId', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'pathScope', 'counts'] as const) {
       if (params[key] !== undefined) qs.set(key, String(params[key]));
     }
     const q = qs.toString();
@@ -5102,6 +5120,7 @@ export async function requestGitOperation(
     branch: params.branch,
     agentId: params.agentId,
     expectedWorktreePath: params.expectedWorktreePath,
+    ...(params.worktreeId !== undefined && { worktreeId: params.worktreeId }),
     isUntracked: params.isUntracked,
     url: params.url,
   });
@@ -6028,6 +6047,42 @@ export async function requestAppFeedbackStatus(fingerprint: string): Promise<Fee
     throw new Error('Invalid feedback status response');
   }
   return res;
+}
+
+export async function requestConnectAppFeedback(
+  fingerprint: string,
+  invitation: string,
+): Promise<FeedbackConnectResult> {
+  if (!isValidFeedbackInvitation(invitation)) throw new Error('Invalid invitation');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_CONNECT_PATH, { invitation });
+  if (
+    !isPlainRecordValue(res)
+    || typeof res.connected !== 'boolean'
+    || !isValidFeedbackStatusShape(res.status)
+  ) {
+    throw new Error('Invalid feedback connect response');
+  }
+  return {
+    connected: res.connected,
+    status: res.status,
+  };
+}
+
+export async function requestDisconnectAppFeedback(fingerprint: string): Promise<FeedbackDisconnectResult> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_DISCONNECT_PATH, {});
+  if (
+    !isPlainRecordValue(res)
+    || typeof res.forgotten !== 'boolean'
+    || (res.revoked !== null && typeof res.revoked !== 'boolean')
+    || !isValidFeedbackStatusShape(res.status)
+  ) {
+    throw new Error('Invalid feedback disconnect response');
+  }
+  return {
+    forgotten: res.forgotten,
+    revoked: typeof res.revoked === 'boolean' ? res.revoked : null,
+    status: res.status,
+  };
 }
 
 export async function requestReleaseHeldAppFeedback(

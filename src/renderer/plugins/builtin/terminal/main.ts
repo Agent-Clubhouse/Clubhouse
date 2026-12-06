@@ -7,7 +7,9 @@ import { useChromeScope } from '../../../chrome/scope';
 import { useChromeFlagStore } from '../../../chrome/chromeFlag';
 import { useChromeStore } from '../../../chrome/chromeStore';
 import { rendererLog } from '../../renderer-logger';
-import { remoteTerminalAgentId, useRemoteTerminalState, isRemoteProjectId } from '../../remote-terminal-target';
+import { remoteTerminalAgentId, useRemoteTerminalState, isRemoteProjectId, parseRemoteTerminalProject } from '../../remote-terminal-target';
+import { listRemoteWorktrees, unownedWorktrees } from '../canvas/remote-worktrees';
+import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
 
 type TerminalStatus = 'starting' | 'running' | 'exited';
 
@@ -54,6 +56,17 @@ function useTerminalState() {
 export function SidebarPanel({ api }: { api: PluginAPI }) {
   const { activeTarget, targets } = useTerminalState();
   const [noWorktreeAgents, setNoWorktreeAgents] = useState<Array<{ id: string; name: string }>>([]);
+  const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
+
+  useEffect(() => {
+    const remoteTarget = parseRemoteTerminalProject(api.context.projectId);
+    if (!remoteTarget) { setRemoteWorktrees([]); return; }
+    let active = true;
+    listRemoteWorktrees(remoteTarget.satelliteId, remoteTarget.origProjectId)
+      .then((entries) => { if (active) setRemoteWorktrees(entries); })
+      .catch(() => { if (active) setRemoteWorktrees([]); });
+    return () => { active = false; };
+  }, [api.context.projectId]);
 
   // Build and refresh target list
   const refreshTargets = useCallback(() => {
@@ -80,7 +93,17 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
         ...(remote && { agentId: a.id }),
       }));
 
-    const allTargets = [projectTarget, ...agentTargets];
+    const worktreeTargets: TerminalTarget[] = remote
+      ? unownedWorktrees(remoteWorktrees).map((wt) => ({
+        sessionId: makeSessionId(projectId, 'worktree', wt.worktreeId),
+        label: wt.branch ? `${wt.label} [${wt.branch}]` : wt.label,
+        cwd: wt.displayPath || wt.path || '__remote__',
+        kind: 'worktree' as const,
+        worktreeId: wt.worktreeId,
+      }))
+      : [];
+
+    const allTargets = [projectTarget, ...agentTargets, ...worktreeTargets];
     terminalState.setTargets(allTargets);
 
     // Track non-worktree agents for greyed-out display
@@ -90,7 +113,7 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
     if (!terminalState.activeTarget) {
       terminalState.setActiveTarget(projectTarget);
     }
-  }, [api]);
+  }, [api, remoteWorktrees]);
 
   // Initial build + subscribe to agent changes
   useEffect(() => {
@@ -205,10 +228,10 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   const chromeEnabled = useChromeFlagStore(s => s.enabled);
   const projectScopeId = useChromeStore(s => s.projectScopeId);
   const { selectedAgent, activeAgent: activeRemoteAgent, connectionState, connectionGeneration } = useRemoteTerminalState(projectId, activeTarget?.agentId);
-  const selectedRemoteTarget = remote && chromeEnabled && projectScopeId !== projectId && selectedAgent?.kind === 'durable'
+  const selectedRemoteTarget: TerminalTarget | null = remote && chromeEnabled && projectScopeId !== projectId && selectedAgent?.kind === 'durable'
     && remoteTerminalAgentId(projectId, selectedAgent)
     ? { sessionId: makeSessionId(projectId, 'agent', selectedAgent.id), label: selectedAgent.name,
-        cwd: '__remote__', kind: 'agent' as const, agentId: selectedAgent.id } : null;
+        cwd: '__remote__', kind: 'agent', agentId: selectedAgent.id } : null;
   const scopedTarget: TerminalTarget | null = !remote && scope
     ? {
         sessionId: scope.isWorktree ? makeSessionId(projectId, 'agent', scope.agentId) : makeSessionId(projectId, 'project'),
@@ -219,17 +242,19 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     : null;
 
   const remoteTarget = chromeEnabled ? selectedRemoteTarget ?? defaultTarget
+    : activeTarget?.kind === 'worktree' && activeTarget.worktreeId ? activeTarget
     : activeTarget?.kind === 'agent' && remoteTerminalAgentId(projectId, activeRemoteAgent) ? activeTarget : defaultTarget;
   const target = remote ? remoteTarget : scopedTarget || activeTarget || defaultTarget;
   const sessionId = target.sessionId;
   const cwd = target.cwd;
   // Identifies the active local or remote target and remote connection epoch.
-  const targetLife = JSON.stringify([projectId, sessionId, target.agentId, connectionState, connectionGeneration]);
+  const targetLife = JSON.stringify([projectId, sessionId, target.agentId, target.worktreeId, connectionState, connectionGeneration]);
   const currentTargetLife = useRef(targetLife);
   currentTargetLife.current = targetLife;
 
   // What the cwd is, when the path alone does not say: the root, and why.
-  const rootNote = remote && target.kind === 'agent' ? 'agent directory on host'
+  const rootNote = remote && target.kind === 'worktree' ? 'worktree on host'
+    : remote && target.kind === 'agent' ? 'agent directory on host'
     : scope && scope.kind === 'agent' && !scope.isWorktree
     ? `${scope.agentName} has no worktree, so this is the project root`
     : target.kind === 'project' ? 'project root' : null;
@@ -246,7 +271,8 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     setExitCode(null);
     setErrorMessage('');
     try {
-      if (remote && target.agentId) await api.terminal.spawn(sid, dir, target.agentId);
+      if (remote && target.worktreeId) await api.terminal.spawn(sid, dir, undefined, target.worktreeId);
+      else if (remote && target.agentId) await api.terminal.spawn(sid, dir, target.agentId);
       else await api.terminal.spawn(sid, dir);
       if (current()) {
         if (!remote) spawnedSessionsRef.current.add(sid);
@@ -260,7 +286,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
         if (remote) setErrorMessage(`Could not open terminal: ${terminalErrorDetail(error)}`);
       }
     }
-  }, [api, remote, target.agentId]);
+  }, [api, remote, target.agentId, target.worktreeId]);
 
   // Keep at most MAX_TERMINAL_SESSIONS shells per project: close the least
   // recently shown idle ones. A shell running a command is never closed for

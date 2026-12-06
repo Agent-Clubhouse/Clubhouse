@@ -189,6 +189,17 @@ export interface FeedbackHeldClearResult {
   status: FeedbackStatus;
 }
 
+export interface FeedbackConnectResult {
+  connected: boolean;
+  status: FeedbackStatus;
+}
+
+export interface FeedbackDisconnectResult {
+  forgotten: boolean;
+  revoked: boolean | null;
+  status: FeedbackStatus;
+}
+
 /**
  * A feedback breadcrumb from an app window (#2303): a view change, a runtime
  * switch or a long-frame burst. Main checks the code against the few the

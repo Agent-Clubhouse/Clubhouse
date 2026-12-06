@@ -853,7 +853,7 @@ export function PluginListSettings() {
               label="Allow external plugins"
               help={restartHint
                 ? <span className="text-ctp-warning">Restart Clubhouse for this change to take full effect.</span>
-                : 'Plugins from the Clubhouse Workshop and other marketplaces.'}
+                : 'Plugins from the Clubhouse Workshop and other marketplaces. They run with your access, so add only ones you trust.'}
             >
               <span data-testid="external-plugins-toggle" className="inline-flex">
                 <Toggle

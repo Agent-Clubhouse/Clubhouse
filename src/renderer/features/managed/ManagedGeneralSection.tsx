@@ -273,7 +273,7 @@ function SwitchToPlainDialog({ projectPath, agentId, agentName, onClose }: {
       // telemetry-exempt: shown to the person in the dialog
       setError(errorText(err));
       // The files changed since: show them as they are now before the person decides again.
-      if (isStale(err)) await load().catch(() => { /* telemetry-exempt: the stale message already shows */ });
+      if (isStale(err)) await load().catch(() => { /* the stale message already shows */ });
     } finally {
       setBusy(false);
     }
