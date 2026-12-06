@@ -9,9 +9,12 @@
 // reads or writes errors, stdout/stderr, attachments, annotations or locations.
 //
 // Output (default test-results/retry-outcomes.json beside the JUnit file):
-//   { "schema": 1, "tests": <all tests>, "retried": [
+//   { "schema": 1, "runId": <PLAYWRIGHT_JUNIT_SUITE_ID>, "tests": <all tests>, "retried": [
 //     { "file", "name", "expected", "outcome", "attempts": ["failed", "passed"] } ] }
-// "retried" holds only tests with more than one attempt. The reporter must never
+// "retried" holds only tests with more than one attempt. "runId" is the value the
+// JUnit reporter writes as <testsuites id>; the summary accepts the sidecar only
+// when both carry the same nonempty id, which binds it to the same invocation.
+// The reporter must never
 // affect the run, so every failure here is swallowed and no sidecar is written.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -56,7 +59,7 @@ export default class RetryOutcomesReporter {
       const baseDir = this.configDir ?? (this.config?.configFile ? path.dirname(this.config.configFile) : process.cwd());
       const target = path.resolve(baseDir, this.outputFile ?? DEFAULT_OUTPUT_FILE);
       mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, `${JSON.stringify({ schema: RETRY_OUTCOMES_SCHEMA, tests, retried })}\n`);
+      writeFileSync(target, `${JSON.stringify({ schema: RETRY_OUTCOMES_SCHEMA, runId: process.env.PLAYWRIGHT_JUNIT_SUITE_ID ?? '', tests, retried })}\n`);
     } catch {
       // Reporting is best effort: absent evidence leaves the summary at "unknown".
     }

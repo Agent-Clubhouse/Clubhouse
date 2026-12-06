@@ -14,7 +14,9 @@
 // TestCase.outcome(), expectedStatus and attempt statuses) can resolve a JUnit
 // flaky case to passed / skipped / expected-failure. It is used only for an
 // exact, unique (spec, test) match whose attempts agree with the JUnit tags and
-// with Playwright's outcome rules; anything else stays explicitly unknown.
+// with Playwright's outcome rules, from the SAME invocation: the sidecar's runId
+// must equal the nonempty <testsuites id> (PLAYWRIGHT_JUNIT_SUITE_ID) of the
+// JUnit file. Anything else stays explicitly unknown.
 // Never emits raw error messages, stack traces, or stdio logs. Enforces hard
 // UTF-8 byte caps per field and per output format with explicit truncation counts.
 
@@ -36,6 +38,7 @@ export const MAX_JSON_BYTES = 64 * 1024;
 export const MAX_INPUT_BYTES = 64 * 1024 * 1024;
 export const MAX_OUTCOMES_BYTES = 4 * 1024 * 1024;
 export const MAX_OUTCOME_ATTEMPTS = 32;
+export const MAX_RUN_ID_LENGTH = 200;
 
 const ELLIPSIS = '…';
 const ELLIPSIS_BYTES = Buffer.byteLength(ELLIPSIS, 'utf8');
@@ -267,6 +270,7 @@ export function parsePlaywrightJunitXml(xml) {
   let rootClosed = false;
   /** @type {{ tests: ReturnType<typeof parseOptionalNonNegInt>, failures: ReturnType<typeof parseOptionalNonNegInt>, errors: ReturnType<typeof parseOptionalNonNegInt>, skipped: ReturnType<typeof parseOptionalNonNegInt> } | null} */
   let rootDeclared = null;
+  let rootId = '';
 
   /** @type {Array<{ name: string, depth: number, declared: { tests: ReturnType<typeof parseOptionalNonNegInt>, failures: ReturnType<typeof parseOptionalNonNegInt>, errors: ReturnType<typeof parseOptionalNonNegInt>, skipped: ReturnType<typeof parseOptionalNonNegInt> }, actual: { tests: number, failures: number, errors: number, skipped: number } }>} */
   const suiteStack = [];
@@ -514,6 +518,7 @@ export function parsePlaywrightJunitXml(xml) {
           return { status: 'malformed', reason: 'invalid numeric count attribute on <testsuites>', cases: [], truncatedFields: 0 };
         }
         rootDeclared = declared;
+        rootId = attrs.id ?? '';
       }
     } else if (tagName === 'testsuites') {
       return { status: 'malformed', reason: 'nested <testsuites> element is not allowed', cases: [], truncatedFields: 0 };
@@ -607,7 +612,7 @@ export function parsePlaywrightJunitXml(xml) {
     }
   }
 
-  return { status: cases.length === 0 ? 'empty' : 'ok', reason: null, cases, truncatedFields };
+  return { status: cases.length === 0 ? 'empty' : 'ok', reason: null, cases, truncatedFields, suiteId: rootId };
 }
 
 const ATTEMPT_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
@@ -651,9 +656,10 @@ function evidenceKey(file, name) {
  *
  * @param {string} filePath
  * @param {number} expectedTests total tests parsed from the JUnit file
+ * @param {string} expectedRunId <testsuites id> of that JUnit file (empty when absent)
  * @returns {{ status: 'ok' | 'missing' | 'unreadable' | 'malformed' | 'mismatched', reason: string | null, entries: Map<string, { count: number, entry: { expected: string, outcome: string, attempts: string[] } }> }}
  */
-export function loadRetryOutcomes(filePath, expectedTests) {
+export function loadRetryOutcomes(filePath, expectedTests, expectedRunId) {
   const entries = new Map();
   const fail = (status, reason) => ({ status, reason, entries: new Map() });
   if (!existsSync(filePath)) return fail('missing', null);
@@ -667,8 +673,11 @@ export function loadRetryOutcomes(filePath, expectedTests) {
     return fail('unreadable', 'could not read or parse JSON');
   }
 
-  if (!doc || typeof doc !== 'object' || doc.schema !== 1 || !Number.isSafeInteger(doc.tests) || doc.tests < 0 || !Array.isArray(doc.retried)) {
+  if (!doc || typeof doc !== 'object' || doc.schema !== 1 || typeof doc.runId !== 'string' || !Number.isSafeInteger(doc.tests) || doc.tests < 0 || !Array.isArray(doc.retried)) {
     return fail('malformed', 'unsupported shape');
+  }
+  if (!expectedRunId || !doc.runId || expectedRunId.length > MAX_RUN_ID_LENGTH || doc.runId !== expectedRunId) {
+    return fail('mismatched', 'run identity missing or differs from JUnit');
   }
   if (doc.tests !== expectedTests) return fail('mismatched', 'test count differs from JUnit');
   if (doc.retried.length > doc.tests) return fail('malformed', 'more retried entries than tests');
@@ -805,7 +814,7 @@ export function buildRetryReport(junitPath, { job, outcomesPath }) {
   report.counts.total = parsed.cases.length;
 
   const hasRetryCandidates = parsed.cases.some((tc) => tc.outcome === 'retried_after_failure_outcome_unknown');
-  const evidence = outcomesPath && hasRetryCandidates ? loadRetryOutcomes(outcomesPath, parsed.cases.length) : null;
+  const evidence = outcomesPath && hasRetryCandidates ? loadRetryOutcomes(outcomesPath, parsed.cases.length, parsed.suiteId ?? '') : null;
   if (evidence && evidence.status !== 'missing') {
     report.outcomeEvidence = { status: evidence.status, reason: evidence.reason ? capField(evidence.reason, MAX_REASON_BYTES).text : null };
   }

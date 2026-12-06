@@ -580,6 +580,7 @@ jobs:
       # e2e/chat-rich runs in the e2e-chat job (Linux and Windows only).
       PLAYWRIGHT_IGNORE_CHAT_RICH: '1'
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.os }}-${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
@@ -643,6 +644,7 @@ jobs:
     env:
       PLAYWRIGHT_ANNEX_SHARD: ${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.os }}-${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
@@ -713,6 +715,7 @@ jobs:
     env:
       PLAYWRIGHT_CHAT_SHARD: ${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.os }}-${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
@@ -778,6 +781,7 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.os_lw) }}
     env:
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.os }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
@@ -845,6 +849,7 @@ jobs:
         shard: [1]
     env:
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.os }}-${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
       CLUBHOUSE_E2E_LAYOUT: classic
       PLAYWRIGHT_CLASSIC_SHARD: ${{ matrix.shard }}
@@ -1004,6 +1009,7 @@ jobs:
     env:
       PLAYWRIGHT_IGNORE_ANNEX: '1'
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
