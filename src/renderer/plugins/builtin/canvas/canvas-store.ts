@@ -1398,7 +1398,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         };
       });
 
-      // Cascade wire cleanup — remove any wires that reference the zone
+      // LB-CB-002: cascade wire cleanup — remove any wires that reference the zone
       // or (when removeContents=true) any views that were inside it.
       const removedWireIds = new Set<string>([zoneId]);
       if (removeContents) {
