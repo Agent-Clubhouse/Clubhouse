@@ -1,0 +1,171 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fsp from 'node:fs/promises';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import type { ChatEvent } from '../../shared/chat';
+import type { ProviderMoveProvenance } from '../../shared/types';
+
+const state = vi.hoisted(() => ({
+  userData: '',
+  events: [] as ChatEvent[],
+  headSessionId: 'sess-1' as string | null,
+}));
+
+vi.mock('electron', () => ({
+  app: { getPath: () => state.userData },
+}));
+
+vi.mock('./agent-runtime/chat-transcript', async (original) => ({
+  ...await original<typeof import('./agent-runtime/chat-transcript')>(),
+  chatTranscriptHead: vi.fn(async () => ({ sessionId: state.headSessionId, lastSeq: state.events.length })),
+  readChatTranscript: vi.fn(async () => state.events),
+}));
+
+import {
+  buildProviderMoveBootstrap,
+  clearPreservedQueue,
+  formatPreservedQueuePrompt,
+  readPreservedQueue,
+  savePreservedQueue,
+} from './provider-move-bootstrap';
+import { transcriptPath } from './agent-runtime/chat-transcript';
+
+function makeEvent(seq: number, type: string, data: Record<string, unknown>, sessionId = 'sess-1'): ChatEvent {
+  return {
+    v: 2,
+    agentId: 'agent-1',
+    sessionId,
+    seq,
+    ts: 1_700_000_000_000 + seq * 1000,
+    type,
+    data,
+  } as unknown as ChatEvent;
+}
+
+const provenance: ProviderMoveProvenance = {
+  previousProvider: 'claude-code',
+  targetProvider: 'codex-cli',
+  reason: 'quota_exhausted',
+  movedAt: '2026-12-06T02:00:00.000Z',
+  resetsAt: '2026-12-06T05:00:00.000Z',
+  transcriptSessionId: 'sess-1',
+  bootstrapPending: true,
+};
+
+describe('provider-move-bootstrap (#4765)', () => {
+  beforeEach(async () => {
+    state.userData = await fsp.mkdtemp(path.join(os.tmpdir(), 'provider-move-bootstrap-'));
+    state.headSessionId = 'sess-1';
+    state.events = [];
+  });
+
+  afterEach(async () => {
+    await fsp.rm(state.userData, { recursive: true, force: true });
+  });
+
+  it('builds a deterministic, token-free bootstrap with reset notice, provenance, transcript pointer, and folded turns', async () => {
+    const file = transcriptPath('agent-1', 'sess-1');
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, '{"placeholder":true}\n', 'utf8');
+
+    state.events = [
+      makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'Implement stage 2 provider move.' }] }),
+      makeEvent(2, 'agent_thought_chunk', { messageId: 't1', text: 'internal reasoning should be omitted' }),
+      makeEvent(3, 'agent_message_chunk', { messageId: 'm1', text: 'Working on ' }),
+      makeEvent(4, 'agent_message_chunk', { messageId: 'm1', text: 'PR B now.' }),
+      makeEvent(5, 'tool_call', { toolCallId: 'tc1', title: 'Edit src/main.ts', status: 'in_progress' }),
+      makeEvent(6, 'tool_call_update', { toolCallId: 'tc1', title: 'Edit src/main.ts', status: 'completed' }),
+      makeEvent(7, 'usage', { inputTokens: 100, outputTokens: 20 }),
+      makeEvent(8, 'error', { message: 'Rate limit hit on previous provider.' }),
+    ];
+
+    const first = await buildProviderMoveBootstrap('agent-1', provenance);
+    const second = await buildProviderMoveBootstrap('agent-1', provenance);
+
+    expect(first).toEqual(second);
+    expect(first.text).toContain('PROVIDER MOVE CONTINUITY BOOTSTRAP');
+    expect(first.text).toContain('claude-code');
+    expect(first.text).toContain('codex-cli');
+    expect(first.text).toContain('quota_exhausted');
+    expect(first.text).toContain('2026-12-06T05:00:00.000Z');
+    expect(first.text).toMatch(/native.*session continuity was reset/i);
+    expect(first.text).toContain('sess-1');
+    expect(first.text).toContain(file);
+    expect(first.text).toContain('Implement stage 2 provider move.');
+    expect(first.text).toContain('Working on PR B now.');
+    expect(first.text).toContain('Edit src/main.ts');
+    expect(first.text).toContain('Rate limit hit on previous provider.');
+    expect(first.text).not.toContain('internal reasoning should be omitted');
+    expect(first.itemCount).toBe(4);
+    expect(first.truncated).toBe(false);
+    expect(first.sessionId).toBe('sess-1');
+  });
+
+  it('redacts known credentials and strips control characters from transcript excerpts and preserved messages', async () => {
+    const fakeKey = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const fakePat = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz1234';
+    state.events = [
+      makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: `Use token ${fakeKey} and\x07\x1b[31m continue` }] }),
+      makeEvent(2, 'agent_message', { messageId: 'm1', text: `Found ${fakePat} in logs.` }),
+    ];
+
+    const result = await buildProviderMoveBootstrap('agent-1', provenance, [
+      { messageId: 'q1', source: 'mcp', queuedAt: 1000, text: `Pending secret ${fakeKey}` },
+    ]);
+
+    expect(result.text).not.toContain(fakeKey);
+    expect(result.text).not.toContain(fakePat);
+    expect(result.text).not.toContain('\x07');
+    expect(result.text).not.toContain('\x1b');
+    expect(result.text).toContain('Preserved Queued Messages');
+    expect(result.preservedQueuedCount).toBe(1);
+  });
+
+  it('strictly bounds total bootstrap size, turn count, and per-item length', async () => {
+    state.events = Array.from({ length: 30 }, (_, i) =>
+      makeEvent(i + 1, 'user_message', { source: 'user', content: [{ type: 'text', text: `Turn ${i + 1}: ${'x'.repeat(1200)}` }] }),
+    );
+
+    const result = await buildProviderMoveBootstrap('agent-1', provenance, [], {
+      maxChars: 2400,
+      maxTurns: 6,
+      maxEventChars: 200,
+    });
+
+    expect(result.text.length).toBeLessThanOrEqual(2400);
+    expect(result.truncated).toBe(true);
+    expect(result.itemCount).toBeLessThanOrEqual(6);
+    expect(result.text).toContain('Turn 30:');
+  });
+
+  it('handles missing or empty transcripts gracefully', async () => {
+    state.headSessionId = null;
+    state.events = [];
+    const result = await buildProviderMoveBootstrap('agent-1', { ...provenance, transcriptSessionId: undefined });
+    expect(result.text).toContain('PROVIDER MOVE CONTINUITY BOOTSTRAP');
+    expect(result.text).toMatch(/no saved chat transcript/i);
+    expect(result.itemCount).toBe(0);
+    expect(result.sessionId).toBeNull();
+  });
+
+  it('persists, redacts, reads, and clears preserved queued messages privately on disk', async () => {
+    const fakeKey = 'sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+    const saved = await savePreservedQueue('agent-1', [
+      { messageId: 'm1', source: 'user', queuedAt: 100, text: `First task with ${fakeKey}` },
+      { messageId: 'm2', source: 'mcp', queuedAt: 200, text: 'Second queued message' },
+    ]);
+    expect(saved).toBe(2);
+
+    const loaded = await readPreservedQueue('agent-1');
+    expect(loaded).toHaveLength(2);
+    expect(loaded[0].text).not.toContain(fakeKey);
+    expect(loaded[1].text).toBe('Second queued message');
+
+    const prompt = formatPreservedQueuePrompt(loaded);
+    expect(prompt).toContain('Second queued message');
+    expect(prompt).not.toContain(fakeKey);
+
+    await clearPreservedQueue('agent-1');
+    expect(await readPreservedQueue('agent-1')).toEqual([]);
+  });
+});

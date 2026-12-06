@@ -3080,3 +3080,36 @@ describe('Codex permission scope through the shared desktop/Annex event contract
     }
   });
 });
+
+describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
+  it('reports unsettled permissions, questions, and queued messages without mutating queue state', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      await runtime.sendMessage('Queued follow-up task', { source: 'user', delivery: 'queued' });
+      driver.last.emit({
+        type: 'permission_request',
+        turnId: 't1',
+        data: { requestId: 'perm-4765', title: 'Run tests', options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }] },
+      });
+      driver.last.emit({
+        type: 'question',
+        turnId: 't1',
+        data: { requestId: 'q-4765', questions: [{ id: 'q1', prompt: 'Pick one', options: [{ id: 'a', label: 'A' }] }] },
+      });
+      await flush();
+
+      const snap = runtime.getPendingSnapshot();
+      expect(snap.hasActiveTurn).toBe(true);
+      expect(snap.pendingPermissionIds).toEqual(['perm-4765']);
+      expect(snap.pendingQuestionIds).toEqual(['q-4765']);
+      expect(snap.queuedMessages).toHaveLength(1);
+      expect(snap.queuedMessages[0]).toMatchObject({ source: 'user', text: 'Queued follow-up task' });
+      expect(runtime.getQueueState().queuedMessageIds).toHaveLength(1);
+    } finally {
+      await runtime.stop();
+    }
+  });
+});

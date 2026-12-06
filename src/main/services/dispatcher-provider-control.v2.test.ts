@@ -56,6 +56,8 @@ vi.mock('./agent-config', () => ({
       else state.config.effort = update.effort;
     }
     if (update.providerTransition) state.config.providerTransition = update.providerTransition;
+    if (update.providerMove === null) delete state.config.providerMove;
+    else if (update.providerMove !== undefined) state.config.providerMove = update.providerMove;
     state.config.orchestrator = update.orchestrator;
     await fsp.writeFile(path.join(state.project, '.clubhouse', 'agents.json'), JSON.stringify([state.config]));
     onPersisted?.(structuredClone(state.config));
@@ -112,6 +114,7 @@ vi.mock('./dispatcher-connections', async (original) => ({
     }]]),
   }),
 }));
+vi.mock('./agent-runtime/chat-transcript', () => ({ chatTranscriptHead: async () => ({ sessionId: 'sess-before-move', lastSeq: 10 }) }));
 vi.mock('../telemetry/dispatcher-telemetry', () => ({ recordDispatcherControl: vi.fn(() => true), auditString: (s: string) => s }));
 vi.mock('./project-store', () => ({ list: async () => [{ path: state.project, id: 'proj' }] }));
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
@@ -179,13 +182,29 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
       'dispatcher',
       'worker-1',
       true,
-      { provider: 'codex-cli', expectedState: preview.expectedState, contractVersion: 2, model: 'gpt-5.4', effort: 'high' },
+      {
+        provider: 'codex-cli',
+        expectedState: preview.expectedState,
+        contractVersion: 2,
+        model: 'gpt-5.4',
+        effort: 'high',
+        reason: 'quota_exhausted',
+        resetsAt: '2026-12-06T05:00:00Z',
+      },
       recipient,
     );
     expect(changed).toMatchObject({
       status: 'changed',
       savedProvider: 'codex-cli',
       nextStart: 'new_session',
+      providerMove: {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_exhausted',
+        resetsAt: '2026-12-06T05:00:00Z',
+        transcriptSessionId: 'sess-before-move',
+        bootstrapPending: true,
+      },
       contract: {
         saved: {
           provider: 'codex-cli',
@@ -202,5 +221,38 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 m
     expect(state.config.effort).toBe('high');
     expect(state.config.sessionHistory).toHaveLength(1);
     expect(state.config.providerTransition).toMatchObject({ version: 2, agentId: 'worker-1', provider: 'codex-cli', delivery: 'read_only_managed' });
+    expect(state.config.providerMove).toMatchObject({
+      previousProvider: 'claude-code',
+      targetProvider: 'codex-cli',
+      reason: 'quota_exhausted',
+      resetsAt: '2026-12-06T05:00:00Z',
+      transcriptSessionId: 'sess-before-move',
+      bootstrapPending: true,
+    });
+
+    // Optional move-back once quota resets: preview surfaces existing provenance, change records move_back provenance.
+    const backPreview = await dispatcherProviderControl(
+      'dispatcher',
+      'worker-1',
+      false,
+      { provider: 'claude-code' },
+      recipient,
+    );
+    expect(backPreview).toMatchObject({
+      canSave: true,
+      providerMove: { previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'quota_exhausted', resetsAt: '2026-12-06T05:00:00Z' },
+    });
+    const movedBack = await dispatcherProviderControl(
+      'dispatcher',
+      'worker-1',
+      true,
+      { provider: 'claude-code', expectedState: backPreview.expectedState, reason: 'move_back' },
+      recipient,
+    );
+    expect(movedBack).toMatchObject({
+      status: 'changed',
+      savedProvider: 'claude-code',
+      providerMove: { previousProvider: 'codex-cli', targetProvider: 'claude-code', reason: 'move_back', previousModel: 'gpt-5.4', previousEffort: 'high', bootstrapPending: true },
+    });
   });
 });

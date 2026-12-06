@@ -24,9 +24,15 @@ const mocks = vi.hoisted(() => ({
   deliverNow: vi.fn(),
   listHelpersEverywhere: vi.fn(),
   listDurable: vi.fn(),
+  updateDurableConfig: vi.fn(),
   listProjects: vi.fn(),
   broadcast: vi.fn(),
   getBindingsForAgent: vi.fn(),
+  buildProviderMoveBootstrap: vi.fn(),
+  formatPreservedQueuePrompt: vi.fn(),
+  savePreservedQueue: vi.fn(),
+  readPreservedQueue: vi.fn(),
+  clearPreservedQueue: vi.fn(),
 }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: mocks.registryGet } }));
 vi.mock('../../agent-runtime', () => ({ getAgentRuntime: mocks.getAgentRuntime }));
@@ -39,6 +45,14 @@ vi.mock('../../agent-config', () => ({
   listDurable: mocks.listDurable,
   peekDurableConfigs: mocks.listDurable,
   getDurableConfig: async (project: string, id: string) => (await mocks.listDurable(project)).find((agent: { id: string }) => agent.id === id) ?? null,
+  updateDurableConfig: mocks.updateDurableConfig,
+}));
+vi.mock('../../provider-move-bootstrap', () => ({
+  buildProviderMoveBootstrap: mocks.buildProviderMoveBootstrap,
+  formatPreservedQueuePrompt: mocks.formatPreservedQueuePrompt,
+  savePreservedQueue: mocks.savePreservedQueue,
+  readPreservedQueue: mocks.readPreservedQueue,
+  clearPreservedQueue: mocks.clearPreservedQueue,
 }));
 vi.mock('../../project-store', () => ({ list: mocks.listProjects }));
 vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: mocks.broadcast }));
@@ -75,7 +89,20 @@ describe('agent-lifecycle', () => {
     mocks.listDurable.mockResolvedValue([{
       id: 'target', name: 'boss', model: 'opus', orchestrator: 'claude-code', worktreePath: '/proj/wt', freeAgentMode: false,
     }]);
+    mocks.updateDurableConfig.mockResolvedValue(undefined);
     mocks.getBindingsForAgent.mockReturnValue([{ agentName: 'Dispatcher', targetId: 'target' }]);
+    mocks.readPreservedQueue.mockResolvedValue([]);
+    mocks.savePreservedQueue.mockImplementation(async (_id: string, items: unknown[]) => items.length);
+    mocks.clearPreservedQueue.mockResolvedValue(undefined);
+    mocks.buildProviderMoveBootstrap.mockResolvedValue({
+      text: '[PROVIDER MOVE CONTINUITY BOOTSTRAP]\nNotice: native session continuity was reset.',
+      routedSummary: 'Provider moved from claude-code to codex-cli.',
+      sessionId: 'sess-prev',
+      itemCount: 3,
+      preservedQueuedCount: 0,
+      truncated: false,
+    });
+    mocks.formatPreservedQueuePrompt.mockImplementation((items: Array<{ text: string }>) => `[PRESERVED QUEUE]\n${items.map((i) => i.text).join('\n')}`);
   });
 
   it('scrubs a planted mission in the wake caller log while preserving the UI error (#1919 QA)', async () => {
@@ -470,6 +497,165 @@ describe('agent-lifecycle', () => {
       expect(result.content[0].text).toContain('no cli');
       expect(mocks.broadcast).toHaveBeenCalledWith('agent:agent-wake-failed', 'target', 'no cli');
       expect(parsed(await wakeWiredAgent(request)).status).toBe('running');
+    });
+
+    it('delivers deterministic provider-move bootstrap on first wake and clears bootstrapPending only after start succeeds (#4765)', async () => {
+      running = false;
+      const move = {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_exhausted',
+        movedAt: '2026-12-06T02:00:00Z',
+        resetsAt: '2026-12-06T05:00:00Z',
+        bootstrapPending: true,
+      };
+      mocks.listDurable.mockResolvedValue([{
+        id: 'target', name: 'boss', orchestrator: 'codex-cli', worktreePath: '/proj/wt', freeAgentMode: false, providerMove: move,
+      }]);
+      const preserved = [{ messageId: 'q1', source: 'user', queuedAt: 100, text: 'Finish tests' }];
+      mocks.readPreservedQueue.mockResolvedValue(preserved);
+      mocks.buildProviderMoveBootstrap.mockResolvedValue({
+        text: '[PROVIDER MOVE CONTINUITY BOOTSTRAP]\nSECRET-BOOTSTRAP-PAYLOAD',
+        routedSummary: 'Provider moved from claude-code to codex-cli.',
+        sessionId: 'sess-prev',
+        itemCount: 4,
+        preservedQueuedCount: 1,
+        truncated: false,
+      });
+
+      // First attempt fails: bootstrapPending and preserved queue must NOT be cleared, and logs must redact bootstrap text.
+      system.spawnAgent.mockRejectedValueOnce(new Error('launch failed: SECRET-BOOTSTRAP-PAYLOAD'));
+      const failed = await wakeWiredAgent({ ...request, mission: 'Continue work' });
+      expect(failed.isError).toBe(true);
+      expect(mocks.updateDurableConfig).not.toHaveBeenCalled();
+      expect(mocks.clearPreservedQueue).not.toHaveBeenCalled();
+      const { appLog } = await import('../../log-service');
+      const errLog = vi.mocked(appLog).mock.calls.find((c) => c[2] === 'wake_agent: could not wake target');
+      expect(JSON.stringify(errLog)).not.toContain('SECRET-BOOTSTRAP-PAYLOAD');
+
+      // Second attempt succeeds: bootstrap + caller mission delivered, bootstrapPending cleared, provenance preserved.
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+      const ok = await wakeWiredAgent({ ...request, mission: 'Continue work' });
+      expect(ok.isError).toBeFalsy();
+      expect(system.spawnAgent.mock.calls[1][0].mission).toContain('[PROVIDER MOVE CONTINUITY BOOTSTRAP]');
+      expect(system.spawnAgent.mock.calls[1][0].mission).toContain('Continue work');
+      expect(mocks.buildProviderMoveBootstrap).toHaveBeenCalledWith('target', move, preserved);
+      expect(mocks.updateDurableConfig).toHaveBeenCalledWith('/proj', 'target', {
+        providerMove: { ...move, bootstrapPending: false },
+      });
+      expect(mocks.clearPreservedQueue).toHaveBeenCalledWith('target');
+      expect(parsed(ok)).toMatchObject({
+        status: 'running',
+        resumed: false,
+        bootstrapDelivered: true,
+        bootstrap: {
+          previousProvider: 'claude-code',
+          targetProvider: 'codex-cli',
+          reason: 'quota_exhausted',
+          transcriptSessionId: 'sess-prev',
+          itemCount: 4,
+          preservedQueuedCount: 1,
+          truncated: false,
+        },
+      });
+    });
+
+    it('delivers preserved queued messages on wake even without a pending provider move (#4765)', async () => {
+      running = false;
+      const preserved = [{ messageId: 'q1', source: 'mcp', queuedAt: 100, text: 'Queued task from before sleep' }];
+      mocks.readPreservedQueue.mockResolvedValue(preserved);
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+      const result = await wakeWiredAgent(request);
+      expect(result.isError).toBeFalsy();
+      expect(system.spawnAgent.mock.calls[0][0].mission).toContain('Queued task from before sleep');
+      expect(mocks.clearPreservedQueue).toHaveBeenCalledWith('target');
+      expect(parsed(result)).toMatchObject({ status: 'running', preservedQueuedDelivered: 1 });
+    });
+  });
+
+  describe('sleepAgent pending work and approval/question handling (#4765)', () => {
+    it('refuses an idle chat agent when queued messages are still pending without force', async () => {
+      mocks.getAgentRuntime.mockReturnValue({
+        kind: 'chat',
+        getState: () => 'idle',
+        hasPendingWork: () => true,
+        getPendingSnapshot: () => ({
+          pendingPermissionIds: [],
+          pendingQuestionIds: [],
+          queuedMessages: [{ messageId: 'q1', source: 'user', queuedAt: 100, text: 'Wait for me' }],
+          hasActiveTurn: false,
+        }),
+      });
+      const result = await sleepAgent({ ...request, force: false });
+      expect(result.isError).toBe(true);
+      expect(parsed(result)).toMatchObject({
+        status: 'refused',
+        reason: 'pending_work',
+        queuedMessageCount: 1,
+      });
+      expect(system.killAgent).not.toHaveBeenCalled();
+    });
+
+    it('explicitly surfaces in-flight approvals and questions without force', async () => {
+      mocks.getAgentRuntime.mockReturnValue({
+        kind: 'chat',
+        getState: () => 'waiting_permission',
+        hasPendingWork: () => true,
+        getPendingSnapshot: () => ({
+          pendingPermissionIds: ['perm-1'],
+          pendingQuestionIds: ['q-1'],
+          queuedMessages: [{ messageId: 'm1', source: 'mcp', queuedAt: 100, text: 'Next' }],
+          hasActiveTurn: true,
+        }),
+      });
+      const result = await sleepAgent({ ...request, force: false });
+      expect(result.isError).toBe(true);
+      expect(parsed(result)).toMatchObject({
+        status: 'refused',
+        reason: 'mid_turn',
+        state: 'waiting_permission',
+        pendingApprovals: 1,
+        pendingApprovalIds: ['perm-1'],
+        pendingQuestions: 1,
+        pendingQuestionIds: ['q-1'],
+        queuedMessageCount: 1,
+      });
+      expect(String(parsed(result).note)).toMatch(/approval|human/i);
+      expect(system.killAgent).not.toHaveBeenCalled();
+    });
+
+    it('preserves queued messages and surfaces cancelled approvals/questions when force-sleeping', async () => {
+      const queued = [{ messageId: 'm1', source: 'user', queuedAt: 100, text: 'Keep this message' }];
+      mocks.getAgentRuntime.mockReturnValue({
+        kind: 'chat',
+        getState: () => 'waiting_permission',
+        hasPendingWork: () => true,
+        getPendingSnapshot: () => ({
+          pendingPermissionIds: ['perm-1'],
+          pendingQuestionIds: ['q-1'],
+          queuedMessages: queued,
+          hasActiveTurn: true,
+        }),
+      });
+      const result = await sleepAgent({ ...request, force: true });
+      expect(result.isError).toBeFalsy();
+      expect(mocks.savePreservedQueue).toHaveBeenCalledWith('target', queued);
+      expect(system.killAgent).toHaveBeenCalledTimes(1);
+      expect(parsed(result)).toMatchObject({
+        status: 'sleeping',
+        preservedQueuedMessages: 1,
+        cancelledPendingApprovals: 1,
+        cancelledPendingApprovalIds: ['perm-1'],
+        cancelledPendingQuestions: 1,
+        cancelledPendingQuestionIds: ['q-1'],
+      });
+      expect(result.content[0].text).not.toContain('Keep this message');
     });
   });
 });

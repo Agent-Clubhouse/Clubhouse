@@ -880,4 +880,35 @@ describe('list_agents cards (#3041)', () => {
     const [row] = parse(await callTool('dispatcher', 'list_agents', {})).agents as Array<Record<string, unknown>>;
     expect(row.card).toEqual({ description: 'No description yet', page: 'agents/lead-a-alpha.md', asking: true });
   });
+
+  it('surfaces provider_move provenance on list_agents when present and omits it when absent (#4765)', async () => {
+    await runDispatcher();
+    addAgent(PROJECT_A, { id: 'plain-a' });
+    addAgent(PROJECT_A, {
+      id: 'moved-a',
+      orchestrator: 'codex-cli',
+      providerMove: {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_exhausted',
+        movedAt: '2026-12-06T02:00:00Z',
+        resetsAt: '2026-12-06T05:00:00Z',
+        previousModel: 'claude-opus-4-6',
+        previousEffort: 'high',
+        bootstrapPending: true,
+      },
+    });
+    const rows = parse(await callTool('dispatcher', 'list_agents', {})).agents as Array<Record<string, unknown>>;
+    expect(rows.find((r) => r.id === 'plain-a')).not.toHaveProperty('provider_move');
+    expect(rows.find((r) => r.id === 'moved-a')?.provider_move).toEqual({
+      previous_provider: 'claude-code',
+      target_provider: 'codex-cli',
+      reason: 'quota_exhausted',
+      moved_at: '2026-12-06T02:00:00Z',
+      resets_at: '2026-12-06T05:00:00Z',
+      previous_model: 'claude-opus-4-6',
+      previous_effort: 'high',
+      bootstrap_pending: true,
+    });
+  });
 });

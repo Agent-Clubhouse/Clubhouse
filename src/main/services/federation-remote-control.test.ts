@@ -145,6 +145,23 @@ it.each(PROVIDER)('%s forwards optional v2 contractVersion, model and effort ins
   }
 });
 
+it('change_remote_agent_provider forwards optional move provenance (reason, resetsAt, bootstrap) while preview refuses them (#4765)', async () => {
+  const provenanceArgs = { provider: 'codex', expectedState: 'state-1', reason: 'quota_exhausted', resetsAt: '2026-12-06T05:00:00Z', bootstrap: true };
+  const result = await receive('change_remote_agent_provider', { agent: 'Builder', ...provenanceArgs, machine: 'third', idempotency_key: 'k' });
+  expect(state.call).toHaveBeenCalledWith('receiving-controller', 'clubhouse__agent-1__change_provider', provenanceArgs);
+  expect(result).toEqual(ok);
+
+  state.call.mockClear();
+  for (const badPreview of [
+    { agent: 'agent-1', provider: 'codex', reason: 'quota_exhausted' },
+    { agent: 'agent-1', provider: 'codex', resetsAt: '2026-12-06T05:00:00Z' },
+    { agent: 'agent-1', provider: 'codex', bootstrap: true },
+  ]) {
+    expect(await receive('preview_remote_agent_provider', badPreview)).toMatchObject({ annexDelivery: { state: 'refused', reason: 'invalid_args' } });
+  }
+  expect(state.call).not.toHaveBeenCalled();
+});
+
 it.each(PROVIDER)('%s takes exactly the local arguments plus agent', async (remote, _local, args) => {
   const bad: Array<Record<string, unknown>> = [
     { ...args }, { agent: 'agent-1' }, { agent: 'agent-1', ...args, force: true }, { agent: 'agent-1', ...args, tool: 'wake_agent' },
