@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | Draft for review (scoping/design only, no implementation). Revision 2 records the maintainer's decisions (§10.1) and adds regression-informed priorities (§12). Revision 4 (2026-10-16) follows code changes since: [#1930](https://github.com/Agent-Clubhouse/Clubhouse/pull/1930) removed the Assistant, Agent Queue and Sessions features, [#1915](https://github.com/Agent-Clubhouse/Clubhouse/pull/1915) removed the Hub plugin, and structured mode is removed in favour of native chat ([#1937](https://github.com/Agent-Clubhouse/Clubhouse/pull/1937)) ([#1916](https://github.com/Agent-Clubhouse/Clubhouse/pull/1916)). Their coverage is dropped or moved to chat; §12 keeps them as history. |
-| **Date** | 2026-10-16 |
-| **Target** | Clubhouse 0.43+ (Electron 43, Node ≥ 22) |
+| **Status** | Implemented (original design spec from 2026-10-16; core OTel pipeline, renderer bridge, local `telemetry-*.jsonl` record, and Feedback/OTLP export have shipped). Revision 2 recorded decisions (§10.1) and regression priorities (§12). Revision 4 followed [#1930](https://github.com/Agent-Clubhouse/Clubhouse/pull/1930) (Assistant, Agent Queue and Sessions removed), [#1915](https://github.com/Agent-Clubhouse/Clubhouse/pull/1915) (Hub removed), and [#1937](https://github.com/Agent-Clubhouse/Clubhouse/pull/1937) / [#1916](https://github.com/Agent-Clubhouse/Clubhouse/pull/1916) (structured mode replaced by native chat). Sections referencing removed files (`structured-manager.ts`, `acp-client.ts`, `bounded-audit-log.ts`) are retained as historical context. |
+| **Date** | 2026-10-16 (status refreshed 2026-12-05) |
+| **Target** | Clubhouse 0.43+ (Electron 45, Node ≥ 22) |
 | **Supersedes** | [`telemetry-design/`](https://github.com/Agent-Clubhouse/Clubhouse/blob/3d00d9edfef89e709eadb9aa3f1a0583b05fffa6/docs/telemetry-design/01-overview.md) (June 2026 log-subscriber plugin design) |
 
 ## 0. Summary
@@ -351,6 +351,8 @@ There is no CLI "ready" signal. The proxies below are recorded as **histograms**
 **Tool-call spans (level D only).** A span `c.agent.tool_call` pairs `pre_tool` with `post_tool`/`tool_error`, matched by agent ID and tool-use ID where the hook payload carries one. For headless and structured runs the pairing uses `tool_use.id` → `tool_result.tool_use_id`. The adapters hard-code `durationMs: 0`, so the duration comes from timestamps. At about 1,300 tool calls a day for this user, the volume is acceptable as opt-in only.
 
 #### Chat turns (mapped from the chat event bus, §9.1)
+
+> Historical: `structured-manager.ts`, `acp-client.ts`, and `bounded-audit-log.ts` referenced below have been removed from the codebase (#1937, #2868, and the local telemetry-record migration). They remain mentioned where they explain historical findings or removed hook points.
 
 Structured mode (`structured-manager.ts` and its StreamJson, ACP and Codex adapters) is removed by [#1937](https://github.com/Agent-Clubhouse/Clubhouse/pull/1937) and was never instrumented; it is not a hook point. Native chat ([#1916](https://github.com/Agent-Clubhouse/Clubhouse/pull/1916)) publishes normalized events on a main-process bus it owns. Telemetry maps them as follows once both exist; whichever lands second owns this mapping.
 

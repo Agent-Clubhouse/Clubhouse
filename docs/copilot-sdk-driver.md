@@ -62,9 +62,9 @@ No prompt reached a real model. Every run used:
 
 Everything below is **observed** on macOS arm64 unless marked *docs claim* or *from reading the code*.
 
-**Not tested:**
+**Not tested during the Phase 0 spike (Historical):**
 
-- A packaged app. Phase 0 ran the chunk under Electron's Node, with `ELECTRON_RUN_AS_NODE`, not inside a running Electron main process with the hardened fuses. Nothing in the app imports the SDK yet, so phase 1 has to prove that.
+- A packaged app. Phase 0 ran the chunk under Electron's Node, with `ELECTRON_RUN_AS_NODE`, not inside a running Electron main process with the hardened fuses. The app did not import the SDK yet during the Phase 0 spike; later phases integrated it in `src/main/chat/copilot/driver.ts` and `src/main/chat/copilot/sdk-loader.js`, with production bundle verification in `scripts/check-copilot-sdk-chunk.mjs`.
 - The user's own `copilot` on Windows and Linux. Phase 0 ran only the SDK's bundled runtime there, and only as far as creating a session.
 - Anything that needs a real login: `models.list` (models and billing for the menus), credit usage (`copilotUsage`, `quotaSnapshots`), `account.getQuota`, and how real models use steering.
 

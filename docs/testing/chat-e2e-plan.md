@@ -1,8 +1,8 @@
 # Chat E2E plan: rich content and chat UX (#2480)
 
-Rich chat content (`richChatContent`, #2349) and this month's chat UX are about to become stable and on by default. Until now the only chat E2E was `e2e/chat-fake-cli.spec.ts` (two turns, wide content, a permission, Stop), and no spec turned the flag on. Everything else was jsdom unit and component tests, which can't exercise real layout, scrolling and focus, pdf.js and its worker, media playback, IPC with main, or the production security policy.
+Status: implemented (`richChatContent` is on by default since v1.0.0, and the area 0 to 8 specs live in `e2e/chat-rich/`).
 
-This page is the plan for closing that gap: what to cover, with which fixtures, how specs are written and where they run, the CI budget, and the gate for making the flag the default.
+This document records the plan, constraints, fixture conventions, shard budget, and coverage matrix for `e2e/chat-rich/`. Before #2480, the only chat E2E was `e2e/chat-fake-cli.spec.ts` (two turns, wide content, a permission, Stop), and no spec turned the rich-content flag on. Everything else was jsdom unit and component tests, which can't exercise real layout, scrolling and focus, pdf.js and its worker, media playback, IPC with main, or the production security policy.
 
 ## Hard constraints
 
@@ -37,17 +37,17 @@ These come from the maintainer and apply to all #2480 work.
 
 Each row runs on **Linux and Windows**. macOS is excluded on purpose (see above). Windows is where path shapes differ (drive letters, backslashes, 8.3 short names under `%TEMP%`), so every path-bearing case must pass there, not only on Linux.
 
-Legend: **E** is an example spec landed in Phase 1. **P2** is Phase 2 work. **·** means not needed: the behavior is in the renderer or main and doesn't depend on the provider, so one provider covers it. **n/a** means the provider has no such shape.
+Legend: **done** is covered by the named spec in `e2e/chat-rich/`. **P2** is remaining Phase 2 work. **·** means not needed because the behavior is in the renderer or main and does not depend on the provider. **n/a** means the provider has no such shape.
 
 | Area | Case | Claude | Codex | Copilot |
 |---|---|---|---|---|
 | 0. Provider bring-up | Codex and Copilot open in chat over the fake CLI, with the existing four scenarios | already on | done (`providers.spec.ts`) | done (`providers.spec.ts`) |
-| 1. Rich media | Tool-result image becomes a thumbnail | **E** (`content`) | P2 (`view`) | P2 (`asset`) |
-| | Other image shapes | P2 (`read-result`) | P2 (`generated`) | P2 (`inline`, `omitted`) |
-| | Markdown image inside and outside the project | P2 | · | · |
-| | Missing or unreadable image says why | P2 | · | · |
-| | Lightbox opens, fits, toggles actual size, closes, returns focus | **E** (open and close) | · | · |
-| 2. File chips | Outside-project PDF chip opens page 1 | **E** | · | · |
+| 1. Rich media | Tool-result image becomes a thumbnail | done (`media-images.spec.ts`) | done (`media-images.spec.ts`, `view`) | P2 (`asset`) |
+| | Other image shapes | done (`media-images.spec.ts`, `read-result`) | done (`media-images.spec.ts`, `generated`) | P2 (`inline`, `omitted`) |
+| | Markdown image inside and outside the project | done (`media-images.spec.ts`) | · | · |
+| | Missing or unreadable image says why | done (`media-images.spec.ts`) | · | · |
+| | Lightbox opens, fits, toggles actual size, closes, returns focus | done (`media-images.spec.ts`) | · | · |
+| 2. File chips | Outside-project PDF chip opens page 1 | done (`file-chips.spec.ts`) | · | · |
 | | PDF paging (Next, Previous, page count) | done (`file-chips.spec.ts`) | · | · |
 | | Path with spaces (quoted, code span) | done (`file-chips.spec.ts`) | · | · |
 | | `:line:col` opens the preview there, and Open in Files at that location | done (`file-chips.spec.ts`) | · | · |
@@ -55,20 +55,20 @@ Legend: **E** is an example spec landed in Phase 1. **P2** is Phase 2 work. **·
 | | Too-large and missing files show their reasons | done (`file-chips.spec.ts`) | · | · |
 | | A binary-ish file named `.pdf` is never shown as text | done (`file-chips.spec.ts`) | · | · |
 | | Paths in tool output (command output) chip too | done (`file-chips.spec.ts`) | done (`file-chips.spec.ts`) | · |
-| 3. Media cards | Audio and video cards play and pause | P2 | · | · |
-| | Only one player is active at a time | P2 | · | · |
-| | Playback survives virtualization and unmount | P2 | · | · |
-| | No autoplay | P2 | · | · |
-| 4. Links and PR tokens | Hover card for a PR or issue token | P2 | · | · |
-| | No remote fetch until the user asks | P2 | · | · |
-| 5. Question and approval dock (#2412) | Many long questions: composer and transcript stay usable, stepper works, submit stays reachable | P2 | n/a | n/a |
-| | Focus moves don't scroll the page | P2 | · | · |
-| | A long approval keeps the dock bounded | P2 | P2 | P2 |
-| 6. Queue (#2413) and helper merging (#2414) | 30+ queued items stay capped | done (native queue, no remove) | done (client queue) | done (client queue) |
-| | Remove and Clear all never deliver | n/a (native queue) | done | done |
-| | A burst of helper messages merges into one item; user messages never merge | done (one steer) | done (one steer) | done (one queued turn) |
-| 7. Flag off | Everything renders as plain text, with no rich IPC | P2 | · | · |
-| 8. Annex | Rich content over a controller connection (`contentAnyPath`, the `pdf` kind) | P2 | · | · |
+| 3. Media cards | Audio and video cards play and pause | done (`media-cards.spec.ts`) | · | · |
+| | Only one player is active at a time | done (`media-cards.spec.ts`) | · | · |
+| | Playback survives virtualization and unmount | done (`media-cards.spec.ts`) | · | · |
+| | No autoplay | done (`media-cards.spec.ts`) | · | · |
+| 4. Links and PR tokens | Hover card for a PR or issue token | done (`link-tokens.spec.ts`) | · | · |
+| | No remote fetch until the user asks | done (`link-tokens.spec.ts`) | · | · |
+| 5. Question and approval dock (#2412) | Many long questions: composer and transcript stay usable, stepper works, submit stays reachable | done (`question-dock.spec.ts`) | n/a | n/a |
+| | Focus moves don't scroll the page | done (`question-dock.spec.ts`) | · | · |
+| | A long approval keeps the dock bounded | done (`question-dock.spec.ts`) | done (`question-dock.spec.ts`) | done (`question-dock.spec.ts`) |
+| 6. Queue (#2413) and helper merging (#2414) | 30+ queued items stay capped | done (`queue-merging.spec.ts`, native queue) | done (`queue-merging.spec.ts`, client queue) | done (`queue-merging.spec.ts`, client queue) |
+| | Remove and Clear all never deliver | n/a (native queue) | done (`queue-merging.spec.ts`) | done (`queue-merging.spec.ts`) |
+| | A burst of helper messages merges into one item; user messages never merge | done (`queue-merging.spec.ts`, one steer) | done (`queue-merging.spec.ts`, one steer) | done (`queue-merging.spec.ts`, one queued turn) |
+| 7. Flag off | Everything renders as plain text, with no rich IPC | done (`flag-off.spec.ts`) | · | · |
+| 8. Annex | Rich content over a controller connection (`contentAnyPath`, the `pdf` kind) | done (`annex.spec.ts`) | · | · |
 
 Area 0 (#2484) is done: `e2e/chat-rich/providers.spec.ts` runs the four `chat-fake-cli` scenarios for Codex and Copilot over their committed fixtures. `e2e/chat-fake-cli.spec.ts` still marks them `registered: false`, on purpose: it runs in the sharded E2E job. The harness gives every Copilot chat its own `COPILOT_HOME`, and the fake CLI's report records the `COPILOT_HOME`, `CODEX_HOME` and `CLAUDE_CONFIG_DIR` it was launched with (`report.env`), so a spec can check the app passed them through.
 

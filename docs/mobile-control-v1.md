@@ -362,7 +362,7 @@ An `attachmentId` belongs to the peer and agent that uploaded it and lives 24 ho
 
 **Send:** `chat.send` with `attachmentIds`. The ids are part of the command fingerprint, so a retry must repeat them in the same order. Rejections (`status:"rejected"`, HTTP 409): `images_not_supported` (the running session can't take images; check `capabilities.images` in the chat snapshot), and `attachment_unavailable` (an id that is unknown, expired, another peer's or another agent's, or whose file vanished). Nothing is sent when any id fails.
 
-**Echo:** the `user_message` event carries the images as content blocks `{type:"image", mimeType, mediaRef?, width?, height?, path?}`. `path` is only the file name. Fetch the bytes through `/content?mediaRef=` ([mobile-phone-content.md](mobile-phone-content.md)). Reconcile with your optimistic bubble by `clientCommandId` as for text.
+**Echo:** the `user_message` event carries the images as content blocks `{type:"image", mimeType, mediaRef?, width?, height?, path?}`. `path` is only the file name. Fetch the bytes through `/content?mediaRef=` ([Rich chat content and previews](#rich-chat-content-and-previews)). Reconcile with your optimistic bubble by `clientCommandId` as for text.
 
 ## Snapshot agent avatars
 
@@ -589,17 +589,45 @@ Fixtures: `chat-full-event.json` has the fetch, approve refused before it, refus
 
 Events over 16 MiB that carry a fact that can't be left out (a `user_message`, `question` or `plan_document`, for example) still close the socket, as in [Still sent whole](#frames-over-the-limit). Nothing is built for them: a check of `clubhouse.annex.frames.over_limit` on 2026-11-13 found no `sent_over_limit`, only one `fallback`. If one is ever reported, that's a new issue.
 
+## Rich chat content and previews
+
+`GET /api/v1/mobile/capabilities` adds `richContent: {version:1, enabled:boolean, maximumBytes:8388608}`. Enabled mirrors the desktop `richChatContent` setting, which is on unless saved off or the settings file can't be read (Settings > Agents & CLIs > Rich chat content).
+
+`GET /api/v1/mobile/agents/:id/chat` adds `canStart:boolean`, true only for a known non-disposed durable that is neither running nor starting. Mobile uses it for explicit Wake and wake-with-message; commands retain their existing mTLS/idempotency semantics.
+
+`GET /api/v1/mobile/agents/:id/content?mediaRef=<sha256.ext>` reads a stored image; alternatively `?path=<agent-relative-or-absolute-path>` uses the desktop file-preview policy. Exactly one selector is required. All responses require the pinned mobile client certificate, a known agent and the setting. Authorization is rechecked after IO. There is no remote URL fetch, shell/reveal action, custom root or bearer-only access. Errors return bounded `content_unavailable`/authorization responses without logging paths or bytes.
+
+### Absolute paths: `contentRoots` and `contentAnyPath`
+
+The chat snapshot (`GET /api/v1/mobile/agents/:id/chat`) adds `contentRoots: string[]`, the agent's folders: its working folder or worktree first, then its project, its chat media folder and the live session's output folder (`agentFolders` in `chat-files.ts`). Relative paths resolve against the first. The list is empty while rich content is off, or when the folders can't be found. Older desktops omit the field: offer relative paths only.
+
+Since #2478 the snapshot also carries `contentAnyPath: boolean`, true while rich content is on. The desktop then serves any absolute path that resolves to a regular file the desktop user can read, wherever it is, as desktop file chips do: an agent with a terminal could copy the file into its project anyway, so a folder allowlist only added friction. A phone that sees `contentAnyPath: true` may offer a link for any absolute path. Without it (older desktops), offer absolute paths only when they equal a root or start with a root plus the host's path separator (compare whole path segments, so `/a/proj` does not cover `/a/project`). Roots are host paths: on a Windows desktop (`ptyHost.platform` is `win32`) they use drive letters and backslashes, and match case-insensitively.
+
+Either way the desktop resolves every requested path, symlinks included, and refuses what it can't serve (missing, not a regular file, network and device paths), so a link can still come back `content_unavailable`.
+
+We chose roots in the snapshot over marking servable paths in each `tool_call` event. Marking paths would mean finding and stat-ing paths in every tool event on the event path, and older events in history would carry no marks.
+
+Response metadata follows desktop previews: kind (`text`, `image`, `video`, `audio`, `pdf` or `other`; `pdf` since #2478, detected by its `%PDF-` header, with `mimeType` `application/pdf`), name, optional mimeType/text/truncated/tooLarge, and optional base64 binary. Binary is capped at 8 MiB to fit the existing 16 MiB mobile HTTP limit. Cache-Control is no-store. The desktop's symlink, regular-file, type and size policy is reused.
+
+The opt-in process-local `CLUBHOUSE_ANNEX_BIND_ADDRESS` accepts only an existing non-loopback IPv4 interface address. It conflicts with LOOPBACK_ONLY, disables Bonjour and permits EPHEMERAL only with an isolated USER_DATA profile. No default setting is changed. Configuring source is not permission to start that listener; physical tests need specific approval. Normal existing desktop Bonjour publication remains available for an approved LAN test.
+
+### User images in chat (#2453)
+
+Images in a `user_message` (sent from the phone through [image attachments](#image-attachments), or from the desktop composer) reach Annex clients as `{type:"image", mimeType, mediaRef?, width?, height?, path?}`, both in live `chat:event` frames and in `/chat` snapshots. Annex never sends a desktop path or inline base64 in `user_message`: `path` is cut to the bare file name, `data` and `data:` URIs are dropped, and file blocks keep only their name (`{type:"file", path:"notes.txt"}`).
+
+`mediaRef` points at a copy the desktop stores in the agent's media folder when the message is sent, whatever the `richChatContent` setting. Reading it uses the same `GET /api/v1/mobile/agents/:id/content?mediaRef=` as tool images, so **it follows the `richContent.enabled` gate**: with the setting off, `/content` refuses and the phone shows its own local copy (it has the bytes it uploaded) or a placeholder. Turning the setting on later makes earlier images readable, because the copy was stored anyway. Messages sent before this change, and images whose copy couldn't be stored, have no `mediaRef`: show a placeholder with the name.
+
 ## Chat links
 
 Capabilities `chatLinks: {version:1, path, maxEntries:500, cursorParam:"cursor"}` (#3208, #3718). A link in an agent's message can name a file, a folder, or nothing. `/content` only reads files, so a folder comes back `content_unavailable` there; a missing file returns 404 `{error:"content_unavailable",code:"not_found"}`. This route says which it is, and lists a folder:
 
 `GET /api/v1/mobile/agents/{agentId}/link?href={href}`, with pinned mTLS like `/content`.
 
-`href` is the link as the agent wrote it, percent-encoded once more for the query the way `encodeURIComponent` does it: `Some%20Folder/` is sent as `href=Some%2520Folder%2F`, and `C++ notes.md` as `href=C%2B%2B%20notes.md`. Encode `+` as `%2B`: the desktop reads the query as form data, so a bare `+` becomes a space. In Swift, `URLComponents.queryItems` leaves `+` as it is, so build the string yourself and set `percentEncodedQuery`. The desktop resolves it as it does a chat link on the desktop (`resolveChatLink` in `chat-files.ts`): relative links against the agent's worktree, absolute paths and `file:` URLs as they are, percent-decoding tried too, a `#heading` dropped, symlinks resolved. A folder with or without its trailing slash answers the same. Like `/content` there is no folder allowlist ([mobile-phone-content.md](mobile-phone-content.md#absolute-paths-contentroots-and-contentanypath)): any path the desktop user can read counts.
+`href` is the link as the agent wrote it, percent-encoded once more for the query the way `encodeURIComponent` does it: `Some%20Folder/` is sent as `href=Some%2520Folder%2F`, and `C++ notes.md` as `href=C%2B%2B%20notes.md`. Encode `+` as `%2B`: the desktop reads the query as form data, so a bare `+` becomes a space. In Swift, `URLComponents.queryItems` leaves `+` as it is, so build the string yourself and set `percentEncodedQuery`. The desktop resolves it as it does a chat link on the desktop (`resolveChatLink` in `chat-files.ts`): relative links against the agent's worktree, absolute paths and `file:` URLs as they are, percent-decoding tried too, a `#heading` dropped, symlinks resolved. A folder with or without its trailing slash answers the same. Like `/content` there is no folder allowlist ([Absolute paths: contentRoots and contentAnyPath](#absolute-paths-contentroots-and-contentanypath)): any path the desktop user can read counts.
 
 It answers 200 with one of:
 
-- `{"version":1,"type":"file","path","name","kind","size"}`: `kind` is a [preview kind](mobile-phone-content.md) (`text`, `image`, `video`, `audio`, `pdf` or `other`). Read it through `/content?path=` with `path`.
+- `{"version":1,"type":"file","path","name","kind","size"}`: `kind` is a [preview kind](#rich-chat-content-and-previews) (`text`, `image`, `video`, `audio`, `pdf` or `other`). Read it through `/content?path=` with `path`.
 - `{"version":1,"type":"directory","path","name","entries":[{"name","kind","size?"}],"truncated"}`: `kind` is `file`, `directory`, `symlink` or `other`, and `size` is on files only. Symlinks are listed as themselves, not followed: send `path` plus the name back here to find where one goes. Entries are sorted by name, at most `maxEntries` of them; `truncated: true` says the folder has more (which ones were left out is arbitrary).
 - A folder over `maxEntries` is read a page at a time. A page holds the first names in sort order after `cursor`, and when `truncated` is `true` it carries `cursor`: send it back as `&cursor={cursor}` for the next page. The cursor is the last name listed, so a page is never skipped or repeated when the folder changes between requests, though what was added or removed meanwhile shows or not by where it sorts. A folder of more than 200,000 entries answers `entries: []`, `truncated: true`, `tooManyEntries: true` and no `cursor`; browse it with `projectFiles` if it is inside the project. A bad `cursor` (not one the desktop sent) is 400 `invalid_query`. Older desktops have no `cursorParam` and ignore `cursor`.
 - `{"version":1,"type":"missing","error":"not_found"}`: nothing is there (the error field is additive, #4318).
