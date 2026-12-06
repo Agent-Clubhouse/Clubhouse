@@ -7,6 +7,7 @@ import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
+import { createDefaultAnnexAgentReadsParityHost, type AgentReadsParityReply } from './annex-agent-reads-parity';
 import { createDefaultAnnexProjectParityHost, PROJECT_PARITY_WRITE_MAX_BYTES } from './annex-project-parity';
 import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
 import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
@@ -5803,6 +5804,67 @@ const handleProjectAgentBackupRestoreRoute = agentParityWriteRoute(
   'restore_backup_failed',
 );
 
+let annexAgentReadsParityHost: ReturnType<typeof createDefaultAnnexAgentReadsParityHost> | null = null;
+function getAnnexAgentReadsParity() {
+  return (annexAgentReadsParityHost ??= createDefaultAnnexAgentReadsParityHost());
+}
+
+/**
+ * Paired-controller credential-free agent parity reads (#4013): pinned mTLS,
+ * `controlsThisMachine`, `withSettingsSurface`, strict empty query, live
+ * authorization checks, home/env/token redaction and UTF-8 response caps.
+ */
+function agentReadsParityRoute(
+  run: (match: RegExpMatchArray, authorized: () => boolean) => Promise<AgentReadsParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration
+        && mobileCommands.epoch === epoch && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('agent_reads_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    const query = new URL(ctx.url, 'http://localhost').searchParams;
+    if ([...query.keys()].length > 0) {
+      sendJson(ctx.res, 400, { error: 'invalid_query' });
+      return;
+    }
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(match, authorized),
+      );
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch {
+      // telemetry-exempt: never log raw host paths, env values or CLI configuration content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex agent parity read failed', { meta: { errorCode } });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleAgentCliConfigScopesRoute = agentReadsParityRoute(
+  (match, authorized) => getAnnexAgentReadsParity().readCliConfigScopes(match[1], match[2], authorized),
+  'cli_config_scopes_failed',
+);
+
 const APP_PARITY_WRITE_MAX_BYTES = 128 * 1024;
 
 function appParityReadRoute(
@@ -10457,6 +10519,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/delete-helpers-preview(\?.*)?$/, handler: handleAgentDeleteHelpersPreviewRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-access(\?.*)?$/, handler: handleAgentHelperAccessRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentGrantsReadRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/cli-config-scopes(\?.*)?$/, handler: handleAgentCliConfigScopesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/grant-tools$/, handler: handleGrantToolsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup$/, handler: handleProjectAgentBackupRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/remove-disposed$/, handler: handleAgentRemoveDisposedRoute },

@@ -261,6 +261,7 @@ import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type Usag
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
 import { readRemoteDurableConfig, updateRemoteDurableConfig } from './annex-durable-config-client';
+import { readRemoteCliConfigScopes } from './annex-agent-reads-client';
 import {
   deleteRemoteSkill,
   readRemoteMcpServers,
@@ -4217,10 +4218,12 @@ export const remoteDurableConfig = {
     updateRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, patch),
 };
 
-/** Parsed MCP server list, skill deletion, and project config breakdown over Annex (#4667). */
+/** Parsed MCP server list, skill deletion, CLI config scopes, and project config breakdown over Annex (#4667, #4013). */
 export const remoteAgentSettings = {
   readMcpConfig: (machine: string, projectId: string, agentId: string) =>
     readRemoteMcpServers(requestSatelliteRaw, machine, projectId, agentId),
+  readCliConfigScopes: (machine: string, projectId: string, agentId: string) =>
+    readRemoteCliConfigScopes(requestSatelliteRaw, machine, projectId, agentId),
   deleteSkill: (machine: string, projectId: string, agentId: string, skillName: string) =>
     deleteRemoteSkill(requestSatelliteRaw, machine, projectId, agentId, skillName),
   getProjectConfigBreakdown: (machine: string, projectId: string, knownPluginIds: readonly string[]) =>

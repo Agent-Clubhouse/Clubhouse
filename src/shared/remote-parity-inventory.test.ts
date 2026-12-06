@@ -563,3 +563,17 @@ it('backs all 7 #4685 Goobers parity channels with registered routes and telemet
     .map(([id]) => id);
   expect(remainingGoobers).toEqual([]);
 });
+
+it('backs #4013 cli-config-scopes read, marks process:exec host-only, and leaves only agent:get-summary-instruction unclassified under agent:/process:', () => {
+  expect(REMOTE_PARITY_INVENTORY[IPC.AGENT.READ_CLI_CONFIG_SCOPES]).toMatchObject({
+    kind: 'remote',
+    equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/cli-config-scopes' } },
+  });
+  expect(ATTR.annexRoute('GET /api/v1/projects/:id/agents/:id/cli-config-scopes').value)
+    .toBe('GET /api/v1/projects/:id/agents/:id/cli-config-scopes');
+  expect(REMOTE_PARITY_INVENTORY[IPC.PROCESS.EXEC].kind).toBe('host-only');
+  const remainingAgentOrProcess = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => (id.startsWith('agent:') || id.startsWith('process:')) && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingAgentOrProcess).toEqual([IPC.AGENT.GET_SUMMARY_INSTRUCTION]);
+});

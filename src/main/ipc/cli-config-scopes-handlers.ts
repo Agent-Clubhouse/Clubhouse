@@ -1,5 +1,7 @@
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
+import { addressFromNamespacedId } from '../../shared/agent-address';
+import { isSafeRemoteConfigId } from '../../shared/remote-agent-config-parity';
 import type { CliConfigProvider, CliConfigScopes } from '../../shared/cli-config-scopes';
 import { readCliConfigScopes } from '../services/cli-config-scopes';
 import { peekProjectsChecked, projectRegistryMutationState } from '../services/project-store';
@@ -8,15 +10,36 @@ import { captureReadOnlyAgentTargetWitness } from '../services/read-only-agent-t
 import { readOnlyWorktreeFile } from '../services/read-only-worktree-file';
 import { withValidatedArgs, stringArg } from './validation';
 
-/** Local selected-agent read. The caller cannot supply a provider, file or source directory. */
+/** Selected-agent CLI config scopes read. Local reads never accept a caller-supplied provider, file or directory; remote targets proxy over Annex. */
 export function registerCliConfigScopesHandlers(): void {
   ipcMain.handle(IPC.AGENT.READ_CLI_CONFIG_SCOPES, withValidatedArgs(
-    [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 256 })], async (event, projectPath, agentId): Promise<CliConfigScopes> => {
+    [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 512 })], async (event, projectPath, agentId): Promise<CliConfigScopes> => {
       if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || event.sender.isDestroyed()) return { status: 'unavailable', scopes: [] };
       let retired = false;
       const retire = () => { retired = true; };
       event.sender.on('did-start-navigation', retire); event.sender.once('destroyed', retire);
       try {
+        if (projectPath.startsWith('remote||') || agentId.startsWith('remote||')) {
+          const project = addressFromNamespacedId(projectPath);
+          const agent = addressFromNamespacedId(agentId);
+          if (
+            !projectPath.startsWith('remote||') || !agentId.startsWith('remote||')
+            || !project?.machine || !agent?.machine
+            || project.machine !== agent.machine
+            || project.machine.length > 256
+            || !isSafeRemoteConfigId(project.agentId)
+            || !isSafeRemoteConfigId(agent.agentId)
+          ) {
+            throw new Error('unavailable');
+          }
+          const result = await (await import('../services/annex-client')).remoteAgentSettings.readCliConfigScopes(
+            project.machine,
+            project.agentId,
+            agent.agentId,
+          );
+          if (retired || event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) throw new Error('unavailable');
+          return result;
+        }
         const generation = projectRegistryMutationState();
         if (generation.pending) throw new Error('unavailable');
         const registry = await peekProjectsChecked({ strict: true });

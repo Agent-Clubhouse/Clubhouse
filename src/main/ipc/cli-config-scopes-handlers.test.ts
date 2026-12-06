@@ -3,11 +3,12 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ home: '', read: vi.fn() }));
+const state = vi.hoisted(() => ({ home: '', read: vi.fn(), remoteRead: vi.fn() }));
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, app: { getPath: () => state.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), watch: vi.fn() }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/cli-config-scopes', () => ({ readCliConfigScopes: (...args: unknown[]) => state.read(...args) }));
+vi.mock('../services/annex-client', () => ({ remoteAgentSettings: { readCliConfigScopes: (...args: unknown[]) => state.remoteRead(...args) } }));
 import { ipcMain } from 'electron';
 import { clearAgentConfigCache } from '../services/agent-config';
 import { registerCliConfigScopesHandlers } from './cli-config-scopes-handlers';
@@ -19,7 +20,7 @@ beforeEach(async () => {
   await fs.mkdir(path.dirname(primary), { recursive: true }); await fs.mkdir(path.join(state.home, '.clubhouse-dev'));
   await fs.writeFile(path.join(state.home, '.clubhouse-dev/projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: project, addedAt: '2026-01-01' }] }));
   await fs.writeFile(primary, JSON.stringify([{ id: 'agent', name: 'Saved agent', color: 'blue', createdAt: '2026-01-01', worktreePath: project, orchestrator: 'codex-cli' }]));
-  clearAgentConfigCache(); state.read.mockResolvedValue({ status: 'ok', scopes: [] });
+  clearAgentConfigCache(); state.read.mockResolvedValue({ status: 'ok', scopes: [] }); state.remoteRead.mockResolvedValue({ status: 'ok', scopes: [] });
   vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => { if (channel === IPC.AGENT.READ_CLI_CONFIG_SCOPES) invoke = handler as never; });
   registerCliConfigScopesHandlers(); sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false }); event = { sender, senderFrame: sender.mainFrame };
 });
@@ -56,4 +57,36 @@ it.each(['project', 'legacy', 'default', 'corrupt'])('passively resolves the %s 
   if (kind === 'corrupt') expect(state.read).not.toHaveBeenCalled();
   else expect(state.read).toHaveBeenCalledExactlyOnceWith(kind === 'legacy' ? 'copilot-cli' : kind === 'project' ? 'codex-cli' : 'claude-code');
   expect(await fs.readdir(path.dirname(primary))).toEqual(before);
+});
+it('routes remote targets to annex-client remoteAgentSettings.readCliConfigScopes without local reads', async () => {
+  const remoteSnapshot = {
+    status: 'ok' as const,
+    scopes: [{ scope: 'global' as const, owner: 'user' as const, readOnly: true as const, label: 'Global user configuration', file: '~/.claude/settings.json', state: 'ok' as const, values: [{ key: 'model', value: '"claude-sonnet-4-6"' }] }],
+  };
+  state.remoteRead.mockResolvedValueOnce(remoteSnapshot);
+  expect(await invoke(event, 'remote||sat-fp||proj-1', 'remote||sat-fp||agent-1')).toEqual(remoteSnapshot);
+  expect(state.remoteRead).toHaveBeenCalledExactlyOnceWith('sat-fp', 'proj-1', 'agent-1');
+  expect(state.read).not.toHaveBeenCalled();
+  expect(sender.listenerCount('did-start-navigation')).toBe(0);
+  expect(sender.listenerCount('destroyed')).toBe(0);
+});
+it.each(['mixed-local-project', 'mixed-local-agent', 'mismatched-machine', 'traversal-id', 'remote-error'])('returns unavailable on invalid or failed remote target (%s)', async kind => {
+  if (kind === 'remote-error') state.remoteRead.mockRejectedValueOnce(new Error('SECRET_REMOTE_ERROR'));
+  const target = kind === 'mixed-local-project' ? [project, 'remote||sat-fp||agent-1']
+    : kind === 'mixed-local-agent' ? ['remote||sat-fp||proj-1', 'agent']
+      : kind === 'mismatched-machine' ? ['remote||sat-a||proj-1', 'remote||sat-b||agent-1']
+        : kind === 'traversal-id' ? ['remote||sat-fp||..', 'remote||sat-fp||agent-1']
+          : ['remote||sat-fp||proj-1', 'remote||sat-fp||agent-1'];
+  expect(await invoke(event, target[0], target[1])).toEqual({ status: 'unavailable', scopes: [] });
+  expect(state.read).not.toHaveBeenCalled();
+  if (kind !== 'remote-error') expect(state.remoteRead).not.toHaveBeenCalled();
+});
+it('withholds a pending remote snapshot after navigation', async () => {
+  let release!: (value: unknown) => void;
+  state.remoteRead.mockReturnValueOnce(new Promise(r => { release = r; }));
+  const pending = invoke(event, 'remote||sat-fp||proj-1', 'remote||sat-fp||agent-1');
+  await vi.waitFor(() => expect(state.remoteRead).toHaveBeenCalledOnce());
+  sender.emit('did-start-navigation');
+  release({ status: 'ok', scopes: [{ file: 'STALE_REMOTE' }] });
+  expect(await pending).toEqual({ status: 'unavailable', scopes: [] });
 });

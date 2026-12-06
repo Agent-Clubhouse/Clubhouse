@@ -2,7 +2,6 @@
   "version": 1,
   "unclassified": [
     "agent:get-summary-instruction",
-    "agent:read-cli-config-scopes",
     "chat:stage-attachment",
     "feedback:connect",
     "feedback:disconnect",
@@ -30,7 +29,6 @@
     "plugin:storage-read",
     "plugin:storage-write",
     "plugin:uninstall",
-    "process:exec",
     "project:import-retire",
     "project:import-retire-review",
     "project:links-apply",

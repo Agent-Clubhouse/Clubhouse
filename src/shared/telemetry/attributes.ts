@@ -1198,6 +1198,7 @@ export const ATTR = {
     'GET /api/v1/projects/:id/agents/:id/delete-helpers-preview',
     'GET /api/v1/projects/:id/agents/:id/helper-access',
     'GET /api/v1/projects/:id/agents/:id/grants',
+    'GET /api/v1/projects/:id/agents/:id/cli-config-scopes',
     'GET /api/v1/app/grant-tools',
     'GET /api/v1/projects/:id/agent-backup',
     'POST /api/v1/projects/:id/agents/:id/remove-disposed',
