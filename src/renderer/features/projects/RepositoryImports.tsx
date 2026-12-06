@@ -3,6 +3,10 @@ import type { ImportStatus, ImportRetirementReview } from '../../../shared/proje
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { useProjectStore } from '../../stores/projectStore';
+import { useAgentStore } from '../../stores/agentStore';
+import { useUIStore } from '../../stores/uiStore';
+import { useChromeStore } from '../../chrome/chromeStore';
+import { hostOf, switchHost } from '../../chrome/hosts';
 import { openDispatcher } from '../dispatcher/dispatcherNav';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { useDisplayedHost } from '../../chrome/useDisplayedHost';
@@ -14,6 +18,21 @@ const ACTIVE = new Set(['reserved', 'initializing', 'fetching', 'checking_out', 
 const ACTIVE_POLL_MS = 1_000;
 const IDLE_OPEN_POLL_MS = 15_000;
 const IDLE_CLOSED_POLL_MS = 60_000;
+
+function openImportedProject(machine: string | null, rawProjectId: string): void {
+  const targetProjectId = machine ? namespacedProjectId(machine, rawProjectId) : rawProjectId;
+  useChromeStore.getState().closeNewAgent();
+  useUIStore.getState().setDispatcherOpen(false);
+  switchHost(hostOf(targetProjectId));
+  useProjectStore.getState().setActiveProject(targetProjectId);
+  useAgentStore.getState().setActiveAgent(null, targetProjectId);
+  useChromeStore.getState().setProjectScope(targetProjectId);
+  useChromeStore.getState().setProjectCollapsed(targetProjectId, false);
+  const ui = useUIStore.getState();
+  if (ui.explorerTab === 'settings' || ui.explorerTab === 'help' || ui.explorerTab.startsWith('plugin:app:')) {
+    ui.restoreProjectView(targetProjectId);
+  }
+}
 
 function useRepositoryImportsState(
   machine: string | null,
@@ -238,7 +257,7 @@ function RepositoryImportsContent({
             )}
             {r.projectId && (
               <Button onClick={() => {
-                useProjectStore.getState().setActiveProject(machine && r.projectId ? namespacedProjectId(machine, r.projectId) : r.projectId ?? null);
+                openImportedProject(machine, r.projectId!);
                 onClose?.();
               }}>
                 Open existing project
