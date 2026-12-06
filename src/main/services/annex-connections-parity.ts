@@ -13,33 +13,51 @@
  * mcp-binding-handlers.ts and canvas-index-handlers.ts, rechecks authorization
  * before and after every await, and redacts any secret values before leaving the host.
  */
+import { parseAgentAddress } from '../../shared/agent-address';
 import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
 import type { AddCardConnection, ConnectionPickerDirectory } from '../../shared/connection-picker';
 import type { AgentConnectionSources, ConnectionSourceKind, RemoveConnectionSourceResult } from '../../shared/connection-sources';
 import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
+import { IPC } from '../../shared/ipc-channels';
+import {
+  MCP_UNBIND_CANVAS_CLEANUP,
+  type McpBindCause,
+  type McpBindResult,
+  type McpUnbindCause,
+  type McpUnbindResult,
+} from '../../shared/mcp-unbind';
 import {
   hasOnlyKeys,
   isNavigableCanvasTargetKind,
   isPlainObject,
   isValidAddCardConnection,
+  isValidBindCause,
+  isValidBindTarget,
   isValidConnectionAddress,
   isValidConnectionId,
   isValidConnectionSourceKind,
   isValidInstructionsMap,
+  isValidRemoteSourceKind,
   isValidSafeProjectId,
   isValidSaveGuidanceRequest,
   isValidToolNameList,
+  isValidUnbindCause,
+  type RemoteBindTarget,
+  type RemoteSourceRemovalKind,
 } from '../../shared/remote-connections-parity';
 import type { DispatcherLink } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { bindingManager, type McpBinding } from './clubhouse-mcp';
 import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
 import { addCardConnection, listConnectionPickerTargets } from './connection-card';
 import {
   applyConnectionTools,
   makeTwoWay,
+  removeSourceAcrossMachines,
   setLocalWake,
+  setToolsAcrossMachines,
 } from './connection-grants';
 import {
   getConnectionGuidance,
@@ -53,9 +71,17 @@ import {
   resolveAgentNavigationTarget,
   resolveTargetCanvasIndex,
 } from './connection-target-navigation';
-import { listDispatcherLinksForUser } from './dispatcher-connections';
+import { isRemovalUnsaved, listDispatcherLinksForUser } from './dispatcher-connections';
+import { federationDirection } from './dispatcher-federation-policy';
+import { bindToGroupProject } from './group-project-bind';
+import { excludeMember, isMembershipManaged } from './group-project-membership';
 import { ORCHESTRATOR_CONNECTION_SOURCE_ID } from './orchestrator-connections';
-import { listSoleOwnedPairs } from './persisted-bindings';
+import {
+  clearBindingRemovedByUser,
+  keepHeldBinding,
+  listSoleOwnedPairs,
+  markBindingRemovedByUser,
+} from './persisted-bindings';
 import { redactDurableConfigForRemote } from './remote-durable-config-redaction';
 import { auditChanged } from './settings-audit';
 
@@ -93,7 +119,30 @@ export interface AnnexConnectionsParityDeps {
   ) => Promise<string[]>;
   setLocalWake: (fromAgentId: string, toAgentId: string, on: boolean) => Promise<void>;
   removeConnectionSource: (agentId: string, targetId: string, kind: ConnectionSourceKind) => Promise<RemoveConnectionSourceResult>;
+  setToolsAcrossMachines: (agentId: string, address: string, outgoing: boolean, disabledTools: string[]) => Promise<void>;
+  removeSourceAcrossMachines: (agentId: string, address: string, kind: RemoteSourceRemovalKind) => Promise<void>;
+  bindWire: (agentId: string, target: RemoteBindTarget) => boolean;
+  unbindWire: (agentId: string, targetId: string) => void;
+  clearBindingRemovedByUser: (agentId: string, targetId: string) => void;
+  markBindingRemovedByUser: (agentId: string, targetId: string) => void;
+  keepHeldBinding: (agentId: string, targetId: string) => boolean;
+  isFederationDirection: (agentId: string, targetId: string) => boolean;
+  bindToGroupProject: (
+    groupProjectId: string,
+    agentId: string,
+    cause: McpBindCause | undefined,
+    hooks: { bindNow: () => void; joined: () => void },
+  ) => Promise<McpBindResult>;
+  isMembershipManaged: (groupProjectId: string) => Promise<boolean>;
+  excludeMember: (groupProjectId: string, agentId: string) => Promise<void>;
+  isRemovalUnsaved: (pair: { agentId: string; targetId: string }) => Promise<boolean>;
+  broadcastBindingsChanged: () => void;
   auditChanged: (scope: 'agent', key: string, agentId: string) => void;
+}
+
+function federationEnd(id: string) {
+  const parsed = parseAgentAddress(id);
+  return { agentId: parsed.agentId, ...(parsed.machine && { machineId: parsed.machine }) };
 }
 
 function getDefaultDeps(): AnnexConnectionsParityDeps {
@@ -121,6 +170,19 @@ function getDefaultDeps(): AnnexConnectionsParityDeps {
     applyConnectionTools: (agentId, targetId, disabledTools, options) => applyConnectionTools(agentId, targetId, disabledTools, options),
     setLocalWake: (fromAgentId, toAgentId, on) => setLocalWake(fromAgentId, toAgentId, on),
     removeConnectionSource: (agentId, targetId, kind) => removeConnectionSource(agentId, targetId, kind),
+    setToolsAcrossMachines: (agentId, address, outgoing, disabledTools) => setToolsAcrossMachines(agentId, address, outgoing, disabledTools),
+    removeSourceAcrossMachines: (agentId, address, kind) => removeSourceAcrossMachines(agentId, address, kind),
+    bindWire: (agentId, target) => bindingManager.bind(agentId, target),
+    unbindWire: (agentId, targetId) => { bindingManager.unbind(agentId, targetId); },
+    clearBindingRemovedByUser: (agentId, targetId) => { clearBindingRemovedByUser(agentId, targetId); },
+    markBindingRemovedByUser: (agentId, targetId) => { markBindingRemovedByUser(agentId, targetId); },
+    keepHeldBinding: (agentId, targetId) => keepHeldBinding(agentId, targetId),
+    isFederationDirection: (agentId, targetId) => !!federationDirection(federationEnd(agentId), federationEnd(targetId)),
+    bindToGroupProject: (groupProjectId, agentId, cause, hooks) => bindToGroupProject(groupProjectId, agentId, cause, hooks),
+    isMembershipManaged: (groupProjectId) => isMembershipManaged(groupProjectId),
+    excludeMember: async (groupProjectId, agentId) => { await excludeMember(groupProjectId, agentId); },
+    isRemovalUnsaved: (pair) => isRemovalUnsaved(pair),
+    broadcastBindingsChanged: () => { broadcastToAllWindows(IPC.MCP_BINDING.BINDINGS_CHANGED, bindingManager.getAllBindings()); },
     auditChanged: (scope, key, agentId) => { void auditChanged(scope, key, agentId); },
   };
 }
@@ -492,6 +554,159 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     return { status: 200, body: structuredClone(result) };
   }
 
+  async function setToolsAcrossMachinesForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'address', 'outgoing', 'disabledTools'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(body.address)) return refuse(400, 'invalid_address');
+    if (typeof body.outgoing !== 'boolean') return refuse(400, 'invalid_direction');
+    if (!isValidToolNameList(body.disabledTools, 50)) return refuse(400, 'invalid_disabled_tools');
+    if (!authorized()) return revoked();
+    try {
+      await deps.setToolsAcrossMachines(body.agentId, body.address, body.outgoing, body.disabledTools);
+      if (!authorized()) {
+        return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+      }
+      return { status: 200, body: { ok: true } };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Could not update cross-computer connection tools.';
+      return { status: 409, body: { error: 'set_remote_tools_refused', message } };
+    }
+  }
+
+  async function removeRemoteSourceForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'address', 'kind'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(body.address)) return refuse(400, 'invalid_address');
+    if (!isValidRemoteSourceKind(body.kind)) return refuse(400, 'invalid_remote_source_kind');
+    if (!authorized()) return revoked();
+    try {
+      await deps.removeSourceAcrossMachines(body.agentId, body.address, body.kind);
+      if (!authorized()) {
+        return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+      }
+      return { status: 200, body: { ok: true } };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Could not remove cross-computer connection source.';
+      return { status: 409, body: { error: 'remove_remote_source_refused', message } };
+    }
+  }
+
+  async function bindWireForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'target', 'cause'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
+    if (isPlainObject(body.target) && body.target.targetKind === 'plugin') return refuse(403, 'plugin_binding_forbidden');
+    if (!isValidBindTarget(body.target)) return refuse(400, 'invalid_bind_target');
+    let cause: McpBindCause | undefined;
+    if (body.cause !== undefined) {
+      if (!isValidBindCause(body.cause)) return refuse(400, 'invalid_bind_cause');
+      cause = body.cause;
+    }
+    const target = body.target;
+    let committed = false;
+    const bindNow = (): void => {
+      if (!authorized()) throw new Error('authorization_revoked');
+      deps.clearBindingRemovedByUser(body.agentId as string, target.targetId);
+      const isNew = deps.bindWire(body.agentId as string, target);
+      committed = true;
+      if (!isNew) deps.broadcastBindingsChanged();
+    };
+    if (target.targetKind !== 'group-project') {
+      if (!authorized()) return revoked();
+      bindNow();
+      if (!authorized()) {
+        return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+      }
+      return { status: 200, body: { result: null } };
+    }
+    if (!authorized()) return revoked();
+    try {
+      const result = await deps.bindToGroupProject(target.targetId, body.agentId, cause, {
+        bindNow,
+        joined: () => {
+          committed = true;
+          deps.broadcastBindingsChanged();
+        },
+      });
+      if (!authorized()) {
+        return committed
+          ? { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } }
+          : revoked();
+      }
+      return { status: 200, body: { result: result ?? null } };
+    } catch (err) {
+      // telemetry-exempt: structured refusal or revocation returned to the authenticated caller.
+      if (!authorized()) {
+        return committed
+          ? { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } }
+          : revoked();
+      }
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Could not bind to group project.';
+      return { status: 409, body: { error: 'bind_wire_refused', message } };
+    }
+  }
+
+  async function unbindWireForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'cause'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
+    let cause: McpUnbindCause | undefined;
+    if (body.cause !== undefined) {
+      if (!isValidUnbindCause(body.cause)) return refuse(400, 'invalid_unbind_cause');
+      cause = body.cause;
+    }
+    if (isPluginBinding(body.agentId, body.targetId)) return refuse(403, 'plugin_binding_forbidden');
+    if (cause === MCP_UNBIND_CANVAS_CLEANUP && deps.keepHeldBinding(body.agentId, body.targetId)) {
+      return { status: 200, body: { kept: true } satisfies McpUnbindResult };
+    }
+    if (deps.isFederationDirection(body.agentId, body.targetId)) {
+      return { status: 200, body: { kept: true } satisfies McpUnbindResult };
+    }
+    const bound = deps.getBindingsForAgent(body.agentId).find((b) => b.targetId === body.targetId);
+    let committed = false;
+    if (cause !== MCP_UNBIND_CANVAS_CLEANUP && bound?.targetKind === 'group-project') {
+      const managed = await deps.isMembershipManaged(body.targetId);
+      if (!authorized()) return revoked();
+      if (managed) {
+        await deps.excludeMember(body.targetId, body.agentId);
+        committed = true;
+      }
+    }
+    if (!authorized()) {
+      return committed
+        ? { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } }
+        : revoked();
+    }
+    deps.unbindWire(body.agentId, body.targetId);
+    deps.markBindingRemovedByUser(body.agentId, body.targetId);
+    committed = true;
+    const removalNotSaved = await deps.isRemovalUnsaved({ agentId: body.agentId, targetId: body.targetId });
+    if (!authorized()) {
+      return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+    }
+    const result: McpUnbindResult = { kept: false, ...(removalNotSaved && { removalNotSaved }) };
+    return { status: 200, body: result };
+  }
+
   return {
     readBindings,
     readToolConnections,
@@ -511,6 +726,10 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     setDisabledToolsForRemote,
     setLocalWakeForRemote,
     removeConnectionSourceForRemote,
+    setToolsAcrossMachinesForRemote,
+    removeRemoteSourceForRemote,
+    bindWireForRemote,
+    unbindWireForRemote,
   };
 }
 

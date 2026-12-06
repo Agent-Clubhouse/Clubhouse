@@ -8580,6 +8580,36 @@ describe('annex-client', () => {
       ]);
     });
 
+    it('sets cross-machine tools, removes remote sources and binds/unbinds canvas wires over Annex (#4664)', async () => {
+      const peerFp = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+      answers.push(
+        { status: 200, body: { ok: true } },
+        { status: 200, body: { ok: true } },
+        { status: 200, body: { result: null } },
+        { status: 200, body: { result: { notMember: true, reason: 'out_of_scope' } } },
+        { status: 200, body: { kept: false } },
+        { status: 200, body: { kept: true } },
+      );
+      await annexClient.remoteConnections.setToolsAcrossMachines(FP, 'a1', `a2@${peerFp}`, true, ['read_output']);
+      await annexClient.remoteConnections.removeRemoteSource(FP, 'a1', `a2@${peerFp}`, 'card_link');
+      expect(await annexClient.remoteConnections.bind(FP, 'a1', { targetId: 'v1', targetKind: 'browser', label: 'Browser' })).toBeUndefined();
+      expect(await annexClient.remoteConnections.bind(FP, 'a1', { targetId: 'gp-1', targetKind: 'group-project', label: 'Group' }, 'restore')).toEqual({
+        notMember: true,
+        reason: 'out_of_scope',
+      });
+      expect(await annexClient.remoteConnections.unbind(FP, 'a1', 'v1')).toEqual({ kept: false });
+      expect(await annexClient.remoteConnections.unbind(FP, 'a1', 'a2', 'canvas-cleanup')).toEqual({ kept: true });
+
+      expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+        'POST /api/v1/connections/remote-tools',
+        'POST /api/v1/connections/remote-sources/remove',
+        'POST /api/v1/connections/bind',
+        'POST /api/v1/connections/bind',
+        'POST /api/v1/connections/unbind',
+        'POST /api/v1/connections/unbind',
+      ]);
+    });
+
     it('reads bounded exact-agent Details and treats old/refused/malformed contracts explicitly', async () => {
       const { REMOTE_DETAILS_CARD_IDS } = await import('../../shared/remote-agent-details');
       const value: RemoteAgentDetails = { version: 1, agentId: 'a?/#', readOnly: true, readAt: 1, providerId: 'codex-cli', running: false, status: 'sleeping', spawnedAt: null, sessionId: null, nativeSessionId: null, settings: null,

@@ -16154,6 +16154,71 @@ describe('annex-server', () => {
       expect((await request(port, 'POST', '/api/v1/connections/make-two-way', { fromAgentId: 'a1', toAgentId: 'x'.repeat(70_000) })).status).toBe(413);
     });
   });
+
+  describe('remote connections cross-machine tools/sources and canvas wire bind/unbind parity routes (#4664)', () => {
+    it('serves remote-tools, remove-remote-source, bind and unbind with pairing, controller-role, plugin-refusal and validation', async () => {
+      vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([]);
+      vi.mocked(relationshipBindings.getBindingsForAgent).mockImplementation((id: string) => (
+        id === 'plug-agent'
+          ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin', label: 'Plugin' }] as never
+          : []
+      ));
+      vi.mocked(relationshipBindings.bind).mockReturnValue(true as never);
+
+      const { port } = await startAndPair();
+      const peerFp = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+
+      const routes: Array<[string, Record<string, unknown>]> = [
+        ['/api/v1/connections/remote-tools', { agentId: 'a1', address: `a2@${peerFp}`, outgoing: true, disabledTools: ['read_output'] }],
+        ['/api/v1/connections/remote-sources/remove', { agentId: 'a1', address: `a2@${peerFp}`, kind: 'card_link' }],
+        ['/api/v1/connections/bind', { agentId: 'a1', target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' } }],
+        ['/api/v1/connections/unbind', { agentId: 'a1', targetId: 'v1' }],
+      ];
+
+      for (const [route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, 'POST', route, body)).status, `unpaired POST ${route}`).toBe(401);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [route, body] of routes) {
+        expect((await request(port, 'POST', route, body)).status, `satellite POST ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Invalid payloads and plugin bindings refused
+      expect((await request(port, 'POST', '/api/v1/connections/remote-sources/remove', { agentId: 'a1', address: `a2@${peerFp}`, kind: 'canvas' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/bind', { agentId: 'a1', target: { targetId: 'p1', targetKind: 'plugin', label: 'P' } })).status).toBe(403);
+      expect((await request(port, 'POST', '/api/v1/connections/unbind', { agentId: 'plug-agent', targetId: 'plug-1' })).status).toBe(403);
+      expect((await request(port, 'POST', '/api/v1/connections/bind', { agentId: 'a1', target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' }, cause: 'bogus' })).status).toBe(400);
+
+      // Bind and unbind a browser canvas wire succeed
+      const bindRes = await request(port, 'POST', '/api/v1/connections/bind', {
+        agentId: 'a1',
+        target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+      });
+      expect(bindRes.status).toBe(200);
+      expect(relationshipBindings.bind).toHaveBeenCalledWith('a1', { targetId: 'v1', targetKind: 'browser', label: 'Browser' });
+
+      const unbindRes = await request(port, 'POST', '/api/v1/connections/unbind', {
+        agentId: 'a1',
+        targetId: 'v1',
+      });
+      expect(unbindRes.status).toBe(200);
+      expect(JSON.parse(unbindRes.body)).toEqual({ kept: false });
+      expect(relationshipBindings.unbind).toHaveBeenCalledWith('a1', 'v1');
+
+      // Remote-tools on unconnected cross-machine direction returns structured 409 refusal
+      const remoteToolsRes = await request(port, 'POST', '/api/v1/connections/remote-tools', {
+        agentId: 'a1',
+        address: `a2@${peerFp}`,
+        outgoing: true,
+        disabledTools: ['read_output'],
+      });
+      expect(remoteToolsRes.status).toBe(409);
+      expect(JSON.parse(remoteToolsRes.body)).toMatchObject({ error: 'set_remote_tools_refused' });
+    });
+  });
 });
 
 // #2208: a chat agent's hook status goes stale mid-turn; the snapshot follows its chat session.

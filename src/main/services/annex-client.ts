@@ -128,16 +128,21 @@ import {
   CONNECTIONS_PARITY_LIMITS,
   isNavigableCanvasTargetKind,
   isValidAddCardConnection,
+  isValidBindCause,
+  isValidBindTarget,
   isValidConnectionAddress,
   isValidConnectionId,
   isValidConnectionSourceKind,
   isValidInstructionsMap,
+  isValidRemoteSourceKind,
   isValidSafeProjectId,
   isValidSaveGuidanceRequest,
   isValidToolNameList,
+  isValidUnbindCause,
   remoteAddCardConnectionPath,
   remoteAgentTargetPath,
   remoteBindingsPath,
+  remoteBindWirePath,
   remoteCanvasNavigationPath,
   remoteCanvasTargetsPath,
   remoteCardTargetsPath,
@@ -148,17 +153,23 @@ import {
   remoteMakeTwoWayPath,
   remotePreviewConnectionGuidancePath,
   remoteRemoveConnectionSourcePath,
+  remoteRemoveRemoteSourcePath,
   remoteSaveConnectionGuidancePath,
   remoteSetDisabledToolsPath,
   remoteSetInstructionsPath,
   remoteSetLocalWakePath,
+  remoteSetToolsAcrossMachinesPath,
   remoteToolConnectionsPath,
+  remoteUnbindWirePath,
+  type RemoteBindTarget,
+  type RemoteSourceRemovalKind,
 } from '../../shared/remote-connections-parity';
 import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
 import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
 import type { AddCardConnection, ConnectionPickerDirectory } from '../../shared/connection-picker';
 import type { AgentConnectionSources, ConnectionSourceKind, RemoveConnectionSourceResult } from '../../shared/connection-sources';
+import type { McpBindCause, McpBindResult, McpUnbindCause, McpUnbindResult } from '../../shared/mcp-unbind';
 import type { DispatcherLink } from '../../shared/types';
 import type { McpBinding } from './clubhouse-mcp';
 import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
@@ -4302,6 +4313,74 @@ export const remoteConnections = {
       remoteRemoveConnectionSourcePath(),
       { agentId, targetId, kind },
       'removing the connection source',
+    );
+  },
+  setToolsAcrossMachines: async (
+    machine: string,
+    agentId: string,
+    address: string,
+    outgoing: boolean,
+    disabledTools: string[],
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(address)) throw new Error('Invalid connection endpoint');
+    if (typeof outgoing !== 'boolean') throw new Error('Invalid connection direction');
+    if (!isValidToolNameList(disabledTools, 50)) throw new Error('Invalid disabled tools list');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetToolsAcrossMachinesPath(),
+      { agentId, address, outgoing, disabledTools },
+      'updating cross-computer connection tools',
+    );
+  },
+  removeRemoteSource: async (
+    machine: string,
+    agentId: string,
+    address: string,
+    kind: RemoteSourceRemovalKind,
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(address)) throw new Error('Invalid connection endpoint');
+    if (!isValidRemoteSourceKind(kind)) throw new Error('Invalid remote source kind');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteRemoveRemoteSourcePath(),
+      { agentId, address, kind },
+      'removing the cross-computer connection source',
+    );
+  },
+  bind: async (
+    machine: string,
+    agentId: string,
+    target: RemoteBindTarget,
+    cause?: McpBindCause,
+  ): Promise<McpBindResult> => {
+    if (!isValidConnectionId(agentId)) throw new Error('Invalid agent id');
+    if (!isValidBindTarget(target)) throw new Error('Invalid bind target');
+    if (cause !== undefined && !isValidBindCause(cause)) throw new Error('Invalid bind cause');
+    const payload: Record<string, unknown> = { agentId, target };
+    if (cause !== undefined) payload.cause = cause;
+    const res = await requestRemoteConnectionPost<{ result?: McpBindResult | null }>(
+      machine,
+      remoteBindWirePath(),
+      payload,
+      'binding the canvas wire',
+    );
+    return res?.result ?? undefined;
+  },
+  unbind: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    cause?: McpUnbindCause,
+  ): Promise<McpUnbindResult> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (cause !== undefined && !isValidUnbindCause(cause)) throw new Error('Invalid unbind cause');
+    const payload: Record<string, unknown> = { agentId, targetId };
+    if (cause !== undefined) payload.cause = cause;
+    return requestRemoteConnectionPost<McpUnbindResult>(
+      machine,
+      remoteUnbindWirePath(),
+      payload,
+      'unbinding the canvas wire',
     );
   },
 };

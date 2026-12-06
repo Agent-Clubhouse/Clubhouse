@@ -82,6 +82,19 @@ function makeDeps(overrides: Partial<AnnexConnectionsParityDeps> = {}): AnnexCon
     applyConnectionTools: vi.fn(async (_a, _t, tools) => tools),
     setLocalWake: vi.fn(async () => undefined),
     removeConnectionSource: vi.fn(async () => ({ ok: true as const, remaining: [], stillConnected: false })),
+    setToolsAcrossMachines: vi.fn(async () => undefined),
+    removeSourceAcrossMachines: vi.fn(async () => undefined),
+    bindWire: vi.fn(() => true),
+    unbindWire: vi.fn(),
+    clearBindingRemovedByUser: vi.fn(),
+    markBindingRemovedByUser: vi.fn(),
+    keepHeldBinding: vi.fn(() => false),
+    isFederationDirection: vi.fn(() => false),
+    bindToGroupProject: vi.fn(async (_gp, _agent, _cause, hooks) => { hooks.bindNow(); return undefined; }),
+    isMembershipManaged: vi.fn(async () => false),
+    excludeMember: vi.fn(async () => undefined),
+    isRemovalUnsaved: vi.fn(async () => false),
+    broadcastBindingsChanged: vi.fn(),
     auditChanged: vi.fn(),
     ...overrides,
   };
@@ -291,5 +304,76 @@ describe('annex-connections-parity host read handlers (#4664)', () => {
       status: 409,
       body: { error: 'connections_committed_connection_changed', committed: true },
     });
+  });
+
+  it('handles cross-machine tools/sources and wire bind/unbind with guards and mid-request revocation', async () => {
+    const peerFp = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+    const deps = makeDeps({
+      getBindingsForAgent: vi.fn((id: string) => (
+        id === 'gp-agent'
+          ? [{ agentId: 'gp-agent', targetId: 'gp-1', targetKind: 'group-project' as const, label: 'Group One' }]
+          : id === 'plug-agent'
+            ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin' as const, label: 'Plugin' }]
+            : []
+      )),
+      isMembershipManaged: vi.fn(async () => true),
+    });
+    const host = createAnnexConnectionsParityHost(deps);
+
+    expect(await host.setToolsAcrossMachinesForRemote({
+      agentId: 'a1', address: `a2@${peerFp}`, outgoing: true, disabledTools: ['read_output'],
+    }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(await host.removeRemoteSourceForRemote({
+      agentId: 'a1', address: `a2@${peerFp}`, kind: 'tool_link',
+    }, () => true)).toEqual({ status: 200, body: { ok: true } });
+
+    // Invalid remote source kind refused
+    expect(await host.removeRemoteSourceForRemote({
+      agentId: 'a1', address: `a2@${peerFp}`, kind: 'canvas',
+    }, () => true)).toEqual({ status: 400, body: { error: 'invalid_remote_source_kind' } });
+
+    // Bind browser wire + group-project wire
+    expect(await host.bindWireForRemote({
+      agentId: 'a1', target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+    }, () => true)).toEqual({ status: 200, body: { result: null } });
+    expect(await host.bindWireForRemote({
+      agentId: 'a1', target: { targetId: 'gp-1', targetKind: 'group-project', label: 'Group' }, cause: 'restore',
+    }, () => true)).toEqual({ status: 200, body: { result: null } });
+
+    // Plugin bind/unbind refused
+    expect(await host.bindWireForRemote({
+      agentId: 'a1', target: { targetId: 'p1', targetKind: 'plugin', label: 'P' },
+    }, () => true)).toEqual({ status: 403, body: { error: 'plugin_binding_forbidden' } });
+    expect(await host.unbindWireForRemote({ agentId: 'plug-agent', targetId: 'plug-1' }, () => true))
+      .toEqual({ status: 403, body: { error: 'plugin_binding_forbidden' } });
+
+    // Unbind kept on canvas-cleanup when held, and kept on federation directions
+    const keptHost = createAnnexConnectionsParityHost(makeDeps({
+      keepHeldBinding: vi.fn(() => true),
+      isFederationDirection: vi.fn(() => true),
+    }));
+    expect(await keptHost.unbindWireForRemote({ agentId: 'a1', targetId: 'a2', cause: 'canvas-cleanup' }, () => true))
+      .toEqual({ status: 200, body: { kept: true } });
+    expect(await keptHost.unbindWireForRemote({ agentId: 'a1', targetId: 'a2' }, () => true))
+      .toEqual({ status: 200, body: { kept: true } });
+
+    // Mid-request revocation after isMembershipManaged prevents excludeMember and unbindWire
+    let ok = true;
+    const revokingDeps = makeDeps({
+      getBindingsForAgent: vi.fn(() => [{ agentId: 'gp-agent', targetId: 'gp-1', targetKind: 'group-project' as const, label: 'G' }]),
+      isMembershipManaged: vi.fn(async () => { ok = false; return true; }),
+    });
+    const revokingHost = createAnnexConnectionsParityHost(revokingDeps);
+    expect(await revokingHost.unbindWireForRemote({ agentId: 'gp-agent', targetId: 'gp-1' }, () => ok))
+      .toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(revokingDeps.excludeMember).not.toHaveBeenCalled();
+    expect(revokingDeps.unbindWire).not.toHaveBeenCalled();
+
+    // Unbind managed group project calls excludeMember + unbindWire + markBindingRemovedByUser
+    expect(await host.unbindWireForRemote({ agentId: 'gp-agent', targetId: 'gp-1' }, () => true))
+      .toEqual({ status: 200, body: { kept: false } });
+    expect(deps.excludeMember).toHaveBeenCalledWith('gp-1', 'gp-agent');
+    expect(deps.unbindWire).toHaveBeenCalledWith('gp-agent', 'gp-1');
+    expect(deps.markBindingRemovedByUser).toHaveBeenCalledWith('gp-agent', 'gp-1');
   });
 });
