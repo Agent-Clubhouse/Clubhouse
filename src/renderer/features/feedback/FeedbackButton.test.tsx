@@ -38,6 +38,16 @@ describe('FeedbackButton', () => {
     expect(screen.getByTestId('feedback-marker')).toBeTruthy();
   });
 
+  it('distinguishes unreadable held reports from earlier-connection held reports', () => {
+    setFeedback(true, feedbackStatus({ outbox: { ...feedbackStatus().outbox, pending: 2, heldForEnrollment: 2, heldUnreadable: 2 } }));
+    const { rerender } = render(<FeedbackButton variant="sidebar" />);
+    expect(screen.getByTestId('nav-feedback').getAttribute('aria-label')).toContain('2 feedback reports held with unreadable saved state, see Settings, Feedback');
+
+    setFeedback(true, feedbackStatus({ outbox: { ...feedbackStatus().outbox, pending: 3, heldForEnrollment: 3, heldUnreadable: 1 } }));
+    rerender(<FeedbackButton variant="sidebar" />);
+    expect(screen.getByTestId('nav-feedback').getAttribute('aria-label')).toContain('3 feedback reports held (2 from an earlier connection, 1 unreadable), see Settings, Feedback');
+  });
+
   it('keeps a marker and explanation while a notice or unsent feedback is pending', () => {
     setFeedback(true, feedbackStatus({ notice: 'migration-required', outbox: { ...feedbackStatus().outbox, pending: 2 } }));
     render(<FeedbackButton variant="rail" expanded />);

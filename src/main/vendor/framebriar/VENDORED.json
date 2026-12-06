@@ -1,17 +1,17 @@
 {
   "repo": "https://github.com/masra91/framebriar",
-  "commit": "b2976ce33ea1df57c24a72eb501e07a989e95b37",
-  "vendoredAt": "2026-11-04",
+  "commit": "4899ae437e59598465fd81683a87737664facd48",
+  "vendoredAt": "2026-12-05",
   "files": {
     "adapters/browser/otel-exporter.mjs": "8daf0ec59417a724ab82614c83397c20f330a22978f864927cdb6459b5f1857b",
-    "adapters/browser/telemetry.mjs": "2f357670a9900089905b8f84f4d62427e5accef344276db2c8e5e427ea269950",
-    "adapters/node/access.mjs": "3508912f413c8bd61be87e05d5d59a222dbb1f0aa92a73a57f23aacb1045eddd",
+    "adapters/browser/telemetry.mjs": "abd21ae3d1fcdcb464e4ca8214d4e7eeb72777da451ce4aaebd036fb84b36df8",
+    "adapters/node/access.mjs": "ae116f922dac8a58ade8d59e6f4c51ca07446521dc77e2e50189e57d1c1b6cfb",
     "adapters/node/feedback.mjs": "1f6f3850b532a0f1690b69c41320164703e7dd11a1b76350fd6a93d4d85f80e8",
-    "adapters/node/files.mjs": "ff2c56cafe71623db4d72d230358ac04a96b852a436d318bb76e1365fc4d4e4b",
+    "adapters/node/files.mjs": "dfd063109d03dda7c033f277557a7e07e26fe96e3d63644ff42229a01f21a589",
     "adapters/node/index.mjs": "ba2a3e64f74a3993653cb450fe1455cb88e90be33e09ab30b845742b4a011cdb",
-    "adapters/node/outbox.mjs": "ab2199a4338fea2b5673e4fbc2dc051346dbc8c75d641ea1ab0b137e4800b582",
+    "adapters/node/outbox.mjs": "e059f4519abb2c62ff171d0b29910311705cdfd1a2971498cb2d58d2acbe9933",
     "adapters/node/secure-store.mjs": "b96a9813139a715413883a6a6d7408d93675fa88518fe785858508189dd79670",
-    "adapters/node/telemetry.mjs": "4300610020620afe1b5b52b8816d9fe19260773a6784e87a35e34e37ac2b7e19",
+    "adapters/node/telemetry.mjs": "42060329062c82380626b92b87968a2d97a6e0e2809512665b669457eb11f7a3",
     "adapters/node/transport.mjs": "2cba628268867fed2c67b2099c663444f55c6728b857fe4cf0ebeaa591a446ae",
     "src/protocol.mjs": "1d9e434d4b5352fd002c4f2e0b75c120ed16a56f88cbe780c9d29ccec795f2ab"
   }

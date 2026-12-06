@@ -28,6 +28,7 @@ export function FeedbackButton({ variant, expanded = false }: Props) {
   const canCapture = useFeedbackStore((s) => s.status?.canCapture === true);
   const notice = useFeedbackStore((s) => s.status?.notice ?? null);
   const held = useFeedbackStore((s) => s.status?.outbox.heldForEnrollment ?? 0);
+  const heldUnreadable = Math.min(held, Math.max(0, useFeedbackStore((s) => s.status?.outbox.heldUnreadable ?? 0)));
   // Held reports don't send until the user chooses, in Settings.
   const pending = useFeedbackStore((s) => s.status?.outbox.pending ?? 0) - held;
   const init = useFeedbackStore((s) => s.init);
@@ -58,7 +59,14 @@ export function FeedbackButton({ variant, expanded = false }: Props) {
     ? `${pending} feedback ${pending === 1 ? 'report' : 'reports'} ${savedReportsNeedSend(notice) ? 'saved on this computer, see Settings, Feedback' : 'waiting to send'}`
     : null;
   const shortcut = window.clubhouse.platform === 'darwin' ? FEEDBACK_CAPTURE_SHORTCUT_LABEL.mac : FEEDBACK_CAPTURE_SHORTCUT_LABEL.other;
-  const heldText = held > 0 ? `${held} feedback ${held === 1 ? 'report' : 'reports'} held, see Settings, Feedback` : null;
+  const otherHeld = held - heldUnreadable;
+  const heldText = held <= 0
+    ? null
+    : heldUnreadable === 0
+      ? `${held} feedback ${held === 1 ? 'report' : 'reports'} held, see Settings, Feedback`
+      : otherHeld === 0
+        ? `${heldUnreadable} feedback ${heldUnreadable === 1 ? 'report' : 'reports'} held with unreadable saved state, see Settings, Feedback`
+        : `${held} feedback reports held (${otherHeld} from an earlier connection, ${heldUnreadable} unreadable), see Settings, Feedback`;
   const label = ['Send feedback', notice ? FEEDBACK_NOTICE_TEXT[notice] : null, pendingText, heldText].filter(Boolean).join('. ');
   // The tooltip also names the capture shortcut; the accessible name stays short.
   const title = [`Send feedback (${shortcut} captures what's under the pointer)`, notice ? FEEDBACK_NOTICE_TEXT[notice] : null, pendingText, heldText].filter(Boolean).join('. ');

@@ -53,10 +53,14 @@ export interface FramebriarOutboxView {
   maxBytes: number;
   blocked: number;
   correlationWaiting?: number;
-  /** Reports whose enrollment isn't the current one; also counted in items and bytes. */
+  /** Reports whose enrollment isn't the current one, or whose state/binding couldn't be read; also counted in items and bytes. */
   heldForEnrollment: number;
   /** Their media bytes. */
   heldBytes: number;
+  /** Part of heldForEnrollment: reports held because their state.json or binding.json is present but can't be read or parsed. */
+  heldUnreadable: number;
+  /** Their media bytes. */
+  heldUnreadableBytes: number;
   /** Opaque: pass it back to release. Null when nothing is held or there's no active enrollment. */
   releaseToken: string | null;
   /** Opaque: pass it back to clear, never in place of releaseToken. Null when nothing is held or the enrollment can't be read. Works unenrolled. */

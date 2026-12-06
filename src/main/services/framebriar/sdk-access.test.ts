@@ -1,6 +1,8 @@
 /** Vendored access controller, simulated transport/storage. No hosted credentials or OS keyring. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACCESS_TIMEOUT_MS, createAccess } from '../../vendor/framebriar/adapters/node/access.mjs';
+import { createFileLock } from '../../vendor/framebriar/adapters/node/files.mjs';
+import { createTelemetry } from '../../vendor/framebriar/adapters/node/telemetry.mjs';
 
 const INVITE = 'i'.repeat(43);
 const DAY = 86_400_000;
@@ -216,5 +218,151 @@ describe('Framebriar SDK access drop', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(3);
     expect(retryDelay).toHaveBeenCalledTimes(2);
     expect(controller.status()).toMatchObject({ state: 'connection-uncertain', notice: 'connection-uncertain', noticeReason: null });
+  });
+
+  it('fences enrollmentState() reads across concurrent state changes and rejects after 4 unstable snapshots', async () => {
+    const backing = memoryStore();
+    let pauseFirstRead = false;
+    let releaseRead!: () => void;
+    const store = {
+      read: async () => {
+        const snapshot = await backing.read();
+        if (pauseFirstRead) {
+          pauseFirstRead = false;
+          await new Promise<void>((resolve) => { releaseRead = resolve; });
+        }
+        return snapshot;
+      },
+      replace: backing.replace,
+    };
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url) =>
+      json(String(url).endsWith('/disconnect') ? { v: 1, disconnected: true } : grant()),
+    );
+    const { controller } = access(fetchImpl, undefined, store);
+    expect(await controller.connect(INVITE)).toBe(true);
+
+    // Mid-read disconnect: v0.10.0 retries and returns the post-disconnect snapshot instead of stale active state.
+    pauseFirstRead = true;
+    const reading = controller.enrollmentState();
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    const disconnecting = controller.disconnect();
+    releaseRead();
+    await disconnecting;
+    await expect(reading).resolves.toEqual({ enrollmentRef: null, active: false });
+
+    // Unstable across all 4 attempts: fails closed with storage-unavailable.
+    let unstableReads = 0;
+    const unstableStore = {
+      read: async () => {
+        unstableReads++;
+        unstableController.stop();
+        return backing.read();
+      },
+      replace: backing.replace,
+    };
+    const { controller: unstableController } = access(fetchImpl, undefined, unstableStore);
+    await expect(unstableController.enrollmentState()).rejects.toMatchObject({ code: 'storage-unavailable' });
+    expect(unstableReads).toBe(4);
+  });
+});
+
+describe('Framebriar SDK Windows lock retries and telemetry retry delays', () => {
+  it('retries transient EPERM during Windows lockfile acquisition within a bounded budget and fails immediately on non-Windows', async () => {
+    const eperm = () => Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+    let clock = NOW;
+    const delays: number[] = [];
+    let openCalls = 0;
+    let written = '';
+    const fakeFs = {
+      mkdir: vi.fn(async () => undefined),
+      open: vi.fn(async () => {
+        openCalls++;
+        if (openCalls <= 2) throw eperm();
+        return {
+          writeFile: async (data: string) => { written = data; },
+          sync: async () => {},
+          close: async () => {},
+        };
+      }),
+      readFile: vi.fn(async () => written),
+      unlink: vi.fn(async () => undefined),
+      stat: vi.fn(),
+      rename: vi.fn(),
+      link: vi.fn(),
+    };
+    const winLock = createFileLock('/tmp/framebriar-win-test.lock', {
+      platform: 'win32',
+      fs: fakeFs,
+      wait: async (ms: number) => { delays.push(ms); clock += ms; },
+      now: () => clock,
+    });
+    expect(await winLock.run(async () => 'acquired')).toBe('acquired');
+    expect(openCalls).toBe(3);
+    expect(delays).toEqual([10, 20]);
+
+    // Persistent EPERM is bounded (never retries forever).
+    const persistentDelays: number[] = [];
+    let persistentClock = NOW;
+    const persistentLock = createFileLock('/tmp/framebriar-win-stuck.lock', {
+      platform: 'win32',
+      fs: { ...fakeFs, open: vi.fn(async () => { throw eperm(); }) },
+      wait: async (ms: number) => { persistentDelays.push(ms); persistentClock += ms; },
+      now: () => persistentClock,
+    });
+    await expect(persistentLock.run(async () => 'never')).rejects.toMatchObject({ code: 'EPERM' });
+    expect(persistentDelays.length).toBeGreaterThan(0);
+    expect(persistentDelays.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1_000);
+
+    // Non-Windows fails immediately with zero retries.
+    const macDelays: number[] = [];
+    const macOpen = vi.fn(async () => { throw eperm(); });
+    const macLock = createFileLock('/tmp/framebriar-mac-test.lock', {
+      platform: 'darwin',
+      fs: { ...fakeFs, open: macOpen },
+      wait: async (ms: number) => { macDelays.push(ms); },
+      now: () => NOW,
+    });
+    await expect(macLock.run(async () => 'never')).rejects.toMatchObject({ code: 'EPERM' });
+    expect(macOpen).toHaveBeenCalledTimes(1);
+    expect(macDelays).toEqual([]);
+  });
+
+  it.each<[string, number, Record<string, string>, number]>([
+    ['429 with missing Retry-After falls back to 60s (never 0ms)', 429, {}, 60_000],
+    ['429 with blank Retry-After falls back to 60s (never 0ms)', 429, { 'retry-after': '   ' }, 60_000],
+    ['429 with Retry-After: 0 is floored at 1s (never 0ms)', 429, { 'retry-after': '0' }, 1_000],
+    ['429 with Retry-After: 120 honors 120s', 429, { 'retry-after': '120' }, 120_000],
+    ['503 with Retry-After: 90 honors 90s over 5s exponential backoff', 503, { 'retry-after': '90' }, 90_000],
+  ])('telemetry retry delay: %s', async (_label, status, headers, expectedMs) => {
+    const scheduled: number[] = [];
+    const fakeAccess = {
+      endpoint: 'https://framebriar.test/api',
+      gameId: 'clubhouse',
+      status: () => ({ state: 'connected', connected: true, enrolled: true, canCapture: true, notice: null }),
+      subscribe: () => () => {},
+      getToken: async () => 't'.repeat(43),
+    };
+    const fetchImpl = vi.fn(async () => new Response('{}', { status, headers }));
+    const telemetry = createTelemetry({
+      access: fakeAccess,
+      mode: 'continuous',
+      now: () => NOW,
+      random: () => 0,
+      fetchImpl,
+      setTimer: (_fn: () => void, ms: number) => { scheduled.push(ms); return scheduled.length as unknown as ReturnType<typeof setTimeout>; },
+      clearTimer: () => {},
+    } as never);
+    try {
+      telemetry.log('info', 'retry.check');
+      scheduled.length = 0;
+      expect(await telemetry.flush()).toBe(false);
+      expect(scheduled.length).toBeGreaterThan(0);
+      const delay = scheduled[scheduled.length - 1];
+      expect(delay).toBeGreaterThan(0);
+      expect(delay).toBe(expectedMs);
+      expect(telemetry.stats().blockedUntil).toBe(NOW + expectedMs);
+    } finally {
+      telemetry.dispose();
+    }
   });
 });

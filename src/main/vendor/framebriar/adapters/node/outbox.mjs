@@ -42,7 +42,7 @@ export function createOutbox({dir,access,appId=access?.gameId,gameId=appId,endpo
   const {writeFileDurable,renameDurable,removeTree,removeDir}=files;
   const reportsDir=join(dir,'reports'),lock=createFileLock(join(dir,'outbox.lock'),lockOptions);
   let running=false,timer,inflight,controller,clearing=false,generation=0,prepared;
-  let view=Object.freeze({state:'checking',items:0,bytes:0,maxItems:LIMITS.queueItems,maxBytes:LIMITS.queueBytes,blocked:0,correlationWaiting:0,heldForEnrollment:0,heldBytes:0,releaseToken:null,clearToken:null,retention:'until-delivered-or-cleared'});
+  let view=Object.freeze({state:'checking',items:0,bytes:0,maxItems:LIMITS.queueItems,maxBytes:LIMITS.queueBytes,blocked:0,correlationWaiting:0,heldForEnrollment:0,heldBytes:0,heldUnreadable:0,heldUnreadableBytes:0,releaseToken:null,clearToken:null,retention:'until-delivered-or-cleared'});
   const listeners=new Set([onChange]),receiptListeners=new Set([onReceipt]);
   // Retry bookkeeping state.json refused. It holds for this process, or a stuck file would mean a
   // POST on every pass. A restart forgets it and retries once, which the service answers idempotently.
@@ -87,10 +87,12 @@ export function createOutbox({dir,access,appId=access?.gameId,gameId=appId,endpo
     const s=await readState(id);
     if(s)state={attempts:Number.isInteger(s.attempts)?Math.max(0,Math.min(32,s.attempts)):0,nextAttemptAt:Number.isFinite(s.nextAttemptAt)?s.nextAttemptAt:0,
       ...(terminal.has(s.code)||retryable.includes(s.code)?{code:terminal.has(s.code)?'permanent':s.code}:{}),...(s.held===true?{held:true}:{})};
+    const binding=await readBindingInfo(id);
     // Corrupt or foreign records are kept for recovery but never delivered.
     if(invalid||report.gameId!==gameId)state={...state,code:'permanent'};
     else if(!s)state={...state,held:true,unreadable:true};
-    return {id,report,queuedAt,bytes,enrollmentRef:await readBinding(id),...state};
+    else if(binding.unreadable)state={...state,unreadable:true};
+    return {id,report,queuedAt,bytes,enrollmentRef:binding.ref,...state};
   }
   // {} when there's no file. null when one is present but can't be read or understood: it may hold
   // a fence, so the report stays held until a read succeeds or a release rewrites it. Fails closed.
@@ -99,13 +101,19 @@ export function createOutbox({dir,access,appId=access?.gameId,gameId=appId,endpo
     try{raw=await readFile(join(reportsDir,id,'state.json'),'utf8');}catch(e){return e?.code==='ENOENT'?{}:null;}
     try{const s=JSON.parse(raw);return s!==null&&typeof s==='object'&&!Array.isArray(s)?s:null;}catch{return null;}
   }
-  // undefined: no binding yet (older SDK). An unreadable binding can only ever be held.
-  async function readBinding(id){
+  // undefined: no binding yet (older SDK). Explicit 'unbound' is a settled legacy record, not
+  // unreadable. A present binding file that can't be read or parsed is marked unreadable and held.
+  async function readBindingInfo(id){
     let raw;
     try{raw=await readFile(join(reportsDir,id,'binding.json'),'utf8');}
-    catch(e){return e?.code==='ENOENT'?undefined:UNBOUND;}
-    try{const ref=JSON.parse(raw).enrollmentRef;return REF.test(ref)?ref:UNBOUND;}catch{return UNBOUND;}
+    catch(e){return e?.code==='ENOENT'?{ref:undefined,unreadable:false}:{ref:UNBOUND,unreadable:true};}
+    try{
+      const ref=JSON.parse(raw)?.enrollmentRef;
+      if(REF.test(ref)||ref===UNBOUND)return {ref,unreadable:false};
+      return {ref:UNBOUND,unreadable:true};
+    }catch{return {ref:UNBOUND,unreadable:true};}
   }
+  const readBinding=async id=>(await readBindingInfo(id)).ref;
   const fenceAbsent=async id=>{const s=await readState(id);return !!s&&s.held!==true;};
   const writeBinding=(id,ref,base=join(reportsDir,id))=>writeFileDurable(join(base,'binding.json'),JSON.stringify({enrollmentRef:ref}));
   // null when storage can't say; nothing is sent, bound or released on an unknown enrollment.
@@ -121,7 +129,7 @@ export function createOutbox({dir,access,appId=access?.gameId,gameId=appId,endpo
   // lock, so a read made here is at least as new as any report this pass can see.
   async function settle(given,locked=false,reread=false){
     if(!given)return;
-    const needed=(x,state)=>x.report&&(x.enrollmentRef===undefined||(x.held!==true&&isHeld(x,state.enrollmentRef)));
+    const needed=(x,state)=>x.report&&(x.enrollmentRef===undefined||(!x.unreadable&&x.held!==true&&isHeld(x,state.enrollmentRef)));
     if(!(await all()).some(x=>needed(x,given)))return;
     const work=async()=>{
       const state=reread?await enrollmentNow():given;if(!state)return;
@@ -130,7 +138,7 @@ export function createOutbox({dir,access,appId=access?.gameId,gameId=appId,endpo
         if(!needed(x,state))continue;
         try{
           if(x.enrollmentRef===undefined){await writeBinding(x.id,legacyRef);x.enrollmentRef=legacyRef;}
-          if(x.held!==true&&isHeld(x,state.enrollmentRef))await writeFileDurable(join(reportsDir,x.id,'state.json'),JSON.stringify({attempts:x.attempts||0,nextAttemptAt:0,code:'permanent',held:true}));
+          if(!x.unreadable&&x.held!==true&&isHeld(x,state.enrollmentRef))await writeFileDurable(join(reportsDir,x.id,'state.json'),JSON.stringify({attempts:x.attempts||0,nextAttemptAt:0,code:'permanent',held:true}));
         }catch{/* retried on the next pass; an unfenced held report still isn't sent by this code */}
       }
     };
@@ -166,11 +174,12 @@ export function createOutbox({dir,access,appId=access?.gameId,gameId=appId,endpo
   }
   async function readView(){
     try{const enrollment=await enrollmentNow();await settle(enrollment,false,true);
-      const rows=await all(),ref=enrollment?.enrollmentRef??null,held=enrollment?heldIn(rows,ref):null;
+      const rows=await all(),ref=enrollment?.enrollmentRef??null,held=enrollment?heldIn(rows,ref):null,unreadable=held?held.filter(x=>x.unreadable===true):null;
       return Object.freeze({state:'available',items:rows.length,bytes:rows.reduce((n,x)=>n+x.bytes,0),
       maxItems:LIMITS.queueItems,maxBytes:LIMITS.queueBytes,blocked:rows.map(withUnsaved).filter(x=>x.code==='permanent'&&x.held!==true).length,
       correlationWaiting:rows.filter(x=>x.report?.incident&&!(held?.includes(x))&&access?.status?.().feedbackCorrelationVersion!==1).length,
       heldForEnrollment:held?held.length:view.heldForEnrollment,heldBytes:held?held.reduce((n,x)=>n+x.bytes,0):view.heldBytes,
+      heldUnreadable:unreadable?unreadable.length:view.heldUnreadable,heldUnreadableBytes:unreadable?unreadable.reduce((n,x)=>n+x.bytes,0):view.heldUnreadableBytes,
       releaseToken:held?.length&&enrollment.active?releaseTokenFor(ref,held):null,clearToken:held?.length?clearTokenFor(ref,held):null,retention:'until-delivered-or-cleared'});}
     catch{return Object.freeze({...view,state:'storage-unavailable'});}
   }
@@ -207,7 +216,7 @@ export function createOutbox({dir,access,appId=access?.gameId,gameId=appId,endpo
     }catch{if(running)timer=setTimer(()=>{void wake();},60000);}
   }
   async function drain(ticket){
-    if(!isOnline()||typeof endpoint!=='string')return;
+    if((!isOnline()&&!delivered.size)||typeof endpoint!=='string')return;
     await settle(await enrollmentNow(),false,true);
     const rows=(await all()).map(withUnsaved);
     // Delivered here, then removed by another process: the receipt is still owed.
@@ -218,8 +227,10 @@ export function createOutbox({dir,access,appId=access?.gameId,gameId=appId,endpo
       if((!confirmed&&(item.held===true||item.code==='permanent'))||((item.nextAttemptAt||0)>now()&&
         !(item.code==='correlation-unsupported'&&access?.status?.().feedbackCorrelationVersion===1)))continue;
       if(!confirmed){
+        if(!isOnline())continue;
         // Before any token. getTokenFor then refuses if the enrollment moved after this check.
         const enrollment=await enrollmentNow();if(!running||ticket!==generation||!enrollment)return;
+        if(!isOnline())continue;
         if(item.enrollmentRef!==enrollment.enrollmentRef)continue;
       }
       const abort=new AbortController();controller=abort;
@@ -231,10 +242,12 @@ export function createOutbox({dir,access,appId=access?.gameId,gameId=appId,endpo
           if(item.report.incident){
             authorization=await access.getFeedbackAuthorization?.(item.enrollmentRef);
             if(!running||ticket!==generation)return;
+            if(!isOnline())continue;
             if(authorization?.feedbackCorrelationVersion!==1||typeof authorization.token!=='string')
               throw Object.assign(Error('Incident service support required'),{code:'correlation-unsupported'});
           }
           const png=item.report.media===null?null:await readFile(join(reportsDir,item.id,'media.png'));
+          if(!isOnline())continue;
           ack=await send({report:item.report,png,endpoint,getToken,getAuthorization:()=>authorization,fetchImpl,signal:abort.signal});
           if(!running||ticket!==generation)return;
           if(ack?.id!==item.id||ack.gameId!==gameId||!['ready','processed'].includes(ack.status))throw Object.assign(Error(),{code:'invalid-ack'});

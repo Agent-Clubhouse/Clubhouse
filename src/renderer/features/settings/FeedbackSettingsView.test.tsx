@@ -5,9 +5,29 @@ import { clearResultText, releaseResultText } from './FeedbackHeldReports';
 import { connectFailedMessage, FeedbackSettingsView } from './FeedbackSettingsView';
 import { feedbackStatus, setFeedback } from '../feedback/feedback-test-utils';
 
-const withHeld = (held: number, bytes: number, releaseToken: string | null, over: Parameters<typeof feedbackStatus>[0] = {}, clearToken: string | null = held > 0 ? 'clear-token' : null) => {
+const withHeld = (
+  held: number,
+  bytes: number,
+  releaseToken: string | null,
+  over: Parameters<typeof feedbackStatus>[0] = {},
+  clearToken: string | null = held > 0 ? 'clear-token' : null,
+  unreadable = 0,
+  unreadableBytes = 0,
+) => {
   const base = feedbackStatus(over);
-  return { ...base, outbox: { ...base.outbox, pending: held, heldForEnrollment: held, heldBytes: bytes, releaseToken, clearToken } };
+  return {
+    ...base,
+    outbox: {
+      ...base.outbox,
+      pending: held,
+      heldForEnrollment: held,
+      heldBytes: bytes,
+      heldUnreadable: unreadable,
+      heldUnreadableBytes: unreadableBytes,
+      releaseToken,
+      clearToken,
+    },
+  };
 };
 const disconnected = feedbackStatus({ state: 'disconnected', connected: false, enrolled: false, canCapture: false, expiresAt: null });
 
@@ -216,29 +236,88 @@ describe('held reports', () => {
       expect(held()).toMatch(/Couldn't read saved feedback on this computer, so these can't be sent or cleared right now\./);
     });
 
-    const WHY = 'These reports are waiting for your choice. They may be from an earlier feedback connection, or their saved state can\'t be read right now.';
-
     it.each([
-      ['token-a', 'They stay on this computer until you send or clear them.'],
-      [null, 'Send isn\'t available without a working connection.'],
-    ])('names both reasons a report is held, with release token %s', async (releaseToken, rest) => {
+      ['token-a', 'These reports are waiting for your choice. They are from an earlier feedback connection and stay on this computer until you send or clear them.'],
+      [null, 'These reports are waiting for your choice. They are from an earlier feedback connection. Send isn\'t available without a working connection.'],
+    ])('describes earlier-connection held reports truthfully, with release token %s', async (releaseToken, line) => {
       setFeedback(true, withHeld(1, 0, releaseToken));
       await renderSettled(<FeedbackSettingsView />);
-      expect(held()).toContain(`${WHY} ${rest}`);
-      expect(held()).not.toMatch(/usually|because|Framebriar|\u2014/);
+      expect(held()).toContain(line);
+      expect(held()).not.toMatch(/unreadable|usually|because|Framebriar|\u2014/);
     });
 
     it.each([
-      ['token-a', 'A held report may be one that could still be sent. To queue them to send instead, choose Cancel, then Send.'],
-      [null, 'A held report may be one that could still be sent. Send isn\'t available without a working connection, so choose Cancel to keep them.'],
-    ])('says before deleting that a held report may still be sendable, with release token %s', async (releaseToken, line) => {
+      ['token-a', 'Saved state for these reports can\'t be read right now, so they are held instead of sending on their own. Try Send first to queue them, or clear them from this computer.'],
+      [null, 'Saved state for these reports can\'t be read right now, so they are held instead of sending on their own. Send isn\'t available without a working connection. You can clear them now, or connect and try Send.'],
+    ])('distinguishes unreadable-only held reports without blaming an earlier connection, with release token %s', async (releaseToken, line) => {
+      setFeedback(true, withHeld(2, 512 * 1024, releaseToken, {}, 'clear-token', 2, 512 * 1024));
+      await renderSettled(<FeedbackSettingsView />);
+      expect(held()).toContain('2 reports held (512 KB) · saved state unreadable');
+      expect(held()).toContain(line);
+      expect(held()).not.toMatch(/earlier|usually|because|Framebriar|\u2014/);
+    });
+
+    it('distinguishes mixed earlier-connection and unreadable held reports with counts and byte sizes', async () => {
+      setFeedback(true, withHeld(3, 1536 * 1024, 'token-a', {}, 'clear-token', 1, 512 * 1024));
+      await renderSettled(<FeedbackSettingsView />);
+      expect(held()).toContain('3 reports held (1.5 MB) · 2 from an earlier connection (1.0 MB), 1 unreadable (512 KB)');
+      expect(held()).toContain('2 reports are from an earlier feedback connection, and 1 has saved state that can\'t be read right now. Try Send first to queue them, or clear them from this computer.');
+      expect(held()).not.toMatch(/usually|because|Framebriar|\u2014/);
+
+      openSend();
+      const sendConfirm = screen.getByTestId('feedback-held-confirm').textContent ?? '';
+      expect(sendConfirm).toContain('3 reports (1.5 MB) held on this computer will be queued to send');
+      expect(sendConfirm).toContain('Includes 1 report (512 KB) whose saved state couldn\'t be read right now.');
+      await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' })); });
+
+      openClear();
+      const clearConfirm = screen.getByTestId('feedback-held-confirm').textContent ?? '';
+      expect(clearConfirm).toContain('3 reports (1.5 MB) will be deleted from this computer. They can\'t be sent after this.');
+      expect(clearConfirm).toContain('1 report (512 KB) had unreadable saved state and may still be sendable. Try Send first: choose Cancel, then Send.');
+      expect(clearConfirm).not.toMatch(/earlier|delivered|Framebriar|\u2014/);
+    });
+
+    it.each([
+      ['token-a', 'To queue them to send instead, choose Cancel, then Send.'],
+      [null, 'Send isn\'t available without a working connection, so choose Cancel to keep them.'],
+    ])('offers Send or Cancel before deleting earlier-connection held reports, with release token %s', async (releaseToken, line) => {
       setFeedback(true, withHeld(1, 0, releaseToken));
       await renderSettled(<FeedbackSettingsView />);
       openClear();
       const asked = screen.getByTestId('feedback-held-confirm').textContent ?? '';
       expect(asked).toContain('1 report will be deleted from this computer. They can\'t be sent after this.');
       expect(asked).toContain(line);
+      expect(asked).not.toMatch(/earlier|unreadable|delivered|Framebriar|\u2014/);
+    });
+
+    it.each([
+      ['token-a', 'Their saved state couldn\'t be read right now, so they may still be sendable. Try Send first: choose Cancel, then Send.'],
+      [null, 'Their saved state couldn\'t be read right now, so they may still be sendable. Send isn\'t available without a working connection, so choose Cancel to keep them.'],
+    ])('warns unreadable-only held reports may still be sendable before deleting, with release token %s', async (releaseToken, line) => {
+      setFeedback(true, withHeld(1, 1024, releaseToken, {}, 'clear-token', 1, 1024));
+      await renderSettled(<FeedbackSettingsView />);
+      openClear();
+      const asked = screen.getByTestId('feedback-held-confirm').textContent ?? '';
+      expect(asked).toContain('1 report (1 KB) will be deleted from this computer. They can\'t be sent after this.');
+      expect(asked).toContain(line);
       expect(asked).not.toMatch(/earlier|delivered|Framebriar|\u2014/);
+    });
+
+    it('updates unreadable counts in the confirmation modal when stale Clear refreshes', async () => {
+      setFeedback(true, withHeld(1, 0, 'token-a', {}, 'clear-old', 0, 0));
+      clear().mockResolvedValueOnce({
+        cleared: 0,
+        remaining: 2,
+        failed: 0,
+        code: 'stale-release',
+        status: withHeld(2, 2048, 'token-b', {}, 'clear-new', 1, 1024),
+      });
+      await renderSettled(<FeedbackSettingsView />);
+      openClear();
+      await confirm('Clear');
+      const asked = screen.getByTestId('feedback-held-confirm').textContent ?? '';
+      expect(asked).toContain('The held reports changed. Check the count and confirm again.');
+      expect(asked).toContain('1 report (1 KB) had unreadable saved state and may still be sendable.');
     });
   });
 
