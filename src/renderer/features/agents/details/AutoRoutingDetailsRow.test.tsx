@@ -83,6 +83,14 @@ describe('AutoRoutingDetailsRow (#4766 PR 2)', () => {
 
     fireEvent.click(pause());
     expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate).toHaveBeenNthCalledWith(1, {
+      autoRouting: {
+        enabled: true,
+        paused: true,
+        providerOrder: ['claude-code', 'codex-cli'],
+        level: 'hard',
+      },
+    });
     await waitFor(() => expect(pin().disabled).toBe(true));
     expect(pause().disabled).toBe(true);
 
